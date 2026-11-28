@@ -731,9 +731,21 @@ selon le contexte) :
 | Aller vers un engagement | départ après l'engagement précédent, arrivée avant le début − marge (10 min) | départ au plus tard |
 | Trajet direct entre deux engagements | départ après le premier, arrivée avant le second − marge | départ au plus tard |
 | Retour à la base (fin de journée ou changement de résidence) | départ après la fin, arrivée avant la sortie suivante du jour (sinon 6 h) | arrivée au plus tôt |
-| Estimation d'une activité flexible avant placement | depuis la base autour de l'heure préférée (6 h) ; corrigée ensuite par les trajets réels du plan final | durée minimale |
+| Estimation de l'aller d'une activité flexible avant placement | depuis la base autour de l'heure préférée (6 h) ; corrigée ensuite par les trajets réels du plan final | durée minimale |
 | Contrôle de départ | départ maintenant, arrivée avant le début − marge ; sinon au plus tôt | départ au plus tard, puis arrivée au plus tôt |
 | Recherche en conversation | choisies par l'utilisateur (2 h autour d'une borne seule) | choisi par l'utilisateur |
+
+MOTIS, en mode `timetableView=true` par défaut, calcule le départ porte-à-porte à partir
+de l'heure du premier véhicule et de la durée d'accès. Tempo reprend les horaires de
+l'itinéraire, établis avec les marches et les attentes de correspondance. La durée
+porte-à-porte sert au classement et au filtre de durée maximale.
+[Contrat MOTIS v2.11.4](https://raw.githubusercontent.com/motis-project/motis/refs/tags/v2.11.4/openapi.yaml#L685).
+
+Un bloc de retour confirmé occupe le planning du départ porte-à-porte à l'arrivée. Le temps
+entre la fin de l'engagement et ce départ est disponible au lieu de départ. Pour les activités
+flexibles, le passage de correction réserve le retour calculé à ses horaires réels en cas de
+chevauchement avec une séance d'étude. Le calendrier iCal et Home Assistant reçoivent les
+horaires publiés du bloc. Le capteur de prochain départ utilise le même départ porte-à-porte.
 
 Tolérance de cours (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en
 conversation) : pour les **cours** seulement, l'utilisateur accepte au plus d'arriver ce nombre
@@ -1125,6 +1137,11 @@ bloc ⇒ un seul bloc déplacé, trajets réels sans étude pendant le trajet, b
 conflit ⇒ proposition approuvée en conversation, échéance stricte impossible ⇒ plan partiel,
 capacité chiffrée et alternatives simulées, réorganisation globale simulée sans publication,
 trajet direct entre deux activités, localisation future.
+
+Le 28/11/2026, le départ porte-à-porte a été vérifié dans les deux sens de recherche sur
+MOTIS v2.11.4. Les tests du planning vérifient l'occupation du trajet et la capacité d'étude
+avant un retour fixe ou flexible. Le contrat avec le client Home Assistant vérifie l'heure
+de début du retour publiée par PostgreSQL et l'heure du prochain départ.
 
 Dernière exécution complète (26/11/2026, version 0.8.2 : 573 tests, couverture 94 %), sans aucun test ignoré : backend
 PostgreSQL 16 réel, vrai client HA, MOTIS national (et les tests « MOTIS réel » sur ce graphe),

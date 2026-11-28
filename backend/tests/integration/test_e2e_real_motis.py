@@ -102,8 +102,12 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
             select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
         )
     )
-    busy_start = datetime.fromisoformat(trip["start"])
-    busy_end = datetime.fromisoformat(back[0]["end"])
+    assert back[0]["start"] == back[0]["departure"]
+    busy = [
+        (datetime.fromisoformat(t["start"]), datetime.fromisoformat(t["end"]))
+        for t in (trip, back[0])
+    ]
+    busy.append((start, start + timedelta(hours=2)))
     for block in blocks:
-        assert block.end_at <= busy_start or block.start_at >= busy_end
+        assert all(block.end_at <= low or block.start_at >= high for low, high in busy)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in blocks) == 180

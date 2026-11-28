@@ -618,11 +618,11 @@ def _base_changes(
 
 def _estimate_travel(
     request: ActivityRequest, data: PlanningInput, routing: RoutingProvider, issues: list[str]
-) -> tuple[timedelta, timedelta]:
-    """Travel to reserve around a located flexible activity before it is placed: real journeys
-    from the base around its preferred time (the final plan re-routes and corrects)."""
+) -> timedelta:
+    """Estimate travel to a flexible activity. Its return has a timetable of its own
+    and is reserved at the actual time after routing the placed activity."""
     if request.place is None:
-        return timedelta(0), timedelta(0)
+        return timedelta(0)
     anchor = (
         request.preferred_start
         or request.previous_start
@@ -630,7 +630,7 @@ def _estimate_travel(
     )
     home = base_at(anchor, data.stays, data.alternation)
     if home is None or home == request.place:
-        return timedelta(0), timedelta(0)
+        return timedelta(0)
     try:
         there = find_trips(
             routing,
@@ -638,23 +638,12 @@ def _estimate_travel(
                 home.coordinates, request.place.coordinates, arrive_before=anchor, span=MAX_TRAVEL
             ),
         ).best
-        back = find_trips(
-            routing,
-            TripQuery(
-                request.place.coordinates,
-                home.coordinates,
-                depart_after=anchor + request.duration,
-                span=MAX_TRAVEL,
-            ),
-        ).best
     except RoutingUnavailableError:
-        return timedelta(0), timedelta(0)  # the final routing decides (stale or unplaced)
-    if there is None or back is None:
-        issues.append(f"activity '{request.title}': no journey to/from {request.place.name}")
-    return (
-        timedelta(0) if there is None else there.duration + data.buffer,
-        timedelta(0) if back is None else back.duration,
-    )
+        return timedelta(0)  # the final routing decides (stale or unplaced)
+    if there is None:
+        issues.append(f"activity '{request.title}': no journey to {request.place.name}")
+        return timedelta(0)
+    return there.duration + data.buffer
 
 
 def _busy(blocks: list[TravelBlock]) -> list[Interval]:
@@ -771,11 +760,8 @@ def run_planning(data: PlanningInput, routing: RoutingProvider) -> PlanningOutco
     ]
 
     def flexible(request: ActivityRequest) -> FlexibleActivity:
-        before, after = estimates[request.activity_id]
         blocked = list(request.blocked)
-        if request.activity_id in corrections:
-            c_before, c_after = corrections[request.activity_id]
-            before, after = max(before, c_before), max(after, c_after)
+        c_before, after = corrections.get(request.activity_id, (timedelta(0), timedelta(0)))
         windows = list(request.allowed or (Interval(request.earliest_start, request.latest_end),))
         removed = blocked + (outings.away if request.at_home else outings.uncertain)
         allowed = tuple(p for w in windows for p in subtract(w, removed))
@@ -790,7 +776,7 @@ def run_planning(data: PlanningInput, routing: RoutingProvider) -> PlanningOutco
             latest_end=latest if utc(latest) > utc(request.earliest_start) else request.latest_end,
             preferred_start=request.preferred_start,
             previous_start=request.previous_start,
-            travel_before=before,
+            travel_before=max(estimates[request.activity_id], c_before),
             travel_after=after,
             preferred_day=request.preferred_day,
             sequence_group=request.sequence_group,
@@ -916,15 +902,12 @@ def run_planning(data: PlanningInput, routing: RoutingProvider) -> PlanningOutco
     # Displaced / itinerary-incompatible items: their alternative waits for approval.
     for spot in result.activities:
         request = by_id[spot.activity_id]
-        before, after = estimates[spot.activity_id]
-        if request.activity_id in corrections:
-            before = max(before, corrections[request.activity_id][0])
-            after = max(after, corrections[request.activity_id][1])
         planned_at = request.previous_start
         if planned_at is None or utc(planned_at) == utc(spot.start) or utc(planned_at) <= now:
             continue
         session = Interval(planned_at, planned_at + request.duration)
-        reserved = Interval(planned_at - before, planned_at + request.duration + after)
+        shift = utc(planned_at) - utc(spot.start)
+        reserved = Interval(utc(spot.reserved.start) + shift, utc(spot.reserved.end) + shift)
         # Its planned slot is free, only the real journey no longer fits: approval (C8).
         if not any(session.overlaps(b) for b in base_busy) and any(
             reserved.overlaps(b) for b in base_busy
@@ -1046,16 +1029,21 @@ def run_planning(data: PlanningInput, routing: RoutingProvider) -> PlanningOutco
 
 
 def _uncovered_travel(result: PlanResult, final: Outings, busy: list[Interval]) -> list[Interval]:
-    """Final journeys (not those of a placed activity) that the solve did not treat as busy
-    and that touch a placed study block or activity: to reserve in the next solve."""
+    """Final journeys to reserve at their actual times in the next solve. The placed
+    activities' own journeys are handled by corrections, except for study on a return."""
     served = {f"activity:{p.activity_id}" for p in result.activities}
-    placed = [b.interval for b in result.blocks] + [a.reserved for a in result.activities]
+    study = [b.interval for b in result.blocks]
+    placed = study + [a.reserved for a in result.activities]
     found: list[Interval] = []
     for block in final.travel:
-        if utc(block.end) <= utc(block.start) or served & set(block.serves):
+        own = not served.isdisjoint(block.serves)
+        if utc(block.end) <= utc(block.start) or (
+            own and (not block.returning or not block.status.feasible)
+        ):
             continue
         span = Interval(block.start, block.end)
-        if any(span.overlaps(p) for p in placed) and not any(b.contains(span) for b in busy):
+        occupied = study if own else placed
+        if any(span.overlaps(p) for p in occupied) and not any(b.contains(span) for b in busy):
             found.append(span)
     return found
 
@@ -1070,13 +1058,13 @@ def _travel_clashes(
     something: commitments, uncertain periods, study blocks or other activities."""
     clashes: list[str] = []
     # Journeys reach commitments at the attended times (class tolerance included).
-    taken = [Interval(e.start, e.end) for e in attended] + [b.interval for b in result.blocks]
+    taken = [Interval(e.start, e.end) for e in attended] + final.uncertain
+    study = [b.interval for b in result.blocks]
     sessions = {p.activity_id: Interval(p.start, p.end) for p in result.activities}
     for activity_id, span in sessions.items():
         ref = f"activity:{activity_id}"
         own = [b for b in final.travel if ref in b.serves]
-        trips = [Interval(b.start, b.end) for b in own if utc(b.end) > utc(b.start)]
-        others = [s for a, s in sessions.items() if a != activity_id]
+        occupied = taken + [s for a, s in sessions.items() if a != activity_id]
         other_trips = [
             Interval(b.start, b.end)
             for b in final.travel
@@ -1084,7 +1072,12 @@ def _travel_clashes(
         ]
         if (
             any(not b.status.feasible for b in own)
-            or any(t.overlaps(x) for t in trips for x in [*taken, *others, *final.uncertain])
+            or any(
+                Interval(b.start, b.end).overlaps(x)
+                for b in own
+                if utc(b.end) > utc(b.start)
+                for x in (occupied if b.returning else occupied + study)
+            )
             or any(span.overlaps(x) for x in [*other_trips, *final.uncertain])
         ) or (by_id[activity_id].at_home and any(span.overlaps(a) for a in final.uncertain)):
             clashes.append(activity_id)
@@ -1238,7 +1231,7 @@ def _deadline_capacity(
 ) -> None:
     by_task = {d.task_id: d for d in data.demands}
     fixed = problem.busy + [b.interval for b in problem.fixed_blocks]
-    taken = fixed + [a.reserved for a in outcome.activities]
+    taken = fixed + [a.reserved for a in outcome.activities] + _busy(outcome.travel)
     for task_id in outcome.deadline_misses:
         demand = by_task.get(task_id)
         if demand is None or demand.target is None:

@@ -253,6 +253,51 @@ class Timetable:
         return [j for j in trips if j.departure >= time]
 
 
+def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
+    demand = StudyDemand("maths", "Maths", 90, target=at(8, 16, 45))
+    route = Timetable([at(8, 13), at(8, 16), at(8, 17)])
+    problem = data(
+        commitments=[lecture(8, 14, 15)],
+        demands=[demand],
+        availability=[Interval(at(8, 15), at(8, 16, 45))],
+    )
+    outcome = run_planning(problem, route)
+    check(outcome)
+    assert outcome.result is not None
+    (block,) = outcome.result.blocks
+    assert (block.start, block.end) == (at(8, 15), at(8, 16))
+    assert outcome.deadline_capacity["maths"]["capacity_upper_bound_minutes"] == 75
+    back = next(b for b in outcome.travel if b.returning)
+    assert back.start == at(8, 16) and back.end == at(8, 16, 30)
+
+    rerun = run_planning(replace(problem, previous_blocks=[block]), route)
+    check(rerun)
+    assert rerun.result is not None and rerun.result.blocks == [block]
+
+
+def test_study_can_use_time_before_return_from_a_flexible_activity() -> None:
+    request = ActivityRequest(
+        "outing", "Sortie", timedelta(hours=1), at(8, 14), at(8, 15), place=CLUB
+    )
+    outcome = run_planning(
+        data(
+            activities=[request],
+            demands=[StudyDemand("maths", "Maths", 90, target=at(8, 16, 45))],
+            availability=[Interval(at(8, 15), at(8, 16, 45))],
+        ),
+        Timetable([at(8, 13), at(8, 16)]),
+    )
+    check(outcome)
+    assert outcome.result is not None
+    (activity,) = outcome.activities
+    assert activity.start == at(8, 14)
+    (block,) = outcome.result.blocks
+    assert (block.start, block.end) == (at(8, 15), at(8, 16))
+    back = next(b for b in outcome.travel if b.returning)
+    assert (back.start, back.end) == (at(8, 16), at(8, 16, 30))
+    assert outcome.deadline_capacity["maths"]["free_minutes_before_deadline"] == 75
+
+
 def test_presence_obligation_in_conflict_is_asked() -> None:
     """A short planned location overlapping a class elsewhere may be an obligation: asked;
     meanwhile a base (the class keeps its journeys, no forced return)."""
@@ -311,7 +356,7 @@ def test_leaving_a_class_early_is_penalised_too() -> None:
     )
     back = next(b for b in outcome.travel if b.returning)
     assert back.journey is not None and back.journey.departure == at(9, 12, 20)
-    assert back.start == at(9, 12)
+    assert back.start == at(9, 12, 20)
 
 
 def test_temporary_base_never_implies_returns_between_classes() -> None:

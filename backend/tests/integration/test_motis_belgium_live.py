@@ -52,7 +52,11 @@ def motis() -> MotisClient:
 def test_each_regional_operator_is_routed(
     motis: MotisClient, origin: Coordinates, destination: Coordinates, agency: str
 ) -> None:
-    journeys = motis.plan(origin, destination, tomorrow_at(8), arrive_by=False)
+    start = tomorrow_at(8)
+    # The local TEC line between Louvain-la-Neuve and Wavre has no Sunday service.
+    if start.weekday() >= 5:
+        start += timedelta(days=7 - start.weekday())
+    journeys = motis.plan(origin, destination, start, arrive_by=False)
     agencies = {leg.agency for j in journeys for leg in j.legs if leg.is_transit}
     assert agency in agencies
 

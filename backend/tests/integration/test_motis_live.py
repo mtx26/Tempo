@@ -126,6 +126,9 @@ def test_assistant_journey_search_on_real_motis(session: object, motis: MotisCli
     best = arrive["result"]["best"]
     assert datetime.fromisoformat(best["arrival"]) <= tomorrow_at(9)
     assert best["legs"] and best["duration_minutes"] < 120
+    walk, first, *_ = best["legs"]
+    assert walk["mode"] == "WALK" and best["departure"] == walk["start"]
+    assert walk["end"] == first["start"]
 
     depart = run_operation(
         ctx,
@@ -133,7 +136,11 @@ def test_assistant_journey_search_on_real_motis(session: object, motis: MotisCli
         {**common, "depart_after": tomorrow_at(14).isoformat(), "objective": "earliest_arrival"},
     )
     assert depart["result"]["status"] == "ok"
-    assert datetime.fromisoformat(depart["result"]["best"]["departure"]) >= tomorrow_at(14)
+    best = depart["result"]["best"]
+    assert datetime.fromisoformat(best["departure"]) >= tomorrow_at(14)
+    walk, first, *_ = best["legs"]
+    assert walk["mode"] == "WALK" and best["departure"] == walk["start"]
+    assert walk["end"] == first["start"]
 
     window = run_operation(
         ctx,

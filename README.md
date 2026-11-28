@@ -47,6 +47,10 @@ normalement. Exemples :
   « Accepte la proposition » ; « Réorganise ma journée » ; « Réorganise toute ma semaine » ;
   « J'ai fini mon rapport » (séances restantes retirées) ; « Verrouille mon entraînement ».
 
+Le planning réserve un trajet à partir de l'heure où il faut réellement partir. Pour un bus à
+8 h 20 avec cinq minutes de marche jusqu'à l'arrêt, le trajet commence à 8 h 15. Le temps avant
+ce départ reste disponible, y compris après un engagement en attendant le retour.
+
 Home Assistant affiche passivement : calendrier `calendar.tempo`, travail restant
 `todo.tempo_tasks`, capteurs (prochain événement, prochain départ, état du plan, propositions,
 …) et notifications. Il n'y a ni bouton ni formulaire métier.

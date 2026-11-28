@@ -17,15 +17,19 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 import uvicorn
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.models import Base
+from tempo.planning.service import replan
+from tests.test_engine import Timetable
 
 HA_REPO = os.environ.get("TEMPO_TEST_HA_REPO")
 pytestmark = [
@@ -160,6 +164,30 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             assert await client.proposals() == []
             assert isinstance(await client.notifications(), list)
             assert summary["to_confirm"] == []
+
+            # The HA calendar and departure sensor consume these same published bounds.
+            outbound_at, return_at = (
+                start - timedelta(hours=1),
+                start + timedelta(hours=2, minutes=30),
+            )
+            with Session(engine) as session:
+                replan(
+                    session,
+                    Timetable([outbound_at, return_at]),
+                    datetime.now(UTC),
+                    ZoneInfo("Europe/Brussels"),
+                    reason="ha-contract",
+                )
+                session.commit()
+            items = await client.schedule(start, start + timedelta(days=1))
+            (back,) = [i for i in items if i["type"] == "travel"]
+            assert datetime.fromisoformat(back["start"]) == return_at
+            assert back["start"] == back["departure"] == back["legs"][0]["start"]
+            assert datetime.fromisoformat(back["end"]) == return_at + timedelta(minutes=30)
+            next_departure = (await client.summary())["next_departure"]
+            assert next_departure["start"] == next_departure["departure"]
+            assert datetime.fromisoformat(next_departure["departure"]) == outbound_at
+
             # Conversation without Gemini: the error is reported, nothing changes.
             question = await client.conversation("combien d'heures d'étude il me reste ?", "c1")
             assert question["used_llm"] is False and question["changed"] is False

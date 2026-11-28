@@ -308,7 +308,7 @@ def _return_trip(
         routed = TravelStatus.ROUTED if status is TravelStatus.IMPOSSIBLE else status
         plan.blocks.append(
             TravelBlock(
-                min(official_end, journey.departure, key=utc),
+                journey.departure,
                 journey.arrival,
                 origin,
                 end_place,
