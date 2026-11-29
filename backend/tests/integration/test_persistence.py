@@ -34,7 +34,10 @@ PARSE_MARGIN = timedelta(days=60)
 def sync(session: Session, data: bytes = FIXTURE, window: Window = WINDOW) -> SyncRun:
     source = get_or_create_source(session, "university")
     imported = parse_ics(data, window[0], window[1] + PARSE_MARGIN, default_tz=BRUSSELS)
-    return apply_ics_sync(session, source, imported, window, now=datetime(2026, 11, 1, tzinfo=UTC))
+    run, _ = apply_ics_sync(
+        session, source, imported, window, now=datetime(2026, 11, 1, tzinfo=UTC)
+    )
+    return run
 
 
 def test_migrations_match_orm_metadata(engine: Engine) -> None:

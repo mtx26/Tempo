@@ -30,7 +30,6 @@ from tempo.db.models import (
     AvailabilityExceptionRow,
     AvailabilityRow,
     CategoryWindowRow,
-    NotificationRow,
     ProposalRow,
     ScheduleVersion,
     StudyBlockRow,
@@ -51,6 +50,7 @@ from tempo.db.store import (
     propose,
     replan_request,
     residence_alternation,
+    resolve_absent,
     set_setting,
     temporary_preferences,
     transport_preferences,
@@ -140,15 +140,22 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
             )
         )
     )
-    weekly = list(session.scalars(select(AvailabilityRow)))
+    weekly = [
+        (row.weekday, row.start_minute, row.end_minute)
+        for row in session.scalars(select(AvailabilityRow))
+    ]
+    if not weekly:  # specific study windows are optional: the active hours of every day
+        opens, closes = _hours(get_setting(session, "activity_hours"))
+        active = (opens.hour * 60 + opens.minute, closes.hour * 60 + closes.minute)
+        weekly = [(weekday, *active) for weekday in range(7)]
     categories = list(session.scalars(select(CategoryWindowRow)))
     study: list[Interval] = []
     windows: dict[str, list[Interval]] = {}
     blocked: dict[str | None, list[Interval]] = {}
     for day in days:
-        for row in weekly:
-            if row.weekday == day.weekday():
-                study.append(Interval(*_wall_clock(day, row.start_minute, row.end_minute, tz)))
+        for weekday, start_minute, end_minute in weekly:
+            if weekday == day.weekday():
+                study.append(Interval(*_wall_clock(day, start_minute, end_minute, tz)))
         for cat in categories:
             if cat.weekday == day.weekday():
                 windows.setdefault(cat.kind, []).append(
@@ -811,18 +818,7 @@ def _publish_issues(
         key = f"issue:{digest(issue)}"
         raised.add(key)
         notify(session, "plan_issue", "Tempo : point à vérifier", issue, key)
-    # Points the latest plan no longer raises are resolved (questions asked in the
-    # conversation, keyed "ask:", are resolved by the conversation itself).
-    for row in session.scalars(
-        select(NotificationRow).where(
-            NotificationRow.resolved_at.is_(None),
-            NotificationRow.kind.in_(("question", "plan_issue", "routing_outage")),
-            ~NotificationRow.dedupe_key.startswith("ask:"),
-        )
-    ):
-        if row.dedupe_key not in raised:
-            row.resolved_at = now
-            row.acknowledged_at = row.acknowledged_at or now
+    resolve_absent(session, ("question", "plan_issue", "routing_outage"), raised, now)
 
 
 def mark_missed_blocks(session: Session, now: datetime) -> int:
@@ -1047,6 +1043,8 @@ def replan(
         "behind_regular_pace": behind,
         "outside_hours": outcome.outside_hours,
         "deadline_capacity": {k: v for k, v in outcome.deadline_capacity.items() if k in misses},
+        "study_capacity": outcome.study_capacity,
+        "no_journey": outcome.no_journey,
         "conflicts": [c.describe() for c in outcome.conflicts],
         "questions": outcome.questions,
         "pending_approval": [
@@ -1128,9 +1126,11 @@ def replan(
         diff.update(
             added_activities=sorted(after_activities.keys() - before_activities.keys()),
             removed_activities=sorted(before_activities.keys() - after_activities.keys()),
-            moved_activities=sorted(
-                a for a in shared if before_activities[a][0] != after_activities[a][0]
-            ),
+            moved_activities=[
+                {"id": a, "from": before_activities[a][0], "to": after_activities[a][0]}
+                for a in sorted(shared)
+                if before_activities[a][0] != after_activities[a][0]
+            ],
             resized_activities=sorted(
                 a for a in shared if before_activities[a][1] != after_activities[a][1]
             ),
@@ -1140,6 +1140,22 @@ def replan(
             resolved_deadline_misses=sorted(
                 set(previous_summary.get("deadline_misses", [])) - set(misses)
             ),
+            # Only what this re-plan makes worse: earlier problems are not repeated.
+            new_unplanned={
+                task: minutes
+                for task, minutes in summary["unplanned_minutes"].items()
+                if minutes > previous_summary.get("unplanned_minutes", {}).get(task, 0)
+            },
+            new_unplaced_activities=sorted(
+                set(summary["unplaced_activities"])
+                - set(previous_summary.get("unplaced_activities", []))
+            ),
+            new_conflicts=[
+                f"« {c.subject_title} » chevauche « {c.other.title} » le "
+                f"{c.subject_start.astimezone(tz):%d/%m à %H:%M}"
+                for c in outcome.conflicts
+                if c.describe() not in previous_summary.get("conflicts", [])
+            ],
             journeys_changed=(
                 _journey_signature(summary["travel"])
                 != _journey_signature(previous_summary.get("travel", []))
@@ -1150,6 +1166,7 @@ def replan(
     if usable:
         _publish_issues(session, outcome, now, tz, keep)
         subjects = {str(t.id): t.subject for t in session.scalars(select(StudyTaskRow))}
+        deadline_keys = {f"deadline:{task}" for task in misses}
         for task in misses:
             minutes = outcome.deadline_capacity.get(task, {}).get(
                 "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(task, 0)
@@ -1161,8 +1178,9 @@ def replan(
                 "Échéance non couverte par le planning" + (" (stricte)" if strict else ""),
                 f"« {subjects.get(task, task)} » : {minutes} min restent non couvertes avant "
                 "l'échéance dans ce calcul. Demandez les alternatives à Tempo.",
-                f"deadline:{task}:{now.astimezone(tz).date().isoformat()}",
+                f"deadline:{task}",
             )
+        resolve_absent(session, ("deadline",), deadline_keys, now)
         for warning in loaded.warnings:
             notify(
                 session,

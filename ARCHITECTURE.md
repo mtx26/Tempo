@@ -487,8 +487,18 @@ flowchart TD
   `to_confirm` (jamais devinée) ; ordre de la semaine conservé, récupération seulement si elle est
   explicite (`rest_days`, jamais déduite des jours suggérés) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
   l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
-  approbation.
-- **Études** : volume par tâche, échéance souple par défaut ; une échéance au-delà de
+  approbation. Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
+  soit le mois ou l'année où la semaine commence. Sans intervalle lundi→dimanche clair, le
+  plan attend dans une proposition `coach_plan` avec ses séances ; sa question est posée au
+  prochain échange, même dans une nouvelle conversation, et `decide_proposal(week_start)`
+  l'importe sans renvoi du document.
+- **Études** : une étude peut être sans matière (« Étude ») ; un objectif récurrent (`per` :
+  jour, semaine ou mois, par exemple 8 h par semaine) vise la fin de la période courante,
+  ne compte que son travail, n'est jamais terminé et se renouvelle avant chaque calcul.
+  Sans plage hebdomadaire, l'étude se place dans les heures d'activité autour des
+  engagements : la disponibilité n'est jamais demandée. Le résumé du plan donne le temps
+  libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
+  échéance souple par défaut ; une échéance au-delà de
   l'horizon ne planifie que sa part proportionnelle à la capacité d'étude ; journal de travail
   idempotent, corrections négatives. **Examens** reconnus au titre iCal (« examen »,
   « partiel », « interrogation »… : `const.EXAM_WORDS`) : pas de tolérance de présence. Titre
@@ -641,7 +651,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
   durée du trajet assemblé avec les accès personnels.
   Toutes les activités situées (cours, rendez-vous, entraînements, compétitions,
 sessions de tâches situées, études hors base) reçoivent leurs trajets. Un texte de lieu iCal inconnu
-bloque le temps sans trajet et est signalé (ajouter un alias). Coordonnées jamais devinées. Une
+bloque le temps sans trajet et est signalé (ajouter un alias). Un texte qui liste plusieurs
+salles (« A.1, A.2 ») désigne le lieu de ses salles quand chacune est un alias du même lieu.
+`upsert_place` ajoute des alias sans renvoyer les coordonnées ; un nouveau lieu aux
+coordonnées d'un lieu connu est refusé (alias à ajouter). Coordonnées jamais devinées. Une
 adresse dite par l'utilisateur est cherchée par `find_address` dans le géocodeur local de MOTIS
 (`geocoding: true`, données OpenStreetMap du graphe, rien n'est envoyé ailleurs) ; l'assistant
 relit les correspondances et ne crée le lieu qu'avec celle que l'utilisateur confirme.
@@ -1087,8 +1100,12 @@ flowchart TD
   prochain trajet aller (jamais un retour à la base), recalculés avec la position réelle et le
   temps réel ; sans position fiable ou sans routage, l'utilisateur est averti et les rappels
   suivent le départ du planning publié, en le disant.
-- Notifications créées par une seule fonction backend, dédupliquées par clé (une panne de
-  routage : une notification par jour). Home Assistant crée la notification persistante,
+- Notifications créées par une seule fonction backend, une par clé : un point qui revient
+  garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
+  Questions, points du plan et échéances non tenues (une par tâche) se ferment quand le
+  calcul ne les pose plus ; une question liée à une proposition se ferme avec sa décision.
+  Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
+  panne de routage : une notification par jour). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
   au prochain relevé. La proposition se décide dans la conversation.
 - Aucun job ne dépend du LLM ; l'import d'e-mails par LLM (texte libre) passe par une
@@ -1449,6 +1466,43 @@ L'arrêt brutal du worker atteint sa phase de calcul en environ 2 s, pour un bud
 Son échec isolé n'a pas été reproduit et le journal PostgreSQL ne montre ni connexion refusée
 ni blocage. Le test distingue désormais une sortie prématurée d'un démarrage lent, sans délai
 supplémentaire.
+
+### Lia : autonomie et fiabilité (29/11/2026)
+
+Causes trouvées et corrections, chacune couverte par un test de non-régression :
+
+- Études : la capacité venait seulement des plages hebdomadaires, sans quoi rien n'était
+  planifié et Lia demandait les disponibilités. Les heures d'activité servent par défaut ;
+  `study_capacity` chiffre le temps libre. Le titre obligatoire forçait une question sur la
+  matière. Un objectif récurrent réutilise l'échéance et la répartition existantes
+  (migration 0012, colonne `period`).
+- Activités annulées : `update_event` refusait toute activité non active. `restore` la
+  réactive avec son contenu, même si son jour est passé, avec les autres changements.
+- Temps : l'heure était donnée sans décalage UTC ; elle l'est désormais, et un horaire
+  déjà passé est refusé à la création, à la modification et à la confirmation.
+- Trajets absents : le moteur consigne pourquoi un engagement n'a pas de trajet (même lieu
+  que la présence précédente, départ ou lieu inconnu) et `get_schedule` le donne
+  (`no_journey`), avec les causes propres aux données (à distance, journée entière, sans
+  lieu, absence déclarée).
+- Lieux : la résolution exigeait le texte entier ; elle accepte une liste de salles d'un
+  même lieu.
+- Entraînements : `_week` supposait le même mois aux deux bornes ; un plan illisible était
+  perdu. La semaine se déduit de la date de fin et un plan ambigu attend sa réponse.
+- Aperçus et réponses : des compteurs à zéro, des noms d'outils et les problèmes déjà
+  présents étaient affichés. Le backend rédige les changements concrets (anciens et
+  nouveaux horaires) et les seuls problèmes nouveaux ; la réponse dit ce qui a été fait.
+- Notifications : une échéance non tenue créait une notification par jour sans jamais se
+  fermer ; `notify` ne rouvrait pas un point revenu ; un changement iCal n'était qu'un
+  compte. Voir §10.
+
+Le prompt gagne une seule règle générale (consultation, simulation, changement ; cause avant
+correction) et perd l'appel obligatoire à `get_context` pour l'heure.
+
+Limites restantes : les points du plan (`plan_issue`) gardent des messages techniques en
+anglais ; un objectif récurrent ne planifie que sa période courante ; réduire l'effort d'une
+tâche dont des séances du jour sont épinglées fait rejeter le calcul (« more than
+requested ») tant que ces séances ne sont pas libérées ; un trajet terminé vers une activité
+ensuite manquée compte encore comme lieu atteint jusqu'au calcul suivant.
 
 Bloquants nécessitant l'utilisateur : quota Vertex AI suffisant pour la conversation, installation de
 l'intégration dans le vrai Home Assistant (le `device_tracker` s'y choisit), adresse de

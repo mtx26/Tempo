@@ -114,6 +114,7 @@ class StudyTaskRow(Base):
         CheckConstraint("completed_minutes >= 0", name="non_negative_completed"),
         CheckConstraint("kind IN ('study', 'personal')", name="kind"),
         CheckConstraint("priority BETWEEN 1 AND 3", name="priority_range"),
+        CheckConstraint("period IN ('day', 'week', 'month')", name="period"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     subject: Mapped[str] = mapped_column(String(200))
@@ -133,6 +134,10 @@ class StudyTaskRow(Base):
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
     place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
     """A located task is planned as one flexible session (an ``activity`` of kind 'task')."""
+    period: Mapped[str | None] = mapped_column(String(5))
+    """Recurring goal: ``effort_minutes`` per day, week or month. Before each re-plan the
+    current period becomes its target and ``completed_minutes`` counts that period's work
+    only; reaching it never completes the task."""
 
 
 class WorkLogRow(Base):

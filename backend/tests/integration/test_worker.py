@@ -125,6 +125,11 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
         ("c@u", "20261209T140000", "20261209T160000", "Auditoire A.1"),
     )
     assert ics_sync(sessions, moved, NOW + timedelta(hours=1), TZ)["changed"] == 1
+    with sessions() as s:  # the class that moved, its old and new times (no bare counts)
+        changes = [n.message for n in s.scalars(select(NotificationRow))]
+        moved_class = "« Analyse » : 08/12 10:00-12:00, Auditoire A.1 → 08/12 13:00-15:00"
+        assert any(message.startswith(moved_class) for message in changes), changes
+        assert not any(" 0 " in message for message in changes)
 
 
 def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Session]) -> None:

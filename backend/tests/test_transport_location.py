@@ -55,6 +55,15 @@ def test_unknown_location_text_is_not_guessed() -> None:
     assert directory().resolve(None) is None
 
 
+def test_a_list_of_rooms_names_the_place_of_its_rooms() -> None:
+    places = directory()
+    assert places.resolve("Auditoire A1, auditoire B2") == CAMPUS
+    assert places.resolve("Auditoire A1;Auditoire B2;") == CAMPUS
+    assert places.resolve("Auditoire A1, Auditoire Z9") is None  # an unknown room: asked
+    assert places.matches("Auditoire A1, Piscine Poseidon") == (CAMPUS, POOL)  # ambiguous
+    assert places.resolve("Auditoire A1, Piscine Poseidon") is None
+
+
 def test_alias_to_unknown_place_is_rejected() -> None:
     with pytest.raises(ValueError):
         PlaceDirectory(places=[HOME], aliases={"x": "missing"})

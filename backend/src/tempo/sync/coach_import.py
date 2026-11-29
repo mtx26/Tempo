@@ -47,11 +47,12 @@ def _values(
     session_: PlanSession, plan: WeeklyPlan, tz: ZoneInfo, today: date
 ) -> dict[str, object]:
     needs_confirmation = session_.duration_minutes is None or session_.is_race
-    earliest = max(local_midnight(plan.monday, tz), local_midnight(today, tz))
+    day = plan.day(session_.weekday)
+    earliest = max(local_midnight(plan.day(0), tz), local_midnight(today, tz))
     latest = local_midnight(plan.sunday + timedelta(days=1), tz)
     if session_.is_race:  # the race day is fixed; its start time is confirmed by the user
-        earliest = local_midnight(session_.day, tz)
-        latest = local_midnight(session_.day + timedelta(days=1), tz)
+        earliest = local_midnight(day, tz)
+        latest = local_midnight(day + timedelta(days=1), tz)
     return {
         "kind": "race" if session_.is_race else "training",
         "title": session_.title,
@@ -59,8 +60,8 @@ def _values(
         "duration_minutes": session_.duration_minutes,
         "earliest_start_at": earliest,
         "latest_end_at": latest,
-        "preferred_day": session_.day,
-        "sequence_group": f"{SOURCE}:{plan.monday.isoformat()}",
+        "preferred_day": day,
+        "sequence_group": f"{SOURCE}:{plan.day(0).isoformat()}",
         "sequence_index": session_.order,
         "status": "to_confirm" if needs_confirmation else "active",
     }
@@ -74,7 +75,7 @@ def apply_weekly_plan(
     session: Session, plan: WeeklyPlan, *, tz: ZoneInfo, today: date, origin: str
 ) -> PlanImport:
     report = PlanImport()
-    prefix = f"{plan.monday.isoformat()}:"
+    prefix = f"{plan.day(0).isoformat()}:"
     existing = {
         row.source_ref: row
         for row in session.scalars(
@@ -85,13 +86,14 @@ def apply_weekly_plan(
     }
     wanted: set[str] = set()
     for item in plan.sessions:
-        if item.day < today:
+        day = plan.day(item.weekday)
+        if day < today:
             report.skipped_past += 1
             continue
         ref = f"{prefix}{item.weekday}"
         wanted.add(ref)
         values = _values(item, plan, tz, today)
-        label = f"{item.title} ({item.day.strftime('%d/%m')})"
+        label = f"{item.title} ({day.strftime('%d/%m')})"
         row = existing.get(ref)
         if row is None:
             session.add(ActivityRow(source=SOURCE, source_ref=ref, **values))
@@ -106,7 +108,7 @@ def apply_weekly_plan(
                 propose(
                     session,
                     "coach_plan_change",
-                    f"Le coach a modifié « {item.title} » ({item.day.strftime('%d/%m')})",
+                    f"Le coach a modifié « {item.title} » ({day.strftime('%d/%m')})",
                     {
                         "activity_id": str(row.id),
                         "values": {k: _json_value(v) for k, v in values.items()},
@@ -139,7 +141,7 @@ def apply_weekly_plan(
 
 
 def _notify(session: Session, plan: WeeklyPlan, report: PlanImport, origin: str) -> None:
-    week = f"semaine du {plan.monday.strftime('%d/%m')} au {plan.sunday.strftime('%d/%m/%Y')}"
+    week = f"semaine du {plan.day(0).strftime('%d/%m')} au {plan.sunday.strftime('%d/%m/%Y')}"
     parts = []
     if report.created:
         parts.append("ajoutées : " + ", ".join(report.created))

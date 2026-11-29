@@ -8,21 +8,31 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
+    AvailabilityRow,
     FixedEventRow,
     NotificationRow,
     PlaceRow,
     ProposalRow,
     StudyBlockRow,
+    StudyTaskRow,
 )
-from tempo.db.store import active_version, get_setting, set_setting
+from tempo.db.store import (
+    active_version,
+    get_setting,
+    notify,
+    open_questions,
+    propose,
+    set_setting,
+)
 from tempo.domain.models import EventStatus
+from tempo.domain.ops import remaining_minutes
 from tempo.planning.service import mark_missed_blocks, replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import replan_due
@@ -390,6 +400,208 @@ def test_attended_activity_is_the_last_place_reached(
     assert (where["place_id"], where["position"]) == (origin, "planned")
 
 
+def test_cancelled_training_is_restored_with_its_content(session: Session) -> None:
+    """A cancelled activity is found, restored rather than recreated (its prescribed content is
+    kept) and adapted in the same change, even once its original day is past."""
+    seed(session)
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    ok(session, "cancel_event", activity_id=str(training.id))
+    assert not ok(session, "list_activities", text="Fractionné")["activities"]
+    found = ok(session, "list_activities", text="Fractionné", include_inactive=True)["activities"]
+    assert [a["status"] for a in found] == ["cancelled"]
+    restored = ok(
+        session, "update_event", activity_id=str(training.id), restore=True, duration_minutes=45
+    )["activity"]
+    assert (restored["status"], restored["duration_minutes"], restored["notes"]) == (
+        "active",
+        45,
+        "6 x 800 m",
+    )
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    assert training.planned_start_at is not None
+    assert training.planned_start_at.astimezone(TZ).date() == date(2026, 12, 8)
+    ok(session, "cancel_event", activity_id=str(training.id))
+    later = at(10, 8)  # its window is past: reused on a new day, still with its content
+    refused = run_operation(
+        ctx(session, later), "update_event", {"activity_id": str(training.id), "restore": True}
+    )
+    assert not refused["ok"] and "passé" in refused["error"]
+    again = ok(
+        session,
+        "update_event",
+        now=later,
+        activity_id=str(training.id),
+        restore=True,
+        window_start=at(11, 8).isoformat(),
+        window_end=at(11, 20).isoformat(),
+    )["activity"]
+    assert (again["status"], again["notes"]) == ("active", "6 x 800 m")
+    active = run_operation(
+        ctx(session, later), "update_event", {"activity_id": str(training.id), "restore": True}
+    )
+    assert not active["ok"] and "seule une activité annulée" in active["error"]
+
+
+def test_an_activity_starting_now_is_recorded_and_the_past_is_never_planned(
+    session: Session,
+) -> None:
+    """« Je pars courir » : an activity starting now is recorded as it happens; one already over
+    is refused, whether created or moved there (also when a prepared change is confirmed)."""
+    seed(session)
+    run: dict[str, Any] = {
+        "title": "Course",
+        "kind": "training",
+        "scheduling": "fixed",
+        "remote": True,
+    }
+    now = ok(session, "create_event", start=NOW.isoformat(), duration_minutes=45, **run)
+    assert now["activity"]["status"] == "active"
+    earlier = (NOW - timedelta(hours=2)).isoformat()
+    past = run_operation(
+        ctx(session), "create_event", {**run, "start": earlier, "duration_minutes": 45}
+    )
+    assert not past["ok"] and "passé" in past["error"]
+    moved = run_operation(
+        ctx(session), "update_event", {"activity_id": now["activity"]["id"], "start": earlier}
+    )
+    assert not moved["ok"] and "passé" in moved["error"]
+
+
+def test_study_needs_no_availability_and_reports_its_capacity(session: Session) -> None:
+    """Without specific study windows, study fits in the free active hours (availability is
+    never asked); the plan reports the free time, the planned volume and the weekly average;
+    a study may have no subject."""
+    seed(session)
+    session.execute(delete(AvailabilityRow))
+    task = ok(session, "create_task", estimated_minutes=180, splittable=True)["task"]
+    assert task["title"] == "Étude"
+    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
+    planned = blocks(session, task_id=uuid.UUID(task["id"]), state="planned")
+    assert sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in planned) == 180
+    assert all(6 <= b.start_at.astimezone(TZ).hour < 22 for b in planned)
+    capacity = version.summary["study_capacity"]
+    assert capacity["free_minutes"] > capacity["planned_minutes"] >= 180
+    assert capacity["weekly_free_minutes"] > 0
+    assert ok(session, "explain_plan")["active_plan"]["study_capacity"] == capacity
+    rules = ok(session, "get_rules")
+    assert (rules["weekly_windows"], rules["study_availability"]) == ([], "activity_hours")
+
+
+def test_weekly_goal_is_spread_over_each_week_and_renewed(session: Session) -> None:
+    """« 4 h par semaine » : the goal targets the current week and is spread over it, counts only
+    that week's work, is never completed for good and starts again the next Monday."""
+    seed(session)
+    goal = ok(
+        session, "create_task", title="Lecture", estimated_minutes=240, per="week", splittable=True
+    )["task"]
+    assert (goal["per"], goal["target_date"]) == ("week", "2026-12-13")
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    week = blocks(session, task_id=uuid.UUID(goal["id"]), state="planned")
+    planned = sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in week)
+    assert 240 <= planned < 240 + 90  # whole 90-min sessions may overshoot slightly
+    assert len({b.start_at.astimezone(TZ).date() for b in week}) > 1  # spread, not in one go
+    assert all(b.end_at <= at(14, 0) for b in week)
+    ok(session, "log_work", now=at(8, 20), task_id=goal["id"], minutes=240)
+    task = session.get(StudyTaskRow, uuid.UUID(goal["id"]))
+    assert task is not None and not task.archived and remaining_minutes(task) == 0
+    replan(session, FakeRouting(), at(14, 6), TZ, reason="t")
+    assert (task.target_date, remaining_minutes(task)) == (date(2026, 12, 20), 240)
+
+
+def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
+    """Asked why a journey is missing, the schedule gives the planner's real cause for each."""
+    seed(session)
+    evening_at_home(session)
+    lecture(session, "am", at(10, 10), at(10, 12), "Analyse")
+    lecture(session, "pm", at(10, 14), at(10, 16), "Algèbre")
+    lecture(session, "where", at(11, 10), at(11, 12), "Chimie")
+    row = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == "where")).one()
+    row.location = "Salle inconnue"
+    call: dict[str, Any] = {
+        "title": "Appel",
+        "scheduling": "fixed",
+        "duration_minutes": 30,
+        "remote": True,
+    }
+    ok(session, "create_event", start=at(10, 18).isoformat(), **call)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    schedule = ok(session, "get_schedule", start=at(10, 0).isoformat(), end=at(12, 0).isoformat())
+    why = {i["title"]: i.get("no_journey") for i in schedule["items"] if i["type"] != "travel"}
+    assert why["Analyse"] is None  # reached by a journey from home
+    assert why["Algèbre"].startswith("déjà sur place : Campus")
+    assert why["Chimie"].startswith("lieu inconnu")
+    assert why["Appel"].startswith("à distance")
+
+
+def test_a_change_reports_its_concrete_effects_and_only_new_problems(session: Session) -> None:
+    """A re-plan states what it changes (old and new times), leaves zero counts out and repeats
+    no problem the plan already had."""
+    seed(session)
+    blocked: dict[str, Any] = {"title": "Bloquée", "scheduling": "flexible", "remote": True}
+    ok(
+        session,
+        "create_event",
+        duration_minutes=120,
+        window_start=at(9, 10).isoformat(),
+        window_end=at(9, 12).isoformat(),
+        **blocked,
+    )
+    first = ok(session, "plan_now")
+    assert first["new_problems"] == ["« Bloquée » sans créneau possible"]
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    ok(session, "update_event", activity_id=str(training.id), start=at(8, 15).isoformat())
+    result = ok(session, "plan_now")
+    moves = [c for c in result["changes"] if c.startswith("« Fractionné » déplacée du 08/12")]
+    assert moves and moves[0].endswith("au 08/12 à 15:00")
+    assert not any(change.startswith("0 ") for change in result["changes"])
+    assert result["new_problems"] == []  # « Bloquée » was already unplaced
+
+
+def test_a_deadline_problem_is_notified_once_closed_when_solved_and_reopened(
+    session: Session,
+) -> None:
+    """One notification per missed deadline, kept current day after day; closed once the plan
+    covers it again, opened anew (delivered again) if it comes back."""
+    seed(session)
+    task = ok(
+        session,
+        "create_task",
+        title="Mémoire",
+        estimated_minutes=3000,
+        splittable=True,
+        target_date="2026-12-08",
+    )["task"]
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    # Today's sessions may move (allow_today): each re-plan below is valid and published.
+    later: dict[str, Any] = {"reason": "t", "allow_today": True}
+    replan(session, FakeRouting(), at(8, 6), TZ, **later)  # the next day, still missed
+
+    def deadlines() -> list[NotificationRow]:
+        session.expire_all()
+        query = select(NotificationRow).where(NotificationRow.kind == "deadline")
+        return list(session.scalars(query))
+
+    assert [(n.dedupe_key, n.resolved_at) for n in deadlines()] == [
+        (f"deadline:{task['id']}", None)
+    ]
+    ok(session, "update_task", now=at(8, 6), task_id=task["id"], estimated_minutes=60)
+    replan(session, FakeRouting(), at(8, 6), TZ, **later)
+    assert deadlines()[0].resolved_at is not None
+    ok(session, "update_task", now=at(8, 7), task_id=task["id"], estimated_minutes=3000)
+    replan(session, FakeRouting(), at(8, 7), TZ, **later)
+    (again,) = deadlines()
+    assert again.resolved_at is None and again.acknowledged_at is None
+
+
+def test_a_question_waiting_for_a_proposal_survives_replanning(session: Session) -> None:
+    seed(session)
+    details = {"timezone": "Europe/Brussels", "origin": "m", "sessions": []}
+    proposal = propose(session, "coach_plan", "Plan : semaine à préciser", details, "coach_plan:m")
+    notify(session, "question", "Semaine", "Quel lundi ?", f"proposal:{proposal}")
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    assert f"proposal:{proposal}" in [q.dedupe_key for q in open_questions(session)]
+
+
 def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Session) -> None:
     """C4 / C18: no tolerance for exams; the displayed start is always the official one."""
     seed(session)
@@ -585,6 +797,35 @@ def test_migrations_0008_0009_round_trip_keeps_user_data(database_url: str) -> N
         with admin.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         admin.dispose()
+
+
+def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases(
+    session: Session,
+) -> None:
+    """A location naming several rooms resolves when each room is an alias of one place; an
+    alias is added without re-sending coordinates and the same place is never created twice."""
+    seed(session)
+    nimy = {"place_id": "nimy", "name": "Plaine de Nimy", "latitude": 50.47, "longitude": 3.96}
+    assert run_operation(ctx(session), "upsert_place", nimy)["ok"]
+    lecture(session, "rooms", at(10, 14), at(10, 16), "Cours")
+    row = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == "rooms")).one()
+    row.location = "NiDeVinci.Vaughan, NiDeVinci.Russel"
+    unknown = replan(session, FakeRouting(), NOW, TZ, reason="t")
+    assert "nimy" not in [t["destination"] for t in unknown.summary["travel"]]
+    ok(session, "upsert_place", place_id="nimy", aliases=["NiDeVinci.Vaughan", "NiDeVinci.Russel"])
+    known = replan(session, FakeRouting(), NOW, TZ, reason="t")
+    assert [t["origin"] for t in known.summary["travel"] if t["destination"] == "nimy"] == [
+        "campus"
+    ]
+    for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "aliases": ["NiDeVinci.Vaughan"]}):
+        again = run_operation(
+            ctx(session),
+            "upsert_place",
+            {"place_id": "nimy2", "latitude": 50.47, "longitude": 3.96, **twin},
+        )
+        assert not again["ok"] and "lieu déjà connu : nimy" in again["error"]
+    place = session.get(PlaceRow, "nimy")
+    assert place is not None and (place.name, place.latitude) == ("Plaine de Nimy", 50.47)
 
 
 def test_published_calendar_matches_the_validated_day(session: Session) -> None:

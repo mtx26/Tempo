@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
+from tempo.assistant.catalog import OpContext, pending_question, run_operation
 from tempo.config import Settings
 from tempo.db.models import ActivityRow, AvailabilityRow, Base, NotificationRow, PlaceRow
 from tempo.db.store import set_setting
@@ -44,9 +45,7 @@ def import_plan(
     sessions: sessionmaker[Session], data: bytes, origin: str, today: date = TODAY
 ) -> object:
     with sessions() as s:
-        report = apply_weekly_plan(
-            s, parse_plan_docx(data, today), tz=TZ, today=today, origin=origin
-        )
+        report = apply_weekly_plan(s, parse_plan_docx(data), tz=TZ, today=today, origin=origin)
         s.commit()
         return report
 
@@ -181,6 +180,38 @@ def test_coach_email_with_docx_attachment(sessions: sessionmaker[Session]) -> No
     training_mail_job(sessions, _Mail([broken]), now, TZ, None)
     with sessions() as s:
         assert any(n.kind == "coach_plan_unreadable" for n in s.scalars(select(NotificationRow)))
+
+
+def test_plan_with_an_unclear_week_waits_for_the_users_answer(
+    sessions: sessionmaker[Session],
+) -> None:
+    """No import is lost on an unclear week: the plan waits as a proposal, its question is
+    asked at the next exchange, and the answer (a day of the week) imports it."""
+    message = MailMessage(
+        "<unclear@coach>",
+        "coach@club.be",
+        "plan",
+        "",
+        (("Plan.docx", plan_docx(week_range="Programme de la semaine")),),
+    )
+    now = datetime(2026, 11, 20, 8, tzinfo=UTC)
+    stats = training_mail_job(sessions, _Mail([message]), now, TZ, None)
+    assert stats["proposals"] == 1 and stats["trainings"] == 0 and not rows(sessions)
+    with sessions() as s:
+        context = OpContext(session=s, now=now, tz=TZ, actor="test", routing=FakeRouting())
+        waiting = pending_question(s)
+        assert waiting is not None and "Plan.docx" in waiting["question"]
+        code = waiting["question"].rsplit("proposition ", 1)[1][:8]
+        answered = run_operation(
+            context,
+            "decide_proposal",
+            {"proposal_id": code, "approve": True, "week_start": "2026-11-25"},
+        )
+        assert answered["ok"], answered
+        s.commit()
+        assert pending_question(s) is None
+    days = sorted(r.preferred_day for r in rows(sessions) if r.preferred_day)
+    assert days == [date(2026, 11, 25), date(2026, 11, 27), date(2026, 11, 29)]
 
 
 class _Mail:

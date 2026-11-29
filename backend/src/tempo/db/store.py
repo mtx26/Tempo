@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, and_, delete, or_, select
+from sqlalchemy import ColumnElement, and_, case, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -197,8 +197,9 @@ def notify(
     *,
     due_at: datetime | None = None,
 ) -> None:
-    """Insert a notification once per ``dedupe_key`` (repeated issues do not spam). A
-    question raised again while it was resolved is open again (never silently dropped)."""
+    """One notification per ``dedupe_key``: a point raised again keeps its text current without
+    being delivered twice; once resolved, it opens again and is delivered anew (never
+    silently dropped)."""
     stmt = insert(NotificationRow).values(
         id=uuid.uuid4(),
         kind=kind,
@@ -208,15 +209,41 @@ def notify(
         created_at=datetime.now(UTC),
         due_at=due_at,
     )
-    if kind == "question":
-        session.execute(
-            stmt.on_conflict_do_update(
-                index_elements=["dedupe_key"],
-                set_={"resolved_at": None, "due_at": stmt.excluded.due_at},
-            )
+    reopened = NotificationRow.resolved_at.is_not(None)
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["dedupe_key"],
+            set_={
+                "title": stmt.excluded.title,
+                "message": stmt.excluded.message,
+                "due_at": stmt.excluded.due_at,
+                "resolved_at": None,
+                "created_at": case(
+                    (reopened, stmt.excluded.created_at), else_=NotificationRow.created_at
+                ),
+                "acknowledged_at": case((reopened, None), else_=NotificationRow.acknowledged_at),
+            },
         )
-    else:
-        session.execute(stmt.on_conflict_do_nothing(index_elements=["dedupe_key"]))
+    )
+
+
+def resolve_absent(
+    session: Session, kinds: tuple[str, ...], raised: set[str], now: datetime
+) -> None:
+    """Points of ``kinds`` the latest computation no longer raises are resolved. Questions
+    asked in the conversation (``ask:``) or waiting for a proposal (``proposal:``) are
+    resolved by the conversation or the decision itself."""
+    for row in session.scalars(
+        select(NotificationRow).where(
+            NotificationRow.resolved_at.is_(None),
+            NotificationRow.kind.in_(kinds),
+            ~NotificationRow.dedupe_key.startswith("ask:"),
+            ~NotificationRow.dedupe_key.startswith("proposal:"),
+        )
+    ):
+        if row.dedupe_key not in raised:
+            row.resolved_at = now
+            row.acknowledged_at = row.acknowledged_at or now
 
 
 def open_questions(session: Session) -> list[NotificationRow]:

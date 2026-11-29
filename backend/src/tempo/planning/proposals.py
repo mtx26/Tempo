@@ -7,14 +7,23 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from tempo.ai.apply import apply_result, result_from_json
 from tempo.const import CONVERSATION_DRAFT_KIND
-from tempo.db.models import ActivityRow, ProposalRow, ScheduleVersion, StudyBlockRow
+from tempo.db.models import (
+    ActivityRow,
+    NotificationRow,
+    ProposalRow,
+    ScheduleVersion,
+    StudyBlockRow,
+)
 from tempo.db.store import active_version, audit, notify, proposal_revision, request_replan
 from tempo.domain.ops import DomainError
 from tempo.planning.service import decline_today, release_block
+from tempo.sync.coach_import import apply_weekly_plan
+from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 
 
 def proposal_out(row: ProposalRow) -> dict[str, Any]:
@@ -123,11 +132,25 @@ def _apply_move_block(session: Session, row: ProposalRow) -> None:
     )
 
 
+def _apply_coach_plan(session: Session, row: ProposalRow) -> None:
+    """A coach plan whose week the document left unclear, dated by the user's answer."""
+    if "week_start" not in row.details:
+        raise DomainError("semaine du plan inconnue : donnez un jour de cette semaine (week_start)")
+    tz = ZoneInfo(row.details["timezone"])
+    plan = WeeklyPlan(
+        date.fromisoformat(row.details["week_start"]),
+        [PlanSession(**item) for item in row.details["sessions"]],
+    )
+    today = (row.decided_at or datetime.now(UTC)).astimezone(tz).date()
+    apply_weekly_plan(session, plan, tz=tz, today=today, origin=row.details["origin"])
+
+
 PROPOSAL_HANDLERS: dict[str, Callable[[Session, ProposalRow], None]] = {
     "unlock_block": _apply_unlock,
     "unlock_activity": _apply_unlock_activity,
     "training_import": _apply_training_import,
     "coach_plan_change": _apply_coach_change,
+    "coach_plan": _apply_coach_plan,
     "move_activity": _apply_move_activity,
     "move_block": _apply_move_block,
 }
@@ -180,6 +203,14 @@ def decide(
     if approve and draft:
         raise DomainError("ce brouillon attend une précision avant de pouvoir être confirmé")
     row.status, row.decided_at = ("approved" if approve else "rejected"), now
+    session.execute(  # the question that waited for this decision is answered
+        update(NotificationRow)
+        .where(
+            NotificationRow.dedupe_key == f"proposal:{row.id}",
+            NotificationRow.resolved_at.is_(None),
+        )
+        .values(resolved_at=now)
+    )
     if not approve and row.kind in ("move_activity", "move_block"):
         # Declined same-day move: the item is not re-placed today (from tomorrow onward).
         ref = (

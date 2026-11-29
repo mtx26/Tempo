@@ -1,10 +1,12 @@
 """Named places and exact alias resolution of free-text locations (e.g. iCal LOCATION).
 
 Resolution is deliberately exact (case- and whitespace-insensitive): an unknown text returns
-``None`` so the caller asks the user, instead of guessing a place.
+``None`` so the caller asks the user, instead of guessing a place. A location listing
+several rooms (``"A.1, A.2"``) names a place when every room does, the same one.
 """
 
 import math
+import re
 from dataclasses import dataclass, field
 
 EARTH_RADIUS_M = 6_371_008.8
@@ -36,6 +38,10 @@ class Place:
     id: str
     name: str
     coordinates: Coordinates
+
+
+_ROOMS = re.compile(r"[,;\n]")
+"""Separators of a list of rooms in one location text."""
 
 
 def _normalise(text: str) -> str:
@@ -71,4 +77,11 @@ class PlaceDirectory:
         return matches[0] if len(matches) == 1 else None
 
     def matches(self, text: str | None) -> tuple[Place, ...]:
-        return () if not text else tuple(self._by_alias.get(_normalise(text), ()))
+        if not text:
+            return ()
+        if (exact := self._by_alias.get(_normalise(text))) is not None:
+            return tuple(exact)
+        rooms = [self._by_alias.get(_normalise(r), []) for r in _ROOMS.split(text) if r.strip()]
+        if len(rooms) < 2 or not all(len(places) == 1 for places in rooms):
+            return ()  # a single unknown text, or an unknown room: asked, never guessed
+        return tuple(dict.fromkeys(places[0] for places in rooms))

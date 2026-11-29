@@ -85,6 +85,11 @@ clarification. Une autre demande ne reprend aucune demande en attente. Pour un n
 clarify_request est obligatoire : une question en texte libre ne suspend rien. Ces deux outils \
 sont terminaux et doivent être appelés seuls dans une réponse du modèle. N'annonce jamais \
 une opération préparée comme appliquée. Tempo ajoute les questions du planning si nécessaire.
+- Consultation, simulation ou changement : une question (quoi, quand, pourquoi) se répond \
+avec les outils de lecture sans rien modifier ; « et si » se simule (plan_now dry_run, \
+preview_plan_changes) ; seule une demande de changement modifie. Pour un résultat inattendu \
+(trajet absent, élément non planifié), donne d'abord la cause fournie par les outils \
+(no_journey, explain_plan), puis une correction éventuelle.
 - Ponctuel ou permanent : déduis la durée voulue du contexte quand elle est claire (« cette \
 semaine », « demain » = temporaire ; « toujours », « désormais » = permanent), sinon demande. \
 Temporaire : lieu prévu, point d'accès pour une période, exceptions de disponibilité datées, \
@@ -106,10 +111,11 @@ restantes sont retirées).
 planifié après une échéance sans son accord : si du travail ne tient pas, présente les \
 alternatives simulées (propose_alternatives) et n'applique que celle qu'il choisit.
 - Récupération d'entraînement (rest_days) seulement si le coach ou l'utilisateur l'a dite.
-- Appelle get_context pour la date et l'heure. Interprète les dates relatives dans le fuseau \
-indiqué. Recherche les éléments existants (list_activities, list_tasks, get_schedule) avant de \
-les modifier ; une référence comme « le », « ce rendez-vous » renvoie à la conversation \
-récente.
+- Chaque message commence par la date et l'heure locales actuelles avec leur décalage : les \
+dates relatives et le présent (« je pars courir » : maintenant) s'en déduisent ; une heure \
+sans décalage est locale. Recherche les éléments existants (list_activities, list_tasks, \
+get_schedule) avant de les modifier ; une référence comme « le », « ce rendez-vous » \
+renvoie à la conversation récente.
 - Les trajets ne sont automatiques que pour les cours : si le choix reste inconnu pour un \
 autre événement, demande si Tempo doit planifier le trajet (create_event remote). \
 Si la personne dit de ne pas noter le trajet, utilise remote=true. Le nom d'un village suffit \
@@ -418,67 +424,20 @@ class ToolLoopAssistant:
             raise OpError(outcome["error"])
         preview = outcome["result"]
         proposal = stage_plan_changes(ctx, batch, preview, draft)
-        diff = preview.get("diff") or {}
-        effects = []
-        for simulated in preview["simulated_operations"]:
-            result = simulated["preview_result"]
-            entity, label = _subject(result)
-            operation = simulated["name"]
-            action = {
-                "cancel_event": "Annuler",
-                "create_event": "Ajouter l'activité",
-                "update_event": "Modifier l'activité",
-                "create_task": "Ajouter la tâche",
-                "update_task": "Modifier la tâche",
-                "set_weekly_availability": "Remplacer les disponibilités hebdomadaires",
-                "set_category_windows": "Remplacer les créneaux de la catégorie",
-            }.get(operation, operation.replace("_", " "))
-            if label:
-                action += f" « {label} »"
-            if (
-                minutes := entity.get("duration_minutes", entity.get("estimated_minutes"))
-            ) is not None:
-                action += f" ({minutes} min)"
-            if (start := entity.get("planned_start") or entity.get("window_start")) is not None:
-                at = datetime.fromisoformat(start).astimezone(ctx.tz)
-                action += f" le {at:%d/%m}"
-                if entity.get("scheduling") == "fixed" and (end := entity.get("window_end")):
-                    finish = datetime.fromisoformat(end).astimezone(ctx.tz)
-                    action += f" de {at:%H:%M} à {finish:%H:%M}"
-                    if finish.date() != at.date():
-                        action += f" le {finish:%d/%m}"
-                    if entity.get("all_day"):
-                        action += " (journée entière)"
-                else:
-                    action += f" à {at:%H:%M}"
-            if target := entity.get("target_date"):
-                action += f", échéance le {target}"
-            if "windows" in result:
-                action += f" ({result['windows']} créneau(x))"
-            effects.append(action)
-            if operation == "create_event" and entity.get("remote"):
-                effects.append(f"Aucun trajet ajouté pour « {label} »")
+        effects = [
+            line
+            for simulated in preview["simulated_operations"]
+            for line in _effect(simulated["name"], simulated["preview_result"], ctx.tz)
+        ]
         for kept in preview["kept_activities"]:
             at = datetime.fromisoformat(kept["planned_start"]).astimezone(ctx.tz)
             effects.append(f"Conserver « {kept['title']} » le {at:%d/%m à %H:%M}")
-        if preview.get("conflicts"):
-            effects.append(f"{len(preview['conflicts'])} chevauchement(s) dans le planning")
-        if not effects:
-            effects.append("Recalcul du planning")
-        status = (
-            f"{diff.get('added_blocks', 0)} séance(s) ajoutée(s), "
-            f"{diff.get('removed_blocks', 0)} retirée(s), "
-            f"{diff.get('moved_blocks', 0)} déplacée(s). "
-            f"{len(diff.get('moved_activities', []) or [])} activité(s) déplacée(s), "
-            f"{len(diff.get('resized_activities', []) or [])} durée(s) modifiée(s). "
-            f"{sum((preview.get('unplanned_minutes') or {}).values())} minutes non planifiées, "
-            f"{len(preview.get('deadline_misses') or [])} échéance(s) manquée(s)."
-        )
-        if preview.get("status") == "partial":
-            status = "Planning partiel. " + status
+        effects += preview.get("changes") or ["Aucun autre changement du planning"]
+        problems = preview.get("new_problems") or []
+        warning = f" Attention : {' ; '.join(problems)}." if problems else ""
         code = str(proposal)[:8]
         return AgentReply(
-            f"Aperçu à confirmer. {'. '.join(effects)}. {status} "
+            f"Aperçu à confirmer. {'. '.join(effects)}.{warning} "
             f"Dites « confirme {code} » ou « refuse {code} ».",
             answer.operations,
             str(proposal),
@@ -521,7 +480,7 @@ class ToolLoopAssistant:
             )
         conversation = self._model.open(
             history,
-            f"[{local.strftime('%A %d/%m/%Y %H:%M')} {ctx.tz}]{note} {text}",
+            f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {text}",
             selected_model(ctx.session, self._default_model),
         )
         operations: list[dict[str, Any]] = []
@@ -612,24 +571,24 @@ class ToolLoopAssistant:
 def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
     fact = {"name": name, "ok": outcome["ok"], "error": outcome.get("error")}
     if not outcome["ok"]:
-        return {**fact, "summary": f"Échec de l'opération {name} : {outcome.get('error')}."}
+        return {**fact, "summary": f"Impossible : {outcome.get('error')}."}
     result = outcome["result"]
     if name == "plan_now":
-        status = result.get("status")
+        changes = ", ".join(result.get("changes") or [])
         if result.get("state") == "rejected":
-            message = "Le nouveau planning a été rejeté. Le planning actif a été conservé."
+            message = "Le nouveau planning a été rejeté ; le planning actif est conservé."
+        elif result.get("status") == "requested":
+            message = "Recalcul du planning en cours."
         elif result.get("published"):
-            message = "Planning partiel appliqué." if status == "partial" else "Planning appliqué."
-        elif status == "requested":
-            message = "Recalcul demandé au worker."
+            message = f"Planning mis à jour : {changes}." if changes else "Planning inchangé."
         else:
-            message = f"Simulation du planning terminée ({status or 'état inconnu'})."
+            message = f"Simulation : {changes}." if changes else "Simulation : rien ne changerait."
+        if problems := result.get("new_problems"):
+            message += f" Attention : {' ; '.join(problems)}."
         return {**fact, "summary": message}
     operation = CATALOG.get(name)
     if operation is not None and operation.mutates:
-        subject = _subject(result)[1]
-        label = f" pour « {subject} »" if subject else ""
-        return {**fact, "summary": f"Opération {name} effectuée{label}."}
+        return {**fact, "summary": "Fait : " + ". ".join(_effect(name, result, tz)) + "."}
     if name == "search_journey":
         if result.get("status") != "ok":
             return {**fact, "summary": result.get("detail", "Recherche sans résultat.")}
@@ -652,6 +611,70 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
                 lines.append("Exploration des alternatives incomplète.")
         return {**fact, "summary": "\n".join(lines)}
     return fact
+
+
+ACTIONS = {
+    "create_event": "ajout de l'activité",
+    "update_event": "modification de l'activité",
+    "cancel_event": "annulation de",
+    "set_lock": "verrouillage de",
+    "report_activity": "compte rendu de",
+    "confirm_activity": "confirmation de",
+    "create_task": "ajout de la tâche",
+    "update_task": "modification de la tâche",
+    "log_work": "travail enregistré sur",
+    "upsert_place": "enregistrement du lieu",
+    "delete_place": "suppression du lieu",
+    "update_settings": "modification des réglages",
+    "set_class_attendance": "présence au cours",
+    "set_weekly_availability": "remplacement des disponibilités hebdomadaires",
+    "set_category_windows": "remplacement des créneaux de la catégorie",
+    "add_availability_exception": "ajout d'une exception de disponibilité",
+    "delete_availability_exception": "retrait d'une exception de disponibilité",
+    "set_planned_location": "lieu prévu",
+    "clear_planned_location": "retrait du lieu prévu",
+    "set_temporary_access": "accès temporaire",
+    "clear_temporary_access": "retrait de l'accès temporaire",
+    "set_residence_alternation": "alternance de résidence",
+    "set_residence_switch": "heure de changement de résidence",
+    "clear_residence_alternation": "retrait de l'alternance de résidence",
+    "create_reminder": "ajout du rappel",
+    "cancel_reminder": "annulation du rappel",
+    "set_exam": "statut d'examen",
+    "acknowledge_notification": "notification lue",
+    "decide_proposal": "décision sur la proposition",
+}
+"""Operations in the user's words (never the tool name)."""
+
+
+def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
+    """One change in words: what, on which item, with its duration and time."""
+    entity, label = _subject(result)
+    action = ACTIONS.get(name, "modification")
+    if label:
+        action += f" « {label} »"
+    if (minutes := entity.get("duration_minutes", entity.get("estimated_minutes"))) is not None:
+        action += f" ({minutes} min)"
+    if (start := entity.get("planned_start") or entity.get("window_start")) is not None:
+        at = datetime.fromisoformat(start).astimezone(tz)
+        action += f" le {at:%d/%m}"
+        if entity.get("scheduling") == "fixed" and (end := entity.get("window_end")):
+            finish = datetime.fromisoformat(end).astimezone(tz)
+            action += f" de {at:%H:%M} à {finish:%H:%M}"
+            if finish.date() != at.date():
+                action += f" le {finish:%d/%m}"
+            if entity.get("all_day"):
+                action += " (journée entière)"
+        else:
+            action += f" à {at:%H:%M}"
+    if target := entity.get("target_date"):
+        action += f", échéance le {target}"
+    if "windows" in result:
+        action += f" ({result['windows']} créneau(x))"
+    lines = [action[0].upper() + action[1:]]
+    if name == "create_event" and entity.get("remote"):
+        lines.append(f"Aucun trajet ajouté pour « {label} »")
+    return lines
 
 
 def _subject(result: dict[str, Any]) -> tuple[dict[str, Any], str | None]:

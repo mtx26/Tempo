@@ -17,7 +17,7 @@ import logging
 import re
 import ssl
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from email.policy import default as default_policy
@@ -33,7 +33,7 @@ from tempo.ai.llm import Interpreter
 from tempo.ai.text_parser import ParseResult, parse_text
 from tempo.db.store import get_setting, notify, propose, request_replan, set_setting
 from tempo.sync.coach_import import apply_weekly_plan
-from tempo.sync.coach_plan import MAX_DOCX_BYTES, PlanFormatError, parse_plan_docx
+from tempo.sync.coach_plan import MAX_DOCX_BYTES, PlanFormatError, WeeklyPlan, parse_plan_docx
 
 logger = logging.getLogger(__name__)
 MAX_MESSAGES = 200
@@ -269,7 +269,7 @@ def _import_one(
 ) -> None:
     for name, content in message.attachments:
         try:
-            plan = parse_plan_docx(content, today)
+            plan = parse_plan_docx(content)
         except PlanFormatError as exc:
             notify(
                 session,
@@ -278,6 +278,10 @@ def _import_one(
                 f"La pièce jointe « {name} » n'a pas pu être lue : {exc}. Rien n'a été importé.",
                 f"coach_plan_unreadable:{message.digest}:{name}",
             )
+            continue
+        if plan.monday is None:
+            _ask_week(session, message, name, plan, tz)
+            stats["proposals"] += 1
             continue
         report = apply_weekly_plan(session, plan, tz=tz, today=today, origin=message.digest)
         stats["trainings"] += len(report.created) + len(report.updated)
@@ -331,6 +335,34 @@ def _import_one(
         "Format attendu : « mercredi 16/12 18h30 : fractionné 60 min @club - contenu ».",
         f"training_unparsed:{message.digest}",
     )
+
+
+def _ask_week(
+    session: Session, message: MailMessage, name: str, plan: WeeklyPlan, tz: ZoneInfo
+) -> None:
+    """A plan whose week is unclear waits as a proposal with its sessions; its question is asked
+    at the next exchange, and the answer (a day of that week) imports it without the e-mail
+    being sent again."""
+    proposal = propose(
+        session,
+        "coach_plan",
+        f"Plan d'entraînement « {name} » : semaine à préciser",
+        {
+            "timezone": str(tz),
+            "origin": message.digest,
+            "sessions": [asdict(item) for item in plan.sessions],
+        },
+        f"coach_plan:{message.digest}:{name}",
+    )
+    if proposal is not None:
+        notify(
+            session,
+            "question",
+            "Semaine d'un plan d'entraînement",
+            f"Le plan « {name} » reçu par e-mail ne dit pas clairement sa semaine : quel est le "
+            f"lundi de cette semaine ? (proposition {str(proposal)[:8]})",
+            f"proposal:{proposal}",
+        )
 
 
 def _propose(

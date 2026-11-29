@@ -89,6 +89,7 @@ from tempo.domain.ops import (
     expand_series,
     record_work,
     remaining_minutes,
+    renew_period,
     sync_task_session,
     update_series,
 )
@@ -100,7 +101,13 @@ from tempo.planning.service import (
     release_block,
     replan,
 )
-from tempo.planning.views import last_planned_place, schedule_items, summary
+from tempo.planning.views import (
+    describe_changes,
+    last_planned_place,
+    no_journey,
+    schedule_items,
+    summary,
+)
 from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences, TrainingPreferences
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
@@ -241,15 +248,20 @@ def _range(ctx: OpContext, body: RangeIn) -> tuple[datetime, datetime]:
 @operation(
     "get_schedule",
     "Published plan over a range: university classes (fixed), personal events, trainings, "
-    "races, task sessions, study blocks and journeys, sorted by start.",
+    "races, task sessions, study blocks and journeys, sorted by start. An item reached "
+    "without journey says why (no_journey): explain that cause before any correction.",
     RangeIn,
     mutates=False,
 )
 def get_schedule(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
     items = schedule_items(ctx.session, *_range(ctx, body), as_of=ctx.now)
+    version = active_version(ctx.session)
+    reasons = {} if version is None else version.summary.get("no_journey", {})
     for item in items:
         if item["type"] == "travel":
             item["travel_details"] = describe_travel(item, ctx.tz)
+        elif item["type"] != "study" and (why := no_journey(item, reasons)):
+            item["no_journey"] = why
     return {"items": items}
 
 
@@ -269,7 +281,10 @@ class ActivitiesIn(Strict):
     end: datetime | None = None
     kind: Literal["personal", "training", "race", "task"] | None = None
     text: str | None = Field(default=None, max_length=200, description="Title contains")
-    include_inactive: bool = False
+    include_inactive: bool = Field(
+        default=False,
+        description="Also cancelled, done or missed activities (to consult, restore or reuse one)",
+    )
 
 
 def activity_out(row: ActivityRow) -> dict[str, Any]:
@@ -341,6 +356,7 @@ def task_out(row: StudyTaskRow) -> dict[str, Any]:
         "place_id": row.place_id,
         "notes": row.notes,
         "archived": row.archived,
+        "per": row.period,
         "plannable": row.effort_minutes is not None,
     }
 
@@ -484,7 +500,8 @@ def _minutes_text(value: int) -> str:
 
 @operation(
     "get_rules",
-    "Availability rules (weekly study windows), category windows of flexible activities, "
+    "Availability rules (weekly study windows, else the activity hours: study_availability), "
+    "category windows of flexible activities, "
     "dated exceptions (general or per category), planned locations (where the user will be), "
     "residence change times, permanent and temporary preferences, reminder settings.",
     NoInput,
@@ -499,15 +516,17 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         .where(AvailabilityExceptionRow.day >= ctx.now.astimezone(ctx.tz).date())
         .order_by(AvailabilityExceptionRow.day)
     )
+    weekly = [
+        {
+            "weekday": w.weekday,
+            "start": _minutes_text(w.start_minute),
+            "end": _minutes_text(w.end_minute),
+        }
+        for w in windows
+    ]
     return {
-        "weekly_windows": [
-            {
-                "weekday": w.weekday,
-                "start": _minutes_text(w.start_minute),
-                "end": _minutes_text(w.end_minute),
-            }
-            for w in windows
-        ],
+        "weekly_windows": weekly,
+        "study_availability": "weekly_windows" if weekly else "activity_hours",
         "exceptions": [
             {
                 "id": str(e.id),
@@ -943,6 +962,11 @@ class EventUpdateIn(Strict):
     priority: int | None = Field(default=None, ge=1, le=3)
     indoor: bool | None = None
     rest_days: int | None = Field(default=None, ge=0, le=7)
+    restore: bool = Field(
+        default=False,
+        description="Reactivate this cancelled activity with its content, with the other changes "
+        "given here (e.g. a shorter duration, another day)",
+    )
     notes: str | None = Field(default=None, max_length=5000)
 
 
@@ -955,7 +979,7 @@ def _activity(ctx: OpContext, activity_id: str) -> ActivityRow:
 
 def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
     changed: list[str] = []
-    if row.latest_end_at <= ctx.now:
+    if row.latest_end_at <= ctx.now and not body.restore:
         raise OpError("activité terminée : plus modifiable (déclarez-la avec report_activity)")
     if row.kind == "race" and body.scheduling == "flexible":
         raise OpError("une compétition est toujours fixe")
@@ -1017,6 +1041,8 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         changed.append("window")
     if row.latest_end_at <= row.earliest_start_at:
         raise OpError("horaire incohérent")
+    if row.latest_end_at <= ctx.now:
+        raise OpError("horaire déjà passé : donnez un jour ou une fenêtre à venir")
     row.user_modified = True
     return changed
 
@@ -1045,15 +1071,22 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
     "update_event",
     "Modify or move an activity (personal event, training, task session). For a recurring "
     "event choose scope occurrence / following / series. Moving a training changes only its "
-    "day/time, never its prescribed content. Races are fixed.",
+    "day/time, never its prescribed content. Races are fixed. A cancelled activity is restored "
+    "(restore) rather than recreated, so its content is kept.",
     EventUpdateIn,
     mutates=True,
     replan=True,
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
-    if row.status not in ("active", "to_confirm"):
-        raise OpError(f"activité {row.status} : non modifiable")
+    if body.restore and row.status == "cancelled":
+        row.status = "active" if row.duration_minutes is not None else "to_confirm"
+        if row.series_id is not None:
+            edit_occurrence(ctx.session, row)  # no longer a cancelled occurrence
+    elif row.status not in ("active", "to_confirm") or body.restore:
+        raise OpError(
+            f"activité {row.status} : non modifiable (seule une activité annulée se restaure)"
+        )
     if row.series_id is None or body.scope == "occurrence":
         changed = _apply_event_changes(ctx, row, body)
         if row.series_id is not None:
@@ -1260,7 +1293,12 @@ def confirm_activity(ctx: OpContext, body: ConfirmIn) -> dict[str, Any]:
 
 
 class TaskIn(Strict):
-    title: str = Field(min_length=1, max_length=200, description="Study subject or task title")
+    title: str = Field(
+        default="Étude",
+        min_length=1,
+        max_length=200,
+        description="Study subject or task title (omitted: study without subject)",
+    )
     kind: Literal["study", "personal"] = "study"
     estimated_minutes: int | None = Field(
         default=None, gt=0, le=100_000, description="Unknown: omit"
@@ -1280,11 +1318,17 @@ class TaskIn(Strict):
     )
     place_id: str | None = None
     notes: str = Field(default="", max_length=5000)
+    per: Literal["day", "week", "month"] | None = Field(
+        default=None,
+        description="Recurring goal: estimated_minutes per day, week or month, renewed every "
+        "period and spread over it (e.g. 8 h per week); no target_date",
+    )
 
 
 @operation(
     "create_task",
-    "Create a task or a study volume (e.g. 15 h of physics before Friday). Deadlines are soft "
+    "Create a task, a study volume (e.g. 15 h of physics before Friday) or a recurring goal "
+    "(per, e.g. 8 h per week). Deadlines are soft "
     "unless the user explicitly says strict; no work is planned after either without the "
     "user's approval. Without an estimated duration the task is kept but not planned. A "
     "non-splittable task is one session; a splittable task with a place gets several "
@@ -1297,6 +1341,8 @@ def create_task(ctx: OpContext, body: TaskIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
     if body.target_date is not None and body.target_date < ctx.now.astimezone(ctx.tz).date():
         raise OpError("échéance déjà passée")
+    if body.per is not None and body.target_date is not None:
+        raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
     row = StudyTaskRow(
         subject=body.title,
         kind=body.kind,
@@ -1307,9 +1353,11 @@ def create_task(ctx: OpContext, body: TaskIn) -> dict[str, Any]:
         splittable=body.splittable,
         place_id=body.place_id,
         notes=body.notes,
+        period=body.per,
     )
     ctx.session.add(row)
     ctx.session.flush()
+    renew_period(ctx.session, row, ctx.now, ctx.tz)
     sync_task_session(ctx.session, row, ctx.now, ctx.tz)
     return {"task": task_out(row)}
 
@@ -1427,9 +1475,15 @@ def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
 
 class PlaceIn(Strict):
     place_id: str = Field(pattern=r"^[a-z0-9_]{1,50}$")
-    name: str = Field(min_length=1, max_length=200)
-    latitude: float = Field(ge=-90, le=90)
-    longitude: float = Field(ge=-180, le=180)
+    name: str | None = Field(
+        default=None, min_length=1, max_length=200, description="Required for a new place"
+    )
+    latitude: float | None = Field(
+        default=None, ge=-90, le=90, description="Required for a new place; omitted = unchanged"
+    )
+    longitude: float | None = Field(
+        default=None, ge=-180, le=180, description="Required for a new place; omitted = unchanged"
+    )
     motis_stop_id: str | None = Field(
         default=None,
         min_length=1,
@@ -1437,7 +1491,11 @@ class PlaceIn(Strict):
         description="Copy only the MOTIS stop ID from the geocoder result confirmed by the user",
     )
     aliases: list[str] | None = Field(
-        default=None, max_length=50, description="Full alias list; omitted = keep the current ones"
+        default=None,
+        max_length=50,
+        description="Full alias list (list_places gives the current ones); omitted = keep "
+        "them. A location listing several rooms resolves when each room is an alias: give each "
+        "room separately",
     )
     access_place_id: str | None = Field(
         default=None,
@@ -1455,19 +1513,27 @@ class PlaceIn(Strict):
 @operation(
     "upsert_place",
     "Create or update a known place with coordinates the user gave or confirmed from "
-    "find_address (never guessed) and "
-    "aliases (e.g. iCal location texts).",
+    "find_address (never guessed) and aliases (e.g. iCal location texts). To name an existing "
+    "place differently, add an alias: a second place at the same spot is refused.",
     PlaceIn,
     mutates=True,
     replan=True,
 )
 def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
-    row = ctx.session.get(PlaceRow, body.place_id) or PlaceRow(id=body.place_id)
+    row = ctx.session.get(PlaceRow, body.place_id)
+    if row is None:
+        if body.name is None or body.latitude is None or body.longitude is None:
+            raise OpError("nouveau lieu : nom et coordonnées nécessaires")
+        _not_a_duplicate(ctx, body.latitude, body.longitude)
+        row = PlaceRow(id=body.place_id)
+    latitude = row.latitude if body.latitude is None else body.latitude
+    longitude = row.longitude if body.longitude is None else body.longitude
     if "motis_stop_id" in body.model_fields_set:
         row.motis_stop_id = body.motis_stop_id
-    elif (row.latitude, row.longitude) != (body.latitude, body.longitude):
+    elif (row.latitude, row.longitude) != (latitude, longitude):
         row.motis_stop_id = None
-    row.name, row.latitude, row.longitude = body.name, body.latitude, body.longitude
+    row.name = body.name or row.name
+    row.latitude, row.longitude = latitude, longitude
     if body.access_place_id == "":
         if body.access_minutes is not None:
             raise OpError("durée d'accès donnée sans point d'accès")
@@ -1501,6 +1567,21 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
             raise OpError(f"alias « {alias} » déjà utilisé par {existing.place_id}")
         ctx.session.add(PlaceAliasRow(alias=alias, place_id=body.place_id))
     return {"place_id": body.place_id}
+
+
+def _not_a_duplicate(ctx: OpContext, latitude: float, longitude: float) -> None:
+    """A new place must not be a known one under another identifier (same coordinates; two
+    places may share a name): the existing place gets an alias instead."""
+    spot = (round(latitude, 6), round(longitude, 6))
+    same = [
+        p
+        for p in place_directory(ctx.session).places
+        if (round(p.coordinates.lat, 6), round(p.coordinates.lon, 6)) == spot
+    ]
+    if same:
+        raise OpError(
+            f"lieu déjà connu : {same[0].id} ({same[0].name}) ; ajoutez plutôt un alias à ce lieu"
+        )
 
 
 class AddressIn(Strict):
@@ -1808,7 +1889,8 @@ class WeeklyIn(Strict):
 @operation(
     "set_weekly_availability",
     "Replace the permanent weekly study availability (times only: the user studies wherever "
-    "they are). Read get_rules first and resend the full list.",
+    "they are). Optional: without windows, study fits in the activity hours around the "
+    "commitments. Read get_rules first and resend the full list.",
     WeeklyIn,
     mutates=True,
     replan=True,
@@ -2374,6 +2456,11 @@ def cancel_reminder(ctx: OpContext, body: IdIn) -> dict[str, Any]:
 class DecideIn(Strict):
     proposal_id: str
     approve: bool
+    week_start: date | None = Field(
+        default=None,
+        description="Coach plan whose week the document left unclear: a day of that week as "
+        "the user gives it (its Monday is used)",
+    )
 
 
 @operation(
@@ -2394,6 +2481,12 @@ def decide_proposal(ctx: OpContext, body: DecideIn) -> dict[str, Any]:
         if len(matches) != 1:
             raise OpError("code de proposition introuvable ou ambigu")
         code = str(matches[0])
+    if body.week_start is not None:
+        pending = ctx.session.get(ProposalRow, _uuid(code, "proposal"))
+        if pending is None or pending.kind != "coach_plan":
+            raise OpError("week_start ne concerne qu'un plan d'entraînement en attente")
+        monday = body.week_start - timedelta(days=body.week_start.weekday())
+        pending.details = {**pending.details, "week_start": monday.isoformat()}
     applied: list[str] = []
 
     def apply(details: dict[str, Any]) -> None:
@@ -2538,6 +2631,9 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             "violations": plan.get("violations"),
             "conflicts": plan.get("conflicts"),
         }
+        result["changes"], result["new_problems"] = describe_changes(
+            ctx.session, plan.get("diff") or {}, ctx.tz
+        )
     except PlanningNotConfiguredError as exc:
         savepoint.rollback()
         raise OpError(f"planification impossible : {exc}") from exc

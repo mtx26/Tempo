@@ -88,7 +88,7 @@ def test_coach_change_on_protected_session_becomes_a_proposal(
 ) -> None:
     today = date(2026, 11, 20)
     with sessions() as s:
-        apply_weekly_plan(s, parse_plan_docx(plan_docx(), today), tz=TZ, today=today, origin="m1")
+        apply_weekly_plan(s, parse_plan_docx(plan_docx()), tz=TZ, today=today, origin="m1")
         row = s.scalars(select(ActivityRow).where(ActivityRow.duration_minutes == 75)).one()
         row.notes, row.user_modified = "ma version", True
         s.commit()
@@ -96,9 +96,7 @@ def test_coach_change_on_protected_session_becomes_a_proposal(
     week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
     week[THEME][4] = "Endurance fondamentale 1h05'"
     with sessions() as s:
-        apply_weekly_plan(
-            s, parse_plan_docx(plan_docx(week=week), today), tz=TZ, today=today, origin="m2"
-        )
+        apply_weekly_plan(s, parse_plan_docx(plan_docx(week=week)), tz=TZ, today=today, origin="m2")
         s.commit()
         proposal = s.scalars(select(ProposalRow)).one()
         assert proposal.kind == "coach_plan_change"

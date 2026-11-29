@@ -1,5 +1,6 @@
 """Read models for Home Assistant: the merged calendar and the sensor summary."""
 
+import uuid
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -21,6 +22,58 @@ from tempo.db.store import active_version, get_setting, pending_proposals, place
 from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining_minutes
 from tempo.timeutil import utc
+
+
+def describe_changes(
+    session: Session, diff: dict[str, Any], tz: ZoneInfo
+) -> tuple[list[str], list[str]]:
+    """A re-plan in words: its concrete changes (old and new times, zero counts left out),
+    and only the problems it adds, never those the plan already had."""
+    moved = diff.get("moved_activities", [])
+    named = {m["id"] for m in moved} | set(diff.get("new_unplaced_activities", []))
+    late = set(diff.get("new_unplanned", {})) | set(diff.get("new_deadline_misses", []))
+    titles = {
+        str(row.id): row.title
+        for row in session.scalars(
+            select(ActivityRow).where(ActivityRow.id.in_([uuid.UUID(i) for i in named]))
+        )
+    }
+    tasks = {
+        str(row.id): row.subject
+        for row in session.scalars(
+            select(StudyTaskRow).where(StudyTaskRow.id.in_([uuid.UUID(i) for i in late]))
+        )
+    }
+
+    def when(value: str) -> str:
+        return f"{datetime.fromisoformat(value).astimezone(tz):%d/%m à %H:%M}"
+
+    changes = [
+        f"« {titles.get(m['id'], m['id'])} » déplacée du {when(m['from'])} au {when(m['to'])}"
+        for m in moved
+    ]
+    counts = (
+        (diff.get("added_blocks", 0), "séance(s) d'étude ajoutée(s)"),
+        (diff.get("removed_blocks", 0), "séance(s) d'étude retirée(s)"),
+        (diff.get("moved_blocks", 0), "séance(s) d'étude déplacée(s)"),
+        (len(diff.get("resized_activities", [])), "durée(s) d'activité modifiée(s)"),
+    )
+    changes += [f"{count} {label}" for count, label in counts if count]
+    if diff.get("journeys_changed"):
+        changes.append("trajets recalculés")
+    problems = [
+        f"« {tasks.get(task, task)} » : {minutes} min non planifiées"
+        for task, minutes in diff.get("new_unplanned", {}).items()
+    ]
+    problems += [
+        f"échéance de « {tasks.get(task, task)} » non tenue"
+        for task in diff.get("new_deadline_misses", [])
+    ]
+    problems += [
+        f"« {titles.get(ref, ref)} » sans créneau possible"
+        for ref in diff.get("new_unplaced_activities", [])
+    ]
+    return changes, problems + list(diff.get("new_conflicts", []))
 
 
 def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
@@ -219,6 +272,20 @@ def schedule_items(
             )
     items.sort(key=lambda i: utc(datetime.fromisoformat(i["start"])))
     return items
+
+
+def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
+    """Why a class or activity has no journey: its own data, else the planner's decision
+    (``reasons``: the published plan's ``no_journey``)."""
+    if (item.get("attendance") or {}).get("absent"):
+        return "absence déclarée"
+    if item.get("remote"):
+        return "à distance : pas de trajet"
+    if item.get("all_day"):
+        return "journée entière : pas de trajet"
+    if item["type"] != "class" and not item.get("place_id"):
+        return "sans lieu : pas de trajet"
+    return reasons.get(item["id"])
 
 
 def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:

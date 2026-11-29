@@ -70,7 +70,6 @@ class PlanFormatError(ValueError):
 class PlanSession:
     weekday: int
     """0 = Monday: the coach's suggestion, not a commitment."""
-    day: date
     title: str
     notes: str
     duration_minutes: int | None
@@ -82,9 +81,18 @@ class PlanSession:
 
 @dataclass(slots=True)
 class WeeklyPlan:
-    monday: date
-    sunday: date
+    monday: date | None
+    """None: the document does not state its Monday..Sunday week clearly (the user is asked)."""
     sessions: list[PlanSession] = field(default_factory=list)
+
+    @property
+    def sunday(self) -> date:
+        return self.day(6)
+
+    def day(self, weekday: int) -> date:
+        if self.monday is None:
+            raise ValueError("week of the plan unknown")
+        return self.monday + timedelta(days=weekday)
 
 
 def total_duration(text: str) -> int | None:
@@ -113,20 +121,22 @@ def _check_archive(data: bytes) -> None:
         raise PlanFormatError("attachment is not a .docx file") from exc
 
 
-def _week(texts: list[str], today: date) -> tuple[date, date]:
+def _week(texts: list[str]) -> date | None:
+    """Monday of the "<d>[/<m>[/<yyyy>]] au <d>/<m>/<yyyy>" range: six days before its end date,
+    whatever month or year the week starts in. None when no range is found or the range is
+    not Monday..Sunday: the week is then asked to the user."""
     for text in texts:
-        match = _WEEK.search(_plain(text))
-        if match is None:
+        if (match := _WEEK.search(_plain(text))) is None:
             continue
-        year, month = int(match["y2"]), int(match["m2"])
-        end = date(year, month, int(match["d2"]))
-        start_month = int(match["m1"] or month)
-        start_year = int(match["y1"] or (year - 1 if start_month > month else year))
-        start = date(start_year, start_month, int(match["d1"]))
-        if start.weekday() != 0 or (end - start).days != 6:
-            raise PlanFormatError(f"week range {start}..{end} is not Monday..Sunday")
-        return start, end
-    raise PlanFormatError("no '<d> au <d>/<m>/<yyyy>' week range found")
+        monday = date(int(match["y2"]), int(match["m2"]), int(match["d2"])) - timedelta(days=6)
+        start = (
+            int(match["d1"]),
+            int(match["m1"] or monday.month),
+            int(match["y1"] or monday.year),
+        )
+        clear = monday.weekday() == 0 and start == (monday.day, monday.month, monday.year)
+        return monday if clear else None
+    return None
 
 
 def _day_rows(grid: list[list[str]]) -> list[tuple[str, list[str]]]:
@@ -151,7 +161,7 @@ def _duration(entries: list[tuple[str, str]], theme: str) -> int | None:
     return None
 
 
-def parse_plan_docx(data: bytes, today: date) -> WeeklyPlan:
+def parse_plan_docx(data: bytes) -> WeeklyPlan:
     """Parse a coach plan; ANY malformed content raises ``PlanFormatError`` (reported to the
     user as unreadable, never a crash that would silently drop the e-mail)."""
     _check_archive(data)
@@ -160,7 +170,7 @@ def parse_plan_docx(data: bytes, today: date) -> WeeklyPlan:
     except Exception as exc:  # python-docx raises several types for corrupt files
         raise PlanFormatError("unreadable .docx") from exc
     try:
-        return _parse_document(document, today)
+        return _parse_document(document)
     except PlanFormatError:
         raise
     except (ValueError, IndexError, KeyError, AttributeError, TypeError) as exc:
@@ -175,13 +185,13 @@ def _rows(table: Table) -> list[list[str]]:
     return [[cell.text for cell in row.cells][:MAX_COLUMNS] for row in rows]
 
 
-def _parse_document(document: Any, today: date) -> WeeklyPlan:
+def _parse_document(document: Any) -> WeeklyPlan:
     tables = list(document.tables)[:MAX_TABLES]
     grids = [_rows(table) for table in tables]
     texts = [p.text for p in document.paragraphs[:MAX_PARAGRAPHS]]
     for grid in grids:
         texts += [cell for row in grid for cell in row]
-    monday, sunday = _week(texts, today)
+    monday = _week(texts)
     for grid in grids:
         rows = _day_rows(grid)
         if not rows:
@@ -191,7 +201,7 @@ def _parse_document(document: Any, today: date) -> WeeklyPlan:
             for weekday, raw in enumerate(days):
                 if value := raw.strip():
                     cells[weekday].append((label, value))
-        plan = WeeklyPlan(monday, sunday)
+        plan = WeeklyPlan(monday)
         order = 0
         for weekday in range(DAY_COLUMNS):
             entries = cells[weekday]
@@ -210,7 +220,6 @@ def _parse_document(document: Any, today: date) -> WeeklyPlan:
             plan.sessions.append(
                 PlanSession(
                     weekday=weekday,
-                    day=monday + timedelta(days=weekday),
                     title=title[:300],
                     notes=body[:10_000],
                     duration_minutes=_duration(entries, theme),

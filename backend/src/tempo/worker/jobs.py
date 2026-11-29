@@ -24,7 +24,7 @@ from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx2
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -237,7 +237,7 @@ def ics_sync(
     with sessions() as session:
         lock_replan(session)
         source = get_or_create_source(session, source_name)
-        run = apply_ics_sync(session, source, imported, window, now=now)
+        run, changes = apply_ics_sync(session, source, imported, window, now=now)
         counts = {
             "added": run.added,
             "removed": run.removed,
@@ -255,23 +255,14 @@ def ics_sync(
                 f"ics_suspect:{now.date()}",
             )
         elif changed:
-            near = session.scalar(
-                select(func.count())
-                .select_from(FixedEventRow)
-                .where(
-                    FixedEventRow.updated_at == now,
-                    FixedEventRow.start_at >= now,
-                    FixedEventRow.start_at <= now + NEAR_TERM_CHANGE,
-                )
-            )
-            if near:
+            soon = [line for c in changes if (line := _ics_change(c, now, tz))]
+            if soon:
                 notify(
                     session,
                     "ics_changed",
                     "Horaire universitaire modifié",
-                    f"{run.added} ajout(s), {run.changed} modification(s), {run.removed} "
-                    f"suppression(s). Le planning d'étude est recalculé ; les blocs protégés ne "
-                    "bougent qu'après votre accord.",
+                    " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
+                    "les blocs protégés ne bougent qu'après votre accord.",
                     f"ics_changed:{run.id}",
                 )
             request_replan(session, now)
@@ -286,6 +277,28 @@ def ics_sync(
             )
         session.commit()
         return counts
+
+
+def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
+    """A class change in the coming days, with its old and new values (None: later)."""
+    before, after = change.get("before"), change.get("after")
+    starts = [datetime.fromisoformat(s["start"]) for s in (before, after) if s]
+    if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
+        return None
+
+    def slot(value: dict[str, Any]) -> str:
+        start = datetime.fromisoformat(value["start"]).astimezone(tz)
+        end = datetime.fromisoformat(value["end"]).astimezone(tz)
+        where = f", {value['location']}" if value.get("location") else ""
+        return f"{start:%d/%m %H:%M}-{end:%H:%M}{where}"
+
+    if before is None:
+        return None if after is None else f"« {after['title']} » ajouté : {slot(after)}"
+    if after is None:
+        return f"« {before['title']} » du {slot(before)} supprimé"
+    if after.get("status") == "cancelled":
+        return f"« {after['title']} » du {slot(before)} annulé"
+    return f"« {after['title']} » : {slot(before)} → {slot(after)}"
 
 
 # --- re-planning ---

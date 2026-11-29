@@ -326,6 +326,8 @@ class PlanningOutcome:
     warnings: list[str] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
     deadline_capacity: dict[str, dict[str, Any]] = field(default_factory=dict)
+    study_capacity: dict[str, int] = field(default_factory=dict)
+    no_journey: dict[str, str] = field(default_factory=dict)
     unplanned_minutes: dict[str, int] = field(default_factory=dict)
     hard_deadline_misses: list[str] = field(default_factory=list)
     deadline_misses: list[str] = field(default_factory=list)
@@ -399,6 +401,8 @@ class Outings:
     warnings: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     question_due: dict[str, datetime] = field(default_factory=dict)
+    no_journey: dict[str, str] = field(default_factory=dict)
+    """Upcoming commitments reached without a journey, by ref: why (to explain it)."""
     """When each answer is needed (urgency order of the questions)."""
     uncertain: list[Interval] = field(default_factory=list)
     """Periods around a commitment whose place or origin is unknown: nothing is planned."""
@@ -498,6 +502,15 @@ def route_outings(
             out.uncertain.append(Interval(low, first.start))
         # Already under way: the departure check (worker) handles the current trip.
         start_place = None if utc(first.start) <= now or not start_known else start_base
+        before = start_place
+        for event in outing:
+            if utc(event.start) > now and (before is None or before == event.place):
+                out.no_journey[event.ref] = (
+                    "point de départ inconnu"
+                    if before is None
+                    else f"déjà sur place : {before.name}, lieu de la présence précédente"
+                )
+            before = event.place
         end_place, return_by = (None, None) if stop is None else stop
         plan = plan_day_travel(
             outing,
@@ -534,6 +547,7 @@ def route_outings(
                 route(chain, start_base, start_known, depart_after, stop)
                 chain, start_known, depart_after = [], True, None if stop is None else stop[1]
         if event.place is None:  # unknown place: breaks the chain, nothing guessed
+            out.no_journey[event.ref] = "lieu inconnu : question posée, aucun trajet deviné"
             low = event.start - data.max_journey - data.buffer
             if last is not None:
                 low = max(low, last.end, key=utc)
@@ -1032,6 +1046,7 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         travel=final.travel,
         issues=issues + final.issues,
         warnings=final.warnings,
+        no_journey=final.no_journey,
         unplanned_minutes=dict(result.unplanned_minutes),
         hard_deadline_misses=list(result.hard_deadline_misses),
         deadline_misses=list(result.deadline_misses),
@@ -1052,6 +1067,7 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         )
     _task_sessions(data, outcome)
     _deadline_capacity(data, problem, outcome)
+    _study_capacity(problem, outcome)
     outcome.violations = _validate(data, problem, result, fixed, final, by_id)
     outcome.unconfirmed_journeys = sum(
         1 for b in final.travel if b.status is not TravelStatus.ROUTED
@@ -1252,6 +1268,26 @@ def _task_sessions(data: PlanningInput, outcome: PlanningOutcome) -> None:
             if task_id not in misses:
                 misses.append(task_id)
         outcome.issues.append(f"task {task_id}: strict deadline already passed with work left")
+
+
+def _study_capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
+    """Study time of the horizon, computed, never asked: free once commitments, activities and
+    journeys are placed, what the plan uses of it, and its weekly average."""
+    start, end = problem.horizon.start, problem.horizon.end
+    taken = problem.busy + [a.reserved for a in outcome.activities] + _busy(outcome.travel)
+    free = free_minutes(problem.availability, taken, end, start)
+    blocks = [] if outcome.result is None else outcome.result.blocks
+    planned = sum(
+        int((min(utc(b.end), utc(end)) - max(utc(b.start), utc(start))).total_seconds() // 60)
+        for b in blocks
+        if utc(b.end) > utc(start) and utc(b.start) < utc(end)
+    )
+    days = (utc(end) - utc(start)) / timedelta(days=1)
+    outcome.study_capacity = {
+        "free_minutes": free,
+        "planned_minutes": planned,
+        "weekly_free_minutes": round(free * 7 / days) if days > 0 else 0,
+    }
 
 
 def _deadline_capacity(

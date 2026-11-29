@@ -55,6 +55,20 @@ def _changed_fields(row: FixedEventRow, event: FixedEvent) -> list[str]:
     return [name for name in _FIELDS if getattr(row, name) != incoming[name]]
 
 
+def _snapshot(item: FixedEventRow | FixedEvent) -> dict[str, Any]:
+    """One occurrence as the user knows it (the sync log describes changes with it)."""
+    start, end = (
+        (item.start_at, item.end_at) if isinstance(item, FixedEventRow) else (item.start, item.end)
+    )
+    return {
+        "title": item.summary,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "location": item.location,
+        "status": str(item.status),
+    }
+
+
 def _apply(row: FixedEventRow, event: FixedEvent, now: datetime) -> None:
     row.start_at, row.end_at = event.start, event.end
     row.summary, row.location, row.status = event.summary, event.location, event.status
@@ -89,11 +103,20 @@ class _ChangeLog:
         self.counts = {"added": 0, "removed": 0, "changed": 0, "restored": 0}
         self.changes: list[dict[str, Any]] = []
 
-    def record(self, change: str, key: OccurrenceKey, fields: list[str] | None = None) -> None:
+    def record(
+        self,
+        change: str,
+        key: OccurrenceKey,
+        fields: list[str] | None = None,
+        *,
+        before: dict[str, Any] | None = None,
+        after: dict[str, Any] | None = None,
+    ) -> None:
         self.counts[change] += 1
         entry: dict[str, Any] = {"change": change, "uid": key[0], "recurrence_id": key[1]}
         if fields is not None:
             entry["fields"] = fields
+        entry.update({k: v for k, v in (("before", before), ("after", after)) if v})
         self.changes.append(entry)
 
 
@@ -122,14 +145,15 @@ def _upsert(
                     updated_at=now,
                 )
             )
-            log.record("added", key)
+            log.record("added", key, after=_snapshot(event))
         elif row.deleted_at is not None:
             _apply(row, event, now)
             row.deleted_at = None
-            log.record("restored", key)
+            log.record("restored", key, after=_snapshot(event))
         elif fields := _changed_fields(row, event):
+            before = _snapshot(row)
             _apply(row, event, now)
-            log.record("changed", key, fields)
+            log.record("changed", key, fields, before=before, after=_snapshot(event))
 
 
 def _pair_moves(
@@ -176,8 +200,10 @@ def apply_ics_sync(
     window: Window,
     *,
     now: datetime,
-) -> SyncRun:
-    """Reconcile stored occurrences overlapping ``window`` with ``imported``."""
+) -> tuple[SyncRun, list[dict[str, Any]]]:
+    """Reconcile stored occurrences overlapping ``window`` with ``imported``. Returns the run
+    and its changes with the old and new values (to tell the user; the audit keeps no event
+    text)."""
     session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"ics:{source.id}"))))
     w_start, w_end = window
     rows = session.scalars(
@@ -194,9 +220,10 @@ def apply_ics_sync(
         fields = ["recurrence_id", *_changed_fields(row, event)]
         del stored[(row.uid, row.recurrence_id)]
         row.recurrence_id = event.recurrence_id
+        before = _snapshot(row)
         _apply(row, event, now)
         stored[event.key] = row
-        log.record("changed", event.key, sorted(set(fields)))
+        log.record("changed", event.key, sorted(set(fields)), before=before, after=_snapshot(event))
     _upsert(session, source, stored, incoming, log, now)
 
     to_remove = [
@@ -211,7 +238,7 @@ def apply_ics_sync(
         for key, row in to_remove:
             row.deleted_at = now
             row.updated_at = now
-            log.record("removed", key)
+            log.record("removed", key, before=_snapshot(row))
 
     run = SyncRun(
         source_id=source.id,
@@ -224,7 +251,9 @@ def apply_ics_sync(
     )
     session.add(run)
     session.flush()
-    details: dict[str, Any] = {"source": source.name, **log.counts, "changes": log.changes}
+    private = ("before", "after")
+    changes = [{k: v for k, v in c.items() if k not in private} for c in log.changes]
+    details: dict[str, Any] = {"source": source.name, **log.counts, "changes": changes}
     if suspect:
         details["withheld_removals"] = len(to_remove)
     session.add(
@@ -238,4 +267,4 @@ def apply_ics_sync(
         )
     )
     session.flush()
-    return run
+    return run, log.changes

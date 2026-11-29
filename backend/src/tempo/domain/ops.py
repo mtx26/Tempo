@@ -16,7 +16,7 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -42,7 +42,7 @@ from tempo.db.models import (
     WorkLogRow,
 )
 from tempo.db.store import get_setting
-from tempo.timeutil import end_of_day
+from tempo.timeutil import end_of_day, local_midnight
 
 ACTIVE_STATES = ("active", "to_confirm")
 
@@ -86,7 +86,12 @@ def record_work(
         statement = statement.on_conflict_do_nothing(index_elements=["idempotency_key"])
     inserted = session.execute(statement.returning(WorkLogRow.id)).first() is not None
     task.completed_minutes = _logged(session, task.id)
-    if task.effort_minutes is not None and task.completed_minutes >= task.effort_minutes:
+    renew_period(session, task, now, tz)
+    if (
+        task.period is None
+        and task.effort_minutes is not None
+        and task.completed_minutes >= task.effort_minutes
+    ):
         close_task(session, task, now, tz)
         return inserted
     if task.archived and task.effort_minutes is not None:
@@ -113,11 +118,34 @@ def close_task(session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo
     return len(blocks)
 
 
-def _logged(session: Session, task_id: uuid.UUID) -> int:
-    total = session.scalar(
-        select(func.coalesce(func.sum(WorkLogRow.minutes), 0)).where(WorkLogRow.task_id == task_id)
+def _logged(session: Session, task_id: uuid.UUID, since: datetime | None = None) -> int:
+    query = select(func.coalesce(func.sum(WorkLogRow.minutes), 0)).where(
+        WorkLogRow.task_id == task_id
     )
-    return int(total or 0)
+    if since is not None:
+        query = query.where(WorkLogRow.recorded_at >= since)
+    return int(session.scalar(query) or 0)
+
+
+def current_period(period: str, now: datetime, tz: ZoneInfo) -> tuple[datetime, date]:
+    """Local start and last day of the day, week (Monday..Sunday) or month containing ``now``."""
+    today = now.astimezone(tz).date()
+    if period == "day":
+        first, last = today, today
+    elif period == "week":
+        first = today - timedelta(days=today.weekday())
+        last = first + timedelta(days=6)
+    else:
+        first = today.replace(day=1)
+        last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    return local_midnight(first, tz), last
+
+
+def renew_period(session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo) -> None:
+    """A recurring goal targets its current period and counts only the work done in it."""
+    if task.period is not None:
+        start, task.target_date = current_period(task.period, now, tz)
+        task.completed_minutes = _logged(session, task.id, start)
 
 
 def remaining_minutes(task: StudyTaskRow) -> int | None:
@@ -227,9 +255,10 @@ def sync_task_session(
 
 
 def refresh_task_sessions(session: Session, now: datetime, tz: ZoneInfo) -> None:
-    """Re-derive every task session window from its task (run before each re-plan, so a
-    window computed days ago never silently expires)."""
+    """Re-derive every recurring goal period and task session window from its task (run before
+    each re-plan, so a period or window computed days ago never silently expires)."""
     for task in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False))):
+        renew_period(session, task, now, tz)
         if needs_session(task):
             sync_task_session(session, task, now, tz)
 

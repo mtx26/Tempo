@@ -207,11 +207,11 @@ def test_solre_workday_survives_clarification(
         assert preview["proposal_id"] == draft_id and not preview["changed"], preview
         for label in (
             "Solre-sur-Sambre",
-            "Annuler « Endurance Fondamentale »",
+            "Annulation de « Endurance Fondamentale »",
             "Souper",
             "18:00",
             "Aucun trajet ajouté",
-            "chevauchement",
+            "chevauche",
         ):
             assert label in preview["reply"]
         with sessions() as session:
