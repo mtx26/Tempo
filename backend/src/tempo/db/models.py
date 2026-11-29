@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from tempo.domain.models import EventStatus, TargetKind
+from tempo.transport.places import Coordinates
 
 NAMING = {
     "ix": "ix_%(column_0_label)s",
@@ -223,8 +224,13 @@ class PlaceRow(Base):
     name: Mapped[str] = mapped_column(String(200))
     latitude: Mapped[float]
     longitude: Mapped[float]
+    motis_stop_id: Mapped[str | None] = mapped_column(String(300))
     access_place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
     access_minutes: Mapped[int | None]
+
+    @property
+    def coordinates(self) -> Coordinates:
+        return Coordinates(self.latitude, self.longitude, self.motis_stop_id)
 
 
 class PlaceAliasRow(Base):

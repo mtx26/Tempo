@@ -2,7 +2,8 @@
 that do not need Home Assistant or a real LLM (events, series, tasks, work log, rules,
 stability, proposals, reminders)."""
 
-from datetime import date, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -24,7 +25,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version, propose
 from tempo.planning.service import replan
 from tempo.transport.places import Coordinates
-from tempo.transport.routing import Journey, Leg, RoutingUnavailableError
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.test_engine import FakeRouting
 
@@ -765,17 +766,28 @@ class PagedTimetable:
         leg = Leg("BUS", "a", "b", start, start + trip, start, start + trip, realtime=False)
         return Journey((leg,), start, start + trip, 0, "fake")
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
+        time = request.time
+        arrive_by = request.arrive_by
         if self.fail_after is not None and len(self.calls) >= self.fail_after:
             raise RoutingUnavailableError("MOTIS down")
         self.calls.append((time, arrive_by))
         base = at(8, 6)
         slots = [self._journey(base + timedelta(minutes=15 * i)) for i in range(60)]
+        edge = (
+            datetime.fromtimestamp(int(request.cursor.split("|")[1]), UTC)
+            if request.cursor
+            else time
+        )
         if arrive_by:
-            return [j for j in slots if j.arrival <= time][-3:]
-        return [j for j in slots if j.departure >= time][:3]
+            slots = [j for j in slots if j.arrival <= edge][-3:]
+            cursor = (
+                f"EARLIER|{int(min(j.arrival for j in slots).timestamp()) - 1}" if slots else None
+            )
+            return PlanPage(tuple(slots), cursor=cursor)
+        slots = [j for j in slots if j.departure >= edge][:3]
+        cursor = f"LATER|{int(max(j.departure for j in slots).timestamp()) + 60}" if slots else None
+        return PlanPage(tuple(slots), cursor=cursor)
 
 
 def test_journey_search_explores_several_pages_of_the_range(session: Session) -> None:
@@ -962,6 +974,17 @@ def test_trainings_and_races_are_created_through_the_conversation(session: Sessi
 class TransferTimetable(PagedTimetable):
     """Every 15 min: odd slots are direct (0 transfer, 60 min), even slots faster but with
     2 transfers and 25 min of walking (40 min)."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        page = super().plan(request)
+        return replace(
+            page,
+            itineraries=tuple(
+                j
+                for j in page.itineraries
+                if request.max_transfers is None or j.transfers <= request.max_transfers
+            ),
+        )
 
     def _journey(self, start: datetime) -> Journey:
         index = int((start - at(8, 6)).total_seconds() // 900)
@@ -1158,8 +1181,8 @@ def test_assistant_reads_where_the_user_is_or_will_be(session: Session) -> None:
 
 def test_unreachable_point_is_explained_not_reported_as_a_busy_range(session: Session) -> None:
     class Nothing:
-        def plan(self, *args: object, **kwargs: object) -> list[Journey]:
-            return []
+        def plan(self, request: PlanRequest) -> PlanPage:
+            return PlanPage(tuple([]))
 
     seed(session)
     found = run_operation(
@@ -1170,3 +1193,37 @@ def test_unreachable_point_is_explained_not_reported_as_a_busy_range(session: Se
     assert (
         found["status"] == "no_candidate" and "aucun itinéraire entre ces points" in found["detail"]
     )
+
+
+def test_confirmed_stop_id_reaches_the_routing_provider(session: Session) -> None:
+    seed(session)
+    ok(
+        session,
+        "upsert_place",
+        place_id="rail",
+        name="Rail",
+        latitude=50.8,
+        longitude=4.4,
+        motis_stop_id="sncb_station",
+    )
+    calls: list[Coordinates] = []
+
+    def record(request: PlanRequest) -> PlanPage:
+        calls.append(request.origin)
+        return PlanPage()
+
+    class StopRouting:
+        plan = staticmethod(record)
+
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=StopRouting())
+    search = {
+        "origin": "place:rail",
+        "destination": "place:home",
+        "depart_after": "2026-12-08T10:00",
+    }
+    assert run_operation(ctx, "search_journey", search)["ok"]
+    assert calls[-1] == Coordinates(50.8, 4.4, "sncb_station")
+
+    ok(session, "upsert_place", place_id="rail", name="Rue", latitude=50.9, longitude=4.4)
+    assert run_operation(ctx, "search_journey", search)["ok"]
+    assert calls[-1] == Coordinates(50.9, 4.4)

@@ -20,7 +20,7 @@ from tempo.scheduler.model import PlannedBlock, StudyDemand, TrainingPreferences
 from tempo.timeutil import Interval, utc
 from tempo.transport.location import Alternation, DeclaredStay
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, RoutingUnavailableError
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import TravelStatus
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -43,9 +43,11 @@ class FakeRouting:
         self.minutes = minutes or {}
         self.fail = fail
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
+        origin = request.origin
+        destination = request.destination
+        time = request.time
+        arrive_by = request.arrive_by
         if self.fail:
             raise RoutingUnavailableError("MOTIS down")
         pair = frozenset(
@@ -53,8 +55,20 @@ class FakeRouting:
         )
         trip = timedelta(minutes=self.minutes.get(pair, 30))
         start = time - trip if arrive_by else time
-        leg = Leg("BUS", "a", "b", start, start + trip, start, start + trip, realtime=False)
-        return [Journey((leg,), start, start + trip, 0, "fake")]
+        # A service available continuously around the anchor includes both official
+        # and tolerated times in a single native window.
+        offsets = (
+            range(0, min(15, int(request.window.total_seconds() // 60)) + 1)
+            if request.window
+            else range(1)
+        )
+        trips = []
+        for offset in offsets:
+            dep = start + timedelta(minutes=-offset if arrive_by else offset)
+            arr = dep + trip
+            leg = Leg("BUS", "a", "b", dep, arr, dep, arr, realtime=False)
+            trips.append(Journey((leg,), dep, arr, 0, "fake"))
+        return PlanPage(tuple(trips))
 
 
 # Monday 7 December 2026; residences change every Friday (11, 18...) after the last class.
@@ -240,17 +254,21 @@ class Timetable:
     def __init__(self, departures: list[datetime]) -> None:
         self.departures = departures
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
+        time = request.time
+        arrive_by = request.arrive_by
         trips = []
         for start in self.departures:
             end = start + timedelta(minutes=30)
             leg = Leg("RAIL", "a", "b", start, end, start, end, realtime=False)
             trips.append(Journey((leg,), start, end, 0, "timetable"))
         if arrive_by:
-            return sorted((j for j in trips if j.arrival <= time), key=lambda j: j.arrival)[::-1]
-        return [j for j in trips if j.departure >= time]
+            return PlanPage(
+                tuple(
+                    sorted((j for j in trips if j.arrival <= time), key=lambda j: j.arrival)[::-1]
+                )
+            )
+        return PlanPage(tuple([j for j in trips if j.departure >= time]))
 
 
 def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
@@ -462,7 +480,10 @@ def test_real_itinerary_conflict_is_corrected_without_invalid_plan() -> None:
     )
     check(outcome)
     (placed,) = outcome.activities
-    assert placed.start == at(7, 18, 45)
+    assert placed.start == at(7, 18, 30)
+    incoming = next(b for b in outcome.travel if b.destination == CLUB)
+    assert incoming.journey is not None
+    assert incoming.start == at(7, 17) and incoming.journey.arrival == at(7, 18, 20)
     assert all(b.status is TravelStatus.ROUTED for b in outcome.travel)
     assert outcome.status is OutcomeStatus.COMPLETE
 
@@ -483,7 +504,7 @@ def test_planned_slot_made_infeasible_by_the_itinerary_is_proposed_not_moved() -
     check(outcome)
     (move,) = outcome.pending
     assert move.ref == "activity:t" and move.reason == "itinerary"
-    assert move.to_start is not None and utc(move.to_start) >= utc(at(8, 18, 45))
+    assert move.to_start == at(8, 18, 30)
     assert outcome.activities == [] and outcome.unplaced_activities == []
     assert outcome.status is OutcomeStatus.PENDING_APPROVAL
 

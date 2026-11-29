@@ -170,7 +170,7 @@ supplémentaire.
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts`), publication versionnée (`service.py`), décisions sur propositions (`proposals.py`), vues. |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
-| `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, pagination MOTIS, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning, l'estimation des activités flexibles et le contrôle de départ ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
+| `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, pagination MOTIS, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`), programme du coach `.docx` (`coach_plan.py`, `coach_import.py`), IMAP restreint (`training_mail.py`). |
 | `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, replanification, rappels, contrôle de départ, e-mails, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
 | `../tempo-homeassistant` | Intégration HACS `custom_components/tempo` (dépôt séparé). |
@@ -589,6 +589,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
   (`transport/access.py`, `db.store.access_routing`) interroge MOTIS depuis/vers le point
   d'accès et ajoute une étape `ACCESS` de durée fixe ; il sert à la planification, aux trajets
   du jour, au contrôle de départ (GPS à moins de 300 m du lieu compris) et aux recherches.
+  La disponibilité s'évalue à l'heure de départ pour l'accès initial et à l'heure d'arrivée
+  pour l'accès final. Seuls les régimes compatibles avec la fenêtre du trajet sont explorés.
+  Les durées d'accès réduisent le budget natif et décalent les bornes transmises à MOTIS.
+  Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel.
 - **Résidences** : uniquement l'alternance, toutes à égalité ; plus de réglage
   `home_place_id` ni d'option HA « zone domicile ». Sans résidence, la planification demande où
   l'utilisateur habite.
@@ -621,13 +625,20 @@ Résidences multiples (générique, rien de personnel dans le code) :
   le modèle léger interprète parfois une réponse groupée (« juste ce week-end ») pour deux
   questions à la fois.
 - **Itinéraires irréalistes** rejetés : durée porte-à-porte maximale `max_journey_minutes`
-  (180 par défaut, réglable en conversation), transmise à MOTIS (`maxTravelTime`) et
-  revérifiée accès compris. Toutes les activités situées (cours, rendez-vous, entraînements, compétitions,
+  (180 par défaut, réglable en conversation). MOTIS reçoit `maxTravelTime` et utilise son
+  plafond natif pour les trajets directs. Tempo renseigne `maxDirectTime` si le budget
+  restant est plus court ou si l'utilisateur demande un plafond direct. Tempo revérifie la
+  durée du trajet assemblé avec les accès personnels.
+  Toutes les activités situées (cours, rendez-vous, entraînements, compétitions,
 sessions de tâches situées, études hors base) reçoivent leurs trajets. Un texte de lieu iCal inconnu
 bloque le temps sans trajet et est signalé (ajouter un alias). Coordonnées jamais devinées. Une
 adresse dite par l'utilisateur est cherchée par `find_address` dans le géocodeur local de MOTIS
 (`geocoding: true`, données OpenStreetMap du graphe, rien n'est envoyé ailleurs) ; l'assistant
 relit les correspondances et ne crée le lieu qu'avec celle que l'utilisateur confirme.
+Un résultat STOP transporte son identifiant MOTIS jusqu'au routage. Le géocodeur déduplique
+par identifiant et préserve les gares, quais ou arrêts homonymes distincts. Une destination
+dont l'identifiant est devenu introuvable doit être confirmée à nouveau. Les adresses, le GPS
+et les lieux saisis manuellement restent routés par coordonnées.
 
 ### D08 — Données et moteur de transport
 
@@ -688,11 +699,10 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   au statique à sa prochaine interrogation. Le relais rejette les instantanés incomplets ou différentiels, les
   timestamps incohérents et les retours en arrière. Il retire `start_time` des TEC (décalage
   de 12 h en amont, résolution 50 % → 100 %). [Recommandations GTFS Realtime](https://gtfs.org/documentation/realtime/realtime-best-practices/).
-- Alertes : consultatives, jamais d'exclusion de trajet ; signalées seulement si leur période
-  d'impact chevauche le tronçon ET si leur texte nomme sa ligne ou l'un de ses arrêts (MOTIS
-  attache aux tronçons d'un exploitant ses avis sur tout le réseau ; les avis sans période ne
-  sont jamais signalés) ;
-  annulations et retards viennent des TripUpdates. Un retard réel de +7 min a été observé.
+- MOTIS route en mode `REALTIME` et fournit les heures et quais actualisés. Une réponse
+  contenant un tronçon annulé est une réponse invalide. Les alertes associées par MOTIS sont
+  consultatives et celles dont la période chevauche le tronçon sont signalées. Les avis sans
+  période sont regroupés par exploitant. Les avis ne changent pas le classement.
 - MOTIS national : import 3 min 29 s, 1,8 Go, serveur 0,7–0,9 Go, requête médiane 100–130 ms.
 
 Le pipeline conserve le téléchargement conditionnel et les identifiants des opérateurs.
@@ -716,13 +726,17 @@ Contrat de recherche (`search_journey`) : origine et destination quelconques (`p
 avant, départ après ou plage, par défaut déduites des activités (fin de l'origine, début de la
 destination) ; une borne seule ⇒ fenêtre réglable (`window_minutes`, 2 h par défaut, jusqu'à
 24 h) ; objectif (durée minimale par défaut, arrivée au plus tôt, départ au plus tard) ;
-critères (correspondances, marche) ; nombre d'alternatives (`max_alternatives`, 3 par défaut,
-jusqu'à 10) ; retour facultatif. La pagination s'adapte à la fenêtre (environ une requête par
-demi-heure, de 5 à 20). Statuts : `ok` (meilleur + alternatives, « meilleur parmi les candidats
-explorés », `exploration_incomplete` si une page suivante a échoué), `no_candidate`,
-`origin_unknown`, `place_unknown`, `unavailable`, `error` (panne, jamais présentée comme
-impossibilité). Le temps réel reste distingué en interne (`realtime` par trajet et par
-segment).
+critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`max_alternatives`,
+3 par défaut, jusqu'à 10) ; retour facultatif. MOTIS reçoit la fenêtre utile via
+`searchWindow` et choisit RAPTOR pour couvrir la plage. Les pages suivantes utilisent le
+curseur natif avec les mêmes contraintes. La recherche s'arrête dès que la couverture suffit,
+dans la limite de 20 pages. Les bornes sont vérifiées aux deux extrémités. Un trajet direct
+conserve sa durée MOTIS et peut être placé à l'heure compatible avec l'objectif.
+Le statut `ok` donne le meilleur trajet exploré et ses alternatives. Les indicateurs
+`exploration_incomplete` et `exploration_interrupted` qualifient la recherche. Le statut
+`no_candidate` exige une exploration suffisante. Une recherche sans conclusion est signalée
+par `error`. Le statut `unavailable` indique que le moteur est absent. Les statuts
+`place_unknown` et `origin_unknown` signalent une donnée manquante.
 Toute sélection d'itinéraire passe par `itinerary.find_trips` (MOTIS calcule, Tempo choisit
 selon le contexte) :
 
@@ -731,14 +745,15 @@ selon le contexte) :
 | Aller vers un engagement | départ après l'engagement précédent, arrivée avant le début − marge (10 min) | départ au plus tard |
 | Trajet direct entre deux engagements | départ après le premier, arrivée avant le second − marge | départ au plus tard |
 | Retour à la base (fin de journée ou changement de résidence) | départ après la fin, arrivée avant la sortie suivante du jour (sinon 6 h) | arrivée au plus tôt |
-| Estimation de l'aller d'une activité flexible avant placement | depuis la base autour de l'heure préférée (6 h) ; corrigée ensuite par les trajets réels du plan final | durée minimale |
 | Contrôle de départ | départ maintenant, arrivée avant le début − marge ; sinon au plus tôt | départ au plus tard, puis arrivée au plus tôt |
 | Recherche en conversation | choisies par l'utilisateur (2 h autour d'une borne seule) | choisi par l'utilisateur |
 
 MOTIS, en mode `timetableView=true` par défaut, calcule le départ porte-à-porte à partir
 de l'heure du premier véhicule et de la durée d'accès. Tempo reprend les horaires de
-l'itinéraire, établis avec les marches et les attentes de correspondance. La durée
-porte-à-porte sert au classement et au filtre de durée maximale.
+l'itinéraire, établis avec les marches et les attentes de correspondance. MOTIS applique
+le nombre maximal de correspondances, la marche par étape, la marche directe et les
+paramètres natifs de correspondance et de profil piéton. Tempo contrôle la marche
+cumulée si une limite totale est demandée. Le client demande `detailedLegs=false`.
 [Contrat MOTIS v2.11.4](https://raw.githubusercontent.com/motis-project/motis/refs/tags/v2.11.4/openapi.yaml#L685).
 
 Un bloc de retour confirmé occupe le planning du départ porte-à-porte à l'arrivée. Le temps
@@ -749,14 +764,12 @@ horaires publiés du bloc. Le capteur de prochain départ utilise le même dépa
 
 Tolérance de cours (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en
 conversation) : pour les **cours** seulement, l'utilisateur accepte au plus d'arriver ce nombre
-de minutes après le début et de partir autant avant la fin. C'est une **contrainte souple** :
-les trajets arrivant avant le début officiel (marge comprise) et partant après la fin
-officielle sont cherchés d'abord ; un trajet qui consomme de la tolérance (arrivée après
-« début − marge », départ avant la fin) n'est retenu que s'il économise davantage que sa
-pénalité, `TOLERANCE_PER_MINUTE` (6, `tempo/const.py`) minutes d'attente ou de trajet par
-minute consommée — 8 minutes de tolérance ne servent qu'à éviter près d'une heure d'attente ;
-sans meilleur itinéraire, la tolérance est utilisée, jamais au-delà du maximum. Le trajet
-publié se termine au début officiel, ou après lui seulement de ce qui est réellement consommé.
+de minutes après le début et de partir autant avant la fin. Tempo cherche dans une seule
+fenêtre couvrant les bornes tolérées. Le classement ajoute `TOLERANCE_PER_MINUTE`
+(6, `tempo/const.py`) minutes au coût d'attente ou de trajet par minute d'écart à la fin
+officielle ou au début officiel marge comprise. Les horaires officiels priment à coût égal.
+Le trajet publié se termine au début officiel, ou après lui seulement de ce qui est
+réellement consommé.
 Une présence partielle explicite (« j'arrive à 10 h ») remplace les heures et ne reçoit pas de
 tolérance en plus. Les **examens** et les
 autres engagements gardent leurs heures exactes et toute la marge d'arrivée. La tolérance ne
@@ -769,11 +782,11 @@ d'arrivée et/ou de départ dites par l'utilisateur, dans le cours, sans toléra
 partir à 16h pour un train) ou « complet » (retour à la normale). Le cours iCal lui-même n'est
 jamais modifié ; `get_schedule` montre la présence déclarée sur la séance.
 
-Départage : perturbations sévères datées, puis correspondances. Toutes les alternatives
-acceptables explorées sont conservées sur chaque trajet du planning publié. Aucun trajet ⇒
-`impossible` ; panne ⇒ l'itinéraire du même trajet dans le plan publié est conservé (`stale`,
-non revalidé, rafraîchi automatiquement), sinon `unknown` : le temps est bloqué prudemment, au
-plus la durée de trajet maximale, et le problème signalé. Aucune durée de trajet n'est
+Le nombre de correspondances sert au départage. Les alternatives explorées sont conservées
+sur chaque trajet publié. Une recherche suffisante sans trajet donne `impossible`. Si la
+recherche échoue, le trajet publié encore compatible avec les bornes est repris (`stale`,
+non revalidé, rafraîchi automatiquement). Sans ce trajet, le statut reste `unknown` et le
+temps est bloqué au plus pour la durée de trajet maximale. Aucune durée de trajet n'est
 inventée. Un trajet non confirmé empêche le statut `complete`. Une exécution de planification
 partage un cache : une requête identique n'atteint MOTIS qu'une fois.
 
@@ -802,7 +815,12 @@ Pipeline (`planning/engine.py`, fonction pure) : engagements fixes (cours, exame
 compétitions, activités fixes, verrouillées, en cours, et éléments du jour épinglés) → sorties
 du jour et présence (`route_outings`) → un seul solveur (`scheduler/solver.py`) pour l'étude
 et toutes les activités flexibles → trajets réels du plan final → corrections bornées →
-validateur indépendant (`scheduler/validate.py`) sur le plan final.
+validateur indépendant (`scheduler/validate.py`) sur le plan final. Le solveur place les
+activités flexibles à partir de leurs horaires et contraintes. Le routage privilégie ensuite
+une alternative compatible avec les séances déjà placées. Les corrections s'appuient sur
+les liaisons en conflit et les réservations déjà corrigées sont actualisées à partir du
+nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
+protège le planning jusqu'à une nouvelle recherche.
 
 La demande de recalcul porte une révision. Le service acquitte la révision lue avec
 les entrées dans la transaction qui publie le plan. Un calcul rejeté, une simulation
@@ -1121,7 +1139,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
 | B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
-| B09 Transport | Vérifié | `search_journey` sur un **vrai MOTIS** (Bruxelles et national) : arrivée avant, départ après, plage, aucun candidat (`test_motis_live.py`) ; exploration paginée (jusqu'à 5 requêtes, panne après la première page signalée sans perdre les candidats) ; critères (correspondances, marche) et retour dans la même recherche, testés avec des fournisseurs simulés et exécutés sur le MOTIS national (aller et retour, 5 pages chacun) ; une borne seule reste dans une fenêtre de 2 h. Résultat : « meilleur parmi les candidats explorés ». |
+| B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent les curseurs, les recherches interrompues, les trajets directs et la disponibilité des accès aux deux extrémités. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (priorités seules quand le temps manque, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance ; éléments du jour épinglés, déplacement proposé, créneau réservé, accord ou refus appliqués ; réorganisation du jour sur demande explicite sans second accord (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : itinéraires précédents conservés (`stale`), plan `partial`, rafraîchissement automatique ; statut `pending_approval` ; conflits entre toutes catégories. |
@@ -1276,6 +1294,48 @@ jusqu'à la péremption de l'instantané. Restent à vérifier avec les services
 horodatages actuellement publiés par opérateur, les trois tests Belgian Mobility et le
 nouveau dialogue de confirmation avec le vrai Gemini. Les chiffres d'usage de production
 dépendent des journaux du serveur cible.
+
+### Recette de la délégation à MOTIS v2.11.4
+
+La suite backend passe sur PostgreSQL 16, MOTIS Bruxelles et national, GreenMail et le
+client Home Assistant. Elle compte 657 tests réussis et les trois tests Belgian Mobility
+ignorés faute de clé. Elle couvre la montée et la descente Alembic, le redémarrage
+PostgreSQL et les 1 008 cycles du worker. Home Assistant passe ses 70 tests sous WSL.
+
+Sur le graphe belge importé avec OpenStreetMap, RAPTOR couvre la plage native demandée.
+L'algorithme par défaut PONG peut s'arrêter au premier horizon vide avec un curseur immobile,
+notamment sur Bastogne–Gand avec zéro correspondance. Sur Bruxelles-Central–ULB,
+le meilleur départ et la meilleure arrivée restent identiques avec `useRoutedTransfers`.
+Sur Bastogne–Gand, avec un plafond de six heures, l'option ajoute une correspondance
+au trajet le plus rapide et retarde de 31 minutes l'alternative à une correspondance.
+La recette ne démontre pas de gain de faisabilité et l'option reste à sa valeur par défaut.
+[Implémentation PONG épinglée par MOTIS](https://github.com/motis-project/nigiri/blob/18bf63c29457e78761428c1383bc5abbe78235ae/src/routing/raptor/pong.cc#L232-L266).
+
+Pour Bruxelles-Central–ULB, `detailedLegs=false` ramène la réponse de 426 à 221 ko.
+Les 19 itinéraires gardent les mêmes modes, lignes, horaires, quais et correspondances.
+
+| Scénario local | Appels avant → après | Durée totale avant → après | Réponses avant → après | Passages CP-SAT |
+|---|---:|---:|---:|---:|
+| Semaine dense | 97 → 21 | 17,61 s → 8,46 s | 16,18 Mo → 15,26 Mo | 3 → 1 |
+| Liaisons serrées | 31 → 6 | 6,76 s → 1,35 s | 3,31 Mo → 2,21 Mo | 3 → 2 |
+
+La semaine dense couvre cours, examen, activité épinglée, six activités flexibles avec
+trajets et deux échéances d'étude. Les cinq créneaux publiés avant restent à la même heure.
+Le sixième retrouve son heure prévue dans la comparaison ci-dessus. Lors d'un autre passage,
+il est resté en attente d'accord avec 22 appels et deux passages CP-SAT.
+Dans le scénario serré, une activité reste sans créneau et l'autre reçoit une proposition.
+Les deux étaient auparavant sans créneau. Les passages mesurés n'ont produit aucune
+violation ni fausse impossibilité.
+
+Le rejeu GTFS-RT local confirme le retard, le passage du quai 1 au quai 2, la suppression
+d'un trajet annulé et le service de substitution. Les 812 entités de l'instantané TEC
+public n'avaient pas de timestamp individuel. La politique du relais pour ces entités
+reste en vigueur en attendant la vérification sur le flux authentifié Belgian Mobility.
+
+La revue finale a retrouvé les 27 itinéraires d'une page suivante en transmettant le
+curseur et les contraintes. Sur les deux scénarios de planification, CP-SAT a reproduit
+les créneaux et décisions avant et après la revue avec un seul worker.
+Les deux versions ont envoyé respectivement 21 et 6 requêtes, sans doublon HTTP.
 
 Bloquants nécessitant l'utilisateur : quota Vertex AI suffisant pour la conversation, installation de
 l'intégration dans le vrai Home Assistant (le `device_tracker` s'y choisit), adresse de

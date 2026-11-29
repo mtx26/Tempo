@@ -8,10 +8,10 @@ the single itinerary service (``itinerary.find_trips``):
 - Between two events the trip is direct: never via a residence.
 - Return trips leave after the last event and must arrive before ``return_by`` (the next
   outing, or a bounded evening); objective: earliest arrival.
-- Alerts never exclude a journey (MOTIS attaches network-wide notices); cancelled trips are
-  already removed by the provider. Alternatives are kept on each block.
-- Live delays and relevant severe notices of chosen journeys are reported as ``warnings``.
-- No feasible journey ⇒ IMPOSSIBLE (reported, gap blocked). Routing outage ⇒ the itinerary of
+- Alternatives are kept on each block. Live delays and consultative notices are reported
+  as ``warnings``.
+- Exhausted search without a journey ⇒ IMPOSSIBLE (reported, gap blocked). An inconclusive
+  search is handled as a routing outage: the itinerary of
   the published plan for the same leg is kept when it still fits (STALE: not revalidated,
   refreshed as soon as MOTIS answers again); otherwise UNKNOWN, the gap conservatively blocked
   up to the longest acceptable journey (``max_journey``). No journey is ever fabricated.
@@ -24,7 +24,8 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from tempo.const import BUFFER, MAX_JOURNEY, MAX_TRAVEL, TOLERANCE_PER_MINUTE
-from tempo.timeutil import utc
+from tempo.timeutil import Interval, utc
+from tempo.transport.access import Routing
 from tempo.transport.itinerary import (
     Objective,
     TripQuery,
@@ -34,7 +35,7 @@ from tempo.transport.itinerary import (
 )
 from tempo.transport.location import LocatedEvent
 from tempo.transport.places import Place
-from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
+from tempo.transport.routing import Journey, RoutingUnavailableError
 
 type Previous = Callable[[Place, Place, datetime, bool], Journey | None]
 """Itinerary of the published plan for a leg: (origin, destination, event start for an outbound
@@ -87,6 +88,7 @@ class _Rules:
     buffer: timedelta
     max_journey: timedelta
     previous: Previous | None
+    avoid: tuple[Interval, ...] = ()
 
     def kept(
         self, origin: Place, destination: Place, at: datetime, outbound: bool
@@ -95,25 +97,66 @@ class _Rules:
 
 
 def _trip(
-    routing: RoutingProvider,
+    routing: Routing,
+    plan: TravelPlan,
     origin: Place,
     destination: Place,
+    rules: _Rules,
     *,
     depart_after: datetime | None,
-    arrive_before: datetime | None,
-    objective: Objective,
+    arrive_before: datetime,
+    occupied_window: Interval,
+    official_end: datetime | None,
+    official_start: datetime | None = None,
 ) -> TripResult:
-    return find_trips(
+    """Search once and apply attendance and study preferences to the returned alternatives."""
+    official_deadline = official_start - rules.buffer if official_start is not None else None
+    tolerance = depart_after != official_end or (
+        official_deadline is not None and arrive_before != official_deadline
+    )
+
+    def rank(journey: Journey) -> tuple[bool, float, bool, int]:
+        early = max(0.0, _minutes(official_end, journey.departure)) if official_end else 0.0
+        late = 0.0
+        end = journey.arrival
+        if official_start is not None and official_deadline is not None:
+            late = max(0.0, _minutes(journey.arrival, official_deadline))
+            cost = _minutes(official_deadline, journey.departure)
+            end = _arrival_end(journey, official_start, rules.buffer)
+        else:
+            cost = _minutes(journey.arrival, official_end or occupied_window.start)
+        crosses = any(
+            utc(journey.departure) < utc(w.end) and utc(w.start) < utc(end) for w in rules.avoid
+        )
+        return (
+            crosses,
+            cost + TOLERANCE_PER_MINUTE * (early + late),
+            bool(early or late),
+            journey.transfers,
+        )
+
+    result = find_trips(
         routing,
         TripQuery(
             origin.coordinates,
             destination.coordinates,
             depart_after=depart_after,
             arrive_before=arrive_before,
-            objective=objective,
+            objective=Objective.LATEST_DEPARTURE if official_start else Objective.EARLIEST_ARRIVAL,
             span=MAX_TRAVEL,
+            preferred_departure=official_end if tolerance else None,
+            preferred_arrival=official_deadline if tolerance else None,
         ),
+        rank=rank if tolerance or any(occupied_window.overlaps(w) for w in rules.avoid) else None,
     )
+    if result.incomplete:
+        if result.best is None:
+            raise RoutingUnavailableError("itinerary search incomplete")
+        label = _label(
+            origin, destination, official_deadline or official_end or occupied_window.start
+        )
+        plan.warnings.append(f"exploration incomplète des alternatives ({label})")
+    return result
 
 
 def _label(origin: Place, destination: Place, when: datetime) -> str:
@@ -123,8 +166,7 @@ def _label(origin: Place, destination: Place, when: datetime) -> str:
 
 def _journey_warnings(plan: TravelPlan, journey: Journey, label: str) -> None:
     notes = journey_notes(journey, planning_snapshot=True)
-    # Only notices about this journey; untimed operator-wide notices are never reported.
-    for message in (f"{note} ({label})" for note in notes.specific):
+    for message in [*(f"{note} ({label})" for note in notes.specific), *notes.general]:
         if message not in plan.warnings:
             plan.warnings.append(message)
 
@@ -133,25 +175,15 @@ def _minutes(later: datetime, earlier: datetime) -> float:
     return (utc(later) - utc(earlier)).total_seconds() / 60
 
 
-def _bounds(event: LocatedEvent, tolerated: datetime, official: datetime | None) -> list[datetime]:
-    """Time bounds to try: the official one first, the tolerated one when it differs."""
-    first = official or tolerated
-    return [first] if utc(first) == utc(tolerated) else [first, tolerated]
-
-
 def _outbound(
-    routing: RoutingProvider,
+    routing: Routing,
     plan: TravelPlan,
     origin: Place,
     target: LocatedEvent,
     previous: LocatedEvent | None,
     rules: _Rules,
 ) -> None:
-    """Journey to ``target`` (from ``previous`` when given). The attendance tolerance of a
-    class is soft: journeys arriving before the official start (with the margin) and leaving
-    the previous class after its official end are tried first; one using tolerance minutes is
-    kept only when it saves more than those minutes cost (``TOLERANCE_PER_MINUTE`` each, on top
-    of the time spent travelling and waiting); never more than the configured tolerance."""
+    """Find one window up to the hard deadline, then price lost class attendance."""
     destination = target.place
     assert destination is not None  # noqa: S101 - unknown places are never routed
     official_start = target.official_start or target.start
@@ -190,40 +222,28 @@ def _outbound(
         plan.issues.append(f"impossible connection {label}")
         block(not_before, target.start, TravelStatus.IMPOSSIBLE)
         return
-    leave_after = (
-        [None] if previous is None else _bounds(previous, previous.end, previous.official_end)
-    )
-    arrive_by = [b - rules.buffer for b in _bounds(target, target.start, target.official_start)]
-    candidates: list[tuple[float, Journey, TripResult]] = []
+    official_end = None if previous is None else previous.official_end or previous.end
+
     try:
-        for after in leave_after:
-            for before in arrive_by:
-                if after is not None and utc(after) >= utc(before):
-                    continue
-                found = _trip(
-                    routing,
-                    origin,
-                    destination,
-                    depart_after=after,
-                    arrive_before=before,
-                    objective=Objective.LATEST_DEPARTURE,
-                )
-                if found.best is None:
-                    continue
-                journey = found.best
-                late = max(0.0, _minutes(journey.arrival, official_deadline))
-                early = 0.0
-                if previous is not None:
-                    early = max(
-                        0.0, _minutes(previous.official_end or previous.end, journey.departure)
-                    )
-                cost = _minutes(official_deadline, journey.departure) + TOLERANCE_PER_MINUTE * (
-                    late + early
-                )
-                candidates.append((cost, journey, found))
+        found = _trip(
+            routing,
+            plan,
+            origin,
+            destination,
+            rules,
+            depart_after=not_before,
+            arrive_before=deadline,
+            occupied_window=Interval(gap_start, target.start),
+            official_end=official_end,
+            official_start=official_start,
+        )
     except RoutingUnavailableError as exc:
         kept = rules.kept(origin, destination, official_start, True)
-        if kept is not None and (not_before is None or utc(kept.departure) >= utc(not_before)):
+        if (
+            kept is not None
+            and utc(kept.arrival) <= utc(deadline)
+            and (not_before is None or utc(kept.departure) >= utc(not_before))
+        ):
             plan.issues.append(f"routing unavailable for {label}: previous kept ({exc})")
             block(
                 kept.departure,
@@ -235,12 +255,11 @@ def _outbound(
             plan.issues.append(f"routing unavailable for {label}: {exc}")
             block(gap_start, target.start, TravelStatus.UNKNOWN)
         return
-    if not candidates:
+    journey = found.best
+    if journey is None:
         plan.issues.append(f"impossible connection {label}")
         block(gap_start, target.start, TravelStatus.IMPOSSIBLE)
         return
-    # Cheapest first; on a tie the official bounds (tried first) win.
-    _, journey, found = min(candidates, key=lambda c: c[0])
     block(
         journey.departure,
         _arrival_end(journey, official_start, rules.buffer),
@@ -258,7 +277,7 @@ def _arrival_end(journey: Journey, official_start: datetime, buffer: timedelta) 
 
 
 def _return_trip(
-    routing: RoutingProvider,
+    routing: Routing,
     plan: TravelPlan,
     last: LocatedEvent,
     end_place: Place,
@@ -271,81 +290,68 @@ def _return_trip(
     assert origin is not None  # noqa: S101 - unknown places are never routed
     official_end = last.official_end or last.end
     label = _label(origin, end_place, official_end)
-    serves = (last.ref,) if last.ref else ()
-    status = TravelStatus.IMPOSSIBLE
-    journey: Journey | None = None
-    alternatives: tuple[Journey, ...] = ()
-    if utc(return_by) > utc(last.end):
-        try:
-            candidates: list[tuple[float, Journey, TripResult]] = []
-            for after in _bounds(last, last.end, last.official_end):
-                if utc(return_by) <= utc(after):
-                    continue
-                found = _trip(
-                    routing,
-                    origin,
-                    end_place,
-                    depart_after=after,
-                    arrive_before=return_by,
-                    objective=Objective.EARLIEST_ARRIVAL,
-                )
-                if found.best is not None:
-                    early = max(0.0, _minutes(official_end, found.best.departure))
-                    cost = _minutes(found.best.arrival, official_end) + TOLERANCE_PER_MINUTE * early
-                    candidates.append((cost, found.best, found))
-            if candidates:
-                _, journey, found = min(candidates, key=lambda c: c[0])
-                alternatives = tuple(found.alternatives)
-        except RoutingUnavailableError as exc:
-            kept = rules.kept(origin, end_place, official_end, False)
-            if kept is not None and utc(kept.arrival) <= utc(return_by):
-                plan.issues.append(f"routing unavailable for return {label}: previous kept")
-                journey, status = kept, TravelStatus.STALE
-            else:
-                plan.issues.append(f"routing unavailable for return {label}: {exc}")
-                status = TravelStatus.UNKNOWN
-    if journey is not None:
-        routed = TravelStatus.ROUTED if status is TravelStatus.IMPOSSIBLE else status
-        plan.blocks.append(
-            TravelBlock(
-                journey.departure,
-                journey.arrival,
-                origin,
-                end_place,
-                routed,
-                journey,
-                alternatives,
-                returning=True,
-                serves=serves,
-                event_end=official_end,
-            )
-        )
-        if routed is TravelStatus.ROUTED:
-            _journey_warnings(plan, journey, label)
-        return
-    if status is TravelStatus.IMPOSSIBLE:
+    start = last.end
+    if utc(return_by) <= utc(start):
         plan.issues.append(f"no return journey found {label}")
-    # Conservative block (no invented duration): bounded by the next known commitment and by
-    # the longest acceptable journey.
-    until = min(return_by, last.end + rules.max_journey, key=utc)
-    if utc(until) > utc(last.end):
-        plan.blocks.append(
-            TravelBlock(
-                last.end,
-                until,
-                origin,
-                end_place,
-                status,
-                returning=True,
-                serves=serves,
-                event_end=official_end,
-            )
+        return
+    status = TravelStatus.ROUTED
+    alternatives: tuple[Journey, ...] = ()
+    try:
+        found = _trip(
+            routing,
+            plan,
+            origin,
+            end_place,
+            rules,
+            depart_after=utc(start),
+            arrive_before=return_by,
+            occupied_window=Interval(start, return_by),
+            official_end=utc(official_end),
         )
+        journey = found.best
+        alternatives = tuple(found.alternatives)
+    except RoutingUnavailableError as exc:
+        kept = rules.kept(origin, end_place, official_end, False)
+        if (
+            kept is not None
+            and utc(start) <= utc(kept.departure)
+            and utc(kept.arrival) <= utc(return_by)
+        ):
+            plan.issues.append(f"routing unavailable for return {label}: previous kept")
+            journey, status = kept, TravelStatus.STALE
+        else:
+            plan.issues.append(f"routing unavailable for return {label}: {exc}")
+            journey, status = None, TravelStatus.UNKNOWN
+    if journey is not None:
+        start, end = journey.departure, journey.arrival
+    else:
+        if status is TravelStatus.ROUTED:
+            status = TravelStatus.IMPOSSIBLE
+            plan.issues.append(f"no return journey found {label}")
+        end = min(return_by, last.end + rules.max_journey, key=utc)
+        if utc(end) <= utc(start):
+            return
+    plan.blocks.append(
+        TravelBlock(
+            start,
+            end,
+            origin,
+            end_place,
+            status,
+            journey,
+            alternatives,
+            returning=True,
+            serves=(last.ref,) if last.ref else (),
+            event_end=official_end,
+        )
+    )
+    if journey is not None and status is TravelStatus.ROUTED:
+        _journey_warnings(plan, journey, label)
 
 
 def plan_day_travel(
     events: Iterable[LocatedEvent],
-    provider: RoutingProvider,
+    provider: Routing,
     *,
     buffer: timedelta = BUFFER,
     start_place: Place | None = None,
@@ -353,12 +359,13 @@ def plan_day_travel(
     return_by: datetime | None = None,
     max_journey: timedelta = MAX_JOURNEY,
     previous: Previous | None = None,
+    avoid: tuple[Interval, ...] = (),
 ) -> TravelPlan:
     """Journeys of ONE outing: from ``start_place`` to each located event in turn (directly,
     never via a residence) and back to ``end_place``, arriving before ``return_by`` (default:
     ``MAX_TRAVEL`` after the last event). ``start_place`` / ``end_place`` None: that leg is not
     planned (an unknown origin is reported by the caller)."""
-    rules = _Rules(buffer, max_journey, previous)
+    rules = _Rules(buffer, max_journey, previous, avoid)
     ordered = sorted((e for e in events if e.place is not None), key=lambda e: utc(e.start))
     plan = TravelPlan()
     if not ordered:

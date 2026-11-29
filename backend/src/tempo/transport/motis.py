@@ -7,15 +7,24 @@ transport or format problem raises ``RoutingUnavailableError`` — never partial
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx2
 
+from tempo.const import MOTIS_DIRECT_SECONDS
+from tempo.timeutil import utc
 from tempo.transport.places import Coordinates
-from tempo.transport.routing import Journey, Leg, RoutingUnavailableError, ServiceAlert
+from tempo.transport.routing import (
+    Journey,
+    Leg,
+    PlanPage,
+    PlanRequest,
+    RoutingUnavailableError,
+    ServiceAlert,
+)
 
 PLAN_PATH = "/api/v6/plan"
 GEOCODE_PATH = "/api/v1/geocode"
@@ -65,13 +74,11 @@ def _alert(raw: dict[str, Any]) -> ServiceAlert:
         (_optional_time(p.get("start")), _optional_time(p.get("end")))
         for p in raw.get("impactPeriod") or ()
     )
-    url = raw.get("url")
     return ServiceAlert(
         header=header or description[:120] or effect,
         description=description,
         cause=str(raw.get("cause") or "UNKNOWN_CAUSE"),
         effect=effect,
-        url=str(url) if url else None,
         impact_periods=periods,
     )
 
@@ -92,7 +99,6 @@ def _leg(raw: dict[str, Any]) -> Leg:
         ),
         line=raw.get("routeShortName"),
         agency=raw.get("agencyName"),
-        distance_m=raw.get("distance"),
         departure_track=origin.get("track"),
         arrival_track=destination.get("track"),
         scheduled_departure_track=origin.get("scheduledTrack"),
@@ -109,11 +115,8 @@ def _leg(raw: dict[str, Any]) -> Leg:
 
 
 def _journey(raw: dict[str, Any]) -> Journey:
-    legs = tuple(_leg(leg) for leg in raw["legs"])
-    if not legs:
-        raise ValueError("itinerary without legs")
     return Journey(
-        legs=legs,
+        legs=tuple(_leg(leg) for leg in raw["legs"]),
         departure=_time(raw["startTime"]),
         arrival=_time(raw["endTime"]),
         transfers=int(raw["transfers"]),
@@ -139,13 +142,12 @@ def _match(item: dict[str, Any]) -> AddressMatch:
     locality = " ".join(p for p in (item.get("zip"), areas[0] if areas else None) if p)
     parts = [item["name"], street if street and street != item["name"] else None, locality]
     label = ", ".join(dict.fromkeys(p for p in parts if p))
-    return AddressMatch(label, Coordinates(float(item["lat"]), float(item["lon"])), item["type"])
+    kind = item["type"]
+    stop_id = (item.get("id") or None) if kind == "STOP" else None
+    return AddressMatch(label, Coordinates(float(item["lat"]), float(item["lon"]), stop_id), kind)
 
 
 class MotisClient:
-    accepts_max_travel = True
-    """``plan`` takes ``max_travel`` (MOTIS ``maxTravelTime``): see ``transport.access``."""
-
     def __init__(
         self,
         base_url: str,
@@ -193,38 +195,66 @@ class MotisClient:
                 f"MOTIS geocoding returned HTTP {response.status_code}: {_error_text(response)}"
             )
         try:
-            return [_match(item) for item in response.json()][:MAX_ADDRESS_MATCHES]
+            seen = set()
+            unique = []
+            for item in response.json():
+                match = _match(item)
+                if (stop_id := match.coordinates.stop_id) is not None:
+                    if stop_id in seen:
+                        continue
+                    seen.add(stop_id)
+                unique.append(match)
+            return unique[:MAX_ADDRESS_MATCHES]
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise RoutingUnavailableError("malformed MOTIS geocoding response") from exc
 
-    def plan(
-        self,
-        origin: Coordinates,
-        destination: Coordinates,
-        time: datetime,
-        *,
-        arrive_by: bool,
-        max_travel: timedelta | None = None,
-    ) -> list[Journey]:
-        if time.tzinfo is None or time.utcoffset() is None:
-            raise ValueError("query time must be timezone-aware")
+    def plan(self, request: PlanRequest) -> PlanPage:
         params = {
-            "fromPlace": origin.as_motis(),
-            "toPlace": destination.as_motis(),
-            "time": time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "arriveBy": "true" if arrive_by else "false",
+            **dict(request.options),
+            "fromPlace": request.origin.stop_id or request.origin.as_motis(),
+            "toPlace": request.destination.stop_id or request.destination.as_motis(),
+            "arriveBy": str(request.arrive_by).lower(),
+            "detailedLegs": "false",
+            "realtimeMode": "REALTIME",
         }
-        if max_travel is not None:  # native MOTIS limit (minutes) on the whole journey
-            params["maxTravelTime"] = str(max(1, int(max_travel.total_seconds() // 60)))
+        if request.window is not None or request.cursor is not None:
+            # PONG may stop at its first empty look-ahead, before covering the window.
+            params["algorithm"] = "RAPTOR"
+            params["numItineraries"] = "0"
+        if request.cursor is not None:
+            params["pageCursor"] = request.cursor
+        else:
+            params["time"] = utc(request.time, "query time").strftime("%Y-%m-%dT%H:%M:%SZ")
+            if request.window is not None:
+                params["searchWindow"] = str(int(request.window.total_seconds()))
+        if request.max_transfers is not None:
+            params["maxTransfers"] = str(request.max_transfers)
+        if request.max_travel is not None:
+            seconds = int(request.max_travel.total_seconds())
+            params["maxTravelTime"] = str(seconds // 60)
+            direct_limit = params.get("maxDirectTime")
+            if direct_limit is not None:
+                params["maxDirectTime"] = str(min(seconds, int(direct_limit)))
+            elif seconds < MOTIS_DIRECT_SECONDS:
+                params["maxDirectTime"] = str(seconds)
         response = self._get(PLAN_PATH, params)
+        if response.status_code == 404 and (request.origin.stop_id or request.destination.stop_id):
+            raise RoutingUnavailableError("arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt")
         if response.status_code != 200:
             raise RoutingUnavailableError(
                 f"MOTIS returned HTTP {response.status_code}: {_error_text(response)}"
             )
         try:
             body = response.json()
-            raw = [*body.get("direct", []), *body["itineraries"]]
-            journeys = [_journey(item) for item in raw]
+            page = PlanPage(
+                tuple(_journey(item) for item in body["itineraries"]),
+                tuple(_journey(item) for item in body.get("direct", ())),
+                body.get("previousPageCursor" if request.arrive_by else "nextPageCursor") or None,
+            )
+            if any(leg.is_transit for journey in page.direct for leg in journey.legs):
+                raise ValueError("transit leg in a direct route")
+            if any(leg.cancelled for j in page.journeys for leg in j.legs):
+                raise ValueError("cancelled leg in a REALTIME plan")
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise RoutingUnavailableError("malformed MOTIS response") from exc
-        return [j for j in journeys if not any(leg.cancelled for leg in j.legs)]
+            raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
+        return page

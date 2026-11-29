@@ -38,8 +38,7 @@ from tempo.db.models import (
     StudyBlockRow,
 )
 from tempo.db.store import active_version, set_setting
-from tempo.transport.places import Coordinates
-from tempo.transport.routing import Journey, RoutingUnavailableError
+from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.worker.jobs import fetch_ics
 from tests.integration.test_planning_service import TZ
 from tests.test_engine import FakeRouting
@@ -78,14 +77,12 @@ class FlakyRouting(FakeRouting):
 
     failures = 0
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
         local = Clock.now.astimezone(TZ)
         if local.date() == date(2026, 12, 9) and 8 <= local.hour < 12:
             self.failures += 1
             raise RoutingUnavailableError("simulated MOTIS outage")
-        return super().plan(origin, destination, time, arrive_by=arrive_by)
+        return super().plan(request)
 
 
 @pytest.fixture

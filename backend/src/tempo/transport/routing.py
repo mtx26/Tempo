@@ -3,7 +3,6 @@
 Providers must raise ``RoutingUnavailableError`` rather than return partial or invented journeys.
 """
 
-import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -32,18 +31,6 @@ STREET_MODES = frozenset(
 )
 
 
-SEVERE_EFFECTS = frozenset(
-    {"NO_SERVICE", "REDUCED_SERVICE", "SIGNIFICANT_DELAYS", "DETOUR", "STOP_MOVED"}
-)
-
-
-def _words(text: str) -> frozenset[str]:
-    """Lower-case words without accents (alert relevance)."""
-    plain = unicodedata.normalize("NFKD", text.casefold())
-    plain = "".join(c if c.isalnum() else " " for c in plain if not unicodedata.combining(c))
-    return frozenset(plain.split())
-
-
 @dataclass(frozen=True, slots=True)
 class ServiceAlert:
     """Operator notice attached to a leg by MOTIS (GTFS-RT Service Alerts).
@@ -58,13 +45,8 @@ class ServiceAlert:
     description: str = ""
     cause: str = "UNKNOWN_CAUSE"
     effect: str = "UNKNOWN_EFFECT"
-    url: str | None = None
     impact_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()
     """Empty: no period published (unbounded)."""
-
-    @property
-    def severe(self) -> bool:
-        return self.effect in SEVERE_EFFECTS
 
     def active_during(self, start: datetime, end: datetime) -> bool:
         if not self.impact_periods:
@@ -91,7 +73,6 @@ class Leg:
     cancelled: bool = False
     line: str | None = None
     agency: str | None = None
-    distance_m: float | None = None
     alerts: tuple[ServiceAlert, ...] = ()
     departure_track: str | None = None
     arrival_track: str | None = None
@@ -122,20 +103,7 @@ class Leg:
 
     @property
     def relevant_alerts(self) -> tuple[ServiceAlert, ...]:
-        """Alerts about THIS leg: impact period overlapping it (scheduled or live times) and
-        text naming its line or one of its stops. MOTIS attaches network-wide notices to every
-        leg of an operator; those name other lines or places and are left out."""
-        first = min(utc(self.start, "s"), utc(self.scheduled_start, "s"))
-        last = max(utc(self.end, "e"), utc(self.scheduled_end, "e"))
-        return tuple(a for a in self.alerts if a.active_during(first, last) and self._named_in(a))
-
-    def _named_in(self, alert: ServiceAlert) -> bool:
-        words = _words(f"{alert.header} {alert.description}")
-        line = _words(self.line or "")
-        stops = [_words(name) for name in (self.origin_name, self.destination_name)]
-        return bool(line and line <= words) or any(
-            stop and stop <= words for stop in stops if sum(len(w) for w in stop) >= 4
-        )
+        return tuple(a for a in self.alerts if a.active_during(self.start, self.end))
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,37 +141,32 @@ class Journey:
     @property
     def disruptions(self) -> tuple[ServiceAlert, ...]:
         """Distinct alerts relevant in time to at least one leg (network-wide ones included)."""
-        seen: dict[ServiceAlert, None] = {}
-        for leg in self.legs:
-            for alert in leg.relevant_alerts:
-                seen.setdefault(alert, None)  # frozen dataclass: all fields form the key
-        return tuple(seen)
+        return tuple(dict.fromkeys(alert for leg in self.legs for alert in leg.relevant_alerts))
+
+
+@dataclass(frozen=True, slots=True)
+class PlanRequest:
+    origin: Coordinates
+    destination: Coordinates
+    time: datetime
+    arrive_by: bool = False
+    window: timedelta | None = None
+    cursor: str | None = None
+    max_travel: timedelta | None = None
+    max_transfers: int | None = None
+    options: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PlanPage:
+    itineraries: tuple[Journey, ...] = ()
+    direct: tuple[Journey, ...] = ()
+    cursor: str | None = None
 
     @property
-    def timed_disruptions(self) -> tuple[ServiceAlert, ...]:
-        """Relevant alerts with a published impact period overlapping the journey.
-
-        Alerts without any period (all SNCB notices observed on 2026-11-23, which MOTIS attaches
-        to every SNCB leg) cannot be tied to this journey and are excluded here."""
-        return tuple(alert for alert in self.disruptions if alert.impact_periods)
-
-    @property
-    def untimed_disruptions(self) -> tuple[ServiceAlert, ...]:
-        return tuple(alert for alert in self.disruptions if not alert.impact_periods)
-
-    @property
-    def severe_disruptions(self) -> int:
-        return sum(1 for alert in self.timed_disruptions if alert.severe)
+    def journeys(self) -> tuple[Journey, ...]:
+        return self.direct + self.itineraries
 
 
 class RoutingProvider(Protocol):
-    def plan(
-        self,
-        origin: Coordinates,
-        destination: Coordinates,
-        time: datetime,
-        *,
-        arrive_by: bool,
-    ) -> list[Journey]:
-        """Journeys arriving by ``time`` (``arrive_by``) or departing from ``time``."""
-        ...
+    def plan(self, request: PlanRequest) -> PlanPage: ...

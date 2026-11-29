@@ -7,7 +7,7 @@ from tempo.timeutil import Interval
 from tempo.transport.itinerary import CachedRouting
 from tempo.transport.location import LocatedEvent
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, RoutingUnavailableError
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import TravelStatus, plan_day_travel
 
 HOME = Place("home", "Kot", Coordinates(50.668, 4.612))
@@ -31,9 +31,11 @@ class FakeRouting:
     def _id(self, coords: Coordinates) -> str:
         return next(p.id for p in (HOME, CAMPUS, POOL) if p.coordinates == coords)
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
+        origin = request.origin
+        destination = request.destination
+        time = request.time
+        arrive_by = request.arrive_by
         self.calls.append((origin, destination, time, arrive_by))
         if self.fail:
             raise RoutingUnavailableError("down")
@@ -45,7 +47,7 @@ class FakeRouting:
             departure = time + timedelta(minutes=-time.minute % 15)
             arrival = departure + duration
         leg = Leg("BUS", "a", "b", departure, arrival, departure, arrival, realtime=False)
-        return [Journey((leg,), departure, arrival, transfers=0, source="fake")]
+        return PlanPage(tuple([Journey((leg,), departure, arrival, transfers=0, source="fake")]))
 
 
 TIMES = {

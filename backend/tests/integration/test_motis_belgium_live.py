@@ -10,8 +10,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tempo.transport.itinerary import TripQuery, find_trips
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates
+from tempo.transport.routing import PlanRequest
 
 URL = os.environ.get("TEMPO_TEST_MOTIS_BE_URL")
 pytestmark = [
@@ -56,26 +58,44 @@ def test_each_regional_operator_is_routed(
     # The local TEC line between Louvain-la-Neuve and Wavre has no Sunday service.
     if start.weekday() >= 5:
         start += timedelta(days=7 - start.weekday())
-    journeys = motis.plan(origin, destination, start, arrive_by=False)
+    journeys = motis.plan(PlanRequest(origin, destination, start, arrive_by=False)).journeys
     agencies = {leg.agency for j in journeys for leg in j.legs if leg.is_transit}
     assert agency in agencies
 
 
 def test_cross_country_arrive_by_respects_the_deadline(motis: MotisClient) -> None:
     deadline = tomorrow_at(10)
-    journeys = motis.plan(BASTOGNE, GENT, deadline, arrive_by=True)
+    journeys = motis.plan(PlanRequest(BASTOGNE, GENT, deadline, arrive_by=True)).journeys
     assert journeys
     assert all(j.arrival <= deadline for j in journeys)
 
 
+def test_zero_transfers_can_exhaust_a_window_without_a_candidate(motis: MotisClient) -> None:
+    # MOTIS's default PONG search can stop at an empty look-ahead without covering the window.
+    start = tomorrow_at(14)
+    result = find_trips(motis, TripQuery(BASTOGNE, GENT, arrive_before=start, max_transfers=0))
+    assert not result.journeys
+    assert not result.incomplete
+    assert result.pages == 1
+
+
 def test_stib_legs_have_no_realtime(motis: MotisClient) -> None:
-    journeys = motis.plan(CENTRAL, LLN, tomorrow_at(8), arrive_by=False)
+    journeys = motis.plan(PlanRequest(CENTRAL, LLN, tomorrow_at(8), arrive_by=False)).journeys
     stib = [leg for j in journeys for leg in j.legs if leg.agency == "STIB"]
     assert all(not leg.realtime for leg in stib)
 
 
 def test_alerts_are_parsed_when_realtime_alerts_are_loaded(motis: MotisClient) -> None:
-    journeys = motis.plan(LIEGE, GENT, tomorrow_at(8), arrive_by=False)
+    journeys = motis.plan(PlanRequest(LIEGE, GENT, tomorrow_at(8), arrive_by=False)).journeys
     for journey in journeys:
         for alert in journey.disruptions:
             assert alert.header
+
+
+def test_national_geocoder_returns_a_routable_stop_id(motis: MotisClient) -> None:
+    stops = [item for item in motis.geocode("Bruxelles-Central") if item.coordinates.stop_id]
+    assert stops
+    gare = next(stop for stop in stops if stop.label.startswith("Bruxelles-Central"))
+    page = motis.plan(PlanRequest(gare.coordinates, GENT, tomorrow_at(8)))
+    assert page.itineraries
+    assert any(leg.origin_name == "Bruxelles-Central" for j in page.itineraries for leg in j.legs)

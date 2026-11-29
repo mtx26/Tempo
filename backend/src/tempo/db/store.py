@@ -45,7 +45,7 @@ from tempo.db.models import (
 from tempo.domain.models import EventStatus
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.location import Alternation, DeclaredStay
-from tempo.transport.places import Coordinates, Place, PlaceDirectory
+from tempo.transport.places import Place, PlaceDirectory
 from tempo.transport.routing import RoutingProvider
 
 
@@ -267,10 +267,7 @@ def active_version(session: Session) -> ScheduleVersion | None:
 
 
 def place_directory(session: Session) -> PlaceDirectory:
-    places = [
-        Place(p.id, p.name, Coordinates(p.latitude, p.longitude))
-        for p in session.scalars(select(PlaceRow))
-    ]
+    places = [Place(p.id, p.name, p.coordinates) for p in session.scalars(select(PlaceRow))]
     aliases = {a.alias: a.place_id for a in session.scalars(select(PlaceAliasRow))}
     return PlaceDirectory(places, aliases)
 

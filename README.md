@@ -137,9 +137,10 @@ Le relais rejette les messages TripUpdates âgés de plus de 90 s et les alertes
 de 10 min. Il retire les prévisions individuelles dépourvues d'horodatage ou expirées avant
 ingestion. Les horaires et quais précédemment enregistrés restent visibles dans iCal et
 Home Assistant avec la qualification des prévisions. Une recherche d'itinéraire relance
-MOTIS. Les lieux et alias
-enregistrés sont recherchés avant le géocodeur local, qui permet aussi de retrouver des
-adresses, établissements et arrêts. Un homonyme demande une clarification.
+MOTIS avec les fenêtres et limites natives. Si l'exploration reste partielle, le résultat
+le signale. Les lieux et alias enregistrés sont recherchés avant le géocodeur local.
+L'identifiant de l'arrêt confirmé sert directement au routage. Un homonyme demande une
+clarification.
 
 Le benchmark CP-SAT s'exécute depuis `backend/` avec
 `uv run python -m benchmarks.scheduler_bench 2 --json` (budget de 2 s par scénario).

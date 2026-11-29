@@ -18,7 +18,7 @@ import pytest
 from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import RoutingUnavailableError
+from tempo.transport.routing import PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import TravelStatus, plan_day_travel
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -50,7 +50,9 @@ def test_health_endpoint_is_up() -> None:
 
 def test_arrive_by_journeys_respect_the_deadline(motis: MotisClient) -> None:
     deadline = tomorrow_at(9)
-    journeys = motis.plan(CENTRAL.coordinates, ULB.coordinates, deadline, arrive_by=True)
+    journeys = motis.plan(
+        PlanRequest(CENTRAL.coordinates, ULB.coordinates, deadline, arrive_by=True)
+    ).journeys
     assert journeys, "no journey Bruxelles-Central -> ULB on a weekday morning"
     for journey in journeys:
         assert journey.arrival.astimezone(UTC) <= deadline.astimezone(UTC)
@@ -61,13 +63,17 @@ def test_arrive_by_journeys_respect_the_deadline(motis: MotisClient) -> None:
 
 def test_depart_at_journeys_do_not_leave_before_the_query(motis: MotisClient) -> None:
     start = tomorrow_at(14)
-    journeys = motis.plan(CENTRAL.coordinates, SCHAERBEEK.coordinates, start, arrive_by=False)
+    journeys = motis.plan(
+        PlanRequest(CENTRAL.coordinates, SCHAERBEEK.coordinates, start, arrive_by=False)
+    ).journeys
     assert journeys
     assert all(j.departure.astimezone(UTC) >= start.astimezone(UTC) for j in journeys)
 
 
 def test_stib_legs_are_never_reported_as_realtime(motis: MotisClient) -> None:
-    journeys = motis.plan(CENTRAL.coordinates, ULB.coordinates, tomorrow_at(9), arrive_by=True)
+    journeys = motis.plan(
+        PlanRequest(CENTRAL.coordinates, ULB.coordinates, tomorrow_at(9), arrive_by=True)
+    ).journeys
     stib = [leg for j in journeys for leg in j.legs if leg.agency == "STIB"]
     assert stib, "expected STIB legs in Brussels"
     assert all(not leg.realtime for leg in stib)
@@ -75,13 +81,16 @@ def test_stib_legs_are_never_reported_as_realtime(motis: MotisClient) -> None:
 
 def test_destination_outside_the_region_yields_no_journey(motis: MotisClient) -> None:
     paris = Coordinates(48.8566, 2.3522)
-    assert motis.plan(CENTRAL.coordinates, paris, tomorrow_at(9), arrive_by=True) == []
+    assert (
+        motis.plan(PlanRequest(CENTRAL.coordinates, paris, tomorrow_at(9), arrive_by=True)).journeys
+        == ()
+    )
 
 
 def test_query_outside_loaded_timetable_raises_with_reason(motis: MotisClient) -> None:
     far = datetime.now(UTC) + timedelta(days=400)
     with pytest.raises(RoutingUnavailableError, match="timetable"):
-        motis.plan(CENTRAL.coordinates, ULB.coordinates, far, arrive_by=True)
+        motis.plan(PlanRequest(CENTRAL.coordinates, ULB.coordinates, far, arrive_by=True))
 
 
 def test_day_travel_is_routed_end_to_end_with_real_motis(motis: MotisClient) -> None:
@@ -91,7 +100,7 @@ def test_day_travel_is_routed_end_to_end_with_real_motis(motis: MotisClient) -> 
     ]
     plan = plan_day_travel(events, motis, start_place=CENTRAL, end_place=CENTRAL)
     assert [b.status for b in plan.blocks] == [TravelStatus.ROUTED] * 3
-    assert plan.issues == []
+    assert not plan.issues
     outbound = plan.blocks[0]
     assert outbound.journey is not None
     assert outbound.journey.arrival.astimezone(UTC) <= (tomorrow_at(9) - timedelta(minutes=10))

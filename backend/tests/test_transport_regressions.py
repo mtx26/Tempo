@@ -11,7 +11,7 @@ from tempo.transport.location import (
     PhonePosition,
 )
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, RoutingUnavailableError
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import (
     TravelStatus,
     plan_day_travel,
@@ -38,12 +38,10 @@ class Scripted:
         self.journeys = journeys or []
         self.fail = fail
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
         if self.fail:
             raise RoutingUnavailableError("down")
-        return self.journeys
+        return PlanPage(tuple(self.journeys))
 
 
 # 1. inconsistent journeys ----------------------------------------------------------------------

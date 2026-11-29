@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.store import access_routing
 from tempo.planning.service import build_input, replan
+from tempo.transport.itinerary import TripQuery, find_trips
+from tempo.transport.routing import PlanPage, PlanRequest
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
 
@@ -67,8 +69,8 @@ def test_access_routing_reads_places_and_the_journey_limit(session: Session) -> 
     place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
     assert op(session, "update_settings", {"max_journey_minutes": 150})["ok"]
     wrapped = access_routing(session, FakeRouting())
-    assert wrapped._max == timedelta(minutes=150)
-    assert [(a.place.id, a.point.id, a.duration) for a in wrapped._accesses] == [
+    assert wrapped.max_journey == timedelta(minutes=150)
+    assert [(a.place.id, a.point.id, a.duration) for a in wrapped.accesses] == [
         ("house_b", "stop_b", timedelta(minutes=12))
     ]
 
@@ -172,9 +174,10 @@ class Recording(FakeRouting):
         super().__init__()
         self.origins: list[Any] = []
 
-    def plan(self, origin: Any, destination: Any, time: Any, *, arrive_by: bool) -> Any:
+    def plan(self, request: PlanRequest) -> PlanPage:
+        origin = request.origin
         self.origins.append(origin)
-        return super().plan(origin, destination, time, arrive_by=arrive_by)
+        return super().plan(request)
 
 
 def test_one_off_access_point_for_a_single_journey_is_never_saved(session: Session) -> None:
@@ -253,8 +256,10 @@ def test_temporary_access_serves_planned_journeys_and_keeps_the_default(session:
     wrapped = access_routing(session, routing)
     home = Coordinates(50.668, 4.612)
     campus = Coordinates(50.85, 4.35)
-    wrapped.plan(home, campus, NOW + timedelta(days=1, hours=2), arrive_by=False)  # 08/12
-    wrapped.plan(home, campus, NOW + timedelta(days=3), arrive_by=False)  # 10/12
+    find_trips(
+        wrapped, TripQuery(home, campus, depart_after=NOW + timedelta(days=1, hours=2))
+    )  # 08/12
+    find_trips(wrapped, TripQuery(home, campus, depart_after=NOW + timedelta(days=3)))  # 10/12
     assert routing.origins == [Coordinates(50.60, 4.55), Coordinates(50.66, 4.60)]
     assert op(
         session,

@@ -14,6 +14,7 @@ EARTH_RADIUS_M = 6_371_008.8
 class Coordinates:
     lat: float
     lon: float
+    stop_id: str | None = None
 
     def __post_init__(self) -> None:
         if not -90 <= self.lat <= 90 or not -180 <= self.lon <= 180:

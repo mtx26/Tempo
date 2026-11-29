@@ -22,7 +22,7 @@ from tempo.config import LlmSettings
 from tempo.const import DOCKER_SECRETS_DIR, TICK_SECONDS
 from tempo.sync.training_mail import ImapSource, MailSource
 from tempo.transport.motis import MotisClient
-from tempo.transport.routing import RoutingProvider, RoutingUnavailableError
+from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, RoutingUnavailableError
 from tempo.worker.jobs import (
     conversation_retention_job,
     departure_job,
@@ -75,7 +75,7 @@ class WorkerSettings(LlmSettings):
 class NoRouting:
     """Used when no MOTIS is configured: every query is an explicit outage, never a guess."""
 
-    def plan(self, *args: object, **kwargs: object) -> list[object]:
+    def plan(self, request: PlanRequest) -> PlanPage:
         raise RoutingUnavailableError("no routing service configured (TEMPO_MOTIS_URL)")
 
 
@@ -161,7 +161,7 @@ def main() -> None:  # pragma: no cover - process loop, jobs are tested individu
     engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     sessions = sessionmaker(engine, expire_on_commit=False)
     routing: RoutingProvider = (
-        MotisClient(settings.motis_url, timeout_seconds=30) if settings.motis_url else NoRouting()  # type: ignore[assignment]
+        MotisClient(settings.motis_url, timeout_seconds=30) if settings.motis_url else NoRouting()
     )
     interpreter = build_interpreter(settings)
     mail = mail_source(settings)

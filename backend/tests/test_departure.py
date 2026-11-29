@@ -7,7 +7,14 @@ import pytest
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.location import LocatedEvent, PhonePosition
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, RoutingUnavailableError, ServiceAlert
+from tempo.transport.routing import (
+    Journey,
+    Leg,
+    PlanPage,
+    PlanRequest,
+    RoutingUnavailableError,
+    ServiceAlert,
+)
 
 NOW = datetime(2026, 12, 1, 7, 30, tzinfo=UTC)
 HERE = Coordinates(50.668, 4.612)
@@ -44,13 +51,13 @@ class Provider:
         self.arrive_by, self.depart_at, self.fail = arrive_by, depart_at or [], fail
         self.calls: list[tuple[datetime, bool]] = []
 
-    def plan(
-        self, origin: Coordinates, destination: Coordinates, time: datetime, *, arrive_by: bool
-    ) -> list[Journey]:
+    def plan(self, request: PlanRequest) -> PlanPage:
+        time = request.time
+        arrive_by = request.arrive_by
         self.calls.append((time, arrive_by))
         if self.fail:
             raise RoutingUnavailableError("MOTIS down")
-        return self.arrive_by if arrive_by else self.depart_at
+        return PlanPage(tuple(self.arrive_by if arrive_by else self.depart_at))
 
 
 def test_stale_inaccurate_or_missing_position_is_never_used() -> None:
@@ -150,7 +157,7 @@ def test_warnings_report_delay_and_timed_disruption() -> None:
     advice = check_departure(LECTURE, fresh(), Provider([journey]), now=NOW)
     assert advice.warnings == [
         "retard indiqué par MOTIS +4 min sur IC",
-        "perturbation DETOUR : Travaux IC",
+        "avis associé par MOTIS (DETOUR) — Travaux IC",
     ]
 
 
@@ -163,3 +170,15 @@ def test_distance() -> None:
     brussels, liege = Coordinates(50.8455, 4.3570), Coordinates(50.6245, 5.5668)
     assert 88_000 < brussels.distance_m(liege) < 89_000
     assert brussels.distance_m(brussels) == 0
+
+
+def test_unsuccessful_partial_search_leaves_departure_unknown() -> None:
+    class Interrupted:
+        def plan(self, request: PlanRequest) -> PlanPage:
+            if request.cursor:
+                raise RoutingUnavailableError("second page failed")
+            boundary = NOW + timedelta(minutes=1)
+            return PlanPage(cursor=f"EARLIER|{int(boundary.timestamp())}")
+
+    advice = check_departure(LECTURE, fresh(), Interrupted(), now=NOW)
+    assert advice.status is DepartureStatus.UNKNOWN_ROUTING

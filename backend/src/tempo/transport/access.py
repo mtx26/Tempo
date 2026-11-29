@@ -7,16 +7,16 @@ exact duration, so every caller (planning, day journeys, departure checks, conve
 searches) gets complete door-to-door journeys without knowing about access points. A query
 point within ``ACCESS_SNAP_RADIUS_M`` of such a place (e.g. the phone's GPS at home) uses it too.
 
-Unrealistic itineraries (e.g. leaving the previous evening) are excluded with MOTIS's own
-``maxTravelTime`` when the provider supports it, and filtered again here on the door-to-door
-duration (access legs included). Nothing is guessed: no access duration, no access.
+MOTIS receives the time budget left after personal access. Tempo checks the final duration
+when it assembles access legs. Temporary access applies at the actual departure or arrival.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from itertools import pairwise
 
 from tempo.const import ACCESS_SNAP_RADIUS_M, MAX_JOURNEY
+from tempo.timeutil import utc
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, RoutingProvider
 
@@ -35,79 +35,51 @@ class Access:
     """Temporary access (stated for a period): applies to journeys at ``[start, end)`` and
     wins over the default access of the same place; both None = the persistent default."""
 
-    @property
-    def temporary(self) -> bool:
-        return self.start is not None
-
     def applies(self, at: datetime) -> bool:
-        return self.start is None or (self.start <= at < (self.end or self.start))
+        return self.start is None or utc(self.start) <= utc(at) < utc(self.end or self.start)
 
 
 def _leg(origin: str, destination: str, start: datetime, end: datetime) -> Leg:
     return Leg(ACCESS_MODE, origin, destination, start, end, start, end, realtime=False)
 
 
+@dataclass(frozen=True, slots=True)
 class AccessRouting:
-    """``RoutingProvider`` adding access legs and the journey-duration limit."""
+    """The declared ways to reach transport and the user's door-to-door duration limit."""
 
-    def __init__(
-        self,
-        inner: RoutingProvider,
-        accesses: list[Access],
-        *,
-        max_journey: timedelta = MAX_JOURNEY,
-    ) -> None:
-        self._inner = inner
-        self._accesses = accesses
-        self._max = max_journey
+    inner: RoutingProvider
+    accesses: list[Access]
+    max_journey: timedelta = MAX_JOURNEY
 
-    def _access_at(self, point: Coordinates, at: datetime) -> Access | None:
-        """The access of the place at ``point`` in force at ``at``: a temporary one first."""
-        near = [
-            a
-            for a in self._accesses
-            if a.applies(at) and a.place.coordinates.distance_m(point) <= ACCESS_SNAP_RADIUS_M
-        ]
-        return min(
-            near,
-            key=lambda a: (not a.temporary, a.place.coordinates.distance_m(point)),
-            default=None,
+    def regimes(
+        self, point: Coordinates, start: datetime, end: datetime
+    ) -> list[tuple[Access | None, datetime, datetime]]:
+        nearby = sorted(
+            (
+                a
+                for a in self.accesses
+                if a.place.coordinates.distance_m(point) <= ACCESS_SNAP_RADIUS_M
+            ),
+            key=lambda a: (a.start is None, a.place.coordinates.distance_m(point)),
         )
-
-    def plan(
-        self,
-        origin: Coordinates,
-        destination: Coordinates,
-        time: datetime,
-        *,
-        arrive_by: bool,
-    ) -> list[Journey]:
-        start, end = self._access_at(origin, time), self._access_at(destination, time)
-        if start is not None and end is not None and start.place == end.place:
-            start = end = None  # a trip around one place never goes through its access point
-        query_time = time
-        if arrive_by and end is not None:
-            query_time = time - end.duration
-        elif not arrive_by and start is not None:
-            query_time = time + start.duration
-        extra = (start.duration if start else timedelta(0)) + (
-            end.duration if end else timedelta(0)
-        )
-        options: dict[str, Any] = {}
-        if getattr(self._inner, "accepts_max_travel", False):
-            options["max_travel"] = max(self._max - extra, timedelta(minutes=1))
-        journeys = self._inner.plan(
-            start.point.coordinates if start else origin,
-            end.point.coordinates if end else destination,
-            query_time,
-            arrive_by=arrive_by,
-            **options,
-        )
-        complete = [self._door_to_door(j, start, end) for j in journeys]
-        return [j for j in complete if j.duration <= self._max]
+        bounds = {
+            utc(bound)
+            for a in nearby
+            for bound in (a.start, a.end)
+            if bound is not None and start < utc(bound) <= end
+        }
+        regimes: list[tuple[Access | None, datetime, datetime]] = []
+        for lower, upper in pairwise((start, *sorted(bounds), end + timedelta.resolution)):
+            access = next((a for a in nearby if a.applies(lower)), None)
+            last = upper - timedelta.resolution
+            if regimes and regimes[-1][0] == access:
+                regimes[-1] = (access, regimes[-1][1], last)
+            else:
+                regimes.append((access, lower, last))
+        return regimes
 
     @staticmethod
-    def _door_to_door(journey: Journey, start: Access | None, end: Access | None) -> Journey:
+    def door_to_door(journey: Journey, start: Access | None, end: Access | None) -> Journey:
         if start is None and end is None:
             return journey
         legs = list(journey.legs)
@@ -119,3 +91,6 @@ class AccessRouting:
             arrival = journey.arrival + end.duration
             legs.append(_leg(end.point.name, end.place.name, journey.arrival, arrival))
         return Journey(tuple(legs), departure, arrival, journey.transfers, journey.source)
+
+
+Routing = RoutingProvider | AccessRouting

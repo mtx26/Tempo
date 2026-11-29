@@ -969,7 +969,7 @@ def replan(
     without a proposal. Locked and under-way items stay protected in every mode."""
     lock_replan(session)
     requested = replan_request(session)
-    routing = access_routing(session, routing)  # access points + realistic journeys only
+    routing_with_access = access_routing(session, routing)
     refresh_task_sessions(session, now, tz)
     _expire_moves(session, now)
     missed = mark_missed_blocks(session, now)
@@ -996,7 +996,7 @@ def replan(
                 activities=[replace(t, previous_start=None) for t in loaded.data.activities],
             ),
         )
-    outcome = run_planning(loaded.data, routing)
+    outcome = run_planning(loaded.data, routing_with_access)
     for question, due in loaded.questions.items():
         outcome.questions.append(question)
         outcome.question_due[question] = due

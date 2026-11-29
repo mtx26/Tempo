@@ -34,6 +34,7 @@ from tempo.const import (
     MAX_SCHEDULE_SPAN,
     PLAN_PROPOSAL_VALIDITY,
     POSTPONE_STEPS_DAYS,
+    SEARCH_SPAN,
     SWITCHES_SETTING,
     TEMPORARY_SETTING,
 )
@@ -99,7 +100,7 @@ from tempo.planning.service import (
 )
 from tempo.planning.views import schedule_items, summary
 from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences, TrainingPreferences
-from tempo.transport.access import Access
+from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
     Objective,
     TripQuery,
@@ -1434,6 +1435,12 @@ class PlaceIn(Strict):
     name: str = Field(min_length=1, max_length=200)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+    motis_stop_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=300,
+        description="Copy only the MOTIS stop ID from the geocoder result confirmed by the user",
+    )
     aliases: list[str] | None = Field(
         default=None, max_length=50, description="Full alias list; omitted = keep the current ones"
     )
@@ -1461,6 +1468,10 @@ class PlaceIn(Strict):
 )
 def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     row = ctx.session.get(PlaceRow, body.place_id) or PlaceRow(id=body.place_id)
+    if "motis_stop_id" in body.model_fields_set:
+        row.motis_stop_id = body.motis_stop_id
+    elif (row.latitude, row.longitude) != (body.latitude, body.longitude):
+        row.motis_stop_id = None
     row.name, row.latitude, row.longitude = body.name, body.latitude, body.longitude
     if body.access_place_id == "":
         if body.access_minutes is not None:
@@ -1573,6 +1584,7 @@ def find_address(ctx: OpContext, body: AddressIn) -> dict[str, Any]:
             {
                 "label": m.label,
                 "kind": m.kind,
+                **({"motis_stop_id": stop_id} if (stop_id := m.coordinates.stop_id) else {}),
                 "latitude": m.coordinates.lat,
                 "longitude": m.coordinates.lon,
             }
@@ -2858,12 +2870,22 @@ class JourneyIn(Strict):
         default=None, description="Default: start of the destination activity, if any"
     )
     window_minutes: int = Field(
-        default=120, ge=15, le=1440, description="Search window around a single bound"
+        default=SEARCH_SPAN // timedelta(minutes=1),
+        ge=15,
+        le=1440,
+        description="Search window around a single bound",
     )
     max_alternatives: int = Field(default=3, ge=0, le=10)
     objective: Literal["shortest", "earliest_arrival", "latest_departure"] = "shortest"
     max_transfers: int | None = Field(default=None, ge=0, le=10)
     max_walk_minutes: int | None = Field(default=None, ge=0, le=180, description="Walking total")
+    max_pre_walk_minutes: int | None = Field(default=None, ge=0, le=60)
+    max_post_walk_minutes: int | None = Field(default=None, ge=0, le=60)
+    max_direct_walk_minutes: int | None = Field(default=None, ge=0, le=360)
+    min_transfer_minutes: int | None = Field(default=None, ge=0, le=60)
+    additional_transfer_minutes: int | None = Field(default=None, ge=0, le=60)
+    transfer_time_factor: float | None = Field(default=None, ge=1, le=10)
+    pedestrian_profile: Literal["FOOT", "WHEELCHAIR"] | None = None
     return_depart_after: datetime | None = Field(
         default=None, description="Also search the way back, leaving the destination after"
     )
@@ -2987,7 +3009,7 @@ def _endpoint(ctx: OpContext, ref: str) -> "_Endpoint | str":
         place = ctx.session.get(PlaceRow, key)
         if place is None:
             return f"lieu inconnu : {key} (demandez ses coordonnées, jamais devinées)"
-        return _Endpoint(place.name, Coordinates(place.latitude, place.longitude))
+        return _Endpoint(place.name, place.coordinates)
     if kind == "activity":
         row = ctx.session.get(ActivityRow, _uuid(key, "activity"))
         if row is None:
@@ -3003,7 +3025,7 @@ def _endpoint(ctx: OpContext, ref: str) -> "_Endpoint | str":
             if start is None or row.duration_minutes is None
             else (start + timedelta(minutes=row.duration_minutes))
         )
-        return _Endpoint(place.name, Coordinates(place.latitude, place.longitude), start, end)
+        return _Endpoint(place.name, place.coordinates, start, end)
     if kind == "event":
         event = ctx.session.get(FixedEventRow, _uuid(key, "event"))
         if event is None:
@@ -3016,7 +3038,7 @@ def _endpoint(ctx: OpContext, ref: str) -> "_Endpoint | str":
 
 
 def _search(
-    routing: RoutingProvider,
+    routing: Routing,
     origin: Coordinates,
     target: Coordinates,
     body: JourneyIn,
@@ -3031,6 +3053,24 @@ def _search(
     upper = None if arrive_before is None else _local(arrive_before, tz)
     if lower is not None and upper is not None and upper <= lower:
         raise OpError("plage horaire vide")
+    options = (
+        (
+            "maxPreTransitTime",
+            None if body.max_pre_walk_minutes is None else body.max_pre_walk_minutes * 60,
+        ),
+        (
+            "maxPostTransitTime",
+            None if body.max_post_walk_minutes is None else body.max_post_walk_minutes * 60,
+        ),
+        (
+            "maxDirectTime",
+            None if body.max_direct_walk_minutes is None else body.max_direct_walk_minutes * 60,
+        ),
+        ("minTransferTime", body.min_transfer_minutes),
+        ("additionalTransferTime", body.additional_transfer_minutes),
+        ("transferTimeFactor", body.transfer_time_factor),
+        ("pedestrianProfile", body.pedestrian_profile),
+    )
     query = TripQuery(
         origin,
         target,
@@ -3039,6 +3079,7 @@ def _search(
         objective=Objective(body.objective),
         max_transfers=body.max_transfers,
         span=timedelta(minutes=body.window_minutes),
+        options=tuple((name, str(value)) for name, value in options if value is not None),
         max_walk=None
         if body.max_walk_minutes is None
         else timedelta(minutes=body.max_walk_minutes),
@@ -3047,22 +3088,33 @@ def _search(
         found = find_trips(routing, query)
     except RoutingUnavailableError as exc:
         return {"status": "error", "detail": f"routage indisponible : {exc}"}
-    interrupted = " (exploration interrompue par une panne de routage)" if found.incomplete else ""
+    interrupted = ""
+    if found.incomplete:
+        interrupted = (
+            " (exploration interrompue par une panne de routage)"
+            if found.interrupted
+            else " (limite d'exploration atteinte)"
+        )
     explored = {
         "explored": found.explored,
         "pages": found.pages,
         "exploration_incomplete": found.incomplete,
+        "exploration_interrupted": found.interrupted,
     }
     if found.best is None:
+        if found.incomplete:
+            return {
+                "status": "error",
+                **explored,
+                "detail": "recherche sans conclusion" + interrupted,
+            }
+        constrained = query.max_transfers is not None or query.max_walk is not None or query.options
         reason = (
-            "aucun trajet ne respecte les critères demandés dans la plage explorée"
-            if found.excluded_by_criteria
-            else "MOTIS ne connaît aucun itinéraire entre ces points (coordonnées loin de toute "
-            "rue ou de tout arrêt ? vérifiez le lieu)"
-            if found.explored == 0
-            else "aucun trajet dans la plage explorée"
+            "aucun trajet trouvé avec les critères demandés dans la plage"
+            if constrained
+            else "aucun itinéraire entre ces points dans la plage demandée"
         )
-        return {"status": "no_candidate", **explored, "detail": reason + interrupted}
+        return {"status": "no_candidate", **explored, "detail": reason}
     return {
         "status": "ok",
         "objective": body.objective,

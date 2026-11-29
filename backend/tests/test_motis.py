@@ -14,11 +14,17 @@ import pytest
 
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates
-from tempo.transport.routing import RoutingUnavailableError
+from tempo.transport.routing import PlanRequest, RoutingUnavailableError
 
 FIXTURE: dict[str, Any] = json.loads(
     (Path(__file__).parent / "fixtures" / "motis_plan_v6.json").read_text(encoding="utf-8")
 )
+AVAILABLE = {
+    **FIXTURE,
+    "itineraries": [
+        j for j in FIXTURE["itineraries"] if not any(leg.get("cancelled") for leg in j["legs"])
+    ],
+}
 ORIGIN = Coordinates(50.668, 4.612)
 DESTINATION = Coordinates(50.85, 4.35)
 ARRIVE_BY = datetime(2026, 12, 1, 8, 30, tzinfo=UTC)
@@ -30,7 +36,7 @@ def client(handler: Any) -> MotisClient:
 
 
 def ok(request: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(200, json=FIXTURE)
+    return httpx2.Response(200, json=AVAILABLE)
 
 
 def test_request_uses_v6_plan_with_arrive_by_and_coordinates() -> None:
@@ -40,7 +46,7 @@ def test_request_uses_v6_plan_with_arrive_by_and_coordinates() -> None:
         seen.append(request)
         return ok(request)
 
-    client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
     (request,) = seen
     assert request.url.path == "/api/v6/plan"
     params = request.url.params
@@ -51,7 +57,7 @@ def test_request_uses_v6_plan_with_arrive_by_and_coordinates() -> None:
 
 
 def test_itineraries_are_parsed_with_realtime_flags() -> None:
-    journeys = client(ok).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    journeys = client(ok).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)).journeys
     transit = next(j for j in journeys if j.transfers == 1)
     assert transit.departure == datetime(2026, 12, 1, 6, 40, tzinfo=UTC)
     assert transit.arrival == datetime(2026, 12, 1, 7, 25, tzinfo=UTC)
@@ -64,8 +70,29 @@ def test_itineraries_are_parsed_with_realtime_flags() -> None:
     assert transit.uses_realtime is True
 
 
+def test_native_cursor_controls_the_continuation_window() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        params = request.url.params
+        assert params["pageCursor"] == "EARLIER|1796113800"
+        assert params["algorithm"] == "RAPTOR"
+        assert params["numItineraries"] == "0"
+        assert "time" not in params and "searchWindow" not in params
+        return ok(request)
+
+    client(handler).plan(
+        PlanRequest(
+            ORIGIN,
+            DESTINATION,
+            ARRIVE_BY,
+            arrive_by=True,
+            window=timedelta(hours=1),
+            cursor="EARLIER|1796113800",
+        )
+    )
+
+
 def test_reported_platform_change_and_missing_arrival_track() -> None:
-    response = json.loads(json.dumps(FIXTURE))
+    response = json.loads(json.dumps(AVAILABLE))
     rail = response["itineraries"][0]["legs"][1]
     rail["from"].update(track="4", scheduledTrack="2", departureTimestampReason="OBSERVED")
     rail["to"]["scheduledTrack"] = "8"
@@ -75,7 +102,9 @@ def test_reported_platform_change_and_missing_arrival_track() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json=response)
 
-    journeys = client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    journeys = (
+        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)).journeys
+    )
     parsed = next(j for j in journeys if j.transfers == 1).legs[1]
     assert parsed.departure_track == "4"
     assert parsed.scheduled_departure_track == "2"
@@ -87,16 +116,17 @@ def test_reported_platform_change_and_missing_arrival_track() -> None:
 
 
 def test_direct_walking_route_is_kept_as_a_valid_option() -> None:
-    journeys = client(ok).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    journeys = client(ok).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)).journeys
     walk = next(j for j in journeys if all(leg.mode == "WALK" for leg in j.legs))
     assert walk.duration == timedelta(minutes=90)
     assert walk.uses_realtime is False
 
 
-def test_itinerary_with_cancelled_leg_is_excluded() -> None:
-    journeys = client(ok).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
-    assert all(not leg.cancelled for j in journeys for leg in j.legs)
-    assert len(journeys) == 2
+def test_cancelled_leg_in_a_realtime_plan_is_a_routing_error() -> None:
+    with pytest.raises(RoutingUnavailableError, match="cancelled leg"):
+        client(lambda _: httpx2.Response(200, json=FIXTURE)).plan(
+            PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+        )
 
 
 @pytest.mark.parametrize("status", [400, 404, 500, 503])
@@ -105,7 +135,7 @@ def test_http_errors_raise_routing_unavailable(status: int) -> None:
         return httpx2.Response(status, json={"error": "boom"})
 
     with pytest.raises(RoutingUnavailableError):
-        client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
 
 
 def test_timeout_raises_routing_unavailable() -> None:
@@ -113,7 +143,7 @@ def test_timeout_raises_routing_unavailable() -> None:
         raise httpx2.ReadTimeout("slow", request=request)
 
     with pytest.raises(RoutingUnavailableError):
-        client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
 
 
 @pytest.mark.parametrize(
@@ -125,12 +155,12 @@ def test_malformed_response_raises_instead_of_partial_data(body: bytes) -> None:
         return httpx2.Response(200, content=body)
 
     with pytest.raises(RoutingUnavailableError):
-        client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
 
 
 def test_naive_query_time_is_rejected() -> None:
     with pytest.raises(ValueError):
-        client(ok).plan(ORIGIN, DESTINATION, datetime(2026, 12, 1, 8), arrive_by=True)
+        client(ok).plan(PlanRequest(ORIGIN, DESTINATION, datetime(2026, 12, 1, 8), arrive_by=True))
 
 
 @pytest.mark.parametrize("url", ["ftp://x", "tempo-routing:8080", ""])
@@ -152,7 +182,9 @@ def test_recorded_real_response_parses_into_consistent_journeys() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json=REAL)
 
-    journeys = client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    journeys = (
+        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)).journeys
+    )
     assert len(journeys) == len(REAL["itineraries"]) + len(REAL["direct"])
     agencies = {leg.agency for j in journeys for leg in j.legs if leg.is_transit}
     assert "STIB" in agencies
@@ -167,7 +199,7 @@ def test_server_error_message_is_kept_in_the_exception() -> None:
         return httpx2.Response(400, json={"error": message})
 
     with pytest.raises(RoutingUnavailableError, match="outside of loaded timetable window"):
-        client(handler).plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
 
 
 def test_max_travel_is_sent_as_motis_max_travel_time() -> None:
@@ -178,11 +210,25 @@ def test_max_travel_is_sent_as_motis_max_travel_time() -> None:
         return ok(request)
 
     motis = client(handler)
-    assert motis.accepts_max_travel
-    motis.plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True, max_travel=timedelta(hours=3))
-    motis.plan(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    motis.plan(
+        PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True, max_travel=timedelta(hours=3))
+    )
+    motis.plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    motis.plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, max_travel=timedelta(minutes=20)))
+    motis.plan(
+        PlanRequest(
+            ORIGIN,
+            DESTINATION,
+            ARRIVE_BY,
+            max_travel=timedelta(minutes=40),
+            options=(("maxDirectTime", "3600"),),
+        )
+    )
     assert seen[0].url.params["maxTravelTime"] == "180"
+    assert "maxDirectTime" not in seen[0].url.params
     assert "maxTravelTime" not in seen[1].url.params
+    assert seen[2].url.params["maxDirectTime"] == "1200"
+    assert seen[3].url.params["maxDirectTime"] == "2400"
 
 
 GEOCODE = [

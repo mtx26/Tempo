@@ -372,7 +372,7 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             Place(
                 trip["destination"],
                 trip["destination_name"],
-                Coordinates(*_coordinates(session, trip["destination"])),
+                _coordinates(session, trip["destination"]),
             ),
             trip.get("event_title") or trip["destination_name"],
             datetime.fromisoformat(trip.get("event_start") or trip["end"]),
@@ -380,13 +380,13 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
     return None
 
 
-def _coordinates(session: Session, place_id: str) -> tuple[float, float]:
+def _coordinates(session: Session, place_id: str) -> Coordinates:
     from tempo.db.models import PlaceRow
 
     row = session.get(PlaceRow, place_id)
     if row is None:
         raise JobError(f"place {place_id} disappeared")
-    return row.latitude, row.longitude
+    return row.coordinates
 
 
 def departure_job(

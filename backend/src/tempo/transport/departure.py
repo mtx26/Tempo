@@ -18,6 +18,7 @@ from enum import StrEnum
 
 from tempo.const import ARRIVED_RADIUS_M, BUFFER, LEAVE_NOW_WINDOW
 from tempo.timeutil import utc
+from tempo.transport.access import Routing
 from tempo.transport.itinerary import Objective, TripQuery, find_trips, journey_notes
 from tempo.transport.location import (
     LocatedEvent,
@@ -25,7 +26,7 @@ from tempo.transport.location import (
     PositionStatus,
     assess_position,
 )
-from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
+from tempo.transport.routing import Journey, RoutingUnavailableError
 
 
 class DepartureStatus(StrEnum):
@@ -55,7 +56,7 @@ class DepartureAdvice:
 def check_departure(
     target: LocatedEvent,
     position: PhonePosition | None,
-    provider: RoutingProvider,
+    provider: Routing,
     *,
     now: datetime,
     buffer: timedelta = BUFFER,
@@ -82,7 +83,7 @@ def check_departure(
 
     deadline = start - buffer
     try:
-        best = (
+        on_time = (
             find_trips(
                 provider,
                 TripQuery(
@@ -92,10 +93,15 @@ def check_departure(
                     arrive_before=deadline,
                     objective=Objective.LATEST_DEPARTURE,
                 ),
-            ).best
+            )
             if deadline > now_u
             else None
         )
+        if on_time is not None and on_time.incomplete and on_time.best is None:
+            return DepartureAdvice(
+                DepartureStatus.UNKNOWN_ROUTING, reason="itinerary search incomplete"
+            )
+        best = on_time.best if on_time else None
         if best is not None:
             leave_at = utc(best.departure)
             if planned_departure is not None and leave_at < utc(planned_departure):
@@ -104,11 +110,9 @@ def check_departure(
                 advice = DepartureStatus.LEAVE_NOW
             else:
                 advice = DepartureStatus.ON_TIME
-            return DepartureAdvice(
-                advice, best, leave_at, warnings=list(journey_notes(best).specific)
-            )
+            return DepartureAdvice(advice, best, leave_at, warnings=journey_notes(best).all)
 
-        earliest = find_trips(
+        fallback = find_trips(
             provider,
             TripQuery(
                 here,
@@ -116,10 +120,15 @@ def check_departure(
                 depart_after=now_u,
                 objective=Objective.EARLIEST_ARRIVAL,
             ),
-        ).best
+        )
     except RoutingUnavailableError as exc:
         return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=str(exc))
 
+    if fallback.incomplete:
+        return DepartureAdvice(
+            DepartureStatus.UNKNOWN_ROUTING, reason="itinerary search incomplete"
+        )
+    earliest = fallback.best
     if earliest is None:
         return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")
     arrival = utc(earliest.arrival)
@@ -130,7 +139,7 @@ def check_departure(
             utc(earliest.departure),
             reason=f"arrives {int((start - arrival).total_seconds() // 60)} min before the "
             f"start, less than the {int(buffer.total_seconds() // 60)} min margin",
-            warnings=list(journey_notes(earliest).specific),
+            warnings=journey_notes(earliest).all,
         )
     return DepartureAdvice(
         DepartureStatus.LATE,
@@ -138,5 +147,5 @@ def check_departure(
         utc(earliest.departure),
         minutes_late=-(-int((arrival - start).total_seconds()) // 60),
         reason="earliest possible arrival is after the start",
-        warnings=list(journey_notes(earliest).specific),
+        warnings=journey_notes(earliest).all,
     )
