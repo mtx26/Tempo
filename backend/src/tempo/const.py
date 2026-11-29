@@ -16,28 +16,23 @@ from pathlib import Path
 
 # --- configurable defaults (settings) ---------------------------------------------------------
 
-HORIZON_DAYS = 14
-"""Rolling detailed planning horizon (setting ``horizon_days``, 1-42)."""
 BUFFER_MINUTES = 10
 """Arrive this long before a commitment (setting ``buffer_minutes``); exams included."""
-CLASS_TOLERANCE_MINUTES = 10
-"""Regular classes only: the most the user accepts to arrive late / leave early (setting,
-never for an exam); a soft allowance, see ``TOLERANCE_PER_MINUTE``."""
 TOLERANCE_PER_MINUTE = 6
 """Cost of each tolerance minute used (late arrival or early departure at a class), in minutes
 of travel and waiting: 10 tolerance minutes are used only to save more than an hour."""
-DEPARTURE_REMINDER_MINUTES = (60, 15)
-"""Departure reminders before the advised leave time (setting ``reminder_minutes``)."""
 MAX_JOURNEY_MINUTES = 180
 """Longest acceptable door-to-door journey (setting ``max_journey_minutes``)."""
 ACTIVITY_HOURS = (time(6, 0), time(22, 0))
 """Preferred hours of flexible activities (soft; setting ``activity_hours``)."""
 
 SETTING_DEFAULTS: dict[str, object] = {
-    "horizon_days": HORIZON_DAYS,
+    "horizon_days": 14,  # rolling detailed planning horizon (1-42)
     "buffer_minutes": BUFFER_MINUTES,
-    "class_tolerance_minutes": CLASS_TOLERANCE_MINUTES,
-    "reminder_minutes": list(DEPARTURE_REMINDER_MINUTES),
+    # Regular classes only, never an exam: the most the user accepts to arrive late / leave
+    # early; a soft allowance, see ``TOLERANCE_PER_MINUTE``.
+    "class_tolerance_minutes": 10,
+    "reminder_minutes": [60, 15],  # departure reminders before the advised leave time
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
     "transport_preferences": {},
     "activity_hours": {
@@ -59,7 +54,6 @@ TEMPORARY_SETTING = "temporary_preferences"
 """Preferences that hold for a period then expire: ``[{start, end, key, value}]``."""
 DECLINED_SETTING = "declined_today"
 """Items whose same-day move the user declined: ``{ref: date}`` (not re-placed that day)."""
-MAX_JOURNEY_SETTING = "max_journey_minutes"
 LLM_MODEL_SETTING = "llm_model"
 
 # --- study and tasks ----------------------------------------------------------------------------
@@ -73,11 +67,8 @@ BREAK_MINUTES = 15
 """Preferred break between two study sessions (consecutive sessions stay allowed)."""
 SAME_SUBJECT_GAP_MINUTES = 60
 """Same subject again within this gap (or right after its class) is avoided: alternation."""
-TASK_SESSION_HORIZON = timedelta(days=14)
-"""Sessions of a located / non-splittable task are created for this period."""
-SERIES_HORIZON = timedelta(days=60)
-"""Recurring personal events are materialised this far ahead."""
 MAX_SERIES_OCCURRENCES = 400
+"""Bound of one recurrence expansion: a daily rule may still list several times a day."""
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
@@ -116,23 +107,21 @@ MAX_BLOCKS_PER_TASK_DAY = 6
 """Model size bound only (not a preference): candidate sessions per task and day."""
 
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
-# (tests/test_scheduler_weights.py), so a preference never makes something unplanned.
+# (tests/test_scheduler.py), so a preference never makes something unplanned.
 UNPLANNED_PER_MINUTE = 5_000
 """x priority (1-3): work with a deadline and every flexible activity, whatever its category."""
-NO_DEADLINE_PER_MINUTE = 1_250
-"""x priority: a task without deadline only uses the remaining availability (even at priority 3
-it never displaces work with a real deadline at priority 1)."""
+NO_DEADLINE_PER_MINUTE = UNPLANNED_PER_MINUTE // 4
+"""x priority: a task without deadline only uses the remaining availability. A quarter of the
+deadline weight: even at priority 3 (3/4 < 1) it never displaces work due at priority 1."""
 OUTSIDE_HOURS_COST = 40_000
 DARK_COST = 30_000
 """Outdoor training before sunrise or after sunset: strongly avoided, never forbidden."""
 BETWEEN_CLASSES_COST = 10_000
 """Training between two classes of the same day."""
 CLASS_DAY_COST = 8_000
-TIME_OF_DAY_STEP_COST = 1_000
-TIME_OF_DAY_FAR_COST = 3_000
-"""Trainings, preferred time of day (morning by default; afternoon or evening when asked):
-the next period costs the step, the opposite one the far cost (morning: afternoon, then
-evening last)."""
+TIME_OF_DAY_COST = 1_000
+"""Trainings, per period away from the preferred time of day (morning by default; afternoon or
+evening when asked): morning preferred, the afternoon costs one period and the evening two."""
 TIMES_OF_DAY = ("morning", "afternoon", "evening")
 """Periods by the middle of the session: before 12:00, before 18:00, from 18:00."""
 COACH_DAY_COST = 500
@@ -191,8 +180,10 @@ PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
 
 # --- synchronisation ----------------------------------------------------------------------------
 
+CALENDAR_FUTURE = timedelta(days=60)
+"""How far ahead the calendar is known: iCal reconciled, recurrences materialised, trainings
+imported by e-mail and the calendar feed exported."""
 ICS_PAST = timedelta(days=1)
-ICS_FUTURE = timedelta(days=60)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""
 MAX_ICS_BYTES = 10 * 1024 * 1024
@@ -200,8 +191,6 @@ ICS_SUSPECT_MIN_REMOVALS = 3
 ICS_SUSPECT_REMOVAL_RATIO = 0.5
 NEAR_TERM_CHANGE = timedelta(days=7)
 MAIL_LOOKBACK = timedelta(days=14)
-MAX_REDIRECTS = 5
-REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
 # --- worker, notifications, retention -----------------------------------------------------------
 
@@ -240,7 +229,6 @@ AUTH_MAX_FAILURES = 10
 AUTH_FAILURE_WINDOW = timedelta(minutes=1)
 AUTH_LOCKOUT = timedelta(minutes=5)
 CALENDAR_PAST = timedelta(days=14)
-CALENDAR_FUTURE = timedelta(days=60)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
 DOCKER_SECRETS_DIR = Path("/run/secrets")
 

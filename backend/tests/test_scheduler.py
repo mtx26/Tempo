@@ -24,8 +24,7 @@ from tempo.const import (
     SAME_SUBJECT_COST,
     SHORT_BLOCK_COST,
     STABILITY_COST,
-    TIME_OF_DAY_FAR_COST,
-    TIME_OF_DAY_STEP_COST,
+    TIME_OF_DAY_COST,
     UNPLANNED_PER_MINUTE,
 )
 from tempo.domain.models import TargetKind
@@ -399,8 +398,8 @@ def test_evening_preference_is_supported() -> None:
 def test_time_of_day_order_morning_afternoon_evening() -> None:
     assert (
         0
-        < TIME_OF_DAY_STEP_COST
-        < TIME_OF_DAY_FAR_COST
+        < TIME_OF_DAY_COST
+        < 2 * TIME_OF_DAY_COST
         < CLASS_DAY_COST
         < BETWEEN_CLASSES_COST
         < DARK_COST
@@ -474,7 +473,7 @@ def test_categories_compete_only_through_priority_and_deadline() -> None:
 
 def test_preferences_never_outweigh_placing_work() -> None:
     """Every soft cost one item can accumulate stays below leaving it unplanned (C9, C11, C24)."""
-    general = CLASS_DAY_COST + TIME_OF_DAY_FAR_COST
+    general = CLASS_DAY_COST + 2 * TIME_OF_DAY_COST
     assert general < PREFERRED_START_COST < DARK_COST  # an explicit time beats general prefs
     activity_worst = (
         PREFERRED_START_COST
@@ -482,7 +481,7 @@ def test_preferences_never_outweigh_placing_work() -> None:
         + DARK_COST
         + BETWEEN_CLASSES_COST
         + CLASS_DAY_COST
-        + TIME_OF_DAY_FAR_COST
+        + 2 * TIME_OF_DAY_COST
         + COACH_DAY_COST * 6
         + 2 * STABILITY_COST
     )

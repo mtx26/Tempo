@@ -32,7 +32,6 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx2
 
-from tempo.const import MAX_REDIRECTS, REDIRECTS
 from tempo.transport.feeds import (
     FEEDS,
     HOST,
@@ -254,7 +253,7 @@ def _download(
     """Stream ``url`` into ``target`` with a size cap. Redirects are followed manually: every hop
     must stay https, and the gateway key is sent ONLY to the gateway host (httpx keeps custom
     headers across hosts, which would leak it to a third-party redirect target)."""
-    for _ in range(MAX_REDIRECTS + 1):
+    for _ in range(client.max_redirects + 1):
         parts = urlsplit(url)
         if parts.scheme != "https":
             return _Download(0, error="refusing non-https URL")
@@ -263,7 +262,7 @@ def _download(
             hop[KEY_HEADER] = key
         try:
             with client.stream("GET", url, headers=hop, follow_redirects=False) as response:
-                if response.status_code in REDIRECTS and "location" in response.headers:
+                if response.has_redirect_location:
                     url = urljoin(url, response.headers["location"])
                     continue
                 if response.status_code != 200:

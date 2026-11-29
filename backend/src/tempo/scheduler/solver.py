@@ -43,9 +43,9 @@ from tempo.const import (
     PREFERRED_START_PER_MINUTE,
     SAME_SUBJECT_COST,
     SHORT_BLOCK_COST,
+    SOLVER_SECONDS,
     STABILITY_COST,
-    TIME_OF_DAY_FAR_COST,
-    TIME_OF_DAY_STEP_COST,
+    TIME_OF_DAY_COST,
     TIMES_OF_DAY,
     UNPLANNED_PER_MINUTE,
 )
@@ -413,7 +413,7 @@ class _Builder:
                 middle = (begins + (ends - begins) / 2).time()
                 period = 0 if middle < time(12) else 1 if middle < time(18) else 2
                 steps = abs(period - TIMES_OF_DAY.index(prefs.time_of_day))
-                cost += (0, TIME_OF_DAY_STEP_COST, TIME_OF_DAY_FAR_COST)[steps]
+                cost += TIME_OF_DAY_COST * steps
             if prefs.daylight and item.outdoor and p.sun is not None:
                 sunrise, sunset = p.sun(day)
                 if utc(begins) < utc(sunrise) or utc(ends) > utc(sunset):
@@ -695,7 +695,7 @@ class _StopAtBound(cp_model.CpSolverSolutionCallback):
 def solve(
     problem: PlanningProblem,
     *,
-    time_limit_seconds: float = 10.0,
+    time_limit_seconds: float = SOLVER_SECONDS,
     workers: int = 8,
     warm_start: bool = True,
 ) -> PlanResult:

@@ -23,7 +23,6 @@ BASE_URL = f"https://{HOST}/api/gtfs/feed"
 KEY_HEADER = "bmc-partner-key"
 KEY_SECRET = "tempo_bmc_partner_key"  # noqa: S105 - Docker secret name, not a value
 """Docker secret holding the key, shared by the relay and the routing data update."""
-SECONDS_PER_DAY = 86_400
 
 
 class MissingKeyError(RuntimeError):
@@ -161,10 +160,10 @@ def budget(feeds: Iterable[Feed], plan: PollingPlan) -> Budget:
     selected = list(feeds)
     per_day = 0
     for item in selected:
-        seconds = plan.interval(item.kind).total_seconds()
-        if seconds < item.publisher_interval.total_seconds() or seconds <= 0:
+        interval = plan.interval(item.kind)
+        if interval < item.publisher_interval or interval <= timedelta(0):
             raise ValueError(f"{item.name}: polling faster than the publisher refreshes it")
-        per_day += -(-SECONDS_PER_DAY // int(seconds))  # ceil
+        per_day += -(-timedelta(days=1) // interval)  # ceil
     return Budget(
         requests_per_day=per_day,
         requests_per_minute_peak=len(selected),

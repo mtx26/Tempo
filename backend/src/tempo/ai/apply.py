@@ -16,13 +16,12 @@ from sqlalchemy.orm import Session
 
 from tempo.ai.llm import Extraction
 from tempo.ai.text_parser import ParsedActivity, ParsedTask, ParseResult
+from tempo.const import CALENDAR_FUTURE
 from tempo.db.models import ActivityRow, PlaceRow
 from tempo.domain.models import TargetKind
 from tempo.timeutil import local_midnight
 
 MAX_EFFORT = 100_000
-MAX_ACTIVITY_AHEAD = timedelta(days=60)
-"""Trainings/races further ahead are refused (also bounds solver input and date arithmetic)."""
 MAX_TASK_AHEAD = timedelta(days=366)
 MAX_ITEMS = 20
 """Items applied per request/e-mail; more is refused (a forged e-mail must not flood the plan)."""
@@ -49,8 +48,8 @@ def activity_values(
     its week and the suggested day is a soft preference)."""
     if item.day < today:
         return None, f"{item.title} : date passée ({item.day.isoformat()})"
-    if item.day > today + MAX_ACTIVITY_AHEAD:
-        return None, f"{item.title} : date trop lointaine (plus de 60 jours)"
+    if item.day > today + CALENDAR_FUTURE:
+        return None, f"{item.title} : date trop lointaine (plus de {CALENDAR_FUTURE.days} jours)"
     if not 0 < item.duration_minutes <= 24 * 60:
         return None, f"{item.title} : durée invalide"
     place = item.place_id if item.place_id in known_places else None

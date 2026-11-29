@@ -25,7 +25,6 @@ from tempo.const import (
     ALTERNATION_SETTING,
     CLASS_ATTENDANCE_SETTING,
     CONVERSATION_DRAFT_KIND,
-    MAX_JOURNEY_SETTING,
     SETTING_DEFAULTS,
     SWITCHES_SETTING,
     TEMPORARY_SETTING,
@@ -428,5 +427,5 @@ def access_routing(
         place, point = directory.get(row.id), directory.get(row.access_place_id)
         if place is not None and point is not None and row.access_minutes:
             accesses.append(Access(place, point, timedelta(minutes=row.access_minutes)))
-    limit = timedelta(minutes=int(get_setting(session, MAX_JOURNEY_SETTING)))
+    limit = timedelta(minutes=int(get_setting(session, "max_journey_minutes")))
     return AccessRouting(routing, accesses, max_journey=limit)

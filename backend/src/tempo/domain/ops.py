@@ -27,11 +27,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.const import (
+    CALENDAR_FUTURE,
+    GRID_MINUTES,
     MAX_SERIES_OCCURRENCES,
     MIN_SESSION_MINUTES,
-    SERIES_HORIZON,
     SESSION_MINUTES,
-    TASK_SESSION_HORIZON,
 )
 from tempo.db.models import (
     ActivityRow,
@@ -41,6 +41,7 @@ from tempo.db.models import (
     StudyTaskRow,
     WorkLogRow,
 )
+from tempo.db.store import get_setting
 from tempo.timeutil import end_of_day
 
 ACTIVE_STATES = ("active", "to_confirm")
@@ -169,7 +170,7 @@ def sync_task_session(
     Window: from now to the local end of the deadline day (soft or strict: work is never
     planned after a deadline without the user's approval); without deadline, the planning
     horizon (no artificial deadline). A non-splittable task is one session; a splittable
-    located one is several, created for the work due within ``TASK_SESSION_HORIZON`` (regular
+    located one is several, created for the work due within that horizon (regular
     distribution, never everything at once)."""
     current = list(
         session.scalars(
@@ -184,19 +185,21 @@ def sync_task_session(
             row.status = "cancelled"
         return []
     start = now
+    horizon = timedelta(days=int(get_setting(session, "horizon_days")))
     if task.target_date is not None:
         end = end_of_day(task.target_date, tz)
         if end <= start:
             start = end - timedelta(minutes=remaining)  # passed: kept visible, reported
     else:
-        end = now + TASK_SESSION_HORIZON
+        end = now + horizon
     if not task.splittable:
         lengths = [remaining]
     else:
         due = remaining
-        if task.target_date is not None and end - now > TASK_SESSION_HORIZON:
-            share = remaining * TASK_SESSION_HORIZON / (end - now)
-            due = min(remaining, max(MIN_SESSION_MINUTES, -(-int(share) // 15) * 15))
+        if task.target_date is not None and end - now > horizon:
+            share = remaining * horizon / (end - now)
+            grid = GRID_MINUTES
+            due = min(remaining, max(MIN_SESSION_MINUTES, -(-int(share) // grid) * grid))
         lengths = session_lengths(due)
     rows: list[ActivityRow] = []
     for index, minutes in enumerate(lengths):
@@ -332,7 +335,7 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
 
 
 def expand_series(session: Session, series: RecurrenceSeriesRow, now: datetime) -> int:
-    """Materialise missing occurrences up to ``now + SERIES_HORIZON``. Existing rows (possibly
+    """Materialise missing occurrences up to ``now + CALENDAR_FUTURE``. Existing rows (possibly
     edited by the user) are never overwritten. Returns the number of rows created."""
     if series.ended_at is not None:
         return 0
@@ -348,7 +351,7 @@ def expand_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
         )
     }
     created = 0
-    for occurrence in occurrences(series, max(series.dtstart, now), now + SERIES_HORIZON):
+    for occurrence in occurrences(series, max(series.dtstart, now), now + CALENDAR_FUTURE):
         if occurrence.key in existing:
             continue
         exception = exceptions.get(occurrence.key)

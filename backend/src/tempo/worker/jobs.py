@@ -32,21 +32,19 @@ from tempo.ai.llm import Interpreter
 from tempo.const import (
     ACTIVITY_RETENTION,
     ARRIVED_RADIUS_M,
+    CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_RETENTION,
     DEPARTURE_LOOKAHEAD,
-    ICS_FUTURE,
     ICS_MARGIN,
     ICS_PAST,
     IDEMPOTENCY_RETENTION,
     MAIL_LOOKBACK,
     MAX_ICS_BYTES,
-    MAX_REDIRECTS,
     NEAR_TERM_CHANGE,
     NIGHTLY_REPLAN,
     NOTIFICATION_RETENTION,
     PROPOSAL_RETENTION,
-    REDIRECTS,
     REMINDER_GRACE,
     REPLAN_RETRY_AFTER,
     RETENTION_HOUR,
@@ -195,7 +193,7 @@ def fetch_ics(
 ) -> bytes:
     """Download the feed. Redirects are followed manually: each hop must stay https and point to
     a public host. Errors never include the URL (it often embeds a personal token)."""
-    for _ in range(MAX_REDIRECTS + 1):
+    for _ in range(client.max_redirects + 1):
         parts = urlsplit(url)
         if parts.scheme != "https" and not (allow_http and parts.scheme == "http"):
             raise JobError("iCal URL must use https")
@@ -203,7 +201,7 @@ def fetch_ics(
             raise JobError("iCal host is not a public address")
         try:
             with client.stream("GET", url, follow_redirects=False) as response:
-                if response.status_code in REDIRECTS and "location" in response.headers:
+                if response.has_redirect_location:
                     url = urljoin(url, response.headers["location"])
                     continue
                 if response.status_code != 200:
@@ -231,7 +229,7 @@ def ics_sync(
     *,
     source_name: str = "université",
 ) -> dict[str, int]:
-    window = (now - ICS_PAST, now + ICS_FUTURE)
+    window = (now - ICS_PAST, now + CALENDAR_FUTURE)
     try:
         imported = parse_ics(data, window[0], window[1] + ICS_MARGIN, default_tz=tz)
     except IcsParseError as exc:

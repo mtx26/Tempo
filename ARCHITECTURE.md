@@ -884,8 +884,9 @@ séances de 90 min.
 
 **Priorités** : une seule règle pour toutes les activités flexibles. Laisser du travail non
 planifié coûte 5 000 par minute × priorité (1 à 3), quelle que soit la catégorie (étude,
-entraînement, sortie, séance de tâche) ; 1 250 par minute × priorité pour une tâche sans
-échéance (elle utilise le temps restant sans jamais compromettre une échéance réelle). La
+entraînement, sortie, séance de tâche) ; un quart de ce poids (1 250) pour une tâche sans
+échéance : même en priorité 3, elle utilise le temps restant sans compromettre une échéance
+réelle. La
 priorité n'agit donc que lorsque le temps manque ; aucune catégorie n'est planifiée avant une
 autre (un seul modèle).
 
@@ -898,7 +899,7 @@ autre (un seul modèle).
 | Écart à l'heure préférée d'une activité | 15 000 + 10/min | bat les préférences générales, pas le noir |
 | Entraînement entre deux cours | 10 000 | C1 |
 | Jour de cours (entraînement) | 8 000 | jours sans cours d'abord |
-| Moment de la journée (entraînement) | 1 000 période voisine / 3 000 opposée | matin par défaut ; après-midi ou soir sur demande |
+| Moment de la journée (entraînement) | 1 000 par période d'écart | matin par défaut ; après-midi ou soir sur demande |
 | Jour suggéré du coach | 500 par jour d'écart | |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
 | Au-delà de la part quotidienne régulière | 5 par minute | répartition jusqu'à l'échéance |
@@ -915,7 +916,8 @@ trajet maximal 180 min, heures d'activité 06:00–22:00, séances 90 min (30 à
 écart de matière 60 min, préférences d'entraînement actives (jours sans cours, `time_of_day`
 matin, éviter le noir), récupération 0 jour.
 
-**Horizon** : plan détaillé glissant de 14 jours. Une échéance plus lointaine planifie
+**Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`), que
+suivent aussi les séances d'une tâche située. Une échéance plus lointaine planifie
 maintenant la plus grande de deux parts : sa part proportionnelle à la capacité d'étude de
 l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber. Les échéances
 sont prises dans l'ordre (la plus proche d'abord, avec le travail des précédentes) et la
@@ -1411,8 +1413,10 @@ imports locaux et l'élargissement inutilisé de `base_at` sont retirés.
 | `_passenger_leg` | C (19) | B (8) |
 | `route_outings` (règle complète de chaînage) | D (22) | C (20) |
 
-Recette finale : 657 tests backend réussis, 14 ignorés et 93 % de couverture. Ont servi
-PostgreSQL 16, MOTIS Bruxelles reconstruit, le client Home Assistant réel et GreenMail.
+Recette finale : 674 tests backend réussis et 93 % de couverture, avec PostgreSQL 16, MOTIS
+Bruxelles et national reconstruits, le client Home Assistant réel et GreenMail. Le test de
+redémarrage PostgreSQL réussit sur un conteneur dédié `tempo-audit-pg` ; seuls les 3 tests
+du portail Belgian Mobility (quota réel) restent ignorés.
 L'intégration Home Assistant passe ses 71 tests sous WSL. Ruff et mypy strict sont propres.
 
 `gtfs_update` refusait l'archive De Lijn officielle : 2,05 Go décompressés (dont
@@ -1422,6 +1426,24 @@ nocturne aurait gardé l'ancien instantané jusqu'à son expiration. Le plafond 
 (son 404 venait d'un graphe importé sans géocodage). Sous Windows, le renommage final de
 `gtfs_update` peut échouer pendant l'analyse antivirus des fichiers téléchargés ; la
 production tourne sous Linux.
+
+Audit des constantes : de 233 à 220 constantes de module, sans déplacement. Trois fenêtres de
+60 jours (`SERIES_HORIZON`, `ICS_FUTURE`, `MAX_ACTIVITY_AHEAD`) deviennent
+`CALENDAR_FUTURE`. `TASK_SESSION_HORIZON` recopiait l'horizon par défaut : les séances de
+tâche lisent le réglage `horizon_days`. `HORIZON_DAYS`, `CLASS_TOLERANCE_MINUTES` et
+`DEPARTURE_REMINDER_MINUTES` n'existaient que pour `SETTING_DEFAULTS`, qui garde leur valeur.
+`MAX_JOURNEY_SETTING` doublait une clé déjà écrite en clair. httpx2 fournit nativement
+`has_redirect_location` et `max_redirects`, qui remplacent `REDIRECTS` et `MAX_REDIRECTS`
+(20 sauts au lieu de 5, chacun toujours contrôlé). `SECONDS_PER_DAY` cède la place à
+`timedelta`, et `MAX_DOWNLOAD` est retiré (ci-dessus). Côté solveur,
+`NO_DEADLINE_PER_MINUTE` se déduit de `UNPLANNED_PER_MINUTE` (un quart) et le moment de
+la journée coûte 1 000 par période d'écart (`TIME_OF_DAY_FAR_COST` disparaît ; pour une
+préférence du matin, le soir passe de 3 000 à 2 000, ordre conservé). La limite de 10 s du
+solveur, écrite trois fois, n'a plus qu'une source, et le pas de 15 min réutilise
+`GRID_MINUTES`. Les autres constantes sont conservées : bornes de sécurité (iCal, courriels,
+documents, extractions IA, authentification, occurrences d'une récurrence), cadences du
+worker et du relais, rétentions, réglages par défaut et coefficients dont l'ordre est
+testé. `workers=8` borne les fils CP-SAT quel que soit le nombre de cœurs de l'hôte.
 
 L'arrêt brutal du worker atteint sa phase de calcul en environ 2 s, pour un budget de 20 s.
 Son échec isolé n'a pas été reproduit et le journal PostgreSQL ne montre ni connexion refusée
