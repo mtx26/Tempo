@@ -29,6 +29,7 @@ from tempo.const import (
     CLASS_ATTENDANCE_SETTING,
     CONVERSATION_DRAFT_KIND,
     EXAM_SETTING,
+    LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
     MAX_PLAN_CHANGES,
     MAX_SCHEDULE_SPAN,
@@ -46,7 +47,6 @@ from tempo.db.models import (
     CategoryWindowRow,
     FixedEventRow,
     NotificationRow,
-    PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
     ProposalRow,
@@ -66,6 +66,7 @@ from tempo.db.store import (
     job_statuses,
     open_questions,
     pending_proposals,
+    phone_position,
     place_directory,
     proposal_revision,
     propose,
@@ -74,6 +75,7 @@ from tempo.db.store import (
     residence_alternation,
     set_setting,
     temporary_preferences,
+    transport_preferences,
 )
 from tempo.domain.models import TargetKind
 from tempo.domain.ops import (
@@ -98,23 +100,23 @@ from tempo.planning.service import (
     release_block,
     replan,
 )
-from tempo.planning.views import schedule_items, summary
+from tempo.planning.views import last_planned_place, schedule_items, summary
 from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences, TrainingPreferences
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
     Objective,
+    TransportPreference,
+    TransportPreferences,
     TripQuery,
-    connection_margins,
     describe_travel,
     find_trips,
-    journey_notes,
-    leg_payload,
+    journey_payload,
 )
 from tempo.transport.location import (
     AmbiguousLocationError,
-    PhonePosition,
     PositionStatus,
     assess_position,
+    last_change,
     planned_place,
 )
 from tempo.transport.places import Coordinates, Place
@@ -270,13 +272,7 @@ class ActivitiesIn(Strict):
     include_inactive: bool = False
 
 
-def _begins(row: ActivityRow) -> datetime | None:
-    """Start of an activity: imposed (fixed) or chosen by the plan (flexible)."""
-    return row.earliest_start_at if row.scheduling == "fixed" else row.planned_start_at
-
-
 def activity_out(row: ActivityRow) -> dict[str, Any]:
-    begins = _begins(row)
     return {
         "id": str(row.id),
         "kind": row.kind,
@@ -292,7 +288,7 @@ def activity_out(row: ActivityRow) -> dict[str, Any]:
         "duration_minutes": row.duration_minutes,
         "window_start": _iso(row.earliest_start_at),
         "window_end": _iso(row.latest_end_at),
-        "planned_start": _iso(begins),
+        "planned_start": _iso(row.start_at),
         "preferred_start": _iso(row.preferred_start_at),
         "preferred_day": None if row.preferred_day is None else row.preferred_day.isoformat(),
         "place_id": row.place_id,
@@ -391,30 +387,22 @@ def list_places(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 @operation(
     "get_position",
-    "Latest REAL phone GPS position pushed by Home Assistant, its age and whether it is "
-    "fresh and accurate enough to be a travel origin now. Never replaced by plans.",
+    "Latest REAL phone GPS position pushed by Home Assistant (its coordinates stay in Tempo), "
+    "its age and whether it is fresh and accurate enough to be a travel origin now. Never "
+    "replaced by plans.",
     NoInput,
     mutates=False,
 )
 def get_position(ctx: OpContext, _: NoInput) -> dict[str, Any]:
-    tracker = get_setting(ctx.session, "tracker_entity_id")
-    row = ctx.session.get(PhonePositionRow, tracker) if tracker else None
-    if row is None:
+    position = phone_position(ctx.session)
+    if position is None:
         return {"available": False, "reason": "aucune position reçue de Home Assistant"}
-    age = ctx.now - row.observed_at
-    status = assess_position(
-        PhonePosition(
-            Coordinates(row.latitude, row.longitude), row.accuracy_m, row.observed_at, row.entity_id
-        ),
-        ctx.now,
-    )
+    status = assess_position(position, ctx.now)
     return {
         "available": True,
-        "latitude": row.latitude,
-        "longitude": row.longitude,
-        "accuracy_m": row.accuracy_m,
-        "observed_at": _iso(row.observed_at),
-        "age_minutes": int(age.total_seconds() // 60),
+        "accuracy_m": position.accuracy_m,
+        "observed_at": _iso(position.observed_at),
+        "age_minutes": int((ctx.now - position.observed_at).total_seconds() // 60),
         "reliable_now": status is PositionStatus.FRESH,
         "status": status.value,
     }
@@ -424,53 +412,58 @@ class LocationIn(Strict):
     at: datetime | None = Field(default=None, description="Instant (default: now)")
 
 
-NOW_TOLERANCE = timedelta(minutes=15)
-
-
 @operation(
     "get_location",
     "Where the user is or will be at an instant, from facts only: real phone GPS (now), the "
-    "journey or located activity planned then, else the day's base (planned location, else "
-    "the residence of the alternation). Says which source was used; ambiguity or an unknown "
-    "residence change time is reported, never guessed.",
+    "journey or located activity planned then, a planned location, the last place reached "
+    "since the latest change of base, else the active residence. ``position`` tells real "
+    "(fresh phone GPS), planned (from the planning, never confirmed), residence or unknown; "
+    "ambiguity or an unknown residence change time is reported, never guessed.",
     LocationIn,
     mutates=False,
 )
 def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     at = ctx.now if body.at is None else _local(body.at, ctx.tz)
     out: dict[str, Any] = {"at": at.isoformat()}
-    if abs(at - ctx.now) <= NOW_TOLERANCE:
+    if abs(at - ctx.now) <= LOCATION_NOW_TOLERANCE:
         out["gps"] = get_position(ctx, NoInput())
-    names = {p.id: p.name for p in ctx.session.scalars(select(PlaceRow))}
-    items = schedule_items(ctx.session, at, at + timedelta(minutes=1))
-    trip = next((i for i in items if i["type"] == "travel"), None)
-    located = next((i for i in items if i["type"] != "travel" and i.get("place_id")), None)
     if out.get("gps", {}).get("reliable_now"):
-        out.update(source="gps", detail="position réelle du téléphone")
-    elif trip is not None:
+        out.update(source="gps", position="real", detail="position réelle du téléphone")
+        return out
+    directory = place_directory(ctx.session)
+    alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
+    stays = declared_stays(ctx.session, directory)
+    since = last_change(at, stays, alternation)
+    items = schedule_items(ctx.session, since, at + timedelta.resolution, as_of=ctx.now, done=True)
+    current = [
+        item
+        for item in items
+        if datetime.fromisoformat(item["end"]) > at
+        and not (item.get("attendance") or {}).get("absent")
+    ]
+    trip = next((item for item in current if item["type"] == "travel"), None)
+    located = next((item for item in current if item.get("place_id")), None)
+    try:
+        planned, ambiguous = planned_place(at, stays), False
+    except AmbiguousLocationError:
+        planned, ambiguous = None, True
+    if trip is not None:
         out.update(
             source="travel",
             origin=trip["origin"],
             destination=trip["destination"],
             detail=trip["title"],
         )
-        return out
     elif located is not None:
         out.update(source="schedule", place_id=located["place_id"], detail=located["title"])
-        out["place_name"] = names.get(located["place_id"])
-        return out
-    if out.get("source") == "gps":
-        return out
-    directory = place_directory(ctx.session)
-    alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
-    stays = declared_stays(ctx.session, directory)
-    try:
-        planned = planned_place(at, stays)
-    except AmbiguousLocationError:
+        if place := directory.get(located["place_id"]):
+            out["place_name"] = place.name
+    elif ambiguous:
         out.update(source="unknown", detail="plusieurs lieux prévus se chevauchent : demandez")
-        return out
-    if planned is not None:
+    elif planned is not None:
         out.update(source="planned_location", place_id=planned.id, place_name=planned.name)
+    elif (last := directory.get(last_planned_place(items, at))) is not None:
+        out.update(source="previous_stop", place_id=last.id, place_name=last.name)
     elif alternation is None:
         out.update(source="unknown", detail="aucune résidence configurée : demandez")
     elif (residence := alternation.residence_at(at)) is None:
@@ -480,6 +473,8 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
         )
     else:
         out.update(source="residence_alternation", place_id=residence.id, place_name=residence.name)
+    kinds = {"residence_alternation": "residence", "unknown": "unknown"}
+    out["position"] = kinds.get(out["source"], "planned")
     return out
 
 
@@ -540,6 +535,7 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             **(get_setting(ctx.session, "training_preferences", {}) or {}),
         },
         "temporary_preferences": temporary_preferences(ctx.session, ctx.now),
+        "transport_preferences": get_setting(ctx.session, "transport_preferences"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
     }
 
@@ -1210,8 +1206,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
     if row.status not in ("active", "to_confirm"):
         raise OpError(f"activité déjà {row.status} : pour corriger du travail, utilisez log_work")
-    begins = _begins(row)
-    if begins is None or begins > ctx.now:
+    if row.start_at is None or row.start_at > ctx.now:
         raise OpError("activité pas encore commencée : rien à déclarer")
     if row.task_id is not None and body.outcome == "partial" and body.actual_minutes is None:
         raise OpError("travail partiel : combien de minutes ? (jamais deviné)")
@@ -1711,26 +1706,31 @@ class SettingsChangeIn(Strict):
         default=None,
         description="Soft preferences of training sessions only; omitted keys are unchanged",
     )
+    transport_preferences: dict[str, TransportPreference | None] | None = Field(
+        default=None,
+        description="Named transport preferences: add or replace by name; null removes a name",
+    )
     period_start: datetime | None = Field(
         default=None,
-        description="With period_end: the training_preferences / activity_hours given here "
+        description="With period_end: training, transport and activity hours "
         "hold ONLY for this period, then expire (the permanent ones are unchanged). Omit both "
         "for a permanent change; ask when the intended duration is unclear",
     )
     period_end: datetime | None = None
 
 
-TEMPORARY_KEYS = ("training_preferences", "activity_hours")
+TEMPORARY_KEYS = ("training_preferences", "activity_hours", "transport_preferences")
 
 
 @operation(
     "update_settings",
-    "Preferences, permanent or for a period (period_start/period_end: training preferences "
-    "and activity hours only): phone tracker, planning horizon, safety margin before "
+    "Preferences, permanent or for a period (period_start/period_end: training, transport "
+    "preferences and activity hours): phone tracker, planning horizon, safety margin before "
     "appointments, tolerance to arrive late / leave early at classes, departure reminders "
     "(minutes before leaving, several allowed), study "
     "preferences (90-minute blocks...), preferred hours of flexible activities, "
-    "training preferences (days without classes, time of day, avoid the dark).",
+    "training preferences (days without classes, time of day, avoid the dark), "
+    "transport preferences by name (line, mode, stop, boarding time, transfers).",
     SettingsChangeIn,
     mutates=True,
     replan=True,
@@ -1738,6 +1738,11 @@ TEMPORARY_KEYS = ("training_preferences", "activity_hours")
 def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
     values = body.model_dump(exclude_none=True)
     period = values.pop("period_start", None), values.pop("period_end", None)
+    if body.transport_preferences is not None:
+        values["transport_preferences"] = {
+            name: None if value is None else value.model_dump(mode="json", exclude_none=True)
+            for name, value in body.transport_preferences.items()
+        }
     if (period[0] is None) != (period[1] is None):
         raise OpError("période : donnez le début et la fin, ou aucun des deux (permanent)")
     if "departure_reminder_minutes" in values:
@@ -1755,7 +1760,7 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
         if end <= start or end <= ctx.now or end - start > timedelta(days=90):
             raise OpError("période invalide (future, au plus 90 jours)")
         if not values or set(values) - set(TEMPORARY_KEYS):
-            raise OpError("temporaire : seulement training_preferences et activity_hours")
+            raise OpError("préférences temporaires autorisées : " + ", ".join(TEMPORARY_KEYS))
         items = temporary_preferences(ctx.session, ctx.now)
         for key, value in values.items():
             items.append(
@@ -1777,6 +1782,14 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
         except (TypeError, ValueError) as exc:
             raise OpError(f"préférences d'étude invalides : {exc}") from exc
         values["study_preferences"] = merged
+    if "transport_preferences" in values:
+        merged_transport = {
+            **get_setting(ctx.session, "transport_preferences"),
+            **values["transport_preferences"],
+        }
+        values["transport_preferences"] = {
+            name: value for name, value in merged_transport.items() if value is not None
+        }
     for key, value in values.items():
         set_setting(ctx.session, key, value)
     return {"updated": sorted(values)}
@@ -2700,7 +2713,7 @@ def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
     kept = []
     for activity_id in ids:
         row = _activity(ctx, activity_id)
-        if row.status != "active" or _begins(row) is None:
+        if row.status != "active" or row.start_at is None:
             raise OpError(f"activité à conserver indisponible : « {row.title} »")
         activity = activity_out(row)
         kept.append(
@@ -2856,7 +2869,8 @@ def propose_alternatives(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 ENDPOINT = (
     "place:<id> (known place), activity:<id> (its place; its times give the default bounds), "
-    "event:<id> (university class), or gps (current phone position, immediate trips only)"
+    "event:<id> (university class), gps (current phone position, immediate trips only), "
+    "or planned (infer the origin from the itinerary and commitments at depart_after)"
 )
 
 
@@ -2905,15 +2919,11 @@ class JourneyIn(Strict):
 
 def _journey_out(journey: Journey) -> dict[str, Any]:
     return {
-        "departure": _iso(journey.departure),
-        "arrival": _iso(journey.arrival),
+        **journey_payload(journey, operator_key="operator", planning_snapshot=False),
         "duration_minutes": int(journey.duration.total_seconds() // 60),
         "transfers": journey.transfers,
         "realtime": False,
         "realtime_reported": journey.uses_realtime,
-        "legs": [leg_payload(leg, operator_key="operator") for leg in journey.legs],
-        "connections": connection_margins(journey),
-        "warnings": journey_notes(journey).specific,
     }
 
 
@@ -2930,41 +2940,43 @@ def _journey_out(journey: Journey) -> dict[str, Any]:
 def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
     if ctx.routing is None:
         return {"status": "unavailable", "detail": "aucun moteur de routage configuré"}
-    origin = _endpoint(ctx, body.origin)
+    departure = None if body.depart_after is None else _local(body.depart_after, ctx.tz)
+    origin = _endpoint(ctx, body.origin, departure)
     destination = _endpoint(ctx, body.destination)
     for end in (origin, destination):
         if isinstance(end, str):
-            return {
-                "status": "origin_unknown" if end.startswith("gps") else "place_unknown",
-                "detail": end,
-            }
+            unknown = end.startswith(("gps", "planned"))
+            return {"status": "origin_unknown" if unknown else "place_unknown", "detail": end}
     assert not isinstance(origin, str) and not isinstance(destination, str)  # noqa: S101
-    depart_after = body.depart_after or origin.end
+    depart_after = body.depart_after or origin.end or (ctx.now if body.origin == "gps" else None)
     arrive_before = body.arrive_before or destination.start
     if depart_after is None and arrive_before is None:
         raise OpError("indiquez au moins un départ minimal ou une arrivée maximale")
     routing = access_routing(
         ctx.session, ctx.routing, _temporary_access(ctx, body, origin, destination)
     )
+    preferences = transport_preferences(ctx.session, ctx.now, ctx.tz)
     result = _search(
         routing,
-        origin.coordinates,
-        destination.coordinates,
+        origin,
+        destination,
         body,
         depart_after,
         arrive_before,
         ctx.tz,
+        preferences,
     )
     result["from"], result["to"] = origin.name, destination.name
     if body.return_depart_after is not None or body.return_arrive_before is not None:
         result["return"] = _search(
             routing,
-            destination.coordinates,
-            origin.coordinates,
+            destination,
+            origin,
             body,
             body.return_depart_after,
             body.return_arrive_before,
             ctx.tz,
+            preferences,
         )
     return result
 
@@ -2995,16 +3007,26 @@ class _Endpoint:
     end: datetime | None = None
 
 
-def _endpoint(ctx: OpContext, ref: str) -> "_Endpoint | str":
-    """Resolve a journey endpoint, or explain (as a string) why it cannot be used."""
+def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_Endpoint | str":
+    """Resolve a journey endpoint, or explain (as a string) why it cannot be used.
+    ``departure``: when the journey leaves (the phone position is for immediate trips only)."""
     kind, _, key = ref.partition(":")
+    if kind == "planned":
+        if departure is None:
+            return "planned : indiquez l'heure de départ prévue"
+        where = get_location(ctx, LocationIn(at=departure))
+        if where["source"] == "gps":
+            return _endpoint(ctx, "gps", departure)
+        if where.get("place_id") is None:
+            return "planned : lieu inconnu à l'heure de départ, précisez l'origine"
+        return _endpoint(ctx, f"place:{where['place_id']}")
     if kind == "gps":
-        position = get_position(ctx, NoInput())
-        if not position.get("reliable_now"):
+        if departure is not None and abs(departure - ctx.now) > LOCATION_NOW_TOLERANCE:
+            return "gps : indiquez un départ immédiat"
+        position = phone_position(ctx.session)
+        if position is None or assess_position(position, ctx.now) is not PositionStatus.FRESH:
             return "gps: position absente, périmée ou imprécise : demandez le point de départ"
-        return _Endpoint(
-            "position actuelle", Coordinates(position["latitude"], position["longitude"])
-        )
+        return _Endpoint("position actuelle", position.coordinates)
     if kind == "place":
         place = ctx.session.get(PlaceRow, key)
         if place is None:
@@ -3019,11 +3041,11 @@ def _endpoint(ctx: OpContext, ref: str) -> "_Endpoint | str":
         )
         if place is None:
             return f"« {row.title} » n'a pas de lieu : demandez où elle a lieu"
-        start = row.earliest_start_at if row.scheduling == "fixed" else row.planned_start_at
+        start = row.start_at
         end = (
             None
             if start is None or row.duration_minutes is None
-            else (start + timedelta(minutes=row.duration_minutes))
+            else start + timedelta(minutes=row.duration_minutes)
         )
         return _Endpoint(place.name, place.coordinates, start, end)
     if kind == "event":
@@ -3039,12 +3061,13 @@ def _endpoint(ctx: OpContext, ref: str) -> "_Endpoint | str":
 
 def _search(
     routing: Routing,
-    origin: Coordinates,
-    target: Coordinates,
+    origin: _Endpoint,
+    target: _Endpoint,
     body: JourneyIn,
     depart_after: datetime | None,
     arrive_before: datetime | None,
     tz: ZoneInfo,
+    preferences: TransportPreferences,
 ) -> dict[str, Any]:
     """One direction through the itinerary service, reported for the conversation."""
     if depart_after is None and arrive_before is None:
@@ -3072,14 +3095,15 @@ def _search(
         ("pedestrianProfile", body.pedestrian_profile),
     )
     query = TripQuery(
-        origin,
-        target,
+        origin.coordinates,
+        target.coordinates,
         depart_after=lower,
         arrive_before=upper,
         objective=Objective(body.objective),
         max_transfers=body.max_transfers,
         span=timedelta(minutes=body.window_minutes),
         options=tuple((name, str(value)) for name, value in options if value is not None),
+        preference=preferences.for_route(origin.name, target.name),
         max_walk=None
         if body.max_walk_minutes is None
         else timedelta(minutes=body.max_walk_minutes),

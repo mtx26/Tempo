@@ -63,8 +63,8 @@ class PlaceDirectory:
         for alias, place_id in self.aliases.items():
             self._by_alias[_normalise(alias)] = [self._by_id[place_id]]
 
-    def get(self, place_id: str) -> Place | None:
-        return self._by_id.get(place_id)
+    def get(self, place_id: str | None) -> Place | None:
+        return None if place_id is None else self._by_id.get(place_id)
 
     def resolve(self, text: str | None) -> Place | None:
         matches = self.matches(text)

@@ -215,28 +215,30 @@ def test_physically_impossible_journey_sequences_are_rejected() -> None:
         Leg("LLN -> Mons", "lln", "mons", Interval(at(7, 40), at(9))),
         Leg("Mons -> LLN", "mons", "lln", Interval(at(16), at(17, 10))),
     ]
-    assert validate_journeys(good, stops, TZ) == []
+    assert validate_journeys(good, stops) == []
     bad = [
         *good,
         Leg("Mons -> LLN", "mons", "lln", Interval(at(11), at(12, 10))),
         Leg("LLN -> Mons", "lln", "mons", Interval(at(12), at(14))),
     ]
-    found = validate_journeys(bad, stops, TZ)
+    found = validate_journeys(bad, stops)
     assert any("journeys overlap" in v for v in found)
     wrong_origin = [
         Leg("LLN -> Mons", "lln", "mons", Interval(at(7, 40), at(9))),
         Leg("LLN -> Mons", "lln", "mons", Interval(at(12), at(14))),
     ]
     assert any(
-        "leaves lln but the user is at mons" in v
-        for v in validate_journeys(wrong_origin, stops, TZ)
+        "leaves lln but the user is at mons" in v for v in validate_journeys(wrong_origin, stops)
     )
+    # A change of base leaves from the declared base: the previous place is no return to invent.
+    move = Leg("LLN -> Mons", "lln", "mons", Interval(at(12), at(14)), from_base=True)
+    assert validate_journeys([wrong_origin[0], move], stops) == []
     tolerated = [Leg("LLN -> Mons", "lln", "mons", Interval(at(7, 50), at(9, 10)))]
-    assert validate_journeys(tolerated, stops, TZ) == []
+    assert validate_journeys(tolerated, stops) == []
     too_late = [Leg("LLN -> Mons", "lln", "mons", Interval(at(8), at(9, 11)))]
-    assert any("overlaps Cours 1" in v for v in validate_journeys(too_late, stops, TZ))
+    assert any("overlaps Cours 1" in v for v in validate_journeys(too_late, stops))
     exam = [Stop("Examen", "mons", Interval(at(9), at(11)))]  # no tolerance
-    assert any("overlaps Examen" in v for v in validate_journeys(tolerated, exam, TZ))
+    assert any("overlaps Examen" in v for v in validate_journeys(tolerated, exam))
 
 
 def test_two_fixed_commitments_at_once_are_not_a_journey_error() -> None:
@@ -253,4 +255,4 @@ def test_two_fixed_commitments_at_once_are_not_a_journey_error() -> None:
         Leg("Club -> Campus", "club", "campus", Interval(at(11), at(11, 30)), feasible=False),
         Leg("Campus -> Kot", "campus", "home", Interval(at(12), at(12, 30))),
     ]
-    assert validate_journeys(legs, stops, TZ) == []
+    assert validate_journeys(legs, stops) == []

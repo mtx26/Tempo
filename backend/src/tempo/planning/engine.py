@@ -4,9 +4,9 @@ Pure function over plain inputs (no database, no clock), so it can be tested exh
 re-run by the worker:
 
 1. Fixed commitments (classes, exams, races, fixed, locked, under-way and pinned items) and
-   their outings: base -> commitments (directly, never via a residence unless the user stated a
-   planned location in between) -> base (``route_outings``). The same outings give the user's
-   presence: away from the residence from the first departure to the last return.
+   their journeys: one chronological chain from where the user is, directly from one
+   commitment to the next; only a declared presence (planned location, residence change) adds
+   a stop (``route_outings``). The same chain gives the user's presence.
 2. Pinned items (the current day's existing placements, which only move with the user's
    approval) that no longer fit are displaced: an alternative is computed and proposed.
 3. ONE CP-SAT model places study blocks and flexible activities together (no category first).
@@ -31,7 +31,14 @@ from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tempo.const import ACTIVITY_HOURS, BUFFER, MAX_CORRECTIONS, MAX_JOURNEY
+from tempo.const import (
+    ACTIVITY_HOURS,
+    ARRIVED_RADIUS_M,
+    BUFFER,
+    DEPARTURE_LOOKAHEAD,
+    MAX_CORRECTIONS,
+    MAX_JOURNEY,
+)
 from tempo.scheduler.model import (
     ClassSlot,
     FlexibleActivity,
@@ -57,11 +64,25 @@ from tempo.scheduler.validate import (
     validate_plan,
     validate_schedule,
 )
-from tempo.timeutil import Interval, subtract, utc
+from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.access import AccessRouting, Routing
-from tempo.transport.itinerary import CachedRouting
-from tempo.transport.location import Alternation, DeclaredStay, LocatedEvent, base_at
+from tempo.transport.itinerary import (
+    CachedRouting,
+    Objective,
+    TransportPreferences,
+    TripQuery,
+    find_trips,
+)
+from tempo.transport.location import (
+    Alternation,
+    DeclaredStay,
+    LocatedEvent,
+    PhonePosition,
+    base_at,
+    last_change,
+)
 from tempo.transport.places import Place
+from tempo.transport.routing import RoutingUnavailableError
 from tempo.transport.travel import Previous, TravelBlock, TravelStatus, plan_day_travel
 
 
@@ -183,6 +204,11 @@ class PlanningInput:
     solver_seconds: float = 10.0
     expired_strict_tasks: dict[str, int] = field(default_factory=dict)
     """Task sessions whose strict deadline already passed with work left: task -> minutes."""
+    initial_place: Place | None = None
+    """Where the user is now (planned location, else the last planned stop)."""
+    position: PhonePosition | None = None
+    """Fresh and accurate phone position: the origin of the next journey when away."""
+    transport_preferences: TransportPreferences | None = None
 
 
 def _daylight(place: Place) -> Callable[[date], tuple[datetime, datetime]]:
@@ -355,6 +381,14 @@ def _presence(commitment: Commitment, tolerance: timedelta) -> LocatedEvent:
     )
 
 
+def _activity_place(data: PlanningInput, request: ActivityRequest, start: datetime) -> Place | None:
+    """Where a placed activity happens: its place, or the residence in force for a training
+    without place (None: no journey)."""
+    if request.at_home:
+        return base_at(start, data.stays, data.alternation)
+    return request.place
+
+
 @dataclass(slots=True)
 class Outings:
     """Journeys of the plan and the user's presence derived from them (one model)."""
@@ -373,19 +407,6 @@ class Outings:
     are then planned), only avoided between two classes (soft, C1)."""
 
 
-def _stay_between(
-    stays: list[DeclaredStay], previous: LocatedEvent, following: LocatedEvent
-) -> Place | None:
-    """An explicit intermediate presence: a planned location lying WITHIN the gap between two
-    events (« entre midi et 14 h je rentre ») sends the user there in between. A planned
-    location covering the events is only the base of the day (temporary base): it never
-    implies a return between activities."""
-    for stay in stays:
-        if utc(stay.start) >= utc(previous.end) and utc(stay.end) <= utc(following.start):
-            return stay.place
-    return None
-
-
 def route_outings(
     events: list[LocatedEvent],
     data: PlanningInput,
@@ -393,18 +414,47 @@ def route_outings(
     *,
     avoid: tuple[Interval, ...] = (),
 ) -> Outings:
-    """Mandatory journeys of every local day and the resulting presence.
+    """Route the chronological chain of located events.
 
-    A day is ONE outing (no automatic return to a residence between activities), split only
-    by an explicit planned location between two events or by an event of unknown place. The
-    outing leaves from the base at its first event and returns to the base at its end (the
-    base may change during the day: the residence change after the last class on a change
-    day)."""
+    Within a day the journeys follow each other: directly from one event to the next, through
+    a planned location that begins in between. Between two days the last place stays the
+    origin until the declared base changes (``last_change``): the next journey then leaves
+    from the declared base, and no return is invented. A change of base during an event
+    (residence change after the last class) is joined right after it, a planned location for
+    the night after the day's last event. An event of unknown place breaks the chain. Changes
+    of base outside the chain have their own journeys (``_base_changes``)."""
     tz, now = data.timezone, utc(data.now)
     out = Outings()
+    spans: list[Interval] = []
 
     def base(at: datetime) -> Place | None:
         return base_at(at, data.stays, data.alternation)
+
+    def changed(after: datetime, before: datetime) -> bool:
+        return utc(last_change(before, data.stays, data.alternation)) > utc(after)
+
+    def leaving(
+        last: LocatedEvent, following: datetime | None
+    ) -> tuple[Place | None, datetime | None] | None:
+        """Where the user goes after ``last`` and by when, the next event starting at
+        ``following`` (None: end of the chain). ``(None, None)``: nowhere, the next journey
+        leaves from the declared base, which changed between two days."""
+        end = last.official_end or last.end
+        after = base(end)
+        day_end = end_of_day(end.astimezone(tz).date(), tz)
+        night = following is None or utc(following) >= utc(day_end)
+        covered = any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays)
+        if after is not None and (after != base(last.start) or (night and covered)):
+            return after, None
+        limit = min(following or day_end, day_end, key=utc)  # a planned location of that day
+        stay = min(
+            (s for s in data.stays if utc(end) <= utc(s.start) < utc(limit)),
+            key=lambda s: utc(s.start),
+            default=None,
+        )
+        if stay is not None:
+            return stay.place, stay.start
+        return (None, None) if night and following is not None and changed(end, following) else None
 
     def ask(when: datetime) -> None:
         local = when.astimezone(tz)
@@ -416,52 +466,28 @@ def route_outings(
             out.questions.append(question)
             out.question_due[question] = when
 
-    days: dict[date, list[LocatedEvent]] = {}
-    for event in events:
-        days.setdefault(event.start.astimezone(tz).date(), []).append(event)
-    sequence: list[tuple[list[LocatedEvent], Place | None, Place | None, bool, bool]] = []
-    for day in sorted(days):
-        ordered = sorted(days[day], key=lambda e: utc(e.start))
-        current: list[LocatedEvent] = []
-        start_base: Place | None = None
-        start_known = True
-        for event in ordered:
-            if event.place is None:  # unknown place: breaks the outing, nothing guessed
-                if current:
-                    sequence.append((current, start_base, None, start_known, False))
-                    previous_end = current[-1].end
-                else:
-                    previous_end = event.start - data.max_journey - data.buffer
-                low = max(previous_end, event.start - data.max_journey - data.buffer, key=utc)
-                if utc(low) < utc(event.start):
-                    out.uncertain.append(Interval(low, event.start))
-                out.uncertain.append(Interval(event.start, event.end + data.max_journey))
-                current, start_known = [], False
-                continue
-            if current:
-                between = _stay_between(data.stays, current[-1], event)
-                if between is not None:
-                    sequence.append((current, start_base, between, start_known, True))
-                    current, start_base, start_known = [event], between, True
-                    continue
-            if not current and start_known:
-                start_base = base(event.start)
-            current.append(event)
-        if current:
-            last_event = max(current, key=lambda e: utc(e.end))
-            end_moment = max(last_event.end, last_event.official_end or last_event.end, key=utc)
-            sequence.append((current, start_base, base(end_moment), start_known, True))
-    spans: list[Interval] = []
-    for index, (outing, start_base, end_base, start_known, end_known) in enumerate(sequence):
+    def route(
+        outing: list[LocatedEvent],
+        start_base: Place | None,
+        start_known: bool,
+        depart_after: datetime | None,
+        stop: tuple[Place | None, datetime | None] | None,
+    ) -> None:
         first = outing[0]
         last = max(outing, key=lambda e: utc(e.end))
-        following = sequence[index + 1][0] if index + 1 < len(sequence) else None
-        return_by = None
-        if (
-            following is not None
-            and following[0].start.astimezone(tz).date() == last.end.astimezone(tz).date()
-        ):
-            return_by = following[0].start
+        if not spans and start_known and utc(first.start) > now and not changed(now, first.start):
+            start_base = data.initial_place or start_base
+            if (
+                data.position is not None
+                and utc(first.start) - now <= DEPARTURE_LOOKAHEAD
+                and (
+                    start_base is None
+                    or data.position.coordinates.distance_m(start_base.coordinates)
+                    > max(ARRIVED_RADIUS_M, data.position.accuracy_m)
+                )
+            ):
+                start_base = Place("gps", "Position actuelle", data.position.coordinates)
+                depart_after = now
         if start_known and start_base is None:
             out.issues.append(
                 f"travel origin unknown at {first.start.isoformat(timespec='minutes')}"
@@ -469,22 +495,21 @@ def route_outings(
             ask(first.start)
             low = first.start - data.max_journey - data.buffer
             out.uncertain.append(Interval(low, first.start))
-        if end_known and end_base is None:
-            out.issues.append(f"return place unknown at {last.end.isoformat(timespec='minutes')}")
-            ask(last.end)
-            out.uncertain.append(Interval(last.end, last.end + data.max_journey))
         # Already under way: the departure check (worker) handles the current trip.
         start_place = None if utc(first.start) <= now or not start_known else start_base
+        end_place, return_by = (None, None) if stop is None else stop
         plan = plan_day_travel(
             outing,
             routing,
             buffer=data.buffer,
             start_place=start_place,
-            end_place=end_base if end_known else None,
+            end_place=end_place,
             return_by=return_by,
             max_journey=data.max_journey,
             previous=data.previous_travel,
             avoid=avoid,
+            earliest_departure=depart_after,
+            preferences=data.transport_preferences,
         )
         out.travel += plan.blocks
         out.issues += plan.issues
@@ -492,9 +517,36 @@ def route_outings(
         spans.append(
             Interval(
                 min([first.start, *(b.start for b in plan.blocks)], key=utc),
-                max([last.end, *(b.end for b in plan.blocks)], key=utc),
+                max([return_by or last.end, *(b.end for b in plan.blocks)], key=utc),
             )
         )
+
+    chain: list[LocatedEvent] = []
+    start_base: Place | None = None
+    start_known = True
+    depart_after: datetime | None = None
+    for event in sorted(events, key=lambda e: utc(e.start)):
+        last = max(chain, key=lambda e: utc(e.end)) if chain else None
+        if last is not None:
+            stop = leaving(last, event.start)
+            if stop is not None or event.place is None:
+                route(chain, start_base, start_known, depart_after, stop)
+                chain, start_known, depart_after = [], True, None if stop is None else stop[1]
+        if event.place is None:  # unknown place: breaks the chain, nothing guessed
+            low = event.start - data.max_journey - data.buffer
+            if last is not None:
+                low = max(low, last.end, key=utc)
+            out.uncertain.append(
+                Interval(min(low, event.start, key=utc), event.end + data.max_journey)
+            )
+            chain, start_known, depart_after = [], False, None
+            continue
+        if not chain:
+            start_base = base(event.start) if start_known else None
+        chain.append(event)
+    if chain:
+        last = max(chain, key=lambda e: utc(e.end))
+        route(chain, start_base, start_known, depart_after, leaving(last, None))
     _base_changes(data, routing, spans, out)
     _presence_questions(data, events, out)
     residences = {p.id for p in data.alternation.residences}
@@ -571,20 +623,18 @@ def _presence_questions(data: PlanningInput, events: list[LocatedEvent], out: Ou
 def _base_changes(
     data: PlanningInput, routing: Routing, spans: list[Interval], out: Outings
 ) -> None:
-    """Journeys of a change of base outside any outing: going to a planned location at its
-    start (arriving by then), coming back at its end, moving to the next residence at a stated
-    change time (leaving then). A change inside an outing is already its return."""
+    """Journeys of a change of base outside the chain, from the declared base (no return is
+    invented): going to a planned location at its start (arriving by then), coming back at its
+    end, moving to the next residence at a stated change time (leaving then). A change within
+    the chain is already one of its stops."""
     now, end = utc(data.now), utc(data.horizon_end)
-    moments: list[tuple[datetime, bool]] = []  # (instant, arrive by it?)
-    for stay in data.stays:
-        moments += [(stay.start, True), (stay.end, False)]
-    alternation = data.alternation
+    moments = [m for s in data.stays for m in ((s.start, True), (s.end, False))]
+    alternation = data.alternation  # (instant, arrive by it?)
     if len(alternation.residences) > 1:
         today = now.astimezone(data.timezone).date()
         index = (today - alternation.first_day).days // alternation.period_days
         while alternation.change_day(index) <= end.astimezone(data.timezone).date():
-            moment = alternation.switch_moment(index)
-            if moment is not None:
+            if (moment := alternation.switch_moment(index)) is not None:
                 moments.append((moment, False))
             index += 1
     for moment, arrive in sorted(moments, key=lambda m: utc(m[0])):
@@ -592,8 +642,8 @@ def _base_changes(
             utc(s.start) <= utc(moment) <= utc(s.end) for s in spans
         ):
             continue
-        before = base_at(moment - timedelta(minutes=1), data.stays, alternation)
-        after = base_at(moment, data.stays, alternation)
+        before = base_at(moment - timedelta(minutes=1), data.stays, data.alternation)
+        after = base_at(moment, data.stays, data.alternation)
         if before is None or after is None or before == after:
             continue  # unknown bases are asked elsewhere; no move, no journey
         title = f"Vers {after.name}"
@@ -606,6 +656,7 @@ def _base_changes(
                 start_place=before,
                 max_journey=data.max_journey,
                 previous=data.previous_travel,
+                preferences=data.transport_preferences,
             )
         else:
             leave = LocatedEvent(moment - timedelta(minutes=1), moment, before, "", title)
@@ -615,6 +666,7 @@ def _base_changes(
                 end_place=after,
                 max_journey=data.max_journey,
                 previous=data.previous_travel,
+                preferences=data.transport_preferences,
             )
         out.travel += plan.blocks
         out.issues += plan.issues
@@ -823,15 +875,7 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
                 p.start,
             )
             for p in result.activities
-            if (
-                where := by_id[p.activity_id].place
-                or (
-                    base_at(p.start, data.stays, data.alternation)
-                    if by_id[p.activity_id].at_home
-                    else None
-                )
-            )
-            is not None
+            if (where := _activity_place(data, by_id[p.activity_id], p.start)) is not None
         ]
         final = route_outings(
             events_of(fixed) + flexible_events,
@@ -865,11 +909,31 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
                 [utc(spot.start) - utc(b.start) for b in own if utc(b.end) <= utc(spot.start)],
                 default=timedelta(0),
             )
-            # Travel actually needed after it (arrival of the journey, not the wait before
-            # the next commitment).
+            for trip in own:
+                if trip.status is not TravelStatus.IMPOSSIBLE or utc(trip.end) > utc(spot.start):
+                    continue
+                earliest = utc(trip.start)
+                latest = utc(request.latest_end) - request.duration - data.buffer
+                if latest <= earliest:
+                    continue
+                try:
+                    feasible = find_trips(
+                        routing,
+                        TripQuery(
+                            trip.origin.coordinates,
+                            trip.destination.coordinates,
+                            depart_after=earliest,
+                            arrive_before=latest,
+                            objective=Objective.EARLIEST_ARRIVAL,
+                        ),
+                    ).best
+                except RoutingUnavailableError:
+                    continue
+                if feasible is not None:
+                    before = max(before, utc(feasible.arrival) - earliest + data.buffer)
             after = max(
                 [
-                    utc(b.journey.arrival if b.journey is not None else b.end) - utc(spot.end)
+                    b.journey.duration if b.journey is not None else utc(b.end) - utc(b.start)
                     for b in own
                     if utc(b.start) >= utc(spot.end)
                 ],
@@ -1015,8 +1079,9 @@ def _uncovered_travel(result: PlanResult, final: Outings, busy: list[Interval]) 
     found: list[Interval] = []
     for block in final.travel:
         own = not served.isdisjoint(block.serves)
+        outbound = block.returning or (block.serves and block.serves[-1] not in served)
         if utc(block.end) <= utc(block.start) or (
-            own and (not block.returning or not block.status.feasible)
+            own and (not outbound or not block.status.feasible)
         ):
             continue
         span = Interval(block.start, block.end)
@@ -1053,7 +1118,7 @@ def _travel_clashes(
                 Interval(b.start, b.end).overlaps(x)
                 for b in own
                 if utc(b.end) > utc(b.start)
-                for x in (occupied if b.returning else occupied + study)
+                for x in (occupied if utc(b.start) >= utc(span.end) else occupied + study)
             )
             or any(span.overlaps(x) for x in [*other_trips, *final.uncertain])
         ):
@@ -1069,39 +1134,35 @@ def _validate(
     final: Outings,
     by_id: dict[str, ActivityRequest],
 ) -> list[str]:
-    tz = data.timezone
     general = data.training_preferences.rest_days
-    sessions = [
-        PlacedSession(
+
+    def placed(p: PlacedActivity) -> PlacedSession:
+        request = by_id[p.activity_id]
+        return PlacedSession(
             ref=f"activity:{p.activity_id}",
-            title=by_id[p.activity_id].title,
+            title=request.title,
             start=p.start,
             end=p.end,
-            earliest_start=by_id[p.activity_id].earliest_start,
-            latest_end=by_id[p.activity_id].latest_end,
+            earliest_start=request.earliest_start,
+            latest_end=request.latest_end,
             allowed=None
-            if by_id[p.activity_id].allowed is None
-            else tuple(
-                part
-                for w in by_id[p.activity_id].allowed or ()
-                for part in subtract(w, by_id[p.activity_id].blocked)
-            ),
-            deadline=by_id[p.activity_id].deadline,
-            sequence_group=by_id[p.activity_id].sequence_group,
-            sequence_index=by_id[p.activity_id].sequence_index,
-            training=by_id[p.activity_id].training,
-            rest_days=max(general, by_id[p.activity_id].rest_days)
-            if by_id[p.activity_id].training
-            else 0,
+            if request.allowed is None
+            else tuple(part for w in request.allowed for part in subtract(w, request.blocked)),
+            deadline=request.deadline,
+            sequence_group=request.sequence_group,
+            sequence_index=request.sequence_index,
+            training=request.training,
+            rest_days=max(general, request.rest_days) if request.training else 0,
         )
-        for p in result.activities
-    ]
+
+    sessions = [placed(p) for p in result.activities]
     occupied = [
         Occupied(c.title, Interval(e.start, e.end))
         for c in fixed
         if utc((e := _presence(c, data.class_tolerance)).end) > utc(e.start)
     ]
     placed_refs = {f"activity:{p.activity_id}" for p in result.activities}
+    journeys = [b for b in final.travel if utc(b.end) > utc(b.start)]
     trips = [
         Trip(
             f"{b.origin.name} -> {b.destination.name}",
@@ -1109,8 +1170,7 @@ def _validate(
             b.status.feasible,
             next((r for r in b.serves if r in placed_refs), None),
         )
-        for b in final.travel
-        if utc(b.end) > utc(b.start)
+        for b in journeys
     ]
     # Blocks the planner placed (locked ones in conflict are proposals, not violations).
     study = [
@@ -1119,9 +1179,6 @@ def _validate(
         if b not in problem.fixed_blocks
     ]
     at_home = frozenset(f"activity:{a}" for a, r in by_id.items() if r.at_home)
-    residences = {p.id for p in data.alternation.residences}
-    away = [Interval(s.start, s.end) for s in data.stays if s.place.id not in residences]
-    away += final.uncertain
     sport_days = [
         c.start for c in fixed if c.kind in (CommitmentKind.TRAINING, CommitmentKind.RACE)
     ]
@@ -1141,16 +1198,9 @@ def _validate(
     ] + [
         Stop(by_id[p.activity_id].title, where.id, Interval(p.start, p.end))
         for p in result.activities
-        if (
-            where := by_id[p.activity_id].place
-            or (
-                base_at(p.start, data.stays, data.alternation)
-                if by_id[p.activity_id].at_home
-                else None
-            )
-        )
-        is not None
+        if (where := _activity_place(data, by_id[p.activity_id], p.start)) is not None
     ]
+    # A change of base serves no event: it leaves from the declared base (``_base_changes``).
     legs = [
         Leg(
             f"{b.origin.name} -> {b.destination.name}",
@@ -1158,9 +1208,9 @@ def _validate(
             b.destination.id,
             Interval(b.start, b.end),
             b.status.feasible,
+            from_base=not b.serves,
         )
-        for b in final.travel
-        if utc(b.end) > utc(b.start)
+        for b in journeys
     ]
     return (
         validate_plan(problem, result)
@@ -1168,13 +1218,13 @@ def _validate(
             sessions,
             occupied,
             trips,
-            tz,
+            data.timezone,
             study=study,
-            away=away,
+            away=final.away,
             at_home=at_home,
             sport_days=sport_days,
         )
-        + validate_journeys(legs, stops, tz)
+        + validate_journeys(legs, stops, final.uncertain)
     )
 
 

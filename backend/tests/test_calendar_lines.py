@@ -44,17 +44,24 @@ def test_description_is_one_short_line_per_leg() -> None:
     assert _description(TRIP, TZ).splitlines() == [
         "Dépôt 10 min",
         "À pied 2 min",
-        "E110 06:58 BEAUMONT Athénée → 07:51 MONS Lycée",
-        "18 07:55 MONS Lycée → 08:05 MONS Grand-Place",
+        "E110 06:58 BEAUMONT Athénée → 07:51 MONS Lycée · LETEC",
+        "18 07:55 MONS Lycée → 08:05 MONS Grand-Place · LETEC",
         "À pied 10 min",
     ]
 
 
 def test_description_uses_reported_tracks() -> None:
     rail = leg("RAIL", "06:00", "06:45", "Mons", "Bruxelles", "IC")
-    rail.update(departure_track="4", scheduled_departure_track="2", scheduled_arrival_track="8")
+    rail.update(
+        departure_track="4",
+        scheduled_departure_track="2",
+        scheduled_arrival_track="8",
+        headsign="Liège",
+        cancelled=True,
+    )
     assert _description({**TRIP, "legs": [rail]}, TZ) == (
-        "IC 07:00 Mons (quai 4) → 07:45 Bruxelles (quai prévu 8)"
+        "IC 07:00 Mons (quai 4, prévu 2) → 07:45 Bruxelles (quai prévu 8) (supprimé)"
+        " · LETEC · Liège"
     )
 
 

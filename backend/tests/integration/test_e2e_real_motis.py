@@ -82,6 +82,19 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     )
     task = StudyTaskRow(subject="maths", effort_minutes=180, target_date=day + timedelta(days=1))
     session.add(task)
+    # Journeys link commitments directly: the declared evening at home gives the way back.
+    evening = start + timedelta(hours=6)
+    set_setting(
+        session,
+        "stays",
+        [
+            {
+                "place_id": "home",
+                "start": evening.isoformat(),
+                "end": (evening + timedelta(hours=12)).isoformat(),
+            }
+        ],
+    )
     session.flush()
 
     version = replan(session, MotisClient(MOTIS_URL, timeout_seconds=60), now, TZ, reason="e2e")

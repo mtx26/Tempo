@@ -87,8 +87,9 @@ def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> No
     periods = result["result"]["periods"]
     assert [p["place_id"] for p in periods] == ["house_b", "home", "house_b", "home"]
     assert periods[0]["end"].startswith("2026-12-11T12:00")  # next Friday noon
-    where = op(session, "get_location", {"at": "2026-12-09T20:00"})["result"]
+    where = op(session, "get_location", {"at": "2026-12-07T06:30"})["result"]
     assert (where["source"], where["place_id"]) == ("residence_alternation", "house_b")
+    assert where["position"] == "residence"
     friday_evening = op(session, "get_location", {"at": "2026-12-11T20:00"})["result"]
     assert friday_evening["place_id"] == "home"
     # One-off exception: it wins for its night, the recurrence is not shifted.
@@ -115,7 +116,10 @@ def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> No
         "set_residence_alternation",
         {"residences": ["home", "house_b"], "from_date": "2026-12-04"},
     )["ok"]
-    assert op(session, "get_location", {"at": "2026-12-10T20:00"})["result"]["place_id"] == "home"
+    assert (
+        op(session, "get_residence_schedule", {"periods": 1})["result"]["periods"][0]["place_id"]
+        == "home"
+    )
     assert op(session, "clear_residence_alternation")["ok"]
     assert op(session, "get_residence_schedule")["result"] == {"residence_alternation": None}
 

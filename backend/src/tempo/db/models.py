@@ -356,6 +356,11 @@ class ActivityRow(Base):
     rest_days: Mapped[int] = mapped_column(default=0, server_default="0")
     """Explicit recovery (coach or user): calendar days after the previous training."""
 
+    @property
+    def start_at(self) -> datetime | None:
+        """Imposed start (fixed) or the one chosen by the plan (flexible, None until placed)."""
+        return self.earliest_start_at if self.scheduling == "fixed" else self.planned_start_at
+
 
 class RecurrenceSeriesRow(Base):
     """RRULE series of personal activities; occurrences are materialised on a bounded horizon."""

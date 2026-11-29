@@ -11,6 +11,7 @@ interpretation code never depends on the planning pipeline:
 
 import hashlib
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
@@ -35,6 +36,7 @@ from tempo.db.models import (
     FixedEventRow,
     JobRunRow,
     NotificationRow,
+    PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
     ProposalRow,
@@ -44,43 +46,44 @@ from tempo.db.models import (
 )
 from tempo.domain.models import EventStatus
 from tempo.transport.access import Access, AccessRouting
-from tempo.transport.location import Alternation, DeclaredStay
-from tempo.transport.places import Place, PlaceDirectory
+from tempo.transport.itinerary import TransportPreference, TransportPreferences
+from tempo.transport.location import Alternation, DeclaredStay, PhonePosition
+from tempo.transport.places import Coordinates, Place, PlaceDirectory
 from tempo.transport.routing import RoutingProvider
+
+JOB_ERROR_KINDS = frozenset(
+    {
+        "JobError",
+        "RoutingUnavailableError",
+        "OperationalError",
+        "ProgrammingError",
+        "PlanningNotConfiguredError",
+        "PlanRejected",
+    }
+)
+"""Error kinds reported as such by ``job_statuses``; any other one is only ``error``."""
 
 
 def job_statuses(session: Session) -> list[dict[str, Any]]:
-    return [
-        {
-            "name": job.name,
-            "last_started": None
-            if job.last_started_at is None
-            else job.last_started_at.isoformat(),
-            "last_finished": None
-            if job.last_finished_at is None
-            else job.last_finished_at.isoformat(),
-            "last_success": None
-            if job.last_success_at is None
-            else job.last_success_at.isoformat(),
-            "status": job.last_status,
-            "last_error": None
-            if job.last_error is None
-            else (
-                job.last_error.partition(":")[0]
-                if job.last_error.partition(":")[0]
-                in {
-                    "JobError",
-                    "RoutingUnavailableError",
-                    "OperationalError",
-                    "ProgrammingError",
-                    "PlanningNotConfiguredError",
-                    "PlanRejected",
-                }
-                else "error"
-            ),
-        }
-        for job in session.scalars(select(JobRunRow).order_by(JobRunRow.name))
-    ]
+    """Health of the background jobs: the kind of the last error, never its message."""
+
+    def iso(value: datetime | None) -> str | None:
+        return None if value is None else value.isoformat()
+
+    statuses = []
+    for job in session.scalars(select(JobRunRow).order_by(JobRunRow.name)):
+        kind = None if job.last_error is None else job.last_error.partition(":")[0]
+        statuses.append(
+            {
+                "name": job.name,
+                "last_started": iso(job.last_started_at),
+                "last_finished": iso(job.last_finished_at),
+                "last_success": iso(job.last_success_at),
+                "status": job.last_status,
+                "last_error": kind if kind is None or kind in JOB_ERROR_KINDS else "error",
+            }
+        )
+    return statuses
 
 
 def get_setting(session: Session, key: str, default: Any = None) -> Any:
@@ -93,6 +96,36 @@ def get_setting(session: Session, key: str, default: Any = None) -> Any:
 
 def set_setting(session: Session, key: str, value: Any) -> None:
     _upsert_setting(session, key, {"value": value})
+
+
+def phone_position(session: Session) -> PhonePosition | None:
+    tracker = get_setting(session, "tracker_entity_id")
+    row = session.get(PhonePositionRow, tracker) if tracker else None
+    if row is None:
+        return None
+    return PhonePosition(
+        Coordinates(row.latitude, row.longitude), row.accuracy_m, row.observed_at, row.entity_id
+    )
+
+
+def transport_preferences(session: Session, now: datetime, tz: ZoneInfo) -> TransportPreferences:
+    permanent = {
+        key: TransportPreference.model_validate(value)
+        for key, value in get_setting(session, "transport_preferences").items()
+    }
+    temporary = tuple(
+        (
+            datetime.fromisoformat(item["start"]),
+            datetime.fromisoformat(item["end"]),
+            {
+                key: None if value is None else TransportPreference.model_validate(value)
+                for key, value in item["value"].items()
+            },
+        )
+        for item in temporary_preferences(session, now)
+        if item["key"] == "transport_preferences"
+    )
+    return TransportPreferences(permanent, temporary, tz)
 
 
 def _upsert_setting(session: Session, key: str, payload: dict[str, Any]) -> None:
@@ -352,14 +385,7 @@ def residence_alternation(
     for day_text, clock in (get_setting(session, SWITCHES_SETTING, {}) or {}).items():
         day = date.fromisoformat(day_text)
         switches[day] = datetime.combine(day, time.fromisoformat(clock), tzinfo=tz)
-    return Alternation(
-        alternation.residences,
-        alternation.first_day,
-        alternation.period_days,
-        tz,
-        alternation.switch_at,
-        switches,
-    )
+    return replace(alternation, switches=switches)
 
 
 def reference_residence(session: Session, directory: PlaceDirectory | None = None) -> Place | None:
@@ -399,7 +425,7 @@ def access_routing(
                 )
             )
     for row in session.scalars(select(PlaceRow).where(PlaceRow.access_place_id.is_not(None))):
-        place, point = directory.get(row.id), directory.get(row.access_place_id or "")
+        place, point = directory.get(row.id), directory.get(row.access_place_id)
         if place is not None and point is not None and row.access_minutes:
             accesses.append(Access(place, point, timedelta(minutes=row.access_minutes)))
     limit = timedelta(minutes=int(get_setting(session, MAX_JOURNEY_SETTING)))

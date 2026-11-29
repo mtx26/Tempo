@@ -34,12 +34,12 @@ from time import monotonic
 
 import httpx2
 from fastapi import FastAPI, HTTPException, Response
-from google.transit.gtfs_realtime_pb2 import FeedMessage
+from google.transit.gtfs_realtime_pb2 import FeedEntity, FeedMessage
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tempo import __version__
-from tempo.const import DOCKER_SECRETS_DIR
+from tempo.const import DOCKER_SECRETS_DIR, MAX_FEED_AGE, TRIP_UPDATE_MAX_AGE
 from tempo.transport.feeds import (
     FEEDS,
     KEY_HEADER,
@@ -53,14 +53,13 @@ from tempo.transport.feeds import (
     feed,
 )
 from tempo.transport.gtfsrt import (
-    MAX_FEED_AGE,
-    TRIP_UPDATE_MAX_AGE,
     FeedSummary,
     InvalidFeedError,
     StaleFeedError,
     check_fresh,
     entity_freshness,
     prepare,
+    relayable_trip_update,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,6 +73,20 @@ KIND_PATHS = {"trip-updates": FeedKind.TRIP_UPDATES, "alerts": FeedKind.SERVICE_
 
 def _max_age(kind: FeedKind) -> timedelta:
     return TRIP_UPDATE_MAX_AGE if kind is FeedKind.TRIP_UPDATES else MAX_FEED_AGE
+
+
+def _qualify(
+    message: FeedMessage | None, now: datetime, kind: FeedKind
+) -> tuple[Counter[str], list[FeedEntity]]:
+    """Freshness of every entity of a snapshot, and the trip updates fit to relay."""
+    freshness: Counter[str] = Counter()
+    relayed: list[FeedEntity] = []
+    for entity in () if message is None else message.entity:
+        verdict = entity_freshness(entity, now, _max_age(kind))
+        freshness[verdict] += 1
+        if relayable_trip_update(entity, verdict):
+            relayed.append(entity)
+    return freshness, relayed
 
 
 class RelaySettings(BaseSettings):
@@ -189,13 +202,17 @@ class FeedRelay:
         )
         os.replace(tmp, self._state_file)
 
+    def _sent_within_window(self, now: datetime) -> int:
+        """Requests of the rolling 24 h window (caller holds ``_counter_lock``)."""
+        while self._sent and now - self._sent[0] >= WINDOW:
+            self._sent.popleft()
+        return len(self._sent)
+
     @property
     def requests_last_24h(self) -> int:
         now = self._clock()
         with self._counter_lock:
-            while self._sent and now - self._sent[0] >= WINDOW:
-                self._sent.popleft()
-            return len(self._sent)
+            return self._sent_within_window(now)
 
     @property
     def allowed_per_day(self) -> int:
@@ -211,13 +228,10 @@ class FeedRelay:
                 if now < self._paused_until:
                     return f"portal paused after HTTP 429 until {self._paused_until.isoformat()}"
                 self._paused_until = None
-            while self._sent and now - self._sent[0] >= WINDOW:
-                self._sent.popleft()
-            if len(self._sent) >= self._budget.allowed_per_day:
+            if (sent := self._sent_within_window(now)) >= self._budget.allowed_per_day:
                 if not self._exhausted_logged:
                     logger.warning(
-                        "portal request budget exhausted (%d in 24 h); serving no new data",
-                        len(self._sent),
+                        "portal request budget exhausted (%d in 24 h); serving no new data", sent
                     )
                     self._exhausted_logged = True
                 return "portal request budget exhausted (rolling 24 h)"
@@ -318,12 +332,11 @@ class FeedRelay:
                 raise RelayUnavailableError(f"{exc}; last error: {entry.last_error}") from exc
             if kind is not FeedKind.TRIP_UPDATES:
                 return entry.message.SerializeToString()
+            relayed = _qualify(entry.message, served_at, kind)[1]
+            if entry.message.entity and not relayed:
+                raise RelayUnavailableError("no usable trip updates in the fresh snapshot")
             outgoing = FeedMessage(header=entry.message.header)
-            outgoing.entity.extend(
-                entity
-                for entity in entry.message.entity
-                if entity_freshness(entity, served_at, _max_age(kind)) == "fresh"
-            )
+            outgoing.entity.extend(relayed)
             return outgoing.SerializeToString()
 
     def status(self) -> dict[str, object]:
@@ -349,10 +362,7 @@ class FeedRelay:
         entry: _Entry, now: datetime, item: Feed, interval: timedelta
     ) -> dict[str, object]:
         summary = entry.summary
-        entities = Counter(
-            entity_freshness(entity, now, _max_age(item.kind))
-            for entity in (() if entry.message is None else entry.message.entity)
-        )
+        entities, relayed = _qualify(entry.message, now, item.kind)
         produced_at = entry.rejected_produced_at if summary is None else summary.produced_at
         age = None if produced_at is None else now - produced_at
         state = "unavailable"
@@ -373,7 +383,7 @@ class FeedRelay:
                     else "operational"
                 )
                 if item.kind is FeedKind.TRIP_UPDATES and entities:
-                    if not entities["fresh"] and entities["stale"]:
+                    if not relayed:
                         state = "stale"
                     elif entities["fresh"] < sum(entities.values()):
                         state = "degraded"
@@ -386,6 +396,7 @@ class FeedRelay:
             "entities": None if summary is None else summary.entities,
             "trip_updates": None if summary is None else summary.trip_updates,
             "cancelled_trips": None if summary is None else summary.cancelled_trips,
+            "usable_trip_updates": len(relayed) if item.kind is FeedKind.TRIP_UPDATES else None,
             "alerts": None if summary is None else summary.alerts,
             "response_ms": entry.response_ms,
             "consecutive_errors": entry.failures,
@@ -418,16 +429,12 @@ def relay_from_settings(settings: RelaySettings) -> FeedRelay:
         if settings.feeds is None
         else parse_feeds(settings.feeds)
     )
-    default, tu_seconds, alert_seconds = (
-        PollingPlan(),
-        settings.trip_updates_seconds,
-        settings.alerts_seconds,
-    )
+    intervals = {
+        "trip_updates": settings.trip_updates_seconds,
+        "service_alerts": settings.alerts_seconds,
+    }
     plan = PollingPlan(
-        trip_updates=default.trip_updates if tu_seconds is None else timedelta(seconds=tu_seconds),
-        service_alerts=default.service_alerts
-        if alert_seconds is None
-        else timedelta(seconds=alert_seconds),
+        **{kind: timedelta(seconds=s) for kind, s in intervals.items() if s is not None}
     )
     return FeedRelay(feeds, plan, key=settings.bmc_partner_key, state_file=settings.state_file)
 

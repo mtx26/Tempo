@@ -205,7 +205,7 @@ def test_old_trip_updates_are_expired_while_alerts_are_still_usable() -> None:
     assert health["tec/gtfs-rt-trip-updates"]["age_seconds"] == 91
 
 
-def test_recent_header_does_not_refresh_old_or_undated_predictions() -> None:
+def test_recent_header_supports_undated_predictions_but_does_not_refresh_old_predictions() -> None:
     portal, clock = Portal(), Clock()
     payload = decode(_restamp(DELIJN_TU, clock.now))
     payload.entity[0].trip_update.timestamp -= 91
@@ -216,17 +216,34 @@ def test_recent_header_does_not_refresh_old_or_undated_predictions() -> None:
     ids = {
         entity.id for entity in decode(relay.get(Operator.DE_LIJN, FeedKind.TRIP_UPDATES)).entity
     }
-    assert ids == {entity.id for entity in payload.entity[2:]}
+    assert ids == {entity.id for entity in payload.entity[1:]}
     clock.now += timedelta(seconds=11)
     ids = {
         entity.id for entity in decode(relay.get(Operator.DE_LIJN, FeedKind.TRIP_UPDATES)).entity
     }
-    assert ids == {entity.id for entity in payload.entity[3:]}
+    assert ids == {payload.entity[1].id, *(entity.id for entity in payload.entity[3:])}
     assert len(portal.requests) == 1
     health = TestClient(create_relay_app(relay)).get("/health").json()
     feed = health["feeds"]["delijn/gtfs-rt-trip-updates"]
     assert feed["state"] == "degraded"
     assert feed["entity_freshness"] == {"fresh": 2, "stale": 2, "missing_timestamp": 1, "future": 0}
+    assert feed["usable_trip_updates"] == 3
+
+
+def test_fresh_snapshot_keeps_cancellations_even_with_old_individual_timestamp() -> None:
+    portal, clock = Portal(), Clock()
+    payload = decode(_restamp(DELIJN_TU, clock.now))
+    for entity in payload.entity:
+        entity.trip_update.timestamp -= 100
+    portal.body_by_operator["delijn"] = payload.SerializeToString()
+    with pytest.raises(RelayUnavailableError, match="no usable trip updates"):
+        make_relay(portal, clock).get(Operator.DE_LIJN, FeedKind.TRIP_UPDATES)
+
+    last = payload.entity[-1]
+    last.trip_update.trip.schedule_relationship = last.trip_update.trip.CANCELED
+    portal.body_by_operator["delijn"] = payload.SerializeToString()
+    relayed = make_relay(portal, clock).get(Operator.DE_LIJN, FeedKind.TRIP_UPDATES)
+    assert [entity.id for entity in decode(relayed).entity] == [last.id]
 
 
 def test_stale_copy_is_never_served() -> None:

@@ -39,6 +39,7 @@ SETTING_DEFAULTS: dict[str, object] = {
     "class_tolerance_minutes": CLASS_TOLERANCE_MINUTES,
     "reminder_minutes": list(DEPARTURE_REMINDER_MINUTES),
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
+    "transport_preferences": {},
     "activity_hours": {
         "start": ACTIVITY_HOURS[0].isoformat("minutes"),
         "end": ACTIVITY_HOURS[1].isoformat("minutes"),
@@ -169,6 +170,24 @@ LEAVE_NOW_WINDOW = timedelta(minutes=5)
 ACCESS_SNAP_RADIUS_M = 300.0
 """A position this close to a place uses the place's transport access point."""
 DEPARTURE_LOOKAHEAD = timedelta(hours=2)
+"""The next departure is checked live, and the phone position used, this long before it."""
+DEPARTURE_INTERVAL_MINUTES = 2
+"""Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
+TRAVEL_REFRESH_NEAR = timedelta(seconds=60)
+TRAVEL_REFRESH_FAR = timedelta(minutes=5)
+TRAVEL_REFRESH_HORIZON = timedelta(hours=6)
+"""Planned MOTIS itineraries are refreshed every minute within ``DEPARTURE_LOOKAHEAD``, then
+every five minutes up to this far ahead."""
+MAX_FEED_AGE = timedelta(minutes=10)
+"""Age limit for service alerts and generic validator calls."""
+TRIP_UPDATE_MAX_AGE = timedelta(seconds=90)
+"""GTFS Realtime best practices, for feeds published every 30 seconds."""
+MAX_CLOCK_SKEW = timedelta(minutes=2)
+"""A feed or prediction timestamp this far in the future is clock drift, not an error."""
+LOCATION_NOW_TOLERANCE = timedelta(minutes=15)
+"""An instant this close to now is answered with the real phone position."""
+PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
+"""A preferred boarding time matches departures this close."""
 
 # --- synchronisation ----------------------------------------------------------------------------
 

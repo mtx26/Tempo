@@ -17,11 +17,7 @@ from datetime import UTC, datetime, timedelta
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
-MAX_FEED_AGE = timedelta(minutes=10)
-"""Age limit for service alerts and generic validator calls."""
-TRIP_UPDATE_MAX_AGE = timedelta(seconds=90)
-"""GTFS Realtime best practices, for feeds published every 30 seconds."""
-MAX_CLOCK_SKEW = timedelta(minutes=2)
+from tempo.const import MAX_CLOCK_SKEW, MAX_FEED_AGE
 
 
 class InvalidFeedError(ValueError):
@@ -115,11 +111,20 @@ def entity_freshness(
             value = getattr(entity, field).timestamp
             if value:
                 age = now.timestamp() - value
-                if age < 0:
+                if age < -MAX_CLOCK_SKEW.total_seconds():
                     return "future"
                 return "stale" if age > max_age.total_seconds() else "fresh"
     # The alert's active_period is its period of effect, not its publication timestamp.
     return "missing_timestamp"
+
+
+def relayable_trip_update(entity: gtfs_realtime_pb2.FeedEntity, freshness: str) -> bool:
+    """Called only after validating the enclosing full snapshot's freshness."""
+    if not entity.HasField("trip_update") or freshness == "future":
+        return False
+    if entity.trip_update.trip.schedule_relationship == gtfs_realtime_pb2.TripDescriptor.CANCELED:
+        return True
+    return freshness in ("fresh", "missing_timestamp")
 
 
 REPAIRABLE = frozenset(

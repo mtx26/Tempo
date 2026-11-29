@@ -15,6 +15,7 @@ import ipaddress
 import logging
 import socket
 import traceback
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -30,6 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.ai.llm import Interpreter
 from tempo.const import (
     ACTIVITY_RETENTION,
+    ARRIVED_RADIUS_M,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_RETENTION,
     DEPARTURE_LOOKAHEAD,
@@ -49,6 +51,9 @@ from tempo.const import (
     REPLAN_RETRY_AFTER,
     RETENTION_HOUR,
     STALE_PLAN_AFTER,
+    TRAVEL_REFRESH_FAR,
+    TRAVEL_REFRESH_HORIZON,
+    TRAVEL_REFRESH_NEAR,
     VERSION_RETENTION,
 )
 from tempo.db.models import (
@@ -57,8 +62,9 @@ from tempo.db.models import (
     FixedEventRow,
     JobRunRow,
     NotificationRow,
-    PhonePositionRow,
+    PlaceRow,
     ProposalRow,
+    ReminderRow,
     ScheduleVersion,
     SettingRow,
     StudyBlockRow,
@@ -66,8 +72,10 @@ from tempo.db.models import (
 from tempo.db.store import (
     access_routing,
     active_version,
+    digest,
     get_setting,
     notify,
+    phone_position,
     record_replan_attempt,
     replan_attempt,
     replan_request,
@@ -80,9 +88,10 @@ from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
 from tempo.sync.training_mail import MailSource, import_messages
 from tempo.transport.departure import DepartureStatus, check_departure
-from tempo.transport.location import LocatedEvent, PhonePosition
+from tempo.transport.itinerary import journey_payload
+from tempo.transport.location import LocatedEvent
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import RoutingProvider
+from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +107,16 @@ ALERT_STATUSES = frozenset(
     }
 )
 """Every status the user must hear about (D15: unknown position or routing is a warning)."""
+REPLAN_STATUSES = frozenset(
+    {
+        DepartureStatus.LEAVE_EARLIER,
+        DepartureStatus.AT_RISK,
+        DepartureStatus.LATE,
+        DepartureStatus.IMPOSSIBLE,
+    }
+)
+"""Statuses reached only from a fresh phone position: away from the planned origin, the plan
+is computed again from where the user really is."""
 
 Sessions = sessionmaker[Session]
 
@@ -343,6 +362,108 @@ def replan_job(
 # --- departure check ---
 
 
+def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: datetime) -> int:
+    """Update passenger information in the active plan without changing its busy blocks."""
+    with sessions() as session:
+        version = active_version(session)
+        if version is None:
+            return 0
+        version_id = version.id
+        trips: list[dict[str, Any]] = version.summary.get("travel", [])
+        buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
+    # MOTIS is queried outside any transaction; the plan is patched only if still active.
+    updates = {
+        index: _observe(trip, fetch, now, buffer)
+        for index, trip in enumerate(trips)
+        if _refresh_due(trip, now)
+    }
+    if not updates:
+        return 0
+    with sessions.begin() as session:
+        lock_replan(session)
+        current = active_version(session)
+        if current is None or current.id != version_id:
+            return 0
+        trips = list(current.summary["travel"])
+        for index, (patch, messages, disrupted) in updates.items():
+            trip = trips[index]
+            if trip.get("refresh_attempt_at", "") >= patch["refresh_attempt_at"]:
+                continue
+            trips[index] = {**trip, **patch}
+            if messages:
+                message = "\n".join(dict.fromkeys(messages))
+                notify(
+                    session,
+                    "transport",
+                    f"Trajet vers {trip['destination_name']}",
+                    message,
+                    f"transport:{digest(trip['itinerary_id'] + ':' + message)}",
+                )
+            if disrupted and replan_request(session) is None:
+                request_replan(session, now)
+        current.summary = {**current.summary, "travel": trips}
+    return len(updates)
+
+
+def _refresh_due(trip: dict[str, Any], now: datetime) -> bool:
+    """A native itinerary not over yet, within the refresh horizon, not checked too recently
+    (every minute close to the departure, then every five minutes)."""
+    if not trip.get("itinerary_id"):
+        return False
+    start = datetime.fromisoformat(trip["start"])
+    arrival = (trip.get("observed") or {}).get("arrival") or trip["end"]
+    if datetime.fromisoformat(arrival) <= now or start - now > TRAVEL_REFRESH_HORIZON:
+        return False
+    interval = TRAVEL_REFRESH_NEAR if start - now <= DEPARTURE_LOOKAHEAD else TRAVEL_REFRESH_FAR
+    checked = trip.get("refresh_attempt_at")
+    return not checked or now - datetime.fromisoformat(checked) >= interval
+
+
+def _observe(
+    trip: dict[str, Any], fetch: Callable[[str], Journey], now: datetime, buffer: timedelta
+) -> tuple[dict[str, Any], list[str], bool]:
+    """MOTIS's current view of a planned itinerary: the patch of the trip, the news for the
+    user, and whether the trip is newly compromised (a re-plan is then requested)."""
+    patch: dict[str, Any] = {"refresh_attempt_at": now.isoformat(), "refresh_status": "unavailable"}
+    try:
+        journey = fetch(trip["itinerary_id"])
+    except RoutingUnavailableError:
+        return patch, [], False
+    observed = journey_payload(journey, operator_key="agency")
+    outbound = not trip.get("returning")
+    disrupted = (
+        any(leg.cancelled for leg in journey.legs)
+        or journey.departure < datetime.fromisoformat(trip["start"])
+        or (outbound and journey.arrival + buffer > datetime.fromisoformat(trip["end"]))
+        or any(c["margin_seconds"] < 0 for c in observed["connections"])
+    )
+    newly = disrupted and trip.get("refresh_status") != "disrupted"
+    previous = trip.get("observed") or trip
+    messages = [note for note in observed["warnings"] if note not in previous.get("warnings", [])]
+    for before, after in zip(
+        (leg for leg in previous.get("legs", []) if leg.get("trip_id")),
+        (leg for leg in observed["legs"] if leg.get("trip_id")),
+        strict=False,
+    ):
+        for field in ("departure_track", "arrival_track"):
+            if after.get(field) and after[field] != before.get(field):
+                messages.append(
+                    f"{after.get('line') or after['mode']} : nouveau quai {after[field]}."
+                )
+    if newly:
+        messages.append("Trajet compromis. Tempo vérifie les alternatives.")
+    margin = (
+        int((datetime.fromisoformat(trip["event_start"]) - journey.arrival).total_seconds())
+        if outbound and trip.get("event_start")
+        else None
+    )
+    patch.update(
+        refresh_status="disrupted" if disrupted else "checked",
+        observed={"checked_at": now.isoformat(), **observed, "arrival_margin_seconds": margin},
+    )
+    return patch, messages, newly
+
+
 @dataclass(frozen=True, slots=True)
 class _Trip:
     start: datetime
@@ -352,6 +473,8 @@ class _Trip:
     title: str
     event_start: datetime
     """Official start of the commitment (never shifted by the class tolerance)."""
+    origin: str
+    """Place id the journey leaves from (``gps``: the phone position at planning time)."""
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
@@ -376,13 +499,12 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             ),
             trip.get("event_title") or trip["destination_name"],
             datetime.fromisoformat(trip.get("event_start") or trip["end"]),
+            trip["origin"],
         )
     return None
 
 
 def _coordinates(session: Session, place_id: str) -> Coordinates:
-    from tempo.db.models import PlaceRow
-
     row = session.get(PlaceRow, place_id)
     if row is None:
         raise JobError(f"place {place_id} disappeared")
@@ -401,24 +523,7 @@ def departure_job(
             set_setting(session, "departure_check", None)
             session.commit()
             return None
-        tracker = get_setting(session, "tracker_entity_id")
-        position_row = (
-            session.scalars(
-                select(PhonePositionRow).where(PhonePositionRow.entity_id == tracker)
-            ).first()
-            if tracker
-            else None
-        )
-        position = (
-            None
-            if position_row is None
-            else PhonePosition(
-                Coordinates(position_row.latitude, position_row.longitude),
-                position_row.accuracy_m,
-                position_row.observed_at,
-                position_row.entity_id,
-            )
-        )
+        position = phone_position(session)
         # The outbound block ends at the commitment start (the margin is inside the block).
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes", 10)))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
@@ -440,6 +545,18 @@ def departure_job(
             "event_title": trip.title,
             "event_start": trip.event_start.isoformat(),
         }
+        previous = get_setting(session, "departure_check") or {}
+        if (
+            advice.status in REPLAN_STATUSES
+            and position is not None
+            and trip.origin != "gps"
+            and position.coordinates.distance_m(_coordinates(session, trip.origin))
+            > max(ARRIVED_RADIUS_M, position.accuracy_m)
+            and (previous.get("event_start"), previous.get("status"))
+            != (state["event_start"], state["status"])
+            and replan_request(session) is None
+        ):
+            request_replan(session, now)
         set_setting(session, "departure_check", state)
         if advice.status in ALERT_STATUSES:
             notify(
@@ -623,7 +740,9 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
 # --- user reminders, recurring events, conversation retention ---
 
 
-def _reminder_due(session: Session, row: Any, now: datetime, tz: ZoneInfo) -> list[datetime]:
+def _reminder_due(
+    session: Session, row: ReminderRow, now: datetime, tz: ZoneInfo
+) -> list[datetime]:
     """Due instants of ``row`` in ``(now - REMINDER_GRACE, now]`` (several for a recurrence)."""
     if row.target_type == "time":
         if row.remind_at is None:
@@ -642,18 +761,14 @@ def _reminder_due(session: Session, row: Any, now: datetime, tz: ZoneInfo) -> li
     return [due] if due <= now < start + timedelta(minutes=1) else []
 
 
-def _reminder_target_start(session: Session, row: Any) -> datetime | None:
+def _reminder_target_start(session: Session, row: ReminderRow) -> datetime | None:
     """Current start of the target; cancels the reminder when its target is gone."""
-    import uuid
-
-    from tempo.db.models import FixedEventRow
-
     if row.target_type == "activity":
         act = session.get(ActivityRow, uuid.UUID(row.target_id))
         if act is None or act.status in ("cancelled", "done", "missed"):
             row.status = "cancelled"
             return None
-        return act.earliest_start_at if act.scheduling == "fixed" else act.planned_start_at
+        return act.start_at
     event = session.get(FixedEventRow, uuid.UUID(row.target_id))
     if event is None or event.deleted_at is not None or event.status == "cancelled":
         row.status = "cancelled"
@@ -664,8 +779,6 @@ def _reminder_target_start(session: Session, row: Any) -> datetime | None:
 def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:
     """Fire due reminders as notifications. Identity = reminder + due instant, so a restart
     never duplicates one and a moved target gets a fresh reminder at its new time."""
-    from tempo.db.models import ReminderRow
-
     fired = 0
     with sessions() as session:
         for row in session.scalars(select(ReminderRow).where(ReminderRow.status == "active")):

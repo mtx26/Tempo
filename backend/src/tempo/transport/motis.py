@@ -27,6 +27,7 @@ from tempo.transport.routing import (
 )
 
 PLAN_PATH = "/api/v6/plan"
+REFRESH_PATH = "/api/v6/refresh-itinerary"
 GEOCODE_PATH = "/api/v1/geocode"
 HEALTH_PATH = "/api/v1/health"
 MAX_ADDRESS_MATCHES = 5
@@ -97,7 +98,7 @@ def _leg(raw: dict[str, Any]) -> Leg:
         cancelled=bool(
             raw.get("cancelled") or origin.get("cancelled") or destination.get("cancelled")
         ),
-        line=raw.get("routeShortName"),
+        line=raw.get("displayName") or raw.get("routeShortName") or raw.get("tripShortName"),
         agency=raw.get("agencyName"),
         departure_track=origin.get("track"),
         arrival_track=destination.get("track"),
@@ -111,6 +112,13 @@ def _leg(raw: dict[str, Any]) -> Leg:
             if stop.get("cancelled") and stop.get("name")
         ),
         alerts=tuple(_alert(alert) for alert in raw.get("alerts") or ()),
+        trip_id=raw.get("tripId"),
+        origin_stop_id=origin.get("stopId"),
+        destination_stop_id=destination.get("stopId"),
+        headsign=raw.get("headsign"),
+        intermediate_stops=tuple(
+            stop["name"] for stop in raw.get("intermediateStops") or () if stop.get("name")
+        ),
     )
 
 
@@ -121,6 +129,7 @@ def _journey(raw: dict[str, Any]) -> Journey:
         arrival=_time(raw["endTime"]),
         transfers=int(raw["transfers"]),
         source="motis",
+        itinerary_id=raw.get("id"),
     )
 
 
@@ -258,3 +267,12 @@ class MotisClient:
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
         return page
+
+    def refresh_itinerary(self, itinerary_id: str) -> Journey:
+        response = self._get(REFRESH_PATH, {"itineraryId": itinerary_id, "detailedLegs": "false"})
+        if response.status_code != 200:
+            raise RoutingUnavailableError(f"MOTIS refresh returned HTTP {response.status_code}")
+        try:
+            return _journey(response.json())
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise RoutingUnavailableError("malformed or infeasible MOTIS refresh") from exc

@@ -121,12 +121,28 @@ def check(outcome: PlanningOutcome) -> None:
     )
 
 
-def test_day_is_one_outing_without_automatic_return_between_classes() -> None:
+def test_classes_have_no_implicit_return_home() -> None:
     """C19: direct journeys; never back home only because there is time."""
     outcome = run_planning(data(commitments=[lecture(8, 8, 10), lecture(8, 16, 18)]), FakeRouting())
     check(outcome)
-    assert trips(outcome, 8) == [("home", "campus"), ("campus", "home")]
+    assert trips(outcome, 8) == [("home", "campus")]
     assert outcome.status is OutcomeStatus.COMPLETE
+
+
+def test_louvain_to_mons_across_midnight_without_implicit_return() -> None:
+    proclamation = Commitment(
+        "proclamation",
+        "Proclamation ? Louvain-la-Neuve",
+        at(8, 22),
+        at(9, 0),
+        CommitmentKind.OTHER,
+        FRIEND,
+    )
+    lesson = lecture(9, 8, 10, "Cours ? Mons")
+    outcome = run_planning(data(commitments=[proclamation, lesson]), FakeRouting())
+    check(outcome)
+    assert trips(outcome, 8) == [("home", "friend")]
+    assert trips(outcome, 9) == [("friend", "campus")]
 
 
 def test_explicit_planned_location_between_classes_is_an_intermediate_return() -> None:
@@ -140,7 +156,6 @@ def test_explicit_planned_location_between_classes_is_an_intermediate_return() -
         ("home", "campus"),
         ("campus", "home"),
         ("home", "campus"),
-        ("campus", "home"),
     ]
 
 
@@ -192,7 +207,6 @@ def test_training_between_classes_is_allowed_when_nothing_else_fits() -> None:
         ("home", "campus"),
         ("campus", "home"),
         ("home", "campus"),
-        ("campus", "home"),
     ]
 
 
@@ -237,7 +251,12 @@ def test_exam_keeps_the_full_arrival_margin_classes_get_the_tolerance() -> None:
     exam = Commitment("exam", "Examen d'analyse", at(8, 9), at(8, 12), CommitmentKind.EXAM, CAMPUS)
     lesson = lecture(9, 9, 12)
     outcome = run_planning(
-        data(commitments=[exam, lesson], class_tolerance=timedelta(minutes=10)), FakeRouting()
+        data(
+            commitments=[exam, lesson],
+            stays=[DeclaredStay(HOME, at(8, 18), at(9, 6))],
+            class_tolerance=timedelta(minutes=10),
+        ),
+        FakeRouting(),
     )
     check(outcome)
     to_exam = next(b for b in outcome.travel if b.destination == CAMPUS and b.start.day == 8)
@@ -276,6 +295,7 @@ def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
     route = Timetable([at(8, 13), at(8, 16), at(8, 17)])
     problem = data(
         commitments=[lecture(8, 14, 15)],
+        stays=[DeclaredStay(HOME, at(8, 17), at(8, 19))],
         demands=[demand],
         availability=[Interval(at(8, 15), at(8, 16, 45))],
     )
@@ -300,6 +320,7 @@ def test_study_can_use_time_before_return_from_a_flexible_activity() -> None:
     outcome = run_planning(
         data(
             activities=[request],
+            stays=[DeclaredStay(HOME, at(8, 17), at(8, 19))],
             demands=[StudyDemand("maths", "Maths", 90, target=at(8, 16, 45))],
             availability=[Interval(at(8, 15), at(8, 16, 45))],
         ),
@@ -362,7 +383,12 @@ def test_leaving_a_class_early_is_penalised_too() -> None:
     lesson = lecture(9, 10, 12)
     trains = Timetable([at(9, 9), at(9, 11, 55), at(9, 14, 0)])
     outcome = run_planning(
-        data(commitments=[lesson], class_tolerance=timedelta(minutes=10)), trains
+        data(
+            commitments=[lesson],
+            stays=[DeclaredStay(HOME, at(9, 15), at(9, 18))],
+            class_tolerance=timedelta(minutes=10),
+        ),
+        trains,
     )
     check(outcome)
     back = next(b for b in outcome.travel if b.returning)
@@ -370,7 +396,12 @@ def test_leaving_a_class_early_is_penalised_too() -> None:
     assert back.start == at(9, 11, 55)  # 5 minutes before the official end
     trains = Timetable([at(9, 9), at(9, 11, 55), at(9, 12, 20)])
     outcome = run_planning(
-        data(commitments=[lesson], class_tolerance=timedelta(minutes=10)), trains
+        data(
+            commitments=[lesson],
+            stays=[DeclaredStay(HOME, at(9, 15), at(9, 18))],
+            class_tolerance=timedelta(minutes=10),
+        ),
+        trains,
     )
     back = next(b for b in outcome.travel if b.returning)
     assert back.journey is not None and back.journey.departure == at(9, 12, 20)
@@ -437,7 +468,7 @@ def test_unknown_location_blocks_only_around_it_and_asks() -> None:
     blocks = [b.interval for b in outcome.result.blocks]
     assert sum(int(b.duration.total_seconds() // 60) for b in outcome.result.blocks) == 360
     assert not any(b.overlaps(Interval(at(9, 14), at(9, 16))) for b in blocks)
-    assert trips(outcome, 8) == [("home", "campus"), ("campus", "home")]
+    assert trips(outcome, 8) == [("home", "campus")]
 
 
 def test_outage_keeps_previous_itineraries_and_the_plan_is_not_complete() -> None:
@@ -456,7 +487,7 @@ def test_outage_keeps_previous_itineraries_and_the_plan_is_not_complete() -> Non
     )
     check(down)
     assert {b.status for b in down.travel} == {TravelStatus.STALE}
-    assert down.status is OutcomeStatus.PARTIAL and down.unconfirmed_journeys == 2
+    assert down.status is OutcomeStatus.PARTIAL and down.unconfirmed_journeys == 1
     blind = run_planning(data(commitments=[lecture(8, 10, 12)]), FakeRouting(fail=True))
     assert {b.status for b in blind.travel} == {TravelStatus.UNKNOWN}
     assert blind.status is OutcomeStatus.PARTIAL
@@ -564,6 +595,64 @@ def test_residence_changes_after_the_last_class_of_the_change_day() -> None:
     )
     check(outcome)
     assert trips(outcome, 11) == [("home", "campus"), ("campus", "dad")]
+
+
+def test_declared_presences_hold_when_the_chain_continues() -> None:
+    """A residence change after the last class, or a planned location for the night, sends the
+    user there even when another commitment follows later in the horizon."""
+    switches = {date(2026, 12, 11): at(11, 16)}
+    race = Commitment("race", "10 km", at(12, 10), at(12, 11), CommitmentKind.RACE, CLUB)
+    outcome = run_planning(
+        data(
+            alternation=replace(ALTERNATION, switches=switches),
+            commitments=[lecture(11, 8, 10), lecture(11, 14, 16), race],
+            now=at(10, 20),
+            horizon_end=at(12, 23, 59),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert trips(outcome, 11) == [("home", "campus"), ("campus", "dad")]
+    assert trips(outcome, 12) == [("dad", "club")]
+    practical = Commitment("tp", "TP", at(10, 10), at(10, 12), CommitmentKind.OTHER, CLUB)
+    outcome = run_planning(
+        data(
+            commitments=[lecture(8, 9, 11), lecture(8, 14, 16), practical],
+            stays=[DeclaredStay(FRIEND, at(7, 18), at(9, 18))],
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert trips(outcome, 8) == [("friend", "campus"), ("campus", "friend")]
+    assert trips(outcome, 9) == [("friend", "home")]
+    assert trips(outcome, 10) == [("home", "club")]
+
+
+def test_residence_is_the_reference_between_days_only_after_a_change() -> None:
+    """Between two days the last place stays the origin until the declared base changes; a
+    change at a stated time leaves from the active residence and no return is invented."""
+    switches = {date(2026, 12, 11): at(11, 16), date(2026, 12, 18): at(18, 17)}
+    race = Commitment("race", "10 km", at(12, 10), at(12, 11), CommitmentKind.RACE, CLUB)
+    outcome = run_planning(
+        data(
+            alternation=replace(ALTERNATION, switches=switches),
+            commitments=[race, lecture(14, 8, 10), lecture(21, 8, 10)],
+            now=at(11, 20),
+            horizon_end=at(21, 23, 59),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert trips(outcome, 12) == [("dad", "club")]
+    assert trips(outcome, 14) == [("club", "campus")]
+    assert trips(outcome, 18) == [("dad", "home")]
+    move = next(b for b in outcome.travel if b.start.astimezone(TZ).day == 18)
+    assert utc(move.start) >= utc(at(18, 17))
+    assert trips(outcome, 21) == [("home", "campus")]
+    # A new day invents no return: the only way back is the declared change of residence.
+    assert [(b.origin.id, b.destination.id) for b in outcome.travel if b.returning] == [
+        ("dad", "home")
+    ]
 
 
 def test_change_day_without_class_asks_and_blocks_only_that_day() -> None:

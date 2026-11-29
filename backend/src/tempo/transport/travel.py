@@ -1,4 +1,4 @@
-"""Mandatory travel: the journeys of one outing (base -> commitments -> base).
+"""Mandatory travel: the journeys of one part of the chain (origin -> commitments -> stop).
 
 Conventions (ARCHITECTURE.md: travel is mandatory, never invented). Journeys are chosen by
 the single itinerary service (``itinerary.find_trips``):
@@ -6,8 +6,9 @@ the single itinerary service (``itinerary.find_trips``):
   commitment; objective: latest departure (least waiting). The travel block spans from the
   chosen departure up to the event start (the margin is part of the block).
 - Between two events the trip is direct: never via a residence.
-- Return trips leave after the last event and must arrive before ``return_by`` (the next
-  outing, or a bounded evening); objective: earliest arrival.
+- The way to a declared stop (planned location, residence) leaves after the last event and
+  arrives before ``return_by`` (when the stop begins, else a bounded delay); objective:
+  earliest arrival.
 - Alternatives are kept on each block. Live delays and consultative notices are reported
   as ``warnings``.
 - Exhausted search without a journey ⇒ IMPOSSIBLE (reported, gap blocked). An inconclusive
@@ -28,6 +29,7 @@ from tempo.timeutil import Interval, utc
 from tempo.transport.access import Routing
 from tempo.transport.itinerary import (
     Objective,
+    TransportPreferences,
     TripQuery,
     TripResult,
     find_trips,
@@ -89,6 +91,7 @@ class _Rules:
     max_journey: timedelta
     previous: Previous | None
     avoid: tuple[Interval, ...] = ()
+    preferences: TransportPreferences | None = None
 
     def kept(
         self, origin: Place, destination: Place, at: datetime, outbound: bool
@@ -111,11 +114,14 @@ def _trip(
 ) -> TripResult:
     """Search once and apply attendance and study preferences to the returned alternatives."""
     official_deadline = official_start - rules.buffer if official_start is not None else None
-    tolerance = depart_after != official_end or (
+    tolerance = (official_end is not None and depart_after != official_end) or (
         official_deadline is not None and arrive_before != official_deadline
     )
+    preference = (
+        rules.preferences.for_route(origin.name, destination.name) if rules.preferences else None
+    )
 
-    def rank(journey: Journey) -> tuple[bool, float, bool, int]:
+    def rank(journey: Journey) -> tuple[bool, bool, int, float, bool, int]:
         early = max(0.0, _minutes(official_end, journey.departure)) if official_end else 0.0
         late = 0.0
         end = journey.arrival
@@ -130,6 +136,8 @@ def _trip(
         )
         return (
             crosses,
+            preference is not None and bool(early or late),
+            preference(journey)[1] if preference is not None else 0,
             cost + TOLERANCE_PER_MINUTE * (early + late),
             bool(early or late),
             journey.transfers,
@@ -146,8 +154,11 @@ def _trip(
             span=MAX_TRAVEL,
             preferred_departure=official_end if tolerance else None,
             preferred_arrival=official_deadline if tolerance else None,
+            preference=preference,
         ),
-        rank=rank if tolerance or any(occupied_window.overlaps(w) for w in rules.avoid) else None,
+        rank=rank
+        if preference or tolerance or any(occupied_window.overlaps(w) for w in rules.avoid)
+        else None,
     )
     if result.incomplete:
         if result.best is None:
@@ -182,6 +193,7 @@ def _outbound(
     target: LocatedEvent,
     previous: LocatedEvent | None,
     rules: _Rules,
+    earliest_departure: datetime | None = None,
 ) -> None:
     """Find one window up to the hard deadline, then price lost class attendance."""
     destination = target.place
@@ -213,7 +225,7 @@ def _outbound(
         )
 
     deadline = target.start - rules.buffer
-    not_before = None if previous is None else previous.end
+    not_before = earliest_departure if previous is None else previous.end
     label = _label(origin, destination, official_deadline)
     # Conservative start when nothing is known: never more than an acceptable journey.
     worst = deadline - rules.max_journey
@@ -231,7 +243,7 @@ def _outbound(
             origin,
             destination,
             rules,
-            depart_after=not_before,
+            depart_after=gap_start,
             arrive_before=deadline,
             occupied_window=Interval(gap_start, target.start),
             official_end=official_end,
@@ -360,19 +372,22 @@ def plan_day_travel(
     max_journey: timedelta = MAX_JOURNEY,
     previous: Previous | None = None,
     avoid: tuple[Interval, ...] = (),
+    earliest_departure: datetime | None = None,
+    preferences: TransportPreferences | None = None,
 ) -> TravelPlan:
-    """Journeys of ONE outing: from ``start_place`` to each located event in turn (directly,
-    never via a residence) and back to ``end_place``, arriving before ``return_by`` (default:
-    ``MAX_TRAVEL`` after the last event). ``start_place`` / ``end_place`` None: that leg is not
-    planned (an unknown origin is reported by the caller)."""
-    rules = _Rules(buffer, max_journey, previous, avoid)
+    """Journeys of one part of the chain: from ``start_place`` (not before
+    ``earliest_departure``) to each located event in turn (directly, never via a residence),
+    then to ``end_place``, arriving before ``return_by`` (default: ``MAX_TRAVEL`` after the
+    last event). ``start_place`` / ``end_place`` None: that leg is not planned (an unknown
+    origin is reported by the caller)."""
+    rules = _Rules(buffer, max_journey, previous, avoid, preferences)
     ordered = sorted((e for e in events if e.place is not None), key=lambda e: utc(e.start))
     plan = TravelPlan()
     if not ordered:
         return plan
     first = ordered[0]
     if start_place is not None and start_place != first.place:
-        _outbound(provider, plan, start_place, first, None, rules)
+        _outbound(provider, plan, start_place, first, None, rules, earliest_departure)
     for before, current in itertools.pairwise(ordered):
         if before.place != current.place:
             assert before.place is not None  # noqa: S101 - filtered above

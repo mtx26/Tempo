@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.ai.llm import GeminiInterpreter, Interpreter, build_interpreter, selected_model
 from tempo.config import LlmSettings
-from tempo.const import DOCKER_SECRETS_DIR, TICK_SECONDS
+from tempo.const import DEPARTURE_INTERVAL_MINUTES, DOCKER_SECRETS_DIR, TICK_SECONDS
 from tempo.sync.training_mail import ImapSource, MailSource
 from tempo.transport.motis import MotisClient
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, RoutingUnavailableError
@@ -28,6 +28,7 @@ from tempo.worker.jobs import (
     departure_job,
     fetch_ics,
     ics_sync,
+    refresh_travel,
     reminders_job,
     replan_job,
     retention_due,
@@ -69,7 +70,7 @@ class WorkerSettings(LlmSettings):
     training_authserv_id: str | None = None
     """authserv-id of the user's receiving mail server (first word of its
     ``Authentication-Results`` header, e.g. ``mx.google.com``): only its verdict is trusted."""
-    departure_interval_minutes: int = 2
+    departure_interval_minutes: int = DEPARTURE_INTERVAL_MINUTES
 
 
 class NoRouting:
@@ -98,6 +99,12 @@ def tick(
         run_job(sessions, "ics_sync", lambda: ics_sync(sessions, fetch_ics(http, url), now, tz))
     if due_ics:
         run_job(sessions, "series", lambda: series_job(sessions, now))
+    if isinstance(routing, MotisClient):
+        run_job(
+            sessions,
+            "refresh_travel",
+            lambda: refresh_travel(sessions, routing.refresh_itinerary, now),
+        )
     run_job(
         sessions, "replan", lambda: replan_job(sessions, routing, now, tz), records_success=True
     )

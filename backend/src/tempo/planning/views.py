@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
-from tempo.const import CLASS_ATTENDANCE_SETTING
+from tempo.const import CLASS_ATTENDANCE_SETTING, TRIP_UPDATE_MAX_AGE
 from tempo.db.models import (
     ActivityRow,
     FixedEventRow,
@@ -21,13 +21,36 @@ from tempo.db.store import active_version, get_setting, pending_proposals, place
 from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining_minutes
 from tempo.timeutil import utc
-from tempo.transport.gtfsrt import TRIP_UPDATE_MAX_AGE
+
+
+def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
+    """Most recent place reached by ``at``: a completed plan leg, or a class or activity attended
+    in person (never remote, all day or absent). Observed forecasts are display only."""
+    candidates: list[tuple[datetime, str]] = []
+    for item in items:
+        end = datetime.fromisoformat(item["end"])
+        if utc(end) > utc(at) or (item.get("attendance") or {}).get("absent"):
+            continue
+        if item["type"] == "travel":
+            if item["status"] in ("routed", "stale"):
+                candidates.append((utc(end), item["destination"]))
+        elif item.get("place_id") and not (item.get("remote") or item.get("all_day")):
+            candidates.append((utc(end), item["place_id"]))
+    if not candidates:
+        return None
+    return max(candidates)[1]
 
 
 def schedule_items(
-    session: Session, start: datetime, end: datetime, *, as_of: datetime | None = None
+    session: Session,
+    start: datetime,
+    end: datetime,
+    *,
+    as_of: datetime | None = None,
+    done: bool = False,
 ) -> list[dict[str, Any]]:
-    """Every planned item overlapping ``[start, end)``, sorted by start."""
+    """Every planned item overlapping ``[start, end)``, sorted by start. ``done`` adds the
+    activities reported done, even partly: places reached, absent from the plan."""
     items: list[dict[str, Any]] = []
     directory = place_directory(session)
     attendance = get_setting(session, CLASS_ATTENDANCE_SETTING, {}) or {}
@@ -97,12 +120,12 @@ def schedule_items(
     # Fixed and flexible activities both lie inside their window: filter on it in SQL.
     for act in session.scalars(
         select(ActivityRow).where(
-            ActivityRow.status == "active",
+            ActivityRow.status.in_(("active", "done", "partial") if done else ("active",)),
             ActivityRow.latest_end_at > start,
             ActivityRow.earliest_start_at < end,
         )
     ):
-        begins = act.earliest_start_at if act.scheduling == "fixed" else act.planned_start_at
+        begins = act.start_at
         if begins is None or act.duration_minutes is None:
             continue
         ends = begins + timedelta(minutes=act.duration_minutes)
@@ -123,19 +146,13 @@ def schedule_items(
                 "fixed": act.scheduling == "fixed" or act.locked,
                 "all_day": act.all_day,
                 "busy": act.busy,
+                "remote": act.remote,
                 "series_id": None if act.series_id is None else str(act.series_id),
                 "task_id": None if act.task_id is None else str(act.task_id),
                 "pending_move": f"activity:{act.id}" in waiting,
             }
         )
     if version is not None:
-        planned_at = version.summary.get("planned_at")
-        age = (
-            None
-            if planned_at is None
-            else utc(as_of or datetime.now(UTC)) - utc(datetime.fromisoformat(planned_at))
-        )
-        expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
         for index, trip in enumerate(version.summary.get("travel", [])):
             t_start, t_end = (
                 datetime.fromisoformat(trip["start"]),
@@ -143,7 +160,17 @@ def schedule_items(
             )
             if t_end <= t_start or utc(t_end) <= utc(start) or utc(t_start) >= utc(end):
                 continue
-            legs = trip.get("legs", [])
+            # Passenger information refreshed by the worker overrides the planned snapshot.
+            observed = trip.get("observed") or {}
+            current = {**trip, **observed}
+            information = observed.get("checked_at") or version.summary.get("planned_at")
+            age = (
+                None
+                if information is None
+                else utc(as_of or datetime.now(UTC)) - utc(datetime.fromisoformat(information))
+            )
+            expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
+            legs = current.get("legs", [])
             realtime_snapshot = any(
                 leg.get("realtime_reported", leg.get("realtime")) for leg in legs
             )
@@ -173,14 +200,15 @@ def schedule_items(
                     "start": trip["start"],
                     "end": trip["end"],
                     "status": trip["status"],
-                    "departure": trip.get("departure"),
-                    "arrival": trip.get("arrival"),
+                    "departure": current.get("departure"),
+                    "arrival": current.get("arrival"),
                     "legs": legs,
-                    "information_at": planned_at,
+                    "information_at": information,
+                    "refresh_status": trip.get("refresh_status"),
                     "stale_snapshot": stale_snapshot,
-                    "connections": trip.get("connections", []),
-                    "arrival_margin_seconds": trip.get("arrival_margin_seconds"),
-                    "warnings": trip.get("warnings", []),
+                    "connections": current.get("connections", []),
+                    "arrival_margin_seconds": current.get("arrival_margin_seconds"),
+                    "warnings": current.get("warnings", []),
                     "alternatives": trip.get("alternatives", []),
                     "origin": trip["origin"],
                     "destination": trip["destination"],

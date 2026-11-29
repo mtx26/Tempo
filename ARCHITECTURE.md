@@ -531,20 +531,25 @@ flowchart TD
 **Un seul modèle de présence** (`transport/location.py`, `planning/engine.route_outings`),
 partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - position réelle seulement si fraîche et précise (`assess_position`, aussi pour
-  `get_position`), pour les trajets immédiats ; elle ne modifie jamais la présence prévue ;
-- présence prévue : la base à un instant (`base_at` : lieu prévu couvrant l'instant, sinon
-  résidence de l'alternance) ; chaque journée est **une sortie** : départ de la base au premier
-  engagement situé, trajets **directs** d'un engagement au suivant, retour à la base en fin de
-  journée (la base pouvant changer dans la journée : « je pars de chez papa et je rentre chez
-  maman après les cours »). Aucun retour automatique entre deux activités ; un retour
-  intermédiaire n'existe que si l'utilisateur le demande : un lieu prévu **compris dans
-  l'intervalle** entre deux activités (« entre midi et 14 h je rentre »). Un lieu prévu qui
-  couvre les activités (séjour de plusieurs jours, « je suis à Louvain-la-Neuve jusqu'à
-  vendredi ») est seulement la **base temporaire** : point de départ du premier trajet et
-  destination du dernier, jamais une raison de revenir entre deux cours (correction du 4/12 :
-  l'ancienne règle « tout lieu prévu chevauchant l'intervalle » coupait chaque intervalle et
-  produisait des allers-retours superflus et des trajets superposés). Un jour entièrement
-  couvert par un lieu prévu ne pose pas la question de l'heure de changement de résidence ;
+  `get_position`, qui donne l'âge et la fiabilité sans les coordonnées), pour les trajets
+  immédiats ; elle ne modifie jamais la présence prévue ;
+- présence prévue : une chaîne chronologique relie les engagements situés. Au sein d'une
+  journée, les trajets s'enchaînent directement ; un lieu prévu qui commence entre deux
+  engagements crée une étape avec une heure d'arrivée. Entre deux journées, le dernier lieu
+  reste l'origine tant que la base déclarée ne change pas (lieu prévu, changement de
+  résidence), y compris de part et d'autre de minuit. Après un changement, le trajet suivant
+  part de la base déclarée et le changement part de la base active ; aucun retour n'est
+  inventé. Un lieu prévu pour la nuit est rejoint après le dernier engagement du jour, un
+  changement de base pendant un engagement (changement de résidence après le dernier cours)
+  juste après celui-ci. Aucun seuil horaire n'intervient : à chaque replanification,
+  l'origine prévisionnelle est le dernier lieu atteint depuis le dernier changement de base
+  déclaré (`last_change`), quel que soit le nombre de jours écoulés, sauf position réelle
+  plus fiable. Ce lieu est la destination d'un trajet terminé du plan, ou le lieu d'un cours
+  ou d'une activité suivie en personne, une fois finie : prévue, déclarée faite ou faite en
+  partie. Une activité manquée, annulée, à distance ou sur la journée n'en est jamais un.
+  La résidence habituelle donne un point de départ en l'absence d'une présence
+  plus précise. Un événement de lieu inconnu suspend la continuité et déclenche une
+  question. Une présence déduite de cette chaîne est affichée comme telle ;
 - base ou obligation : un lieu prévu court (dans une journée) qui chevauche un engagement
   ailleurs, ou une présence demandée que les trajets ne peuvent pas honorer, ⇒ question
   (« seulement votre point de départ, ou devez-vous rester à cet endroit ? ») ; en attendant,
@@ -554,15 +559,20 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   fortement évité entre deux cours (préférence, C1) : s'il n'y a pas d'autre créneau, les
   trajets vers la maison et retour sont planifiés pour lui. L'étude se fait là où est
   l'utilisateur (résidence, université, séjour) ;
-- **changement de base hors sortie** : aller à un lieu prévu (arrivée à son début), en revenir
+- **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
-  cette heure) sont des trajets obligatoires comme les autres ; un changement pendant une
-  sortie est simplement son retour ;
+  cette heure) sont des trajets obligatoires qui partent de la base active. Le validateur
+  accepte ce départ sans trajet inventé depuis le dernier lieu ;
 - deux lieux prévus qui se chevauchent, un lieu iCal inconnu ou un jour de changement de
   résidence sans heure connue ⇒ question ; seule la période concernée est incertaine.
 `get_location` donne à l'assistant où l'utilisateur est ou sera à un instant (GPS réel
-maintenant, sinon trajet ou activité située prévus, sinon lieu prévu, sinon résidence de
-l'alternance), avec la source utilisée.
+maintenant, sinon trajet ou activité située, présence déclarée, dernier arrêt connu
+ou résidence de l'alternance), avec la source utilisée et sa nature (`position`) :
+`real` (GPS frais confirmé), `planned` (déduite du planning, jamais présentée comme
+confirmée), `residence` (résidence active) ou `unknown`. `search_journey` peut reprendre
+ce point de départ avec `origin="planned"` et une heure. Un GPS fiable qui change la
+faisabilité du prochain trajet déclenche une nouvelle vérification. Le calcul utilise
+le GPS pour le premier trajet proche et laisse les étapes futures intactes.
 
 Résidences multiples (générique, rien de personnel dans le code) :
 - **Alternance** (`Alternation`, réglage `residence_alternation`) : résidences dans l'ordre de
@@ -694,8 +704,11 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   `Retry-After` (secondes ou date HTTP, jamais raccourci, au moins 5 min) ; un 401/403 est
   journalisé comme clé refusée. Le relais sert les copies pendant 90 s pour les TripUpdates et
   10 min pour les alertes. Il vérifie aussi chaque timestamp de TripUpdate au moment du
-  service et filtre les entités anciennes, futures ou non datées. Les alertes sans timestamp
-  restent consultatives. À expiration de l'en-tête, le relais répond 503, puis MOTIS revient
+  service. Un en-tête frais permet de relayer les entités sans horodatage individuel et
+  les annulations. Les prévisions datées périmées et les timestamps au-delà de la tolérance
+  de deux minutes sont filtrés. Le relais répond 503 si un instantané non vide perd toutes
+  ses entités utilisables. Les alertes sans timestamp restent consultatives.
+  À expiration de l'en-tête, le relais répond 503, puis MOTIS revient
   au statique à sa prochaine interrogation. Le relais rejette les instantanés incomplets ou différentiels, les
   timestamps incohérents et les retours en arrière. Il retire `start_time` des TEC (décalage
   de 12 h en amont, résolution 50 % → 100 %). [Recommandations GTFS Realtime](https://gtfs.org/documentation/realtime/realtime-best-practices/).
@@ -703,6 +716,17 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   contenant un tronçon annulé est une réponse invalide. Les alertes associées par MOTIS sont
   consultatives et celles dont la période chevauche le tronçon sont signalées. Les avis sans
   période sont regroupés par exploitant. Les avis ne changent pas le classement.
+- Le worker interroge `/api/v6/refresh-itinerary` sur les itinéraires natifs proches
+  (chaque minute dans les deux heures, puis toutes les cinq minutes jusqu'à six heures).
+  Les observations enrichissent le trajet publié. Les créneaux planifiés et les horaires
+  théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
+  déclenche une notification. Une suppression, une correspondance compromise ou un
+  dépassement de la marge d'arrivée déclenche la replanification locale.
+- Les préférences de transport réutilisent les réglages permanents et temporaires. Elles
+  sont nommées, consultables dans `get_rules` et supprimables avec `null` dans
+  `update_settings.transport_preferences`. Le moteur classe les trajets faisables selon
+  la ligne, le mode, l'arrêt, l'heure locale d'embarquement et les correspondances.
+  Une règle explicitement stricte filtre les candidats dans son périmètre.
 - MOTIS national : import 3 min 29 s, 1,8 Go, serveur 0,7–0,9 Go, requête médiane 100–130 ms.
 
 Le pipeline conserve le téléchargement conditionnel et les identifiants des opérateurs.
@@ -744,7 +768,7 @@ selon le contexte) :
 |---|---|---|
 | Aller vers un engagement | départ après l'engagement précédent, arrivée avant le début − marge (10 min) | départ au plus tard |
 | Trajet direct entre deux engagements | départ après le premier, arrivée avant le second − marge | départ au plus tard |
-| Retour à la base (fin de journée ou changement de résidence) | départ après la fin, arrivée avant la sortie suivante du jour (sinon 6 h) | arrivée au plus tôt |
+| Présence annoncée ou changement de résidence | départ après la fin, arrivée à l'heure annoncée (sinon 6 h) | arrivée au plus tôt |
 | Contrôle de départ | départ maintenant, arrivée avant le début − marge ; sinon au plus tôt | départ au plus tard, puis arrivée au plus tôt |
 | Recherche en conversation | choisies par l'utilisateur (2 h autour d'une borne seule) | choisi par l'utilisateur |
 
@@ -1056,8 +1080,9 @@ flowchart TD
   temps réel ; sans position fiable ou sans routage, l'utilisateur est averti et les rappels
   suivent le départ du planning publié, en le disant.
 - Notifications créées par une seule fonction backend, dédupliquées par clé (une panne de
-  routage : une notification par jour) ; Home Assistant les affiche et les acquitte à la
-  remise, sans en fabriquer d'autres ; informatives uniquement (aucune action).
+  routage : une notification par jour). Home Assistant crée la notification persistante,
+  attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
+  au prochain relevé. La proposition se décide dans la conversation.
 - Aucun job ne dépend du LLM ; l'import d'e-mails par LLM (texte libre) passe par une
   proposition à approuver.
 - Le worker et les écrivains des entrées du planning prennent le verrou consultatif avant
@@ -1336,6 +1361,64 @@ La revue finale a retrouvé les 27 itinéraires d'une page suivante en transmett
 curseur et les contraintes. Sur les deux scénarios de planification, CP-SAT a reproduit
 les créneaux et décisions avant et après la revue avec un seul worker.
 Les deux versions ont envoyé respectivement 21 et 6 requêtes, sans doublon HTTP.
+
+### Revue et simplification du 29/11/2026
+
+Le point de départ est le code indexé : relais temps réel, actualisation des itinéraires,
+préférences de transport et chaînage des trajets. Sur PostgreSQL réel, sa suite comptait
+631 tests réussis et 7 échecs. Avec MOTIS et le client Home Assistant, deux échecs de plus
+apparaissaient. Les tests iCal attendaient l'ancienne description, sans exploitant ni quai
+prévu. Le chaînage n'honorait une présence déclarée qu'en fin de chaîne (décisions C12 et
+4/12). Les tests de bout en bout attendaient un retour implicite. L'arrêt brutal du worker
+dépassait son délai sous charge et réussit isolément.
+
+La règle de présence a été arbitrée avec l'utilisateur. Au sein d'une journée, les trajets
+s'enchaînent. Entre deux journées, le dernier lieu reste l'origine jusqu'au prochain
+changement de base déclaré. Ce changement part de la base active, sans retour inventé.
+`last_change` donne ce dernier changement : le planning et `get_location` n'utilisent plus
+la fenêtre de 24 h héritée de `ICS_PAST`. Les tests C12, 4/12, examen, replanification
+plusieurs jours après, contrat Home Assistant et MOTIS de bout en bout la vérifient.
+`search_journey(origin="planned")` échouait toujours (« extrémité invalide ») et fonctionne.
+`get_position` ne renvoie plus les coordonnées que l'assistant retirait après coup.
+`get_location` qualifie sa réponse : réelle, prévisionnelle, résidence ou inconnue.
+
+Le dernier lieu atteint ignorait toutes les activités : leur type (`training`, `race`,
+`personal`, `task`) ne valait jamais `activity`, et une activité déclarée faite sortait
+du planning. Il retient désormais tout cours ou activité suivi en personne, avec la règle
+de lieu du moteur (ni à distance ni sur la journée). Les activités faites ou faites en
+partie y comptent ; les activités manquées ou annulées, jamais. Un test couvre la
+replanification du lendemain dans ces six cas.
+
+`ActivityRow.start_at` remplace quatre copies de la règle de début d'activité.
+`search_journey` réutilise `journey_payload`. `refresh_travel` sépare sélection, observation
+et écriture. Le relais qualifie les entités une seule fois pour le service et `/health`.
+L'`itinerary_id` inutilisé des itinéraires de secours, une condition GPS redondante, des
+imports locaux et l'élargissement inutilisé de `base_at` sont retirés.
+
+| Mesure (14 fichiers sources touchés) | Avant | Après |
+|---|---:|---:|
+| Lignes logiques (sans docstrings, commentaires ni lignes vides) | 9 379 | 9 332 |
+| Lignes physiques | 10 974 | 11 000 |
+| Complexité cyclomatique moyenne (radon) | 6,30 | 6,08 |
+| `refresh_travel` | F (44) | C (12) |
+| `_validate` | E (33) | D (23) |
+| `_passenger_leg` | C (19) | B (8) |
+| `route_outings` (règle complète de chaînage) | D (22) | C (20) |
+
+Recette finale : 657 tests backend réussis, 14 ignorés et 93 % de couverture. Ont servi
+PostgreSQL 16, MOTIS Bruxelles reconstruit, le client Home Assistant réel et GreenMail.
+L'intégration Home Assistant passe ses 71 tests sous WSL. Ruff et mypy strict sont propres.
+Le MOTIS national n'a pas pu être reconstruit : `gtfs_update` rejette l'archive De Lijn,
+dont la taille décompressée dépasse `MAX_DOWNLOAD` (2 Go). La mise à jour nocturne de
+production échouerait de la même façon et garderait l'instantané précédent. Le 404 du
+géocodeur national venait d'un graphe importé sans géocodage ; la configuration actuelle
+l'active. Sous Windows, le renommage final de `gtfs_update` peut échouer pendant l'analyse
+antivirus des fichiers téléchargés ; la production tourne sous Linux.
+
+L'arrêt brutal du worker atteint sa phase de calcul en environ 2 s, pour un budget de 20 s.
+Son échec isolé n'a pas été reproduit et le journal PostgreSQL ne montre ni connexion refusée
+ni blocage. Le test distingue désormais une sortie prématurée d'un démarrage lent, sans délai
+supplémentaire.
 
 Bloquants nécessitant l'utilisateur : quota Vertex AI suffisant pour la conversation, installation de
 l'intégration dans le vrai Home Assistant (le `device_tracker` s'y choisit), adresse de

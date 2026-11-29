@@ -7,6 +7,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -63,6 +64,18 @@ def lecture(session: Session, uid: str, start: datetime, end: datetime, title: s
         )
     )
     session.flush()
+
+
+def evening_at_home(session: Session) -> None:
+    """Journeys link commitments directly: the user declares the evening at home before the
+    10 December, so that day starts with a journey from home."""
+    ok(
+        session,
+        "set_planned_location",
+        place_id="home",
+        start="2026-12-09T18:00",
+        end="2026-12-10T07:00",
+    )
 
 
 def test_completed_task_removes_every_remaining_session_including_locked(session: Session) -> None:
@@ -281,11 +294,23 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
         for t in version.summary["travel"]
         if t["start"].startswith("2026-12-11")
     ]
-    assert friday[0] == ("home", "campus") and friday[-1] == ("campus", "dad")
+    # The chain goes on from Wednesday's class at the campus (no base change since, no
+    # implicit return home); the residence changes after the last class of the change day.
+    assert friday == [("campus", "dad")]
     assert any("18/12" in q for q in version.summary["questions"])
     ok(session, "set_residence_switch", now=now, day="2026-12-18", at="17:00")
     version = replan(session, FakeRouting(), now, TZ, reason="t")
+    assert version.state == "active", version.summary["violations"]
     assert not any("18/12" in q for q in version.summary["questions"])
+    # Within a day the journeys follow each other; between days the active residence is the
+    # reference: no return is invented after the race, the next change leaves from it.
+    travel = version.summary["travel"]
+    assert [(t["origin"], t["destination"]) for t in travel if "2026-12-12" in t["start"]] == [
+        ("dad", "club")
+    ]
+    (move,) = [t for t in travel if t["start"].startswith("2026-12-18")]
+    assert (move["origin"], move["destination"]) == ("dad", "home")
+    assert datetime.fromisoformat(move["start"]) >= at(18, 17)
     open_questions = [
         n
         for n in session.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
@@ -294,10 +319,82 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     assert open_questions == []  # resolved automatically once answered
 
 
+def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> None:
+    """The chain survives a re-plan days after the last commitment: the next journey leaves
+    from the last place reached (a forecast, not the GPS), until a declared change of base."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    friday = at(11, 8)  # two days after the last class (9 December at the campus)
+    later = replan(session, FakeRouting(), friday, TZ, reason="t")
+    assert [t["origin"] for t in later.summary["travel"] if t["destination"] == "club"] == [
+        "campus"
+    ]
+    where = ok(session, "get_location", now=friday)
+    assert (where["source"], where["place_id"], where["position"]) == (
+        "previous_stop",
+        "campus",
+        "planned",
+    )
+    ok(
+        session,
+        "set_planned_location",
+        place_id="home",
+        start=at(10, 18).isoformat(),
+        end=at(11, 7).isoformat(),
+    )
+    moved = replan(session, FakeRouting(), friday, TZ, reason="t")
+    assert [t["origin"] for t in moved.summary["travel"] if t["destination"] == "club"] == ["home"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "remote", "origin"),
+    [
+        (None, False, "pool"),
+        ("done", False, "pool"),
+        ("partial", False, "pool"),
+        ("missed", False, "campus"),
+        ("cancel", False, "campus"),
+        ("done", True, "campus"),
+    ],
+)
+def test_attended_activity_is_the_last_place_reached(
+    session: Session, outcome: str | None, remote: bool, origin: str
+) -> None:
+    """An activity attended in person (as planned, or reported done even partly) is a place
+    reached once over; a missed, cancelled or remote one never is. A re-plan days later leaves
+    from it."""
+    seed(session)
+    session.add(PlaceRow(id="pool", name="Piscine", latitude=50.67, longitude=4.62))
+    session.flush()
+    physio = ok(
+        session,
+        "create_event",
+        title="Kiné",
+        scheduling="fixed",
+        start=at(10, 14).isoformat(),
+        duration_minutes=60,
+        place_id="pool",
+        remote=remote,
+    )["activity"]
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    after = at(10, 16)
+    if outcome == "cancel":
+        ok(session, "cancel_event", now=after, activity_id=physio["id"])
+    elif outcome is not None:
+        ok(session, "report_activity", now=after, activity_id=physio["id"], outcome=outcome)
+    replan(session, FakeRouting(), after, TZ, reason="t")  # the journey there leaves the plan
+    friday = at(11, 8)
+    later = replan(session, FakeRouting(), friday, TZ, reason="t")
+    assert [t["origin"] for t in later.summary["travel"] if t["destination"] == "club"] == [origin]
+    where = ok(session, "get_location", now=friday)
+    assert (where["place_id"], where["position"]) == (origin, "planned")
+
+
 def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Session) -> None:
     """C4 / C18: no tolerance for exams; the displayed start is always the official one."""
     seed(session)
     lecture(session, "exam", at(10, 9), at(10, 12), "Examen d'analyse")
+    evening_at_home(session)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     trips = [t for t in version.summary["travel"] if t["event_title"] == "Examen d'analyse"]
     assert trips and datetime.fromisoformat(trips[0]["arrival"]) == at(10, 8, 50)
@@ -398,6 +495,7 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     seed(session)
     lecture(session, "quiz", at(10, 9), at(10, 11), "Test de chimie")
     lecture(session, "quiz-2", at(11, 9), at(11, 11), "Test de chimie")  # same title again
+    evening_at_home(session)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert [q for q in version.summary["questions"] if "Test de chimie" in q] != []
     assert len([q for q in version.summary["questions"] if "Test de chimie" in q]) == 1

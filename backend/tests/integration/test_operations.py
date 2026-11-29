@@ -14,6 +14,7 @@ from tempo.assistant.catalog import CATALOG, OpContext, expand_all_series, run_o
 from tempo.db.models import (
     ActivityRow,
     NotificationRow,
+    PhonePositionRow,
     ProposalRow,
     RecurrenceExceptionRow,
     ReminderRow,
@@ -22,7 +23,7 @@ from tempo.db.models import (
     StudyTaskRow,
     WorkLogRow,
 )
-from tempo.db.store import active_version, propose
+from tempo.db.store import active_version, propose, set_setting
 from tempo.planning.service import replan
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
@@ -1164,8 +1165,8 @@ def test_assistant_reads_where_the_user_is_or_will_be(session: Session) -> None:
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     in_class = ok(session, "get_location", at="2026-12-08T10:30")
     assert (in_class["source"], in_class["place_id"]) == ("schedule", "campus")
-    assert ok(session, "get_location", at="2026-12-08T09:50")["source"] == "travel"
-    assert ok(session, "get_location", at="2026-12-08T21:00")["place_id"] == "home"
+    assert ok(session, "get_location", at="2026-12-08T09:50")["source"] == "previous_stop"
+    assert ok(session, "get_location", at="2026-12-08T21:00")["place_id"] == "club"
     ok(
         session,
         "set_planned_location",
@@ -1177,6 +1178,87 @@ def test_assistant_reads_where_the_user_is_or_will_be(session: Session) -> None:
     assert (stay["source"], stay["place_id"]) == ("planned_location", "club")
     now = ok(session, "get_location")
     assert now["source"] in ("gps", "schedule", "residence_alternation") and "gps" in now
+
+
+def test_gps_origin_is_used_without_exposing_coordinates(session: Session) -> None:
+    seed(session)
+    set_setting(session, "tracker_entity_id", "device_tracker.phone")
+    session.add(
+        PhonePositionRow(
+            entity_id="device_tracker.phone",
+            latitude=50.70,
+            longitude=4.60,
+            accuracy_m=10,
+            observed_at=NOW - timedelta(minutes=1),
+            received_at=NOW,
+        )
+    )
+    session.flush()
+    position = ok(session, "get_position")
+    assert position["reliable_now"] is True
+    assert "latitude" not in position and "longitude" not in position
+    where = ok(session, "get_location")
+    assert (where["source"], where["position"]) == ("gps", "real")
+    found = ok(session, "search_journey", origin="gps", destination="place:campus")
+    assert (found["status"], found["from"]) == ("ok", "position actuelle")
+
+
+def test_journey_from_the_planned_location(session: Session) -> None:
+    """``origin="planned"`` starts where ``get_location`` places the user at the departure."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    found = ok(
+        session,
+        "search_journey",
+        origin="planned",
+        destination="place:club",
+        depart_after="2026-12-08T10:30",
+    )
+    assert (found["status"], found["from"], found["to"]) == ("ok", "Campus", "Club")
+    missing = ok(session, "search_journey", origin="planned", destination="place:club")
+    assert missing["status"] == "origin_unknown"
+    later = ok(
+        session,
+        "search_journey",
+        origin="gps",
+        destination="place:club",
+        depart_after="2026-12-08T10:30",
+    )
+    assert later == {"status": "origin_unknown", "detail": "gps : indiquez un départ immédiat"}
+
+
+def test_transport_preference_round_trip_and_feasible_fallback(session: Session) -> None:
+    seed(session)
+
+    class Timetable:
+        def plan(self, request: PlanRequest) -> PlanPage:
+            departures = [NOW.replace(hour=6, minute=58), NOW.replace(hour=7, minute=14)]
+            journeys = []
+            for start in departures:
+                end = start + timedelta(minutes=25)
+                leg = Leg("BUS", "Départ", "Arrivée", start, end, start, end, False, line="E110")
+                journeys.append(Journey((leg,), start, end, 0, "test"))
+            return PlanPage(tuple(journeys))
+
+    ctx = OpContext(session, NOW, TZ, "test", Timetable())
+    rule = {"line": "E110", "departure": "07:14"}
+    assert run_operation(ctx, "update_settings", {"transport_preferences": {"matin": rule}})["ok"]
+    inputs = {
+        "origin": "place:home",
+        "destination": "place:campus",
+        "depart_after": "2026-12-07T06:45",
+        "objective": "earliest_arrival",
+    }
+
+    def departure(**bounds: str) -> str:
+        best = run_operation(ctx, "search_journey", {**inputs, **bounds})["result"]["best"]
+        return datetime.fromisoformat(best["departure"]).astimezone(TZ).strftime("%H:%M")
+
+    assert departure() == "07:14"
+    assert departure(arrive_before="2026-12-07T07:30") == "06:58"
+    assert ok(session, "get_rules")["transport_preferences"]["matin"]["line"] == "E110"
+    assert run_operation(ctx, "update_settings", {"transport_preferences": {"matin": None}})["ok"]
+    assert departure() == "06:58"
 
 
 def test_unreachable_point_is_explained_not_reported_as_a_busy_range(session: Session) -> None:

@@ -2,16 +2,19 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
 from itertools import pairwise, product
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from tempo.const import (
     MAX_JOURNEY,
     MOTIS_INITIAL_WINDOW,
     MOTIS_MAX_WINDOW,
+    PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES,
     REPORTED_DELAY,
     ROUTING_MAX_PAGES,
     SEARCH_SPAN,
@@ -35,6 +38,103 @@ class Objective(StrEnum):
     SHORTEST = "shortest"
 
 
+class TransportPreference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    origin: str | None = Field(default=None, max_length=200, description="Scope: origin place name")
+    destination: str | None = Field(
+        default=None, max_length=200, description="Scope: destination place name"
+    )
+    line: str | None = Field(default=None, max_length=80)
+    mode: str | None = Field(default=None, max_length=32, description="MOTIS mode, for example BUS")
+    stop: str | None = Field(
+        default=None, max_length=200, description="Boarding, arrival or intermediate stop name"
+    )
+    departure: time | None = Field(default=None, description="Local boarding time, HH:MM")
+    max_transfers: int | None = Field(default=None, ge=0, le=10)
+    strict: bool = False
+
+    @model_validator(mode="after")
+    def check_criteria(self) -> "TransportPreference":
+        if self.departure is not None and self.departure.tzinfo is not None:
+            raise ValueError("l'heure préférée doit être locale")
+        if not self.about_a_leg and self.max_transfers is None:
+            raise ValueError(
+                "indiquez une ligne, un mode, un arrêt, une heure ou une limite de correspondances"
+            )
+        return self
+
+    @property
+    def about_a_leg(self) -> bool:
+        """Line, mode, stop and boarding time: one leg must meet them together."""
+        return any((self.line, self.mode, self.stop, self.departure))
+
+    def matches(self, journey: Journey, tz: ZoneInfo) -> bool:
+        if self.max_transfers is not None and journey.transfers > self.max_transfers:
+            return False
+        return not self.about_a_leg or any(self._leg_matches(leg, tz) for leg in journey.legs)
+
+    def _leg_matches(self, leg: Leg, tz: ZoneInfo) -> bool:
+        if self.line and self.line.casefold() != (leg.line or "").casefold():
+            return False
+        if self.mode and self.mode.upper() != leg.mode:
+            return False
+        stops = (leg.origin_name, leg.destination_name, *leg.intermediate_stops)
+        if self.stop and self.stop.casefold() not in {stop.casefold() for stop in stops}:
+            return False
+        if self.departure is None:
+            return True
+        local = leg.scheduled_start.astimezone(tz)
+        difference = abs(
+            local.hour * 60 + local.minute - (self.departure.hour * 60 + self.departure.minute)
+        )
+        tolerance = PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES
+        return leg.is_transit and min(difference, 1440 - difference) <= tolerance
+
+
+@dataclass(frozen=True, slots=True)
+class TransportPreferences:
+    permanent: dict[str, TransportPreference]
+    temporary: tuple[tuple[datetime, datetime, dict[str, TransportPreference | None]], ...]
+    timezone: ZoneInfo
+
+    def for_route(
+        self, origin: str, destination: str
+    ) -> Callable[[Journey], tuple[int, int]] | None:
+        origin, destination = origin.casefold(), destination.casefold()
+
+        def applies(rule: TransportPreference) -> bool:
+            return (rule.origin is None or rule.origin.casefold() == origin) and (
+                rule.destination is None or rule.destination.casefold() == destination
+            )
+
+        permanent = {name: rule for name, rule in self.permanent.items() if applies(rule)}
+        temporary = [
+            (
+                start,
+                end,
+                {name: rule for name, rule in rules.items() if rule is None or applies(rule)},
+            )
+            for start, end, rules in self.temporary
+        ]
+        if not permanent and not any(rules for _, _, rules in temporary):
+            return None
+
+        def score(journey: Journey) -> tuple[int, int]:
+            rules: dict[str, TransportPreference | None] = dict(permanent)
+            for start, end, values in temporary:
+                if utc(start) <= utc(journey.departure) < utc(end):
+                    rules.update(values)
+            missed = strict = 0
+            for rule in rules.values():
+                if rule is not None and not rule.matches(journey, self.timezone):
+                    strict += int(rule.strict)
+                    missed += int(not rule.strict)
+            return strict, missed
+
+        return score
+
+
 @dataclass(frozen=True, slots=True)
 class TripQuery:
     origin: Coordinates
@@ -48,6 +148,7 @@ class TripQuery:
     options: tuple[tuple[str, str], ...] = ()
     preferred_departure: datetime | None = None
     preferred_arrival: datetime | None = None
+    preference: Callable[[Journey], tuple[int, int]] | None = None
 
     def __post_init__(self) -> None:
         if self.depart_after is None and self.arrive_before is None:
@@ -255,6 +356,8 @@ def _search(
                 continue
             if query.max_walk is not None and walking(journey) > query.max_walk:
                 continue
+            if query.preference is not None and query.preference(journey)[0]:
+                continue
             result.journeys.append(journey)
 
         cursor = page.cursor
@@ -290,6 +393,14 @@ def find_trips(
     provider: Routing, query: TripQuery, *, rank: Callable[[Journey], Any] | None = None
 ) -> TripResult:
     """Search once per relevant access regime, keeping transport and planning bounds distinct."""
+    if query.preference is not None and rank is None:
+        scorer = query.preference
+        order = RANKING[query.objective]
+
+        def preferred(journey: Journey) -> Any:
+            return scorer(journey)[1], order(journey)
+
+        rank = preferred
     backward = query.arrive_before is not None and (
         query.depart_after is None or query.objective is Objective.LATEST_DEPARTURE
     )
@@ -384,10 +495,19 @@ TIMESTAMP_STATUS = {
 
 def leg_payload(leg: Leg, *, operator_key: str, stale: bool = False) -> dict[str, Any]:
     """Common itinerary fields, preserving the two public names for the operator."""
-    default = "unknown" if leg.realtime else "scheduled"
+
+    def time_status(reason: str | None) -> str:
+        if stale:
+            return "stale"
+        return TIMESTAMP_STATUS.get(reason or "", "unknown" if leg.realtime else "scheduled")
+
     return {
         "mode": leg.mode,
         "line": leg.line,
+        "headsign": leg.headsign,
+        "trip_id": leg.trip_id,
+        "origin_stop_id": leg.origin_stop_id,
+        "destination_stop_id": leg.destination_stop_id,
         operator_key: leg.agency,
         "from": leg.origin_name,
         "to": leg.destination_name,
@@ -407,12 +527,8 @@ def leg_payload(leg: Leg, *, operator_key: str, stale: bool = False) -> dict[str
         "scheduled_arrival_track": leg.scheduled_arrival_track,
         "departure_time_reason": leg.departure_time_reason,
         "arrival_time_reason": leg.arrival_time_reason,
-        "departure_time_status": "stale"
-        if stale
-        else TIMESTAMP_STATUS.get(leg.departure_time_reason or "", default),
-        "arrival_time_status": "stale"
-        if stale
-        else TIMESTAMP_STATUS.get(leg.arrival_time_reason or "", default),
+        "departure_time_status": time_status(leg.departure_time_reason),
+        "arrival_time_status": time_status(leg.arrival_time_reason),
         "skipped_stops": list(leg.skipped_stops),
     }
 
@@ -434,6 +550,25 @@ def connection_margins(journey: Journey) -> list[dict[str, Any]]:
     return margins
 
 
+def journey_payload(
+    journey: Journey | None,
+    *,
+    operator_key: str,
+    stale: bool = False,
+    planning_snapshot: bool = True,
+) -> dict[str, Any]:
+    """Passenger information of a journey (planning, refresh, conversation search)."""
+    if journey is None:
+        return {"departure": None, "arrival": None, "legs": [], "connections": [], "warnings": []}
+    return {
+        "departure": journey.departure.isoformat(),
+        "arrival": journey.arrival.isoformat(),
+        "legs": [leg_payload(leg, operator_key=operator_key, stale=stale) for leg in journey.legs],
+        "connections": connection_margins(journey),
+        "warnings": list(journey_notes(journey, planning_snapshot=planning_snapshot).specific),
+    }
+
+
 def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
     """Shared passenger information for iCal and Home Assistant."""
     legs = item.get("legs") or []
@@ -446,10 +581,14 @@ def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
     lines = []
     if item.get("status") == "stale":
         lines.append("Itinéraire précédent conservé, non revalidé (routage indisponible).")
+    if item.get("refresh_status") == "unavailable":
+        lines.append("Actualisation indisponible.")
+    elif item.get("refresh_status") == "disrupted":
+        lines.append("Trajet compromis. Une nouvelle recherche est demandée.")
     if item.get("stale_snapshot"):
         lines.append("Horaires et quais à vérifier (prévisions du planning périmées).")
     elif any(leg.get("prediction_freshness") == "unverified" for leg in legs):
-        lines.append("Prévisions relevées lors du calcul. Fraîcheur individuelle non vérifiée.")
+        lines.append("Prévisions MOTIS. Fraîcheur individuelle non vérifiée.")
     for leg in legs:
         if not all(leg.get(field) for field in ("start", "end", "mode")):
             continue
@@ -479,20 +618,29 @@ def _passenger_leg(leg: dict[str, Any], tz: ZoneInfo) -> str:
         return f"À pied {minutes} min"
     if leg["mode"] == "ACCESS":
         return f"Dépôt {minutes} min"
-    departure = leg.get("from") or "?"
-    arrival = leg.get("to") or "?"
-    if track := leg.get("departure_track"):
-        departure = f"{departure} (quai {track})"
-    elif track := leg.get("scheduled_departure_track"):
-        departure = f"{departure} (quai prévu {track})"
-    if track := leg.get("arrival_track"):
-        arrival = f"{arrival} (quai {track})"
-    elif track := leg.get("scheduled_arrival_track"):
-        arrival = f"{arrival} (quai prévu {track})"
-    return (
-        f"{leg.get('line') or leg['mode']} {start.astimezone(tz):%H:%M} {departure} → "
-        f"{end.astimezone(tz):%H:%M} {arrival}"
+    departure = _stop(
+        leg.get("from"), leg.get("departure_track"), leg.get("scheduled_departure_track")
     )
+    arrival = _stop(leg.get("to"), leg.get("arrival_track"), leg.get("scheduled_arrival_track"))
+    service = [
+        part for part in (leg.get("agency") or leg.get("operator"), leg.get("headsign")) if part
+    ]
+    cancellation = " (supprimé)" if leg.get("cancelled") else ""
+    return " · ".join(
+        [
+            f"{leg.get('line') or leg['mode']} {start.astimezone(tz):%H:%M} {departure} → "
+            f"{end.astimezone(tz):%H:%M} {arrival}{cancellation}",
+            *service,
+        ]
+    )
+
+
+def _stop(name: str | None, track: str | None, scheduled: str | None) -> str:
+    """A stop with its reported track, else the scheduled one (a change is shown)."""
+    if track:
+        change = f", prévu {scheduled}" if scheduled and scheduled != track else ""
+        return f"{name or '?'} (quai {track}{change})"
+    return f"{name or '?'} (quai prévu {scheduled})" if scheduled else name or "?"
 
 
 class CachedRouting:

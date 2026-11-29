@@ -60,6 +60,13 @@ Synchronisations, planification, trajets, rappels et contrôle de départ ne dé
 LLM et restent automatiques. Les éléments déjà prévus aujourd'hui ne bougent qu'avec votre
 accord (propositions visibles dans le capteur « Approbations en attente »).
 
+Tempo relie le dernier lieu connu à l'engagement suivant, y compris le lendemain, tant que
+votre résidence ou votre lieu prévu ne change pas ; après un changement, le trajet suivant
+part de la nouvelle base, sans retour inventé. Pour prévoir un retour ou un séjour, indiquez
+le lieu et la période. Vous pouvez dire
+« Privilégie toujours le bus E110 de 7 h 14 », demander vos préférences ou en supprimer une.
+Une préférence souple reste enregistrée si un autre départ est nécessaire.
+
 Pour examiner une demande composée, demandez par exemple « Simule l'annulation de mon
 rendez-vous de sport et le déplacement de ma séance de physique ». Tempo enregistre le lot
 après la simulation et donne un code. Dites « confirme CODE » ou « refuse CODE » dans les
@@ -134,9 +141,10 @@ indisponible ». Pour le national, `config/belgium.yml` lit le temps réel via l
 portail).
 
 Le relais rejette les messages TripUpdates âgés de plus de 90 s et les alertes âgées de plus
-de 10 min. Il retire les prévisions individuelles dépourvues d'horodatage ou expirées avant
-ingestion. Les horaires et quais précédemment enregistrés restent visibles dans iCal et
-Home Assistant avec la qualification des prévisions. Une recherche d'itinéraire relance
+de 10 min. Un en-tête récent permet de relayer les entités sans horodatage individuel
+et les annulations. Les prévisions datées expirées sont filtrées. Le worker actualise
+les itinéraires natifs proches et distingue les horaires et quais théoriques des
+prévisions dans iCal et Home Assistant. Une recherche d'itinéraire relance
 MOTIS avec les fenêtres et limites natives. Si l'exploration reste partielle, le résultat
 le signale. Les lieux et alias enregistrés sont recherchés avant le géocodeur local.
 L'identifiant de l'arrêt confirmé sert directement au routage. Un homonyme demande une

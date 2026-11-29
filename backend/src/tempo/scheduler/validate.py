@@ -247,14 +247,20 @@ class Leg:
     destination: str
     interval: Interval
     feasible: bool = True
-    """False: impossible or unknown (a reserved gap, reported elsewhere): it still moves the
-    user from origin to destination, but is not a journey to check."""
+    """False: impossible or unknown (a reserved gap, reported elsewhere): not a journey to
+    check, and where the user is afterwards is unknown."""
+    from_base: bool = False
+    """A change of base: it leaves from the declared base (residence, planned location), not
+    necessarily where the previous journey ended (no return is invented between days)."""
 
 
-def validate_journeys(legs: Sequence[Leg], stops: Sequence[Stop], timezone: ZoneInfo) -> list[str]:
+def validate_journeys(
+    legs: Sequence[Leg], stops: Sequence[Stop], uncertain: Sequence[Interval] = ()
+) -> list[str]:
     """The journeys of the final plan are physically possible: no two at once, each leaves
     from where the user is (previous stop or arrival) and leads to the next stop, and a
-    journey overlaps a class only within its attendance tolerance."""
+    journey overlaps a class only within its attendance tolerance. An uncertain period, an
+    unconfirmed journey or two commitments at once make the user's place unknown."""
     found: list[str] = []
     ordered = sorted((g for g in legs if g.feasible), key=lambda leg: utc(leg.interval.start))
     for first, second in itertools.pairwise(ordered):
@@ -280,26 +286,27 @@ def validate_journeys(legs: Sequence[Leg], stops: Sequence[Stop], timezone: Zone
         for b in stops
         if a is not b and a.place != b.place and _overlap(a.interval, b.interval)
     }
-    items: list[tuple[datetime, datetime, str, str | None, str, bool]] = [
-        (s.interval.start, s.interval.end, s.place, None, s.label, id(s) in conflicted)
-        for s in stops
-    ] + [(g.interval.start, g.interval.end, g.origin, g.destination, g.label, False) for g in legs]
-    items.sort(key=lambda item: (utc(item[0]), item[3] is None))
+    # (start, place or origin, destination of a journey, label, place unknown?, from the base?)
+    items: list[tuple[datetime, str, str | None, str, bool, bool]] = [
+        (s.interval.start, s.place, None, s.label, id(s) in conflicted, False) for s in stops
+    ]
+    items.extend(
+        (g.interval.start, g.origin, g.destination, g.label, not g.feasible, g.from_base)
+        for g in legs
+    )
+    items.extend((span.start, "", None, "", True, False) for span in uncertain)
+    items.sort(key=lambda item: (utc(item[0]), item[2] is None))
     where: str | None = None
-    day = None
-    for start, _end, place, destination, label, conflict in items:
-        local_day = start.astimezone(timezone).date()
-        if local_day != day:  # a new day starts from its base (checked by the routing)
-            day, where = local_day, None
+    for _, place, destination, label, unknown, from_base in items:
+        if unknown:
+            where = None
+            continue
         if destination is None:  # a stop
-            if conflict:
-                where = None
-                continue
             if where is not None and where != place:
                 found.append(f"{label} at {place} but the user is at {where}")
             where = place
         else:  # a journey
-            if where is not None and where != place:
+            if where is not None and where != place and not from_base:
                 found.append(f"journey {label} leaves {place} but the user is at {where}")
             where = destination
     return found

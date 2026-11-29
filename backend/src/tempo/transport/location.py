@@ -2,10 +2,8 @@
 
 - Current position: ONLY the Home Assistant phone tracker, trusted when fresh and accurate
   (``assess_position``); used for immediate trips (journey search, departure monitoring).
-- Future presence: an outing starts from the base at its start and returns to the base at its
-  end (``base_at``: planned location covering that instant, else the residence of the
-  alternation in force); between commitments the user goes directly from one to the next: no
-  return to a residence is ever assumed (only an explicit planned location in between).
+- Future presence follows the chronological chain of commitments and declared locations.
+  The planned location or usual residence (``base_at``) provides an initial base.
 - Residence alternation: residences rotate every ``period_days`` days; the change happens
   after the last class of the change day (the user leaves from the current residence, attends
   university and goes to the next one). Without classes that day and without a time stated by
@@ -154,7 +152,7 @@ def assess_position(
     age = utc(now, "now") - position.observed_at.astimezone(UTC)
     if age < timedelta(0) or age > max_age:
         return PositionStatus.STALE
-    if position.accuracy_m > max_accuracy_m:
+    if not 0 <= position.accuracy_m <= max_accuracy_m:
         return PositionStatus.INACCURATE
     return PositionStatus.FRESH
 
@@ -174,18 +172,29 @@ def planned_place(at: datetime, stays: list[DeclaredStay]) -> Place | None:
     return covering[0].place if covering else None
 
 
+def last_change(
+    at: datetime, stays: list[DeclaredStay], alternation: Alternation | None
+) -> datetime:
+    """The latest declared change of base up to ``at``: a planned location that begins or ends,
+    or a residence change (from the start of its day when its moment is unknown). Until then
+    the last place reached stays the origin, however long ago; ``datetime.min`` when none."""
+    moments = [moment for s in stays for moment in (s.start, s.end) if utc(moment) <= utc(at)]
+    if alternation is not None and len(alternation.residences) > 1:
+        index, tz = alternation.index_at(at), alternation.timezone
+        day = utc(at).astimezone(tz).date() if index is None else alternation.change_day(index)
+        moment = None if index is None else alternation.switch_moment(index)
+        moments.append(moment or datetime.combine(day, time(0), tzinfo=tz))
+    return max(moments, key=utc, default=datetime.min.replace(tzinfo=UTC))
+
+
 def base_at(at: datetime, stays: list[DeclaredStay], alternation: Alternation) -> Place | None:
     """Where the user is based at instant ``at``: the planned location covering it (temporary
     exception), else the residence of the alternation.
 
-    The base may change during a day ("I leave from dad's and go back to mum's after class"):
-    each outing starts from the base at its departure and returns to the base at its arrival.
     None when unknown: two overlapping planned locations, or a change day without known
     moment (Tempo asks, never guesses)."""
     try:
         planned = planned_place(at, stays)
     except AmbiguousLocationError:
         return None
-    if planned is not None:
-        return planned
-    return alternation.residence_at(at)
+    return planned if planned is not None else alternation.residence_at(at)

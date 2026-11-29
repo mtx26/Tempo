@@ -6,9 +6,11 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from multiprocessing.synchronize import Event as ProcessEvent
 from threading import Event
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 import httpx2
@@ -34,7 +36,8 @@ from tempo.db.store import active_version, get_setting, replan_request, request_
 from tempo.planning import service
 from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome, run_planning
 from tempo.planning.service import replan
-from tempo.transport.routing import RoutingProvider
+from tempo.transport.itinerary import journey_payload
+from tempo.transport.routing import Journey, Leg, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
 from tests.test_engine import FakeRouting
@@ -318,8 +321,12 @@ def test_killed_worker_rolls_back_publication_and_history(
         target=_worker_parked_before_commit, args=(database_url, phase, ready)
     )
     process.start()
+    deadline = monotonic() + 20
     try:
-        assert ready.wait(timeout=20)
+        # Same 20 s budget, but an early exit is told apart from a slow start.
+        while not ready.wait(timeout=0.2):
+            assert process.is_alive(), f"worker exited before parking (code {process.exitcode})"
+            assert monotonic() < deadline, "worker did not reach the parked phase within 20 s"
         assert process.is_alive()
     finally:
         if process.is_alive():
@@ -506,6 +513,7 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
     status = departure_job(sessions, FakeRouting(), now, TZ)
     assert status == "at_risk"  # 30 min trip, arrives 09:51 < 10:00 but inside the 10 min margin
     with sessions() as s:
+        assert replan_request(s) is None  # the phone is at the planned origin
         state = get_setting(s, "departure_check")
         assert state["status"] == "at_risk" and state["event_title"] == "Analyse"
         official = datetime.fromisoformat(state["event_start"])
@@ -520,6 +528,32 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
     departure_job(sessions, FakeRouting(), now + timedelta(seconds=30), TZ)
     with sessions() as s:
         assert len([n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]) == 2
+
+
+def test_phone_away_from_the_planned_origin_requests_a_replan(
+    sessions: sessionmaker[Session],
+) -> None:
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
+    with sessions() as s:
+        assert replan_request(s) is None
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.5,
+                longitude=4.5,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.commit()
+    assert departure_job(sessions, FakeRouting(), now, TZ) == "at_risk"
+    with sessions() as s:
+        assert replan_request(s) is not None
 
 
 def test_departure_reminder_follows_the_plan_without_gps(
@@ -539,7 +573,7 @@ def test_departure_reminder_follows_the_plan_without_gps(
         assert "début 10:00, départ prévu 09:20" in reminders[0].message
         version = active_version(s)
         assert version is not None
-        assert any(t["returning"] for t in version.summary["travel"])
+        assert not any(t["returning"] for t in version.summary["travel"])
 
 
 def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> None:
@@ -547,6 +581,62 @@ def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> 
     assert departure_job(sessions, FakeRouting(), NOW, TZ) is None
     with sessions() as s:
         assert get_setting(s, "departure_check") is None
+
+
+def test_refresh_platform_then_cancellation_preserves_plan_blocks(
+    sessions: sessionmaker[Session],
+) -> None:
+    departure, arrival = NOW + timedelta(minutes=15), NOW + timedelta(minutes=45)
+    leg = Leg(
+        "REGIONAL_RAIL",
+        "Départ",
+        "Arrivée",
+        departure,
+        arrival,
+        departure,
+        arrival,
+        False,
+        trip_id="train",
+        departure_track="1",
+    )
+    journey = Journey((leg,), departure, arrival, 0, "motis", "native")
+    end = arrival + timedelta(minutes=10)
+    with sessions.begin() as session:
+        session.add(
+            ScheduleVersion(
+                state="active",
+                solver_status="OPTIMAL",
+                summary={
+                    "travel": [
+                        {
+                            **journey_payload(journey, operator_key="agency"),
+                            "itinerary_id": "native",
+                            "start": departure.isoformat(),
+                            "end": end.isoformat(),
+                            "event_start": end.isoformat(),
+                            "destination_name": "Arrivée",
+                        }
+                    ]
+                },
+            )
+        )
+
+    platform = replace(journey, legs=(replace(leg, realtime=True, departure_track="2"),))
+    assert jobs.refresh_travel(sessions, lambda _: platform, NOW) == 1
+    with sessions() as session:
+        assert replan_request(session) is None
+        version = active_version(session)
+        assert version is not None
+        trip = version.summary["travel"][0]
+        assert trip["end"] == end.isoformat()
+        assert trip["legs"][0]["departure_track"] == "1"
+        assert trip["observed"]["legs"][0]["departure_track"] == "2"
+        assert "nouveau quai 2" in session.scalars(select(NotificationRow)).one().message
+
+    cancelled = replace(platform, legs=(replace(leg, realtime=True, cancelled=True),))
+    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
+    with sessions() as session:
+        assert replan_request(session) is not None
 
 
 def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> None:

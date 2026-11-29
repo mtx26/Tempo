@@ -81,6 +81,11 @@ class Leg:
     departure_time_reason: str | None = None
     arrival_time_reason: str | None = None
     skipped_stops: tuple[str, ...] = ()
+    trip_id: str | None = None
+    origin_stop_id: str | None = None
+    destination_stop_id: str | None = None
+    headsign: str | None = None
+    intermediate_stops: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         start, end = utc(self.start, "leg start"), utc(self.end, "leg end")
@@ -113,6 +118,7 @@ class Journey:
     arrival: datetime
     transfers: int
     source: str
+    itinerary_id: str | None = None
 
     def __post_init__(self) -> None:
         """Reject inconsistent itineraries: they could hide a mandatory trip."""

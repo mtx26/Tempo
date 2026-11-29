@@ -165,10 +165,16 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             assert isinstance(await client.notifications(), list)
             assert summary["to_confirm"] == []
 
-            # The HA calendar and departure sensor consume these same published bounds.
+            # The HA calendar and departure sensor consume these same published bounds. Journeys
+            # link commitments directly: the evening at home is declared, hence the way back.
             outbound_at, return_at = (
                 start - timedelta(hours=1),
                 start + timedelta(hours=2, minutes=30),
+            )
+            evening = {"start": start + timedelta(hours=4), "end": start + timedelta(days=1)}
+            await op(
+                "set_planned_location",
+                {"place_id": "home", **{k: v.isoformat() for k, v in evening.items()}},
             )
             with Session(engine) as session:
                 replan(

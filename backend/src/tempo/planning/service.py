@@ -46,12 +46,14 @@ from tempo.db.store import (
     digest,
     get_setting,
     notify,
+    phone_position,
     place_directory,
     propose,
     replan_request,
     residence_alternation,
     set_setting,
     temporary_preferences,
+    transport_preferences,
 )
 from tempo.domain.models import TargetKind, exam_status
 from tempo.domain.ops import needs_session, refresh_task_sessions, remaining_minutes
@@ -68,6 +70,7 @@ from tempo.planning.engine import (
     free_minutes,
     run_planning,
 )
+from tempo.planning.views import last_planned_place, schedule_items
 from tempo.scheduler.model import (
     STUDY_PREFERENCE_KEYS,
     TRAINING_PREFERENCE_KEYS,
@@ -78,10 +81,11 @@ from tempo.scheduler.model import (
     TrainingPreferences,
 )
 from tempo.timeutil import Interval, end_of_day, subtract, utc
-from tempo.transport.itinerary import connection_margins, journey_notes, leg_payload
+from tempo.transport.itinerary import journey_payload
+from tempo.transport.location import PositionStatus, assess_position, last_change
 from tempo.transport.places import Place
 from tempo.transport.routing import Journey, Leg, RoutingProvider
-from tempo.transport.travel import Previous
+from tempo.transport.travel import Previous, TravelStatus
 
 ACTIVITY_KINDS = {"race": CommitmentKind.RACE, "training": CommitmentKind.TRAINING}
 ACTOR = "planner"
@@ -551,6 +555,8 @@ def build_input(
         )
         for item in temporary_preferences(session, now)
     ]
+    stays = declared_stays(session, directory)
+    position = phone_position(session)
     data = PlanningInput(
         now=now,
         horizon_end=horizon_end,
@@ -563,7 +569,21 @@ def build_input(
         fixed_blocks=locked_blocks + underway_blocks,
         pinned_blocks=pinned_blocks,
         previous_blocks=previous,
-        stays=declared_stays(session, directory),
+        stays=stays,
+        initial_place=next(
+            (stay.place for stay in stays if utc(stay.start) <= utc(now) < utc(stay.end)),
+            None,
+        )
+        or directory.get(
+            last_planned_place(
+                schedule_items(
+                    session, last_change(now, stays, alternation), now, as_of=now, done=True
+                ),
+                now,
+            )
+        ),
+        position=position if assess_position(position, now) is PositionStatus.FRESH else None,
+        transport_preferences=transport_preferences(session, now, tz),
         reserved=reserved,
         preferences=Preferences(**study_prefs),
         training_preferences=training,
@@ -617,21 +637,16 @@ def _travel_json(outcome: PlanningOutcome) -> list[dict[str, Any]]:
                 "event_title": block.event_title,
                 "event_start": None if block.event_start is None else block.event_start.isoformat(),
                 "event_end": None if block.event_end is None else block.event_end.isoformat(),
-                "departure": None if journey is None else journey.departure.isoformat(),
-                "arrival": None if journey is None else journey.arrival.isoformat(),
+                **journey_payload(
+                    journey, operator_key="agency", stale=block.status is TravelStatus.STALE
+                ),
+                # MOTIS refreshes its own itineraries; a GPS origin is not a native one.
+                "itinerary_id": None
+                if journey is None or block.origin.id == "gps"
+                else journey.itinerary_id,
                 "arrival_margin_seconds": None
                 if journey is None or block.returning or block.event_start is None
                 else int((utc(block.event_start) - utc(journey.arrival)).total_seconds()),
-                "legs": []
-                if journey is None
-                else [
-                    leg_payload(leg, operator_key="agency", stale=block.status.value == "stale")
-                    for leg in journey.legs
-                ],
-                "connections": [] if journey is None else connection_margins(journey),
-                "warnings": []
-                if journey is None
-                else list(journey_notes(journey, planning_snapshot=True).specific),
                 "alternatives": [
                     {
                         "departure": alt.departure.isoformat(),
@@ -1045,7 +1060,7 @@ def replan(
         ],
         "unconfirmed_journeys": outcome.unconfirmed_journeys,
         "journeys_to_refresh": sum(
-            1 for b in outcome.travel if b.status.value in ("stale", "unknown")
+            1 for b in outcome.travel if b.status in (TravelStatus.STALE, TravelStatus.UNKNOWN)
         ),
     }
     usable = outcome.status in (

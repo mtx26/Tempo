@@ -99,3 +99,13 @@ def test_national_geocoder_returns_a_routable_stop_id(motis: MotisClient) -> Non
     page = motis.plan(PlanRequest(gare.coordinates, GENT, tomorrow_at(8)))
     assert page.itineraries
     assert any(leg.origin_name == "Bruxelles-Central" for j in page.itineraries for leg in j.legs)
+
+
+def test_native_refresh_keeps_the_transit_legs(motis: MotisClient) -> None:
+    page = motis.plan(PlanRequest(LEUVEN_STATION, CENTRAL, tomorrow_at(8)))
+    planned = next(j for j in page.itineraries if j.itinerary_id)
+    assert planned.itinerary_id is not None
+    refreshed = motis.refresh_itinerary(planned.itinerary_id)
+    assert [leg.trip_id for leg in refreshed.legs if leg.is_transit] == [
+        leg.trip_id for leg in planned.legs if leg.is_transit
+    ]
