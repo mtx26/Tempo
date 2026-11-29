@@ -1,10 +1,12 @@
 """Automatic routing-input refresh: conditional downloads, validation, atomic switch signal."""
 
+import errno
 import io
 import json
 import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
@@ -201,6 +203,25 @@ def test_server_errors_are_reported(tmp_path: Path) -> None:
     client = httpx2.Client(transport=httpx2.MockTransport(down))
     report = update_inputs(tmp_path, client, key="k", clock=lambda: NOW, only=SOURCES)
     assert report.failed == {"stib.gtfs.zip": "HTTP 503", "osm.pbf": "HTTP 503"}
+    assert not (tmp_path / "READY").exists()
+
+
+def test_full_disk_is_reported_without_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_open = Path.open
+
+    def full_disk(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.suffix == ".part":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", full_disk)
+    report = run(tmp_path, Portal(), NOW)
+    assert report.failed == {  # type: ignore[attr-defined]
+        "stib.gtfs.zip": "download not written: No space left on device",
+        "osm.pbf": "download not written: No space left on device",
+    }
     assert not (tmp_path / "READY").exists()
 
 

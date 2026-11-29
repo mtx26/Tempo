@@ -727,11 +727,17 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   `update_settings.transport_preferences`. Le moteur classe les trajets faisables selon
   la ligne, le mode, l'arrêt, l'heure locale d'embarquement et les correspondances.
   Une règle explicitement stricte filtre les candidats dans son périmètre.
-- MOTIS national : import 3 min 29 s, 1,8 Go, serveur 0,7–0,9 Go, requête médiane 100–130 ms.
+- MOTIS national (29/11/2026, De Lijn compris) : import 2 min 47 s sous la limite de 6 Go,
+  graphe 2,2 Go, serveur 0,95 Go.
 
 Le pipeline conserve le téléchargement conditionnel et les identifiants des opérateurs.
 Il vérifie les colonnes des archives et les références `trip_id`, `stop_id` et
-`service_id`, en plus de l'intégrité, de la taille et de la couverture des dates.
+`service_id`, en plus de l'intégrité, d'un effondrement de taille et de la couverture des
+dates. Aucune taille maximale arbitraire : le téléchargement et la lecture sont en flux.
+`zipfile` (Python 3.13) borne chaque membre à sa taille déclarée, vérifie son CRC et
+refuse les entrées qui se chevauchent ; les noms dangereux ou dupliqués sont refusés.
+Un disque plein (`ENOSPC`) fait échouer la source sans rien publier. MOTIS charge chaque
+membre en mémoire sans limite : un import en échec laisse le graphe courant en service.
 Il publie par remplacement de `READY` un lot versionné contenant toutes les sources
 requises. Un échec laisse le lot précédent en service. Le superviseur importe le lot exact,
 démarre le candidat sur la boucle locale et vérifie santé, itinéraire de référence, arrêts
@@ -1408,12 +1414,14 @@ imports locaux et l'élargissement inutilisé de `base_at` sont retirés.
 Recette finale : 657 tests backend réussis, 14 ignorés et 93 % de couverture. Ont servi
 PostgreSQL 16, MOTIS Bruxelles reconstruit, le client Home Assistant réel et GreenMail.
 L'intégration Home Assistant passe ses 71 tests sous WSL. Ruff et mypy strict sont propres.
-Le MOTIS national n'a pas pu être reconstruit : `gtfs_update` rejette l'archive De Lijn,
-dont la taille décompressée dépasse `MAX_DOWNLOAD` (2 Go). La mise à jour nocturne de
-production échouerait de la même façon et garderait l'instantané précédent. Le 404 du
-géocodeur national venait d'un graphe importé sans géocodage ; la configuration actuelle
-l'active. Sous Windows, le renommage final de `gtfs_update` peut échouer pendant l'analyse
-antivirus des fichiers téléchargés ; la production tourne sous Linux.
+
+`gtfs_update` refusait l'archive De Lijn officielle : 2,05 Go décompressés (dont
+`stop_times.txt` 1,66 Go, taux 11:1) pour un plafond `MAX_DOWNLOAD` de 2 Go. La mise à jour
+nocturne aurait gardé l'ancien instantané jusqu'à son expiration. Le plafond est supprimé
+(voir §7) ; le graphe national est reconstruit et ses 10 tests passent, géocodeur compris
+(son 404 venait d'un graphe importé sans géocodage). Sous Windows, le renommage final de
+`gtfs_update` peut échouer pendant l'analyse antivirus des fichiers téléchargés ; la
+production tourne sous Linux.
 
 L'arrêt brutal du worker atteint sa phase de calcul en environ 2 s, pour un budget de 20 s.
 Son échec isolé n'a pas été reproduit et le journal PostgreSQL ne montre ni connexion refusée

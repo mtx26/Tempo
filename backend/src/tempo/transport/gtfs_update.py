@@ -55,7 +55,6 @@ REQUIRED_GTFS = {
     "stop_times.txt": {"trip_id", "stop_id", "stop_sequence", "arrival_time", "departure_time"},
 }
 MIN_SIZE_RATIO = 0.5
-MAX_DOWNLOAD = 2_000_000_000
 COVERAGE = timedelta(days=7)
 SNAPSHOT_VERSION = re.compile(r"\d{8}T\d{6}Z")
 
@@ -124,8 +123,6 @@ def validate_gtfs(
                     raise InvalidGtfsError(f"unsafe zip member: {name!r}")
             if len(names) != len(archive.infolist()):
                 raise InvalidGtfsError("duplicate zip members")
-            if sum(member.file_size for member in archive.infolist()) > MAX_DOWNLOAD:
-                raise InvalidGtfsError("oversized uncompressed archive")
             missing = sorted(set(REQUIRED_GTFS) - names)
             if missing or not ({"calendar.txt", "calendar_dates.txt"} & names):
                 raise InvalidGtfsError(f"missing GTFS files: {missing or ['calendar*.txt']}")
@@ -276,13 +273,13 @@ def _download(
                 with target.open("wb") as out:
                     for chunk in response.iter_bytes():
                         size += len(chunk)
-                        if size > MAX_DOWNLOAD:
-                            return _Download(200, error="oversized download")
                         digest.update(chunk)
                         out.write(chunk)
                 return _Download(200, response.headers.get("etag"), size, digest.hexdigest())
         except httpx2.HTTPError as exc:
             return _Download(0, error=f"download failed: {type(exc).__name__}")
+        except OSError as exc:  # full disk (ENOSPC): nothing is published
+            return _Download(0, error=f"download not written: {exc.strerror}")
     return _Download(0, error="too many redirects")
 
 
