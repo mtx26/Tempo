@@ -39,7 +39,8 @@ class TempoNotificationBridge:
         self._hass = hass
         self._entry = entry
         self._coordinator = coordinator
-        self._surfaced: set[str] = set()
+        self._surfaced: dict[str, bool] = {}
+        self._in_flight: set[str] = set()
         self._notified_proposals: set[str] = set()
         self._unsubs: list[Callable[[], None]] = []
 
@@ -66,6 +67,10 @@ class TempoNotificationBridge:
         data = self._coordinator.data
         if data is None:
             return
+        unread = {str(n["id"]) for n in data.notifications if n.get("id") is not None}
+        pending = {str(p["id"]) for p in data.proposals if p.get("id") is not None}
+        self._surfaced = {key: sent for key, sent in self._surfaced.items() if key in unread}
+        self._notified_proposals.intersection_update(pending)
         for notification in data.notifications:
             self._surface_notification(notification)
         for proposal in data.proposals:
@@ -76,55 +81,63 @@ class TempoNotificationBridge:
         if notification.get("acknowledged") or notification.get("id") is None:
             return
         notification_id = str(notification["id"])
+        title = str(notification.get("title") or "Tempo")
+        message = str(notification.get("message") or "")
         if notification_id not in self._surfaced:
             persistent_notification.async_create(
                 self._hass,
-                str(notification.get("message") or ""),
-                title=str(notification.get("title") or "Tempo"),
+                message,
+                title=title,
                 notification_id=f"tempo_{notification_id}",
             )
-            self._surfaced.add(notification_id)
-            if (service := self.notify_service) is not None:
-                self._call_notify(
-                    service,
-                    str(notification.get("title") or "Tempo"),
-                    str(notification.get("message") or ""),
-                    {"tag": f"tempo_{notification_id}"},
-                )
-        # Acknowledge (again if a previous attempt failed: it is still listed as unread).
-        self._hass.async_create_task(self._async_ack(notification_id), eager_start=True)
+            self._surfaced[notification_id] = False
+        tag = f"tempo_{notification_id}"
+        if tag not in self._in_flight:
+            self._in_flight.add(tag)
+            self._hass.async_create_task(
+                self._async_deliver(notification_id, title, message, tag), eager_start=True
+            )
 
-    async def _async_ack(self, notification_id: str) -> None:
+    async def _async_deliver(
+        self, notification_id: str, title: str, message: str, tag: str
+    ) -> None:
         try:
+            service = self.notify_service
+            if service is not None and not self._surfaced.get(notification_id):
+                await self._async_call_notify(service, title, message, tag)
+                self._surfaced[notification_id] = True
             await self._coordinator.client.ack_notification(notification_id)
-        except TempoError as err:
-            LOGGER.warning("Could not acknowledge Tempo notification %s: %s", notification_id, err)
+        except (HomeAssistantError, TempoError) as err:
+            LOGGER.warning("Tempo notification delivery will be retried (%s)", type(err).__name__)
+        finally:
+            self._in_flight.discard(tag)
 
     def _notify_proposal(self, proposal: dict[str, Any]) -> None:
         if (service := self.notify_service) is None or proposal.get("id") is None:
             return
         proposal_id = str(proposal["id"])
-        if proposal_id in self._notified_proposals:
+        tag = f"tempo_proposal_{proposal_id}"
+        if proposal_id in self._notified_proposals or tag in self._in_flight:
             return
-        self._notified_proposals.add(proposal_id)
         title = f"Tempo : {proposal.get('title') or 'modification à approuver'}"
-        self._call_notify(service, title, PROPOSAL_HINT, {"tag": f"tempo_proposal_{proposal_id}"})
-
-    def _call_notify(self, service: str, title: str, message: str, data: dict[str, Any]) -> None:
-        domain, _, name = service.partition(".")
+        self._in_flight.add(tag)
         self._hass.async_create_task(
-            self._async_call_notify(domain, name, title, message, data), eager_start=True
+            self._async_deliver_proposal(service, proposal_id, title, tag), eager_start=True
         )
 
-    async def _async_call_notify(
-        self, domain: str, name: str, title: str, message: str, data: dict[str, Any]
+    async def _async_deliver_proposal(
+        self, service: str, proposal_id: str, title: str, tag: str
     ) -> None:
         try:
-            await self._hass.services.async_call(
-                domain,
-                name,
-                {"title": title, "message": message, "data": data},
-                blocking=True,
-            )
+            await self._async_call_notify(service, title, PROPOSAL_HINT, tag)
+            self._notified_proposals.add(proposal_id)
         except HomeAssistantError as err:
-            LOGGER.warning("Could not call %s.%s: %s", domain, name, err)
+            LOGGER.warning("Tempo proposal delivery will be retried (%s)", type(err).__name__)
+        finally:
+            self._in_flight.discard(tag)
+
+    async def _async_call_notify(self, service: str, title: str, message: str, tag: str) -> None:
+        domain, _, name = service.partition(".")
+        await self._hass.services.async_call(
+            domain, name, {"title": title, "message": message, "data": {"tag": tag}}, blocking=True
+        )

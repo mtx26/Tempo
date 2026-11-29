@@ -16,7 +16,7 @@ Licence: to be chosen by the owner.
 | Liste `todo.tempo_tasks` | Lecture seule : travail restant (tâches et volumes d'étude). |
 | Capteurs | Prochain événement, prochain départ, état du départ, étude du jour, travail restant, état du plan, points à vérifier, propositions en attente, entraînements à confirmer. |
 | Position | Pousse la position GPS réelle du `device_tracker` configuré (throttling 60 s / 100 m). |
-| Notifications | Chaque notification du backend (alertes et rappels de départ compris) devient une notification persistante, relayée au service `notify` facultatif, puis est acquittée côté backend (remise une seule fois). **Informatives uniquement** (aucun bouton d'action) : on répond à Tempo en langage naturel. |
+| Notifications | Chaque notification du backend (alertes et rappels de départ compris) devient une notification persistante. Si un service mobile est configuré, l'intégration attend son retour avant d'acquitter la notification. Une remise en échec est retentée au prochain relevé. Les décisions se prennent dans la conversation. |
 
 Aucun service métier, bouton, formulaire ou tableau de bord de modification : tout passe par la
 conversation. Seule la configuration technique (URL, jeton, traceur, intervalle, service de
