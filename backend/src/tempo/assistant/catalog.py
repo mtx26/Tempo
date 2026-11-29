@@ -19,7 +19,7 @@ from typing import Annotated, Any, Literal, get_args
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import String, cast, delete, select
 from sqlalchemy.orm import Session
 
@@ -107,6 +107,7 @@ from tempo.planning.views import (
     no_journey,
     schedule_items,
     summary,
+    task_label,
 )
 from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences, TrainingPreferences
 from tempo.transport.access import Access, Routing
@@ -671,14 +672,14 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     def described(plan: dict[str, Any]) -> dict[str, Any]:
         out = {k: v for k, v in plan.items() if k != "travel"}
         out["unplanned_minutes"] = {
-            subjects.get(k, k): v for k, v in plan.get("unplanned_minutes", {}).items()
+            task_label(k, subjects): v for k, v in plan.get("unplanned_minutes", {}).items()
         }
-        out["deadline_misses"] = [subjects.get(k, k) for k in plan.get("deadline_misses", [])]
+        out["deadline_misses"] = [task_label(k, subjects) for k in plan.get("deadline_misses", [])]
         out["hard_deadline_misses"] = [
-            subjects.get(k, k) for k in plan.get("hard_deadline_misses", [])
+            task_label(k, subjects) for k in plan.get("hard_deadline_misses", [])
         ]
         out["deadline_capacity"] = {
-            subjects.get(k, k): v for k, v in (plan.get("deadline_capacity") or {}).items()
+            task_label(k, subjects): v for k, v in (plan.get("deadline_capacity") or {}).items()
         }
         out["unplaced_activities"] = [titles.get(k, k) for k in plan.get("unplaced_activities", [])]
         out["journeys_with_problems"] = [
@@ -967,6 +968,13 @@ class EventUpdateIn(Strict):
         description="Reactivate this cancelled activity with its content, with the other changes "
         "given here (e.g. a shorter duration, another day)",
     )
+
+    @model_validator(mode="after")
+    def _one_restored(self) -> "EventUpdateIn":
+        if self.restore and self.scope != "occurrence":
+            raise ValueError("restore : une activité à la fois (scope occurrence)")
+        return self
+
     notes: str | None = Field(default=None, max_length=5000)
 
 
@@ -983,24 +991,23 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         raise OpError("activité terminée : plus modifiable (déclarez-la avec report_activity)")
     if row.kind == "race" and body.scheduling == "flexible":
         raise OpError("une compétition est toujours fixe")
-    if body.title is not None:
-        row.title = body.title
-        changed.append("title")
-    if body.notes is not None:
-        row.notes = body.notes
-        changed.append("notes")
     if body.place_id is not None:
         _place_exists(ctx, body.place_id or None)
         row.place_id = body.place_id or None
         changed.append("place_id")
-    for name in ("remote", "busy", "priority", "indoor", "rest_days"):
-        value = getattr(body, name)
-        if value is not None:
+    for name in (
+        "title",
+        "notes",
+        "remote",
+        "busy",
+        "priority",
+        "indoor",
+        "rest_days",
+        "duration_minutes",
+    ):
+        if (value := getattr(body, name)) is not None:
             setattr(row, name, value)
             changed.append(name)
-    if body.duration_minutes is not None:
-        row.duration_minutes = body.duration_minutes
-        changed.append("duration_minutes")
     duration = timedelta(minutes=row.duration_minutes or 0)
     if body.scheduling is not None and body.scheduling != row.scheduling:
         if body.scheduling == "fixed":
@@ -1081,55 +1088,58 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
     if body.restore and row.status == "cancelled":
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
-        if row.series_id is not None:
-            edit_occurrence(ctx.session, row)  # no longer a cancelled occurrence
     elif row.status not in ("active", "to_confirm") or body.restore:
         raise OpError(
             f"activité {row.status} : non modifiable (seule une activité annulée se restaure)"
         )
     if row.series_id is None or body.scope == "occurrence":
         changed = _apply_event_changes(ctx, row, body)
-        if row.series_id is not None:
+        if row.series_id is not None:  # recorded as an exception (a restore lifts its cancel)
             edit_occurrence(ctx.session, row, overrides=_overrides(body, ctx.tz))
         return {"activity": activity_out(row), "changed": changed}
+    try:
+        return _update_series(ctx, row, body)
+    except DomainError as exc:
+        raise OpError(str(exc)) from exc
+
+
+def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
+    """A change to a whole series, or to this and the following occurrences."""
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
         raise OpError("série introuvable")
-    try:
-        if body.scope == "series" and body.start is None:
-            changes = {k: v for k, v in _overrides(body, ctx.tz).items() if k != "start"}
-            updated = update_series(ctx.session, series, changes, ctx.now)
-            return {"series_id": str(series.id), "occurrences_updated": updated}
-        # Time change of the series, or "this and following": split the series.
-        key = row.occurrence_key or ""
-        template = {
-            **series.template,
-            **{k: v for k, v in _overrides(body, ctx.tz).items() if k != "start"},
-        }
-        first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
-        if body.scope == "series":
-            key = min(
-                (
-                    r.occurrence_key or ""
-                    for r in ctx.session.scalars(
-                        select(ActivityRow).where(
-                            ActivityRow.series_id == series.id,
-                            ActivityRow.status == "active",
-                            ActivityRow.earliest_start_at >= ctx.now,
-                        )
+    if body.scope == "series" and body.start is None:
+        changes = {k: v for k, v in _overrides(body, ctx.tz).items() if k != "start"}
+        updated = update_series(ctx.session, series, changes, ctx.now)
+        return {"series_id": str(series.id), "occurrences_updated": updated}
+    # Time change of the series, or "this and following": split the series.
+    key = row.occurrence_key or ""
+    template = {
+        **series.template,
+        **{k: v for k, v in _overrides(body, ctx.tz).items() if k != "start"},
+    }
+    first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
+    if body.scope == "series":
+        key = min(
+            (
+                r.occurrence_key or ""
+                for r in ctx.session.scalars(
+                    select(ActivityRow).where(
+                        ActivityRow.series_id == series.id,
+                        ActivityRow.status == "active",
+                        ActivityRow.earliest_start_at >= ctx.now,
                     )
-                ),
-                default=key,
-            )
-        end_series_before(ctx.session, series, key, ctx.now)
-        rule = ";".join(
-            p for p in series.rrule.split(";") if not p.upper().startswith(("UNTIL=", "COUNT="))
+                )
+            ),
+            default=key,
         )
-        new = create_series(
-            ctx.session, rule=rule, first_start=first, tz=ctx.tz, template=template, now=ctx.now
-        )
-    except DomainError as exc:
-        raise OpError(str(exc)) from exc
+    end_series_before(ctx.session, series, key, ctx.now)
+    rule = ";".join(
+        p for p in series.rrule.split(";") if not p.upper().startswith(("UNTIL=", "COUNT="))
+    )
+    new = create_series(
+        ctx.session, rule=rule, first_start=first, tz=ctx.tz, template=template, now=ctx.now
+    )
     return {"previous_series_id": str(series.id), "series_id": str(new.id)}
 
 
@@ -1509,6 +1519,19 @@ class PlaceIn(Strict):
         description="Duration to reach the access place, as stated by the user (never guessed)",
     )
 
+    @model_validator(mode="after")
+    def _access_point(self) -> "PlaceIn":
+        if self.access_place_id == self.place_id:
+            raise ValueError("le point d'accès doit être un autre lieu")
+        if self.access_place_id == "" and self.access_minutes is not None:
+            raise ValueError("durée d'accès donnée sans point d'accès")
+        if self.access_place_id and self.access_minutes is None:
+            raise ValueError(
+                "durée d'accès inconnue : demandez combien de minutes il faut pour rejoindre "
+                "le point d'accès (jamais devinée)"
+            )
+        return self
+
 
 @operation(
     "upsert_place",
@@ -1524,7 +1547,7 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     if row is None:
         if body.name is None or body.latitude is None or body.longitude is None:
             raise OpError("nouveau lieu : nom et coordonnées nécessaires")
-        _not_a_duplicate(ctx, body.latitude, body.longitude)
+        _not_a_duplicate(ctx, body.latitude, body.longitude, body.motis_stop_id)
         row = PlaceRow(id=body.place_id)
     latitude = row.latitude if body.latitude is None else body.latitude
     longitude = row.longitude if body.longitude is None else body.longitude
@@ -1534,49 +1557,46 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
         row.motis_stop_id = None
     row.name = body.name or row.name
     row.latitude, row.longitude = latitude, longitude
-    if body.access_place_id == "":
-        if body.access_minutes is not None:
-            raise OpError("durée d'accès donnée sans point d'accès")
-        row.access_place_id, row.access_minutes = None, None
-    elif body.access_place_id is not None:
-        if body.access_place_id == body.place_id:
-            raise OpError("le point d'accès doit être un autre lieu")
-        if ctx.session.get(PlaceRow, body.access_place_id) is None:
+    if body.access_place_id is not None:  # "" removes it (then without minutes)
+        if body.access_place_id and ctx.session.get(PlaceRow, body.access_place_id) is None:
             raise OpError(
                 f"point d'accès inconnu : {body.access_place_id} (créez-le d'abord avec "
                 "upsert_place, avec des coordonnées données par l'utilisateur)"
             )
-        if body.access_minutes is None:
-            raise OpError(
-                "durée d'accès inconnue : demandez combien de minutes il faut pour rejoindre "
-                "le point d'accès (jamais devinée)"
-            )
-        row.access_place_id, row.access_minutes = body.access_place_id, body.access_minutes
+        row.access_place_id = body.access_place_id or None
+        row.access_minutes = body.access_minutes
     elif body.access_minutes is not None:
         if row.access_place_id is None:
             raise OpError("durée d'accès donnée sans point d'accès")
         row.access_minutes = body.access_minutes
     ctx.session.add(row)
     ctx.session.flush()
-    if body.aliases is None:
-        return {"place_id": body.place_id}
-    ctx.session.execute(delete(PlaceAliasRow).where(PlaceAliasRow.place_id == body.place_id))
-    for alias in {" ".join(a.split()).casefold() for a in body.aliases if a.strip()}:
-        existing = ctx.session.get(PlaceAliasRow, alias)
-        if existing is not None and existing.place_id != body.place_id:
-            raise OpError(f"alias « {alias} » déjà utilisé par {existing.place_id}")
-        ctx.session.add(PlaceAliasRow(alias=alias, place_id=body.place_id))
+    if body.aliases is not None:
+        _replace_aliases(ctx, body.place_id, body.aliases)
     return {"place_id": body.place_id}
 
 
-def _not_a_duplicate(ctx: OpContext, latitude: float, longitude: float) -> None:
-    """A new place must not be a known one under another identifier (same coordinates; two
-    places may share a name): the existing place gets an alias instead."""
+def _replace_aliases(ctx: OpContext, place_id: str, aliases: list[str]) -> None:
+    ctx.session.execute(delete(PlaceAliasRow).where(PlaceAliasRow.place_id == place_id))
+    for alias in {" ".join(a.split()).casefold() for a in aliases if a.strip()}:
+        existing = ctx.session.get(PlaceAliasRow, alias)
+        if existing is not None and existing.place_id != place_id:
+            raise OpError(f"alias « {alias} » déjà utilisé par {existing.place_id}")
+        ctx.session.add(PlaceAliasRow(alias=alias, place_id=place_id))
+
+
+def _not_a_duplicate(
+    ctx: OpContext, latitude: float, longitude: float, stop_id: str | None
+) -> None:
+    """A new place must not be a known one under another identifier: the same coordinates or
+    the same MOTIS stop. Nearness is no identity (an access stop by the residence is its own
+    place) and two places may share a name. The existing place gets an alias instead."""
     spot = (round(latitude, 6), round(longitude, 6))
     same = [
         p
-        for p in place_directory(ctx.session).places
-        if (round(p.coordinates.lat, 6), round(p.coordinates.lon, 6)) == spot
+        for p in ctx.session.scalars(select(PlaceRow))
+        if (round(p.latitude, 6), round(p.longitude, 6)) == spot
+        or (stop_id is not None and p.motis_stop_id == stop_id)
     ]
     if same:
         raise OpError(
@@ -2966,12 +2986,13 @@ def propose_alternatives(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 ENDPOINT = (
     "place:<id> (known place), activity:<id> (its place; its times give the default bounds), "
     "event:<id> (university class), gps (current phone position, immediate trips only), "
-    "or planned (infer the origin from the itinerary and commitments at depart_after)"
+    "planned (where the user will be when leaving), or any address, place name or "
+    "'lat,lon' as said (known places first, then the local geocoder; never saved)"
 )
 
 
 class JourneyIn(Strict):
-    origin: str = Field(min_length=3, max_length=100, description=ENDPOINT)
+    origin: str = Field(default="planned", min_length=3, max_length=100, description=ENDPOINT)
     destination: str = Field(min_length=3, max_length=100, description=ENDPOINT)
     depart_after: datetime | None = Field(
         default=None, description="Default: end of the origin activity, if any"
@@ -3029,15 +3050,19 @@ def _journey_out(journey: Journey) -> dict[str, Any]:
     "current position: arrive before, depart after, or both (a range; defaults from the "
     "activities' times); objective, criteria (max transfers, max walking), window, number of "
     "alternatives, and optionally the way back. "
-    "Distinguishes results, no candidate, and routing outage. Never invents a journey.",
+    "Distinguishes results, no candidate, and routing outage. Never invents a journey. A "
+    "search changes nothing and saves no place: adding a trip or an event to the plan is a "
+    "separate change.",
     JourneyIn,
     mutates=False,
 )
 def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
     if ctx.routing is None:
         return {"status": "unavailable", "detail": "aucun moteur de routage configuré"}
-    departure = None if body.depart_after is None else _local(body.depart_after, ctx.tz)
-    origin = _endpoint(ctx, body.origin, departure)
+    # Leaving at the latest when arriving before a time: the start of the search window.
+    span = timedelta(minutes=body.window_minutes)
+    leaving = body.depart_after or (body.arrive_before and body.arrive_before - span)
+    origin = _endpoint(ctx, body.origin, None if leaving is None else _local(leaving, ctx.tz))
     destination = _endpoint(ctx, body.destination)
     for end in (origin, destination):
         if isinstance(end, str):
@@ -3048,20 +3073,30 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
     arrive_before = body.arrive_before or destination.start
     if depart_after is None and arrive_before is None:
         raise OpError("indiquez au moins un départ minimal ou une arrivée maximale")
-    routing = access_routing(
-        ctx.session, ctx.routing, _temporary_access(ctx, body, origin, destination)
-    )
     preferences = transport_preferences(ctx.session, ctx.now, ctx.tz)
-    result = _search(
-        routing,
-        origin,
-        destination,
-        body,
-        depart_after,
-        arrive_before,
-        ctx.tz,
-        preferences,
-    )
+    # A planned origin is where the user is when the journey leaves: if the plan places them
+    # elsewhere at the departure found, search again from there (a position that keeps
+    # changing is asked, never guessed).
+    for _ in range(2):
+        routing = access_routing(
+            ctx.session, ctx.routing, _temporary_access(ctx, body, origin, destination)
+        )
+        result = _search(
+            routing, origin, destination, body, depart_after, arrive_before, ctx.tz, preferences
+        )
+        best = result.get("best")
+        if body.origin != "planned" or best is None:
+            break
+        there = _endpoint(ctx, "planned", datetime.fromisoformat(best["departure"]))
+        if isinstance(there, str) or there.coordinates == origin.coordinates:
+            break
+        origin = there
+    else:
+        return {
+            "status": "origin_unknown",
+            "detail": "la position prévue change pendant la fenêtre de recherche : précisez "
+            "l'origine ou l'heure de départ",
+        }
     result["from"], result["to"] = origin.name, destination.name
     if body.return_depart_after is not None or body.return_arrive_before is not None:
         result["return"] = _search(
@@ -3123,11 +3158,6 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         if position is None or assess_position(position, ctx.now) is not PositionStatus.FRESH:
             return "gps: position absente, périmée ou imprécise : demandez le point de départ"
         return _Endpoint("position actuelle", position.coordinates)
-    if kind == "place":
-        place = ctx.session.get(PlaceRow, key)
-        if place is None:
-            return f"lieu inconnu : {key} (demandez ses coordonnées, jamais devinées)"
-        return _Endpoint(place.name, place.coordinates)
     if kind == "activity":
         row = ctx.session.get(ActivityRow, _uuid(key, "activity"))
         if row is None:
@@ -3152,7 +3182,18 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         if resolved is None:
             return f"lieu du cours « {event.summary} » inconnu : ajoutez un alias"
         return _Endpoint(resolved.name, resolved.coordinates, event.start_at, event.end_at)
-    raise OpError(f"extrémité invalide : {ref} ({ENDPOINT})")
+    # A known place by its id, else looked up like find_address (names and aliases first).
+    text = key if kind == "place" else ref
+    if (place := ctx.session.get(PlaceRow, text)) is not None:
+        return _Endpoint(place.name, place.coordinates)
+    found = find_address(ctx, AddressIn(text=text)) if len(text) >= 3 else {}
+    if found.get("status") != "ok":
+        return f"« {text} » : {found.get('detail', 'lieu introuvable')}"
+    best = found["matches"][0]
+    if "place_id" in best:
+        return _endpoint(ctx, f"place:{best['place_id']}")
+    point = Coordinates(best["latitude"], best["longitude"], best.get("motis_stop_id"))
+    return _Endpoint(best["label"], point)
 
 
 def _search(

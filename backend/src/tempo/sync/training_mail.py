@@ -269,7 +269,7 @@ def _import_one(
 ) -> None:
     for name, content in message.attachments:
         try:
-            plan = parse_plan_docx(content)
+            plan = parse_plan_docx(content, today)
         except PlanFormatError as exc:
             notify(
                 session,

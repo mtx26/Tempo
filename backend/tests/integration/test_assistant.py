@@ -934,6 +934,66 @@ def test_open_questions_are_asked_one_at_a_time_by_urgency(session: Session) -> 
     assert following.text == "C'est noté.\nEst-ce un examen ?"
 
 
+def test_a_new_request_replaces_the_one_waiting_in_the_thread(session: Session) -> None:
+    """One request waits per conversation: an unrelated question leaves it waiting, a new
+    request replaces it, so it never takes over what follows."""
+    seed(session)
+    ctx = OpContext(
+        session=session,
+        now=NOW,
+        tz=TZ,
+        actor="assistant",
+        routing=FakeRouting(),
+        user_id="u",
+        conversation_id="c",
+    )
+    first = {"title": "Projet A", "estimated_minutes": 60, "splittable": True}
+    second = {"title": "Projet B", "estimated_minutes": 30, "splittable": True}
+    models = ScriptedModels(
+        response(
+            tool_use(
+                "clarify_request",
+                {
+                    "changes": [{"name": "create_task", "arguments": first}],
+                    "question": "Quelle échéance ?",
+                },
+            )
+        ),
+        response(say("Il fera beau.")),
+        response(
+            tool_use(
+                "preview_plan_changes", {"changes": [{"name": "create_task", "arguments": second}]}
+            )
+        ),
+        response(say("Avec plaisir.")),
+    )
+    bot = assistant(models)
+    draft = bot.reply(ctx, "Ajoute le projet A", [])
+    assert draft.draft_id is not None
+    bot.reply(ctx, "Quel temps fera-t-il demain ?", [])
+    waiting = session.get(ProposalRow, uuid.UUID(draft.draft_id))
+    assert waiting is not None and waiting.status == "pending"
+    preview = bot.reply(ctx, "Prépare plutôt le projet B", [])
+    assert preview.proposal_id is not None and waiting.status == "obsolete"
+    assert preview.text.endswith("La demande précédente en attente est abandonnée.")
+    bot.reply(ctx, "merci", [])
+    sent = models.requests[-1]["contents"][-1].parts[0].text
+    assert "Projet B" in sent and "Projet A" not in sent
+
+
+def test_an_open_question_is_asked_once_per_conversation(session: Session) -> None:
+    from tempo.db.store import notify
+
+    seed(session)
+    notify(session, "question", "Q", "Où a lieu le TP ?", "question:tp")
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=FakeRouting())
+    bot = assistant(ScriptedModels(response(say("Bonjour !")), response(say("Demain à 10 h."))))
+    first = bot.reply(ctx, "bonjour", [])
+    assert first.text == "Bonjour !\nOù a lieu le TP ?"
+    history = [{"role": "user", "content": "bonjour"}, {"role": "assistant", "content": first.text}]
+    assert bot.reply(ctx, "Mon prochain cours ?", history).text == "Demain à 10 h."
+
+
 @pytest.mark.parametrize(("user", "thread"), [("a", "other"), ("b", "first")])
 def test_only_owner_and_thread_can_resume_or_cancel(
     sessions: sessionmaker[Session], database_url: str, user: str, thread: str

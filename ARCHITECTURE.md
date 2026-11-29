@@ -243,6 +243,9 @@ Contrat (implémenté) :
   l'ancien code devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
   seulement par son village, sans trajet demandé, peut figurer dans le titre ou les notes.
   Un identifiant de lieu référencé dans un lot doit venir d'une étape antérieure nommée.
+- Une seule demande attend par fil : une nouvelle demande ou une révision remplace les
+  autres (signalé), une question entre-temps les laisse en attente. Une question ouverte
+  du planning n'est posée qu'une fois par conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
@@ -488,13 +491,17 @@ flowchart TD
   explicite (`rest_days`, jamais déduite des jours suggérés) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
   l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
   approbation. Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
-  soit le mois ou l'année où la semaine commence. Sans intervalle lundi→dimanche clair, le
+  soit le mois ou l'année où la semaine commence ; sans année, la date de fin est la
+  prochaine telle date (règle des e-mails) et le calendrier la confirme. Sans intervalle
+  lundi→dimanche clair, le
   plan attend dans une proposition `coach_plan` avec ses séances ; sa question est posée au
   prochain échange, même dans une nouvelle conversation, et `decide_proposal(week_start)`
   l'importe sans renvoi du document.
 - **Études** : une étude peut être sans matière (« Étude ») ; un objectif récurrent (`per` :
-  jour, semaine ou mois, par exemple 8 h par semaine) vise la fin de la période courante,
-  ne compte que son travail, n'est jamais terminé et se renouvelle avant chaque calcul.
+  jour, semaine ou mois, par exemple 8 h par semaine) est dû à chaque période de l'horizon,
+  chacune à partir de son début ; la période courante ne compte que son travail, l'objectif
+  n'est jamais terminé et se renouvelle avant chaque calcul. Une période qui déborde de
+  l'horizon y place sa part proportionnelle, comme une échéance lointaine.
   Sans plage hebdomadaire, l'étude se place dans les heures d'activité autour des
   engagements : la disponibilité n'est jamais demandée. Le résumé du plan donne le temps
   libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
@@ -653,8 +660,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
 sessions de tâches situées, études hors base) reçoivent leurs trajets. Un texte de lieu iCal inconnu
 bloque le temps sans trajet et est signalé (ajouter un alias). Un texte qui liste plusieurs
 salles (« A.1, A.2 ») désigne le lieu de ses salles quand chacune est un alias du même lieu.
-`upsert_place` ajoute des alias sans renvoyer les coordonnées ; un nouveau lieu aux
-coordonnées d'un lieu connu est refusé (alias à ajouter). Coordonnées jamais devinées. Une
+`upsert_place` ajoute des alias sans renvoyer les coordonnées ; un nouveau lieu aux mêmes
+coordonnées ou au même arrêt MOTIS qu'un lieu connu est refusé (alias à ajouter). La
+proximité n'est pas une identité : un arrêt d'accès près de la résidence est un lieu à part,
+et deux lieux peuvent porter le même nom. Coordonnées jamais devinées. Une
 adresse dite par l'utilisateur est cherchée par `find_address` dans le géocodeur local de MOTIS
 (`geocoding: true`, données OpenStreetMap du graphe, rien n'est envoyé ailleurs) ; l'assistant
 relit les correspondances et ne crée le lieu qu'avec celle que l'utilisateur confirme.
@@ -765,7 +774,12 @@ runtime Java supplémentaire. [Catalogue belge Transitous](https://github.com/pu
 [Validateur MobilityData](https://github.com/MobilityData/gtfs-validator).
 
 Contrat de recherche (`search_journey`) : origine et destination quelconques (`place:<id>`,
-`activity:<id>`, `event:<id>` pour un cours, `gps` pour un trajet immédiat) ; bornes : arrivée
+`activity:<id>`, `event:<id>` pour un cours, `gps` pour un trajet immédiat, ou toute
+adresse, nom de lieu ou coordonnées cherchés comme par `find_address`, sans rien
+enregistrer) ; origine par défaut : la position pertinente au départ (réelle si fraîche et
+immédiate, sinon prévisionnelle, réévaluée à l'heure de départ du trajet trouvé ; une
+position qui change encore est demandée). Une recherche ne modifie rien : l'ajout au planning reste
+un changement distinct et confirmé. Bornes : arrivée
 avant, départ après ou plage, par défaut déduites des activités (fin de l'origine, début de la
 destination) ; une borne seule ⇒ fenêtre réglable (`window_minutes`, 2 h par défaut, jusqu'à
 24 h) ; objectif (durée minimale par défaut, arrivée au plus tôt, départ au plus tard) ;
@@ -1499,10 +1513,28 @@ Le prompt gagne une seule règle générale (consultation, simulation, changemen
 correction) et perd l'appel obligatoire à `get_context` pour l'heure.
 
 Limites restantes : les points du plan (`plan_issue`) gardent des messages techniques en
-anglais ; un objectif récurrent ne planifie que sa période courante ; réduire l'effort d'une
+anglais ; réduire l'effort d'une
 tâche dont des séances du jour sont épinglées fait rejeter le calcul (« more than
 requested ») tant que ces séances ne sont pas libérées ; un trajet terminé vers une activité
 ensuite manquée compte encore comme lieu atteint jusqu'au calcul suivant.
+
+### Finalisation de Lia (29/11/2026)
+
+- Itinéraires : `_endpoint` n'acceptait que des références internes, si bien que Lia
+  enregistrait un lieu pour chercher un bus. Toute adresse ou tout nom se cherche désormais
+  comme par `find_address`, sans écriture.
+- Contexte : chaque aperçu, interruption ou échec ajoutait une demande en attente, toutes
+  réinjectées à chaque tour, et la question ouverte terminait chaque réponse. Une seule
+  demande attend par fil, et la question n'est posée qu'une fois par conversation.
+- Objectifs récurrents : une seule demande par tâche couvrait la période courante. Chaque
+  période de l'horizon devient un travail dû (`<tâche>@<début>`) ; la part proportionnelle
+  existante traite celles qui débordent.
+- Dates : une année absente reprend la règle des e-mails et le calendrier la vérifie.
+- Doublons : les coordonnées identiques ou le même arrêt MOTIS ; la proximité est écartée
+  car un point d'accès est par nature un lieu proche.
+- Complexité : les règles d'entrée passent dans des validateurs Pydantic ; les alias et la
+  modification d'une série ont leur fonction ; un appel redondant à `edit_occurrence`
+  disparaît.
 
 Bloquants nécessitant l'utilisateur : quota Vertex AI suffisant pour la conversation, installation de
 l'intégration dans le vrai Home Assistant (le `device_tracker` s'y choisit), adresse de

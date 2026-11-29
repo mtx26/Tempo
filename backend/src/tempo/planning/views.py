@@ -1,7 +1,7 @@
 """Read models for Home Assistant: the merged calendar and the sensor summary."""
 
 import uuid
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -24,6 +24,14 @@ from tempo.domain.ops import remaining_minutes
 from tempo.timeutil import utc
 
 
+def task_label(key: str, names: dict[str, str]) -> str:
+    """The task of a study demand key; a recurring goal's later period (``<task>@<start>``)
+    with its start."""
+    task, _, start = key.partition("@")
+    name = names.get(task, task)
+    return f"{name} (dès le {date.fromisoformat(start):%d/%m})" if start else name
+
+
 def describe_changes(
     session: Session, diff: dict[str, Any], tz: ZoneInfo
 ) -> tuple[list[str], list[str]]:
@@ -31,7 +39,10 @@ def describe_changes(
     and only the problems it adds, never those the plan already had."""
     moved = diff.get("moved_activities", [])
     named = {m["id"] for m in moved} | set(diff.get("new_unplaced_activities", []))
-    late = set(diff.get("new_unplanned", {})) | set(diff.get("new_deadline_misses", []))
+    late = {
+        key.partition("@")[0]
+        for key in (*diff.get("new_unplanned", {}), *diff.get("new_deadline_misses", []))
+    }
     titles = {
         str(row.id): row.title
         for row in session.scalars(
@@ -62,11 +73,11 @@ def describe_changes(
     if diff.get("journeys_changed"):
         changes.append("trajets recalculés")
     problems = [
-        f"« {tasks.get(task, task)} » : {minutes} min non planifiées"
+        f"« {task_label(task, tasks)} » : {minutes} min non planifiées"
         for task, minutes in diff.get("new_unplanned", {}).items()
     ]
     problems += [
-        f"échéance de « {tasks.get(task, task)} » non tenue"
+        f"échéance de « {task_label(task, tasks)} » non tenue"
         for task in diff.get("new_deadline_misses", [])
     ]
     problems += [

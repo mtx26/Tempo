@@ -440,6 +440,12 @@ def test_cancelled_training_is_restored_with_its_content(session: Session) -> No
         ctx(session, later), "update_event", {"activity_id": str(training.id), "restore": True}
     )
     assert not active["ok"] and "seule une activité annulée" in active["error"]
+    whole = run_operation(
+        ctx(session, later),
+        "update_event",
+        {"activity_id": str(training.id), "restore": True, "scope": "series"},
+    )
+    assert not whole["ok"] and "une activité à la fois" in whole["error"]
 
 
 def test_an_activity_starting_now_is_recorded_and_the_past_is_never_planned(
@@ -488,19 +494,22 @@ def test_study_needs_no_availability_and_reports_its_capacity(session: Session) 
 
 
 def test_weekly_goal_is_spread_over_each_week_and_renewed(session: Session) -> None:
-    """« 4 h par semaine » : the goal targets the current week and is spread over it, counts only
-    that week's work, is never completed for good and starts again the next Monday."""
+    """« 4 h par semaine » : every week of the horizon gets its goal, spread over it; the
+    current one counts only its own work, is never completed for good, and the next Monday the
+    following week becomes current."""
     seed(session)
+    set_setting(session, "horizon_days", 14)  # two weeks ahead: future weeks are planned too
     goal = ok(
         session, "create_task", title="Lecture", estimated_minutes=240, per="week", splittable=True
     )["task"]
     assert (goal["per"], goal["target_date"]) == ("week", "2026-12-13")
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    week = blocks(session, task_id=uuid.UUID(goal["id"]), state="planned")
-    planned = sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in week)
-    assert 240 <= planned < 240 + 90  # whole 90-min sessions may overshoot slightly
-    assert len({b.start_at.astimezone(TZ).date() for b in week}) > 1  # spread, not in one go
-    assert all(b.end_at <= at(14, 0) for b in week)
+    planned = blocks(session, task_id=uuid.UUID(goal["id"]), state="planned")
+    for first, last in ((7, 13), (14, 20)):
+        week = [b for b in planned if first <= b.start_at.astimezone(TZ).day <= last]
+        minutes = sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in week)
+        assert 240 <= minutes < 240 + 90, (first, minutes)  # whole sessions may overshoot
+        assert len({b.start_at.astimezone(TZ).date() for b in week}) > 1  # spread over the week
     ok(session, "log_work", now=at(8, 20), task_id=goal["id"], minutes=240)
     task = session.get(StudyTaskRow, uuid.UUID(goal["id"]))
     assert task is not None and not task.archived and remaining_minutes(task) == 0
@@ -826,6 +835,27 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
         assert not again["ok"] and "lieu déjà connu : nimy" in again["error"]
     place = session.get(PlaceRow, "nimy")
     assert place is not None and (place.name, place.latitude) == ("Plaine de Nimy", 50.47)
+
+
+def test_a_place_is_a_duplicate_by_identity_never_by_nearness(session: Session) -> None:
+    """Same coordinates or same MOTIS stop: the known place gets an alias instead. A nearby place
+    (an access stop by the residence) or a namesake stays a place of its own."""
+    seed(session)
+    stop = {"place_id": "arret", "name": "Arrêt", "latitude": 50.6684, "longitude": 4.6123}
+    near = run_operation(ctx(session), "upsert_place", {**stop, "motis_stop_id": "be_1"})
+    assert near["ok"], near  # about 50 m from home: its own place
+    same_stop = run_operation(
+        ctx(session),
+        "upsert_place",
+        {
+            "place_id": "autre",
+            "name": "Autre",
+            "latitude": 50.7,
+            "longitude": 4.7,
+            "motis_stop_id": "be_1",
+        },
+    )
+    assert not same_stop["ok"] and "lieu déjà connu : arret" in same_stop["error"]
 
 
 def test_published_calendar_matches_the_validated_day(session: Session) -> None:

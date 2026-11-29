@@ -297,7 +297,9 @@ class ToolLoopAssistant:
                 if op["ok"] and (entry := CATALOG.get(op["name"])) is not None and entry.mutates:
                     op.pop("summary", None)
                     op["rolled_back"] = True
-            return self._prepare(ctx, text, answer, control, candidates, requests)
+            reply = self._prepare(ctx, text, answer, control, candidates, requests)
+            _supersede(ctx, requests, reply, control)
+            return reply
 
         changed = ctx.changed[initial_changes:]
         # Changes that touch the plan without a re-plan in this turn: re-plan now, so an
@@ -316,9 +318,10 @@ class ToolLoopAssistant:
         if changed:
             answer.status = "completed"
         # Otherwise the most urgent open question ends the answer, one at a time (the next one
-        # as soon as this one is resolved): asked at the first interaction of any conversation.
+        # as soon as this one is resolved), once per conversation: never repeated.
         waiting = pending_question(ctx.session)
-        if waiting is not None and waiting["question"].split("?")[0] not in answer.text:
+        said = [answer.text, *(turn["content"] for turn in history)]
+        if waiting is not None and not any(waiting["question"].split("?")[0] in s for s in said):
             answer.text = f"{answer.text}\n{waiting['question']}".strip()
         return answer
 
@@ -374,17 +377,6 @@ class ToolLoopAssistant:
                         revised = self._suspend(
                             ctx, answer, prepared, draft, text, "Que faut-il corriger ?"
                         )
-                if previous is not None and draft is None:
-                    previous.status, previous.decided_at = "obsolete", ctx.now
-                    audit(
-                        ctx.session,
-                        ctx.actor,
-                        "proposal_obsolete",
-                        "proposal",
-                        str(previous.id),
-                        kind=previous.kind,
-                        superseded_by=revised.draft_id or revised.proposal_id,
-                    )
                 return revised
             return self._propose(ctx, answer, batch)
         except (ValidationError, OpError) as exc:
@@ -675,6 +667,33 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
     if name == "create_event" and entity.get("remote"):
         lines.append(f"Aucun trajet ajouté pour « {label} »")
     return lines
+
+
+def _supersede(
+    ctx: OpContext, requests: dict[str, ProposalRow], reply: AgentReply, control: ToolCall | None
+) -> None:
+    """One request waits per conversation thread: the new or revised one replaces the others,
+    so an earlier request never takes over a new one (a reply that prepares nothing keeps
+    them waiting)."""
+    current = reply.draft_id or reply.proposal_id
+    if current is None:
+        return
+    resumed = (control.arguments.get("draft_id") if control else None) or current
+    for row in requests.values():
+        if str(row.id) == current or row.status != "pending":
+            continue
+        row.status, row.decided_at = "obsolete", ctx.now
+        audit(
+            ctx.session,
+            ctx.actor,
+            "proposal_obsolete",
+            "proposal",
+            str(row.id),
+            kind=row.kind,
+            superseded_by=current,
+        )
+        if str(row.id) != str(resumed):
+            reply.text = f"{reply.text} La demande précédente en attente est abandonnée."
 
 
 def _subject(result: dict[str, Any]) -> tuple[dict[str, Any], str | None]:

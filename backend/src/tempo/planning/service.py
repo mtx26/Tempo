@@ -18,7 +18,7 @@ import math
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, or_, select, text, update
@@ -56,7 +56,12 @@ from tempo.db.store import (
     transport_preferences,
 )
 from tempo.domain.models import TargetKind, exam_status
-from tempo.domain.ops import needs_session, refresh_task_sessions, remaining_minutes
+from tempo.domain.ops import (
+    later_periods,
+    needs_session,
+    refresh_task_sessions,
+    remaining_minutes,
+)
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -70,7 +75,7 @@ from tempo.planning.engine import (
     free_minutes,
     run_planning,
 )
-from tempo.planning.views import last_planned_place, schedule_items
+from tempo.planning.views import last_planned_place, schedule_items, task_label
 from tempo.scheduler.model import (
     STUDY_PREFERENCE_KEYS,
     TRAINING_PREFERENCE_KEYS,
@@ -176,6 +181,26 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
     return Rules(study, windows, blocked)
 
 
+class _Due(NamedTuple):
+    """Study work due: a task, or a later period of a recurring goal (from ``start``)."""
+
+    key: str
+    task: StudyTaskRow
+    minutes: int
+    start: datetime | None
+    last: date | None
+    """Last day it is due on (its target date)."""
+
+
+class _StudyDemands(NamedTuple):
+    demands: list[StudyDemand]
+    task_ids: dict[str, uuid.UUID]
+    spread: dict[str, int]
+    warnings: list[str]
+    periods: list[tuple[uuid.UUID, str, datetime, datetime]]
+    """Later goal periods: task, demand key, start and end (to file the existing blocks)."""
+
+
 @dataclass(frozen=True, slots=True)
 class LoadedInput:
     data: PlanningInput
@@ -239,6 +264,104 @@ def _previous_travel(summary: dict[str, Any]) -> Previous:
         return known.get((origin.id, destination.id, utc(at).isoformat(), outbound))
 
     return lookup
+
+
+def _study_demands(
+    session: Session,
+    now: datetime,
+    horizon_end: datetime,
+    tz: ZoneInfo,
+    held_minutes: dict[str, int],
+    declined: set[str],
+    tomorrow: datetime,
+) -> _StudyDemands:
+    # Study demands: the work due within the horizon, each later period of a recurring goal
+    # from its start. Work due after the horizon plans its share now: proportional to the
+    # study capacity of the horizon, and at least what the known capacity after it cannot
+    # absorb, taken in order (earliest first, with the classes and fixed events known).
+    task_ids: dict[str, uuid.UUID] = {}
+    demands: list[StudyDemand] = []
+    spread: dict[str, int] = {}
+    warnings: list[str] = []
+    last_day = (horizon_end - timedelta(minutes=1)).astimezone(tz).date()
+    due: list[_Due] = []
+    for task in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False))):
+        if needs_session(task):
+            continue
+        task_ids[str(task.id)] = task.id
+        remaining = max(0, (remaining_minutes(task) or 0) - held_minutes.get(str(task.id), 0))
+        if remaining:
+            due.append(_Due(str(task.id), task, remaining, None, task.target_date))
+        for start, last_of in later_periods(task, now, horizon_end, tz):
+            key = f"{task.id}@{start.date().isoformat()}"
+            task_ids[key] = task.id
+            due.append(_Due(key, task, task.effort_minutes or 0, start, last_of))
+    far = sorted(
+        (d for d in due if d.last is not None and d.last > last_day),
+        key=lambda d: d.last or date.max,
+    )
+    if far:
+        last = end_of_day(max(d.last or last_day for d in far), tz)
+        far_rules = load_rules(session, now, last, tz)
+        known = [Interval(c.start, c.end) for c in attended_classes(session, now, last)] + [
+            Interval(a.earliest_start_at, a.latest_end_at)
+            for a in session.scalars(
+                select(ActivityRow).where(
+                    ActivityRow.status == "active",
+                    ActivityRow.scheduling == "fixed",
+                    ActivityRow.latest_end_at > now,
+                    ActivityRow.earliest_start_at < last,
+                )
+            )
+        ]
+        needed, planned_now = 0, 0
+        for item in far:
+            since = item.start or now
+            deadline = end_of_day(item.last or last_day, tz)
+            within = free_minutes(far_rules.study, known, horizon_end, since)
+            total = free_minutes(far_rules.study, known, deadline, since)
+            needed += item.minutes
+            if needed > total:
+                warnings.append(
+                    f"« {item.task.subject} » : avec les échéances plus proches, {needed} min "
+                    f"à faire pour {total} min d'étude disponibles d'ici le "
+                    f"{(item.last or last_day).isoformat()} : la répartition régulière "
+                    "ne suffit plus, à revoir avec l'utilisateur"
+                )
+            proportional = item.minutes if total <= 0 else item.minutes * within / total
+            unabsorbed = (
+                needed - free_minutes(far_rules.study, known, deadline, horizon_end) - planned_now
+            )
+            share = math.ceil(max(proportional, unabsorbed, 15) / 15) * 15
+            # A later period with no study time left in the horizon waits for the next one.
+            spread[item.key] = 0 if item.start and within <= 0 else min(item.minutes, share)
+            planned_now += spread[item.key]
+    for item in due:
+        target = None if item.last is None else end_of_day(item.last, tz)
+        minutes = item.minutes
+        if item.key in spread:
+            target, minutes = horizon_end, spread[item.key]
+        if minutes <= 0:
+            continue
+        declined_task = f"task:{item.task.id}" in declined
+        demands.append(
+            StudyDemand(
+                item.key,
+                item.task.subject,
+                minutes,
+                target,
+                item.task.target_kind,
+                priority=item.task.priority,
+                not_before=item.start or (tomorrow if declined_task else None),
+                completed_minutes=0 if item.start else item.task.completed_minutes,
+            )
+        )
+    periods = [
+        (d.task.id, d.key, d.start, end_of_day(d.last, tz))
+        for d in due
+        if d.start is not None and d.last is not None
+    ]
+    return _StudyDemands(demands, task_ids, spread, warnings, periods)
 
 
 def build_input(
@@ -418,95 +541,38 @@ def build_input(
         ):
             expired[str(task.id)] = expired.get(str(task.id), 0) + act.duration_minutes
 
-    # Study demands: full remaining work within the horizon. A deadline beyond it plans its
-    # share now: proportional to the study capacity of the horizon, and at least what the
-    # known capacity after the horizon cannot absorb, deadlines taken in order (earliest
-    # deadline first, with the classes and fixed events known until then).
-    task_ids: dict[str, uuid.UUID] = {}
-    demands: list[StudyDemand] = []
-    spread: dict[str, int] = {}
-    warnings: list[str] = []
-    last_day = (horizon_end - timedelta(minutes=1)).astimezone(tz).date()
-    open_tasks = [
-        t
-        for t in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False)))
-        if remaining_minutes(t) and not needs_session(t)
-    ]
-    far = sorted(
-        (t for t in open_tasks if t.target_date is not None and t.target_date > last_day),
-        key=lambda t: t.target_date or date.max,
+    study = _study_demands(session, now, horizon_end, tz, held_minutes, declined, tomorrow)
+    demands, task_ids, spread, warnings = (
+        study.demands,
+        study.task_ids,
+        study.spread,
+        study.warnings,
     )
-    if far:
-        last = end_of_day(max(t.target_date or last_day for t in far), tz)
-        far_rules = load_rules(session, now, last, tz)
-        known = [Interval(c.start, c.end) for c in attended_classes(session, now, last)] + [
-            Interval(a.earliest_start_at, a.latest_end_at)
-            for a in session.scalars(
-                select(ActivityRow).where(
-                    ActivityRow.status == "active",
-                    ActivityRow.scheduling == "fixed",
-                    ActivityRow.latest_end_at > now,
-                    ActivityRow.earliest_start_at < last,
-                )
-            )
-        ]
-        within = free_minutes(far_rules.study, known, horizon_end, now)
-        needed, planned_now = 0, 0
-        for task in far:
-            remaining = max(0, (remaining_minutes(task) or 0) - held_minutes.get(str(task.id), 0))
-            deadline = end_of_day(task.target_date or last_day, tz)
-            total = free_minutes(far_rules.study, known, deadline, now)
-            needed += remaining
-            if needed > total:
-                warnings.append(
-                    f"« {task.subject} » : avec les échéances plus proches, {needed} min à "
-                    f"faire pour {total} min d'étude disponibles d'ici le "
-                    f"{(task.target_date or last_day).isoformat()} : la répartition régulière "
-                    "ne suffit plus, à revoir avec l'utilisateur"
-                )
-            proportional = remaining if total <= 0 else remaining * within / total
-            unabsorbed = (
-                needed - free_minutes(far_rules.study, known, deadline, horizon_end) - planned_now
-            )
-            share = math.ceil(max(proportional, unabsorbed, 15) / 15) * 15
-            spread[str(task.id)] = min(remaining, share)
-            planned_now += spread[str(task.id)]
-    for task in open_tasks:
-        remaining = max(0, (remaining_minutes(task) or 0) - held_minutes.get(str(task.id), 0))
-        task_ids[str(task.id)] = task.id
-        target: datetime | None = None
-        minutes = remaining
-        if str(task.id) in spread:
-            target, minutes = horizon_end, spread[str(task.id)]
-        elif task.target_date is not None:
-            target = end_of_day(task.target_date, tz)
-        not_before = tomorrow if f"task:{task.id}" in declined else None
-        demands.append(
-            StudyDemand(
-                str(task.id),
-                task.subject,
-                minutes,
-                target,
-                task.target_kind,
-                priority=task.priority,
-                not_before=not_before,
-                completed_minutes=task.completed_minutes,
-            )
-        )
     subjects = {d.task_id: d.subject for d in demands}
+
+    def key_of(block: StudyBlockRow) -> str:
+        """The demand a planned block serves: its task, or the goal period it lies in."""
+        return next(
+            (
+                key
+                for task, key, start, end in study.periods
+                if task == block.task_id and start <= block.start_at < end
+            ),
+            str(block.task_id),
+        )
 
     def blocks_of(rows_: Any, *, locked: bool) -> list[PlannedBlock]:
         return [
             PlannedBlock(
-                str(b.task_id),
-                subjects[str(b.task_id)],
+                key,
+                subjects[key],
                 b.start_at,
                 b.end_at,
                 locked=locked,
                 ref=f"block:{b.id}",
             )
             for b in rows_
-            if str(b.task_id) in subjects
+            if (key := key_of(b)) in subjects
         ]
 
     locked_blocks = blocks_of(
@@ -1176,7 +1242,7 @@ def replan(
                 session,
                 "deadline",
                 "Échéance non couverte par le planning" + (" (stricte)" if strict else ""),
-                f"« {subjects.get(task, task)} » : {minutes} min restent non couvertes avant "
+                f"« {task_label(task, subjects)} » : {minutes} min restent non couvertes avant "
                 "l'échéance dans ce calcul. Demandez les alternatives à Tempo.",
                 f"deadline:{task}",
             )

@@ -137,7 +137,11 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             tasks = await client.tasks()
             assert [t["id"] for t in tasks] == [task["id"]]
             assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["hard_deadline"] is False
-            start = datetime.now(UTC) + timedelta(days=2)
+            # 14:00 in two days, whatever the time the test runs: the evening at home declared
+            # below then begins the same day, after the concert.
+            brussels = ZoneInfo("Europe/Brussels")
+            day = datetime.now(brussels).date() + timedelta(days=2)
+            start = datetime(day.year, day.month, day.day, 14, tzinfo=brussels)
             concert = await op(
                 "create_event",
                 {

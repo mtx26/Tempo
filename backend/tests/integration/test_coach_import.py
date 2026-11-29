@@ -45,7 +45,9 @@ def import_plan(
     sessions: sessionmaker[Session], data: bytes, origin: str, today: date = TODAY
 ) -> object:
     with sessions() as s:
-        report = apply_weekly_plan(s, parse_plan_docx(data), tz=TZ, today=today, origin=origin)
+        report = apply_weekly_plan(
+            s, parse_plan_docx(data, today), tz=TZ, today=today, origin=origin
+        )
         s.commit()
         return report
 

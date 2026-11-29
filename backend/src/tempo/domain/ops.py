@@ -141,6 +141,21 @@ def current_period(period: str, now: datetime, tz: ZoneInfo) -> tuple[datetime, 
     return local_midnight(first, tz), last
 
 
+def later_periods(
+    task: StudyTaskRow, now: datetime, until: datetime, tz: ZoneInfo
+) -> list[tuple[datetime, date]]:
+    """Start and last day of a recurring goal's periods after the current one that begin
+    before ``until``: each is due again in full."""
+    periods: list[tuple[datetime, date]] = []
+    if task.period is None or not task.effort_minutes:
+        return periods
+    last = current_period(task.period, now, tz)[1]
+    while (start := end_of_day(last, tz)) < until:
+        start, last = current_period(task.period, start, tz)
+        periods.append((start, last))
+    return periods
+
+
 def renew_period(session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo) -> None:
     """A recurring goal targets its current period and counts only the work done in it."""
     if task.period is not None:

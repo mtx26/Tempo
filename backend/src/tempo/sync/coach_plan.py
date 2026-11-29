@@ -27,6 +27,7 @@ from typing import Any
 from docx import Document
 from docx.table import Table
 
+from tempo.ai.text_parser import resolve_day
 from tempo.text import plain as _plain
 
 MAX_DOCX_BYTES = 2_000_000
@@ -58,7 +59,7 @@ _QUOTES = str.maketrans(
 )
 _WEEK = re.compile(
     r"(?<!\d)(?P<d1>\d{1,2})(?:[/.](?P<m1>\d{1,2}))?(?:[/.](?P<y1>\d{4}))?"
-    r"\s+au\s+(?P<d2>\d{1,2})[/.](?P<m2>\d{1,2})[/.](?P<y2>\d{4})"
+    r"\s+au\s+(?P<d2>\d{1,2})[/.](?P<m2>\d{1,2})(?:[/.](?P<y2>\d{4}))?"
 )
 
 
@@ -121,14 +122,23 @@ def _check_archive(data: bytes) -> None:
         raise PlanFormatError("attachment is not a .docx file") from exc
 
 
-def _week(texts: list[str]) -> date | None:
-    """Monday of the "<d>[/<m>[/<yyyy>]] au <d>/<m>/<yyyy>" range: six days before its end date,
-    whatever month or year the week starts in. None when no range is found or the range is
-    not Monday..Sunday: the week is then asked to the user."""
+def _week(texts: list[str], today: date) -> date | None:
+    """Monday of the "<d>[/<m>[/<yyyy>]] au <d>/<m>[/<yyyy>]" range: six days before its end
+    date, whatever month or year the week starts in; without a year, the next such date (as
+    for e-mails). None when no range is found or it is not Monday..Sunday: the week is then
+    asked to the user."""
     for text in texts:
         if (match := _WEEK.search(_plain(text))) is None:
             continue
-        monday = date(int(match["y2"]), int(match["m2"]), int(match["d2"])) - timedelta(days=6)
+        day, month = int(match["d2"]), int(match["m2"])
+        end = (
+            date(int(match["y2"]), month, day)
+            if match["y2"]
+            else resolve_day(f"{day}/{month}", today)
+        )
+        if end is None:
+            return None
+        monday = end - timedelta(days=6)
         start = (
             int(match["d1"]),
             int(match["m1"] or monday.month),
@@ -161,7 +171,7 @@ def _duration(entries: list[tuple[str, str]], theme: str) -> int | None:
     return None
 
 
-def parse_plan_docx(data: bytes) -> WeeklyPlan:
+def parse_plan_docx(data: bytes, today: date) -> WeeklyPlan:
     """Parse a coach plan; ANY malformed content raises ``PlanFormatError`` (reported to the
     user as unreadable, never a crash that would silently drop the e-mail)."""
     _check_archive(data)
@@ -170,7 +180,7 @@ def parse_plan_docx(data: bytes) -> WeeklyPlan:
     except Exception as exc:  # python-docx raises several types for corrupt files
         raise PlanFormatError("unreadable .docx") from exc
     try:
-        return _parse_document(document)
+        return _parse_document(document, today)
     except PlanFormatError:
         raise
     except (ValueError, IndexError, KeyError, AttributeError, TypeError) as exc:
@@ -185,13 +195,13 @@ def _rows(table: Table) -> list[list[str]]:
     return [[cell.text for cell in row.cells][:MAX_COLUMNS] for row in rows]
 
 
-def _parse_document(document: Any) -> WeeklyPlan:
+def _parse_document(document: Any, today: date) -> WeeklyPlan:
     tables = list(document.tables)[:MAX_TABLES]
     grids = [_rows(table) for table in tables]
     texts = [p.text for p in document.paragraphs[:MAX_PARAGRAPHS]]
     for grid in grids:
         texts += [cell for row in grid for cell in row]
-    monday = _week(texts)
+    monday = _week(texts, today)
     for grid in grids:
         rows = _day_rows(grid)
         if not rows:

@@ -15,6 +15,7 @@ from tempo.db.models import (
     ActivityRow,
     NotificationRow,
     PhonePositionRow,
+    PlaceRow,
     ProposalRow,
     RecurrenceExceptionRow,
     ReminderRow,
@@ -25,6 +26,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, propose, set_setting
 from tempo.planning.service import replan
+from tempo.transport.motis import AddressMatch
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tests.integration.test_planning_service import NOW, TZ, at, seed
@@ -687,6 +689,78 @@ class _NoCommit:
         return getattr(self._session, name)
 
 
+class GeocodingRouting(FakeRouting):
+    """Fake routing with a local geocoder knowing a few names."""
+
+    def __init__(self, names: dict[str, Coordinates]) -> None:
+        super().__init__()
+        self.names = names
+
+    def geocode(self, text: str, *, near: Coordinates | None = None) -> list[AddressMatch]:
+        return [AddressMatch(n, c, "PLACE") for n, c in self.names.items() if text in n]
+
+
+def test_journey_search_needs_no_saved_place(session: Session) -> None:
+    """Any address, place name or coordinates is searched as given, changing nothing; the origin
+    defaults to where the user will be (planned, or the fresh phone position for now)."""
+    seed(session)
+    town = Coordinates(50.31, 4.11)
+    context = OpContext(
+        session=session,
+        now=NOW,
+        tz=TZ,
+        actor="t",
+        routing=GeocodingRouting({"Erquelinnes": town, "Erquelinnes Gare": town}),
+    )
+    places = {p.id for p in session.scalars(select(PlaceRow))}
+    found = run_operation(
+        context,
+        "search_journey",
+        {"destination": "Erquelinnes", "arrive_before": "2026-12-10T14:30"},
+    )
+    assert found["ok"], found
+    journey = found["result"]
+    assert (journey["status"], journey["to"]) == ("ok", "Erquelinnes")
+    assert journey["from"] == "Campus"  # planned: after Wednesday's class on campus
+    assert datetime.fromisoformat(journey["best"]["arrival"]) <= at(10, 14, 30)
+    for origin in ("50.85, 4.35", "Auditoire A.1", "place:campus"):
+        alias = run_operation(
+            context,
+            "search_journey",
+            {"origin": origin, "destination": "Erquelinnes", "arrive_before": "2026-12-10T14:30"},
+        )
+        assert alias["ok"] and alias["result"]["status"] == "ok", (origin, alias)
+    unknown = run_operation(
+        context,
+        "search_journey",
+        {"destination": "Nulle part", "arrive_before": "2026-12-10T14:30"},
+    )
+    assert unknown["ok"] and unknown["result"]["status"] == "place_unknown"
+    assert {p.id for p in session.scalars(select(PlaceRow))} == places  # nothing saved
+    assert not context.changed
+
+
+def test_planned_origin_is_where_the_user_is_when_the_journey_leaves(session: Session) -> None:
+    """The planned position changes during the search window (class on campus until noon, home
+    from 13:00): the journey leaving at about 14:00 starts from home, not from the campus."""
+    seed(session)
+    home: dict[str, Any] = {
+        "place_id": "home",
+        "start": at(9, 13).isoformat(),
+        "end": at(9, 20).isoformat(),
+    }
+    ok(session, "set_planned_location", **home)
+    found = ok(
+        session,
+        "search_journey",
+        destination="place:club",
+        arrive_before=at(9, 14, 30).isoformat(),
+        window_minutes=180,  # from 11:30, during the class
+    )
+    leaves = datetime.fromisoformat(found["best"]["departure"])
+    assert leaves >= at(9, 13) and found["from"] == "Kot", found
+
+
 def test_journey_search_modes_and_errors(session: Session) -> None:
     """B09 (fake routing; the real MOTIS is covered in test_assistant_live_motis)."""
     seed(session)
@@ -1132,13 +1206,14 @@ def test_direct_journey_between_two_activities_without_going_home(session: Sessi
         depart_after="2026-12-08T19:30",
     )
     assert nowhere["status"] == "place_unknown" and "pas de lieu" in nowhere["detail"]
-    assert "invalide" in err(
+    bare = ok(  # a place id without its prefix is still the saved place
         session,
         "search_journey",
         origin="home",
         destination="place:club",
         depart_after="2026-12-08T10:00",
     )
+    assert (bare["status"], bare["from"]) == ("ok", "Kot")
 
 
 def test_wide_window_and_more_alternatives(session: Session) -> None:
