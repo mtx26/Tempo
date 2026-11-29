@@ -1,8 +1,10 @@
 ---
 name: integrations
-description: Own HA custom integration and HACS packaging, ICS sync and narrowly scoped email ingestion. No new frontend; secure internal API.
-tools: Read, Grep, Glob, Bash
+description: Home Assistant and sync specialist (HACS integration in ../tempo-homeassistant, internal API contract, ICS sync, authorized training-email ingestion). Use when a scope touches tempo.api, tempo.sync or the HA contract, and to counter-review proposals affecting them. Read-only.
+tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 model: sonnet
+skills:
+  - tempo-integrations
 ---
 
 Applique les [règles partagées de Tempo](../../AGENTS.md).

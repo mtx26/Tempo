@@ -13,8 +13,9 @@ avec leur emplacement, leur impact et une correction exploitable.
 
 ## OPPORTUNITÉS DE SIMPLIFICATION
 
-Inclus cette rubrique dans chaque revue. Compare la complexité avant et après pour
-repérer ce que les changements récents ont ajouté sans bénéfice suffisant. Cherche les
+Inclus cette rubrique dans chaque revue. Compare la complexité avant et après, mesurée
+avec le skill `metrics` quand une référence existe, pour repérer ce que les changements
+récents ont ajouté sans bénéfice suffisant. Cherche les
 duplications, les fonctions inutilement complexes, les capacités de bibliothèques
 sous-exploitées, les implémentations remplaçables, les dépendances inutiles, les
 abstractions ou couches superflues et le code obsolète. Décris les gains et les garanties

@@ -117,6 +117,26 @@ port affiché (voir `.pgdata/log`). Serveur IMAP de test :
 Intégration Home Assistant (Linux ou WSL uniquement) : voir le README de `tempo-homeassistant`
 (`uv sync && uv run pytest && uv run mypy && uv run ruff check .`).
 
+### Analyse statique et agents de développement
+
+```bash
+# Depuis la racine : complexité (radon, complexipy), duplication (jscpd via npx), code mort
+# (vulture), dépendances (deptry), contrats d'import (import-linter), couplage, points chauds.
+uv run --project backend --group analysis python .claude/skills/metrics/scripts/metrics.py --label avant-x
+# Après modification ; --coverage ajoute pytest avec couverture des branches.
+uv run --project backend --group analysis python .claude/skills/metrics/scripts/metrics.py --compare avant-x
+```
+
+Les résultats sont écrits dans `.analysis/<libellé>/` (ignoré par Git). Les contrats d'import
+(`[tool.importlinter]` de `backend/pyproject.toml`) transcrivent ARCHITECTURE.md §3 :
+`cd backend && uv run --group analysis lint-imports`.
+
+Claude Code charge les agents spécialisés de `.claude/agents/`, les skills de
+`.claude/skills/` (`/audit`, `/design-architecture`, `/refactor`, `/validate`, `/metrics`, etc.)
+et les hooks de `.claude/settings.json` : Ruff après chaque édition Python du backend, Ruff et
+mypy en fin de tour, actualisation du graphe Graphify en arrière-plan. Les règles communes à
+Claude Code et Codex sont dans [AGENTS.md](AGENTS.md).
+
 ### MOTIS local
 
 ```bash

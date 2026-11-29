@@ -102,11 +102,20 @@ Vérifie notamment :
 
 Justifie tout ajout de complexité par un bénéfice démontrable.
 
+Mesure les composants concernés avec le skill `metrics` : référence avant la modification, comparaison après.
+
 Utilise les skills `review`, `simplify` et `code-simplifier`, lorsqu'ils sont disponibles et pertinents, pour examiner les changements significatifs et l'ensemble du code concerné.
 
 Ne limite pas leur analyse au diff Git.
 
 Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la lisibilité, les tests utiles et les protections indépendantes quel que soit le bilan de lignes.
+
+## Refactorisation
+
+- Une refactorisation préserve le comportement observable : réponses du catalogue et de l'API, données persistées, règles métier, plans produits, cas d'échec et messages. Un changement de comportement est une demande distincte, approuvée explicitement et livrée séparément.
+- Avant de modifier, inventorie les règles métier touchées avec leur source (spécification, demande, test ou code seul) et fixe le comportement actuel par des tests de caractérisation qui passent sur le code existant.
+- Procède par étapes réversibles. Chaque étape est validée (skill `validate`) et revue de manière indépendante avant la suivante.
+- Les contrats d'import de `backend/pyproject.toml` transcrivent ARCHITECTURE.md §3. Modifie-les uniquement avec cette section.
 
 ## Références et périmètre
 
@@ -137,6 +146,7 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 - Pour une modification de l'intégration dans `../tempo-homeassistant`, exécute pytest, mypy strict et Ruff sous Linux ou WSL.
 - Pour une modification d'instructions ou de documentation, vérifie le contenu, les chemins, les liens et les formats ou mécanismes de chargement concernés. Lors d'une revue, lance les vérifications qui éclairent les constats.
 - Pour une refactorisation, vérifie que les comportements attendus, les contrats et les garanties restent équivalents, y compris les cas d'échec.
+- Le skill `validate` exécute ces contrôles selon la portée et en rapporte le statut. Sous Claude Code, les hooks de `.claude/settings.json` signalent Ruff après chaque édition Python du backend et rejouent Ruff et mypy en fin de tour ; ils ne remplacent pas pytest.
 - Rapporte les contrôles exécutés, ignorés, indisponibles ou en échec. Résous les échecs des contrôles requis avant de déclarer le travail validé.
 
 ## Git, sécurité et déploiement
@@ -147,10 +157,19 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 ## Chargement des instructions et des skills
 
 - `AGENTS.md` est la référence commune. Codex le charge comme instructions de dépôt. Claude Code le charge via l'import du [`CLAUDE.md`](CLAUDE.md) racine.
-- Les huit procédures de référence sont dans `.claude/skills/`. Chaque `SKILL.md` dans `.agents/skills/` expose les mêmes métadonnées à Codex et pointe vers la procédure à lire.
-- Modifie la procédure à un seul endroit et synchronise les métadonnées si elles évoluent. Depuis un sous-dossier, résous les liens à partir du fichier qui les contient.
+- Les procédures de référence (skills) sont dans `.claude/skills/`. `.agents/skills/` expose les mêmes fichiers à Codex : jonction vers `.claude/skills/` dans l'arbre de travail, copie identique suivie par Git. Ajoute un nouveau skill aux deux chemins dans le même commit.
+- Modifie une procédure à un seul endroit. Depuis un sous-dossier, résous les liens à partir du fichier qui les contient.
 - Utilise les skills complémentaires installés lorsqu'ils apportent une aide pertinente. Ne duplique pas leurs instructions dans les procédures propres à Tempo.
 - Après un changement de chargement, vérifie la découverte et les instructions avec les clients concernés depuis la racine et un sous-dossier. Consulte la configuration des hooks en vigueur et distingue ce contrôle de la validation syntaxique.
+
+## Agents spécialisés et orchestration
+
+- Les rôles sont définis dans `.claude/agents/` : responsabilités, outils, modèle et conditions d'intervention. Claude Code les charge comme sous-agents. Sous Codex, lis le fichier du rôle et applique-le comme consigne quand tu délègues ou endosses ce rôle.
+- Les skills `audit`, `design-architecture`, `refactor`, `validate` et `metrics` orchestrent ces rôles. Lance un audit, une conception ou une refactorisation multi-agents uniquement à la demande de l'utilisateur, et proportionne le nombre d'agents à la portée.
+- L'agent principal cadre la demande, délègue, vérifie lui-même dans les sources les constats qui fondent une recommandation et rédige seul la synthèse. Un sous-agent ne voit pas la conversation : transmets-lui le périmètre, les critères et les chemins utiles.
+- Lance en parallèle, dans un seul message, les analyses indépendantes sans leur communiquer les conclusions des autres. Soumets ensuite chaque proposition significative à un agent chargé de la réfuter. Rapporte un désaccord non résolu avec les deux positions au lieu de le moyenner.
+- Les agents d'analyse restent en lecture seule. Seuls `refactorer` (code applicatif, étape approuvée) et `tester` (arborescences de tests) modifient des fichiers.
+- Format des constats d'un agent : emplacement (`fichier:ligne`), preuve (commande, mesure, extrait, ou source externe avec version), statut `vérifié` ou `supposé`, impact, proposition et garanties à préserver. Termine par les points non vérifiés et les questions destinées à l'utilisateur.
 
 ## Graphify
 

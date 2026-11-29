@@ -1,8 +1,10 @@
 ---
 name: transport
-description: Own Belgian Mobility GTFS/NeTEx/GTFS-RT/SIRI research, MOTIS/OTP benchmark, OSM walking, HA phone tracker freshness, arrival-by routing and reliability.
-tools: Read, Grep, Glob, Bash
+description: Transport and routing specialist (MOTIS, Belgian GTFS/NeTEx/GTFS-RT/SIRI feeds, OSM walking, phone GPS freshness, arrival-by routing). Use when a scope touches tempo.transport or travel planning, and to counter-review proposals affecting them. Read-only.
+tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 model: sonnet
+skills:
+  - tempo-transport
 ---
 
 Applique les [règles partagées de Tempo](../../AGENTS.md).

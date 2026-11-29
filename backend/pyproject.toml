@@ -34,6 +34,15 @@ dev = [
     "types-protobuf>=7.35.1.20261122",
     "types-python-dateutil>=2.9.0.20261122",
 ]
+# Static analysis for audits and refactorings (not installed by default):
+#   uv run --group analysis python ../.claude/skills/metrics/scripts/metrics.py
+analysis = [
+    "complexipy>=9.0",
+    "deptry>=0.25",
+    "import-linter>=2.17",
+    "radon>=6.0.1",
+    "vulture>=2.16",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -66,3 +75,57 @@ mypy_path = "src"
 [[tool.mypy.overrides]]
 module = ["recurring_ical_events"]
 ignore_missing_imports = true
+
+# Dependency hygiene (declared vs imported); run inside the project environment.
+[tool.deptry]
+known_first_party = ["tempo"]
+
+[tool.deptry.per_rule_ignores]
+DEP001 = ["pgserver"]  # scripts/dev_postgres.py runs with `uv run --with pgserver`
+# Loaded at runtime, never imported: SQLAlchemy driver (postgresql+psycopg) and zoneinfo data.
+DEP002 = ["psycopg", "tzdata"]
+
+[tool.vulture]
+paths = ["src"]
+min_confidence = 60
+# Entry points reached through registration, not calls: catalog operations, FastAPI routes,
+# Pydantic hooks and configuration.
+ignore_decorators = ["@operation", "@app.*", "@router.*", "@*_validator"]
+ignore_names = ["model_config"]
+exclude = ["*/alembic/versions/*"]
+
+# Import contracts transcribing ARCHITECTURE.md §3 ("Dépendances en couches, sans cycle
+# entre modules"). They encode documented rules only; a broken contract is an audit finding.
+[tool.importlinter]
+root_package = "tempo"
+
+[[tool.importlinter.contracts]]
+name = "Pas de cycle entre les paquets de tempo"
+type = "acyclic_siblings"
+ancestors = ["tempo"]
+# domain/ops sits above db while domain/models sits below it (checked by the layers contract).
+ignore_imports = ["tempo.domain.ops -> tempo.db.**"]
+
+[[tool.importlinter.contracts]]
+name = "const n'a aucune dépendance interne"
+type = "forbidden"
+source_modules = ["tempo.const"]
+forbidden_modules = [
+    "tempo.ai", "tempo.api", "tempo.assistant", "tempo.config", "tempo.db", "tempo.domain",
+    "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text",
+    "tempo.timeutil", "tempo.transport", "tempo.worker",
+]
+
+[[tool.importlinter.contracts]]
+name = "transport ne dépend que de timeutil (et des modules de base const, logs)"
+type = "forbidden"
+source_modules = ["tempo.transport"]
+forbidden_modules = [
+    "tempo.ai", "tempo.api", "tempo.assistant", "tempo.config", "tempo.db", "tempo.domain",
+    "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text", "tempo.worker",
+]
+
+[[tool.importlinter.contracts]]
+name = "domain.ops au-dessus de db, db au-dessus de domain.models"
+type = "layers"
+layers = ["tempo.domain.ops", "tempo.db", "tempo.domain.models"]

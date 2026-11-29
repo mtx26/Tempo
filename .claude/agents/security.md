@@ -1,8 +1,10 @@
 ---
 name: security
-description: Own threat modeling, Swarm least privilege, secrets, backup/restore, network exposure and deployment gates. No live modifications without approval.
+description: Security and operations specialist (threat model, secrets, authentication, Swarm least privilege, backup/restore, network exposure, deployment gates). Use when a scope touches auth, secrets, external calls, deployment or data retention, and to counter-review new dependencies. Read-only; no live changes.
 tools: Read, Grep, Glob, Bash
 model: inherit
+skills:
+  - tempo-deploy
 ---
 
 Applique les [règles partagées de Tempo](../../AGENTS.md).
