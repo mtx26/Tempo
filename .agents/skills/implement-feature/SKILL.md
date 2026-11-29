@@ -1,21 +1,22 @@
 ---
 name: implement-feature
-description: Implement one approved Tempo feature end-to-end. Inspect context, define acceptance criteria, write tests first when practical, implement, run checks, update ARCHITECTURE.md / README.md.
+description: Implement an approved Tempo feature end-to-end. Reuse existing mechanisms, simplify architecture, avoid unauthorized decisions, preserve contracts, test and document changes.
 ---
 
 # implement-feature
 
 Applique les [règles de Tempo](../../../AGENTS.md) pour livrer la fonctionnalité approuvée.
 
-1. Établis les critères d'acceptation à partir du comportement observable et des contrats.
-   Repère les points d'entrée existants et la couverture qui protège leurs appelants.
-2. Avant d'écrire du code, inventorie les mécanismes réutilisables et les dépendances
-   installées. Vérifie leurs capacités natives et cherche une bibliothèque spécialisée
-   adaptée. Compare la réutilisation, l'extension et le remplacement. Estime le bilan
-   de code et de complexité, migration et exploitation comprises.
-3. Utilise la bibliothèque adaptée pour tout comportement qu'elle couvre. Implémente le
-   strict nécessaire pour le besoin restant. Lorsque le remplacement est vérifié, retire
-   l'ancien chemin devenu inutile et ses appels. Maintiens les contrats et la compatibilité
-   avec les données existantes.
-4. Vérifie les critères d'acceptation via les points d'entrée habituels et applique les
-   contrôles et mises à jour documentaires pertinents prévus dans les règles de Tempo.
+1. Définis les critères d'acceptation, les contrats et les points d'entrée concernés. Identifie les décisions fonctionnelles non définies et demande leur validation avant de les implémenter.
+
+2. Analyse l'ensemble du code concerné, pas uniquement le diff Git. Identifie les mécanismes réutilisables, les responsabilités redondantes et les décisions existantes non justifiées. Vérifie les capacités natives des dépendances et les solutions open source pertinentes.
+
+3. Compare la réutilisation, le remplacement, la simplification et la réécriture de l'existant. Remets en question la nécessité de chaque nouvelle classe, fonction, abstraction, constante ou état. Choisis l'implémentation la plus simple répondant exactement au besoin.
+
+4. Implémente uniquement le nécessaire. Supprime les mécanismes remplacés. N'introduis aucune règle métier, restriction, valeur par défaut ou fonctionnalité supplémentaire sans autorisation.
+
+5. Utilise les skills `review`, `simplify` et `code-simplifier`, lorsqu'ils sont disponibles et pertinents, pour simplifier l'ensemble du code concerné. Préserve les fonctionnalités approuvées, les contrats, les performances et les garanties métier.
+
+6. Vérifie les critères d'acceptation, exécute les contrôles requis et actualise la documentation conformément aux règles de Tempo.
+
+7. Présente le bilan des mécanismes réutilisés, supprimés, réécrits et ajoutés, de la complexité avant/après, des décisions prises sans instruction explicite et des limitations restantes.
