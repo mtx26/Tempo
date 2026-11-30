@@ -2006,7 +2006,10 @@ autorisation de déploiement Swarm.
   d'itinéraire de 660 caractères. Le scénario compte 76 puis 212 profils de 292 itinéraires.
   - Format : 0,82 Mio de JSON par profil, contre 1,39 Mio au format initial (−41 %). Une fois
     compressé, 310 Kio, contre 388 Kio (−20 %). Les identifiants synthétiques sont aléatoires
-    et ne se compressent pas : ils pèsent environ 190 Kio par profil.
+    et ne se compressent pas : ils pèsent environ 190 Kio par profil. Sur trois profils réels
+    de MOTIS Bruxelles (02/12/2026, lieux publics) : JSON 3,05 Mio contre 4,86 Mio (−37 %),
+    stocké 0,81 Mio contre 1,15 Mio (−30 %), et les 1 121 itinéraires relus se publient à
+    l'identique ; `test_motis_live.py` passe sur ce graphe (intégration de l'étape 4).
   - Lecture de tous les profils en une requête, puis reconstruction des trajets :
 
     | Profils | Requête et JSON | Trajets | Mémoire gardée | Pic du processus |
