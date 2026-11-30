@@ -11,7 +11,8 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   locked ones included; history (done sessions, work log) is kept;
 - recurrence: RRULE series (python-dateutil) materialised as activity rows on a bounded
   horizon, wall-clock times in the series' timezone (DST-safe); exceptions keep the original
-  occurrence key; editing one occurrence, the following ones or the whole series.
+  occurrence key; editing one occurrence, the following ones or the whole series (a series
+  replaced from one occurrence keeps the bounds of its rule).
 """
 
 import uuid
@@ -426,6 +427,19 @@ def expand_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
     return created
 
 
+def expand_all_series(session: Session, now: datetime) -> int:
+    """Worker: keep recurring events materialised on the rolling horizon."""
+    created = 0
+    for series in session.scalars(
+        select(RecurrenceSeriesRow).where(RecurrenceSeriesRow.ended_at.is_(None))
+    ):
+        try:
+            created += expand_series(session, series, now)
+        except DomainError:
+            continue  # an invalid stored rule never blocks the other series
+    return created
+
+
 def create_series(
     session: Session,
     *,
@@ -487,6 +501,26 @@ def edit_occurrence(
     )
     if cancel:
         row.status = "cancelled"
+
+
+def continuation_rule(series: RecurrenceSeriesRow, from_key: str) -> str:
+    """Rule of the series that replaces ``series`` from occurrence ``from_key`` (moved, or
+    "this and following"): same bounds, UNTIL unchanged, COUNT reduced by the occurrences
+    before ``from_key``. ``from_key`` is always a materialised occurrence of ``series``, so at
+    least one occurrence is left; only the occurrences before it are enumerated."""
+    parts = series.rrule.split(";")
+    count = next((int(p[6:]) for p in parts if p.upper().startswith("COUNT=")), None)
+    if count is None:
+        return series.rrule
+    tz = ZoneInfo(series.timezone)
+    first = datetime.fromisoformat(from_key).replace(tzinfo=tz)
+    before = 0
+    for local in _recurrence_rule(series.rrule, series.dtstart.astimezone(tz)):
+        if local >= first:
+            break
+        before += 1
+    left = count - before
+    return ";".join(f"COUNT={left}" if p.upper().startswith("COUNT=") else p for p in parts)
 
 
 def end_series_before(

@@ -80,7 +80,7 @@ from tempo.db.store import (
     request_replan,
     set_setting,
 )
-from tempo.domain.ops import DomainError, recurrence_starts
+from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
@@ -819,8 +819,6 @@ def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:
 
 def series_job(sessions: Sessions, now: datetime) -> int:
     """Keep recurring personal events materialised on the rolling horizon."""
-    from tempo.assistant.catalog import expand_all_series
-
     with sessions() as session:
         lock_replan(session)
         created = expand_all_series(session, now)

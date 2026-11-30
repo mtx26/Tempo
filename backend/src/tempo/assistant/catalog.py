@@ -2,11 +2,12 @@
 
 The same typed operations are exposed to the conversational assistant (LLM tool use) and to
 authenticated API clients (``GET /v1/operations``, ``POST /v1/operations/{name}``). Each has a
-Pydantic input schema (validated before running), a typed JSON result and an explicit
-``mutates`` flag. A ``user_only`` operation (the decision on a proposal) is neither a model
-tool nor reachable through ``/v1/operations``: only the user's explicit words in conversation
-run it. Business rules live in the handlers / ``tempo.domain.ops``; an operation
-never bypasses them, and nothing here gives access to SQL, the shell, Docker or secrets.
+Pydantic input schema (validated before running), a typed JSON result, an explicit
+``mutates`` flag and, declared with it, its label and confirmation rule. A ``user_only``
+operation (the decision on a proposal) is neither a model tool nor reachable through
+``/v1/operations``: only the user's explicit words in conversation run it. Business rules
+live in the handlers / ``tempo.domain.ops``; an operation never bypasses them, and nothing
+here gives access to SQL, the shell, Docker or secrets.
 
 Times: an input datetime without offset is local time in the configured timezone
 (Europe/Brussels). Results always carry ISO 8601 with offset.
@@ -84,10 +85,10 @@ from tempo.domain.ops import (
     cancel_series,
     close_task,
     complete_block,
+    continuation_rule,
     create_series,
     edit_occurrence,
     end_series_before,
-    expand_series,
     record_work,
     remaining_minutes,
     renew_period,
@@ -149,6 +150,14 @@ class OpError(Exception):
     """Safe, user-facing error of an operation (validation or business rule)."""
 
 
+def _never(_: dict[str, Any]) -> bool:
+    return False
+
+
+def _always(_: dict[str, Any]) -> bool:
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class Operation:
     name: str
@@ -161,6 +170,12 @@ class Operation:
     user_only: bool = False
     """Only the user's own explicit words run it (conversation): never a model tool, never
     ``/v1/operations``."""
+    label: str = "modification"
+    """The change in the user's words, in previews and reports (never the tool name)."""
+    direct: Callable[[dict[str, Any]], bool] = _never
+    """Given its arguments, a simple creation (ARCHITECTURE.md §2 « Confirmation »): applied
+    directly when it is the only change of the request; otherwise previewed and applied once
+    the user confirms."""
 
 
 CATALOG: dict[str, Operation] = {}
@@ -174,13 +189,17 @@ def operation(
     mutates: bool,
     replan: bool = False,
     user_only: bool = False,
+    label: str = "modification",
+    direct: Callable[[dict[str, Any]], bool] = _never,
 ) -> Callable[
     [Callable[[OpContext, Any], dict[str, Any]]], Callable[[OpContext, Any], dict[str, Any]]
 ]:
     def register(
         handler: Callable[[OpContext, Any], dict[str, Any]],
     ) -> Callable[[OpContext, Any], dict[str, Any]]:
-        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, user_only)
+        CATALOG[name] = Operation(
+            name, description, model, handler, mutates, replan, user_only, label, direct
+        )
         return handler
 
     return register
@@ -852,6 +871,15 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
     return begin, finish, body.duration_minutes
 
 
+def _simple_event(arguments: dict[str, Any]) -> bool:
+    """One event is a simple creation unless locked, recurring or blocking whole days."""
+    return not (
+        arguments.get("locked")
+        or arguments.get("rrule")
+        or (arguments.get("all_day") and arguments.get("busy", True))
+    )
+
+
 @operation(
     "create_event",
     "Create an event: personal (fixed appointment, flexible outing where Tempo picks the time "
@@ -860,6 +888,8 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
     EventIn,
     mutates=True,
     replan=True,
+    label="ajout de l'activité",
+    direct=_simple_event,
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
@@ -1095,6 +1125,7 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
     EventUpdateIn,
     mutates=True,
     replan=True,
+    label="modification de l'activité",
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
@@ -1145,10 +1176,8 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
             ),
             default=key,
         )
+    rule = continuation_rule(series, key)
     end_series_before(ctx.session, series, key, ctx.now)
-    rule = ";".join(
-        p for p in series.rrule.split(";") if not p.upper().startswith(("UNTIL=", "COUNT="))
-    )
     new = create_series(
         ctx.session, rule=rule, first_start=first, tz=ctx.tz, template=template, now=ctx.now
     )
@@ -1167,6 +1196,7 @@ class CancelEventIn(Strict):
     CancelEventIn,
     mutates=True,
     replan=True,
+    label="annulation de",
 )
 def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
@@ -1216,13 +1246,15 @@ class LockIn(Strict):
     LockIn,
     mutates=True,
     replan=True,
+    label="verrouillage de",
 )
 def set_lock(ctx: OpContext, body: LockIn) -> dict[str, Any]:
-    if (
-        body.target_id.startswith("block:")
-        or ctx.session.get(StudyBlockRow, _uuid(body.target_id, "block")) is not None
+    target = body.target_id
+    if target.startswith("block:") or (
+        not target.startswith("activity:")
+        and ctx.session.get(StudyBlockRow, _uuid(target, "block")) is not None
     ):
-        block_id = _uuid(body.target_id.removeprefix("block:"), "block")
+        block_id = _uuid(target, "block")
         block = ctx.session.get(StudyBlockRow, block_id, with_for_update=True)
         if block is None:
             raise OpError("séance introuvable")
@@ -1233,7 +1265,7 @@ def set_lock(ctx: OpContext, body: LockIn) -> dict[str, Any]:
         else:
             release_block(ctx.session, block)
         return {"block_id": str(block_id), "locked": body.locked}
-    row = _activity(ctx, body.target_id)
+    row = _activity(ctx, target)
     if row.scheduling == "fixed":
         raise OpError("activité fixe : elle ne bouge jamais, rien à verrouiller")
     if body.locked and row.planned_start_at is None:
@@ -1256,6 +1288,8 @@ class ReportIn(Strict):
     ReportIn,
     mutates=True,
     replan=True,
+    label="compte rendu de",
+    direct=_always,
 )
 def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
@@ -1288,6 +1322,7 @@ class ConfirmIn(Strict):
     ConfirmIn,
     mutates=True,
     replan=True,
+    label="confirmation de",
 )
 def confirm_activity(ctx: OpContext, body: ConfirmIn) -> dict[str, Any]:
     row = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"), with_for_update=True)
@@ -1358,6 +1393,8 @@ class TaskIn(Strict):
     TaskIn,
     mutates=True,
     replan=True,
+    label="ajout de la tâche",
+    direct=_always,
 )
 def create_task(ctx: OpContext, body: TaskIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
@@ -1416,6 +1453,7 @@ def _task(ctx: OpContext, task_id: str) -> StudyTaskRow:
     TaskUpdateIn,
     mutates=True,
     replan=True,
+    label="modification de la tâche",
 )
 def update_task(ctx: OpContext, body: TaskUpdateIn) -> dict[str, Any]:
     row = _task(ctx, body.task_id)
@@ -1462,6 +1500,8 @@ class WorkIn(Strict):
     WorkIn,
     mutates=True,
     replan=True,
+    label="travail enregistré sur",
+    direct=_always,
 )
 def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
     try:
@@ -1553,6 +1593,7 @@ class PlaceIn(Strict):
     PlaceIn,
     mutates=True,
     replan=True,
+    label="enregistrement du lieu",
 )
 def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     row = ctx.session.get(PlaceRow, body.place_id)
@@ -1712,6 +1753,7 @@ class PlaceIdIn(Strict):
     PlaceIdIn,
     mutates=True,
     replan=True,
+    label="suppression du lieu",
 )
 def delete_place(ctx: OpContext, body: PlaceIdIn) -> dict[str, Any]:
     row = ctx.session.get(PlaceRow, body.place_id)
@@ -1847,6 +1889,7 @@ TEMPORARY_KEYS = ("training_preferences", "activity_hours", "transport_preferenc
     SettingsChangeIn,
     mutates=True,
     replan=True,
+    label="modification des réglages",
 )
 def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
     values = body.model_dump(exclude_none=True)
@@ -1926,6 +1969,7 @@ class WeeklyIn(Strict):
     WeeklyIn,
     mutates=True,
     replan=True,
+    label="remplacement des disponibilités hebdomadaires",
 )
 def set_weekly_availability(ctx: OpContext, body: WeeklyIn) -> dict[str, Any]:
     rows = []
@@ -1980,6 +2024,7 @@ def _category_windows(session: Session) -> dict[str, list[dict[str, Any]]]:
     CategoryWindowsIn,
     mutates=True,
     replan=True,
+    label="remplacement des créneaux de la catégorie",
 )
 def set_category_windows(ctx: OpContext, body: CategoryWindowsIn) -> dict[str, Any]:
     rows = []
@@ -2033,6 +2078,7 @@ class ExceptionIn(Strict):
     ExceptionIn,
     mutates=True,
     replan=True,
+    label="ajout d'une exception de disponibilité",
 )
 def add_availability_exception(ctx: OpContext, body: ExceptionIn) -> dict[str, Any]:
     start, end = _minute(body.start), _minute(body.end)
@@ -2067,6 +2113,7 @@ class IdIn(Strict):
     IdIn,
     mutates=True,
     replan=True,
+    label="retrait d'une exception de disponibilité",
 )
 def delete_availability_exception(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     row = ctx.session.get(AvailabilityExceptionRow, _uuid(body.id, "exception"))
@@ -2095,6 +2142,7 @@ class ClassAttendanceIn(Strict):
     ClassAttendanceIn,
     mutates=True,
     replan=True,
+    label="présence au cours",
 )
 def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, Any]:
     event = ctx.session.get(FixedEventRow, _uuid(body.event_id, "event"))
@@ -2146,6 +2194,7 @@ class LocationIntentIn(Strict):
     LocationIntentIn,
     mutates=True,
     replan=True,
+    label="lieu prévu",
 )
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
@@ -2190,6 +2239,7 @@ class ClearLocationIn(Strict):
     ClearLocationIn,
     mutates=True,
     replan=True,
+    label="retrait du lieu prévu",
 )
 def clear_planned_location(ctx: OpContext, body: ClearLocationIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
@@ -2223,6 +2273,7 @@ def _access_overrides(ctx: OpContext, place_id: str, start: datetime, end: datet
     TemporaryAccessIn,
     mutates=True,
     replan=True,
+    label="accès temporaire",
 )
 def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
@@ -2258,6 +2309,7 @@ class ClearTemporaryAccessIn(Strict):
     ClearTemporaryAccessIn,
     mutates=True,
     replan=True,
+    label="retrait de l'accès temporaire",
 )
 def clear_temporary_access(ctx: OpContext, body: ClearTemporaryAccessIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
@@ -2336,6 +2388,7 @@ def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
     ResidenceAlternationIn,
     mutates=True,
     replan=True,
+    label="alternance de résidence",
 )
 def set_residence_alternation(ctx: OpContext, body: ResidenceAlternationIn) -> dict[str, Any]:
     if len(set(body.residences)) != len(body.residences):
@@ -2376,6 +2429,7 @@ class ResidenceSwitchIn(Strict):
     ResidenceSwitchIn,
     mutates=True,
     replan=True,
+    label="heure de changement de résidence",
 )
 def set_residence_switch(ctx: OpContext, body: ResidenceSwitchIn) -> dict[str, Any]:
     alternation = residence_alternation(ctx.session, place_directory(ctx.session), ctx.tz, ctx.now)
@@ -2404,6 +2458,7 @@ def set_residence_switch(ctx: OpContext, body: ResidenceSwitchIn) -> dict[str, A
     NoInput,
     mutates=True,
     replan=True,
+    label="retrait de l'alternance de résidence",
 )
 def clear_residence_alternation(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     set_setting(ctx.session, ALTERNATION_SETTING, None)
@@ -2444,6 +2499,8 @@ class ReminderIn(Strict):
     "relative reminders follow the target when it moves. Departure reminders are settings.",
     ReminderIn,
     mutates=True,
+    label="ajout du rappel",
+    direct=_always,
 )
 def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
     from tempo.domain.ops import validate_rrule
@@ -2476,7 +2533,9 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
     return {"reminder": reminder_out(row)}
 
 
-@operation("cancel_reminder", "Cancel a reminder.", IdIn, mutates=True)
+@operation(
+    "cancel_reminder", "Cancel a reminder.", IdIn, mutates=True, label="annulation du rappel"
+)
 def cancel_reminder(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     row = ctx.session.get(ReminderRow, _uuid(body.id, "reminder"))
     if row is None:
@@ -2502,6 +2561,7 @@ class DecideIn(Strict):
     DecideIn,
     mutates=True,
     user_only=True,
+    label="décision sur la proposition",
 )
 def decide_proposal(ctx: OpContext, body: DecideIn) -> dict[str, Any]:
     code = body.proposal_id
@@ -2563,6 +2623,7 @@ class ExamIn(Strict):
     ExamIn,
     mutates=True,
     replan=True,
+    label="statut d'examen",
 )
 def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
     event = ctx.session.get(FixedEventRow, _uuid(body.event_id, "event"))
@@ -2588,7 +2649,14 @@ def pending_question(session: Session) -> dict[str, Any] | None:
     }
 
 
-@operation("acknowledge_notification", "Mark a notification as read.", IdIn, mutates=True)
+@operation(
+    "acknowledge_notification",
+    "Mark a notification as read.",
+    IdIn,
+    mutates=True,
+    label="notification lue",
+    direct=_always,
+)
 def acknowledge_notification(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     row = ctx.session.get(NotificationRow, _uuid(body.id, "notification"))
     if row is None:
@@ -3386,16 +3454,3 @@ def run_operation(ctx: OpContext, name: str, arguments: dict[str, Any]) -> dict[
     if writes:
         ctx.changed.append(name)
     return {"ok": True, "result": result}
-
-
-def expand_all_series(session: Session, now: datetime) -> int:
-    """Worker: keep recurring events materialised on the rolling horizon."""
-    created = 0
-    for series in session.scalars(
-        select(RecurrenceSeriesRow).where(RecurrenceSeriesRow.ended_at.is_(None))
-    ):
-        try:
-            created += expand_series(session, series, now)
-        except DomainError:
-            continue  # an invalid stored rule never blocks the other series
-    return created

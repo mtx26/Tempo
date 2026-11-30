@@ -125,6 +125,25 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "domain.ops au-dessus de db, db au-dessus de domain.models"
+name = "Couches de ARCHITECTURE.md §3, de la plus haute à la plus basse"
 type = "layers"
-layers = ["tempo.domain.ops", "tempo.db", "tempo.domain.models"]
+layers = [
+    "tempo.api | tempo.worker",
+    "tempo.assistant",
+    "tempo.planning",
+    "tempo.sync",
+    "tempo.scheduler",
+    "tempo.ai",
+    "tempo.domain.ops",
+    "tempo.db",
+    "tempo.transport | tempo.domain.models",
+    "tempo.timeutil",
+    "tempo.const",
+]
+
+[[tool.importlinter.contracts]]
+name = "Le worker ne dépend pas de la conversation (assistant, §2)"
+type = "forbidden"
+# planning, scheduler and sync sit below assistant in the layers contract.
+source_modules = ["tempo.worker"]
+forbidden_modules = ["tempo.assistant"]

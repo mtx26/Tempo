@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from tempo.assistant.catalog import CATALOG, OpContext, expand_all_series, run_operation
+from tempo.assistant.catalog import CATALOG, OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
     NotificationRow,
@@ -25,6 +25,7 @@ from tempo.db.models import (
     WorkLogRow,
 )
 from tempo.db.store import active_version, propose, set_setting
+from tempo.domain.ops import expand_all_series
 from tempo.planning.service import replan
 from tempo.transport.motis import AddressMatch
 from tempo.transport.places import Coordinates

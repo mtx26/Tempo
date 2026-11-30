@@ -158,19 +158,19 @@ flowchart TD
  V --> U
 ```
 
-Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules : `const` (constantes et valeurs par défaut, aucune dépendance interne), `timeutil` et `domain/models` à la base, puis `db`, `domain/ops` (règles, au-dessus de `db`), `transport` (qui ne dépend que de `timeutil`), `ai`, `scheduler`, `sync`, `planning`, enfin `assistant`, `api` et `worker`. PostgreSQL est la source
+Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules, vérifiées par les contrats d'import de `backend/pyproject.toml` : `const` (constantes et valeurs par défaut, aucune dépendance interne) puis `timeutil` à la base, puis `transport` (qui ne dépend que de `timeutil`, `const` et `logs`) et `domain/models`, indépendants l'un de l'autre, puis `db` (qui utilise leurs types), `domain/ops` (règles, au-dessus de `db`), `ai`, `scheduler`, `sync`, `planning`, `assistant`, enfin `api` et `worker`, indépendants l'un de l'autre. `planning`, `scheduler`, `sync` et `worker` n'importent jamais `assistant` (§2). PostgreSQL est la source
 de vérité ; Home Assistant n'est pas une seconde base de planning. MOTIS calcule les
 itinéraires, OR-Tools résout les contraintes, Tempo orchestre. Aucune passerelle IA
 supplémentaire.
 
 | Module | Responsabilité |
 |---|---|
-| `assistant/catalog.py` | Catalogue des opérations (schéma Pydantic strict, résultat typé, `mutates`) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). Une opération `user_only` (`decide_proposal`) n'est ni un outil du modèle ni accessible par `/v1/operations` (réponse d'une opération inconnue) : seule la réponse explicite de l'utilisateur en conversation l'exécute. |
+| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, `user_only`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). Une opération `user_only` (`decide_proposal`) n'est ni un outil du modèle ni accessible par `/v1/operations` (réponse d'une opération inconnue) : seule la réponse explicite de l'utilisateur en conversation l'exécute. |
 | `assistant/agent.py` | Boucle d'appels d'outils (`ToolLoopAssistant`) sur Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé : chaque appel passe par `run_operation`) ; client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié) ; bornée à 16 étapes et à un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
-| `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE et exceptions. |
+| `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle) et exceptions. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts`), publication versionnée (`service.py`), décisions sur propositions (`proposals.py`), vues. |
@@ -1582,6 +1582,19 @@ autorisation de déploiement Swarm.
   ni Gemini ne transmettent ; ce chemin n'existe plus hors tests (`test_coach_import.py`)
   jusqu'à l'étape 7. Avant ce correctif, seul un appel brut à `/v1/operations` le permettait.
 
+### Refonte E, étape 1 : registre des opérations et couches (30/11/2026)
+
+- Chaque opération déclare son libellé et, pour une création simple, `direct` (prédicat sur
+  les arguments pour `create_event`) ; les tables parallèles de l'agent sont retirées. Textes
+  d'aperçu et de compte rendu, audit et règle de confirmation inchangés
+  (`test_assistant_characterization.py`, `test_catalog_characterization.py`).
+- `expand_all_series` est dans `domain/ops.py` : le worker n'importe plus `assistant`. Les
+  contrats `layers` (ordre du §3) et `forbidden` (§2) sont tenus (`lint-imports`).
+- Corrigés : `set_lock` accepte `activity:<id>` renvoyé par `get_schedule` ; une série
+  déplacée, ou modifiée à partir d'une occurrence, garde ses bornes (UNTIL inchangé, COUNT
+  réduit aux occurrences restantes). Une occurrence annulée seule avant le déplacement
+  réapparaît dans la nouvelle série (comportement antérieur, non traité).
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
@@ -1630,10 +1643,12 @@ L'architecture E a été retenue après contre-analyse indépendante de chaque c
 mesures et prototypes de conception sont conservés hors dépôt.
 
 **Choix.**
-- **Noyau et opérations.**
-  - Types métier dans un noyau sans dépendance.
-  - Un registre unique décrit chaque opération (libellé, entité, exposition, confirmation,
-    recalcul).
+- **Couches et opérations.**
+  - Pas de paquet `core` : les types de base restent dans `transport` (qui ne dépend que de
+    `timeutil`, `const` et `logs`) et `domain/models` ; les déplacer relocaliserait sans
+    simplifier. Les couches du §3 sont vérifiées par les contrats d'import.
+  - Un registre unique décrit chaque opération (libellé, exposition, confirmation, recalcul).
+    L'entité touchée se lit dans le résultat typé de l'opération.
 - **Plan publié unique** (`plan_item`).
   - Identifiants stables : une séance garde son identifiant par appariement à la
     publication, une activité garde le sien, un trajet est identifié par son ancre.

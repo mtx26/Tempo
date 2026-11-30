@@ -652,11 +652,6 @@ def test_refused_displacement_does_not_place_the_session_again_today(session: Se
     assert sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut découvert (hors liste) — l'identifiant `activity:<id>` documenté par set_lock "
-    "et renvoyé par get_schedule est refusé : à décider (étape 1, registre des opérations)",
-)
 def test_set_lock_accepts_the_activity_identifier_returned_by_the_schedule(
     session: Session,
 ) -> None:
@@ -665,6 +660,17 @@ def test_set_lock_accepts_the_activity_identifier_returned_by_the_schedule(
     training = next(i for i in schedule(session) if i["type"] == "training")
     locked = ok(session, "set_lock", target_id=training["id"], locked=True)  # "activity:<id>"
     assert locked["activity"]["locked"] is True
+
+
+def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(
+    session: Session,
+) -> None:
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="first")
+    block = session.scalars(select(StudyBlockRow).where(StudyBlockRow.end_at > NOW)).first()
+    assert block is not None
+    assert ok(session, "set_lock", target_id=str(block.id), locked=True)["locked"] is True
+    assert ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)["locked"] is False
 
 
 def test_locked_training_under_a_new_class_is_kept_until_the_user_agrees_to_unlock_it(

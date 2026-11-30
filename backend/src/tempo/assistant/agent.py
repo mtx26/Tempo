@@ -609,44 +609,10 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
     return fact
 
 
-ACTIONS = {
-    "create_event": "ajout de l'activité",
-    "update_event": "modification de l'activité",
-    "cancel_event": "annulation de",
-    "set_lock": "verrouillage de",
-    "report_activity": "compte rendu de",
-    "confirm_activity": "confirmation de",
-    "create_task": "ajout de la tâche",
-    "update_task": "modification de la tâche",
-    "log_work": "travail enregistré sur",
-    "upsert_place": "enregistrement du lieu",
-    "delete_place": "suppression du lieu",
-    "update_settings": "modification des réglages",
-    "set_class_attendance": "présence au cours",
-    "set_weekly_availability": "remplacement des disponibilités hebdomadaires",
-    "set_category_windows": "remplacement des créneaux de la catégorie",
-    "add_availability_exception": "ajout d'une exception de disponibilité",
-    "delete_availability_exception": "retrait d'une exception de disponibilité",
-    "set_planned_location": "lieu prévu",
-    "clear_planned_location": "retrait du lieu prévu",
-    "set_temporary_access": "accès temporaire",
-    "clear_temporary_access": "retrait de l'accès temporaire",
-    "set_residence_alternation": "alternance de résidence",
-    "set_residence_switch": "heure de changement de résidence",
-    "clear_residence_alternation": "retrait de l'alternance de résidence",
-    "create_reminder": "ajout du rappel",
-    "cancel_reminder": "annulation du rappel",
-    "set_exam": "statut d'examen",
-    "acknowledge_notification": "notification lue",
-    "decide_proposal": "décision sur la proposition",
-}
-"""Operations in the user's words (never the tool name)."""
-
-
 def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
     """One change in words: what, on which item, with its duration and time."""
     entity, label = _subject(result)
-    action = ACTIONS.get(name, "modification")
+    action = CATALOG[name].label
     if label:
         action += f" « {label} »"
     if (minutes := entity.get("duration_minutes", entity.get("estimated_minutes"))) is not None:
@@ -725,25 +691,9 @@ def _save_references(value: Any, created: dict[str, tuple[str, str]]) -> Any:
 
 
 def _requires_approval(candidates: list[PreviewChange]) -> bool:
+    """Everything but one isolated simple creation is confirmed (ARCHITECTURE.md §2)."""
     return len(candidates) > 1 or any(
-        call.name
-        not in {
-            "create_event",
-            "create_task",
-            "create_reminder",
-            "log_work",
-            "report_activity",
-            "acknowledge_notification",
-        }
-        or (
-            call.name == "create_event"
-            and bool(
-                call.arguments.get("locked")
-                or call.arguments.get("rrule")
-                or (call.arguments.get("all_day") and call.arguments.get("busy", True))
-            )
-        )
-        for call in candidates
+        not CATALOG[call.name].direct(call.arguments) for call in candidates
     )
 
 

@@ -1,3 +1,4 @@
+import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -6,7 +7,13 @@ from sqlalchemy.orm import Session
 
 from tempo.db.models import RecurrenceSeriesRow
 from tempo.domain.models import FixedEvent
-from tempo.domain.ops import DomainError, end_series_before, occurrences, validate_rrule
+from tempo.domain.ops import (
+    DomainError,
+    continuation_rule,
+    end_series_before,
+    occurrences,
+    validate_rrule,
+)
 
 
 def aware(hour: int) -> datetime:
@@ -78,3 +85,33 @@ def test_cut_series_can_still_expand_before_cut(monkeypatch: pytest.MonkeyPatch)
         end_series_before(session, series, "2027-03-28T09:00", start)
     result = occurrences(series, start, start + timedelta(days=7))
     assert [item.key for item in result] == ["2027-03-26T09:00", "2027-03-27T09:00"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "key", "expected"),
+    [
+        ("FREQ=WEEKLY;COUNT=4", "2027-03-26T09:00", "FREQ=WEEKLY;COUNT=4"),
+        ("FREQ=WEEKLY;COUNT=4", "2027-04-09T09:00", "FREQ=WEEKLY;COUNT=2"),
+        ("FREQ=WEEKLY;COUNT=4;BYDAY=FR", "2027-04-16T09:00", "FREQ=WEEKLY;COUNT=1;BYDAY=FR"),
+        (
+            "FREQ=DAILY;UNTIL=20270410T090000",
+            "2027-03-30T09:00",
+            "FREQ=DAILY;UNTIL=20270410T090000",
+        ),
+        ("FREQ=DAILY", "2027-03-30T09:00", "FREQ=DAILY"),
+    ],
+)
+def test_continuation_keeps_the_bounds_of_the_series(rule: str, key: str, expected: str) -> None:
+    tz = ZoneInfo("Europe/Brussels")
+    start = datetime(2027, 3, 26, 9, tzinfo=tz)  # across the clock change of 28/3
+    series = RecurrenceSeriesRow(timezone=tz.key, dtstart=start, rrule=rule)
+    assert continuation_rule(series, key) == expected
+
+
+def test_continuation_of_a_long_series_enumerates_only_its_past() -> None:
+    tz = ZoneInfo("Europe/Brussels")
+    start = datetime(2027, 3, 26, 9, tzinfo=tz)
+    series = RecurrenceSeriesRow(timezone=tz.key, dtstart=start, rrule="FREQ=DAILY;COUNT=3000000")
+    began = time.monotonic()
+    assert continuation_rule(series, "2027-03-28T09:00") == "FREQ=DAILY;COUNT=2999998"
+    assert time.monotonic() - began < 1

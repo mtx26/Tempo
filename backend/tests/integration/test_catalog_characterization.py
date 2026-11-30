@@ -125,11 +125,71 @@ def test_update_event_moving_a_whole_series_replaces_it_from_the_next_occurrence
     new = [r for r in rows_now if str(r.series_id) == moved["series_id"] and r.status == "active"]
     assert [r.status for r in old] == ["cancelled"] * 4  # the old series ends at the first date
     assert {r.earliest_start_at.astimezone(TZ).hour for r in new} == {20}
-    # The four original dates are all covered by the new series (it also continues beyond:
-    # the COUNT of the original rule is dropped by the move, see the report).
+    # The four original dates are all covered by the new series, which keeps the bound of the
+    # original rule (test_moving_a_whole_series_keeps_its_bounds).
     assert {r.earliest_start_at.astimezone(TZ).date() for r in old} <= {
         r.earliest_start_at.astimezone(TZ).date() for r in new
     }
+
+
+def _active(session: Session, series_id: str) -> list[datetime]:
+    return [
+        r.earliest_start_at.astimezone(TZ)
+        for r in session.scalars(
+            select(ActivityRow)
+            .where(ActivityRow.series_id == uuid.UUID(series_id), ActivityRow.status == "active")
+            .order_by(ActivityRow.earliest_start_at)
+        )
+    ]
+
+
+def test_moving_a_whole_series_keeps_its_bounds(session: Session) -> None:
+    """A series of 4 moved after its first occurrence keeps its 3 remaining occurrences, no
+    more; a series bounded by UNTIL never goes past it."""
+    seed(session)
+    later = NOW + timedelta(days=2)  # Wednesday 9/12: the first Tuesday is over
+    counted = _series(session)
+    moved = ok(
+        session,
+        "update_event",
+        now=later,
+        activity_id=str(counted[1].id),
+        scope="series",
+        start="2026-12-15T20:00",
+    )
+    assert _active(session, moved["series_id"]) == [at(15, 20), at(22, 20), at(29, 20)]
+    until = "FREQ=WEEKLY;BYDAY=TH;UNTIL=20261224T235900"
+    bounded = ok(
+        session,
+        "create_event",
+        title="Chorale",
+        scheduling="fixed",
+        start="2026-12-10T19:00",
+        duration_minutes=60,
+        remote=True,
+        rrule=until,
+    )
+    moved = ok(
+        session,
+        "update_event",
+        now=later,
+        activity_id=bounded["first"]["id"],
+        scope="series",
+        start="2026-12-10T18:00",
+    )
+    assert _active(session, moved["series_id"]) == [at(10, 18), at(17, 18), at(24, 18)]
+    series = session.get(RecurrenceSeriesRow, uuid.UUID(moved["series_id"]))
+    assert series is not None and series.rrule == until
+
+
+def test_this_and_following_occurrences_keep_the_bound_of_the_series(session: Session) -> None:
+    seed(session)
+    rows = _series(session)
+    split = ok(
+        session, "update_event", activity_id=str(rows[2].id), scope="following", title="Chant"
+    )
+    assert _active(session, split["previous_series_id"]) == [at(8, 19), at(15, 19)]
+    assert _active(session, split["series_id"]) == [at(22, 19), at(29, 19)]
 
 
 def test_update_event_failures_keep_their_messages(session: Session) -> None:
@@ -245,6 +305,46 @@ def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
     )
     assert started["activity"]["duration_minutes"] == 75
     assert race.earliest_start_at == at(13, 9, 30)
+
+
+def test_history_names_the_entity_each_applied_change_touched(session: Session) -> None:
+    """``get_history``: one entry per applied change, its entity read from the result (reads
+    and simulations leave none)."""
+    seed(session)
+    event: dict[str, Any] = {
+        "title": "Dentiste",
+        "scheduling": "fixed",
+        "start": "2026-12-10T21:00",
+        "duration_minutes": 30,
+        "remote": True,
+    }
+    activity = ok(session, "create_event", **event)["activity"]["id"]
+    series = ok(session, "create_event", **event, rrule="FREQ=WEEKLY;COUNT=2")["series_id"]
+    task = ok(session, "create_task", title="Chimie", estimated_minutes=60, splittable=True)
+    reminder = ok(session, "create_reminder", message="Appeler", at="2026-12-09T09:00")
+    (exception,) = ok(session, "add_availability_exception", day="2026-12-09", available=False)[
+        "exception_ids"
+    ]
+    ok(session, "upsert_place", place_id="gare", name="Gare", latitude=50.1, longitude=4.1)
+    ok(session, "cancel_event", activity_id=activity)
+    ok(session, "delete_place", place_id="gare")
+    ok(session, "delete_availability_exception", id=exception)
+    ok(session, "list_tasks")
+    ok(session, "plan_now", dry_run=True)
+    entries = ok(session, "get_history", limit=100)["entries"]
+    assert sorted((e["actor"], e["action"], e["entity"], e["id"]) for e in entries) == sorted(
+        [
+            ("test", "op:create_event", "activity", activity),
+            ("test", "op:create_event", "series", series),
+            ("test", "op:create_task", "task", task["task"]["id"]),
+            ("test", "op:create_reminder", "reminder", reminder["reminder"]["id"]),
+            ("test", "op:add_availability_exception", "operation", "-"),
+            ("test", "op:upsert_place", "place", "gare"),
+            ("test", "op:cancel_event", "operation", "-"),
+            ("test", "op:delete_place", "deleted", "gare"),
+            ("test", "op:delete_availability_exception", "deleted", exception),
+        ]
+    )
 
 
 # --- c. imported content is data, never an instruction -----------------------------------------

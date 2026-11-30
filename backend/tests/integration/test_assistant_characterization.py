@@ -12,26 +12,34 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
-from tempo.assistant.agent import SYSTEM
-from tempo.assistant.catalog import OpContext, run_operation
+from tempo.assistant.agent import SYSTEM, _effect, _requires_approval
+from tempo.assistant.catalog import (
+    CATALOG,
+    PREVIEWABLE_OPERATIONS,
+    OpContext,
+    PreviewChange,
+    run_operation,
+)
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
     Base,
     FixedEventRow,
+    NotificationRow,
     ProposalRow,
     ReminderRow,
     StudyTaskRow,
+    WorkLogRow,
 )
 from tempo.domain.models import EventStatus
 from tempo.sync.ics_repository import get_or_create_source
@@ -237,6 +245,163 @@ def test_every_other_change_is_previewed_then_applied_once_on_confirmation(
         )
     if case == "two creations":  # the batch lands together
         assert [e - b for e, b in zip(_effects(session), before, strict=True)] == [1, 1, 0]
+
+
+def _work_logged(session: Session) -> tuple[str, dict[str, Any], Callable[[], bool]]:
+    task = session.scalars(select(StudyTaskRow)).one()
+
+    def applied() -> bool:
+        return session.scalar(select(func.count()).select_from(WorkLogRow)) == 1
+
+    return "log_work", {"task_id": str(task.id), "minutes": 30}, applied
+
+
+def _activity_reported(session: Session) -> tuple[str, dict[str, Any], Callable[[], bool]]:
+    row = ActivityRow(
+        kind="personal",
+        title="Course",
+        duration_minutes=30,
+        scheduling="fixed",
+        earliest_start_at=NOW - timedelta(hours=2),
+        latest_end_at=NOW - timedelta(hours=1, minutes=30),
+    )
+    session.add(row)
+    session.flush()
+
+    def applied() -> bool:
+        session.refresh(row)
+        return row.status == "done"
+
+    return "report_activity", {"activity_id": str(row.id), "outcome": "done"}, applied
+
+
+def _notification_read(session: Session) -> tuple[str, dict[str, Any], Callable[[], bool]]:
+    row = NotificationRow(
+        kind="info", title="Info", message="Lu ?", dedupe_key="test:read", created_at=NOW
+    )
+    session.add(row)
+    session.flush()
+
+    def applied() -> bool:
+        session.refresh(row)
+        return row.acknowledged_at is not None
+
+    return "acknowledge_notification", {"id": str(row.id)}, applied
+
+
+REPORTED: dict[str, Callable[[Session], tuple[str, dict[str, Any], Callable[[], bool]]]] = {
+    "work declared": _work_logged,
+    "activity reported": _activity_reported,
+    "notification read": _notification_read,
+}
+
+
+@pytest.mark.parametrize("case", list(REPORTED))
+def test_one_isolated_report_of_what_happened_is_applied_directly(
+    session: Session, case: str
+) -> None:
+    seed(session)
+    name, arguments, applied = REPORTED[case](session)
+    models = ScriptedModels(response(tool_use(name, arguments)), response(say("C'est noté.")))
+    reply = assistant(models).reply(lia_context(session), "c'est fait", [])
+    assert reply.status == "completed" and reply.proposal_id is None, reply.text
+    assert (reply.operations[0]["name"], reply.operations[0]["ok"]) == (name, True)
+    assert applied()
+
+
+SIMPLE_ALONE = {
+    "create_task",
+    "create_reminder",
+    "log_work",
+    "report_activity",
+    "acknowledge_notification",
+}
+
+
+def test_only_one_isolated_simple_creation_skips_the_confirmation() -> None:
+    """The confirmation predicate over every change a preview can hold (§2 « Confirmation »)."""
+
+    def confirmed(*changes: tuple[str, dict[str, Any]]) -> bool:
+        return _requires_approval(
+            [PreviewChange.model_validate({"name": n, "arguments": a}) for n, a in changes]
+        )
+
+    for name in sorted(PREVIEWABLE_OPERATIONS - {"create_event"}):
+        assert confirmed((name, {})) is (name not in SIMPLE_ALONE), name
+    assert not confirmed(("create_event", SIMPLE_EVENT))
+    assert not confirmed(("create_event", {**SIMPLE_EVENT, "all_day": True, "busy": False}))
+    for blocking in (
+        {"locked": True},
+        {"rrule": "FREQ=WEEKLY;COUNT=3"},
+        {"all_day": True},
+        {"all_day": True, "busy": True},
+    ):
+        assert confirmed(("create_event", {**SIMPLE_EVENT, **blocking})), blocking
+    assert confirmed(("create_task", {}), ("create_reminder", {}))
+    assert confirmed(("log_work", {}), ("log_work", {"minutes": 10}))
+
+
+LABELS = {
+    "create_event": "Ajout de l'activité",
+    "update_event": "Modification de l'activité",
+    "cancel_event": "Annulation de",
+    "set_lock": "Verrouillage de",
+    "report_activity": "Compte rendu de",
+    "confirm_activity": "Confirmation de",
+    "create_task": "Ajout de la tâche",
+    "update_task": "Modification de la tâche",
+    "log_work": "Travail enregistré sur",
+    "upsert_place": "Enregistrement du lieu",
+    "delete_place": "Suppression du lieu",
+    "update_settings": "Modification des réglages",
+    "set_class_attendance": "Présence au cours",
+    "set_weekly_availability": "Remplacement des disponibilités hebdomadaires",
+    "set_category_windows": "Remplacement des créneaux de la catégorie",
+    "add_availability_exception": "Ajout d'une exception de disponibilité",
+    "delete_availability_exception": "Retrait d'une exception de disponibilité",
+    "set_planned_location": "Lieu prévu",
+    "clear_planned_location": "Retrait du lieu prévu",
+    "set_temporary_access": "Accès temporaire",
+    "clear_temporary_access": "Retrait de l'accès temporaire",
+    "set_residence_alternation": "Alternance de résidence",
+    "set_residence_switch": "Heure de changement de résidence",
+    "clear_residence_alternation": "Retrait de l'alternance de résidence",
+    "create_reminder": "Ajout du rappel",
+    "cancel_reminder": "Annulation du rappel",
+    "set_exam": "Statut d'examen",
+    "acknowledge_notification": "Notification lue",
+    "decide_proposal": "Décision sur la proposition",
+    "plan_now": "Modification",  # no label of its own
+}
+
+
+def test_every_change_is_told_in_the_users_words() -> None:
+    """The words of each change in a preview or a report, never the tool name."""
+    told = {name: _effect(name, {}, TZ) for name, op in CATALOG.items() if op.mutates}
+    assert told == {name: [label] for name, label in LABELS.items()}
+
+
+def test_the_preview_and_the_report_describe_each_change(session: Session) -> None:
+    seed(session)
+    ctx = lia_context(session)
+    previewed = assistant(
+        ScriptedModels(
+            response(*(tool_use(name, args) for name, args in _two_creations(session))),
+            response(say("Prêt.")),
+        )
+    ).reply(ctx, "ajoute-les", [])
+    assert previewed.text.startswith(
+        "Aperçu à confirmer. Ajout de la tâche « Physique » (60 min). "
+        "Ajout de l'activité « Coiffeur » (30 min) le 10/12 de 21:00 à 21:30. "
+        "Aucun trajet ajouté pour « Coiffeur »."
+    ), previewed.text
+    reported = assistant(
+        ScriptedModels(response(tool_use("create_event", SIMPLE_EVENT)), response(say("Noté.")))
+    ).reply(ctx, "ajoute le dentiste", [])
+    assert reported.text.startswith(
+        "Fait : Ajout de l'activité « Dentiste » (30 min) le 10/12 de 21:00 à 21:30. "
+        "Aucun trajet ajouté pour « Dentiste ».\n"
+    ), reported.text
 
 
 # --- the conversation through its route ----
