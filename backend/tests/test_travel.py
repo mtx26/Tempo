@@ -197,3 +197,26 @@ def test_way_back_has_a_deadline_and_is_reported_when_it_cannot_be_kept() -> Non
     )
     assert late.blocks[-1].status is TravelStatus.IMPOSSIBLE
     assert any("no return journey" in issue for issue in late.issues)
+
+
+def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns() -> None:
+    """Nothing at all, or only journeys arriving after the event starts: ``impossible`` (the
+    provider answered, so it is not an outage), with the gap blocked and no itinerary invented."""
+
+    class Empty:
+        def plan(self, request: PlanRequest) -> PlanPage:
+            return PlanPage()
+
+    class TooLate:
+        def plan(self, request: PlanRequest) -> PlanPage:
+            start = at(12, 30)  # the event starts at 12:00
+            leg = Leg("BUS", "a", "b", start, at(13), start, at(13), realtime=False)
+            return PlanPage((Journey((leg,), start, at(13), 0, "fake"),))
+
+    events = [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))]
+    for provider in (Empty(), TooLate()):
+        plan = plan_day_travel(events, provider, buffer=BUFFER)
+        (block,) = plan.blocks
+        assert block.status is TravelStatus.IMPOSSIBLE and not block.status.feasible
+        assert block.journey is None and (block.start, block.end) == (at(10), at(12))
+        assert any("impossible" in issue for issue in plan.issues)

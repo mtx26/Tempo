@@ -311,3 +311,35 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
     assert questions and "NiInconnu.42" in questions[0].message
     kinds = {n.kind for n in session.scalars(select(NotificationRow))}
     assert "plan_rejected" not in kinds
+
+
+def test_planned_journey_from_a_place_with_access_starts_before_the_first_transport(
+    session: Session,
+) -> None:
+    """The published journey of the plan opens with the access leg, as long as stated, and the
+    text shown to the user describes it ("Dépôt N min")."""
+    from datetime import datetime
+
+    from tempo.transport.itinerary import describe_travel
+
+    seed(session)
+    place(session, "stop_a", 50.66, 4.60)
+    place(session, "home", 50.668, 4.612, access_place_id="stop_a", access_minutes=10)
+    replan(session, FakeRouting(), NOW, TZ, reason="access")
+    items = op(session, "get_schedule", {"start": "2026-12-07T00:00", "end": "2026-12-14T00:00"})
+    trips = [
+        i
+        for i in items["result"]["items"]
+        if i["type"] == "travel" and i["origin"] == "home" and i["status"] == "routed"
+    ]
+    assert trips
+    for trip in trips:
+        access, *rest = trip["legs"]
+        assert access["mode"] == "ACCESS" and access["to"] == "Stop_A"
+        minutes = (
+            datetime.fromisoformat(access["end"]) - datetime.fromisoformat(access["start"])
+        ).total_seconds() / 60
+        assert minutes == 10
+        first_transit = next(leg for leg in rest if leg["mode"] not in ("WALK", "ACCESS"))
+        assert access["end"] <= first_transit["start"]
+        assert describe_travel(trip, TZ).splitlines()[0] == "Dépôt 10 min"

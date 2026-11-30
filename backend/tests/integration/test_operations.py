@@ -901,6 +901,104 @@ class PagedTimetable:
         return PlanPage(tuple(slots), cursor=cursor)
 
 
+class FullWindowTimetable(PagedTimetable):
+    """Same timetable, but ONE answer holds every journey of the requested direction."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        if self.fail_after is not None and len(self.calls) >= self.fail_after:
+            raise RoutingUnavailableError("MOTIS down")
+        self.calls.append((request.time, request.arrive_by))
+        slots = [self._journey(at(8, 6) + timedelta(minutes=15 * i)) for i in range(60)]
+        if request.arrive_by:
+            return PlanPage(tuple(j for j in slots if j.arrival <= request.time))
+        return PlanPage(tuple(j for j in slots if j.departure >= request.time))
+
+
+def _search_over(session: Session, provider: Any, **inputs: Any) -> dict[str, Any]:
+    result: dict[str, Any] = run_operation(
+        OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=provider),
+        "search_journey",
+        {"origin": "place:home", "destination": "place:campus", **inputs},
+    )["result"]
+    return result
+
+
+def test_journey_search_answers_the_same_from_one_full_window_response(session: Session) -> None:
+    """Independent of how the provider pages: best, alternatives (capped, in bounds), bounds."""
+    seed(session)
+    both = _search_over(
+        session,
+        FullWindowTimetable(),
+        depart_after="2026-12-08T09:00",
+        arrive_before="2026-12-08T12:00",
+    )
+    assert both["status"] == "ok"
+    assert datetime.fromisoformat(both["best"]["departure"]) == at(8, 9, 45)
+    assert both["best"]["duration_minutes"] == 20
+    assert 0 < len(both["alternatives"]) <= 3  # max_alternatives defaults to 3
+    assert all(
+        at(8, 9) <= datetime.fromisoformat(j["departure"])
+        and datetime.fromisoformat(j["arrival"]) <= at(8, 12)
+        for j in [both["best"], *both["alternatives"]]
+    )
+    wide = _search_over(
+        session,
+        FullWindowTimetable(),
+        depart_after="2026-12-08T06:00",
+        window_minutes=600,
+        max_alternatives=8,
+    )
+    assert len(wide["alternatives"]) == 8
+    assert datetime.fromisoformat(wide["best"]["departure"]) == at(8, 9, 45)
+    arrival_only = _search_over(session, FullWindowTimetable(), arrive_before="2026-12-08T12:00")
+    assert arrival_only["status"] == "ok" and arrival_only["best"]["duration_minutes"] == 20
+    assert datetime.fromisoformat(arrival_only["best"]["arrival"]) <= at(8, 12)
+
+
+def test_journey_search_statuses_from_one_full_window_response(session: Session) -> None:
+    seed(session)
+    tight = _search_over(
+        session,
+        FullWindowTimetable(),
+        depart_after="2026-12-08T09:50",
+        arrive_before="2026-12-08T10:05",
+    )
+    assert tight["status"] == "no_candidate" and "aucun itinéraire" in tight["detail"]
+    down = _search_over(
+        session,
+        FullWindowTimetable(fail_after=0),
+        depart_after="2026-12-08T09:00",
+        arrive_before="2026-12-08T12:00",
+    )
+    assert down["status"] == "error" and down["detail"] == "routage indisponible : MOTIS down"
+    assert "best" not in down
+
+
+def test_strict_transport_preference_filters_and_a_soft_one_only_ranks(session: Session) -> None:
+    seed(session)
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=FullWindowTimetable())
+    inputs = {
+        "origin": "place:home",
+        "destination": "place:campus",
+        "depart_after": "2026-12-08T09:00",
+        "arrive_before": "2026-12-08T12:00",
+    }
+
+    def best_duration() -> int:
+        result = run_operation(ctx, "search_journey", inputs)["result"]
+        assert result["status"] == "ok"
+        return int(result["best"]["duration_minutes"])
+
+    assert best_duration() == 20
+    rule = {"line": "NOPE", "strict": False}
+    assert run_operation(ctx, "update_settings", {"transport_preferences": {"x": rule}})["ok"]
+    assert best_duration() == 20  # soft: nobody matches, nothing is excluded
+    strict = {"line": "NOPE", "strict": True}
+    assert run_operation(ctx, "update_settings", {"transport_preferences": {"x": strict}})["ok"]
+    excluded = run_operation(ctx, "search_journey", inputs)["result"]
+    assert excluded["status"] == "no_candidate"  # strict: every journey fails the rule
+
+
 def test_journey_search_explores_several_pages_of_the_range(session: Session) -> None:
     """B09: the best journey of a range is found even when it is not on the first page."""
     seed(session)

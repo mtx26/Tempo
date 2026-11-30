@@ -7,7 +7,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tempo.transport.access import ACCESS_MODE, Access, AccessRouting
-from tempo.transport.itinerary import Objective, TripQuery, find_trips
+from tempo.transport.itinerary import (
+    Objective,
+    TripQuery,
+    describe_travel,
+    find_trips,
+    journey_payload,
+)
 from tempo.transport.location import Alternation, DeclaredStay, base_at
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
@@ -86,6 +92,35 @@ def test_arriving_at_a_place_with_access_ends_after_the_access() -> None:
     assert inner.calls[0].destination == STOP.coordinates
     assert inner.calls[0].time == NINE - timedelta(minutes=12)
     assert journey.legs[-1].mode == ACCESS_MODE and journey.arrival == NINE
+
+
+def test_access_starts_duration_before_the_first_public_transport_and_is_described() -> None:
+    (out,) = search(
+        routing(Recorder()), HOUSE.coordinates, CAMPUS.coordinates, NINE, arrive_by=False
+    )
+    first = next(leg for leg in out.legs if leg.is_transit)
+    assert first.start - out.departure == timedelta(minutes=12)
+    assert (out.legs[0].origin_name, out.legs[0].destination_name) == ("Maison A", "Arrêt A")
+    lines = describe_travel(
+        {**journey_payload(out, operator_key="agency"), "status": "routed"}, TZ
+    ).splitlines()
+    assert lines[0] == "Dépôt 12 min" and lines[1].startswith("BUS ")
+    (back,) = search(
+        routing(Recorder()), CAMPUS.coordinates, HOUSE.coordinates, NINE, arrive_by=True
+    )
+    text = describe_travel({**journey_payload(back, operator_key="agency"), "status": "routed"}, TZ)
+    assert text.splitlines()[-1] == "Dépôt 12 min"
+    assert (back.legs[-1].origin_name, back.legs[-1].destination_name) == ("Arrêt A", "Maison A")
+
+
+def test_same_place_at_both_ends_adds_no_access_legs() -> None:
+    inner = Recorder()
+    result = find_trips(
+        routing(inner),
+        TripQuery(HOUSE.coordinates, HOUSE.coordinates, depart_after=NINE),
+    )
+    assert result.best is not None
+    assert all(leg.mode != ACCESS_MODE for j in result.journeys for leg in j.legs)
 
 
 def test_gps_next_to_the_place_uses_its_access_but_not_further_away() -> None:

@@ -753,3 +753,32 @@ def test_a_lowest_priority_outing_possible_only_outside_activity_hours_is_placed
     _outing(session, priority=1)
     placed = [i for i in schedule(session) if i["title"] == "Sortie"]
     assert len(placed) == 1, "the outing was dropped instead of placed outside the hours"
+
+
+# --- k. no itinerary reaches the class in time ----
+
+
+@pytest.mark.parametrize(
+    "departures",
+    [[(10, 30)], []],
+    ids=["only after the class starts", "no service at all"],
+)
+def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
+    session: Session, departures: list[tuple[int, int]]
+) -> None:
+    """Current observable outcome when routing answers but nothing arrives before the class:
+    the journey is published ``impossible`` (no legs, no invented itinerary) and the plan is
+    ``partial`` with the connection named in its issues. Not an outage: nothing is ``stale``."""
+    bare_week(session)
+    version = replan(
+        session, Timetable([at(9, h, m) for h, m in departures]), NOW, TZ, reason="late"
+    )
+    assert version.state == "active"
+    (trip,) = [i for i in schedule(session) if i["type"] == "travel"]
+    assert (trip["origin"], trip["destination"], trip["status"]) == ("home", "campus", "impossible")
+    assert trip["legs"] == [] and trip["departure"] is None and trip["arrival"] is None
+    assert local(trip["end"]) > at(9, 10)  # the gap before the class is blocked, not dropped
+    summary = ok(session, "get_summary")
+    assert summary["plan_status"] == "partial"
+    assert any(i.startswith("impossible connection Kot -> Campus") for i in summary["issues"])
+    assert summary["unconfirmed_journeys"] == 1

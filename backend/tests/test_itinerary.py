@@ -7,14 +7,17 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tempo.const import ROUTING_MAX_PAGES
+from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
     CachedRouting,
     Objective,
+    TransportPreference,
+    TransportPreferences,
     TripQuery,
     connection_margins,
     find_trips,
 )
-from tempo.transport.places import Coordinates
+from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -218,3 +221,163 @@ def test_direct_route_uses_exact_departure_even_on_an_unaligned_minute() -> None
     assert result.best is not None and result.best.departure == start
     assert result.best.arrival == start + timedelta(minutes=6)
     assert not result.alternatives and result.pages == 1
+
+
+# --- Characterisation independent of how the provider pages its answers -------------------------
+# A provider that answers ONE request with every journey of the day (no cursor, no window).
+
+
+class FullWindow(Timetable):
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__()
+        self.fail = fail
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        if self.fail:
+            raise RoutingUnavailableError("down")
+        self.calls.append(request)
+        return PlanPage(
+            tuple(
+                j
+                for j in self.slots
+                if (request.max_transfers is None or j.transfers <= request.max_transfers)
+                and (request.max_travel is None or j.duration <= request.max_travel)
+                and (
+                    j.arrival <= request.time if request.arrive_by else j.departure >= request.time
+                )
+            )
+        )
+
+
+def departures(journeys: list[Journey]) -> list[tuple[int, int]]:
+    return [(j.departure.hour, j.departure.minute) for j in journeys]
+
+
+def test_shortest_in_a_range_keeps_the_best_and_every_alternative_in_bounds() -> None:
+    result = find_trips(FullWindow(), TripQuery(A, B, depart_after=at(9), arrive_before=at(11)))
+    assert result.best is not None and result.best.departure == at(9, 45)
+    assert result.best.duration == timedelta(minutes=20)
+    assert sorted(departures(result.alternatives)) == [(9, 0), (9, 15), (9, 30), (10, 0)]
+    assert all(at(9) <= j.departure and j.arrival <= at(11) for j in result.journeys)
+    assert result.journeys == sorted(result.journeys, key=lambda j: (j.duration, j.transfers))
+
+
+def test_bounds_are_closed_and_exclude_what_leaves_early_or_arrives_late() -> None:
+    # 09:00 -> 09:50 and 10:00 -> 10:50: both bounds are reached exactly, nothing beyond.
+    result = find_trips(
+        FullWindow(),
+        TripQuery(A, B, depart_after=at(9), arrive_before=at(10, 50), max_transfers=0),
+    )
+    assert sorted(departures(result.journeys)) == [(9, 0), (9, 15), (9, 30), (10, 0)]
+    assert all(at(9) <= j.departure and j.arrival <= at(10, 50) for j in result.journeys)
+    assert any(j.arrival == at(10, 50) for j in result.journeys)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (TripQuery(A, B, arrive_before=at(10), objective=Objective.LATEST_DEPARTURE), (9, 0)),
+        (
+            TripQuery(
+                A,
+                B,
+                depart_after=at(8),
+                arrive_before=at(9),
+                objective=Objective.EARLIEST_ARRIVAL,
+            ),
+            (8, 0),
+        ),
+        (TripQuery(A, B, depart_after=at(9, 5), objective=Objective.EARLIEST_ARRIVAL), (9, 15)),
+        (TripQuery(A, B, depart_after=at(9)), (9, 45)),
+        (TripQuery(A, B, arrive_before=at(14), span=timedelta(hours=6)), (9, 45)),
+    ],
+    ids=["latest departure", "way back", "earliest arrival", "shortest", "wide single bound"],
+)
+def test_objective_picks_the_expected_departure(
+    query: TripQuery, expected: tuple[int, int]
+) -> None:
+    result = find_trips(FullWindow(), query)
+    assert result.best is not None and departures([result.best]) == [expected]
+
+
+def test_single_bound_arrival_stays_within_its_span() -> None:
+    result = find_trips(FullWindow(), TripQuery(A, B, arrive_before=at(14)))
+    assert result.best is not None and result.best.arrival >= at(12)  # the 10:05 one is too early
+    assert all(at(12) <= j.arrival <= at(14) for j in result.journeys)
+
+
+def test_no_journey_in_time_is_no_candidate_not_an_error() -> None:
+    tight = TripQuery(A, B, depart_after=at(8), arrive_before=at(8, 30))
+    result = find_trips(FullWindow(), tight)
+    assert result.best is None and result.journeys == [] and result.alternatives == []
+
+
+def test_provider_down_raises_routing_unavailable() -> None:
+    with pytest.raises(RoutingUnavailableError):
+        find_trips(FullWindow(fail=True), TripQuery(A, B, depart_after=at(9)))
+
+
+def test_criteria_filter_and_reach_the_provider() -> None:
+    provider = FullWindow()
+    window = TripQuery(A, B, depart_after=at(9, 40), arrive_before=at(10, 10))
+    assert find_trips(provider, window).best is not None  # the fast 09:45, 2 transfers
+    direct = find_trips(provider, replace(window, max_transfers=0))
+    assert direct.best is None and provider.calls[-1].max_transfers == 0
+    walking_limit = find_trips(
+        FullWindow(), TripQuery(A, B, depart_after=at(9), max_walk=timedelta(minutes=10))
+    )
+    assert walking_limit.best is not None and walking_limit.best.transfers == 0
+    assert all(j.transfers == 0 for j in walking_limit.journeys)
+    none = find_trips(
+        FullWindow(), replace(window, max_walk=timedelta(minutes=10), max_transfers=None)
+    )
+    assert none.best is None  # only the 15 min walking journey fits the window
+
+
+def _preferences(*, strict: bool) -> TransportPreferences:
+    rule = TransportPreference(max_transfers=0, strict=strict)
+    return TransportPreferences({"direct": rule}, (), TZ)
+
+
+def test_soft_preference_ranks_but_never_excludes() -> None:
+    query = TripQuery(
+        A,
+        B,
+        depart_after=at(9),
+        arrive_before=at(11),
+        preference=_preferences(strict=False).for_route("A", "B"),
+    )
+    result = find_trips(FullWindow(), query)
+    assert result.best is not None and result.best.transfers == 0  # not the fast 2-transfer one
+    assert any(j.departure == at(9, 45) for j in result.alternatives)  # still offered
+
+
+def test_strict_preference_filters() -> None:
+    query = TripQuery(
+        A,
+        B,
+        depart_after=at(9),
+        arrive_before=at(11),
+        preference=_preferences(strict=True).for_route("A", "B"),
+    )
+    result = find_trips(FullWindow(), query)
+    assert result.best is not None and all(j.transfers == 0 for j in result.journeys)
+    assert all(j.departure != at(9, 45) for j in result.journeys)
+
+
+def test_door_to_door_limit_counts_a_personal_access_even_if_the_provider_ignores_it() -> None:
+    """Access (12 min) + a 175 min bus exceeds a 3 h limit: rejected; without access it is kept."""
+    long_trip = journey(at(9), 175)
+
+    class OneTrip:
+        def plan(self, request: PlanRequest) -> PlanPage:
+            return PlanPage((long_trip,))
+
+    home = Place("home", "Maison", A)
+    stop = Place("stop", "Arret", Coordinates(50.86, 4.36))
+    limit = timedelta(hours=3)
+    query = TripQuery(A, B, depart_after=at(9))
+    with_access = AccessRouting(OneTrip(), [Access(home, stop, timedelta(minutes=12))], limit)
+    assert find_trips(with_access, query).best is None
+    plain = find_trips(AccessRouting(OneTrip(), [], limit), query)
+    assert plain.best is not None and plain.best.duration == timedelta(minutes=175)
