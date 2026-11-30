@@ -318,8 +318,8 @@ Exploitation :
   conversation sont purgés 7 j après expiration. Seul le rôle propriétaire purge `audit_entry`.
 - Les purges de rétention et de conversation reprennent indépendamment après un échec.
   Le dernier succès est enregistré avec chaque purge dans `app_setting`.
-- Une seule réplique pour `api` (limiteur d'authentification en mémoire), `worker` et
-  `rt-relay`.
+- Une seule réplique pour `api` (limiteurs d'échecs en mémoire : API et flux `/calendar/`),
+  `worker` et `rt-relay`.
 
 ## Licences des données
 

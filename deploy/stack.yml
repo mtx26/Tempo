@@ -8,8 +8,9 @@
 #   api      publishes ONE port on the node (TEMPO_API_PORT, default 18000, mode host) for Home
 #            Assistant running with host networking; bearer token required, auth rate-limited
 #   backend  internal: api, worker, migrate, postgres, backup
-#   routing  internal: worker, rt-relay, routing (MOTIS)
-#   egress   outbound Internet: worker (iCal, IMAP, LLM), rt-relay (Belgian Mobility gateway)
+#   routing  internal: api, worker, rt-relay, routing (MOTIS)
+#   egress   outbound Internet: api (LLM), worker (iCal, IMAP, LLM), rt-relay (Belgian Mobility
+#            gateway), routing-update (GTFS and OSM downloads)
 
 x-hardening: &hardening
   cap_drop: [ALL]
@@ -83,7 +84,7 @@ services:
     # egress: only needed for the LLM (Vertex AI).
     networks: [backend, routing, egress]
     deploy:
-      replicas: 1  # in-memory auth limiter: exactly one replica
+      replicas: 1  # in-memory failed-attempt limiters (API, calendar feed): exactly one replica
       resources: {limits: {memory: 1G}}
       update_config: {order: stop-first, failure_action: rollback}
       rollback_config: {order: stop-first}

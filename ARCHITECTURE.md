@@ -165,10 +165,10 @@ supplémentaire.
 
 | Module | Responsabilité |
 |---|---|
-| `assistant/catalog.py` | Catalogue des opérations (schéma Pydantic strict, résultat typé, `mutates`) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). |
+| `assistant/catalog.py` | Catalogue des opérations (schéma Pydantic strict, résultat typé, `mutates`) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). Une opération `user_only` (`decide_proposal`) n'est ni un outil du modèle ni accessible par `/v1/operations` (réponse d'une opération inconnue) : seule la réponse explicite de l'utilisateur en conversation l'exécute. |
 | `assistant/agent.py` | Boucle d'appels d'outils (`ToolLoopAssistant`) sur Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé : chaque appel passe par `run_operation`) ; client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié) ; bornée à 16 étapes et à un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE et exceptions. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux). |
@@ -1064,7 +1064,8 @@ stateDiagram-v2
   proposé (sans verrouiller) ; refuser libère l'élément, qui n'est plus replacé ce jour-là. Les
   rappels relatifs suivent le planning publié, jamais une proposition.
 - Accord et refus se font en conversation (`decide_proposal` sur une proposition identifiée,
-  uniquement sur réponse explicite).
+  uniquement sur réponse explicite : « confirme CODE », « refuse CODE »). L'opération est
+  `user_only` : ni outil de Gemini ni `/v1/operations`.
 - Les questions du planificateur et des sources passent par
   `db.store.notify` (dédupliquées par clé). Les notifications
   `question` persistantes (redémarrages compris) avec leur échéance (`due_at`) et leur
@@ -1161,18 +1162,23 @@ flowchart TD
  UP --> M
  BK --> DB
  end
- HA <-->|Réseau overlay privé, jeton| API
+ HA <-->|Port publié sur le nœud, jeton| API
+ C[Agenda du téléphone] -->|Tunnel Cloudflare facultatif : /calendar/ seul| API
  API <--> L[Gemini facultatif : Google Cloud Vertex AI]
  I[iCal et IMAP autorisé] --> W
  G[GTFS et OSM] --> UP
  R[GTFS-RT Belgian Mobility] --> RT
 ```
 
-- Réseaux : `backend` et `routing` internes ; `ha` partagé avec Home Assistant ; `egress` pour
-  le worker (iCal, IMAP), le relais, la mise à jour des données et l'API (LLM seulement).
-  PostgreSQL et le relais ne sont jamais publiés.
+- Réseaux : `backend` et `routing` internes ; `egress` pour le worker (iCal, IMAP, LLM), le
+  relais, la mise à jour des données et l'API (LLM seulement). `api` publie un seul port sur le
+  nœud (`TEMPO_API_PORT`, défaut 18000, mode `host`) : Home Assistant, en réseau `host`,
+  l'appelle à `http://<IP du serveur>:18000` ; ce port n'est pas ouvert sur Internet. Un tunnel
+  Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
+  la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
 - Sécurité : jeton de service fort (≥ 16 caractères distincts), rotation avec un jeton précédent,
-  comparaison à temps constant, blocage après 10 échecs/60 s (429), `/health` seul public,
+  comparaison à temps constant, blocage après 10 échecs/60 s (429) par un limiteur propre à
+  l'API et un autre propre au flux `/calendar/`, `/health` seul public sans jeton,
   OpenAPI désactivé côté HTTP ; secrets Docker (`/run/secrets`) ; images non root, système de
   fichiers en lecture seule, dépendances épinglées ; deux rôles PostgreSQL (propriétaire DDL,
   rôle applicatif DML, audit en ajout seul) ; logs sans jeton ni données personnelles.
@@ -1546,6 +1552,35 @@ l'intégration dans le vrai Home Assistant (le `device_tracker` s'y choisit), ad
 l'expéditeur du coach + accès IMAP, clé
 Belgian Mobility Standard, création et visibilité des dépôts GitHub, licence de l'intégration,
 autorisation de déploiement Swarm.
+
+### Correctifs du 30/11/2026
+
+- Panne réseau de Gemini : google-genai 3.6.1 appelle le modèle par `httpx2`. En mode
+  Vertex AI, google-auth rafraîchit d'abord le jeton du compte de service, dans la même
+  requête : une coupure à ce moment lève `google.auth.exceptions.TransportError`, et non une
+  erreur `httpx2`. Les deux sont interceptées comme une panne réseau (`assistant/agent.py`,
+  `ai/llm.py`) ; un refus du jeton (`RefreshError`) reprend le chemin d'un refus d'accès
+  (« accès Vertex AI refusé (compte de service) »). La conversation annonce la panne sans
+  rien modifier, même après un changement dans le tour (`test_assistant.py`, par
+  `/v1/conversation`) ; l'interprète des e-mails renvoie `None`. Un vrai client Vertex AI dont
+  le point de jeton est un port local fermé lève `TransportError` (`test_llm.py`) ; avec un
+  jeton encore valide, l'appel du modèle vers un port fermé lève `httpx2.ConnectError`
+  (vérifié hors suite). La dépendance `httpx` est retirée.
+- Séries : `indoor` et `rest_days` font partie du modèle d'une série. Les occurrences
+  matérialisées plus tard et celles reconstruites par une modification de toute la série les
+  conservent (`test_operations.py`). Une série enregistrée avant ce correctif n'a pas ces champs
+  dans son modèle : ses nouvelles occurrences les reçoivent après une modification de la série
+  qui les fixe.
+- Limiteur d'échecs : le flux `/calendar/` a son propre limiteur. Des essais sur le flux, qui
+  partagent une adresse derrière le tunnel Cloudflare, ne bloquent plus l'API, ni l'inverse
+  (`test_calendar_feed.py`).
+- `decide_proposal` est `user_only` : absente des outils de Gemini et de `/v1/operations`
+  (404 comme une opération inconnue, `test_assistant.py`). L'accord reste possible en
+  conversation (« confirme CODE ») ; l'intégration Home Assistant ne l'appelle pas.
+  Conséquence (défaut D5, traité à l'étape 7 de la refonte) : importer un plan du coach dont
+  la semaine est ambiguë exige `decide_proposal` avec `week_start`, que ni « confirme CODE »
+  ni Gemini ne transmettent ; ce chemin n'existe plus hors tests (`test_coach_import.py`)
+  jusqu'à l'étape 7. Avant ce correctif, seul un appel brut à `/v1/operations` le permettait.
 
 ## 13. Décisions techniques conservées
 

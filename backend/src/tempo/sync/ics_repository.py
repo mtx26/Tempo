@@ -13,7 +13,6 @@ The caller owns the transaction. Callers should parse the feed over the sync win
 margin, so that an occurrence moved just beyond the window is seen as changed, not removed.
 """
 
-from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -34,14 +33,6 @@ _FIELDS = ("start_at", "end_at", "summary", "location", "status")
 def get_or_create_source(session: Session, name: str) -> CalendarSource:
     session.execute(insert(CalendarSource).values(name=name).on_conflict_do_nothing())
     return session.scalars(select(CalendarSource).where(CalendarSource.name == name)).one()
-
-
-def active_events(session: Session, source: CalendarSource) -> Sequence[FixedEventRow]:
-    return session.scalars(
-        select(FixedEventRow)
-        .where(FixedEventRow.source_id == source.id, FixedEventRow.deleted_at.is_(None))
-        .order_by(FixedEventRow.start_at)
-    ).all()
 
 
 def _changed_fields(row: FixedEventRow, event: FixedEvent) -> list[str]:

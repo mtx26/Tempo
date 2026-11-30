@@ -13,9 +13,10 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from google.auth import exceptions as auth_exceptions
 from google.genai import types
 from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
@@ -93,8 +94,8 @@ def tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
     return [p.function_response.response for p in last.parts if p.function_response]
 
 
-def outage() -> httpx.ConnectError:
-    return httpx.ConnectError("Vertex AI unreachable")
+def outage() -> httpx2.ConnectError:
+    return httpx2.ConnectError("Vertex AI unreachable")
 
 
 def test_solre_workday_survives_clarification(
@@ -542,7 +543,8 @@ def test_operations_api_catalogue_and_idempotency(
     with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as api:
         catalogue = api.get("/v1/operations", headers=AUTH).json()
         names = {op["name"] for op in catalogue}
-        assert {"create_event", "log_work", "decide_proposal", "search_journey"} <= names
+        assert {"create_event", "log_work", "search_journey"} <= names
+        assert "decide_proposal" not in names  # the user decides, in conversation only
         body = {"title": "Rapport", "kind": "personal", "estimated_minutes": 60, "splittable": True}
         headers = {**AUTH, "Idempotency-Key": "abc-1"}
         one = api.post("/v1/operations/create_task", headers=headers, json=body)
@@ -554,7 +556,11 @@ def test_operations_api_catalogue_and_idempotency(
         assert conflict.status_code == 409
         bad = api.post("/v1/operations/create_task", headers=AUTH, json={"title": ""})
         assert bad.status_code == 422
-        assert api.post("/v1/operations/nope", headers=AUTH, json={}).status_code == 404
+        unknown = api.post("/v1/operations/nope", headers=AUTH, json={})
+        assert unknown.status_code == 404
+        decision = {"proposal_id": "0" * 8, "approve": True}
+        refused = api.post("/v1/operations/decide_proposal", headers=AUTH, json=decision)
+        assert (refused.status_code, refused.json()) == (404, unknown.json())
     with sessions() as s:
         assert (
             len(list(s.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Rapport")))) == 1
@@ -606,6 +612,46 @@ def test_llm_outage_after_a_change_rolls_back_the_turn(session: Session) -> None
         assistant(llm).reply(ctx, "ajoute 1 h d'économie", [])
     assert ctx.changed == []
     assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            auth_exceptions.TransportError("token endpoint unreachable"),  # type: ignore[no-untyped-call]
+            "LLM injoignable",
+        ),
+        (
+            auth_exceptions.RefreshError("invalid_grant"),  # type: ignore[no-untyped-call]
+            "accès Vertex AI refusé (compte de service)",
+        ),
+    ],
+    ids=["transport", "refresh"],
+)
+def test_vertex_token_refresh_failure_is_reported_without_writes(
+    sessions: sessionmaker[Session], database_url: str, error: Exception, reason: str
+) -> None:
+    """Vertex AI refreshes the service-account token inside a request: a network failure or
+    refused credentials at that point is an announced outage, even after a change in the turn."""
+    with sessions() as s:
+        seed(s)
+        s.commit()
+    llm = ScriptedModels(
+        response(tool_use("create_task", {"title": "Économie", "estimated_minutes": 60})),
+        error,
+    )
+    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    with TestClient(app) as api:
+        app.state.assistant = assistant(llm)
+        answer = api.post("/v1/conversation", headers=AUTH, json={"text": "ajoute 1 h d'économie"})
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["error"] == "llm_unavailable" and body["changed"] is False
+    assert reason in body["reply"] and "Rien n'a été modifié" in body["reply"]
+    with sessions() as s:
+        assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
+        assert list(s.scalars(select(ConversationTurnRow))) == []
+        assert replan_request(s) is None
 
 
 def test_conversation_replays_only_the_same_idempotent_request(

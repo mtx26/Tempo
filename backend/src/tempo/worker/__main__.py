@@ -64,7 +64,6 @@ class WorkerSettings(LlmSettings):
     training_imap_mailbox: str = "INBOX"
     training_allowed_sender: str | None = None
     """The ONLY sender whose e-mails are read (exact address)."""
-    training_interval_minutes: int = 30
     training_require_authentication: bool = True
     """Only accept e-mails whose provider recorded DMARC/DKIM pass (anti-spoofing)."""
     training_authserv_id: str | None = None

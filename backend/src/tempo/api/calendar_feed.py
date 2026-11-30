@@ -6,7 +6,9 @@ activities, trainings, races and journeys, from 14 days ago to 60 days ahead. No
 changed through it (the conversation stays the only business interface).
 Calendar apps cannot send an Authorization header, so the URL carries a dedicated secret
 (``calendar_token``), compared in constant time; a wrong token gets 404 (the feed's existence
-is not revealed) and counts as a failed attempt for the shared limiter.
+is not revealed) and counts as a failed attempt for the feed's own limiter: behind the
+Cloudflare tunnel every public request has the same client address, so failures here never
+lock the API out.
 """
 
 from collections.abc import Callable
@@ -26,8 +28,9 @@ from tempo.transport.itinerary import describe_travel
 REFRESH = "PT15M"
 
 
-def calendar_router(token: bytes, limiter: FailureLimiter, tz: ZoneInfo) -> APIRouter:
+def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
     router = APIRouter()
+    limiter = FailureLimiter()
 
     @router.get("/calendar/{presented}.ics", include_in_schema=False)
     def feed(presented: str, request: Request, session: SessionDep) -> Response:

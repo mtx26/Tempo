@@ -3,7 +3,9 @@
 The same typed operations are exposed to the conversational assistant (LLM tool use) and to
 authenticated API clients (``GET /v1/operations``, ``POST /v1/operations/{name}``). Each has a
 Pydantic input schema (validated before running), a typed JSON result and an explicit
-``mutates`` flag. Business rules live in the handlers / ``tempo.domain.ops``; an operation
+``mutates`` flag. A ``user_only`` operation (the decision on a proposal) is neither a model
+tool nor reachable through ``/v1/operations``: only the user's explicit words in conversation
+run it. Business rules live in the handlers / ``tempo.domain.ops``; an operation
 never bypasses them, and nothing here gives access to SQL, the shell, Docker or secrets.
 
 Times: an input datetime without offset is local time in the configured timezone
@@ -18,7 +20,6 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal, get_args
 from zoneinfo import ZoneInfo
 
-from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import String, cast, delete, select
 from sqlalchemy.orm import Session
@@ -157,20 +158,29 @@ class Operation:
     mutates: bool
     replan: bool = False
     """A successful run invalidates the plan: a re-plan is requested."""
+    user_only: bool = False
+    """Only the user's own explicit words run it (conversation): never a model tool, never
+    ``/v1/operations``."""
 
 
 CATALOG: dict[str, Operation] = {}
 
 
 def operation(
-    name: str, description: str, model: type[BaseModel], *, mutates: bool, replan: bool = False
+    name: str,
+    description: str,
+    model: type[BaseModel],
+    *,
+    mutates: bool,
+    replan: bool = False,
+    user_only: bool = False,
 ) -> Callable[
     [Callable[[OpContext, Any], dict[str, Any]]], Callable[[OpContext, Any], dict[str, Any]]
 ]:
     def register(
         handler: Callable[[OpContext, Any], dict[str, Any]],
     ) -> Callable[[OpContext, Any], dict[str, Any]]:
-        CATALOG[name] = Operation(name, description, model, handler, mutates, replan)
+        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, user_only)
         return handler
 
     return register
@@ -887,6 +897,8 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         "busy": body.busy,
         "remote": remote,
         "priority": body.priority,
+        "indoor": body.indoor,
+        "rest_days": body.rest_days,
     }
     if body.rrule:
         try:
@@ -907,8 +919,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
                 .order_by(ActivityRow.earliest_start_at)
             )
         )
-        for row in rows:
-            row.indoor, row.rest_days = body.indoor, body.rest_days
         return {
             "series_id": str(series.id),
             "occurrences_created": len(rows),
@@ -1063,6 +1073,8 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
         "remote",
         "busy",
         "priority",
+        "indoor",
+        "rest_days",
         "notes",
         "scheduling",
     ):
@@ -2489,6 +2501,7 @@ class DecideIn(Strict):
     "decide without an explicit answer. A proposal whose inputs changed becomes obsolete.",
     DecideIn,
     mutates=True,
+    user_only=True,
 )
 def decide_proposal(ctx: OpContext, body: DecideIn) -> dict[str, Any]:
     code = body.proposal_id
@@ -3298,7 +3311,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "input_schema": op.model.model_json_schema(),
         }
         for op in sorted(CATALOG.values(), key=lambda o: o.name)
-        if op.name != "decide_proposal"
+        if not op.user_only
     ]
 
 
@@ -3370,8 +3383,6 @@ def run_operation(ctx: OpContext, name: str, arguments: dict[str, Any]) -> dict[
         return {"ok": False, "error": validation_detail(exc)}
     except DomainError as exc:
         return {"ok": False, "error": str(exc)}
-    except HTTPException as exc:
-        return {"ok": False, "error": str(exc.detail)}
     if writes:
         ctx.changed.append(name)
     return {"ok": True, "result": result}

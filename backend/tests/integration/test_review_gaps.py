@@ -106,11 +106,9 @@ def test_coach_change_on_protected_session_becomes_a_proposal(
         assert kept is not None and kept.notes == "ma version"  # not overwritten
     with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as api:
         decided = api.post(
-            "/v1/operations/decide_proposal",
-            json={"proposal_id": str(proposal.id), "approve": True},
-            headers=AUTH,
+            "/v1/conversation", json={"text": f"confirme {proposal.id}"}, headers=AUTH
         )
-        assert decided.status_code == 200, decided.text
+        assert decided.json()["status"] == "completed", decided.text
     with sessions() as s:
         updated = s.get(ActivityRow, row_id)
         assert updated is not None and updated.duration_minutes == 65

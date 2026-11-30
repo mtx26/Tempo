@@ -106,9 +106,9 @@ def test_training_mail_import_is_narrow_idempotent_and_protects_races(
     listed = api.post("/v1/operations/list_proposals", json={}, headers=AUTH).json()
     proposals = listed["result"]["proposals"]
     assert len(proposals) == 1 and proposals[0]["kind"] == "training_import"
-    approve = {"proposal_id": proposals[0]["id"], "approve": True}
-    decided = api.post("/v1/operations/decide_proposal", json=approve, headers=AUTH)
-    assert decided.status_code == 200, decided.text
+    approve = {"text": f"confirme {proposals[0]['id']}"}
+    decided = api.post("/v1/conversation", json=approve, headers=AUTH)
+    assert decided.json()["status"] == "completed", decided.text
     with clean() as s:
         race = s.scalars(select(ActivityRow).where(ActivityRow.kind == "race")).one()
         assert race.earliest_start_at.astimezone(TZ).hour == 10

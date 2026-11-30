@@ -1,4 +1,5 @@
-"""University iCal import: expands a feed into FIXED occurrences and diffs successive syncs.
+"""University iCal import: expands a feed into FIXED occurrences (``ics_repository`` applies
+successive syncs).
 
 - Recurrences (RRULE/RDATE/EXDATE) and overridden occurrences (RECURRENCE-ID) are expanded.
 - Cancelled events are dropped, so a later sync reports them as ``removed``.
@@ -8,12 +9,11 @@
   be resolved is rejected rather than reinterpreted (no fabricated times).
 
 Known limitations (ARCHITECTURE.md §6): moving the master DTSTART of a series,
-or turning a single event into a series, changes occurrence keys, so the diff reports
-removed + added instead of changed; floating times in a DST gap/overlap are not flagged.
+or turning a single event into a series, changes occurrence keys; floating times in a DST
+gap/overlap are not flagged.
 """
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -44,18 +44,6 @@ class IcsImport:
     """Imported items whose source is suspicious and deserves user attention."""
     invalid_uids: set[str] = field(default_factory=set)
     """UIDs present in the source but unusable: stored occurrences must NOT be deleted for them."""
-
-
-@dataclass(frozen=True, slots=True)
-class EventDiff:
-    added: list[FixedEvent]
-    removed: list[FixedEvent]
-    changed: list[tuple[FixedEvent, FixedEvent]]
-    unchanged: int
-
-    @property
-    def is_empty(self) -> bool:
-        return not (self.added or self.removed or self.changed)
 
 
 @dataclass(slots=True)
@@ -281,30 +269,4 @@ def parse_ics(
         skipped=list(dict.fromkeys(skipped)),
         warnings=list(dict.fromkeys([*warnings, *skipped.dst])),
         invalid_uids=skipped.invalid_uids,
-    )
-
-
-def _index(events: Iterable[FixedEvent], window: Window | None) -> dict[EventKey, FixedEvent]:
-    return {e.key: e for e in events if window is None or _overlaps(e, window)}
-
-
-def diff_events(
-    previous: Sequence[FixedEvent],
-    current: Sequence[FixedEvent],
-    *,
-    window: Window | None = None,
-) -> EventDiff:
-    """Compare two syncs by stable occurrence key; identical feeds yield an empty diff.
-
-    When the two syncs used different windows, pass their intersection as ``window`` so that
-    occurrences which merely left the window are not reported as removed.
-    """
-    old, new = _index(previous, window), _index(current, window)
-    common = old.keys() & new.keys()
-    changed = [(old[k], new[k]) for k in common if old[k] != new[k]]
-    return EventDiff(
-        added=sorted((new[k] for k in new.keys() - old.keys()), key=lambda e: e.start),
-        removed=sorted((old[k] for k in old.keys() - new.keys()), key=lambda e: e.start),
-        changed=sorted(changed, key=lambda pair: pair[1].start),
-        unchanged=sum(1 for k in common if old[k] == new[k]),
     )

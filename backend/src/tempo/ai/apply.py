@@ -18,11 +18,8 @@ from tempo.ai.llm import Extraction
 from tempo.ai.text_parser import ParsedActivity, ParsedTask, ParseResult
 from tempo.const import CALENDAR_FUTURE
 from tempo.db.models import ActivityRow, PlaceRow
-from tempo.domain.models import TargetKind
 from tempo.timeutil import local_midnight
 
-MAX_EFFORT = 100_000
-MAX_TASK_AHEAD = timedelta(days=366)
 MAX_ITEMS = 20
 """Items applied per request/e-mail; more is refused (a forged e-mail must not flood the plan)."""
 
@@ -78,21 +75,6 @@ def activity_values(
         "place_id": place,
     }
     return values, None
-
-
-def task_values(item: ParsedTask, today: date) -> tuple[dict[str, Any] | None, str | None]:
-    if not 0 < item.effort_minutes <= MAX_EFFORT:
-        return None, f"{item.subject} : effort invalide"
-    if item.target_date < today:
-        return None, f"{item.subject} : échéance passée"
-    if item.target_date > today + MAX_TASK_AHEAD:
-        return None, f"{item.subject} : échéance à plus d'un an"
-    return {
-        "subject": item.subject[:200],
-        "effort_minutes": item.effort_minutes,
-        "target_date": item.target_date,
-        "target_kind": TargetKind.HARD if item.hard else TargetKind.SOFT,
-    }, None
 
 
 def known_places(session: Session) -> set[str]:

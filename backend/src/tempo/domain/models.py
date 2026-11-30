@@ -35,15 +35,6 @@ def exam_status(title: str) -> bool | None:
     return None if EXAM_DOUBT_WORDS & words else False
 
 
-def is_exam(title: str) -> bool:
-    """An examination, recognised from its title (``EXAM_WORDS``, accents and case ignored)."""
-    import unicodedata
-
-    plain = unicodedata.normalize("NFKD", title.casefold())
-    plain = "".join(c if c.isalnum() else " " for c in plain if not unicodedata.combining(c))
-    return bool(EXAM_WORDS & set(plain.split()))
-
-
 class EventStatus(StrEnum):
     CONFIRMED = "confirmed"
     TENTATIVE = "tentative"

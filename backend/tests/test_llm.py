@@ -2,13 +2,15 @@
 
 import json
 import logging
+import socket
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
+from google.auth import exceptions as auth_exceptions
 
 from tempo.ai.llm import (
     MAX_INPUT_CHARS,
@@ -116,8 +118,10 @@ def test_declined_or_malformed_answer_returns_none() -> None:
 @pytest.mark.parametrize(
     "error",
     [
-        httpx.ConnectError("down"),
-        httpx.ReadTimeout("slow"),
+        httpx2.ConnectError("down"),
+        httpx2.ReadTimeout("slow"),
+        auth_exceptions.TransportError("token endpoint unreachable"),  # type: ignore[no-untyped-call]
+        auth_exceptions.RefreshError("invalid_grant"),  # type: ignore[no-untyped-call]
     ],
 )
 def test_api_failures_degrade_to_none(error: Exception) -> None:
@@ -126,6 +130,23 @@ def test_api_failures_degrade_to_none(error: Exception) -> None:
 
     interp, _ = interpreter_with(fail)
     assert interp.extract("x", TODAY, []) is None
+
+
+def test_vertex_token_refresh_outage_degrades_to_none(tmp_path: Path) -> None:
+    """A real Vertex AI client refreshes its service-account token inside the request: with the
+    token endpoint unreachable (closed local port), google-auth raises TransportError."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    key = service_account_file(tmp_path)
+    info = json.loads(key.read_text(encoding="utf-8"))
+    key.write_text(
+        json.dumps({**info, "token_uri": f"http://127.0.0.1:{port}/token"}), encoding="utf-8"
+    )
+    client = build_gemini_client(
+        settings(vertex_project_id="tempo-project", llm_model=MODEL, vertex_credentials_file=key)
+    )
+    assert GeminiInterpreter(client, model=MODEL).extract("x", TODAY, []) is None
 
 
 def test_api_error_degrades_to_none() -> None:

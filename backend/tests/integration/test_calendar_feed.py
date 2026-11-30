@@ -88,6 +88,24 @@ def test_wrong_or_missing_token_reveals_nothing(
         assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 404
 
 
+def test_feed_guesses_do_not_lock_the_api_out(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Behind the Cloudflare tunnel every public request has the same client address: noise on
+    /calendar/ must not lock Home Assistant out of the API, nor the reverse."""
+    auth = {"Authorization": f"Bearer {API_TOKEN}"}
+    with client(database_url, calendar_token=FEED_TOKEN) as api:
+        for _ in range(12):
+            api.get("/calendar/guess.ics")
+        assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 429
+        assert api.get("/v1/status", headers=auth).status_code == 200
+    with client(database_url, calendar_token=FEED_TOKEN) as api:
+        for _ in range(12):
+            api.get("/v1/status", headers={"Authorization": f"Bearer {'wrong' * 8}"})
+        assert api.get("/v1/status", headers=auth).status_code == 429
+        assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 200
+
+
 def test_calendar_token_must_differ_from_the_api_token() -> None:
     with pytest.raises(ValueError, match="calendar_token"):
         Settings(api_token=SecretStr(API_TOKEN), calendar_token=SecretStr(API_TOKEN))

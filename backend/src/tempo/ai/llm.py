@@ -16,7 +16,7 @@ import time
 from datetime import date
 from typing import Any, Literal, Protocol
 
-import httpx
+import httpx2
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -172,6 +172,7 @@ class GeminiInterpreter:
         self._timeout = timeout
 
     def extract(self, text: str, today: date, place_ids: list[str]) -> Extraction | None:
+        from google.auth import exceptions as auth_errors
         from google.genai import errors, types
 
         prompt = _prompt(text, today, place_ids)
@@ -188,10 +189,12 @@ class GeminiInterpreter:
             response = self._client.models.generate_content(
                 model=self.model, contents=prompt, config=config
             )
-        except errors.APIError as exc:
-            logger.warning("LLM: API error %s", exc.code)
+        except (errors.APIError, auth_errors.RefreshError) as exc:  # refresh: token refused
+            logger.warning("LLM: API error %s", getattr(exc, "code", type(exc).__name__))
             return None
-        except (httpx.HTTPError, OSError):
+        # The token refresh runs inside the request: google-auth reports its network failure
+        # as TransportError, not as an httpx2 error.
+        except (httpx2.HTTPError, OSError, auth_errors.TransportError):
             logger.warning("LLM: connection error")
             return None
         log_usage("interpret", self.model, response, started)

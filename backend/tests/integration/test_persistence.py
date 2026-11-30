@@ -19,7 +19,7 @@ from tempo.db.models import (
 )
 from tempo.domain.models import TargetKind
 from tempo.sync.ics import Window, parse_ics
-from tempo.sync.ics_repository import active_events, apply_ics_sync, get_or_create_source
+from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
 
 pytestmark = pytest.mark.integration
 
@@ -38,6 +38,17 @@ def sync(session: Session, data: bytes = FIXTURE, window: Window = WINDOW) -> Sy
         session, source, imported, window, now=datetime(2026, 11, 1, tzinfo=UTC)
     )
     return run
+
+
+def active_events(session: Session, source: CalendarSource) -> list[FixedEventRow]:
+    """Stored occurrences of a source that are not soft-deleted."""
+    return list(
+        session.scalars(
+            select(FixedEventRow).where(
+                FixedEventRow.source_id == source.id, FixedEventRow.deleted_at.is_(None)
+            )
+        )
+    )
 
 
 def test_migrations_match_orm_metadata(engine: Engine) -> None:

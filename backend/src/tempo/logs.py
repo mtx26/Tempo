@@ -6,7 +6,7 @@ secrets (the private iCal feed URL), so those loggers only report warnings and e
 
 import logging
 
-QUIET = ("httpx2", "httpx", "httpcore")
+QUIET = ("httpx2",)
 
 
 def configure_logging() -> None:

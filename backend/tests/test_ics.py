@@ -1,11 +1,11 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from tempo.domain.models import FixedEvent
-from tempo.sync.ics import IcsParseError, diff_events, parse_ics
+from tempo.sync.ics import IcsParseError, parse_ics
 
 BRUSSELS = ZoneInfo("Europe/Brussels")
 FIXTURE = (Path(__file__).parent / "fixtures" / "university.ics").read_bytes()
@@ -68,32 +68,6 @@ def test_invalid_calendar_raises_parse_error() -> None:
         parse_ics(b"not a calendar", *WINDOW, default_tz=BRUSSELS)
 
 
-def test_resync_of_identical_feed_is_a_no_op() -> None:
-    diff = diff_events(parse(), parse())
-    assert diff.is_empty
-    assert diff.unchanged == len(parse())
-
-
-def test_diff_detects_moved_added_and_removed_occurrences() -> None:
-    before = parse()
-    target = by_summary(before, "Labo")[0]
-    moved = FixedEvent(
-        uid=target.uid,
-        recurrence_id=target.recurrence_id,
-        start=target.start + timedelta(hours=1),
-        end=target.end + timedelta(hours=1),
-        summary=target.summary,
-    )
-    extra = FixedEvent(uid="new@univ.test", start=target.start, end=target.end, summary="Nouveau")
-    after = [e for e in before if e.key != target.key and "local change" not in e.summary]
-    after += [moved, extra]
-
-    diff = diff_events(before, after)
-    assert [new.key for _, new in diff.changed] == [target.key]
-    assert [e.uid for e in diff.added] == ["new@univ.test"]
-    assert [e.summary for e in diff.removed] == ["Analyse - Cours (local change)"]
-
-
 def _calendar(*lines: str) -> bytes:
     body = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Tempo tests//EN", *lines, "END:VCALENDAR"]
     return "\r\n".join(body).encode()
@@ -126,27 +100,6 @@ def test_event_ending_before_start_is_skipped_with_reason() -> None:
     result = parse_ics(data, *WINDOW, default_tz=BRUSSELS)
     assert result.events == []
     assert result.skipped and result.skipped[0].startswith("broken@univ.test: invalid event")
-
-
-def _single(start: str, end: str) -> bytes:
-    return _calendar(
-        "BEGIN:VEVENT",
-        "UID:single@univ.test",
-        "DTSTAMP:20260901T000000Z",
-        "SUMMARY:Examen blanc",
-        f"DTSTART:{start}",
-        f"DTEND:{end}",
-        "END:VEVENT",
-    )
-
-
-def test_non_recurring_event_moved_in_source_is_reported_as_changed() -> None:
-    before = parse(_single("20261023T140000Z", "20261023T150000Z"))
-    after = parse(_single("20261023T160000Z", "20261023T170000Z"))
-    diff = diff_events(before, after)
-    assert diff.added == [] and diff.removed == []
-    assert len(diff.changed) == 1
-    assert before[0].recurrence_id is None
 
 
 def _event(uid: str, *props: str) -> list[str]:
@@ -219,23 +172,6 @@ def test_recurring_all_day_event_is_reported_once() -> None:
     )
     result = parse_ics(data, *WINDOW, default_tz=BRUSSELS)
     assert len(result.skipped) == 1
-
-
-def test_moving_sync_window_does_not_report_false_removals() -> None:
-    data = _calendar(
-        *_event(
-            "weekly",
-            "DTSTART:20261005T080000Z",
-            "DTEND:20261005T100000Z",
-            "RRULE:FREQ=WEEKLY;UNTIL=20261207T235959Z",
-        )
-    )
-    old_window = (datetime(2026, 10, 1, tzinfo=UTC), datetime(2026, 12, 31, tzinfo=UTC))
-    new_window = (datetime(2026, 10, 20, tzinfo=UTC), datetime(2027, 1, 31, tzinfo=UTC))
-    before = parse_ics(data, *old_window, default_tz=BRUSSELS).events
-    after = parse_ics(data, *new_window, default_tz=BRUSSELS).events
-    diff = diff_events(before, after, window=(new_window[0], old_window[1]))
-    assert diff.is_empty
 
 
 def test_overlong_uid_is_skipped_not_crashing_storage() -> None:

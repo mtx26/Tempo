@@ -293,6 +293,8 @@ TEMPLATE_FIELDS = frozenset(
         "busy",
         "remote",
         "priority",
+        "indoor",
+        "rest_days",
     }
 )
 
@@ -376,6 +378,9 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.busy = bool(template.get("busy", True))
     row.remote = bool(template.get("remote", False))
     row.priority = int(template.get("priority", 2))
+    # Absent from templates stored before these fields were part of them: keep the row's value.
+    row.indoor = bool(template.get("indoor", row.indoor))
+    row.rest_days = int(template.get("rest_days", row.rest_days or 0))
 
 
 def expand_series(session: Session, series: RecurrenceSeriesRow, now: datetime) -> int:

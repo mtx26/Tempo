@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Literal, NoReturn, Protocol
 from zoneinfo import ZoneInfo
 
-import httpx
+import httpx2
 from pydantic import ValidationError
 
 from tempo.ai.llm import log_usage, selected_model
@@ -160,6 +160,10 @@ ou residence (résidence active).
 
 class LLMUnavailableError(RuntimeError):
     """The model could not answer (no key, outage, refusal): reported to the user."""
+
+
+VERTEX_ACCESS_DENIED = "accès Vertex AI refusé (compte de service)"
+"""Reason reported when Vertex AI refuses the service account (HTTP 401/403, token refresh)."""
 
 
 @dataclass(slots=True)
@@ -812,6 +816,7 @@ class GeminiChat:
         return GeminiConversation(contents, model)
 
     def step(self, conversation: GeminiConversation, seconds: float) -> ModelTurn:
+        from google.auth import exceptions as auth_errors
         from google.genai import errors
 
         types = self._types
@@ -830,13 +835,17 @@ class GeminiChat:
             )
         except errors.ClientError as exc:
             if exc.code in (401, 403):
-                raise LLMUnavailableError("accès Vertex AI refusé (compte de service)") from exc
+                raise LLMUnavailableError(VERTEX_ACCESS_DENIED) from exc
             if exc.code == 429:
                 raise LLMUnavailableError("quota LLM atteint") from exc
             raise LLMUnavailableError(f"erreur LLM {exc.code}") from exc
         except errors.APIError as exc:
             raise LLMUnavailableError(f"erreur LLM {exc.code}") from exc
-        except (httpx.HTTPError, OSError) as exc:
+        except auth_errors.RefreshError as exc:  # Vertex AI token refresh refused
+            raise LLMUnavailableError(VERTEX_ACCESS_DENIED) from exc
+        # The token refresh runs inside the request: google-auth reports its network failure
+        # as TransportError, not as an httpx2 error.
+        except (httpx2.HTTPError, OSError, auth_errors.TransportError) as exc:
             raise LLMUnavailableError("LLM injoignable") from exc
         log_usage("conversation", conversation.model, response, started)
         feedback = getattr(response, "prompt_feedback", None)

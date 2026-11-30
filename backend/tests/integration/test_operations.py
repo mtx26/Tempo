@@ -365,6 +365,41 @@ def test_series_with_exception_following_and_whole_series(session: Session) -> N
     assert cancelled["cancelled"] >= 1
 
 
+def test_recurring_training_keeps_indoor_and_rest_days(session: Session) -> None:
+    """Every occurrence of a series keeps ``indoor`` and ``rest_days``: the ones materialised
+    later on the rolling horizon and those rebuilt by a change of the whole series."""
+    seed(session)
+    made = ok(
+        session,
+        "create_event",
+        title="Fractionné",
+        kind="training",
+        scheduling="flexible",
+        window_start="2026-12-08T17:00",
+        window_end="2026-12-08T21:00",
+        duration_minutes=60,
+        remote=True,
+        indoor=True,
+        rest_days=2,
+        rrule="FREQ=WEEKLY;BYDAY=TU",
+    )
+
+    def occurrences() -> set[tuple[bool, int]]:
+        rows = session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.series_id == made["series_id"], ActivityRow.status == "active"
+            )
+        )
+        return {(r.indoor, r.rest_days) for r in rows}
+
+    assert expand_all_series(session, NOW + timedelta(days=28)) > 0
+    assert occurrences() == {(True, 2)}
+    first = made["first"]["id"]
+    ok(session, "update_event", activity_id=first, scope="series", indoor=False, rest_days=1)
+    assert expand_all_series(session, NOW + timedelta(days=56)) > 0
+    assert occurrences() == {(False, 1)}
+
+
 def test_invalid_rrule_rejected(session: Session) -> None:
     seed(session)
     assert "récurrence" in err(

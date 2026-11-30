@@ -2,7 +2,8 @@
 
 Checks stability, minimal rescheduling, real travel, protected-change proposals approved in
 conversation, partial planning with its explanation and alternatives, global simulation,
-direct journeys between activities and location, through the public operation API only.
+direct journeys between activities and location, through the public API only (operations,
+and the conversation for the user's decision on a proposal).
 Development data only (archives every task, creates and cancels test events):
 
     uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token
@@ -162,15 +163,17 @@ check(
     any(p["kind"] == "unlock_block" for p in pending),
     [p["title"] for p in pending],
 )
-# Without Gemini in the dev stack, the decision goes through the same operation the assistant
-# calls on an explicit answer: one identified proposal.
+# The user's explicit answer in conversation decides one identified proposal (no Gemini
+# needed: the decision is read by the code, never through /v1/operations).
 unlock = next(
     p
     for p in pending
     if p["kind"] == "unlock_block" and p["details"]["block_id"] == free_block["block_id"]
 )
-decided = op("decide_proposal", proposal_id=unlock["id"], approve=True)["proposal"]
-check("approved on an explicit decision", decided["status"] == "approved", decided["status"])
+decided = http.post(f"{API}/v1/conversation", json={"text": f"confirme {unlock['id']}"}, headers=H)
+check(
+    "approved on an explicit decision", decided.json()["status"] == "completed", decided.text[:200]
+)
 
 # 5. Partial planning: impossible strict deadline -> partial, capacity, alternatives.
 op(

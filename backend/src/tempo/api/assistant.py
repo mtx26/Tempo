@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from tempo.api.location import SessionDep
 from tempo.assistant.agent import Assistant, LLMUnavailableError
-from tempo.assistant.catalog import CATALOG, OpContext, run_operation
+from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
 from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     HISTORY_TURNS,
@@ -58,14 +58,15 @@ def _context(request: Request, session: Any, actor: str) -> OpContext:
 
 @router.get("/operations")
 def list_operations() -> list[dict[str, Any]]:
+    """The model's tools (same order, same exclusions), each with its ``mutates`` flag."""
     return [
         {
-            "name": op.name,
-            "description": op.description,
-            "mutates": op.mutates,
-            "input_schema": op.model.model_json_schema(),
+            "name": tool["name"],
+            "description": tool["description"],
+            "mutates": CATALOG[tool["name"]].mutates,
+            "input_schema": tool["input_schema"],
         }
-        for op in sorted(CATALOG.values(), key=lambda o: o.name)
+        for tool in tool_definitions()
     ]
 
 
@@ -77,10 +78,11 @@ def call_operation(
     session: SessionDep,
     idempotency_key: IdempotencyKey = None,
 ) -> dict[str, Any]:
-    if name not in CATALOG:
+    operation = CATALOG.get(name)
+    if operation is None or operation.user_only:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown operation")
     key = fingerprint = None
-    if idempotency_key and CATALOG[name].mutates:
+    if idempotency_key and operation.mutates:
         key, fingerprint, previous = _idempotency(session, name, idempotency_key, body)
         if previous is not None:
             return previous

@@ -251,7 +251,7 @@ def _download(
     client: httpx2.Client, url: str, headers: dict[str, str], key: str | None, target: Path
 ) -> _Download:
     """Stream ``url`` into ``target`` with a size cap. Redirects are followed manually: every hop
-    must stay https, and the gateway key is sent ONLY to the gateway host (httpx keeps custom
+    must stay https, and the gateway key is sent ONLY to the gateway host (httpx2 keeps custom
     headers across hosts, which would leak it to a third-party redirect target)."""
     for _ in range(client.max_redirects + 1):
         parts = urlsplit(url)

@@ -267,10 +267,11 @@ def test_conflict_proposal_approval_flow(api: TestClient, engine: Engine) -> Non
     proposals = done(api, "list_proposals")["proposals"]
     assert len(proposals) == 1 and proposals[0]["kind"] == "unlock_block"
     assert done(api, "get_summary")["pending_proposals"] == 1
-    decided = done(api, "decide_proposal", proposal_id=proposals[0]["id"], approve=True)
-    assert decided["proposal"]["status"] == "approved"
-    again = op(api, "decide_proposal", proposal_id=proposals[0]["id"], approve=False)
-    assert again.status_code == 422 and "déjà" in again.json()["detail"]
+    code = proposals[0]["id"]
+    decided = api.post("/v1/conversation", json={"text": f"confirme {code}"}, headers=AUTH)
+    assert decided.json()["status"] == "completed", decided.text
+    again = api.post("/v1/conversation", json={"text": f"refuse {code}"}, headers=AUTH)
+    assert "déjà" in again.json()["reply"]
     assert locked_blocks(engine) == []
     with Session(engine) as s:
         assert get_setting(s, "replan_requested") is not None
