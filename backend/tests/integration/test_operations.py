@@ -3,7 +3,7 @@ that do not need Home Assistant or a real LLM (events, series, tasks, work log, 
 stability, proposals, reminders)."""
 
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -864,9 +864,9 @@ def test_read_operations_answer(session: Session) -> None:
     _ = (date, timedelta)
 
 
-class PagedTimetable:
-    """MOTIS-like provider: a departure every 15 min, at most 3 journeys per answer; the
-    09:45 departure is the only fast one (20 min instead of 50)."""
+class FullWindowTimetable:
+    """MOTIS-like provider: a departure every 15 min, the 09:45 one is the only fast one (20 min
+    instead of 50). ONE answer holds every journey of the requested direction."""
 
     def __init__(self, fail_after: int | None = None) -> None:
         self.calls: list[tuple[datetime, bool]] = []
@@ -876,33 +876,6 @@ class PagedTimetable:
         trip = timedelta(minutes=20 if start.astimezone(TZ).strftime("%H:%M") == "09:45" else 50)
         leg = Leg("BUS", "a", "b", start, start + trip, start, start + trip, realtime=False)
         return Journey((leg,), start, start + trip, 0, "fake")
-
-    def plan(self, request: PlanRequest) -> PlanPage:
-        time = request.time
-        arrive_by = request.arrive_by
-        if self.fail_after is not None and len(self.calls) >= self.fail_after:
-            raise RoutingUnavailableError("MOTIS down")
-        self.calls.append((time, arrive_by))
-        base = at(8, 6)
-        slots = [self._journey(base + timedelta(minutes=15 * i)) for i in range(60)]
-        edge = (
-            datetime.fromtimestamp(int(request.cursor.split("|")[1]), UTC)
-            if request.cursor
-            else time
-        )
-        if arrive_by:
-            slots = [j for j in slots if j.arrival <= edge][-3:]
-            cursor = (
-                f"EARLIER|{int(min(j.arrival for j in slots).timestamp()) - 1}" if slots else None
-            )
-            return PlanPage(tuple(slots), cursor=cursor)
-        slots = [j for j in slots if j.departure >= edge][:3]
-        cursor = f"LATER|{int(max(j.departure for j in slots).timestamp()) + 60}" if slots else None
-        return PlanPage(tuple(slots), cursor=cursor)
-
-
-class FullWindowTimetable(PagedTimetable):
-    """Same timetable, but ONE answer holds every journey of the requested direction."""
 
     def plan(self, request: PlanRequest) -> PlanPage:
         if self.fail_after is not None and len(self.calls) >= self.fail_after:
@@ -974,6 +947,47 @@ def test_journey_search_statuses_from_one_full_window_response(session: Session)
     assert "best" not in down
 
 
+def test_journey_search_with_only_an_arrival_asks_motis_for_arrivals(session: Session) -> None:
+    seed(session)
+    provider = FullWindowTimetable()
+    found = _search_over(session, provider, arrive_before="2026-12-08T12:00")
+    assert found["status"] == "ok"
+    assert provider.calls and all(arrive_by for _, arrive_by in provider.calls)
+
+
+def test_journey_search_asks_motis_for_as_many_journeys_as_alternatives_wanted(
+    session: Session,
+) -> None:
+    seed(session)
+    wanted: list[int | None] = []
+
+    class Recording(FullWindowTimetable):
+        def plan(self, request: PlanRequest) -> PlanPage:
+            wanted.append(request.first)
+            return super().plan(request)
+
+    common = {"depart_after": "2026-12-08T06:00", "objective": "earliest_arrival"}
+    _search_over(session, Recording(), **common)
+    _search_over(session, Recording(), max_alternatives=8, **common)
+    assert wanted == [4, 9]  # the best and the alternatives (3 by default)
+
+
+def test_journey_search_longer_than_motis_covers_is_refused(session: Session) -> None:
+    seed(session)
+    detail = err(
+        session,
+        "search_journey",
+        origin="place:home",
+        destination="place:campus",
+        depart_after="2026-12-08T00:00",
+        arrive_before="2026-12-12T00:00",
+    )
+    assert (
+        detail == "plage trop longue : le moteur d'itinéraires couvre au plus 95 h 59 min, "
+        "réduisez la plage"
+    )
+
+
 def test_strict_transport_preference_filters_and_a_soft_one_only_ranks(session: Session) -> None:
     seed(session)
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=FullWindowTimetable())
@@ -997,62 +1011,6 @@ def test_strict_transport_preference_filters_and_a_soft_one_only_ranks(session: 
     assert run_operation(ctx, "update_settings", {"transport_preferences": {"x": strict}})["ok"]
     excluded = run_operation(ctx, "search_journey", inputs)["result"]
     assert excluded["status"] == "no_candidate"  # strict: every journey fails the rule
-
-
-def test_journey_search_explores_several_pages_of_the_range(session: Session) -> None:
-    """B09: the best journey of a range is found even when it is not on the first page."""
-    seed(session)
-    provider = PagedTimetable()
-    found = run_operation(
-        OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=provider),
-        "search_journey",
-        {
-            "origin": "place:home",
-            "destination": "place:campus",
-            "depart_after": "2026-12-08T09:00",
-            "arrive_before": "2026-12-08T12:00",
-        },
-    )["result"]
-    assert found["status"] == "ok"
-    assert datetime.fromisoformat(found["best"]["departure"]) == at(8, 9, 45)
-    assert found["best"]["duration_minutes"] == 20
-    assert found["pages"] >= 2
-    assert all(datetime.fromisoformat(j["arrival"]) <= at(8, 12) for j in found["alternatives"])
-
-
-def test_journey_search_only_arrival_explores_earlier_pages(session: Session) -> None:
-    seed(session)
-    provider = PagedTimetable()
-    found = run_operation(
-        OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=provider),
-        "search_journey",
-        {
-            "origin": "place:home",
-            "destination": "place:campus",
-            "arrive_before": "2026-12-08T12:00",
-        },
-    )["result"]
-    assert found["status"] == "ok"
-    assert found["best"]["duration_minutes"] == 20
-    assert all(arrive_by for _, arrive_by in provider.calls)
-
-
-def test_journey_search_keeps_explored_pages_when_a_later_page_fails(session: Session) -> None:
-    seed(session)
-    provider = PagedTimetable(fail_after=1)
-    found = run_operation(
-        OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=provider),
-        "search_journey",
-        {
-            "origin": "place:home",
-            "destination": "place:campus",
-            "depart_after": "2026-12-08T09:00",
-            "arrive_before": "2026-12-08T12:00",
-        },
-    )["result"]
-    assert found["status"] == "ok"
-    assert found["exploration_incomplete"] is True
-    assert found["best"]["duration_minutes"] == 50
 
 
 def test_category_windows_restrict_trainings_through_the_conversation(session: Session) -> None:
@@ -1180,7 +1138,7 @@ def test_trainings_and_races_are_created_through_the_conversation(session: Sessi
     )
 
 
-class TransferTimetable(PagedTimetable):
+class TransferTimetable(FullWindowTimetable):
     """Every 15 min: odd slots are direct (0 transfer, 60 min), even slots faster but with
     2 transfers and 25 min of walking (40 min)."""
 
@@ -1268,7 +1226,7 @@ def test_journey_search_criteria_and_return_trip(session: Session) -> None:
 def test_single_bound_search_stays_near_the_requested_time(session: Session) -> None:
     """Arrive before 14:00: a fast journey arriving at 10:05 is not a useful answer."""
     seed(session)
-    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=PagedTimetable())
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=FullWindowTimetable())
     found = run_operation(
         ctx,
         "search_journey",
@@ -1352,7 +1310,7 @@ def test_direct_journey_between_two_activities_without_going_home(session: Sessi
 
 def test_wide_window_and_more_alternatives(session: Session) -> None:
     seed(session)
-    provider = PagedTimetable()
+    provider = FullWindowTimetable()
     found = run_operation(
         OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=provider),
         "search_journey",
@@ -1364,7 +1322,7 @@ def test_wide_window_and_more_alternatives(session: Session) -> None:
             "max_alternatives": 8,
         },
     )["result"]
-    assert found["pages"] > 5 and len(found["alternatives"]) == 8
+    assert len(found["alternatives"]) == 8
     assert datetime.fromisoformat(found["best"]["departure"]) == at(8, 9, 45)  # the fast one
 
 

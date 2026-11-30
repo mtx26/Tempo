@@ -1,8 +1,8 @@
-"""Search native MOTIS windows and select journeys under Tempo's time bounds."""
+"""Search MOTIS without paging and select journeys under Tempo's time bounds."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 from enum import StrEnum
 from itertools import pairwise, product
 from typing import Any
@@ -11,12 +11,10 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tempo.const import (
+    JOURNEY_ALTERNATIVES,
     MAX_JOURNEY,
-    MOTIS_INITIAL_WINDOW,
-    MOTIS_MAX_WINDOW,
     PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES,
     REPORTED_DELAY,
-    ROUTING_MAX_PAGES,
     SEARCH_SPAN,
 )
 from tempo.timeutil import utc
@@ -28,7 +26,6 @@ from tempo.transport.routing import (
     PlanPage,
     PlanRequest,
     RoutingProvider,
-    RoutingUnavailableError,
 )
 
 
@@ -149,6 +146,8 @@ class TripQuery:
     preferred_departure: datetime | None = None
     preferred_arrival: datetime | None = None
     preference: Callable[[Journey], tuple[int, int]] | None = None
+    alternatives: int = JOURNEY_ALTERNATIVES
+    """Alternatives wanted with the best: how many journeys a native search must find."""
 
     def __post_init__(self) -> None:
         if self.depart_after is None and self.arrive_before is None:
@@ -198,14 +197,6 @@ RANKING: dict[Objective, Callable[[Journey], Any]] = {
 class TripResult:
     journeys: list[Journey] = field(default_factory=list)
     """Acceptable journeys, best first."""
-    explored: int = 0
-    pages: int = 0
-    limited: bool = False
-    interrupted: bool = False
-
-    @property
-    def incomplete(self) -> bool:
-        return self.limited or self.interrupted
 
     @property
     def best(self) -> Journey | None:
@@ -214,25 +205,6 @@ class TripResult:
     @property
     def alternatives(self) -> list[Journey]:
         return self.journeys[1:]
-
-
-def _key(journey: Journey) -> tuple[Any, ...]:
-    return (
-        utc(journey.departure),
-        utc(journey.arrival),
-        journey.transfers,
-        tuple(
-            (
-                leg.mode,
-                leg.line,
-                leg.origin_name,
-                leg.destination_name,
-                utc(leg.start),
-                utc(leg.end),
-            )
-            for leg in journey.legs
-        ),
-    )
 
 
 def _move_direct(journey: Journey, departure: datetime) -> Journey:
@@ -256,13 +228,6 @@ def _move_direct(journey: Journey, departure: datetime) -> Journey:
     )
 
 
-def _cursor_time(cursor: str, backward: bool) -> datetime:
-    direction, sep, stamp = cursor.partition("|")
-    if not sep or direction != ("EARLIER" if backward else "LATER"):
-        raise ValueError("invalid MOTIS page cursor")
-    return datetime.fromtimestamp(int(stamp), UTC)
-
-
 def _search(
     provider: RoutingProvider,
     query: TripQuery,
@@ -273,56 +238,48 @@ def _search(
     max_travel: timedelta,
     start: Access | None = None,
     end: Access | None = None,
-) -> TripResult:
+) -> list[Journey]:
+    """One MOTIS request (two at most), then Tempo's bounds and criteria. An objective that
+    follows the search direction needs only the first journeys from the anchor (with the
+    alternatives), unless Tempo ranks or filters them itself; any other needs the whole window."""
     dep_min, dep_max, arr_min, arr_max = bounds
     out = start.duration if start else timedelta(0)
     back = end.duration if end else timedelta(0)
     budget = max_travel - out - back
-    result = TripResult()
     if budget <= timedelta(0) or dep_min + out > arr_max - back:
-        return result
+        return []
     if backward:
         anchor, edge = arr_max - back, arr_min - back
     else:
         anchor, edge = dep_min + out, dep_max + out
     # MOTIS queries in whole minutes. Forward bounds are closed in Tempo, whereas the
-    # initial native interval has an exclusive end. Request the complete boundary minute.
+    # native interval has an exclusive end. Request the complete boundary minute.
     minute = timedelta(minutes=1)
     native_edge = edge.replace(second=0, microsecond=0) + (timedelta(0) if backward else minute)
     native_anchor = anchor.replace(second=0, microsecond=0)
     if not backward and anchor > native_anchor and native_anchor + minute < native_edge:
         native_anchor += minute
-    aligned = rank is None and (
-        query.objective is Objective.LATEST_DEPARTURE
-        if backward
-        else query.objective is Objective.EARLIEST_ARRIVAL
+    follows = query.objective is (
+        Objective.LATEST_DEPARTURE if backward else Objective.EARLIEST_ARRIVAL
     )
-    window = min(abs(native_edge - native_anchor), MOTIS_MAX_WINDOW)
-    if aligned:
-        window = min(window, MOTIS_INITIAL_WINDOW)
     request = PlanRequest(
         start.point.coordinates if start else query.origin,
         end.point.coordinates if end else query.destination,
         native_anchor,
         backward,
-        window,
+        abs(native_edge - native_anchor),
         max_travel=budget,
         max_transfers=query.max_transfers,
         options=query.options,
+        first=query.alternatives + 1
+        if follows and rank is None and query.max_walk is None
+        else None,
+        origin_access=start is not None,
+        destination_access=end is not None,
     )
     ordering = rank or RANKING[query.objective]
-    seen: set[tuple[Any, ...]] = set()
-    coverage = native_anchor
-    while result.pages < ROUTING_MAX_PAGES:
-        try:
-            page = provider.plan(request)
-        except RoutingUnavailableError:
-            if not result.pages:
-                raise
-            result.interrupted = True
-            break
 
-        result.pages += 1
+    def acceptable(page: PlanPage) -> list[Journey]:
         candidates = [AccessRouting.door_to_door(j, start, end) for j in page.itineraries]
         for direct in page.direct:
             direct = AccessRouting.door_to_door(direct, start, end)
@@ -343,12 +300,8 @@ def _search(
                     key=ordering,
                 )
             )
-
+        journeys = []
         for journey in candidates:
-            key = _key(journey)
-            if key in seen:
-                continue
-            seen.add(key)
             departure, arrival = utc(journey.departure), utc(journey.arrival)
             if not (dep_min <= departure <= dep_max and arr_min <= arrival <= arr_max) or (
                 (out or back) and journey.duration > max_travel
@@ -358,35 +311,21 @@ def _search(
                 continue
             if query.preference is not None and query.preference(journey)[0]:
                 continue
-            result.journeys.append(journey)
+            journeys.append(journey)
+        return journeys
 
-        cursor = page.cursor
-        if cursor is None:
-            break
-        try:
-            boundary = _cursor_time(cursor, backward)
-        except (AttributeError, OverflowError, OSError, ValueError):
-            result.interrupted = True
-            break
-        if (backward and boundary <= edge) or (not backward and boundary > edge):
-            break
-        if aligned and any(
-            boundary + back <= utc(j.departure) if backward else boundary - out >= utc(j.arrival)
-            for j in result.journeys
-        ):
-            break
-        stalled = boundary >= coverage if backward else boundary <= coverage
-        if stalled:
-            # The server returns a zero-width interval when there are no usable offsets.
-            result.limited = bool(page.itineraries) or result.pages > 1 or boundary != coverage
-            break
-        coverage = boundary
-        request = replace(request, cursor=cursor)
-    else:
-        result.limited = True
-
-    result.explored = len(seen)
-    return result
+    page = provider.plan(request)
+    journeys = acceptable(page)
+    # The native extension stops when its first N + 1 hours hold no journey (measured:
+    # Bastogne-Liège at night): an answer empty before the edge gets one whole-window request.
+    reached = page.reached
+    if (
+        not journeys
+        and reached is not None
+        and (reached > native_edge if backward else reached < native_edge)
+    ):
+        journeys = acceptable(provider.plan(replace(request, first=None)))
+    return journeys
 
 
 def find_trips(
@@ -408,7 +347,6 @@ def find_trips(
         provider = AccessRouting(provider, [], MAX_JOURNEY)
     dep_min, dep_max, arr_min, arr_max = query.bounds(provider.max_journey)
     result = TripResult()
-    error = None
     for (out, d1, d2), (back, a1, a2) in product(
         provider.regimes(query.origin, dep_min, dep_max),
         provider.regimes(query.destination, arr_min, arr_max),
@@ -416,8 +354,8 @@ def find_trips(
         if d1 >= a2 or a1 - d2 > provider.max_journey:
             continue
         both_at_same_place = out is not None and back is not None and out.place == back.place
-        try:
-            found = _search(
+        result.journeys.extend(
+            _search(
                 provider.inner,
                 query,
                 (d1, d2, a1, a2),
@@ -427,21 +365,9 @@ def find_trips(
                 end=None if both_at_same_place else back,
                 max_travel=provider.max_journey,
             )
-        except RoutingUnavailableError as exc:
-            error = exc
-            continue
-        result.journeys.extend(found.journeys)
-        result.explored += found.explored
-        result.pages += found.pages
-        result.limited |= found.limited
-        result.interrupted |= found.interrupted
-
-    if error is not None:
-        if not result.pages:
-            raise error
-        result.interrupted = True
-    # The access regimes partition the actual departure and arrival times. Duplicates
-    # can only occur within one search and have already been removed by _search.
+        )
+    # The access regimes partition the actual departure and arrival times, and one MOTIS
+    # answer is a Pareto set: no journey is found twice.
     result.journeys.sort(key=rank or RANKING[query.objective])
     return result
 

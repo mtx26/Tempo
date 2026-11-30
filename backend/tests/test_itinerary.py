@@ -1,12 +1,12 @@
-"""The single itinerary service: bounds, context objective, criteria, paging, alternatives."""
+"""The single itinerary service: bounds, context objective, criteria, alternatives."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from tempo.const import ROUTING_MAX_PAGES
+from tempo.const import JOURNEY_ALTERNATIVES
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
     CachedRouting,
@@ -51,46 +51,27 @@ def journey(start: datetime, minutes: int, transfers: int = 0, walk: int = 0) ->
 
 
 class Timetable:
-    """A departure every 15 min from 06:00, at most 3 per answer (like MOTIS). 09:45 is fast
+    """A departure every 15 min from 06:00, answering the requested window. 09:45 is fast
     (20 min, 2 transfers, 15 min walk); others take 50 min direct."""
 
-    def __init__(self, fail_after: int | None = None, page_size: int = 100) -> None:
+    def __init__(self) -> None:
         self.calls: list[PlanRequest] = []
-        self.page_size = page_size
-        self.fail_after = fail_after
         self.slots = [
             journey(s, 20, 2, 15) if s == at(9, 45) else journey(s, 50)
             for s in (at(6) + timedelta(minutes=15 * i) for i in range(60))
         ]
 
     def plan(self, request: PlanRequest) -> PlanPage:
-        if self.fail_after is not None and len(self.calls) >= self.fail_after:
-            raise RoutingUnavailableError("down")
         self.calls.append(request)
-        anchor = (
-            datetime.fromtimestamp(int(request.cursor.split("|")[1]), UTC)
-            if request.cursor
-            else request.time
-        )
-        window = request.window or timedelta(hours=2)
+        anchor, window = request.time, request.window or timedelta(hours=2)
         slots = [
             j
             for j in self.slots
             if request.max_transfers is None or j.transfers <= request.max_transfers
         ]
         if request.arrive_by:
-            candidates = [j for j in slots if anchor - window <= j.arrival <= anchor]
-            page = candidates[-self.page_size :]
-            cutoff = min(j.arrival for j in page) if candidates != page else anchor - window
-            return PlanPage(tuple(page), cursor=f"EARLIER|{int(cutoff.timestamp())}")
-        candidates = [j for j in slots if anchor <= j.departure < anchor + window]
-        page = candidates[: self.page_size]
-        cutoff = (
-            max(j.departure for j in page) + timedelta(minutes=1)
-            if candidates != page
-            else anchor + window
-        )
-        return PlanPage(tuple(page), cursor=f"LATER|{int(cutoff.timestamp())}")
+            return PlanPage(tuple(j for j in slots if anchor - window <= j.arrival <= anchor))
+        return PlanPage(tuple(j for j in slots if anchor <= j.departure < anchor + window))
 
 
 def test_connection_margin_excludes_walking_and_reflects_the_delay() -> None:
@@ -132,13 +113,6 @@ def test_way_back_with_a_deadline_takes_the_earliest_arrival() -> None:
     assert find_trips(Timetable(), tight).best is None  # 50 min trips: impossible, not invented
 
 
-def test_shortest_explores_the_whole_window_and_keeps_alternatives() -> None:
-    provider = Timetable(page_size=2)
-    result = find_trips(provider, TripQuery(A, B, depart_after=at(9), arrive_before=at(11)))
-    assert result.best is not None and result.best.departure == at(9, 45)
-    assert 1 < result.pages <= ROUTING_MAX_PAGES and len(result.alternatives) == 4  # all kept
-
-
 def test_criteria_exclude_and_are_reported() -> None:
     window = TripQuery(A, B, depart_after=at(9, 40), arrive_before=at(10, 10))
     assert find_trips(Timetable(), window).best is not None
@@ -158,16 +132,6 @@ def test_single_bound_stays_within_its_span() -> None:
     assert wide.best is not None and wide.best.departure == at(9, 45)
 
 
-def test_outage_first_page_raises_later_page_is_incomplete() -> None:
-    with pytest.raises(RoutingUnavailableError):
-        find_trips(Timetable(fail_after=0), TripQuery(A, B, depart_after=at(9)))
-    partial = find_trips(
-        Timetable(fail_after=1, page_size=2),
-        TripQuery(A, B, depart_after=at(9), arrive_before=at(12)),
-    )
-    assert partial.incomplete and partial.interrupted and partial.best is not None
-
-
 def test_queries_are_validated() -> None:
     with pytest.raises(ValueError, match="minimum departure"):
         TripQuery(A, B)
@@ -183,18 +147,152 @@ def test_cached_routing_calls_the_provider_once_per_request() -> None:
     assert len(provider.calls) == 1
 
 
-def test_native_range_covers_objectives_in_the_opposite_direction() -> None:
-    timetable = Timetable(page_size=3)
+def test_objectives_opposite_to_the_search_direction_need_one_request() -> None:
+    timetable = Timetable()
     forward = find_trips(
         timetable, TripQuery(A, B, depart_after=at(9), objective=Objective.LATEST_DEPARTURE)
     )
     assert forward.best is not None and forward.best.departure == at(11)
-    assert all(req.time == at(9) for req in timetable.calls)
-    assert all(req.cursor for req in timetable.calls[1:])
+    assert [req.time for req in timetable.calls] == [at(9)]
     backward = find_trips(
         Timetable(), TripQuery(A, B, arrive_before=at(11), objective=Objective.EARLIEST_ARRIVAL)
     )
     assert backward.best is not None and at(9) <= backward.best.arrival < at(10)
+
+
+@pytest.mark.parametrize(
+    ("query", "first"),
+    [
+        (
+            TripQuery(A, B, arrive_before=at(10), objective=Objective.LATEST_DEPARTURE),
+            JOURNEY_ALTERNATIVES + 1,
+        ),
+        (
+            TripQuery(A, B, depart_after=at(9), objective=Objective.EARLIEST_ARRIVAL),
+            JOURNEY_ALTERNATIVES + 1,
+        ),
+        (
+            TripQuery(
+                A, B, depart_after=at(9), arrive_before=at(20), objective=Objective.EARLIEST_ARRIVAL
+            ),
+            JOURNEY_ALTERNATIVES + 1,
+        ),
+        (TripQuery(A, B, depart_after=at(9), arrive_before=at(20)), None),
+        (TripQuery(A, B, depart_after=at(9), objective=Objective.LATEST_DEPARTURE), None),
+        (
+            TripQuery(
+                A,
+                B,
+                depart_after=at(9),
+                objective=Objective.EARLIEST_ARRIVAL,
+                max_walk=timedelta(minutes=10),
+            ),
+            None,
+        ),
+    ],
+    ids=[
+        "latest departure",
+        "earliest arrival",
+        "earliest arrival in a range",
+        "shortest",
+        "opposite direction",
+        "walking filtered by Tempo",
+    ],
+)
+def test_only_an_objective_following_the_search_direction_asks_for_the_first_journeys(
+    query: TripQuery, first: int | None
+) -> None:
+    provider = Timetable()
+    find_trips(provider, query)
+    assert [request.first for request in provider.calls] == [first]
+
+
+def test_a_native_search_finds_the_best_and_every_alternative_wanted() -> None:
+    provider = Timetable()
+    query = TripQuery(
+        A, B, depart_after=at(9), objective=Objective.EARLIEST_ARRIVAL, alternatives=8
+    )
+    find_trips(provider, query)
+    assert provider.calls[0].first == 9
+
+
+def test_a_context_ranking_needs_the_whole_window() -> None:
+    provider = Timetable()
+    query = TripQuery(A, B, depart_after=at(9), objective=Objective.EARLIEST_ARRIVAL)
+    find_trips(provider, query, rank=lambda journey: journey.transfers)
+    assert provider.calls[0].first is None
+
+
+class Scripted:
+    """Answers (or failures) in order, like MOTIS searching natively for the first journeys:
+    ``reached`` tells how far it went from the anchor."""
+
+    def __init__(self, *answers: PlanPage | RoutingUnavailableError) -> None:
+        self.answers = list(answers)
+        self.calls: list[PlanRequest] = []
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        self.calls.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, RoutingUnavailableError):
+            raise answer
+        return answer
+
+
+EARLIEST_BY_10 = TripQuery(
+    A, B, depart_after=at(0), arrive_before=at(10), objective=Objective.EARLIEST_ARRIVAL
+)
+LATEST_BY_23 = TripQuery(
+    A, B, depart_after=at(8), arrive_before=at(23), objective=Objective.LATEST_DEPARTURE
+)
+
+
+def test_first_journeys_found_natively_need_one_request() -> None:
+    provider = Scripted(PlanPage((journey(at(5, 30), 50), journey(at(6), 50)), reached=at(6)))
+    result = find_trips(provider, EARLIEST_BY_10)
+    assert result.best is not None and result.best.departure == at(5, 30)
+    (request,) = provider.calls
+    assert request.first == JOURNEY_ALTERNATIVES + 1
+
+
+@pytest.mark.parametrize(
+    ("query", "reached", "found"),
+    [(EARLIEST_BY_10, at(5), at(5, 30)), (LATEST_BY_23, at(18), at(9))],
+    ids=["earliest arrival after midnight", "latest departure before the night"],
+)
+def test_an_empty_native_answer_before_the_edge_gets_one_whole_window_request(
+    query: TripQuery, reached: datetime, found: datetime
+) -> None:
+    """The native extension stops when its first N + 1 hours hold no journey (measured:
+    Bastogne-Liège at night)."""
+    provider = Scripted(PlanPage(reached=reached), PlanPage((journey(found, 50),)))
+    result = find_trips(provider, query)
+    assert result.best is not None and result.best.departure == found
+    native, whole = provider.calls
+    assert native.first == JOURNEY_ALTERNATIVES + 1 and whole.first is None
+    assert (whole.time, whole.window) == (native.time, native.window)
+
+
+@pytest.mark.parametrize("reached", [at(10, 1), None], ids=["edge reached", "no transit search"])
+def test_an_empty_native_answer_covering_the_range_is_final(reached: datetime | None) -> None:
+    provider = Scripted(PlanPage(reached=reached))
+    assert find_trips(provider, EARLIEST_BY_10).best is None
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        (RoutingUnavailableError("down"),),
+        (PlanPage(reached=at(5)), RoutingUnavailableError("down")),
+    ],
+    ids=["native request", "whole-window request"],
+)
+def test_a_failure_of_either_request_is_an_outage(
+    answers: tuple[PlanPage | RoutingUnavailableError, ...],
+) -> None:
+    with pytest.raises(RoutingUnavailableError):
+        find_trips(Scripted(*answers), EARLIEST_BY_10)
 
 
 def test_direct_route_uses_exact_departure_even_on_an_unaligned_minute() -> None:
@@ -220,7 +318,7 @@ def test_direct_route_uses_exact_departure_even_on_an_unaligned_minute() -> None
     )
     assert result.best is not None and result.best.departure == start
     assert result.best.arrival == start + timedelta(minutes=6)
-    assert not result.alternatives and result.pages == 1
+    assert not result.alternatives
 
 
 # --- Characterisation independent of how the provider pages its answers -------------------------

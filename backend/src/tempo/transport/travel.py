@@ -9,13 +9,13 @@ the single itinerary service (``itinerary.find_trips``):
 - The way to a declared stop (planned location, residence) leaves after the last event and
   arrives before ``return_by`` (when the stop begins, else a bounded delay); objective:
   earliest arrival.
-- Alternatives are kept on each block. Live delays and consultative notices are reported
-  as ``warnings``.
-- Exhausted search without a journey ⇒ IMPOSSIBLE (reported, gap blocked). An inconclusive
-  search is handled as a routing outage: the itinerary of
-  the published plan for the same leg is kept when it still fits (STALE: not revalidated,
-  refreshed as soon as MOTIS answers again); otherwise UNKNOWN, the gap conservatively blocked
-  up to the longest acceptable journey (``max_journey``). No journey is ever fabricated.
+- The first ``JOURNEY_ALTERNATIVES`` alternatives are kept on each block. Live delays and
+  consultative notices are reported as ``warnings``.
+- A routing answer without a journey ⇒ IMPOSSIBLE (reported, gap blocked). A routing outage
+  keeps the itinerary of the published plan for the same leg when it still fits (STALE: not
+  revalidated, refreshed as soon as MOTIS answers again); otherwise UNKNOWN, the gap
+  conservatively blocked up to the longest acceptable journey (``max_journey``). No journey is
+  ever fabricated.
 """
 
 import itertools
@@ -24,7 +24,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from tempo.const import BUFFER, MAX_JOURNEY, MAX_TRAVEL, TOLERANCE_PER_MINUTE
+from tempo.const import (
+    BUFFER,
+    JOURNEY_ALTERNATIVES,
+    MAX_JOURNEY,
+    MAX_TRAVEL,
+    TOLERANCE_PER_MINUTE,
+)
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Routing
 from tempo.transport.itinerary import (
@@ -65,7 +71,7 @@ class TravelBlock:
     status: TravelStatus
     journey: Journey | None = None
     alternatives: tuple[Journey, ...] = ()
-    """Other acceptable journeys, best first (kept for re-planning and the user)."""
+    """The next acceptable journeys, best first (kept for re-planning and the user)."""
     returning: bool = False
     """Way back to the base after the last commitment of an outing (no deadline to meet)."""
     serves: tuple[str, ...] = ()
@@ -101,7 +107,6 @@ class _Rules:
 
 def _trip(
     routing: Routing,
-    plan: TravelPlan,
     origin: Place,
     destination: Place,
     rules: _Rules,
@@ -143,7 +148,7 @@ def _trip(
             journey.transfers,
         )
 
-    result = find_trips(
+    return find_trips(
         routing,
         TripQuery(
             origin.coordinates,
@@ -160,14 +165,6 @@ def _trip(
         if preference or tolerance or any(occupied_window.overlaps(w) for w in rules.avoid)
         else None,
     )
-    if result.incomplete:
-        if result.best is None:
-            raise RoutingUnavailableError("itinerary search incomplete")
-        label = _label(
-            origin, destination, official_deadline or official_end or occupied_window.start
-        )
-        plan.warnings.append(f"exploration incomplète des alternatives ({label})")
-    return result
 
 
 def _label(origin: Place, destination: Place, when: datetime) -> str:
@@ -239,7 +236,6 @@ def _outbound(
     try:
         found = _trip(
             routing,
-            plan,
             origin,
             destination,
             rules,
@@ -277,7 +273,7 @@ def _outbound(
         _arrival_end(journey, official_start, rules.buffer),
         TravelStatus.ROUTED,
         journey,
-        tuple(found.alternatives),
+        tuple(found.alternatives[:JOURNEY_ALTERNATIVES]),
     )
     _journey_warnings(plan, journey, label)
 
@@ -311,7 +307,6 @@ def _return_trip(
     try:
         found = _trip(
             routing,
-            plan,
             origin,
             end_place,
             rules,
@@ -321,7 +316,7 @@ def _return_trip(
             official_end=utc(official_end),
         )
         journey = found.best
-        alternatives = tuple(found.alternatives)
+        alternatives = tuple(found.alternatives[:JOURNEY_ALTERNATIVES])
     except RoutingUnavailableError as exc:
         kept = rules.kept(origin, end_place, official_end, False)
         if (

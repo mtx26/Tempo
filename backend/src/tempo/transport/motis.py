@@ -1,4 +1,4 @@
-"""HTTP client for a private MOTIS instance (``GET /api/v6/plan``).
+"""HTTP client for a private MOTIS instance (``POST /api/v6/plan``).
 
 Built from the MOTIS OpenAPI contract read on 2026-11-23 (ARCHITECTURE.md §3) and verified
 against a REAL MOTIS v2.11.4 (Brussels and nationwide data, recorded fixtures, live tests). Any
@@ -7,7 +7,7 @@ transport or format problem raises ``RoutingUnavailableError`` — never partial
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,6 +31,8 @@ REFRESH_PATH = "/api/v6/refresh-itinerary"
 GEOCODE_PATH = "/api/v1/geocode"
 HEALTH_PATH = "/api/v1/health"
 MAX_ADDRESS_MATCHES = 5
+MAX_SEARCH_WINDOW = timedelta(minutes=5759)
+"""MOTIS rejects a ``searchWindow`` of ``plan_max_search_window_minutes`` (5760) or more."""
 logger = logging.getLogger(__name__)
 
 
@@ -145,6 +147,18 @@ def _error_text(response: httpx2.Response) -> str:
     return " ".join(text.split())[:MAX_ERROR_TEXT] or "no error message"
 
 
+def _reached(body: dict[str, Any], arrive_by: bool) -> datetime | None:
+    """End of the searched interval in the search direction, read from the page cursor
+    (``EARLIER|<from>`` or ``LATER|<to>``, in seconds). No cursor: no transit search ran."""
+    cursor = body.get("previousPageCursor" if arrive_by else "nextPageCursor")
+    if not cursor:
+        return None
+    direction, _, stamp = str(cursor).partition("|")
+    if direction != ("EARLIER" if arrive_by else "LATER"):
+        raise ValueError(f"unexpected page cursor {cursor!r}")
+    return datetime.fromtimestamp(int(stamp), UTC)
+
+
 def _match(item: dict[str, Any]) -> AddressMatch:
     street = " ".join(p for p in (item.get("street"), item.get("houseNumber")) if p)
     areas = [a["name"] for a in item.get("areas", []) if a.get("default") or a.get("matched")]
@@ -170,10 +184,15 @@ class MotisClient:
         self._base_url = base_url.rstrip("/")
         self._http = http_client or httpx2.Client(timeout=timeout_seconds)
 
-    def _get(self, path: str, params: dict[str, str]) -> httpx2.Response:
+    def _call(
+        self, path: str, params: dict[str, str], body: dict[str, Any] | None = None
+    ) -> httpx2.Response:
+        """GET, or POST with a JSON body (the parameters stay in the query string)."""
         started = monotonic()
         try:
-            response = self._http.get(self._base_url + path, params=params)
+            response = self._http.request(
+                "GET" if body is None else "POST", self._base_url + path, params=params, json=body
+            )
         except httpx2.HTTPError as exc:
             logger.warning(
                 "motis path=%s error=%s elapsed_ms=%.2f",
@@ -198,7 +217,7 @@ class MotisClient:
         params = {"text": text, "language": "fr", "numResults": str(MAX_ADDRESS_MATCHES)}
         if near is not None:
             params["place"] = near.as_motis()
-        response = self._get(GEOCODE_PATH, params)
+        response = self._call(GEOCODE_PATH, params)
         if response.status_code != 200:
             raise RoutingUnavailableError(
                 f"MOTIS geocoding returned HTTP {response.status_code}: {_error_text(response)}"
@@ -225,17 +244,30 @@ class MotisClient:
             "arriveBy": str(request.arrive_by).lower(),
             "detailedLegs": "false",
             "realtimeMode": "REALTIME",
+            "time": utc(request.time, "query time").strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        if request.window is not None or request.cursor is not None:
-            # PONG may stop at its first empty look-ahead, before covering the window.
+        # PONG may stop at its first empty look-ahead, before covering the window. RAPTOR with
+        # no minimum count searches exactly the whole window in one answer. For the first N
+        # journeys, nigiri (pinned by v2.11.4) widens the window by N + 1 hours before
+        # searching, then extends it natively until it has N: a range no wider than that costs
+        # less searched whole.
+        native = (
+            request.first is not None
+            and request.window is not None
+            and request.window > timedelta(hours=request.first + 1)
+        )
+        if request.window is not None:
             params["algorithm"] = "RAPTOR"
-            params["numItineraries"] = "0"
-        if request.cursor is not None:
-            params["pageCursor"] = request.cursor
-        else:
-            params["time"] = utc(request.time, "query time").strftime("%Y-%m-%dT%H:%M:%SZ")
-            if request.window is not None:
-                params["searchWindow"] = str(int(request.window.total_seconds()))
+            params["numItineraries"] = str(request.first) if native else "0"
+            params["searchWindow"] = "0" if native else str(int(request.window.total_seconds()))
+        # A personal access point with a stop id: transit starts or ends at its platforms
+        # rather than after a walk from its position. The offset lasts 0 s because Tempo adds
+        # the access leg of the declared duration (``AccessRouting.door_to_door``).
+        offsets: dict[str, Any] = {}
+        if request.origin_access and request.origin.stop_id:
+            offsets["fromOffsets"] = [{"stopId": request.origin.stop_id, "duration": 0}]
+        if request.destination_access and request.destination.stop_id:
+            offsets["toOffsets"] = [{"stopId": request.destination.stop_id, "duration": 0}]
         if request.max_transfers is not None:
             params["maxTransfers"] = str(request.max_transfers)
         if request.max_travel is not None:
@@ -246,7 +278,7 @@ class MotisClient:
                 params["maxDirectTime"] = str(min(seconds, int(direct_limit)))
             elif seconds < MOTIS_DIRECT_SECONDS:
                 params["maxDirectTime"] = str(seconds)
-        response = self._get(PLAN_PATH, params)
+        response = self._call(PLAN_PATH, params, offsets)
         if response.status_code == 404 and (request.origin.stop_id or request.destination.stop_id):
             raise RoutingUnavailableError("arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt")
         if response.status_code != 200:
@@ -258,18 +290,18 @@ class MotisClient:
             page = PlanPage(
                 tuple(_journey(item) for item in body["itineraries"]),
                 tuple(_journey(item) for item in body.get("direct", ())),
-                body.get("previousPageCursor" if request.arrive_by else "nextPageCursor") or None,
+                _reached(body, request.arrive_by) if native else None,
             )
             if any(leg.is_transit for journey in page.direct for leg in journey.legs):
                 raise ValueError("transit leg in a direct route")
             if any(leg.cancelled for j in page.journeys for leg in j.legs):
                 raise ValueError("cancelled leg in a REALTIME plan")
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
             raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
         return page
 
     def refresh_itinerary(self, itinerary_id: str) -> Journey:
-        response = self._get(REFRESH_PATH, {"itineraryId": itinerary_id, "detailedLegs": "false"})
+        response = self._call(REFRESH_PATH, {"itineraryId": itinerary_id, "detailedLegs": "false"})
         if response.status_code != 200:
             raise RoutingUnavailableError(f"MOTIS refresh returned HTTP {response.status_code}")
         try:

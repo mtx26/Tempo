@@ -31,6 +31,7 @@ from tempo.const import (
     CLASS_ATTENDANCE_SETTING,
     CONVERSATION_DRAFT_KIND,
     EXAM_SETTING,
+    JOURNEY_ALTERNATIVES,
     LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
     MAX_PLAN_CHANGES,
@@ -129,6 +130,7 @@ from tempo.transport.location import (
     last_change,
     planned_place,
 )
+from tempo.transport.motis import MAX_SEARCH_WINDOW
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
 
@@ -3087,7 +3089,7 @@ class JourneyIn(Strict):
         le=1440,
         description="Search window around a single bound",
     )
-    max_alternatives: int = Field(default=3, ge=0, le=10)
+    max_alternatives: int = Field(default=JOURNEY_ALTERNATIVES, ge=0, le=10)
     objective: Literal["shortest", "earliest_arrival", "latest_departure"] = "shortest"
     max_transfers: int | None = Field(default=None, ge=0, le=10)
     max_walk_minutes: int | None = Field(default=None, ge=0, le=180, description="Walking total")
@@ -3294,6 +3296,12 @@ def _search(
     upper = None if arrive_before is None else _local(arrive_before, tz)
     if lower is not None and upper is not None and upper <= lower:
         raise OpError("plage horaire vide")
+    if lower is not None and upper is not None and upper - lower > MAX_SEARCH_WINDOW:
+        limit = int(MAX_SEARCH_WINDOW.total_seconds() // 60)
+        raise OpError(
+            f"plage trop longue : le moteur d'itinéraires couvre au plus {limit // 60} h "
+            f"{limit % 60} min, réduisez la plage"
+        )
     options = (
         (
             "maxPreTransitTime",
@@ -3325,45 +3333,25 @@ def _search(
         max_walk=None
         if body.max_walk_minutes is None
         else timedelta(minutes=body.max_walk_minutes),
+        alternatives=body.max_alternatives,
     )
     try:
         found = find_trips(routing, query)
     except RoutingUnavailableError as exc:
         return {"status": "error", "detail": f"routage indisponible : {exc}"}
-    interrupted = ""
-    if found.incomplete:
-        interrupted = (
-            " (exploration interrompue par une panne de routage)"
-            if found.interrupted
-            else " (limite d'exploration atteinte)"
-        )
-    explored = {
-        "explored": found.explored,
-        "pages": found.pages,
-        "exploration_incomplete": found.incomplete,
-        "exploration_interrupted": found.interrupted,
-    }
     if found.best is None:
-        if found.incomplete:
-            return {
-                "status": "error",
-                **explored,
-                "detail": "recherche sans conclusion" + interrupted,
-            }
         constrained = query.max_transfers is not None or query.max_walk is not None or query.options
         reason = (
             "aucun trajet trouvé avec les critères demandés dans la plage"
             if constrained
             else "aucun itinéraire entre ces points dans la plage demandée"
         )
-        return {"status": "no_candidate", **explored, "detail": reason}
+        return {"status": "no_candidate", "detail": reason}
     return {
         "status": "ok",
         "objective": body.objective,
         "best": _journey_out(found.best),
         "alternatives": [_journey_out(j) for j in found.alternatives[: body.max_alternatives]],
-        **explored,
-        "note": "meilleur parmi les candidats effectivement explorés" + interrupted,
     }
 
 

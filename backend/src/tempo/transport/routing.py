@@ -157,17 +157,29 @@ class PlanRequest:
     time: datetime
     arrive_by: bool = False
     window: timedelta | None = None
-    cursor: str | None = None
     max_travel: timedelta | None = None
     max_transfers: int | None = None
     options: tuple[tuple[str, str], ...] = ()
+    first: int | None = None
+    """Only this many journeys from ``time`` onwards in the search direction are needed (the
+    objective follows that direction): the provider may search less than ``window``, or beyond
+    it until it has them. None: every journey of ``window``."""
+    origin_access: bool = False
+    """``origin`` is a personal access point (``transport.access``): with a stop id, transit
+    starts at that stop, without a first mile; the access leg itself is added by Tempo."""
+    destination_access: bool = False
+    """The same for ``destination``: transit ends at its stop, without a last mile."""
 
 
 @dataclass(frozen=True, slots=True)
 class PlanPage:
+    """The complete answer to one ``PlanRequest``."""
+
     itineraries: tuple[Journey, ...] = ()
     direct: tuple[Journey, ...] = ()
-    cursor: str | None = None
+    reached: datetime | None = None
+    """For ``PlanRequest.first``: how far the search went from ``time`` in the request direction
+    (MOTIS reports it in its page cursor). None: the whole window was searched."""
 
     @property
     def journeys(self) -> tuple[Journey, ...]:

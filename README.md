@@ -164,11 +164,13 @@ Le relais rejette les messages TripUpdates âgés de plus de 90 s et les alertes
 de 10 min. Un en-tête récent permet de relayer les entités sans horodatage individuel
 et les annulations. Les prévisions datées expirées sont filtrées. Le worker actualise
 les itinéraires natifs proches et distingue les horaires et quais théoriques des
-prévisions dans iCal et Home Assistant. Une recherche d'itinéraire relance
-MOTIS avec les fenêtres et limites natives. Si l'exploration reste partielle, le résultat
-le signale. Les lieux et alias enregistrés sont recherchés avant le géocodeur local.
-L'identifiant de l'arrêt confirmé sert directement au routage. Un homonyme demande une
-clarification.
+prévisions dans iCal et Home Assistant. Une recherche d'itinéraire interroge
+MOTIS (`POST /api/v6/plan`) sur toute sa fenêtre, ou seulement pour les premiers trajets
+quand l'objectif suit le sens de recherche. Une réponse native vide avant la borne entraîne
+une seule requête de toute la fenêtre. Il n'y a jamais de pagination.
+Les lieux et alias enregistrés sont recherchés avant le géocodeur local.
+L'identifiant de l'arrêt confirmé sert directement au routage ; pour un point d'accès, le
+transport part de ses quais ou y arrive. Un homonyme demande une clarification.
 
 Le benchmark CP-SAT s'exécute depuis `backend/` avec
 `uv run python -m benchmarks.scheduler_bench 2 --json` (budget de 2 s par scénario).

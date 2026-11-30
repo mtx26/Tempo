@@ -603,8 +603,6 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
                 f"{label}, le {dep:%d/%m} à {dep:%H:%M}, arrivée le {arr:%d/%m} à {arr:%H:%M}."
             )
             lines.append(describe_travel({**journey, "alternatives": route["alternatives"]}, tz))
-            if route.get("exploration_incomplete"):
-                lines.append("Exploration des alternatives incomplète.")
         return {**fact, "summary": "\n".join(lines)}
     return fact
 

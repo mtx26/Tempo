@@ -97,10 +97,6 @@ def check_departure(
             if deadline > now_u
             else None
         )
-        if on_time is not None and on_time.incomplete and on_time.best is None:
-            return DepartureAdvice(
-                DepartureStatus.UNKNOWN_ROUTING, reason="itinerary search incomplete"
-            )
         best = on_time.best if on_time else None
         if best is not None:
             leave_at = utc(best.departure)
@@ -124,10 +120,6 @@ def check_departure(
     except RoutingUnavailableError as exc:
         return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=str(exc))
 
-    if fallback.incomplete:
-        return DepartureAdvice(
-            DepartureStatus.UNKNOWN_ROUTING, reason="itinerary search incomplete"
-        )
     earliest = fallback.best
     if earliest is None:
         return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")

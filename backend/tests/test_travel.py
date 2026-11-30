@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from tempo.const import JOURNEY_ALTERNATIVES
 from tempo.timeutil import Interval
 from tempo.transport.itinerary import CachedRouting
 from tempo.transport.location import LocatedEvent
@@ -220,3 +221,30 @@ def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns
         assert block.status is TravelStatus.IMPOSSIBLE and not block.status.feasible
         assert block.journey is None and (block.start, block.end) == (at(10), at(12))
         assert any("impossible" in issue for issue in plan.issues)
+
+
+def test_a_planned_trip_keeps_only_the_first_alternatives() -> None:
+    """MOTIS may answer many journeys for the window; the published trip keeps the best and
+    the next ``JOURNEY_ALTERNATIVES`` (the lines shown as "Itinéraire de secours")."""
+
+    class Every5Minutes:
+        def plan(self, request: PlanRequest) -> PlanPage:
+            journeys = []
+            for i in range(24):
+                start = at(9) + timedelta(minutes=5 * i)
+                end = start + timedelta(minutes=30)
+                leg = Leg("BUS", "a", "b", start, end, start, end, realtime=False)
+                journeys.append(Journey((leg,), start, end, 0, "fake"))
+            return PlanPage(tuple(journeys))
+
+    plan = plan_day_travel(
+        [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))],
+        Every5Minutes(),
+        buffer=BUFFER,
+        start_place=CAMPUS,
+    )
+    (block,) = plan.blocks
+    assert block.journey is not None and block.journey.departure == at(10, 55)  # latest
+    assert [j.departure for j in block.alternatives] == [
+        at(10, 55) - timedelta(minutes=5 * i) for i in range(1, JOURNEY_ALTERNATIVES + 1)
+    ]

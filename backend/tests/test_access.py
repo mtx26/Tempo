@@ -16,7 +16,7 @@ from tempo.transport.itinerary import (
 )
 from tempo.transport.location import Alternation, DeclaredStay, base_at
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 
 TZ = ZoneInfo("Europe/Brussels")
 HOUSE = Place("house_a", "Maison A", Coordinates(50.20, 4.30))
@@ -113,6 +113,33 @@ def test_access_starts_duration_before_the_first_public_transport_and_is_describ
     assert (back.legs[-1].origin_name, back.legs[-1].destination_name) == ("Arrêt A", "Maison A")
 
 
+def test_access_point_with_a_stop_id_asks_transit_at_that_stop() -> None:
+    """The request marks the access side so that MOTIS starts or ends transit at the stop
+    (``fromOffsets``/``toOffsets``); the access leg keeps the declared duration."""
+    station = Place("station", "Gare A", Coordinates(50.24, 4.24, "sncb:S1"))
+    inner = Recorder()
+    adapter = AccessRouting(inner, [Access(HOUSE, station, timedelta(minutes=12))])
+    (out,) = search(adapter, HOUSE.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
+    (back,) = search(adapter, CAMPUS.coordinates, HOUSE.coordinates, NINE, arrive_by=True)
+    search(adapter, OTHER.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
+    leaving, arriving, plain = inner.calls
+    assert (leaving.origin, leaving.origin_access, leaving.destination_access) == (
+        station.coordinates,
+        True,
+        False,
+    )
+    assert leaving.time == NINE + timedelta(minutes=12)
+    assert (arriving.destination, arriving.destination_access, arriving.origin_access) == (
+        station.coordinates,
+        True,
+        False,
+    )
+    assert not plain.origin_access and not plain.destination_access
+    for journey, leg in ((out, out.legs[0]), (back, back.legs[-1])):
+        assert leg.mode == ACCESS_MODE and leg.end - leg.start == timedelta(minutes=12)
+        assert journey.duration == timedelta(minutes=72)
+
+
 def test_same_place_at_both_ends_adds_no_access_legs() -> None:
     inner = Recorder()
     result = find_trips(
@@ -151,7 +178,7 @@ def test_access_longer_than_the_trip_window_needs_no_search() -> None:
             arrive_before=NINE + timedelta(minutes=10),
         ),
     )
-    assert result.best is None and not result.incomplete
+    assert result.best is None
     assert not inner.calls
 
 
@@ -254,6 +281,26 @@ def test_temporary_access_applies_in_its_period_and_wins_over_the_default() -> N
     )
     assert inner.calls[0].origin == station.coordinates  # inside the period
     assert inner.calls[1].origin == STOP.coordinates  # after it: the default again
+
+
+def test_a_failed_request_is_an_outage_even_when_another_access_regime_answered() -> None:
+    class SecondFails(Recorder):
+        def plan(self, request: PlanRequest) -> PlanPage:
+            if self.calls:
+                raise RoutingUnavailableError("down")
+            return super().plan(request)
+
+    temporary = Access(HOUSE, STOP, timedelta(minutes=12), NINE, NINE + timedelta(minutes=15))
+    inner = SecondFails()
+    query = TripQuery(
+        HOUSE.coordinates,
+        CAMPUS.coordinates,
+        depart_after=NINE,
+        arrive_before=NINE + timedelta(hours=2),
+    )
+    with pytest.raises(RoutingUnavailableError):
+        find_trips(AccessRouting(inner, [temporary]), query)
+    assert len(inner.calls) == 1  # the first regime answered, the second failed
 
 
 def test_two_temporal_accesses_use_departure_and_arrival_separately() -> None:

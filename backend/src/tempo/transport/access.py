@@ -2,7 +2,8 @@
 
 A place may be reached from public transport only through another place after a fixed,
 user-given duration ("from this house I am driven to that bus stop in 10 minutes"). The wrapper
-routes such journeys through MOTIS from/to the access point and adds one ``ACCESS`` leg of that
+routes such journeys through MOTIS from/to the access point (from or to its platforms when it
+has a MOTIS stop id, see ``PlanRequest.origin_access``) and adds one ``ACCESS`` leg of that
 exact duration, so every caller (planning, day journeys, departure checks, conversation
 searches) gets complete door-to-door journeys without knowing about access points. A query
 point within ``ACCESS_SNAP_RADIUS_M`` of such a place (e.g. the phone's GPS at home) uses it too.

@@ -70,25 +70,101 @@ def test_itineraries_are_parsed_with_realtime_flags() -> None:
     assert transit.uses_realtime is True
 
 
-def test_native_cursor_controls_the_continuation_window() -> None:
+def test_one_posted_request_covers_the_whole_window() -> None:
+    seen: list[httpx2.Request] = []
+
     def handler(request: httpx2.Request) -> httpx2.Response:
-        params = request.url.params
-        assert params["pageCursor"] == "EARLIER|1796113800"
-        assert params["algorithm"] == "RAPTOR"
-        assert params["numItineraries"] == "0"
-        assert "time" not in params and "searchWindow" not in params
+        seen.append(request)
         return ok(request)
 
     client(handler).plan(
-        PlanRequest(
-            ORIGIN,
-            DESTINATION,
-            ARRIVE_BY,
-            arrive_by=True,
-            window=timedelta(hours=1),
-            cursor="EARLIER|1796113800",
-        )
+        PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True, window=timedelta(hours=24))
     )
+    (request,) = seen
+    assert request.method == "POST" and json.loads(request.content) == {}
+    params = request.url.params
+    assert params["time"] == "2026-12-01T08:30:00Z"
+    assert params["searchWindow"] == str(24 * 3600)
+    assert (params["algorithm"], params["numItineraries"]) == ("RAPTOR", "0")
+    assert "pageCursor" not in params
+
+
+def test_first_journeys_use_the_native_extension_beyond_its_initial_span() -> None:
+    """For N journeys nigiri first searches N + 1 hours: a narrower range is searched whole."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return ok(request)
+
+    motis = client(handler)
+    for window in (timedelta(hours=24), timedelta(hours=5)):
+        motis.plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, window=window, first=4))
+    wide, narrow = (request.url.params for request in seen)
+    assert (wide["numItineraries"], wide["searchWindow"], wide["algorithm"]) == ("4", "0", "RAPTOR")
+    assert (narrow["numItineraries"], narrow["searchWindow"]) == ("0", str(5 * 3600))
+
+
+@pytest.mark.parametrize(
+    ("arrive_by", "cursors", "reached"),
+    [
+        (False, {"nextPageCursor": "LATER|1796144400"}, datetime(2026, 12, 1, 17, tzinfo=UTC)),
+        (True, {"previousPageCursor": "EARLIER|1796144400"}, datetime(2026, 12, 1, 17, tzinfo=UTC)),
+        (False, {"nextPageCursor": ""}, None),
+    ],
+    ids=["forward", "backward", "no transit search"],
+)
+def test_a_native_search_reports_how_far_it_went(
+    arrive_by: bool, cursors: dict[str, str], reached: datetime | None
+) -> None:
+    answer = {**AVAILABLE, "previousPageCursor": "", "nextPageCursor": "", **cursors}
+    motis = client(lambda _: httpx2.Response(200, json=answer))
+    native = PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by, timedelta(hours=24), first=4)
+    assert motis.plan(native).reached == reached
+    whole = PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by, timedelta(hours=24))
+    assert motis.plan(whole).reached is None
+
+
+@pytest.mark.parametrize("cursor", ["EARLIER|1796144400", "LATER|soon"])
+def test_a_malformed_native_cursor_is_a_routing_error(cursor: str) -> None:
+    answer = {**AVAILABLE, "nextPageCursor": cursor}
+    motis = client(lambda _: httpx2.Response(200, json=answer))
+    native = PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, window=timedelta(hours=24), first=4)
+    with pytest.raises(RoutingUnavailableError, match="malformed"):
+        motis.plan(native)
+
+
+def test_access_point_stops_are_sent_as_offsets_without_duration() -> None:
+    """Transit starts or ends at the stop of an access point; Tempo adds the access leg."""
+    bodies: list[Any] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        bodies.append((request.url.params["fromPlace"], json.loads(request.content)))
+        return ok(request)
+
+    station = Coordinates(50.7, 4.6, "sncb:S1")
+    motis = client(handler)
+    motis.plan(PlanRequest(station, DESTINATION, ARRIVE_BY, origin_access=True))
+    motis.plan(PlanRequest(ORIGIN, station, ARRIVE_BY, arrive_by=True, destination_access=True))
+    motis.plan(PlanRequest(station, DESTINATION, ARRIVE_BY))  # a place at a stop, no access
+    motis.plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, origin_access=True))  # no stop id
+    assert bodies == [
+        ("sncb:S1", {"fromOffsets": [{"stopId": "sncb:S1", "duration": 0}]}),
+        ("50.668000,4.612000", {"toOffsets": [{"stopId": "sncb:S1", "duration": 0}]}),
+        ("sncb:S1", {}),
+        ("50.668000,4.612000", {}),
+    ]
+
+
+def test_unknown_access_stop_is_reported_like_an_unknown_stop() -> None:
+    """MOTIS answers 404 ("unknown feed id", "Could not find timetable location")."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(404, json={"error": 'unknown feed id "nofeed"'})
+
+    station = Coordinates(50.7, 4.6, "nofeed_X")
+    with pytest.raises(RoutingUnavailableError, match="arrêt MOTIS introuvable"):
+        client(handler).plan(PlanRequest(station, DESTINATION, ARRIVE_BY, origin_access=True))
 
 
 def test_reported_platform_change_and_missing_arrival_track() -> None:

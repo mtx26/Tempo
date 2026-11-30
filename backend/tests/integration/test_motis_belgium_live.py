@@ -75,8 +75,6 @@ def test_zero_transfers_can_exhaust_a_window_without_a_candidate(motis: MotisCli
     start = tomorrow_at(14)
     result = find_trips(motis, TripQuery(BASTOGNE, GENT, arrive_before=start, max_transfers=0))
     assert not result.journeys
-    assert not result.incomplete
-    assert result.pages == 1
 
 
 def test_stib_legs_have_no_realtime(motis: MotisClient) -> None:

@@ -145,9 +145,8 @@ OVERSHOOT_PER_MINUTE = 2
 MAX_TRAVEL = timedelta(hours=6)
 """Search span of one journey request; bound of a return without known next commitment."""
 MOTIS_DIRECT_SECONDS = 1800  # Only override the native direct default for a tighter budget.
-MOTIS_INITIAL_WINDOW = timedelta(hours=1)
-MOTIS_MAX_WINDOW = timedelta(minutes=5759)  # server rejects >= 5760 min
-ROUTING_MAX_PAGES = 20
+JOURNEY_ALTERNATIVES = 3
+"""Alternatives shown with the best journey: conversation default and planned trips."""
 SEARCH_SPAN = timedelta(hours=2)
 """Default window around a single journey bound."""
 REPORTED_DELAY = timedelta(minutes=2)

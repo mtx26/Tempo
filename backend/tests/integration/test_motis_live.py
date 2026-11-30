@@ -15,10 +15,12 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 
+from tempo.transport.access import ACCESS_MODE, Access, AccessRouting
+from tempo.transport.itinerary import Objective, TripQuery, find_trips
 from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import PlanRequest, RoutingUnavailableError
+from tempo.transport.routing import Journey, PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import TravelStatus, plan_day_travel
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -175,3 +177,49 @@ def test_assistant_journey_search_on_real_motis(session: object, motis: MotisCli
         },
     )
     assert tight["result"]["status"] == "no_candidate"
+
+
+def test_access_to_a_station_with_a_stop_id_boards_there_without_a_walk(
+    motis: MotisClient,
+) -> None:
+    """Dropped at a station known by its MOTIS stop id: transit starts at its platforms right
+    after the access leg (``fromOffsets``), without the walk from the station's position that
+    routing from its coordinates adds, and ends there on the way back (``toOffsets``)."""
+    station = next(m for m in motis.geocode("Etterbeek") if m.coordinates.stop_id)
+    home = Place("home", "Maison", Coordinates(50.8300, 4.4000))
+
+    def journeys(point: Coordinates) -> tuple[list[Journey], list[Journey]]:
+        access = Access(home, Place("station", "Etterbeek", point), timedelta(minutes=10))
+        routing = AccessRouting(motis, [access])
+        leaving = TripQuery(
+            home.coordinates,
+            SCHAERBEEK.coordinates,
+            depart_after=tomorrow_at(8),
+            objective=Objective.EARLIEST_ARRIVAL,
+        )
+        coming_back = TripQuery(
+            SCHAERBEEK.coordinates,
+            home.coordinates,
+            arrive_before=tomorrow_at(10),
+            objective=Objective.LATEST_DEPARTURE,
+        )
+        out, back = (
+            [j for j in find_trips(routing, q).journeys if any(leg.is_transit for leg in j.legs)]
+            for q in (leaving, coming_back)
+        )
+        assert out and back
+        for leg in [j.legs[0] for j in out] + [j.legs[-1] for j in back]:
+            assert leg.mode == ACCESS_MODE and leg.end - leg.start == timedelta(minutes=10)
+        return out, back
+
+    out, back = journeys(station.coordinates)
+    name = station.label.split(",")[0]
+    for access, first in [j.legs[:2] for j in out]:
+        assert first.is_transit and first.origin_name == name and first.start == access.end
+    for last, access in [j.legs[-2:] for j in back]:
+        assert last.is_transit and last.destination_name == name and last.end == access.start
+    walked_out, walked_back = journeys(
+        Coordinates(station.coordinates.lat, station.coordinates.lon)
+    )
+    assert all(j.legs[1].mode == "WALK" for j in walked_out)
+    assert all(j.legs[-2].mode == "WALK" for j in walked_back)

@@ -170,15 +170,3 @@ def test_distance() -> None:
     brussels, liege = Coordinates(50.8455, 4.3570), Coordinates(50.6245, 5.5668)
     assert 88_000 < brussels.distance_m(liege) < 89_000
     assert brussels.distance_m(brussels) == 0
-
-
-def test_unsuccessful_partial_search_leaves_departure_unknown() -> None:
-    class Interrupted:
-        def plan(self, request: PlanRequest) -> PlanPage:
-            if request.cursor:
-                raise RoutingUnavailableError("second page failed")
-            boundary = NOW + timedelta(minutes=1)
-            return PlanPage(cursor=f"EARLIER|{int(boundary.timestamp())}")
-
-    advice = check_departure(LECTURE, fresh(), Interrupted(), now=NOW)
-    assert advice.status is DepartureStatus.UNKNOWN_ROUTING
