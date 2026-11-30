@@ -102,7 +102,12 @@ M -- T
 - **Accord** : les éléments déjà prévus aujourd'hui ne bougent qu'avec l'accord de
   l'utilisateur (sauf demande explicite de réorganiser la journée), de même qu'une activité dont
   l'itinéraire réel ne permet plus le créneau prévu, et toute activité ou séance verrouillée.
-  Une demande explicite de l'utilisateur ne redemande pas d'accord.
+- **Confirmation** : en conversation, une modification du planning est présentée en aperçu et
+  appliquée seulement après confirmation ; un ensemble cohérent de changements se confirme en
+  une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série ni
+  journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
+  notification) s'applique directement. Une demande confirmée ne redemande pas d'accord pour
+  les éléments qu'elle couvre.
 - Verrouillage seulement sur demande explicite ; changer l'heure d'une activité ne la
   verrouille pas.
 - Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel, de récupération ou
@@ -1571,3 +1576,81 @@ autorisation de déploiement Swarm.
   `list_proposals`, `list_notifications`, `get_context`, `list_places`) et règle ses paramètres
   techniques par `update_settings`. L'interpréteur LLM `ai/llm.py` ne sert qu'aux e-mails libres
   du coach (proposition à approuver).
+
+### Refonte vers l'architecture E (décision du 30/11/2026)
+
+**Contexte.** L'audit du 29/11/2026 a mesuré quatre causes structurelles :
+- la planification abandonne des activités faute d'intégrer les trajets au modèle : sur un
+  rejeu d'itinéraires MOTIS réels, 0 plan valide sur 20 et 7,1 activités non placées en
+  moyenne ;
+- le plan publié repose sur trois supports aux identifiants instables ;
+- Lia exécute ses mutations de façon spéculative et recopie les propriétés des opérations
+  dans plusieurs registres parallèles ;
+- le code d'accord est dérivé d'un identifiant exposé, et des données métier datées sont
+  stockées en JSON.
+
+**Options étudiées.** Statu quo corrigé, refonte évolutive par représentations, refonte
+radicale, agent LLM générique de Home Assistant avec serveur MCP, et architecture E.
+L'architecture E a été retenue après contre-analyse indépendante de chaque candidate. Les
+mesures et prototypes de conception sont conservés hors dépôt.
+
+**Choix.**
+- **Noyau et opérations.**
+  - Types métier dans un noyau sans dépendance.
+  - Un registre unique décrit chaque opération (libellé, entité, exposition, confirmation,
+    recalcul).
+- **Plan publié unique** (`plan_item`).
+  - Identifiants stables : une séance garde son identifiant par appariement à la
+    publication, une activité garde le sien, un trajet est identifié par son ancre.
+  - `schedule_version` reste le journal des calculs.
+  - Les séances passées restent visibles.
+- **Planification.**
+  - Un seul modèle CP-SAT intègre les trajets : circuit ouvert des nœuds situés, sans retour
+    implicite au domicile.
+  - Les durées viennent de profils MOTIS exacts par paire de lieux et par date
+    (`travel_profile`). Ces profils sont construits la nuit dans l'ordre de classement du
+    routage, avec les préférences de transport.
+  - L'origine GPS et les paires sans profil sont routées en direct.
+  - Une seule réparation bornée, puis plan partiel ou proposition. Le validateur reste
+    indépendant.
+- **Objectif.**
+  - Un objectif pondéré unique : la hiérarchie lexicographique a été mesurée moins bonne à
+    budget égal.
+  - Placement à 5 000 × priorité par minute pour toute activité, dominance des préférences
+    vérifiée à la construction du modèle.
+  - Plus de plafond quotidien implicite par tâche ; la tolérance de cours n'est consommée que
+    si elle permet de placer.
+  - Budgets initiaux : 30 s dans le worker, au plus 20 s en conversation, ajustés sur mesure.
+    Les plans restent valides sans être identiques d'un calcul à l'autre.
+- **Routage.**
+  - Une requête MOTIS par recherche (pagination supprimée).
+  - Les accès en voiture ou à pied passent par `fromOffsets`/`toOffsets`.
+  - En panne MOTIS, le plan s'appuie sur l'horaire théorique en cache, avec des trajets non
+    confirmés et un plan partiel.
+- **Confirmation.**
+  - La confirmation obligatoire est conservée (§2). Un ensemble cohérent de changements se
+    confirme en une fois.
+  - Code secret de 6 chiffres, haché et à usage unique, lié à la demande et à la révision de
+    ses données, limité à 3 essais.
+  - Le code apparaît seulement dans des textes rédigés par Tempo : jamais dans ce qu'un LLM
+    lit, ni dans les attributs de Home Assistant.
+  - « confirme CODE » et « refuse CODE » sont reconnus sans LLM.
+  - Expiration : PLAN_PROPOSAL_VALIDITY pour une demande de conversation, 24 h pour un
+    brouillon. Les propositions du planificateur et du coach n'expirent pas.
+- **IA.**
+  - La logique métier de la conversation est indépendante de Gemini, derrière des contrats
+    communs prêts pour un client MCP. Gemini n'est qu'un adaptateur.
+  - L'adaptateur MCP, OAuth et le fournisseur d'identité sont différés.
+- **Données datées typées.**
+  - Lieux prévus, accès temporaires et présences aux cours sont stockés dans des tables
+    typées, avec clés étrangères.
+  - Le refus du jour est dérivé des propositions refusées.
+- **Constantes.** Les limites artificielles sont supprimées plutôt que remplacées par de
+  nouvelles limites fixes.
+
+**Conséquences.**
+- Migrations Alembic par étape, montée et descente vérifiées sur une base de test
+  représentative, sans accès à la production.
+- Les identifiants des trajets du calendrier changent une fois.
+- Les propositions en attente lors de la bascule du plan sont reproposées.
+- Les anciennes implémentations sont retirées dès que la nouvelle est validée.
