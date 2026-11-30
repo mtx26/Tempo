@@ -35,6 +35,7 @@ from tempo.db.store import (
 from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining_minutes
 from tempo.planning.service import mark_missed_blocks, replan
+from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import replan_due
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
@@ -664,7 +665,16 @@ def test_the_next_event_is_never_a_session_already_done(session: Session) -> Non
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     first = min(blocks(session), key=lambda b: b.start_at)
-    early = first.start_at - timedelta(minutes=30)
+    # The solver may put a class, an activity or a trip right before the session: stand just
+    # after whatever else ends before it, so that the session is the next event whatever the plan.
+    others = schedule_items(session, NOW, NOW + timedelta(days=7), tz=TZ, as_of=NOW)
+    ends = [
+        datetime.fromisoformat(i["end"])
+        for i in others
+        if i["type"] != "travel" and i["id"] != f"block:{first.id}"
+    ]
+    early = max([NOW, *(e for e in ends if e <= first.start_at)])
+    assert early < first.end_at
     before = ok(session, "get_summary", now=early)
     assert before["next_event"]["id"] == f"block:{first.id}"
     ok(session, "log_work", now=early, block_id=str(first.id))
