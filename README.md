@@ -179,6 +179,21 @@ Le benchmark CP-SAT s'exécute depuis `backend/` avec
 Ajoutez `--compare-hints` pour comparer les deux modes avec un ancien planning et des
 contraintes nouvelles.
 
+Le banc de rejeu du planificateur (`benchmarks/replay_bench.py`, ARCHITECTURE.md §12) se lance
+depuis `backend/` et exécute `replan` comme en production. Il utilise une base jetable du
+serveur PostgreSQL de test et des réponses MOTIS enregistrées, gardées hors dépôt :
+
+```bash
+export TEMPO_BENCH_REPLAY_DIR=<dossier des journeys-*.json> TEMPO_TEST_DATABASE_URL=<serveur de test>
+uv run python -m benchmarks.replay_bench --seeds 0 --families tolerance,perturbation --runs 1  # essai
+uv run python -m benchmarks.replay_bench                  # passe complète : 30 et 20 s, 2 exécutions
+uv run python -m benchmarks.replay_bench --reference      # référence : 120 s par résolution
+uv run python -m benchmarks.replay_bench --summarize <résultats.jsonl>
+```
+
+Les mesures sont écrites dans le dossier des données : JSONL par planification et synthèse
+texte à côté. `--out` choisit le fichier JSONL, `--workers` règle CP-SAT.
+
 ### Pile de développement
 
 ```bash

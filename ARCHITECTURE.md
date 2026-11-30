@@ -2032,6 +2032,118 @@ autorisation de déploiement Swarm.
     (§7).
   - Après un nouvel import, les paires pas encore reconstruites sont routées en direct.
 
+### Refonte E, étape 6a : banc de rejeu du planificateur (30/11/2026)
+
+- `backend/benchmarks/replay_bench.py` mesure le planificateur par son point d'entrée de
+  production, `planning.service.replan`. Il écrit l'état que lit `build_input` dans une base
+  jetable du serveur PostgreSQL de test (`TEMPO_TEST_DATABASE_URL`). Le routage rejoue des
+  réponses MOTIS v2.11.4 enregistrées entre 10 lieux publics, un jour par type (semaine,
+  samedi, dimanche) décalé à la date demandée. Ces réponses restent hors dépôt
+  (`TEMPO_BENCH_REPLAY_DIR`), faute de licences GTFS vérifiées. Aucun code applicatif n'est
+  modifié. Le temps d'un calcul, le banc remplace `engine.solve` et `service.run_planning`
+  pour compter les résolutions, fixer le budget CP-SAT (`--budgets`) et le nombre de workers
+  (`--workers`).
+- Le routage de rejeu répond comme une recherche MOTIS sur toute la fenêtre : `first` est
+  ignoré et le trajet à pied est rendu sans date. Il compte chaque requête par motif :
+  - position GPS ;
+  - paire et date sans profil ;
+  - trajet publié compromis (`observed.refresh_status = disrupted`) ;
+  - paire et date couvertes par les profils que le worker aurait construits avant le
+    changement de l'utilisateur (`profiles.wanted`, même `context_hash`).
+- `ReplayProfiles` fournit ces profils au format de l'étape 4 :
+  - recherche d'une journée par la fonction de production (`itinerary.search`) ;
+  - stockage en JSON (`answer_payload`) ;
+  - lecture comme `profiles.profile` : `None` si la paire est absente ou si son contexte a
+    changé.
+
+  Le moteur actuel ne les lit pas ; ils serviront à l'étape 6c. `tests/test_replay_bench.py`
+  vérifie, sur un enregistrement synthétique, la construction et la lecture, la réserve
+  identique à une recherche directe, le décalage par type de jour, le comptage par motif et
+  la panne.
+- Instances : les 10 graines du banc de conception, avec les mêmes tirages, puis une famille
+  par situation :
+
+  | Famille | Graines | Situation |
+  |---|---|---|
+  | `graines` | 10 | instances du prototype, tolérance de cours 0 |
+  | `tolerance` | 10 | tolérance 10 (réglage par défaut) : plan A |
+  | `perturbation` | 10 | après A publié : cours de 2 h ajouté sur la première activité située placée à partir du lendemain et nouvelle sortie de 90 min (scénario de la hiérarchie) |
+  | `lieux` | 2 | week-end chez un ami (place Flagey), soirée près du Cinquantenaire |
+  | `acces` | 2 | accès temporaire de l'ULB par le Bois de la Cambre (8 min), déclaré après les profils |
+  | `transferts-stricts`, `transferts-souples` | 2 | au plus une correspondance, préférence stricte ou souple |
+  | `epingles` | 2 | après A publié : cours ajouté aujourd'hui sur le premier élément épinglé |
+  | `lieu-inconnu` | 2 | premier cours du mardi dans une salle inconnue |
+  | `gps` | 2 | position fraîche à 80 m de la place Flagey, 90 min avant le premier cours |
+  | `panne` | 2 | après A publié : MOTIS indisponible |
+
+  Les familles de fonctionnalités tournent sur les graines 0 et 5 (`--feature-seeds`), soit
+  3 et 8 activités situées par semaine, pour borner la durée de la passe.
+- Passe complète du moteur actuel (`run_planning`) : budgets de 30 et 20 s par résolution,
+  8 workers, 2 exécutions, 184 calculs en 9 162 s sur un poste partagé avec un autre agent.
+  Les moyennes de non-placés portent sur les calculs qui ont produit un plan, publiés ou
+  invalides. Les requêtes sont des moyennes par calcul (aucune n'est « compromise »).
+
+  | Budget | Familles | Calculs | Publiés | Invalides | Sans solution | Tout placé | Activités non placées | Min non planifiées | Résolutions | Requêtes GPS / manquantes / couvertes | Temps p50 / p95 |
+  |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | `graines` | 20 | 16 | 4 | 0 | 0 | 8,0 | 108 | 2,9 | 0 / 8,8 / 50,3 | 63,4 / 64,6 s |
+  | 30 s | `tolerance` | 20 | 15 | 4 | 1 | 0 | 6,6 | 131 | 3,0 | 0 / 9,8 / 49,2 | 63,4 / 64,6 s |
+  | 30 s | `perturbation` | 20 | 8 | 6 | 6 | 0 | 6,0 | 271 | 2,6 | 0 / 11,5 / 41,0 | 62,9 / 64,2 s |
+  | 30 s | fonctionnalités (8) | 32 | 21 | 8 | 3 | 1 | 7,4 | 397 | 2,8 | 0,2 / 11,6 / 46,4 | 63,3 / 65,2 s |
+  | 30 s | toutes | 92 | 60 | 22 | 10 | 1 | 7,1 | 243 | 2,8 | 0,1 / 10,6 / 46,7 | 63,4 / 65,0 s |
+  | 20 s | `graines` | 20 | 13 | 4 | 3 | 0 | 8,2 | 275 | 2,8 | 0 / 7,8 / 45,4 | 42,5 / 43,2 s |
+  | 20 s | `tolerance` | 20 | 9 | 9 | 2 | 0 | 6,7 | 545 | 2,9 | 0 / 8,8 / 44,5 | 42,7 / 43,0 s |
+  | 20 s | `perturbation` | 20 | 4 | 5 | 11 | 0 | 7,8 | 408 | 2,5 | 0 / 10,3 / 35,0 | 37,1 / 43,0 s |
+  | 20 s | fonctionnalités (8) | 32 | 19 | 3 | 10 | 0 | 5,4 | 584 | 2,5 | 0,2 / 10,8 / 39,7 | 41,7 / 43,5 s |
+  | 20 s | toutes | 92 | 45 | 21 | 26 | 0 | 6,8 | 470 | 2,7 | 0,1 / 9,6 / 40,9 | 42,5 / 43,4 s |
+
+  - Un seul calcul sur 184 place tout (`gps`, graine 0, 30 s) et aucun n'est `complete`.
+  - Les 36 calculs sans solution ont tous une première résolution `FEASIBLE`. C'est une
+    résolution de correction, à mi-budget, qui échoue : `run_planning` abandonne alors tout
+    le calcul (engine.py:896-916), y compris le premier plan.
+  - Les 43 invalides sont des trajets qui se chevauchent ou qui chevauchent une séance
+    d'étude.
+  - Le temps total vaut le budget plus deux corrections à mi-budget : environ 2 fois le
+    budget plus 3 à 5 s.
+  - 79 couples instance-budget sur 92 diffèrent d'une exécution à l'autre, en statut ou en
+    nombre de non-placés : CP-SAT à 8 workers n'est pas déterministe.
+  - Les familles se comportent comme prévu :
+    - `epingles` produit des propositions `same_day` ;
+    - `perturbation` produit des propositions `itinerary` ;
+    - `panne` reprend les itinéraires publiés (13 `stale` et 3 `unknown` quand le plan A est
+      publié) ;
+    - `acces` laisse 14 paires et dates sans profil ;
+    - `gps` part de la position.
+- Constat pour l'étape 6c : sans aucun changement, environ 10 requêtes par calcul portent sur
+  une paire sans profil. Le moteur fait partir la journée du dernier lieu de la veille
+  (`route_outings`, pas de retour inventé), alors que `profiles.useful_places` ne retient
+  pas ce lieu pour le jour suivant. C'est le cas, par exemple, de `vub → ulb` le 08/12 :
+  vérifié pour les 6 requêtes manquantes de la graine 0. Le critère « 0 requête pour les
+  paires couvertes » n'est pas touché, mais ces paires seront routées en direct si les
+  profils ne les couvrent pas.
+- Écarts avec le prototype (`results.jsonl`, moteur du 29/11, 10 s, tolérance 0, pagination) :
+  - `graines` compte 29 plans publiés sur 40, contre 12 sur 20 non invalides ;
+  - 8,0 à 8,2 activités non placées, contre 7,1 ;
+  - 59 à 53 requêtes par calcul, contre 65 ;
+  - 3 résolutions dans les deux cas.
+
+  Les écarts tiennent au budget, au routage sans pagination de l'étape 3, à l'entrée lue
+  en base et à la variabilité de CP-SAT. Les causes ne sont pas isolées.
+- Limites :
+  - rejeu par type de jour, sans temps réel ;
+  - une seule étape par trajet : les préférences de ligne ou d'arrêt ne sont pas testables ;
+  - `first` est ignoré ;
+  - un accès part des coordonnées de son point, pas de ses quais ;
+  - la date d'une paire est celle de l'heure de la requête ;
+  - aucune famille ne produit de trajet compromis ;
+  - la validité est celle du validateur indépendant appelé par `run_planning` : le banc ne
+    revalide pas le plan publié ;
+  - un plan A et ses suites partagent une transaction, avec un point de sauvegarde par
+    suite ;
+  - les familles de fonctionnalités ne tournent que sur 2 graines ;
+  - la référence de 120 s (`--reference`) n'a été lancée que sur la graine 0. Elle y
+    place tout : plan A en 233 s et 3 résolutions, perturbation en 20 s et 1 résolution.
+    Aucun calcul à 30 ou 20 s n'y arrive sur cette graine.
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
