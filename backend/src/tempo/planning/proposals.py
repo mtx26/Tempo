@@ -12,16 +12,9 @@ from sqlalchemy.orm import Session
 
 from tempo.ai.apply import apply_result, result_from_json
 from tempo.const import CONVERSATION_DRAFT_KIND
-from tempo.db.models import (
-    ActivityRow,
-    NotificationRow,
-    ProposalRow,
-    ScheduleVersion,
-    StudyBlockRow,
-)
-from tempo.db.store import active_version, audit, notify, proposal_revision, request_replan
+from tempo.db.models import ActivityRow, NotificationRow, PlanItemRow, ProposalRow
+from tempo.db.store import audit, notify, proposal_revision, request_replan
 from tempo.domain.ops import DomainError
-from tempo.planning.service import release_block
 from tempo.sync.coach_import import apply_weekly_plan
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 
@@ -42,9 +35,10 @@ def proposal_out(row: ProposalRow) -> dict[str, Any]:
 
 
 def _apply_unlock(session: Session, row: ProposalRow) -> None:
-    block = session.get(StudyBlockRow, uuid.UUID(row.details["block_id"]))
+    """The session is no longer protected: the next re-plan may move it, never delete it."""
+    block = session.get(PlanItemRow, uuid.UUID(row.details["block_id"]))
     if block is not None and block.locked:
-        release_block(session, block)
+        block.locked = False
 
 
 def _apply_unlock_activity(session: Session, row: ProposalRow) -> None:
@@ -113,21 +107,23 @@ def _apply_move_activity(session: Session, row: ProposalRow) -> None:
     if activity is None or activity.status != "active":
         return
     to = row.details.get("to_start")
-    activity.planned_start_at = None if to is None else datetime.fromisoformat(to)
+    activity.place(None if to is None else datetime.fromisoformat(to))
 
 
 def _apply_move_block(session: Session, row: ProposalRow) -> None:
-    """Approved move: the session is placed at the proposed slot in the active plan."""
-    to, end = row.details.get("to_start"), row.details.get("to_end")
-    version: ScheduleVersion | None = active_version(session)
-    if to is None or end is None or version is None or not row.details.get("task_id"):
+    """Approved move: the session left the plan when its move was proposed (a pinned session,
+    ``block:<id>`` of a plain task); it comes back at the proposed slot with its identifier.
+    Without an alternative it stays out, its effort planned again."""
+    if row.details.get("to_start") is None:
         return
     session.add(
-        StudyBlockRow(
+        PlanItemRow(
+            id=uuid.UUID(row.details["ref"].removeprefix("block:")),
+            kind="study",
             task_id=uuid.UUID(row.details["task_id"]),
-            schedule_version_id=version.id,
-            start_at=datetime.fromisoformat(to),
-            end_at=datetime.fromisoformat(end),
+            start_at=datetime.fromisoformat(row.details["to_start"]),
+            end_at=datetime.fromisoformat(row.details["to_end"]),
+            state="planned",
         )
     )
 
@@ -217,7 +213,7 @@ def decide(
         if row.kind == "move_activity":
             activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
             if activity is not None:
-                activity.planned_start_at = None
+                activity.place(None)
         request_replan(session, now)
     if approve:
         if compound and apply_plan_changes is not None:

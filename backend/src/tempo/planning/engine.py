@@ -84,7 +84,7 @@ from tempo.transport.location import (
 )
 from tempo.transport.places import Place
 from tempo.transport.routing import RoutingUnavailableError
-from tempo.transport.travel import Previous, TravelBlock, TravelStatus, plan_day_travel
+from tempo.transport.travel import Issue, Previous, TravelBlock, TravelStatus, plan_day_travel
 
 
 class CommitmentKind(StrEnum):
@@ -201,7 +201,8 @@ class PlanningInput:
     """The user may arrive this late at a class and leave it this early (never an exam)."""
     max_journey: timedelta = MAX_JOURNEY
     previous_travel: Previous | None = None
-    """Itineraries of the published plan, reused (not revalidated) during a routing outage."""
+    """Itineraries of the published plan by anchor, reused (not revalidated) during a routing
+    outage."""
     solver_seconds: float = SOLVER_SECONDS
     expired_strict_tasks: dict[str, int] = field(default_factory=dict)
     """Task sessions whose strict deadline already passed with work left: task -> minutes."""
@@ -322,7 +323,7 @@ class PlanningOutcome:
     activities: list[PlacedActivity] = field(default_factory=list)
     unplaced_activities: list[str] = field(default_factory=list)
     travel: list[TravelBlock] = field(default_factory=list)
-    issues: list[str] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
     deadline_capacity: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -397,7 +398,7 @@ class Outings:
     """Journeys of the plan and the user's presence derived from them (one model)."""
 
     travel: list[TravelBlock] = field(default_factory=list)
-    issues: list[str] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     question_due: dict[str, datetime] = field(default_factory=dict)
@@ -427,7 +428,11 @@ def route_outings(
     from the declared base, and no return is invented. A change of base during an event
     (residence change after the last class) is joined right after it, a planned location for
     the night after the day's last event. An event of unknown place breaks the chain. Changes
-    of base outside the chain have their own journeys (``_base_changes``)."""
+    of base outside the chain have their own journeys (``_base_changes``).
+
+    Each journey is anchored to what it serves (``TravelBlock.anchor``): the event it reaches,
+    else the planned location it reaches or leaves, the residence change of the day, or the
+    evening return of the day (``home:``)."""
     tz, now = data.timezone, utc(data.now)
     out = Outings()
     spans: list[Interval] = []
@@ -440,17 +445,19 @@ def route_outings(
 
     def leaving(
         last: LocatedEvent, following: datetime | None
-    ) -> tuple[Place | None, datetime | None] | None:
-        """Where the user goes after ``last`` and by when, the next event starting at
-        ``following`` (None: end of the chain). ``(None, None)``: nowhere, the next journey
-        leaves from the declared base, which changed between two days."""
+    ) -> tuple[Place | None, datetime | None, str] | None:
+        """Where the user goes after ``last``, by when, and the anchor of that journey, the next
+        event starting at ``following`` (None: end of the chain). ``(None, None, "")``: nowhere,
+        the next journey leaves from the declared base, which changed between two days."""
         end = last.official_end or last.end
         after = base(end)
         day_end = end_of_day(end.astimezone(tz).date(), tz)
         night = following is None or utc(following) >= utc(day_end)
         covered = any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays)
-        if after is not None and (after != base(last.start) or (night and covered)):
-            return after, None
+        if after is not None and after != base(last.start):
+            return after, None, _change_anchor(data, last_change(end, data.stays, data.alternation))
+        if after is not None and night and covered:
+            return after, None, f"home:{end.astimezone(tz).date().isoformat()}"
         limit = min(following or day_end, day_end, key=utc)  # a planned location of that day
         stay = min(
             (s for s in data.stays if utc(end) <= utc(s.start) < utc(limit)),
@@ -458,8 +465,10 @@ def route_outings(
             default=None,
         )
         if stay is not None:
-            return stay.place, stay.start
-        return (None, None) if night and following is not None and changed(end, following) else None
+            return stay.place, stay.start, f"stay-in:{stay.ref}"
+        if night and following is not None and changed(end, following):
+            return None, None, ""
+        return None
 
     def ask(when: datetime) -> None:
         local = when.astimezone(tz)
@@ -476,7 +485,7 @@ def route_outings(
         start_base: Place | None,
         start_known: bool,
         depart_after: datetime | None,
-        stop: tuple[Place | None, datetime | None] | None,
+        stop: tuple[Place | None, datetime | None, str] | None,
     ) -> None:
         first = outing[0]
         last = max(outing, key=lambda e: utc(e.end))
@@ -494,9 +503,8 @@ def route_outings(
                 start_base = Place("gps", "Position actuelle", data.position.coordinates)
                 depart_after = now
         if start_known and start_base is None:
-            out.issues.append(
-                f"travel origin unknown at {first.start.isoformat(timespec='minutes')}"
-            )
+            when = first.start.isoformat(timespec="minutes")
+            out.issues.append(Issue("origin_unknown", when, f"travel origin unknown at {when}"))
             ask(first.start)
             low = first.start - data.max_journey - data.buffer
             out.uncertain.append(Interval(low, first.start))
@@ -511,7 +519,7 @@ def route_outings(
                     else f"déjà sur place : {before.name}, lieu de la présence précédente"
                 )
             before = event.place
-        end_place, return_by = (None, None) if stop is None else stop
+        end_place, return_by, anchor = (None, None, "") if stop is None else stop
         plan = plan_day_travel(
             outing,
             routing,
@@ -524,6 +532,7 @@ def route_outings(
             avoid=avoid,
             earliest_departure=depart_after,
             preferences=data.transport_preferences,
+            anchor=anchor,
         )
         out.travel += plan.blocks
         out.issues += plan.issues
@@ -643,16 +652,21 @@ def _base_changes(
     end, moving to the next residence at a stated change time (leaving then). A change within
     the chain is already one of its stops."""
     now, end = utc(data.now), utc(data.horizon_end)
-    moments = [m for s in data.stays for m in ((s.start, True), (s.end, False))]
-    alternation = data.alternation  # (instant, arrive by it?)
+    moments = [  # (instant, arrive by it?, anchor of its journey)
+        m
+        for s in data.stays
+        for m in ((s.start, True, f"stay-in:{s.ref}"), (s.end, False, f"stay-out:{s.ref}"))
+    ]
+    alternation = data.alternation
     if len(alternation.residences) > 1:
         today = now.astimezone(data.timezone).date()
         index = (today - alternation.first_day).days // alternation.period_days
         while alternation.change_day(index) <= end.astimezone(data.timezone).date():
             if (moment := alternation.switch_moment(index)) is not None:
-                moments.append((moment, False))
+                day = moment.astimezone(data.timezone).date()
+                moments.append((moment, False, f"switch:{day.isoformat()}"))
             index += 1
-    for moment, arrive in sorted(moments, key=lambda m: utc(m[0])):
+    for moment, arrive, anchor in sorted(moments, key=lambda m: utc(m[0])):
         if not now < utc(moment) < end or any(
             utc(s.start) <= utc(moment) <= utc(s.end) for s in spans
         ):
@@ -672,6 +686,7 @@ def _base_changes(
                 max_journey=data.max_journey,
                 previous=data.previous_travel,
                 preferences=data.transport_preferences,
+                anchor=anchor,
             )
         else:
             leave = LocatedEvent(moment - timedelta(minutes=1), moment, before, "", title)
@@ -682,10 +697,23 @@ def _base_changes(
                 max_journey=data.max_journey,
                 previous=data.previous_travel,
                 preferences=data.transport_preferences,
+                anchor=anchor,
             )
         out.travel += plan.blocks
         out.issues += plan.issues
         out.warnings += [w for w in plan.warnings if w not in out.warnings]
+
+
+def _change_anchor(data: PlanningInput, moment: datetime) -> str:
+    """Anchor of the journey a change of base at ``moment`` brings: the planned location that
+    begins, else the one that ends then, else the residence change of that day."""
+    starting = next((s for s in data.stays if utc(s.start) == utc(moment)), None)
+    if starting is not None:
+        return f"stay-in:{starting.ref}"
+    ending = next((s for s in data.stays if utc(s.end) == utc(moment)), None)
+    if ending is not None:
+        return f"stay-out:{ending.ref}"
+    return f"switch:{moment.astimezone(data.timezone).date().isoformat()}"
 
 
 def _busy(blocks: list[TravelBlock]) -> list[Interval]:
@@ -726,7 +754,7 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     )
     tz, now = data.timezone, utc(data.now)
     horizon = Interval(now, utc(data.horizon_end))
-    issues: list[str] = []
+    issues: list[Issue] = []
     questions: list[str] = []
     due: dict[str, datetime] = {}
 
@@ -734,8 +762,12 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     for c in fixed:
         if c.place is None and c.location_text:
             issues.append(
-                f"unknown location '{c.location_text}' for '{c.title}': add a place alias "
-                "(time blocked, travel not planned)"
+                Issue(
+                    "unknown_location",
+                    c.ref,
+                    f"unknown location '{c.location_text}' for '{c.title}': add a place alias "
+                    "(time blocked, travel not planned)",
+                )
             )
             question = (
                 f"Où a lieu « {c.title} » (lieu indiqué : « {c.location_text} ») ? Donnez le "
@@ -867,8 +899,12 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         )
         if result.status is PlanStatus.NO_SOLUTION:
             issues.append(
-                f"no answer within the solver time limit ({result.solver_status}): "
-                "inconclusive, not a proof of impossibility; the previous plan is kept"
+                Issue(
+                    "no_answer",
+                    "",
+                    f"no answer within the solver time limit ({result.solver_status}): "
+                    "inconclusive, not a proof of impossibility; the previous plan is kept",
+                )
             )
             return PlanningOutcome(
                 OutcomeStatus.NO_SOLUTION,
@@ -963,7 +999,8 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             if any(b.status in (TravelStatus.UNKNOWN, TravelStatus.STALE) for b in own)
             else "aucun créneau compatible trouvé après les recherches effectuées"
         )
-        issues.append(f"« {by_id[activity_id].title} » : {detail} ; séance non placée")
+        title = by_id[activity_id].title
+        issues.append(Issue("travel_clash", title, f"« {title} » : {detail} ; séance non placée"))
     clashing = set(clashes)
     activities = [p for p in result.activities if p.activity_id not in clashing]
     unplaced = [*result.unplaced, *clashing]
@@ -1061,9 +1098,13 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         request = by_id[missing]
         at_home = " à la résidence" if request.at_home else ""
         outcome.issues.append(
-            f"« {request.title} » : aucun créneau libre{at_home} dans sa période sans enfreindre "
-            "les contraintes (trajets compris) ; à replanifier avec l'utilisateur (autre jour, "
-            "période plus large ou séance plus courte)"
+            Issue(
+                "unplaced",
+                request.title,
+                f"« {request.title} » : aucun créneau libre{at_home} dans sa période sans "
+                "enfreindre les contraintes (trajets compris) ; à replanifier avec l'utilisateur "
+                "(autre jour, période plus large ou séance plus courte)",
+            )
         )
     _task_sessions(data, outcome)
     _deadline_capacity(data, problem, outcome)
@@ -1267,7 +1308,13 @@ def _task_sessions(data: PlanningInput, outcome: PlanningOutcome) -> None:
         for misses in (outcome.hard_deadline_misses, outcome.deadline_misses):
             if task_id not in misses:
                 misses.append(task_id)
-        outcome.issues.append(f"task {task_id}: strict deadline already passed with work left")
+        outcome.issues.append(
+            Issue(
+                "deadline_passed",
+                task_id,
+                f"task {task_id}: strict deadline already passed with work left",
+            )
+        )
 
 
 def _study_capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:

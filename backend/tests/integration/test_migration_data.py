@@ -11,15 +11,18 @@ The mechanics are shared by every revision; a migration step only adds its own v
 - ``UPGRADE_CHECKS[revision]``: what the data must look like once ``revision`` is applied (the
   state loaded at 0012 is given, to derive the expectation from it);
 - ``HEAD_READS``: how the application reads the migrated state through its habitual operations
-  (identifiers of the loaded rows must come back through them).
+  (identifiers of the loaded rows must come back through them);
+- ``ROUND_TRIP``: what the downgrade to 0012 gives back, from what was loaded and what the head
+  held; every difference with the loaded state is listed and explained there.
 
-The round trip is always the same: after downgrading to 0012, every table equals what was
-loaded, row by row (JSON compared as objects).
+After downgrading to 0012, every table equals that expectation, row by row (JSON compared as
+objects).
 """
 
 import json
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +39,7 @@ from sqlalchemy.orm import Session
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.assistant.pending import active_requests
 from tempo.db.migrations import alembic_config
-from tempo.db.store import replan_request
+from tempo.db.store import digest, proposal_revision, replan_request
 from tempo.planning.service import build_input
 from tempo.worker.jobs import replan_due
 
@@ -242,7 +245,190 @@ def dated_data_typed(engine: Engine, loaded: Snapshot) -> None:
     assert declined and refused == set(declined)
 
 
-UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {"0013": dated_data_typed}
+SESSION_FIELDS = ("task_id", "start_at", "end_at", "state", "locked")
+JOURNEY_COLUMNS = ("start", "end", "origin", "destination", "status")
+OBSERVATION = ("observed", "refresh_status", "refresh_attempt_at")
+ANALYSE = "event:87345df2-48ae-447a-b2cd-d43ac833887b"
+"""The class reached by the journey kept 'stale' in the fixture."""
+STAGE = "activity:68787e98-216c-4d62-8261-a8d6cf998f47"
+"""The fixed activity reached by the impossible journey of the fixture."""
+OPEN_ISSUES = {  # the open issues of the fixture, by the identity the planner now keys them with
+    "impossible connection Campus Exemple -> Île isolée (exemple) (2026-12-10T12:45:00+00:00)": (
+        "impossible_connection",
+        "Campus Exemple -> Île isolée (exemple) (2026-12-10T12:45:00+00:00)",
+    ),
+    "« Fractionné » : aucun créneau compatible trouvé après les recherches effectuées ; séance "
+    "non placée": ("travel_clash", "Fractionné"),
+    "« Fractionné » : aucun créneau libre dans sa période sans enfreindre les contraintes "
+    "(trajets compris) ; à replanifier avec l'utilisateur (autre jour, période plus large ou "
+    "séance plus courte)": ("unplaced", "Fractionné"),
+    "« Courses du marché » : aucun créneau libre dans sa période sans enfreindre les contraintes "
+    "(trajets compris) ; à replanifier avec l'utilisateur (autre jour, période plus large ou "
+    "séance plus courte)": ("unplaced", "Courses du marché"),
+}
+
+
+def active_version_of(loaded: Snapshot) -> dict[str, Any]:
+    return next(v for v in loaded["schedule_version"] if v["state"] == "active")
+
+
+def carried_sessions(loaded: Snapshot) -> dict[uuid.UUID, bool]:
+    """``study_block`` rows the plan may keep (a value: referenced by the work log), by the rule
+    of 0014: current (active version, locked), reported (state other than planned, or a work
+    log) or in force when they began (no publication between their version and their start);
+    one per task, start and end besides the referenced ones, the current one first."""
+    versions = {v["id"]: v for v in loaded["schedule_version"]}
+    active = active_version_of(loaded)["id"]
+    published = [v["created_at"] for v in versions.values() if v["state"] != "rejected"]
+    logged = {w["block_id"] for w in loaded["work_log"]}
+    found: dict[uuid.UUID, bool] = {}
+    for block in loaded["study_block"]:
+        version = versions.get(block["schedule_version_id"])
+        reported = block["state"] != "planned" or block["id"] in logged
+        current = block["locked"] or block["schedule_version_id"] == active
+        in_force = version is not None and not any(
+            version["created_at"] < at <= block["start_at"] for at in published
+        )
+        superseded = version is not None and version["state"] == "superseded"
+        if current or (superseded and (reported or in_force)):
+            found[block["id"]] = block["id"] in logged
+    return found
+
+
+def plan_published(engine: Engine, loaded: Snapshot) -> None:
+    """0014: the plan is in ``plan_item``.
+
+    - Study sessions keep their identifier and fields: current rows (active version, locked),
+      rows of a superseded version reported or in force when they began (past sessions become
+      visible), every row the work log references; a single session per task, start and end
+      besides referenced ones, the current one when there is one. A row of a superseded version
+      still ``planned`` becomes ``missed`` (``missed_from_replaced_versions``). The others were
+      copies no reader showed: rows of a version superseded before they began, duplicates.
+    - The work log references every session it referenced.
+    - Each flexible activity with a planned start and a duration has its placement; the column is
+      gone, every other field unchanged.
+    - The journeys of the active version (the 'stale' one included) with every field and an
+      anchor derived from what they serve; the summaries keep every other key.
+    - Open issues are keyed by their identity (kind and digest of the subject)."""
+    migrated = snapshot(engine)
+    assert "study_block" not in migrated
+    items = migrated["plan_item"]
+    sessions = {i["id"]: i for i in items if i["kind"] == "study"}
+    eligible = carried_sessions(loaded)
+    blocks = {b["id"]: b for b in loaded["study_block"]}
+    assert sessions.keys() <= eligible.keys()
+    assert {i for i, referenced in eligible.items() if referenced} <= sessions.keys()
+    current = {b["id"] for b in loaded["study_block"] if is_current(loaded, b)}
+    for identifier, row in sessions.items():
+        block = blocks[identifier]
+        assert [row[k] for k in SESSION_FIELDS] == [
+            carried_state(block, identifier in current) if k == "state" else block[k]
+            for k in SESSION_FIELDS
+        ]
+        assert row["version_id"] == block["schedule_version_id"]
+    key = Counter((r["task_id"], r["start_at"], r["end_at"]) for r in sessions.values())
+    for identifier in eligible.keys() - sessions.keys():  # a duplicate of a kept session
+        block = blocks[identifier]
+        slot = (block["task_id"], block["start_at"], block["end_at"])
+        twins = [r for r in sessions.values() if (r["task_id"], r["start_at"], r["end_at"]) == slot]
+        assert twins
+        if identifier in current:  # replaced only by a referenced or current twin
+            assert any(eligible[r["id"]] or r["id"] in current for r in twins)
+    for identifier, row in sessions.items():
+        if not eligible[identifier]:  # not referenced: the only session at its time
+            assert key[(row["task_id"], row["start_at"], row["end_at"])] == 1
+    active = active_version_of(loaded)
+    past = [r for r in sessions.values() if r["version_id"] != active["id"] and r["end_at"] <= NOW]
+    assert {r["state"] for r in past} >= {"missed", "done", "partial"}  # history kept
+    assert migrated["work_log"] == loaded["work_log"]
+    assert any(w["block_id"] is not None for w in loaded["work_log"])
+
+    placements = {i["activity_id"]: i for i in items if i["kind"] == "activity"}
+    planned = {
+        a["id"]: a
+        for a in loaded["activity"]
+        if a["planned_start_at"] is not None
+        and a["scheduling"] == "flexible"
+        and a["duration_minutes"] is not None
+    }
+    assert planned and placements.keys() == planned.keys()
+    for identifier, activity in planned.items():
+        start = activity["planned_start_at"]
+        end = start + timedelta(minutes=activity["duration_minutes"])
+        assert (placements[identifier]["start_at"], placements[identifier]["end_at"]) == (
+            start,
+            end,
+        )
+        assert placements[identifier]["version_id"] == active["id"]
+    assert migrated["activity"] == [
+        {k: v for k, v in a.items() if k != "planned_start_at"} for a in loaded["activity"]
+    ]
+
+    trips = sorted(
+        active["summary"]["travel"], key=lambda t: (parsed(t["start"]), parsed(t["end"]))
+    )
+    rows = sorted(
+        (i for i in items if i["kind"] == "travel"), key=lambda i: (i["start_at"], i["end_at"])
+    )
+    assert [t["status"] for t in trips].count("stale") == 1
+    for row, trip in zip(rows, trips, strict=True):
+        assert (row["start_at"], row["end_at"]) == (parsed(trip["start"]), parsed(trip["end"]))
+        assert [row["origin_id"], row["destination_id"], row["state"]] == [
+            trip["origin"],
+            trip["destination"],
+            trip["status"],
+        ]
+        excluded = JOURNEY_COLUMNS + OBSERVATION
+        assert row["journey"] == {k: v for k, v in trip.items() if k not in excluded}
+        observed = {k: trip[k] for k in OBSERVATION if trip.get(k) is not None}
+        assert row["observed"] == (observed or None)
+        assert row["version_id"] == active["id"]
+    stay = next(p for p in migrated["planned_location"] if p["place_id"] == "res_sud")
+    assert {(r["destination_id"], r["anchor"]) for r in rows} == {
+        ("campus", f"to:{ANALYSE}"),
+        ("ile", f"to:{STAGE}"),
+        ("res_sud", f"stay-in:{stay['id']}"),
+    }
+    for before, after in zip(loaded["schedule_version"], migrated["schedule_version"], strict=True):
+        assert after == {**before, "summary": summary_at_head(before)}
+    rejected = [v for v in migrated["schedule_version"] if v["state"] == "rejected"]
+    assert any(v["summary"]["journeys_with_problems"] for v in rejected)
+
+    keyed = {n["id"]: n["dedupe_key"] for n in migrated["notification"]}
+    for note in loaded["notification"]:
+        identity = OPEN_ISSUES.get(note["message"])
+        if note["resolved_at"] is None and identity is not None:
+            assert keyed[note["id"]] == f"issue:{identity[0]}:{digest(identity[1])}"
+        else:
+            assert keyed[note["id"]] == note["dedupe_key"]
+    assert sum(1 for n in loaded["notification"] if n["message"] in OPEN_ISSUES) == 4
+
+
+def is_current(loaded: Snapshot, block: dict[str, Any]) -> bool:
+    """In the plan the former code showed: the active version, or locked."""
+    return bool(block["locked"]) or block["schedule_version_id"] == active_version_of(loaded)["id"]
+
+
+def carried_state(block: dict[str, Any], current: bool) -> str:
+    """A row of a replaced version still planned began before it was replaced: missed."""
+    return "missed" if not current and block["state"] == "planned" else str(block["state"])
+
+
+def summary_at_head(version: dict[str, Any]) -> dict[str, Any]:
+    """A computation's summary from 0014: no journeys nor placements, except the journeys of a
+    rejected attempt that are not routed (what ``explain_plan`` read of it)."""
+    summary = {k: v for k, v in version["summary"].items() if k not in ("travel", "flexible_slots")}
+    if version["state"] == "rejected" and "travel" in version["summary"]:
+        summary["journeys_with_problems"] = [
+            t for t in version["summary"]["travel"] if t.get("status") != "routed"
+        ]
+    return summary
+
+
+UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
+    "0013": dated_data_typed,
+    "0014": plan_published,
+}
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
 
@@ -263,27 +449,35 @@ def instant(value: datetime | None) -> datetime:
     return value
 
 
-def expected_schedule_ids(loaded: Snapshot, start: datetime, end: datetime) -> set[str]:
-    """Items ``get_schedule`` must show in ``[start, end)``, derived from the loaded rows."""
-    active = {v["id"] for v in loaded["schedule_version"] if v["state"] == "active"}
+def expected_schedule_ids(stored: Snapshot, start: datetime, end: datetime) -> set[str]:
+    """Items ``get_schedule`` must show in ``[start, end)``, derived from the rows at the head:
+    every study session but a cancelled one (past ones included), classes, active activities
+    and journeys."""
+    items = stored["plan_item"]
     ids = {
-        f"block:{b['id']}"
-        for b in loaded["study_block"]
-        if (b["locked"] or b["schedule_version_id"] in active)
-        and b["state"] in ("planned", "missed", "partial")
-        and b["end_at"] > start
-        and b["start_at"] < end
+        f"block:{i['id']}"
+        for i in items
+        if i["kind"] == "study"
+        and i["state"] != "cancelled"
+        and i["end_at"] > start
+        and i["start_at"] < end
+    }
+    ids |= {
+        f"travel:{i['id']}"
+        for i in items
+        if i["kind"] == "travel" and i["end_at"] > max(start, i["start_at"]) and i["start_at"] < end
     }
     ids |= {
         f"event:{e['id']}"
-        for e in loaded["fixed_event"]
+        for e in stored["fixed_event"]
         if e["deleted_at"] is None
         and e["status"] != "cancelled"
         and e["end_at"] > start
         and e["start_at"] < end
     }
-    for a in loaded["activity"]:
-        begins = a["earliest_start_at"] if a["scheduling"] == "fixed" else a["planned_start_at"]
+    placed = {i["activity_id"]: i["start_at"] for i in items if i["kind"] == "activity"}
+    for a in stored["activity"]:
+        begins = a["earliest_start_at"] if a["scheduling"] == "fixed" else placed.get(a["id"])
         if a["status"] != "active" or begins is None or a["duration_minutes"] is None:
             continue
         if begins + timedelta(minutes=a["duration_minutes"]) > start and begins < end:
@@ -295,6 +489,7 @@ def head_reads(engine: Engine, loaded: Snapshot) -> None:
     """The application reads the state migrated to the head: nothing raises and the loaded
     rows come back through their identifiers."""
     first, last = datetime(2026, 10, 19, tzinfo=TZ), datetime(2026, 12, 20, tzinfo=TZ)
+    stored = snapshot(engine)
     with Session(engine) as session:
         for name in (
             "get_context",
@@ -323,8 +518,7 @@ def head_reads(engine: Engine, loaded: Snapshot) -> None:
             items = read(session, "get_schedule", start=start.isoformat(), end=end.isoformat())[
                 "items"
             ]
-            shown = {i["id"] for i in items if i["type"] != "travel"}
-            assert shown == expected_schedule_ids(loaded, start, end), (start, end)
+            assert {i["id"] for i in items} == expected_schedule_ids(stored, start, end)
         listed: dict[str, set[str]] = {}
         for status in ("pending", "approved", "rejected", "obsolete"):
             proposals = read(session, "list_proposals", status=status)["proposals"]
@@ -402,8 +596,133 @@ def dated_data_reads(engine: Engine, loaded: Snapshot) -> None:
         assert activity not in requested  # refused today: not placed again before tomorrow
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = dated_data_reads
+def plan_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0014 the plan is read from ``plan_item``: past sessions of superseded versions are
+    shown, journeys by their row, and the planner reads the stored sessions and placements."""
+    dated_data_reads(engine, loaded)
+    stored = snapshot(engine)
+    with Session(engine) as session:
+        items = read(session, "get_schedule", start="2026-10-19T00:00", end="2026-12-08T00:00")
+        shown = {i["id"] for i in items["items"] if i["type"] == "study"}
+        active = active_version_of(loaded)["id"]
+        history = {
+            f"block:{i['id']}"
+            for i in stored["plan_item"]
+            if i["kind"] == "study"
+            and i["version_id"] not in (active, None)
+            and i["state"] != "cancelled"
+            and i["end_at"] <= datetime(2026, 12, 8, tzinfo=TZ)
+        }
+        assert history and history <= shown  # past sessions of replaced versions stay visible
+        pending = [p for p in loaded["proposal"] if p["status"] == "pending"]
+        assert any(p["input_revision"] for p in pending)
+        for proposal in pending:  # their inputs read the same: none becomes obsolete
+            details = proposal["details"]
+            assert proposal_revision(session, details) == revision_at_0012(loaded, details)
+        trips = read(session, "explain_plan")["active_plan"]["journeys_with_problems"]
+        assert sorted(t["status"] for t in trips) == ["impossible", "stale"]
+        data = build_input(session, NOW, TZ).data
+        locked = {b.ref for b in data.fixed_blocks if b.ref}
+        assert locked == {
+            f"block:{i['id']}"
+            for i in stored["plan_item"]
+            if i["kind"] == "study"
+            and i["locked"]
+            and i["state"] == "planned"
+            and i["end_at"] > NOW
+        }
+        assert {r.activity_id: r.previous_start for r in data.activities if r.previous_start} == {
+            str(i["activity_id"]): i["start_at"]
+            for i in stored["plan_item"]
+            if i["kind"] == "activity"
+            and str(i["activity_id"]) in {r.activity_id for r in data.activities}
+        }
+
+
+def revision_at_0012(loaded: Snapshot, details: dict[str, Any]) -> str | None:
+    """``proposal_revision`` as revision 0012 computed it (``study_block``, ``planned_start_at``,
+    the re-plan request in its setting)."""
+    if "plan_changes" in details:
+        request = setting(loaded, "replan_requested")["revision"]
+        return digest(f"{active_version_of(loaded)['id']}|{request}")
+    parts: list[str] = []
+    if "block_id" in details:
+        block = next(
+            (b for b in loaded["study_block"] if str(b["id"]) == details["block_id"]), None
+        )
+        parts.append(
+            "-"
+            if block is None
+            else f"{block['start_at']}|{block['end_at']}|{block['locked']}|{block['state']}"
+        )
+    if "activity_id" in details:
+        act = next((a for a in loaded["activity"] if str(a["id"]) == details["activity_id"]), None)
+        parts.append(
+            "-"
+            if act is None
+            else f"{act['status']}|{act['locked']}|{act['earliest_start_at']}|"
+            f"{act['latest_end_at']}|{act['duration_minutes']}|"
+            f"{act['planned_start_at'] if act['locked'] else ''}"
+        )
+    return digest("#".join(parts)) if parts else None
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = plan_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
+
+
+def without_dead_copies(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0014 gives back, every difference with the loaded state listed:
+
+    - ``study_block``: the copies no reader showed (rows of a version superseded before they
+      began, duplicates) are gone; a row of a replaced version that was still ``planned`` comes
+      back ``missed``; every other row is identical;
+    - ``activity.planned_start_at``: a start left on a fixed activity or on one without
+      duration is gone (never read);
+    - ``schedule_version.summary``: ``flexible_slots`` is gone (a copy of the placements, which
+      the former code recomputes when absent), so are the journeys of the superseded versions
+      and the routed journeys of the rejected ones; the journeys of the active version come
+      back by start (their calendar UID ``travel:<version>:<rank>`` follows that order; their
+      anchor and row identifier do not exist at 0012), their instants written in UTC (the
+      same instants);
+    - every other table (notification keys included) is identical."""
+    kept = {i["id"] for i in head["plan_item"] if i["kind"] == "study"}
+    placed = {i["activity_id"] for i in head["plan_item"] if i["kind"] == "activity"}
+    expected = dict(loaded)
+    expected["study_block"] = [
+        {**b, "state": carried_state(b, is_current(loaded, b))}
+        for b in loaded["study_block"]
+        if b["id"] in kept
+    ]
+    expected["activity"] = [
+        a if a["id"] in placed else {**a, "planned_start_at": None} for a in loaded["activity"]
+    ]
+    versions = []
+    for version in loaded["schedule_version"]:
+        summary = {
+            k: v for k, v in version["summary"].items() if k not in ("travel", "flexible_slots")
+        }
+        if version["state"] == "active":
+            summary["travel"] = sorted(
+                (
+                    {**t, "start": utc_text(t["start"]), "end": utc_text(t["end"])}
+                    for t in version["summary"]["travel"]
+                ),
+                key=lambda t: (t["start"], t["end"]),
+            )
+        elif version["state"] == "rejected" and "travel" in version["summary"]:
+            summary["travel"] = summary_at_head(version)["journeys_with_problems"]
+        versions.append({**version, "summary": summary})
+    expected["schedule_version"] = versions
+    return expected
+
+
+def utc_text(value: str) -> str:
+    return datetime.fromisoformat(value).astimezone(UTC).isoformat()
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = without_dead_copies
+"""What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
 # --- the tests -------------------------------------------------------------------------------
@@ -442,8 +761,9 @@ def test_representative_data_goes_up_to_head_is_read_and_comes_back_unchanged(
             check(engine, loaded)
         command.upgrade(config, "head")
         HEAD_READS(engine, loaded)
+        head = snapshot(engine)
         command.downgrade(config, BASE_REVISION)
-        assert differences(loaded, snapshot(engine)) == []
+        assert differences(ROUND_TRIP(loaded, head), snapshot(engine)) == []
     finally:
         engine.dispose()
 
@@ -518,5 +838,184 @@ def test_0013_drops_orphan_entries_and_dates_an_older_request(
             **attempt,
             "revision": revision if attempted else None,
         }
+    finally:
+        engine.dispose()
+
+
+def notification_insert(conn: Any, kind: str, key: str, message: str) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO notification (id, kind, title, message, dedupe_key, created_at) "
+            "VALUES (:id, :kind, 'Tempo', :message, :key, :at)"
+        ),
+        {"id": uuid.uuid4(), "kind": kind, "message": message, "key": key, "at": NOW},
+    )
+
+
+def test_0014_keys_open_notifications_by_identity_and_keeps_observations(
+    scratch_url: str,
+) -> None:
+    """0014 only: an open load alert is keyed by its task and day; a text it cannot read, a key
+    already taken, or a key that is not a point of the plan (departure, reminder) is left as it
+    was. A journey observed by the worker keeps its observation. The downgrade gives every
+    former key back, and the observation inside the journey."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    pace = (
+        "« Mémoire » : avec les échéances plus proches, 600 min à faire pour 300 min d'étude "
+        "disponibles d'ici le 2026-12-27 : la répartition régulière ne suffit plus, à revoir "
+        "avec l'utilisateur"
+    )
+    unplaced = "« Yoga » : aucun créneau libre{} dans sa période sans enfreindre les contraintes"
+    homely, anywhere = unplaced.format(" à la résidence"), unplaced.format("")
+    observation = {
+        "refresh_attempt_at": "2026-12-08T11:45:00+00:00",
+        "refresh_status": "checked",
+        "observed": {"checked_at": "2026-12-08T11:45:00+00:00", "legs": [], "warnings": []},
+    }
+    try:
+        load_fixture(engine)
+        with engine.begin() as conn:
+            for kind, key, message in (
+                ("plan_issue", f"pace:{digest(pace)}", pace),
+                ("departure", "departure:2026-12-09T10:30:00+01:00:leave_now", "Partez"),
+                ("departure_reminder", "reminder:2026-12-09T10:30:00+01:00:15", "Départ"),
+                ("plan_issue", f"issue:{digest('autre chose')}", "autre chose"),
+                ("plan_issue", f"issue:{digest(homely)}", homely),
+                ("plan_issue", f"issue:{digest(anywhere)}", anywhere),
+            ):
+                notification_insert(conn, kind, key, message)
+            conn.execute(
+                text(
+                    "UPDATE schedule_version SET summary = jsonb_set(summary, '{travel}', "
+                    "(SELECT jsonb_agg(CASE WHEN t->>'status' = 'routed' THEN t || "
+                    "CAST(:observation AS jsonb) ELSE t END) FROM "
+                    "jsonb_array_elements(summary->'travel') AS t)) WHERE state = 'active'"
+                ),
+                {"observation": json.dumps(observation)},
+            )
+        loaded = snapshot(engine)
+        command.upgrade(config, "head")
+        keys = {n["message"]: n["dedupe_key"] for n in snapshot(engine)["notification"]}
+        assert keys[pace] == f"pace:{digest('Mémoire@2026-12-27')}"
+        assert keys["Partez"] == "departure:2026-12-09T10:30:00+01:00:leave_now"
+        assert keys["Départ"] == "reminder:2026-12-09T10:30:00+01:00:15"
+        assert keys["autre chose"] == f"issue:{digest('autre chose')}"  # unread: kept
+        typed = f"issue:unplaced:{digest('Yoga')}"
+        assert sorted((keys[homely], keys[anywhere])) == sorted(
+            (typed, f"issue:{digest(anywhere)}")
+        )
+        (observed,) = [
+            i["observed"] for i in snapshot(engine)["plan_item"] if i["state"] == "routed"
+        ]
+        assert observed == observation
+        command.downgrade(config, BASE_REVISION)
+        restored = snapshot(engine)
+        keys = {n["message"]: n["dedupe_key"] for n in restored["notification"]}
+        assert keys[pace] == f"pace:{digest(pace)}"
+        assert keys[homely] == f"issue:{digest(homely)}"
+        assert keys[anywhere] == f"issue:{digest(anywhere)}"
+        assert restored["notification"] == loaded["notification"]
+        (trip,) = [
+            t
+            for v in restored["schedule_version"]
+            if v["state"] == "active"
+            for t in v["summary"]["travel"]
+            if t["status"] == "routed"
+        ]
+        assert {k: trip[k] for k in observation} == observation
+    finally:
+        engine.dispose()
+
+
+def test_no_missed_notification_for_a_session_the_former_plan_did_not_show(
+    scratch_url: str,
+) -> None:
+    """After 0014, sessions reported missed are only those the former code showed (active
+    version, locked). A session of a replaced version that was in force when it began and was
+    never reported (out of the former plan) comes ``missed`` without notification; the
+    downgrade gives it back ``missed`` (listed in ``without_dead_copies``)."""
+    from tempo.planning.service import mark_missed_blocks
+
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    hidden = uuid.uuid4()
+    try:
+        load_fixture(engine)
+        with engine.begin() as conn:  # in force from 23/10 (its version) to 26/10 (the next)
+            version, task = conn.execute(
+                text(
+                    "SELECT v.id, t.id FROM schedule_version v, study_task t "
+                    "WHERE v.created_at = '2026-10-23T05:00:01+00:00' AND NOT t.archived "
+                    "ORDER BY t.id LIMIT 1"
+                )
+            ).one()
+            conn.execute(
+                text(
+                    "INSERT INTO study_block (id, task_id, schedule_version_id, start_at, end_at) "
+                    "VALUES (:id, :task, :version, '2026-10-24T13:00:00+00:00', "
+                    "'2026-10-24T14:00:00+00:00')"
+                ),
+                {"id": hidden, "task": task, "version": version},
+            )
+        loaded = snapshot(engine)
+        shown = {b["id"] for b in loaded["study_block"] if is_current(loaded, b)}
+        command.upgrade(config, "head")
+        with Session(engine) as session:
+            assert (
+                session.execute(
+                    text("SELECT state FROM plan_item WHERE id = :id"), {"id": hidden}
+                ).scalar()
+                == "missed"
+            )
+            mark_missed_blocks(session, datetime(2027, 1, 15, tzinfo=TZ))
+            session.commit()
+        notified = {
+            uuid.UUID(n["dedupe_key"].removeprefix("missed:"))
+            for n in snapshot(engine)["notification"]
+            if n["dedupe_key"].startswith("missed:")
+        }
+        before = {
+            uuid.UUID(n["dedupe_key"].removeprefix("missed:"))
+            for n in loaded["notification"]
+            if n["dedupe_key"].startswith("missed:")
+        }
+        assert notified - before and notified - before <= shown
+        command.downgrade(config, BASE_REVISION)
+        (state,) = [b["state"] for b in snapshot(engine)["study_block"] if b["id"] == hidden]
+        assert state == "missed"
+    finally:
+        engine.dispose()
+
+
+def test_migrated_journeys_keep_their_identifier_at_the_first_recalculation(
+    scratch_url: str,
+) -> None:
+    """The identifier of a journey changes once, at the migration: a journey the first plan
+    after it publishes again (same anchor) keeps its row, hence its calendar UID."""
+    from tempo.planning.service import replan
+    from tests.test_engine import FakeRouting
+
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    try:
+        load_fixture(engine)
+        command.upgrade(config, "head")
+        migrated = {
+            i["anchor"]: i["id"] for i in snapshot(engine)["plan_item"] if i["kind"] == "travel"
+        }
+        with Session(engine) as session:
+            version = replan(session, FakeRouting(), NOW, TZ, reason="first after 0014")
+            assert version.state == "active", version.summary["violations"]
+            session.commit()
+        published = {
+            i["anchor"]: i["id"] for i in snapshot(engine)["plan_item"] if i["kind"] == "travel"
+        }
+        again = migrated.keys() & published.keys()
+        assert again, (migrated, published)
+        assert all(published[anchor] == migrated[anchor] for anchor in again)
     finally:
         engine.dispose()

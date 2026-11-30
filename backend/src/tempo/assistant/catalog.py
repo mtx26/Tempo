@@ -51,12 +51,12 @@ from tempo.db.models import (
     NotificationRow,
     PlaceAliasRow,
     PlaceRow,
+    PlanItemRow,
     PlannedLocationRow,
     ProposalRow,
     RecurrenceSeriesRow,
     ReminderRow,
     ScheduleVersion,
-    StudyBlockRow,
     StudyTaskRow,
     SyncRun,
     TemporaryAccessRow,
@@ -99,13 +99,7 @@ from tempo.domain.ops import (
     update_series,
 )
 from tempo.planning.proposals import decide, proposal_out
-from tempo.planning.service import (
-    PlanningNotConfiguredError,
-    lock_block,
-    lock_replan,
-    release_block,
-    replan,
-)
+from tempo.planning.service import PlanningNotConfiguredError, lock_replan, replan
 from tempo.planning.views import (
     attendance_out,
     describe_changes,
@@ -707,7 +701,7 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     titles = {str(a.id): a.title for a in ctx.session.scalars(select(ActivityRow))}
 
     def described(plan: dict[str, Any]) -> dict[str, Any]:
-        out = {k: v for k, v in plan.items() if k != "travel"}
+        out = dict(plan)
         out["unplanned_minutes"] = {
             task_label(k, subjects): v for k, v in plan.get("unplanned_minutes", {}).items()
         }
@@ -719,15 +713,21 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             task_label(k, subjects): v for k, v in (plan.get("deadline_capacity") or {}).items()
         }
         out["unplaced_activities"] = [titles.get(k, k) for k in plan.get("unplaced_activities", [])]
-        out["journeys_with_problems"] = [
-            t for t in plan.get("travel", []) if t.get("status") != "routed"
-        ]
         return out
 
+    journeys = ctx.session.scalars(
+        select(PlanItemRow)
+        .where(PlanItemRow.kind == "travel", PlanItemRow.state != "routed")
+        .order_by(PlanItemRow.start_at)
+    )
     return {
         "active_plan": None
         if version is None
-        else {"solver_status": version.solver_status, **described(version.summary)},
+        else {
+            "solver_status": version.solver_status,
+            **described(version.summary),
+            "journeys_with_problems": [row.trip for row in journeys],
+        },
         "last_rejected_attempt": None
         if rejected is None or (version is not None and rejected.created_at < version.created_at)
         else {"solver_status": rejected.solver_status, **described(rejected.summary)},
@@ -977,12 +977,13 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         remote=remote,
         priority=body.priority,
         locked=locked,
-        planned_start_at=preferred if locked else None,
         indoor=body.indoor,
         rest_days=body.rest_days,
         source="assistant",
     )
     ctx.session.add(row)
+    if locked:
+        row.place(preferred)  # locked at the asked time: placed there right away
     ctx.session.flush()
     return {"activity": activity_out(row)}
 
@@ -1060,12 +1061,12 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
     if body.scheduling is not None and body.scheduling != row.scheduling:
         if body.scheduling == "fixed":
             # A fixed activity needs its imposed time: given now, or the one already planned.
-            chosen = body.start or row.planned_start_at
+            chosen = body.start or row.start_at
             if chosen is None:
                 raise OpError("indiquez l'heure à laquelle l'activité devient fixe")
             begin = _local(chosen, ctx.tz)
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
-            row.planned_start_at = None
+            row.place(None)
         elif body.window_start is None and body.window_end is None:
             raise OpError("indiquez la fenêtre dans laquelle Tempo peut la placer")
         row.scheduling = body.scheduling
@@ -1078,7 +1079,8 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
             # A requested time: planned there and preferred there, never implicitly locked.
             if not (row.earliest_start_at <= begin and begin + duration <= row.latest_end_at):
                 raise OpError("heure hors de la fenêtre de l'activité : élargissez la fenêtre")
-            row.planned_start_at = row.preferred_start_at = begin
+            row.place(begin)
+            row.preferred_start_at = begin
         changed.append("start")
     if body.preferred_start is not None:
         if row.scheduling != "flexible":
@@ -1258,29 +1260,28 @@ class LockIn(Strict):
 )
 def set_lock(ctx: OpContext, body: LockIn) -> dict[str, Any]:
     target = body.target_id
-    if target.startswith("block:") or (
-        not target.startswith("activity:")
-        and ctx.session.get(StudyBlockRow, _uuid(target, "block")) is not None
-    ):
-        block_id = _uuid(target, "block")
-        block = ctx.session.get(StudyBlockRow, block_id, with_for_update=True)
+    block = None if target.startswith("activity:") else _study_session(ctx, target)
+    if target.startswith("block:") or block is not None:
         if block is None:
             raise OpError("séance introuvable")
         if block.state != "planned" or block.end_at <= ctx.now:
             raise OpError(f"séance {block.state} ou passée : rien à verrouiller")
-        if body.locked:
-            lock_block(block)
-        else:
-            release_block(ctx.session, block)
-        return {"block_id": str(block_id), "locked": body.locked}
+        block.locked = body.locked  # protected in place; unlocked, the next plan may move it
+        return {"block_id": str(block.id), "locked": body.locked}
     row = _activity(ctx, target)
     if row.scheduling == "fixed":
         raise OpError("activité fixe : elle ne bouge jamais, rien à verrouiller")
-    if body.locked and row.planned_start_at is None:
+    if body.locked and row.start_at is None:
         raise OpError("activité pas encore placée : rien à verrouiller")
     row.locked = body.locked
     row.user_modified = True
     return {"activity": activity_out(row)}
+
+
+def _study_session(ctx: OpContext, target: str) -> PlanItemRow | None:
+    """The study session ``block:<id>`` (or its bare id), locked for the update."""
+    row = ctx.session.get(PlanItemRow, _uuid(target, "block"), with_for_update=True)
+    return row if row is not None and row.kind == "study" else None
 
 
 class ReportIn(Strict):
@@ -1514,9 +1515,7 @@ class WorkIn(Strict):
 def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
     try:
         if body.block_id is not None:
-            block = ctx.session.get(
-                StudyBlockRow, _uuid(body.block_id, "block"), with_for_update=True
-            )
+            block = _study_session(ctx, body.block_id)
             if block is None:
                 raise OpError("séance introuvable")
             if block.state in ("done", "partial"):

@@ -53,7 +53,9 @@ ce départ reste disponible, y compris après un engagement en attendant le reto
 
 Home Assistant affiche passivement : calendrier `calendar.tempo`, travail restant
 `todo.tempo_tasks`, capteurs (prochain événement, prochain départ, état du plan, propositions,
-…) et notifications. Il n'y a ni bouton ni formulaire métier.
+…) et notifications. Il n'y a ni bouton ni formulaire métier. Chaque élément du calendrier
+garde son identifiant d'un recalcul à l'autre (séance d'étude, activité, trajet) ; les séances
+passées restent affichées avec leur état (faite, partielle, manquée).
 
 La conversation passe par Gemini : s'il est indisponible, Tempo le dit et ne modifie rien.
 Synchronisations, planification, trajets, rappels et contrôle de départ ne dépendent jamais du
@@ -292,8 +294,13 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    n'était donnée ; perdus : indisponibilités propres à une autre catégorie que l'étude, séances
    `indoor` / `rest_days` ; 0012 : lieux prévus, accès temporaires, présences aux cours, refus
    du jour et demande de recalcul réécrits dans leurs réglages JSON, instants dans le fuseau
-   `TEMPO_TIMEZONE`, Europe/Brussels par défaut) ; sinon, restaurer la sauvegarde prise avant
-   la mise à jour.
+   `TEMPO_TIMEZONE`, Europe/Brussels par défaut ; 0013 : plan publié réécrit dans
+   `study_block`, `activity.planned_start_at` et les trajets de la version active, instants des
+   trajets en UTC, `flexible_slots` recalculé par l'ancien code, seuls les trajets non routés
+   d'une tentative rejetée) ; sinon, restaurer la
+   sauvegarde prise avant la mise à jour. La montée vers 0014 change une fois l'identifiant des
+   trajets dans les agendas abonnés (`travel:<version>:<rang>` devient l'identifiant stable du
+   trajet) ; les propositions en attente restent valables.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur
@@ -319,7 +326,8 @@ Exploitation :
   Exercice mensuel : `docker exec <tâche backup> sh /scripts/restore_drill.sh` (restaure le
   dernier dump dans une base temporaire, compare les comptes, la supprime).
 - La rétention automatique conserve les notifications lues 90 j, les propositions décidées
-  et les activités 180 j, les plans remplacés 30 j et les conversations 7 j. Les brouillons de
+  et les activités 180 j, les plans remplacés et les séances d'étude terminées 30 j (le travail
+  enregistré reste) et les conversations 7 j. Les brouillons de
   conversation sont purgés 7 j après expiration. Seul le rôle propriétaire purge `audit_entry`.
 - Les purges de rétention et de conversation reprennent indépendamment après un échec.
   Le dernier succès est enregistré avec chaque purge dans `app_setting`.

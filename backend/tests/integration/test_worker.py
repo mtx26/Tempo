@@ -30,6 +30,7 @@ from tempo.db.models import (
     PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
+    PlanItemRow,
     ScheduleVersion,
 )
 from tempo.db.store import (
@@ -47,6 +48,7 @@ from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
+from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -588,9 +590,7 @@ def test_departure_reminder_follows_the_plan_without_gps(
         ]
         assert len(reminders) == 1
         assert "début 10:00, départ prévu 09:20" in reminders[0].message
-        version = active_version(s)
-        assert version is not None
-        assert not any(t["returning"] for t in version.summary["travel"])
+        assert not any(t["returning"] for t in published_trips(s))
 
 
 def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> None:
@@ -619,21 +619,24 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
     journey = Journey((leg,), departure, arrival, 0, "motis", "native")
     end = arrival + timedelta(minutes=10)
     with sessions.begin() as session:
+        version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+        session.add(version)
+        session.flush()
         session.add(
-            ScheduleVersion(
-                state="active",
-                solver_status="OPTIMAL",
-                summary={
-                    "travel": [
-                        {
-                            **journey_payload(journey, operator_key="agency"),
-                            "itinerary_id": "native",
-                            "start": departure.isoformat(),
-                            "end": end.isoformat(),
-                            "event_start": end.isoformat(),
-                            "destination_name": "Arrivée",
-                        }
-                    ]
+            PlanItemRow(
+                kind="travel",
+                anchor="to:event:x",
+                start_at=departure,
+                end_at=end,
+                state="routed",
+                origin_id="depart",
+                destination_id="arrivee",
+                version_id=version.id,
+                journey={
+                    **journey_payload(journey, operator_key="agency"),
+                    "itinerary_id": "native",
+                    "event_start": end.isoformat(),
+                    "destination_name": "Arrivée",
                 },
             )
         )
@@ -642,10 +645,8 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
     assert jobs.refresh_travel(sessions, lambda _: platform, NOW) == 1
     with sessions() as session:
         assert replan_request(session) is None
-        version = active_version(session)
-        assert version is not None
-        trip = version.summary["travel"][0]
-        assert trip["end"] == end.isoformat()
+        (trip,) = published_trips(session)
+        assert datetime.fromisoformat(trip["end"]) == end  # the plan's times are untouched
         assert trip["legs"][0]["departure_track"] == "1"
         assert trip["observed"]["legs"][0]["departure_track"] == "2"
         assert "nouveau quai 2" in session.scalars(select(NotificationRow)).one().message
@@ -759,6 +760,44 @@ def test_retention_purges_only_old_data(sessions: sessionmaker[Session]) -> None
     with sessions() as s:
         assert [n.dedupe_key for n in s.scalars(select(NotificationRow))] == ["unread"]
         assert [v.state for v in s.scalars(select(ScheduleVersion))] == ["active"]
+
+
+def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[Session]) -> None:
+    """A past study session lives as long as its plan version did (VERSION_RETENTION after its
+    end); the work logged on it stays, without the session."""
+    from tempo.const import VERSION_RETENTION
+    from tempo.db.models import StudyTaskRow, WorkLogRow
+    from tempo.worker.jobs import retention_job
+
+    now = datetime(2027, 6, 1, tzinfo=TZ)
+    with sessions() as s:
+        task = StudyTaskRow(subject="maths", effort_minutes=600)
+        s.add(task)
+        s.flush()
+        ends = {
+            "old": now - VERSION_RETENTION - timedelta(minutes=1),
+            "recent": now - VERSION_RETENTION + timedelta(minutes=1),
+        }
+        rows = {
+            name: PlanItemRow(
+                kind="study",
+                task_id=task.id,
+                start_at=end - timedelta(hours=1),
+                end_at=end,
+                state="done",
+            )
+            for name, end in ends.items()
+        }
+        s.add_all(rows.values())
+        s.flush()
+        s.add(WorkLogRow(task_id=task.id, block_id=rows["old"].id, minutes=60, recorded_at=now))
+        s.commit()
+        recent = rows["recent"].id
+    assert retention_job(sessions, now)["study_blocks"] == 1
+    with sessions() as s:
+        assert [r.id for r in s.scalars(select(PlanItemRow))] == [recent]
+        (log,) = s.scalars(select(WorkLogRow))
+        assert log.block_id is None and log.minutes == 60
 
 
 def series(start: str, end: str, count: int = 3, uid: str = "serie@u") -> bytes:

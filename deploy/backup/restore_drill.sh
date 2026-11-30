@@ -10,7 +10,7 @@ dropdb --if-exists "$DRILL_DB"
 createdb "$DRILL_DB"
 pg_restore --no-owner --exit-on-error --dbname="$DRILL_DB" "$dump"
 version="$(psql -At -d "$DRILL_DB" -c 'SELECT version_num FROM alembic_version')"
-for table in study_task fixed_event schedule_version study_block activity audit_entry; do
+for table in study_task fixed_event schedule_version plan_item activity audit_entry; do
   live="$(psql -At -d "$PGDATABASE" -c "SELECT count(*) FROM $table")"
   restored="$(psql -At -d "$DRILL_DB" -c "SELECT count(*) FROM $table")"
   echo "$table: live=$live restored=$restored"

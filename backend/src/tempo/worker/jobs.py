@@ -61,11 +61,11 @@ from tempo.db.models import (
     JobRunRow,
     NotificationRow,
     PlaceRow,
+    PlanItemRow,
     ProposalRow,
     ReminderRow,
     ScheduleVersion,
     SettingRow,
-    StudyBlockRow,
 )
 from tempo.db.store import (
     access_routing,
@@ -369,33 +369,34 @@ def replan_job(
 
 
 def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: datetime) -> int:
-    """Update passenger information in the active plan without changing its busy blocks."""
+    """Record MOTIS's current view of the published journeys (``plan_item.observed`` only:
+    their times, places and status are the plan's)."""
     with sessions() as session:
-        version = active_version(session)
-        if version is None:
-            return 0
-        version_id = version.id
-        trips: list[dict[str, Any]] = version.summary.get("travel", [])
+        trips = {
+            (row.id, row.version_id): row.trip
+            for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
+        }
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
-    # MOTIS is queried outside any transaction; the plan is patched only if still active.
+    # MOTIS is queried outside any transaction; a journey is updated only if not republished.
     updates = {
-        index: _observe(trip, fetch, now, buffer)
-        for index, trip in enumerate(trips)
+        key: _observe(trip, fetch, now, buffer)
+        for key, trip in trips.items()
         if _refresh_due(trip, now)
     }
     if not updates:
         return 0
+    recorded = 0
     with sessions.begin() as session:
         lock_replan(session)
-        current = active_version(session)
-        if current is None or current.id != version_id:
-            return 0
-        trips = list(current.summary["travel"])
-        for index, (patch, messages, disrupted) in updates.items():
-            trip = trips[index]
+        for (identifier, version_id), (patch, messages, disrupted) in updates.items():
+            row = session.get(PlanItemRow, identifier)
+            if row is None or row.version_id != version_id:
+                continue
+            trip = row.trip
             if trip.get("refresh_attempt_at", "") >= patch["refresh_attempt_at"]:
                 continue
-            trips[index] = {**trip, **patch}
+            row.observed = {**(row.observed or {}), **patch}
+            recorded += 1
             if messages:
                 message = "\n".join(dict.fromkeys(messages))
                 notify(
@@ -407,8 +408,7 @@ def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: dat
                 )
             if disrupted and replan_request(session) is None:
                 request_replan(session, now)
-        current.summary = {**current.summary, "travel": trips}
-    return len(updates)
+    return recorded
 
 
 def _refresh_due(trip: dict[str, Any], now: datetime) -> bool:
@@ -484,14 +484,19 @@ class _Trip:
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
-    version = active_version(session)
-    if version is None:
-        return None
-    for trip in version.summary.get("travel", []):
-        end = datetime.fromisoformat(trip["end"])
-        start = datetime.fromisoformat(trip["start"])
+    for row in session.scalars(
+        select(PlanItemRow)
+        .where(
+            PlanItemRow.kind == "travel",
+            PlanItemRow.end_at > now,
+            PlanItemRow.start_at <= now + DEPARTURE_LOOKAHEAD,
+        )
+        .order_by(PlanItemRow.start_at, PlanItemRow.end_at)
+    ):
+        trip = row.trip
+        start, end = row.start_at, row.end_at
         # Ways back to the base (whichever it is) have no commitment to reach in time.
-        if trip.get("returning") or end <= now or start - now > DEPARTURE_LOOKAHEAD:
+        if trip.get("returning"):
             continue
         departure = trip.get("departure")
         return _Trip(
@@ -570,7 +575,7 @@ def departure_job(
                 "departure",
                 _departure_title(advice.status, trip.title),
                 _departure_message(state, tz),
-                f"departure:{trip.end.isoformat()}:{advice.status.value}",
+                f"departure:{trip.end.astimezone(tz).isoformat()}:{advice.status.value}",
             )
         # Without a usable live answer, reminders still follow the PLANNED departure.
         unknown = advice.status in (
@@ -623,7 +628,7 @@ def _reminder(
         f"Départ à {local} pour {trip.title}",
         f"{trip.title} : début {starts}, départ {'prévu' if planned else 'conseillé'} {local}"
         + (" (position ou itinéraire en temps réel indisponible)." if planned else "."),
-        f"reminder:{trip.end.isoformat()}:{minutes}",
+        f"reminder:{trip.end.astimezone(tz).isoformat()}:{minutes}",
     )
 
 
@@ -703,9 +708,13 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
             ScheduleVersion.created_at < now - VERSION_RETENTION,
         )
         counts = {
+            # A past study session lives as long as its plan version did (its work log keeps
+            # the minutes, without the session).
             "study_blocks": _deleted(
                 session,
-                delete(StudyBlockRow).where(StudyBlockRow.schedule_version_id.in_(old_versions)),
+                delete(PlanItemRow).where(
+                    PlanItemRow.kind == "study", PlanItemRow.end_at < now - VERSION_RETENTION
+                ),
             ),
             "schedule_versions": _deleted(
                 session, delete(ScheduleVersion).where(ScheduleVersion.id.in_(old_versions))

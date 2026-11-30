@@ -29,7 +29,7 @@ from tempo.sync.coach_plan import parse_plan_docx
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import departure_job
 from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
-from tests.integration.test_planning_service import seed
+from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -72,7 +72,8 @@ def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[S
     with sessions() as s:
         seed(s)
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        training.planned_start_at, training.locked = at(8, 18), True
+        training.place(at(8, 18))
+        training.locked = True
         add_class(s, "late-tp", at(8, 17, 30), at(8, 19))
         add_class(s, "race-day", at(12, 9), at(12, 12))
         replan(s, FakeRouting(), NOW, TZ, reason="conflicts")
@@ -120,9 +121,9 @@ def test_departure_reminders_fire_once_per_threshold(sessions: sessionmaker[Sess
         seed(s)
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         set_setting(s, "reminder_minutes", [60, 15])
-        version = replan(s, FakeRouting(), NOW, TZ, reason="r")
+        replan(s, FakeRouting(), NOW, TZ, reason="r")
         s.commit()
-        trip = next(t for t in version.summary["travel"] if t["destination"] == "campus")
+        trip = next(t for t in published_trips(s) if t["destination"] == "campus")
     leave = datetime.fromisoformat(trip["start"])
 
     def check(minutes_before: int) -> None:

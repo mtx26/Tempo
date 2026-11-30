@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from tempo.const import TRIP_UPDATE_MAX_AGE
@@ -14,8 +14,8 @@ from tempo.db.models import (
     ClassAttendanceRow,
     NotificationRow,
     PlaceRow,
+    PlanItemRow,
     ProposalRow,
-    StudyBlockRow,
     StudyTaskRow,
 )
 from tempo.db.store import (
@@ -147,18 +147,18 @@ def schedule_items(
                 **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
             }
         )
-    subjects = {t.id: t.subject for t in session.scalars(select(StudyTaskRow))}
-    version = active_version(session)
-    block_filter: ColumnElement[bool] = StudyBlockRow.locked.is_(True)
-    if version is not None:
-        block_filter = or_(block_filter, StudyBlockRow.schedule_version_id == version.id)
+    subjects: dict[uuid.UUID | None, str] = {
+        t.id: t.subject for t in session.scalars(select(StudyTaskRow))
+    }
     for block in session.scalars(
-        select(StudyBlockRow).where(
-            block_filter,
-            StudyBlockRow.state.in_(("planned", "missed", "partial")),
-            StudyBlockRow.end_at > start,
-            StudyBlockRow.start_at < end,
+        select(PlanItemRow)
+        .where(
+            PlanItemRow.kind == "study",
+            PlanItemRow.state.in_(("planned", "done", "partial", "missed")),
+            PlanItemRow.end_at > start,
+            PlanItemRow.start_at < end,
         )
+        .order_by(PlanItemRow.start_at, PlanItemRow.id)
     ):
         items.append(
             {
@@ -219,71 +219,74 @@ def schedule_items(
                 "pending_move": f"activity:{act.id}" in waiting,
             }
         )
-    if version is not None:
-        for index, trip in enumerate(version.summary.get("travel", [])):
-            t_start, t_end = (
-                datetime.fromisoformat(trip["start"]),
-                datetime.fromisoformat(trip["end"]),
-            )
-            if t_end <= t_start or utc(t_end) <= utc(start) or utc(t_start) >= utc(end):
-                continue
-            # Passenger information refreshed by the worker overrides the planned snapshot.
-            observed = trip.get("observed") or {}
-            current = {**trip, **observed}
-            information = observed.get("checked_at") or version.summary.get("planned_at")
-            age = (
-                None
-                if information is None
-                else utc(as_of or datetime.now(UTC)) - utc(datetime.fromisoformat(information))
-            )
-            expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
-            legs = current.get("legs", [])
-            realtime_snapshot = any(
-                leg.get("realtime_reported", leg.get("realtime")) for leg in legs
-            )
-            stale_snapshot = (expired and realtime_snapshot) or trip["status"] == "stale"
-            if realtime_snapshot:
-                legs = [
-                    {
-                        **leg,
-                        "realtime": False,
-                        "realtime_at_planning": True,
-                        "prediction_freshness": "stale" if stale_snapshot else "unverified",
-                        **(
-                            {"departure_time_status": "stale", "arrival_time_status": "stale"}
-                            if stale_snapshot
-                            else {}
-                        ),
-                    }
-                    if leg.get("realtime_reported", leg.get("realtime"))
-                    else leg
-                    for leg in legs
-                ]
-            items.append(
+    version = active_version(session)
+    planned_at = None if version is None else version.summary.get("planned_at")
+    for row in session.scalars(
+        select(PlanItemRow)
+        .where(
+            PlanItemRow.kind == "travel",
+            PlanItemRow.end_at > PlanItemRow.start_at,
+            PlanItemRow.end_at > start,
+            PlanItemRow.start_at < end,
+        )
+        .order_by(PlanItemRow.start_at, PlanItemRow.end_at, PlanItemRow.id)
+    ):
+        trip = row.trip
+        # Passenger information refreshed by the worker overrides the planned snapshot.
+        observed = trip.get("observed") or {}
+        current = {**trip, **observed}
+        information = observed.get("checked_at") or planned_at
+        age = (
+            None
+            if information is None
+            else utc(as_of or datetime.now(UTC)) - utc(datetime.fromisoformat(information))
+        )
+        expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
+        legs = current.get("legs", [])
+        realtime_snapshot = any(leg.get("realtime_reported", leg.get("realtime")) for leg in legs)
+        stale_snapshot = (expired and realtime_snapshot) or trip["status"] == "stale"
+        if realtime_snapshot:
+            legs = [
                 {
-                    "type": "travel",
-                    "id": f"travel:{version.id}:{index}",
-                    "title": f"Trajet {trip['origin_name']} → {trip['destination_name']}",
-                    "start": trip["start"],
-                    "end": trip["end"],
-                    "status": trip["status"],
-                    "departure": current.get("departure"),
-                    "arrival": current.get("arrival"),
-                    "legs": legs,
-                    "information_at": information,
-                    "refresh_status": trip.get("refresh_status"),
-                    "stale_snapshot": stale_snapshot,
-                    "connections": current.get("connections", []),
-                    "arrival_margin_seconds": current.get("arrival_margin_seconds"),
-                    "warnings": current.get("warnings", []),
-                    "alternatives": trip.get("alternatives", []),
-                    "origin": trip["origin"],
-                    "destination": trip["destination"],
-                    "event_title": trip.get("event_title"),
-                    "event_start": trip.get("event_start"),
-                    "fixed": False,
+                    **leg,
+                    "realtime": False,
+                    "realtime_at_planning": True,
+                    "prediction_freshness": "stale" if stale_snapshot else "unverified",
+                    **(
+                        {"departure_time_status": "stale", "arrival_time_status": "stale"}
+                        if stale_snapshot
+                        else {}
+                    ),
                 }
-            )
+                if leg.get("realtime_reported", leg.get("realtime"))
+                else leg
+                for leg in legs
+            ]
+        items.append(
+            {
+                "type": "travel",
+                "id": f"travel:{row.id}",
+                "title": f"Trajet {trip['origin_name']} → {trip['destination_name']}",
+                "start": trip["start"],
+                "end": trip["end"],
+                "status": trip["status"],
+                "departure": current.get("departure"),
+                "arrival": current.get("arrival"),
+                "legs": legs,
+                "information_at": information,
+                "refresh_status": trip.get("refresh_status"),
+                "stale_snapshot": stale_snapshot,
+                "connections": current.get("connections", []),
+                "arrival_margin_seconds": current.get("arrival_margin_seconds"),
+                "warnings": current.get("warnings", []),
+                "alternatives": trip.get("alternatives", []),
+                "origin": trip["origin"],
+                "destination": trip["destination"],
+                "event_title": trip.get("event_title"),
+                "event_start": trip.get("event_start"),
+                "fixed": False,
+            }
+        )
     items.sort(key=lambda i: utc(datetime.fromisoformat(i["start"])))
     return items
 
@@ -310,7 +313,9 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         (
             i
             for i in upcoming
-            if i["type"] != "travel" and utc(datetime.fromisoformat(i["end"])) > utc(now)
+            if i["type"] != "travel"
+            and i.get("state") != "done"  # a study session already done is behind the user
+            and utc(datetime.fromisoformat(i["end"])) > utc(now)
         ),
         None,
     )

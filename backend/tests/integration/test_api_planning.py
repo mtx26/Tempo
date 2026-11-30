@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base, FixedEventRow, StudyBlockRow, StudyTaskRow
+from tempo.db.models import Base, FixedEventRow, PlanItemRow, StudyTaskRow
 from tempo.db.store import replan_request
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
@@ -231,9 +231,15 @@ def test_schedule_and_summary_after_planning(api: TestClient, engine: Engine) ->
     assert op(api, "get_schedule", **bad).status_code == 422
 
 
-def locked_blocks(engine: Engine) -> list[StudyBlockRow]:
+def locked_blocks(engine: Engine) -> list[PlanItemRow]:
     with Session(engine) as s:
-        return list(s.scalars(select(StudyBlockRow).where(StudyBlockRow.locked.is_(True))))
+        return list(
+            s.scalars(
+                select(PlanItemRow)
+                .where(PlanItemRow.kind == "study")
+                .where(PlanItemRow.locked.is_(True))
+            )
+        )
 
 
 def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
@@ -241,11 +247,11 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
     add_maths(api, 180)
     run_replan(engine)
     with Session(engine) as s:
-        blocks = list(s.scalars(select(StudyBlockRow)))
+        blocks = list(s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")))
     first, second = blocks[0], blocks[1]
     done(api, "set_lock", target_id=f"block:{first.id}", locked=True)
     (locked,) = locked_blocks(engine)
-    assert locked.start_at == first.start_at and locked.schedule_version_id is None
+    assert locked.id == first.id and locked.start_at == first.start_at
     done(api, "log_work", block_id=str(second.id))
     assert op(api, "log_work", block_id=str(second.id)).status_code == 422  # never twice
     with Session(engine) as s:
@@ -261,7 +267,16 @@ def test_conflict_proposal_approval_flow(api: TestClient, engine: Engine) -> Non
     add_maths(api, 90)
     with Session(engine) as s:
         task = s.scalars(select(StudyTaskRow)).one()
-        s.add(StudyBlockRow(task_id=task.id, start_at=at(8, 11), end_at=at(8, 12, 30), locked=True))
+        s.add(
+            PlanItemRow(
+                kind="study",
+                state="planned",
+                task_id=task.id,
+                start_at=at(8, 11),
+                end_at=at(8, 12, 30),
+                locked=True,
+            )
+        )
         s.commit()
     run_replan(engine)
     proposals = done(api, "list_proposals")["proposals"]
@@ -327,7 +342,7 @@ def test_locking_the_same_block_twice_creates_one_lock(api: TestClient, engine: 
     add_maths(api, 90)
     run_replan(engine)
     with Session(engine) as s:
-        block = s.scalars(select(StudyBlockRow)).first()
+        block = s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")).first()
     assert block is not None
     for _ in range(2):
         done(api, "set_lock", target_id=f"block:{block.id}", locked=True)

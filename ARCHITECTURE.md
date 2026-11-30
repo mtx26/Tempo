@@ -173,7 +173,7 @@ supplémentaire.
 | `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle) et exceptions. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
-| `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts`), publication versionnée (`service.py`), décisions sur propositions (`proposals.py`), vues. |
+| `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues. |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
 | `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`), programme du coach `.docx` (`coach_plan.py`, `coach_import.py`), IMAP restreint (`training_mail.py`). |
@@ -360,11 +360,15 @@ classDiagram
   solverStatus
   summary
  }
- class StudyBlock {
+ class PlanItem {
+  kind
+  anchor
   start
   end
-  locked
   state
+  locked
+  journey
+  observed
  }
  class Proposal {
   kind
@@ -379,25 +383,28 @@ classDiagram
   rrule
   status
  }
- Task "1" --> "0..*" StudyBlock : séances d'étude
+ Task "1" --> "0..*" PlanItem : séances d'étude
  Task "1" --> "0..1" Activity : séance située ou non fractionnable
  Task "1" --> "0..*" WorkLog
- WorkLog --> "0..1" StudyBlock
+ WorkLog --> "0..1" PlanItem
+ Activity "1" --> "0..1" PlanItem : placement d'une activité flexible
  Activity --> "0..1" Place
  RecurrenceSeries "1" --> "0..*" Activity : occurrences
  RecurrenceSeries "1" *-- "0..*" RecurrenceException
  PlannedLocation --> Place
-  ScheduleVersion "1" *-- "0..*" StudyBlock
+ ScheduleVersion "1" --> "0..*" PlanItem : dernière publication
  ScheduleVersion ..> Availability
  ScheduleVersion ..> AvailabilityException
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0013`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0014`) :
 `activity` (catégories `personal`, `training`, `race`, `task` ; `scheduling` fixe/flexible ;
 une compétition est toujours fixe par contrainte de base), `study_task` (tâches d'étude et
-personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `study_block`,
-`schedule_version`, `fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
+personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `plan_item` (le plan
+publié : séances d'étude, placements des activités flexibles et trajets, §8),
+`schedule_version` (journal des calculs : issue, diagnostics et différences de chaque calcul),
+`fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
 prévus), `temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
 occurrence de cours), `phone_position`, `availability_window`, `availability_exception`,
 `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
@@ -408,7 +415,17 @@ préférences).
 Règles du modèle :
 - Catégorie, mode (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre et son horaire
-  (`planned_start_at`) appartient au plan.
+  appartient au plan : son placement est une ligne `plan_item` (une au plus par activité),
+  écrite seulement par `ActivityRow.place` (publication, accord sur un déplacement, heure
+  demandée par `update_event`, création verrouillée).
+- Plan publié (`plan_item`) : chaque élément garde son identifiant d'un calcul à l'autre (UID
+  du calendrier HA et iCal). Une séance d'étude (`study`) garde l'identifiant de sa ligne, ses
+  états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
+  reste, quel que soit son état. Un trajet (`travel`) est identifié par son ancre : ce qu'il
+  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `switch:<jour>` pour le
+  changement de résidence, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
+  publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
+  (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
   Une activité `remote` n'a pas de trajet.
 - Une tâche n'est pas une séance : le reste dû = estimation − somme du `work_log`
@@ -451,7 +468,7 @@ stateDiagram-v2
  Cancelled --> [*]
 ```
 
-Statuts stockés : `active` (non placée si `planned_start_at` est nul), `to_confirm` (durée du
+Statuts stockés : `active` (non placée sans placement), `to_confirm` (durée du
 coach inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance d'étude peut aussi être
 `cancelled` (tâche terminée). Un travail réalisé n'est jamais
 déduit du passage de l'heure : une séance d'étude passée non déclarée devient `missed`, son
@@ -759,8 +776,9 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   période sont regroupés par exploitant. Les avis ne changent pas le classement.
 - Le worker interroge `/api/v6/refresh-itinerary` sur les itinéraires natifs proches
   (chaque minute dans les deux heures, puis toutes les cinq minutes jusqu'à six heures).
-  Les observations enrichissent le trajet publié. Les créneaux planifiés et les horaires
-  théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
+  Les observations enrichissent le trajet publié : le worker n'écrit que `plan_item.observed`
+  du trajet, et seulement s'il n'a pas été republié entre-temps. Les créneaux planifiés et les
+  horaires théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
   déclenche une notification. Une suppression, une correspondance compromise ou un
   dépassement de la marge d'arrivée déclenche la replanification locale.
 - Les préférences de transport réutilisent les réglages permanents et temporaires. Elles
@@ -1002,22 +1020,55 @@ d'éléments déplacés, amplitude du décalage, temps restant) ; le jour même,
 Mode `global` uniquement sur demande explicite (stabilité ignorée, verrouillé et en cours
 protégés). Les blocs d'étude précédents encore admissibles alimentent les indications de
 démarrage de CP-SAT avec les créneaux gloutons. Chaque bloc ne peut tenir lieu que d'un seul
-bloc antérieur dans le coût de stabilité. Le diff compare les activités par identifiant
-persisté, y compris les annulations, et les trajets par champs métier. Les séances d'étude
-ambiguës restent des ajouts et retraits distincts. Les déplacements et changements de durée
-sont comptés séparément.
+bloc antérieur dans le coût de stabilité.
+
+**Publication** (`planning/service.py`, `replan`, dans la transaction du calcul) : le plan
+calculé devient les lignes de `plan_item`, chacune gardant son identifiant.
+- Séances d'étude : les séances verrouillées, passées ou en cours et celles du jour gardées
+  (épinglées) restent telles quelles ; une séance du jour dont le déplacement est proposé sort
+  du plan jusqu'à la décision (l'accord la rétablit avec son identifiant au créneau proposé).
+  Les autres séances prévues sont appariées tâche par tâche aux nouvelles séances : par début
+  le plus proche, puis durée la plus proche (puis ancien début, nouveau début), une à une, sans
+  limite de distance (un changement de jour est un déplacement). Une séance appariée est
+  déplacée (début changé) ou redimensionnée ; les autres sont retirées ou ajoutées. Le même
+  appariement vaut en mode `global`.
+- Activités flexibles : un placement par activité, déplacé, créé ou retiré (activité non
+  placée) ; un placement commencé, verrouillé ou en attente d'accord ne bouge pas.
+- Trajets : par ancre (`TravelBlock.anchor`, posée par le moteur), réécrits à chaque calcul
+  (l'observation du worker repart de zéro), ajoutés ou retirés. Pendant une panne MOTIS,
+  l'itinéraire précédent se retrouve parmi les trajets publiés par sa liaison (origine,
+  destination, heure officielle, sens), comme avant l'étape 5 de la refonte.
+- Une tentative rejetée n'est pas publiée ; son résumé garde ses trajets non `routed`
+  (`journeys_with_problems`, lus par `explain_plan`).
+
+Le diff (`summary.diff`) se lit par identifiant : séances ajoutées, retirées, déplacées
+(décalage total), redimensionnées et gardées (une séance terminée n'est plus comptée retirée) ;
+activités ajoutées, retirées, déplacées et redimensionnées entre les placements publiés par le
+calcul précédent et ceux de ce calcul (une annulation compte comme retrait) ; trajets changés
+(horaires, statut, lieux, tronçons, quais, avertissements ; jamais l'état temps réel ni
+l'observation du worker). Une heure fixée par `update_event` ou un déplacement accepté est déjà
+dans le plan : le résultat de l'opération rapporte ce déplacement, le calcul suivant seulement
+ce qu'il induit.
 
 **Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation à partir du
 lendemain, nouvelles placements dans le temps libre du jour, rafraîchissement des trajets non
 confirmés dès que MOTIS répond, rappels, contrôle de départ.
 
 **Opérations soumises à accord** (`proposal`) : déplacer un élément déjà prévu aujourd'hui
-(`move_activity`, `move_block` : le créneau proposé est réservé jusqu'à la décision ; refus ⇒
-pas de nouveau placement ce jour-là, jour local du fuseau configuré, lu dans les propositions
-refusées ce jour), déplacer une activité dont l'itinéraire réel ne permet
+(`move_activity`, `move_block` : le créneau proposé est réservé jusqu'à la décision, la séance
+déplacée attend hors du plan et l'activité garde son placement ; accord ⇒ le même élément prend
+le créneau proposé ; refus ⇒ pas de nouveau placement ce jour-là, jour local du fuseau
+configuré, lu dans les propositions refusées ce jour), déplacer une activité dont l'itinéraire réel ne permet
 plus le créneau prévu, déverrouiller (`unlock_block`, `unlock_activity`), changement du coach
 sur une séance protégée, import d'e-mail interprété par LLM, planifier au-delà d'une échéance
 (via les alternatives simulées puis `update_task`).
+
+**Diagnostics** : le moteur émet des points typés (`Issue` : code, sujet, texte) ; le résumé
+garde leur texte. Une notification de point à vérifier a pour clé son code et son sujet (le
+titre de l'activité, la liaison, la tâche), une alerte de charge (`pace:`) sa tâche et son
+échéance, jamais la formulation : un même point garde sa notification quand ses chiffres
+changent, et un point qui n'est plus soulevé est résolu (un seul cycle de vie pour les
+points, questions et alertes de charge).
 
 **Situations et statuts** (`summary.status`) : `complete` (tout est placé, tous les trajets
 confirmés par MOTIS, aucune question ni accord en attente) ; `partial` (travail ou activité non
@@ -1102,8 +1153,9 @@ stateDiagram-v2
   enregistré immédiatement ; les éléments du jour qu'il déplace font l'objet d'une proposition
   `move_*` (créneau proposé réservé jusqu'à la décision, obsolète une fois son heure passée) ;
   à partir du lendemain, la réoptimisation est automatique. Accepter applique le créneau
-  proposé (sans verrouiller) ; refuser libère l'élément, qui n'est plus replacé ce jour-là. Les
-  rappels relatifs suivent le planning publié, jamais une proposition.
+  proposé au même élément (sans verrouiller) ; refuser libère l'élément, qui n'est plus replacé
+  ce jour-là. Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels
+  relatifs suivent le planning publié, jamais une proposition.
 - Accord et refus se font en conversation (`decide_proposal` sur une proposition identifiée,
   uniquement sur réponse explicite : « confirme CODE », « refuse CODE »). L'opération est
   `user_only` : ni outil de Gemini ni `/v1/operations`.
@@ -1164,13 +1216,15 @@ flowchart TD
   (jusqu'à 6 h, marqué « en retard »).
 - Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; le
   message ne donne que l'heure officielle de début et l'heure de départ ; sur le
-  prochain trajet aller (jamais un retour à la base), recalculés avec la position réelle et le
-  temps réel ; sans position fiable ou sans routage, l'utilisateur est averti et les rappels
-  suivent le départ du planning publié, en le disant.
+  prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
+  clé de notification : fin du trajet en heure locale et seuil), recalculés avec la position
+  réelle et le temps réel ; sans position fiable ou sans routage, l'utilisateur est averti et
+  les rappels suivent le départ du planning publié, en le disant.
 - Notifications créées par une seule fonction backend, une par clé : un point qui revient
   garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
-  Questions, points du plan et échéances non tenues (une par tâche) se ferment quand le
-  calcul ne les pose plus ; une question liée à une proposition se ferme avec sa décision.
+  Questions, points du plan, alertes de charge et échéances non tenues (une par tâche) se
+  ferment quand le calcul ne les pose plus (clé : identité du point, jamais son texte, §8) ;
+  une séance manquée est notifiée une fois (`missed:<séance>`) ; une question liée à une proposition se ferme avec sa décision.
   Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
   panne de routage : une notification par jour). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
@@ -1737,6 +1791,63 @@ autorisation de déploiement Swarm.
   instants dans `TEMPO_TIMEZONE` (Europe/Brussels par défaut).
 - Restent en JSON (`app_setting`) : alternance, heures de changement, réponses « examen »,
   préférences temporaires, contrôle de départ, idempotence.
+
+### Refonte E, étape 5 : plan publié unique (30/11/2026)
+
+- `plan_item` remplace `study_block`, `activity.planned_start_at` et les trajets du résumé :
+  séances d'étude, placements des activités flexibles et trajets, chacun avec un identifiant
+  stable (§5, §8). `schedule_version` reste le journal des calculs ; son résumé garde ses
+  autres clés, sans `travel` ni `flexible_slots`.
+- Changements observables (approuvés) : UID iCal et Home Assistant inchangés d'un recalcul à
+  l'autre pour les séances, activités et trajets ; séances passées affichées avec leur état
+  (faites comprises) ; une séance appariée de façon ambiguë est comptée « déplacée » au lieu
+  d'un ajout et d'un retrait. Les instants des trajets sont rendus comme les autres éléments
+  (fuseau de la base) au lieu du format du moteur ; ils restent égaux en instant.
+- Écart accepté : un déplacement fait par `update_event` (heure demandée) ou par l'accord sur
+  une proposition est déjà dans le plan ; le résultat de l'opération le rapporte et le calcul
+  suivant ne cite plus que les effets qu'il induit (`plan_now.changes`), car le diff compare ce
+  que le calcul déplace (`test_a_change_reports_its_concrete_effects_and_only_new_problems`).
+- Séances faites : affichées et comptées dans `today_study_minutes` (cible E) ; `next_event` ne
+  désigne jamais une séance faite (avant, elle n'était pas un élément du planning).
+- Diff : `removed_blocks` ne compte plus les séances terminées (elles restent dans le plan) ;
+  `journeys_changed` compare les mêmes champs qu'avant (statut, lieux, horaires, tronçons,
+  avertissements), ligne par ligne. Une tentative rejetée garde ses trajets non `routed`
+  (`explain_plan.last_rejected_attempt.journeys_with_problems`, même contenu qu'avant).
+- Worker : le prochain départ est le premier trajet aller par heure de départ (avant : l'ordre
+  du moteur) ; `refresh_travel` renvoie le nombre d'observations enregistrées (avant : le nombre
+  d'interrogations). Les clés des notifications de départ et de rappel portent la fin du
+  trajet en heure locale (avant : le décalage produit par le moteur, parfois UTC) ; une
+  notification de départ ou de rappel ouverte à la montée avec une fin en UTC peut être
+  renvoyée une fois.
+- Rétention : une séance passée vit `VERSION_RETENTION` (30 j) après sa fin, la durée de vie de
+  sa version ; le travail enregistré reste, sans la séance.
+- `plan_item.version_id` d'une séance d'étude n'est lu que par la descente de 0014
+  (`study_block.schedule_version_id`) ; il pourra être retiré quand cette descente ne sera
+  plus requise. Pour un placement il sert au diff, pour un trajet à l'observation du worker.
+- Points du plan typés (`Issue`) ; clé de notification `issue:<code>:<sujet>` et
+  `pace:<tâche@échéance>` ; défaut D3 corrigé (une alerte de charge n'est plus rouverte ni
+  renvoyée à chaque recalcul). Les questions gardent leur clé de texte stable.
+- Migration `0014` : séances avec leur identifiant (références du travail, clés
+  d'idempotence et notifications `missed:` intactes), séances passées des versions remplacées
+  reprises quand elles étaient en vigueur à leur début ou déclarées, trajets de la version
+  active avec ancre dérivée (l'identifiant d'un trajet change une fois, puis reste stable :
+  vérifié au premier recalcul), clés des points et alertes ouverts réécrites (aucun renvoi).
+  Une séance d'une version remplacée encore `planned` (hors du plan que l'ancien code montrait)
+  est reprise `missed`, sans notification ; le dédoublonnage préfère la ligne de la version
+  active. Non repris : copies mortes (lignes de versions remplacées avant leur début, doublons),
+  trajets des versions remplacées et trajets routés des tentatives rejetées, `flexible_slots`,
+  départ laissé sur une activité fixe ou sans durée. Écarts de descente : ces données, et
+  l'état `missed` des séances reprises ainsi. Les propositions en attente restent valables
+  (empreinte identique, vérifiée sur la base représentative) ; un déplacement de séance en
+  attente se rétablit à l'accord avec son identifiant. Montée, lecture et descente vérifiées (`test_migration_data.py`, écarts listés
+  dans `without_dead_copies`) et par `python -m tempo.db upgrade`, `downgrade 0013`, `upgrade`
+  sur une base dédiée chargée avec la fixture.
+- Ancres : une ancre répétée ne vient que d'engagements simultanés autour d'un changement de
+  base, que le validateur refuse (rien n'est publié) ; l'index unique signalerait toute autre
+  répétition.
+- Le planificateur actuel garde son fonctionnement ; seules la publication, la lecture du plan
+  et l'identité des trajets changent. `key_of` (rattachement d'une séance à la période d'un
+  objectif récurrent) reste : la période se déduit de la tâche et du début de la séance.
 
 ## 13. Décisions techniques conservées
 

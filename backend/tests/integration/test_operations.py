@@ -2,6 +2,7 @@
 that do not need Home Assistant or a real LLM (events, series, tasks, work log, rules,
 stability, proposals, reminders)."""
 
+import uuid
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -16,11 +17,11 @@ from tempo.db.models import (
     NotificationRow,
     PhonePositionRow,
     PlaceRow,
+    PlanItemRow,
     ProposalRow,
     RecurrenceExceptionRow,
     ReminderRow,
     ScheduleVersion,
-    StudyBlockRow,
     StudyTaskRow,
     WorkLogRow,
 )
@@ -30,7 +31,7 @@ from tempo.planning.service import replan
 from tempo.transport.motis import AddressMatch
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
-from tests.integration.test_planning_service import NOW, TZ, at, seed
+from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -71,12 +72,7 @@ def test_fixed_appointment_in_a_free_slot_moves_nothing(session: Session) -> Non
     """B11: adding an event in free time keeps every existing study block."""
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="initial")
-    before = {
-        (b.start_at, b.end_at)
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id)
-        )
-    }
+    before = {(b.start_at, b.end_at) for b in study_rows(session, first)}
     ok(
         session,
         "create_event",
@@ -88,14 +84,7 @@ def test_fixed_appointment_in_a_free_slot_moves_nothing(session: Session) -> Non
     )
     result = ok(session, "plan_now")
     assert result["published"] and result["diff"]["moved_blocks"] == 0
-    after = {
-        (b.start_at, b.end_at)
-        for b in session.scalars(
-            select(StudyBlockRow).where(
-                StudyBlockRow.schedule_version_id == active_version(session).id  # type: ignore[union-attr,arg-type]
-            )
-        )
-    }
+    after = {(b.start_at, b.end_at) for b in study_rows(session, active_version(session))}
     assert after == before
 
 
@@ -103,17 +92,15 @@ def test_fixed_appointment_over_study_is_respected_with_few_changes(session: Ses
     """B10/B11: a conflicting appointment displaces only what it overlaps."""
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="initial")
-    blocks = list(
-        session.scalars(select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id))
-    )
-    target = blocks[0]
+    blocks = list(study_rows(session, first))
+    start, end = blocks[0].start_at, blocks[0].end_at  # the session itself moves (same row)
     ok(
         session,
         "create_event",
         title="Rendez-vous banque",
         scheduling="fixed",
-        start=target.start_at.isoformat(),
-        end=target.end_at.isoformat(),
+        start=start.isoformat(),
+        end=end.isoformat(),
         remote=True,
     )
     result = ok(session, "plan_now")
@@ -121,10 +108,8 @@ def test_fixed_appointment_over_study_is_respected_with_few_changes(session: Ses
     assert result["diff"]["kept_blocks"] >= len(blocks) - 2
     version = active_version(session)
     assert version is not None
-    for block in session.scalars(
-        select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-    ):
-        assert block.end_at <= target.start_at or block.start_at >= target.end_at
+    for block in study_rows(session, version):
+        assert block.end_at <= start or block.start_at >= end
 
 
 def test_global_reorganisation_only_when_asked(session: Session) -> None:
@@ -182,22 +167,22 @@ def test_flexible_activity_diff_distinguishes_resize_and_cancellation(session: S
     assert cancelled["diff"]["removed_activities"] == [identifier]
 
 
-def test_block_diff_leaves_repeated_equal_durations_unmatched() -> None:
-    from tempo.planning.service import _journey_signature, _schedule_diff
+def test_sessions_are_matched_by_closest_start_then_duration() -> None:
+    """A published session keeps its identifier: matched task by task to the new session of
+    closest start, then closest duration. Repeated equal durations are moves (no longer an
+    addition and a removal), a change of day too; a shortened session stays itself."""
+    from tempo.planning.service import _match_sessions
 
-    def block(start: int) -> tuple[str, str, str]:
-        return (
-            "t",
-            NOW.replace(hour=start).isoformat(),
-            NOW.replace(hour=start + 1).isoformat(),
-        )
+    task, other = uuid.uuid4(), uuid.uuid4()
 
-    diff = _schedule_diff({block(8), block(12)}, {block(9), block(13)})
-    assert (diff["added_blocks"], diff["removed_blocks"], diff["moved_blocks"]) == (2, 2, 0)
-    leg = {"mode": "BUS", "line": "71"}
-    known = {"status": "routed", "legs": [leg]}
-    enriched = {**known, "schema_version": 2, "legs": [{**leg, "extra": "new"}]}
-    assert _journey_signature([known]) == _journey_signature([enriched])
+    def block(hour: int, minutes: int = 60, owner: uuid.UUID = task) -> tuple[Any, ...]:
+        return (owner, NOW.replace(hour=hour), NOW.replace(hour=hour) + timedelta(minutes=minutes))
+
+    assert _match_sessions([block(8), block(12)], [block(9), block(13)]) == {0: 0, 1: 1}
+    shortened_and_added = [block(10, 60), (task, at(8, 10), at(8, 11, 30))]
+    assert _match_sessions([block(10, 90)], shortened_and_added) == {0: 0}
+    assert _match_sessions([block(10)], [(task, at(9, 10), at(9, 11))]) == {0: 0}
+    assert _match_sessions([block(10)], [block(10, owner=other)]) == {}
 
 
 def test_address_search_reuses_locations_and_reports_ambiguity(session: Session) -> None:
@@ -213,25 +198,28 @@ def test_address_search_reuses_locations_and_reports_ambiguity(session: Session)
 
 
 def test_old_routing_snapshot_keeps_the_route_without_live_claims(session: Session) -> None:
+    version = ScheduleVersion(
+        state="active",
+        solver_status="OPTIMAL",
+        summary={"planned_at": (NOW - timedelta(minutes=2)).isoformat()},
+    )
+    session.add(version)
+    session.flush()
     session.add(
-        ScheduleVersion(
-            state="active",
-            solver_status="OPTIMAL",
-            summary={
-                "planned_at": (NOW - timedelta(minutes=2)).isoformat(),
-                "travel": [
-                    {
-                        "status": "routed",
-                        "origin": "home",
-                        "destination": "campus",
-                        "origin_name": "Kot",
-                        "destination_name": "Campus",
-                        "start": NOW.isoformat(),
-                        "end": (NOW + timedelta(hours=1)).isoformat(),
-                        "legs": [{"realtime": True}],
-                        "arrival_margin_seconds": 600,
-                    }
-                ],
+        PlanItemRow(
+            kind="travel",
+            anchor="to:event:x",
+            start_at=NOW,
+            end_at=NOW + timedelta(hours=1),
+            state="routed",
+            origin_id="home",
+            destination_id="campus",
+            version_id=version.id,
+            journey={
+                "origin_name": "Kot",
+                "destination_name": "Campus",
+                "legs": [{"realtime": True}],
+                "arrival_margin_seconds": 600,
             },
         )
     )
@@ -271,9 +259,7 @@ def test_all_day_events_informative_or_busy(session: Session) -> None:
         busy=True,
     )
     version = replan(session, FakeRouting(), NOW, TZ, reason="t2")
-    for block in session.scalars(
-        select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-    ):
+    for block in study_rows(session, version):
         assert block.start_at.astimezone(TZ).day not in (9, 10)
 
 
@@ -291,8 +277,8 @@ def test_flexible_outing_is_placed_in_its_window(session: Session) -> None:
     )
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, __import__("uuid").UUID(created["activity"]["id"]))
-    assert row is not None and row.planned_start_at is not None
-    assert at(11, 18) <= row.planned_start_at <= at(11, 21)
+    assert row is not None and row.start_at is not None
+    assert at(11, 18) <= row.start_at <= at(11, 21)
 
 
 def test_unknown_duration_for_flexible_event_is_asked_not_invented(session: Session) -> None:
@@ -441,7 +427,7 @@ def test_lock_and_unlock_activity(session: Session) -> None:
     moved = ok(session, "update_event", activity_id=outing["id"], start="2026-12-09T15:00")
     assert moved["activity"]["locked"] is False
     row = session.get(ActivityRow, __import__("uuid").UUID(outing["id"]))
-    assert row is not None and row.preferred_start_at == row.planned_start_at
+    assert row is not None and row.preferred_start_at == row.start_at
     assert "fenêtre" in err(
         session, "update_event", activity_id=outing["id"], start="2026-12-10T15:00"
     )
@@ -468,12 +454,7 @@ def test_task_without_duration_then_estimated_then_partial_progress(session: Ses
     )["task"]
     assert task["plannable"] is False
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert task["id"] not in {
-        str(b.task_id)
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-        )
-    }
+    assert task["id"] not in {str(b.task_id) for b in study_rows(session, version)}
     ok(
         session,
         "update_task",
@@ -485,9 +466,7 @@ def test_task_without_duration_then_estimated_then_partial_progress(session: Ses
     version = replan(session, FakeRouting(), NOW, TZ, reason="t2")
     planned = sum(
         (b.end_at - b.start_at).total_seconds() // 60
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-        )
+        for b in study_rows(session, version)
         if str(b.task_id) == task["id"]
     )
     assert planned == 120
@@ -509,13 +488,7 @@ def test_study_volume_with_correction_never_double_counts(session: Session) -> N
         target_date="2026-12-11",
     )["task"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    blocks = [
-        b
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-        )
-        if str(b.task_id) == task["id"]
-    ]
+    blocks = [b for b in study_rows(session, version) if str(b.task_id) == task["id"]]
     lengths = [(b.end_at - b.start_at).total_seconds() // 60 for b in blocks]
     assert sum(lengths) + version.summary["unplanned_minutes"].get(task["id"], 0) == 900
     assert sum(1 for x in lengths if x == 90) >= len(lengths) - 2
@@ -572,11 +545,11 @@ def test_non_splittable_located_task_is_one_session(session: Session) -> None:
     assert len(sessions_) == 1 and sessions_[0].duration_minutes == 60
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     session.refresh(sessions_[0])
-    assert sessions_[0].planned_start_at is not None
+    assert sessions_[0].start_at is not None
     assert "pas encore commencée" in err(
         session, "report_activity", activity_id=str(sessions_[0].id), outcome="done"
     )
-    after = sessions_[0].planned_start_at + timedelta(minutes=61)
+    after = sessions_[0].start_at + timedelta(minutes=61)
     ok(session, "report_activity", after, activity_id=str(sessions_[0].id), outcome="done")
     row = session.get(StudyTaskRow, __import__("uuid").UUID(task["id"]))
     assert row is not None and row.archived and row.completed_minutes == 60
@@ -601,12 +574,7 @@ def test_dated_exception_blocks_a_day(session: Session) -> None:
         reason="journée famille",
     )
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    days = {
-        b.start_at.astimezone(TZ).day
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-        )
-    }
+    days = {b.start_at.astimezone(TZ).day for b in study_rows(session, version)}
     assert 8 not in days and days & {9, 10}
     rules = ok(session, "get_rules")
     assert rules["exceptions"][0]["reason"] == "journée famille"
@@ -1022,7 +990,7 @@ def test_category_windows_restrict_trainings_through_the_conversation(session: S
     assert rules["category_windows"]["training"] == windows
     ok(session, "plan_now")
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-    start = training.planned_start_at.astimezone(TZ)  # type: ignore[union-attr]
+    start = training.start_at.astimezone(TZ)  # type: ignore[union-attr]
     assert (
         start.weekday() in (1, 2)
         and start.hour >= 7
@@ -1032,10 +1000,10 @@ def test_category_windows_restrict_trainings_through_the_conversation(session: S
     assert "training" not in ok(session, "get_rules")["category_windows"]
     ok(session, "plan_now")  # local mode: stability keeps the morning slot (B11)
     session.refresh(training)
-    assert training.planned_start_at is not None
+    assert training.start_at is not None
     ok(session, "plan_now", mode="global")  # explicit reorganisation: preferred slot again
     session.refresh(training)
-    assert training.planned_start_at == at(8, 14)
+    assert training.start_at == at(8, 14)
 
 
 def test_category_windows_reject_unknown_category_and_bad_hours(session: Session) -> None:

@@ -33,7 +33,6 @@ from tempo.db.models import (
     PhonePositionRow,
     PlaceRow,
     ProposalRow,
-    StudyBlockRow,
     StudyTaskRow,
 )
 from tempo.db.store import active_version, set_setting
@@ -42,7 +41,7 @@ from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
 from tests.integration.test_operations import ok
-from tests.integration.test_planning_service import NOW, TZ, at, seed
+from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
 from tests.test_engine import FakeRouting, Timetable
 
@@ -241,10 +240,6 @@ def test_unchanged_recalculation_keeps_the_calendar_feed(
     assert first and content(first) == content(second)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu D-uid — corrigé à l'étape 5 (identifiant stable des séances et trajets)",
-)
 @pytest.mark.parametrize("title", ["BUS", "Étude : maths"], ids=["journey", "study session"])
 def test_calendar_uid_survives_an_unchanged_recalculation(
     sessions: sessionmaker[Session], database_url: str, title: str
@@ -264,21 +259,12 @@ def test_calendar_uid_survives_an_unchanged_recalculation(
     assert kept and set(kept) <= second, f"UID of « {title} » changed without any change"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu — corrigé à l'étape 5 (plan publié unique : séances passées conservées)",
-)
 def test_missed_study_sessions_stay_readable_after_a_recalculation(session: Session) -> None:
     """A past session that was not done stays in the schedule (as missed), also once the next
     recalculation has published a new version."""
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="first")
-    session_start = min(
-        b.start_at
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id)
-        )
-    )
+    session_start = min(b.start_at for b in study_rows(session, first))
     later = session_start + timedelta(hours=3)
     replan(session, FakeRouting(), later, TZ, reason="later")
     items = schedule(session, later, start=NOW.replace(hour=0), days=3)
@@ -286,10 +272,6 @@ def test_missed_study_sessions_stay_readable_after_a_recalculation(session: Sess
     assert past, "the session that was missed disappeared from the schedule"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu D3 — corrigé à l'étape 5 (alertes de rythme : un seul cycle de vie)",
-)
 def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> None:
     seed(session)
     ok(
@@ -579,10 +561,7 @@ def _displaced_block(session: Session) -> tuple[ProposalRow, datetime]:
     seed(session)
     today = NOW + timedelta(days=1)  # Tuesday 8 December, 06:00
     first = replan(session, FakeRouting(), today, TZ, reason="first")
-    block = min(
-        session.scalars(select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id)),
-        key=lambda b: b.start_at,
-    )
+    block = min(study_rows(session, first), key=lambda b: b.start_at)
     assert block.start_at.astimezone(TZ).date() == today.date()
     session.add(  # a new class lands on today's session
         FixedEventRow(
@@ -667,8 +646,7 @@ def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(
 ) -> None:
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
-    block = session.scalars(select(StudyBlockRow).where(StudyBlockRow.end_at > NOW)).first()
-    assert block is not None
+    block = next(b for b in study_rows(session) if b.end_at > NOW)
     assert ok(session, "set_lock", target_id=str(block.id), locked=True)["locked"] is True
     assert ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)["locked"] is False
 

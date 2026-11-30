@@ -19,8 +19,8 @@ from tempo.db.models import (
     FixedEventRow,
     PlaceAliasRow,
     PlaceRow,
+    PlanItemRow,
     PlannedLocationRow,
-    StudyBlockRow,
     StudyTaskRow,
 )
 from tempo.db.store import set_setting
@@ -28,6 +28,7 @@ from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.motis import MotisClient
+from tests.integration.test_planning_service import published_trips
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
 pytestmark = [
@@ -94,8 +95,9 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     summary = version.summary
     assert version.state == "active", summary
     assert summary["violations"] == []
-    outbound = [t for t in summary["travel"] if t["destination"] == "ulb"]
-    back = [t for t in summary["travel"] if t["origin"] == "ulb"]
+    travel = published_trips(session)
+    outbound = [t for t in travel if t["destination"] == "ulb"]
+    back = [t for t in travel if t["origin"] == "ulb"]
     assert outbound and outbound[0]["status"] == "routed", summary["issues"]
     assert back and back[0]["status"] == "routed"
     trip = outbound[0]
@@ -105,7 +107,9 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     assert trip["legs"] and any(leg["mode"] != "WALK" for leg in trip["legs"])
     blocks = list(
         session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
+            select(PlanItemRow)
+            .where(PlanItemRow.kind == "study")
+            .where(PlanItemRow.version_id == version.id)
         )
     )
     assert back[0]["start"] == back[0]["departure"]

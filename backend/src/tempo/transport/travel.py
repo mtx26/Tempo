@@ -16,6 +16,9 @@ the single itinerary service (``itinerary.find_trips``):
   revalidated, refreshed as soon as MOTIS answers again); otherwise UNKNOWN, the gap
   conservatively blocked up to the longest acceptable journey (``max_journey``). No journey is
   ever fabricated.
+- Each journey carries its anchor, its identity in the published plan: ``to:<ref>`` for the
+  way to an event, else the anchor given by the caller (the way to the stop, or to a change of
+  base, which has no event of its own).
 """
 
 import itertools
@@ -50,6 +53,17 @@ type Previous = Callable[[Place, Place, datetime, bool], Journey | None]
 leg or event end for a return, outbound?)."""
 
 
+@dataclass(frozen=True, slots=True)
+class Issue:
+    """A diagnostic of the plan: its kind (``code``), what it is about (``subject``, its
+    identity: the same point keeps it from one plan to the next whatever its figures) and its
+    message (``text``)."""
+
+    code: str
+    subject: str
+    text: str
+
+
 class TravelStatus(StrEnum):
     ROUTED = "routed"
     STALE = "stale"
@@ -81,12 +95,14 @@ class TravelBlock:
     """Official start of the commitment reached (outbound): what the user is shown."""
     event_end: datetime | None = None
     """Official end of the commitment left (way back): identity of the leg."""
+    anchor: str = ""
+    """Identity of the journey in the published plan (module docstring)."""
 
 
 @dataclass(slots=True)
 class TravelPlan:
     blocks: list[TravelBlock] = field(default_factory=list)
-    issues: list[str] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     """Live delays and disruption notices on routed journeys (informative, not blocking)."""
 
@@ -98,6 +114,7 @@ class _Rules:
     previous: Previous | None
     avoid: tuple[Interval, ...] = ()
     preferences: TransportPreferences | None = None
+    anchor: str = ""
 
     def kept(
         self, origin: Place, destination: Place, at: datetime, outbound: bool
@@ -198,6 +215,7 @@ def _outbound(
     official_start = target.official_start or target.start
     official_deadline = official_start - rules.buffer
     serves = tuple(r for r in ((previous.ref if previous else ""), target.ref) if r)
+    anchor = f"to:{target.ref}" if target.ref else rules.anchor
 
     def block(
         start: datetime,
@@ -218,6 +236,7 @@ def _outbound(
                 serves=serves,
                 event_title=target.title,
                 event_start=official_start,
+                anchor=anchor,
             )
         )
 
@@ -228,7 +247,7 @@ def _outbound(
     worst = deadline - rules.max_journey
     gap_start = worst if not_before is None else max(not_before, worst, key=utc)
     if not_before is not None and utc(not_before) >= utc(deadline):
-        plan.issues.append(f"impossible connection {label}")
+        plan.issues.append(Issue("impossible_connection", label, f"impossible connection {label}"))
         block(not_before, target.start, TravelStatus.IMPOSSIBLE)
         return
     official_end = None if previous is None else previous.official_end or previous.end
@@ -252,7 +271,13 @@ def _outbound(
             and utc(kept.arrival) <= utc(deadline)
             and (not_before is None or utc(kept.departure) >= utc(not_before))
         ):
-            plan.issues.append(f"routing unavailable for {label}: previous kept ({exc})")
+            plan.issues.append(
+                Issue(
+                    "routing_unavailable",
+                    label,
+                    f"routing unavailable for {label}: previous kept ({exc})",
+                )
+            )
             block(
                 kept.departure,
                 _arrival_end(kept, official_start, rules.buffer),
@@ -260,12 +285,14 @@ def _outbound(
                 kept,
             )
         else:
-            plan.issues.append(f"routing unavailable for {label}: {exc}")
+            plan.issues.append(
+                Issue("routing_unavailable", label, f"routing unavailable for {label}: {exc}")
+            )
             block(gap_start, target.start, TravelStatus.UNKNOWN)
         return
     journey = found.best
     if journey is None:
-        plan.issues.append(f"impossible connection {label}")
+        plan.issues.append(Issue("impossible_connection", label, f"impossible connection {label}"))
         block(gap_start, target.start, TravelStatus.IMPOSSIBLE)
         return
     block(
@@ -300,7 +327,7 @@ def _return_trip(
     label = _label(origin, end_place, official_end)
     start = last.end
     if utc(return_by) <= utc(start):
-        plan.issues.append(f"no return journey found {label}")
+        plan.issues.append(Issue("no_return", label, f"no return journey found {label}"))
         return
     status = TravelStatus.ROUTED
     alternatives: tuple[Journey, ...] = ()
@@ -324,17 +351,27 @@ def _return_trip(
             and utc(start) <= utc(kept.departure)
             and utc(kept.arrival) <= utc(return_by)
         ):
-            plan.issues.append(f"routing unavailable for return {label}: previous kept")
+            plan.issues.append(
+                Issue(
+                    "routing_unavailable",
+                    label,
+                    f"routing unavailable for return {label}: previous kept",
+                )
+            )
             journey, status = kept, TravelStatus.STALE
         else:
-            plan.issues.append(f"routing unavailable for return {label}: {exc}")
+            plan.issues.append(
+                Issue(
+                    "routing_unavailable", label, f"routing unavailable for return {label}: {exc}"
+                )
+            )
             journey, status = None, TravelStatus.UNKNOWN
     if journey is not None:
         start, end = journey.departure, journey.arrival
     else:
         if status is TravelStatus.ROUTED:
             status = TravelStatus.IMPOSSIBLE
-            plan.issues.append(f"no return journey found {label}")
+            plan.issues.append(Issue("no_return", label, f"no return journey found {label}"))
         end = min(return_by, last.end + rules.max_journey, key=utc)
         if utc(end) <= utc(start):
             return
@@ -350,6 +387,7 @@ def _return_trip(
             returning=True,
             serves=(last.ref,) if last.ref else (),
             event_end=official_end,
+            anchor=rules.anchor,
         )
     )
     if journey is not None and status is TravelStatus.ROUTED:
@@ -369,13 +407,15 @@ def plan_day_travel(
     avoid: tuple[Interval, ...] = (),
     earliest_departure: datetime | None = None,
     preferences: TransportPreferences | None = None,
+    anchor: str = "",
 ) -> TravelPlan:
     """Journeys of one part of the chain: from ``start_place`` (not before
     ``earliest_departure``) to each located event in turn (directly, never via a residence),
     then to ``end_place``, arriving before ``return_by`` (default: ``MAX_TRAVEL`` after the
     last event). ``start_place`` / ``end_place`` None: that leg is not planned (an unknown
-    origin is reported by the caller)."""
-    rules = _Rules(buffer, max_journey, previous, avoid, preferences)
+    origin is reported by the caller). ``anchor``: identity of the way to ``end_place`` and
+    of the way to an event without reference."""
+    rules = _Rules(buffer, max_journey, previous, avoid, preferences, anchor)
     ordered = sorted((e for e in events if e.place is not None), key=lambda e: utc(e.start))
     plan = TravelPlan()
     if not ordered:

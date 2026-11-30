@@ -703,3 +703,65 @@ def test_realistic_week_is_valid_and_consistent() -> None:
     for block in outcome.result.blocks:
         assert not any(block.interval.overlaps(b) for b in busy)
     assert time(0) <= outcome.activities[0].start.astimezone(TZ).time()
+
+
+def test_every_journey_has_its_own_anchor_kept_when_an_activity_is_added() -> None:
+    """Each journey is anchored to what it serves: the event reached (``to:``), a planned
+    location reached or left (``stay-in:``, ``stay-out:``), the residence change of the day
+    (``switch:``) or the evening return (``home:``). No anchor is repeated, and an activity
+    added after the last class keeps the anchor of the way back (its origin changes)."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 10)})
+    stays = [
+        DeclaredStay(FRIEND, at(8, 18), at(9, 6), "s1"),
+        DeclaredStay(FRIEND, at(10, 7), at(10, 23), "s2"),
+    ]
+    commitments = [lecture(8, 8, 10), lecture(9, 10, 12), lecture(10, 14, 16), lecture(11, 8, 10)]
+    base = data(
+        commitments=commitments,
+        stays=stays,
+        alternation=alternation,
+        horizon_end=at(11, 23, 59),
+        availability=[],
+    )
+    first = run_planning(base, FakeRouting())
+    check(first)
+    anchors = [b.anchor for b in first.travel]
+    assert all(anchors) and len(anchors) == len(set(anchors)), anchors
+    assert {a.split(":")[0] for a in anchors} == {"to", "stay-in", "stay-out", "switch", "home"}
+    evening = next(b for b in first.travel if b.anchor == "home:2026-12-10")
+    assert (evening.origin, evening.destination) == (CAMPUS, FRIEND)
+    swim = ActivityRequest(
+        "swim", "Piscine", timedelta(minutes=45), at(10, 16, 30), at(10, 18), place=CLUB
+    )
+    second = run_planning(replace(base, activities=[swim]), FakeRouting())
+    check(second)
+    assert second.activities, second.issues
+    again = {b.anchor: b for b in second.travel}
+    assert len(again) == len(second.travel)
+    assert again["home:2026-12-10"].origin == CLUB  # the same journey, from the new activity
+    assert "to:activity:swim" in again and again.keys() - {"to:activity:swim"} == set(anchors)
+
+
+def test_a_repeated_anchor_only_comes_with_a_plan_the_validator_refuses() -> None:
+    """Two journeys share an anchor only when commitments overlap around a change of base (each
+    returns to the new residence): the user cannot be at both, the plan is invalid and nothing
+    is published, so a published plan never repeats an anchor."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 10)})
+    lesson = Commitment("event:a", "Cours", at(11, 8), at(11, 11), CommitmentKind.CLASS, CAMPUS)
+    for other in (
+        Commitment("event:b", "TP", at(11, 9), at(11, 10, 30), CommitmentKind.CLASS, CAMPUS),
+        Commitment("activity:b", "RDV", at(11, 9), at(11, 10, 30), CommitmentKind.OTHER, CLUB),
+        Commitment("activity:b", "Visio", at(11, 9), at(11, 10, 30), CommitmentKind.OTHER, HOME),
+    ):
+        outcome = run_planning(
+            data(
+                commitments=[lesson, other],
+                alternation=alternation,
+                horizon_end=at(11, 23, 59),
+                availability=[],
+            ),
+            FakeRouting(),
+        )
+        anchors = [b.anchor for b in outcome.travel]
+        assert len(anchors) > len(set(anchors)), anchors
+        assert outcome.status is OutcomeStatus.INVALID and outcome.violations

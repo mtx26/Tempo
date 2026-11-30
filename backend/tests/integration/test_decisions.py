@@ -19,8 +19,8 @@ from tempo.db.models import (
     FixedEventRow,
     NotificationRow,
     PlaceRow,
+    PlanItemRow,
     ProposalRow,
-    StudyBlockRow,
     StudyTaskRow,
 )
 from tempo.db.store import (
@@ -37,7 +37,7 @@ from tempo.domain.ops import remaining_minutes
 from tempo.planning.service import mark_missed_blocks, replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import replan_due
-from tests.integration.test_planning_service import NOW, TZ, at, seed
+from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
 
 
@@ -52,10 +52,10 @@ def ok(session: Session, name: str, now: datetime = NOW, **args: Any) -> dict[st
     return result
 
 
-def blocks(session: Session, **where: Any) -> list[StudyBlockRow]:
-    query = select(StudyBlockRow)
+def blocks(session: Session, **where: Any) -> list[PlanItemRow]:
+    query = select(PlanItemRow).where(PlanItemRow.kind == "study")
     for key, value in where.items():
-        query = query.where(getattr(StudyBlockRow, key) == value)
+        query = query.where(getattr(PlanItemRow, key) == value)
     return list(session.scalars(query))
 
 
@@ -123,8 +123,8 @@ def test_same_day_move_is_proposed_and_applied_only_on_approval(session: Session
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(outing["id"]))
-    assert row is not None and row.planned_start_at is not None
-    first = row.planned_start_at
+    assert row is not None and row.start_at is not None
+    first = row.start_at
     ok(
         session,
         "create_event",
@@ -135,18 +135,18 @@ def test_same_day_move_is_proposed_and_applied_only_on_approval(session: Session
         remote=True,
     )
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.planned_start_at == first  # not moved automatically
+    assert row.start_at == first  # not moved automatically
     assert version.summary["status"] == "pending_approval"
     (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
     target = datetime.fromisoformat(proposal.details["to_start"])
     assert target.date() == first.date() and target != first
     # The held slot stays free for it while the user decides.
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.planned_start_at == first
+    assert row.start_at == first
     ok(session, "decide_proposal", proposal_id=str(proposal.id), approve=True)
-    assert row.planned_start_at == target and row.locked is False
+    assert row.start_at == target and row.locked is False
     final = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.planned_start_at == target and final.summary["pending_approval"] == []
+    assert row.start_at == target and final.summary["pending_approval"] == []
 
 
 def test_declined_same_day_move_is_not_replaced_today(session: Session) -> None:
@@ -163,16 +163,16 @@ def test_declined_same_day_move_is_not_replaced_today(session: Session) -> None:
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(outing["id"]))
-    assert row is not None and row.planned_start_at is not None
-    if row.planned_start_at.astimezone(TZ).date() != NOW.date():
-        row.planned_start_at = at(7, 14)
+    assert row is not None and row.start_at is not None
+    if row.start_at.astimezone(TZ).date() != NOW.date():
+        row.place(at(7, 14))
         session.flush()
     ok(
         session,
         "create_event",
         title="Réunion",
         scheduling="fixed",
-        start=row.planned_start_at.isoformat(),
+        start=row.start_at.isoformat(),
         duration_minutes=60,
         remote=True,
     )
@@ -180,8 +180,8 @@ def test_declined_same_day_move_is_not_replaced_today(session: Session) -> None:
     (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
     ok(session, "decide_proposal", proposal_id=str(proposal.id), approve=False)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.planned_start_at is not None
-    assert row.planned_start_at.astimezone(TZ).date() == date(2026, 12, 8)
+    assert row.start_at is not None
+    assert row.start_at.astimezone(TZ).date() == date(2026, 12, 8)
 
 
 def test_explicit_request_to_reorganise_today_needs_no_second_approval(session: Session) -> None:
@@ -199,13 +199,13 @@ def test_explicit_request_to_reorganise_today_needs_no_second_approval(session: 
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(outing["id"]))
-    assert row is not None and row.planned_start_at is not None
+    assert row is not None and row.start_at is not None
     ok(
         session,
         "create_event",
         title="Dentiste",
         scheduling="fixed",
-        start=row.planned_start_at.isoformat(),
+        start=row.start_at.isoformat(),
         duration_minutes=60,
         remote=True,
     )
@@ -239,13 +239,11 @@ def test_general_unavailability_blocks_everything_category_only_its_own(session:
         remote=True,
     )["activity"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    days = {
-        b.start_at.astimezone(TZ).date() for b in blocks(session, schedule_version_id=version.id)
-    }
+    days = {b.start_at.astimezone(TZ).date() for b in blocks(session, version_id=version.id)}
     assert date(2026, 12, 10) not in days
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
-    assert row is not None and row.planned_start_at is not None
-    assert row.planned_start_at.astimezone(TZ).date() == date(2026, 12, 12)
+    assert row is not None and row.start_at is not None
+    assert row.start_at.astimezone(TZ).date() == date(2026, 12, 12)
     rules = ok(session, "get_rules")
     assert {e["applies_to"] for e in rules["exceptions"]} == {"all", "training"}
 
@@ -273,8 +271,8 @@ def test_temporary_preference_expires_without_touching_the_permanent_one(session
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
-    assert row is not None and row.planned_start_at is not None
-    assert row.planned_start_at.astimezone(TZ).hour >= 18
+    assert row is not None and row.start_at is not None
+    assert row.start_at.astimezone(TZ).hour >= 18
     assert ok(session, "get_rules")["temporary_preferences"]
     later = ok(session, "get_rules", now=at(10, 8))
     assert later["temporary_preferences"] == []
@@ -302,7 +300,7 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     version = replan(session, FakeRouting(), now, TZ, reason="t")
     friday = [
         (t["origin"], t["destination"])
-        for t in version.summary["travel"]
+        for t in published_trips(session)
         if t["start"].startswith("2026-12-11")
     ]
     # The chain goes on from Wednesday's class at the campus (no base change since, no
@@ -315,7 +313,7 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     assert not any("18/12" in q for q in version.summary["questions"])
     # Within a day the journeys follow each other; between days the active residence is the
     # reference: no return is invented after the race, the next change leaves from it.
-    travel = version.summary["travel"]
+    travel = published_trips(session)
     assert [(t["origin"], t["destination"]) for t in travel if "2026-12-12" in t["start"]] == [
         ("dad", "club")
     ]
@@ -336,8 +334,8 @@ def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> Non
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     friday = at(11, 8)  # two days after the last class (9 December at the campus)
-    later = replan(session, FakeRouting(), friday, TZ, reason="t")
-    assert [t["origin"] for t in later.summary["travel"] if t["destination"] == "club"] == [
+    replan(session, FakeRouting(), friday, TZ, reason="t")
+    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == [
         "campus"
     ]
     where = ok(session, "get_location", now=friday)
@@ -353,8 +351,8 @@ def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> Non
         start=at(10, 18).isoformat(),
         end=at(11, 7).isoformat(),
     )
-    moved = replan(session, FakeRouting(), friday, TZ, reason="t")
-    assert [t["origin"] for t in moved.summary["travel"] if t["destination"] == "club"] == ["home"]
+    replan(session, FakeRouting(), friday, TZ, reason="t")
+    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == ["home"]
 
 
 @pytest.mark.parametrize(
@@ -395,8 +393,8 @@ def test_attended_activity_is_the_last_place_reached(
         ok(session, "report_activity", now=after, activity_id=physio["id"], outcome=outcome)
     replan(session, FakeRouting(), after, TZ, reason="t")  # the journey there leaves the plan
     friday = at(11, 8)
-    later = replan(session, FakeRouting(), friday, TZ, reason="t")
-    assert [t["origin"] for t in later.summary["travel"] if t["destination"] == "club"] == [origin]
+    replan(session, FakeRouting(), friday, TZ, reason="t")
+    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == [origin]
     where = ok(session, "get_location", now=friday)
     assert (where["place_id"], where["position"]) == (origin, "planned")
 
@@ -419,8 +417,8 @@ def test_cancelled_training_is_restored_with_its_content(session: Session) -> No
         "6 x 800 m",
     )
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert training.planned_start_at is not None
-    assert training.planned_start_at.astimezone(TZ).date() == date(2026, 12, 8)
+    assert training.start_at is not None
+    assert training.start_at.astimezone(TZ).date() == date(2026, 12, 8)
     ok(session, "cancel_event", activity_id=str(training.id))
     later = at(10, 8)  # its window is past: reused on a new day, still with its content
     refused = run_operation(
@@ -543,9 +541,14 @@ def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
     assert why["Appel"].startswith("à distance")
 
 
-def test_a_change_reports_its_concrete_effects_and_only_new_problems(session: Session) -> None:
-    """A re-plan states what it changes (old and new times), leaves zero counts out and repeats
-    no problem the plan already had."""
+@pytest.mark.parametrize("asked", [False, True], ids=["moved by the re-plan", "time asked"])
+def test_a_change_reports_its_concrete_effects_and_only_new_problems(
+    session: Session, asked: bool
+) -> None:
+    """A re-plan states what IT changes (old and new times), leaves zero counts out and repeats
+    no problem the plan already had. A time the user asks for (``update_event``) is in the plan
+    at once and reported by that operation's own result: the re-plan that follows reports only
+    what it induces."""
     seed(session)
     blocked: dict[str, Any] = {"title": "Bloquée", "scheduling": "flexible", "remote": True}
     ok(
@@ -559,12 +562,116 @@ def test_a_change_reports_its_concrete_effects_and_only_new_problems(session: Se
     first = ok(session, "plan_now")
     assert first["new_problems"] == ["« Bloquée » sans créneau possible"]
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-    ok(session, "update_event", activity_id=str(training.id), start=at(8, 15).isoformat())
+    if asked:
+        moved = ok(
+            session, "update_event", activity_id=str(training.id), start=at(8, 15).isoformat()
+        )
+        assert datetime.fromisoformat(moved["activity"]["planned_start"]) == at(8, 15)
+    else:  # a narrower window: the re-plan itself moves the training
+        ok(
+            session,
+            "update_event",
+            activity_id=str(training.id),
+            window_start=at(8, 15).isoformat(),
+            window_end=at(8, 17).isoformat(),
+        )
     result = ok(session, "plan_now")
-    moves = [c for c in result["changes"] if c.startswith("« Fractionné » déplacée du 08/12")]
-    assert moves and moves[0].endswith("au 08/12 à 15:00")
+    moves = [c for c in result["changes"] if c.startswith("« Fractionné » déplacée")]
+    if asked:
+        assert moves == []
+        assert training.start_at == at(8, 15)
+    else:
+        assert len(moves) == 1 and moves[0].startswith("« Fractionné » déplacée du 08/12")
+        assert moves[0].endswith("au 08/12 à 15:00")
     assert not any(change.startswith("0 ") for change in result["changes"])
     assert result["new_problems"] == []  # « Bloquée » was already unplaced
+
+
+def test_an_unchanged_or_only_live_journey_is_not_reported_recalculated(
+    session: Session,
+) -> None:
+    """« trajets recalculés » means a change the user sees (times, status, places, lines,
+    tracks, notices): neither a recalculation giving the same journeys nor a change of the
+    realtime flags of a published itinerary."""
+    seed(session)
+    ok(session, "plan_now")
+    again = ok(session, "plan_now")
+    assert again["diff"]["journeys_changed"] is False
+    assert "trajets recalculés" not in again["changes"]
+    for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel")):
+        assert row.journey is not None and row.journey["legs"]
+        legs = [
+            {**leg, "realtime_reported": True, "prediction_freshness": "unverified"}
+            for leg in row.journey["legs"]
+        ]
+        row.journey = {**row.journey, "legs": legs}
+        row.observed = {"refresh_status": "checked"}
+    session.flush()
+    live = ok(session, "plan_now")
+    assert live["diff"]["journeys_changed"] is False
+
+
+def test_a_rejected_attempt_keeps_its_journeys_with_problems(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``explain_plan`` shows, for the last rejected attempt, its journeys that are not routed,
+    as the published journeys read (the attempt itself is never published)."""
+    from tempo.planning import service
+    from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome, run_planning
+    from tests.integration.test_plan_characterization import bare_week
+    from tests.test_engine import Timetable
+
+    bare_week(session)
+    replan(session, Timetable([at(9, 8, 50)]), NOW, TZ, reason="first")
+
+    def invalid(data: PlanningInput, routing: Any) -> PlanningOutcome:
+        outcome = run_planning(data, routing)
+        outcome.status, outcome.violations = OutcomeStatus.INVALID, ["refusé pour le test"]
+        return outcome
+
+    monkeypatch.setattr(service, "run_planning", invalid)
+    rejected = replan(session, Timetable([]), NOW + timedelta(minutes=5), TZ, reason="rejected")
+    assert rejected.state == "rejected"
+    explained = ok(session, "explain_plan", now=NOW + timedelta(minutes=5))
+    (trip,) = explained["last_rejected_attempt"]["journeys_with_problems"]
+    assert (trip["origin"], trip["destination"], trip["status"]) == ("home", "campus", "impossible")
+    assert trip["legs"] == [] and trip["event_title"] == "Analyse"
+    assert trip["origin_name"] == "Kot" and datetime.fromisoformat(trip["start"]) < at(9, 10)
+    assert explained["active_plan"]["journeys_with_problems"] == []  # the plan stays routed
+
+
+def test_a_move_proposed_for_a_session_brings_it_back_with_its_identifier(
+    session: Session,
+) -> None:
+    """A session of the day that no longer fits leaves the plan while its move waits; the
+    approval brings the same session (identifier, calendar UID) back at the proposed slot."""
+    from tests.integration.test_plan_characterization import _displaced_block
+
+    proposal, now = _displaced_block(session)
+    identifier = uuid.UUID(proposal.details["ref"].removeprefix("block:"))
+    assert proposal.details["ref"].startswith("block:") and uuid.UUID(proposal.details["task_id"])
+    assert session.get(PlanItemRow, identifier) is None
+    ok(session, "decide_proposal", now=now, proposal_id=str(proposal.id), approve=True)
+    row = session.get(PlanItemRow, identifier)
+    assert row is not None and (row.kind, row.state, row.locked) == ("study", "planned", False)
+    target = (proposal.details["to_start"], proposal.details["to_end"])
+    assert (row.start_at, row.end_at) == tuple(datetime.fromisoformat(t) for t in target)
+
+
+def test_the_next_event_is_never_a_session_already_done(session: Session) -> None:
+    """A session reported done stays visible (counted in today's study) but is not the next
+    event: the user is past it."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    first = min(blocks(session), key=lambda b: b.start_at)
+    early = first.start_at - timedelta(minutes=30)
+    before = ok(session, "get_summary", now=early)
+    assert before["next_event"]["id"] == f"block:{first.id}"
+    ok(session, "log_work", now=early, block_id=str(first.id))
+    after = ok(session, "get_summary", now=early)
+    assert after["next_event"]["id"] != f"block:{first.id}"
+    if first.start_at.astimezone(TZ).date() == early.astimezone(TZ).date():
+        assert after["today_study_minutes"] == before["today_study_minutes"]
 
 
 def test_a_deadline_problem_is_notified_once_closed_when_solved_and_reopened(
@@ -617,10 +724,10 @@ def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Sess
     seed(session)
     lecture(session, "exam", at(10, 9), at(10, 12), "Examen d'analyse")
     evening_at_home(session)
-    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    trips = [t for t in version.summary["travel"] if t["event_title"] == "Examen d'analyse"]
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    trips = [t for t in published_trips(session) if t["event_title"] == "Examen d'analyse"]
     assert trips and datetime.fromisoformat(trips[0]["arrival"]) == at(10, 8, 50)
-    classes = [t for t in version.summary["travel"] if t["event_title"] == "Analyse"]
+    classes = [t for t in published_trips(session) if t["event_title"] == "Analyse"]
     assert classes and datetime.fromisoformat(classes[0]["event_start"]).minute == 0
     # Soft tolerance: journeys at any time, nothing to save, the official start is kept.
     assert datetime.fromisoformat(classes[0]["end"]).minute == 0
@@ -632,13 +739,13 @@ def test_unconfirmed_journeys_are_refreshed_automatically(session: Session) -> N
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     down = replan(session, FakeRouting(fail=True), NOW + timedelta(minutes=1), TZ, reason="t")
     assert down.state == "active" and down.summary["status"] == "partial"
-    assert {t["status"] for t in down.summary["travel"]} == {"stale"}
+    assert {t["status"] for t in published_trips(session)} == {"stale"}
     assert down.summary["journeys_to_refresh"] > 0
     record_replan_attempt(session, NOW + timedelta(minutes=1), None)
     assert replan_due(session, NOW + timedelta(minutes=5), TZ) is None
     assert replan_due(session, NOW + timedelta(minutes=20), TZ) == "journeys to confirm"
     back = replan(session, FakeRouting(), NOW + timedelta(minutes=20), TZ, reason="t")
-    assert {t["status"] for t in back.summary["travel"]} == {"routed"}
+    assert {t["status"] for t in published_trips(session)} == {"routed"}
     assert active_version(session) == back
 
 
@@ -661,7 +768,7 @@ def test_located_splittable_task_gets_several_sessions(session: Session) -> None
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert version.summary["status"] == "complete", version.summary["issues"]
     for row in sessions:
-        assert row.planned_start_at is not None
+        assert row.start_at is not None
     # Splitting is always a decision (nature, intent), never a duration threshold.
     for minutes in (45, 180):
         refused = run_operation(
@@ -721,7 +828,7 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert [q for q in version.summary["questions"] if "Test de chimie" in q] != []
     assert len([q for q in version.summary["questions"] if "Test de chimie" in q]) == 1
-    trip = next(t for t in version.summary["travel"] if t["event_title"] == "Test de chimie")
+    trip = next(t for t in published_trips(session) if t["event_title"] == "Test de chimie")
     assert datetime.fromisoformat(trip["arrival"]) == at(10, 8, 50)  # no tolerance meanwhile
     question = next(
         n for n in session.scalars(select(NotificationRow)) if "Test de chimie" in n.message
@@ -732,7 +839,7 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
         ok(session, "set_exam", event_id=f"event:{event.id}", exam=False)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert not any("Test de chimie" in q for q in version.summary["questions"])
-    trip = next(t for t in version.summary["travel"] if t["event_title"] == "Test de chimie")
+    trip = next(t for t in published_trips(session) if t["event_title"] == "Test de chimie")
     # A class again: tolerance allowed, unused here (nothing to save), official arrival.
     assert datetime.fromisoformat(trip["end"]) == at(10, 9)
     session.refresh(question)
@@ -820,11 +927,11 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     lecture(session, "rooms", at(10, 14), at(10, 16), "Cours")
     row = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == "rooms")).one()
     row.location = "NiDeVinci.Vaughan, NiDeVinci.Russel"
-    unknown = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert "nimy" not in [t["destination"] for t in unknown.summary["travel"]]
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    assert "nimy" not in [t["destination"] for t in published_trips(session)]
     ok(session, "upsert_place", place_id="nimy", aliases=["NiDeVinci.Vaughan", "NiDeVinci.Russel"])
-    known = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert [t["origin"] for t in known.summary["travel"] if t["destination"] == "nimy"] == [
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    assert [t["origin"] for t in published_trips(session) if t["destination"] == "nimy"] == [
         "campus"
     ]
     for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "aliases": ["NiDeVinci.Vaughan"]}):
@@ -892,7 +999,7 @@ def test_published_calendar_matches_the_validated_day(session: Session) -> None:
     assert version.state == "active", version.summary["violations"]
     day = [
         (t["origin"], t["destination"])
-        for t in version.summary["travel"]
+        for t in published_trips(session)
         if t["start"].startswith("2026-12-10")
     ]
     assert day == [("home", "mons"), ("mons", "home")]

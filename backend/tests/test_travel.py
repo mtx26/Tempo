@@ -94,7 +94,7 @@ def test_impossible_connection_is_reported_and_gap_blocked() -> None:
     assert block.status is TravelStatus.IMPOSSIBLE
     assert (block.start, block.end) == (at(10), at(10, 30))
     assert block.journey is None
-    assert any("impossible" in issue for issue in plan.issues)
+    assert any("impossible" in issue.text for issue in plan.issues)
 
 
 def test_routing_outage_is_reported_never_invented() -> None:
@@ -104,7 +104,7 @@ def test_routing_outage_is_reported_never_invented() -> None:
     assert block.status is TravelStatus.UNKNOWN
     assert block.journey is None
     assert (block.start, block.end) == (at(10), at(12))
-    assert any("unavailable" in issue for issue in plan.issues)
+    assert any("unavailable" in issue.text for issue in plan.issues)
 
 
 def test_return_journey_to_end_place_is_planned() -> None:
@@ -197,7 +197,7 @@ def test_way_back_has_a_deadline_and_is_reported_when_it_cannot_be_kept() -> Non
         events, routing, start_place=CAMPUS, end_place=CAMPUS, return_by=at(10, 30)
     )
     assert late.blocks[-1].status is TravelStatus.IMPOSSIBLE
-    assert any("no return journey" in issue for issue in late.issues)
+    assert any("no return journey" in issue.text for issue in late.issues)
 
 
 def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns() -> None:
@@ -220,7 +220,7 @@ def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns
         (block,) = plan.blocks
         assert block.status is TravelStatus.IMPOSSIBLE and not block.status.feasible
         assert block.journey is None and (block.start, block.end) == (at(10), at(12))
-        assert any("impossible" in issue for issue in plan.issues)
+        assert any("impossible" in issue.text for issue in plan.issues)
 
 
 def test_a_planned_trip_keeps_only_the_first_alternatives() -> None:

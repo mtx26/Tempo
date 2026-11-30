@@ -1,6 +1,7 @@
 """Planning service on a REAL PostgreSQL: inputs, versions, proposals, notifications."""
 
 from datetime import date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,8 +15,9 @@ from tempo.db.models import (
     NotificationRow,
     PlaceAliasRow,
     PlaceRow,
+    PlanItemRow,
     ProposalRow,
-    StudyBlockRow,
+    ScheduleVersion,
     StudyTaskRow,
 )
 from tempo.db.store import set_setting
@@ -30,6 +32,22 @@ NOW = datetime(2026, 12, 7, 6, tzinfo=TZ)  # Monday
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:
     return datetime(2026, 12, day, hour, minute, tzinfo=TZ)
+
+
+def study_rows(session: Session, version: ScheduleVersion | None = None) -> list[PlanItemRow]:
+    """Study sessions of the published plan; ``version``: those it published (still to come)."""
+    query = select(PlanItemRow).where(PlanItemRow.kind == "study")
+    if version is not None:
+        query = query.where(PlanItemRow.version_id == version.id)
+    return list(session.scalars(query.order_by(PlanItemRow.start_at)))
+
+
+def published_trips(session: Session) -> list[dict[str, Any]]:
+    """Journeys of the published plan, as stored."""
+    rows = session.scalars(
+        select(PlanItemRow).where(PlanItemRow.kind == "travel").order_by(PlanItemRow.start_at)
+    )
+    return [row.trip for row in rows]
 
 
 def seed(session: Session) -> StudyTaskRow:
@@ -105,17 +123,13 @@ def test_replan_persists_an_active_version_with_blocks_travel_and_training(
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert version.state == "active"
     assert version.summary["status"] == "complete", version.summary["issues"]
-    blocks = list(
-        session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
-        )
-    )
+    blocks = study_rows(session, version)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in blocks) == 300
     assert all(b.task_id == task.id for b in blocks)
-    travel = version.summary["travel"]
+    travel = published_trips(session)
     assert any(t["destination"] == "campus" and t["status"] == "routed" for t in travel)
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-    assert training.planned_start_at == at(8, 14)
+    assert training.start_at == at(8, 14)
     race_trips = [
         t for t in travel if t["destination"] == "club" and t["end"].startswith("2026-12-12")
     ]
@@ -125,27 +139,24 @@ def test_replan_persists_an_active_version_with_blocks_travel_and_training(
 def test_second_replan_supersedes_and_keeps_blocks_stable(session: Session) -> None:
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="first")
-    starts_1 = {
-        b.start_at
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id)
-        )
-    }
+    starts_1 = {b.start_at for b in study_rows(session, first)}
     second = replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="second")
     session.refresh(first)
     assert first.state == "superseded" and second.state == "active"
-    starts_2 = {
-        b.start_at
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == second.id)
-        )
-    }
+    starts_2 = {b.start_at for b in study_rows(session, second)}
     assert starts_1 == starts_2
 
 
 def test_locked_block_conflict_creates_a_proposal_and_stays(session: Session) -> None:
     task = seed(session)
-    locked = StudyBlockRow(task_id=task.id, start_at=at(9, 11), end_at=at(9, 12, 30), locked=True)
+    locked = PlanItemRow(
+        kind="study",
+        task_id=task.id,
+        start_at=at(9, 11),
+        end_at=at(9, 12, 30),
+        state="planned",
+        locked=True,
+    )
     session.add(locked)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
@@ -188,24 +199,21 @@ def test_cancelled_and_deleted_events_do_not_block(session: Session) -> None:
         event.status = EventStatus.CANCELLED
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
-    assert not any(t["destination"] == "campus" for t in version.summary["travel"])
+    assert version.state == "active"
+    assert not any(t["destination"] == "campus" for t in published_trips(session))
 
 
 def test_past_undone_blocks_are_missed_notified_and_replanned(session: Session) -> None:
     task = seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="first")
-    blocks = list(
-        session.scalars(select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id))
-    )
+    blocks = study_rows(session, first)
     later = max(b.end_at for b in blocks[:1]) + timedelta(minutes=1)
     second = replan(session, FakeRouting(), later, TZ, reason="later")
     session.refresh(blocks[0])
     assert blocks[0].state == "missed"
     assert second.summary["missed_blocks"] >= 1
     assert any(n.kind == "missed_block" for n in session.scalars(select(NotificationRow)))
-    fresh = list(
-        session.scalars(select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == second.id))
-    )
+    fresh = study_rows(session, second)
     assert task.effort_minutes is not None
     remaining = task.effort_minutes - task.completed_minutes
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in fresh) == remaining
@@ -217,9 +225,7 @@ def test_superseded_versions_never_produce_false_missed_sessions(session: Sessio
     replan(session, FakeRouting(), NOW, TZ, reason="a")
     replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="b")
     third = replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="c")
-    blocks = list(
-        session.scalars(select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == third.id))
-    )
+    blocks = study_rows(session, third)
     later = min(b.end_at for b in blocks) + timedelta(minutes=1)
     fourth = replan(session, FakeRouting(), later, TZ, reason="d")
     past_in_active = sum(1 for b in blocks if b.end_at <= later)
@@ -231,28 +237,13 @@ def test_superseded_versions_never_produce_false_missed_sessions(session: Sessio
 def test_session_under_way_is_kept_as_is(session: Session) -> None:
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="first")
-    block = min(
-        session.scalars(select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == first.id)),
-        key=lambda b: b.start_at,
-    )
+    block = min(study_rows(session, first), key=lambda b: b.start_at)
     during = block.start_at + timedelta(minutes=10)
     second = replan(session, FakeRouting(), during, TZ, reason="during")
-    kept = list(
-        session.scalars(
-            select(StudyBlockRow).where(
-                StudyBlockRow.schedule_version_id == second.id,
-                StudyBlockRow.start_at == block.start_at,
-            )
-        )
-    )
+    kept = [b for b in study_rows(session, second) if b.start_at == block.start_at]
     assert len(kept) == 1 and kept[0].end_at == block.end_at and not kept[0].locked
     assert second.summary["missed_blocks"] == 0
-    total = sum(
-        (b.end_at - b.start_at).total_seconds() // 60
-        for b in session.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == second.id)
-        )
-    )
+    total = sum((b.end_at - b.start_at).total_seconds() // 60 for b in study_rows(session, second))
     assert total == 300  # effort neither lost nor duplicated
 
 
@@ -276,11 +267,8 @@ def test_far_hard_deadline_is_spread_not_declared_impossible(session: Session) -
     assert share == 270
     planned = sum(
         (b.end_at - b.start_at).total_seconds() // 60
-        for b in session.scalars(
-            select(StudyBlockRow).where(
-                StudyBlockRow.schedule_version_id == version.id, StudyBlockRow.task_id == far.id
-            )
-        )
+        for b in study_rows(session, version)
+        if b.task_id == far.id
     )
     # A small overshoot (<= one minimum block) is allowed instead of a block shorter than 30 min.
     assert share <= planned <= share + 30

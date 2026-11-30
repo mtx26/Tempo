@@ -37,7 +37,7 @@ from tempo.db.models import (
     StudyTaskRow,
 )
 from tempo.db.store import active_version, replan_request
-from tests.integration.test_planning_service import NOW, TZ, seed
+from tests.integration.test_planning_service import NOW, TZ, published_trips, seed
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -142,7 +142,7 @@ def test_solre_workday_survives_clarification(
         run_operation(ctx, "plan_now", {})
         training_row = session.get(ActivityRow, uuid.UUID(training))
         assert training_row is not None
-        assert training_row.planned_start_at == datetime(2026, 11, 28, 11, 15, tzinfo=TZ)
+        assert training_row.start_at == datetime(2026, 11, 28, 11, 15, tzinfo=TZ)
     llm = ScriptedModels(
         response(tool_use("create_event", work)),
         response(tool_use("plan_now", {})),
@@ -242,7 +242,8 @@ def test_solre_workday_survives_clarification(
         assert saved.earliest_start_at == datetime(2026, 11, 28, 18, tzinfo=TZ)
         plan = active_version(session)
         assert plan is not None
-        assert all(journey["event_title"] != work["title"] for journey in plan.summary["travel"])
+        trips = published_trips(session)
+        assert all(journey["event_title"] != work["title"] for journey in trips)
 
 
 @pytest.mark.parametrize("with_saved_place", [False, True])

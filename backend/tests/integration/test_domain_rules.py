@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import run_operation
-from tempo.db.models import ActivityRow, AuditEntry, PlaceAliasRow, StudyBlockRow, StudyTaskRow
+from tempo.db.models import ActivityRow, AuditEntry, PlaceAliasRow, PlanItemRow, StudyTaskRow
 from tempo.db.store import active_version, get_setting
 from tempo.planning.service import replan
 from tests.integration.test_operations import ctx, err, ok
@@ -117,14 +117,16 @@ def test_locking_and_unlocking_a_block_keeps_it(session: Session) -> None:
     version = active_version(session)
     assert version is not None
     block = session.scalars(
-        select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
+        select(PlanItemRow)
+        .where(PlanItemRow.kind == "study")
+        .where(PlanItemRow.version_id == version.id)
     ).first()
     assert block is not None
     ok(session, "set_lock", target_id=f"block:{block.id}", locked=True)
-    assert block.locked and block.schedule_version_id is None and block.state == "planned"
+    assert block.locked and block.state == "planned"
     ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)
-    assert session.get(StudyBlockRow, block.id) is not None
-    assert not block.locked and block.schedule_version_id == version.id
+    assert session.get(PlanItemRow, block.id) is not None
+    assert not block.locked and block.state == "planned"  # the same session, never deleted
 
 
 def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
@@ -154,7 +156,7 @@ def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
 def test_block_report_with_impossible_minutes_is_refused(session: Session) -> None:
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    block = session.scalars(select(StudyBlockRow)).first()
+    block = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")).first()
     assert block is not None
     assert "durée invalide" in err(session, "log_work", block_id=str(block.id), minutes=-5)
 
@@ -182,11 +184,11 @@ def test_flexible_activity_under_way_is_never_moved(session: Session) -> None:
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
-    assert row is not None and row.planned_start_at is not None
-    started = row.planned_start_at
+    assert row is not None and row.start_at is not None
+    started = row.start_at
     # Half-way through the session a re-plan must keep it exactly where it is.
     replan(session, FakeRouting(), started + timedelta(minutes=30), TZ, reason="t")
-    assert row.planned_start_at == started
+    assert row.start_at == started
 
 
 def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None:
@@ -260,8 +262,8 @@ def test_activity_hours_are_a_soft_preference(session: Session) -> None:
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
-    assert row is not None and row.planned_start_at is not None
-    assert 18 <= row.planned_start_at.astimezone(TZ).hour < 21
+    assert row is not None and row.start_at is not None
+    assert 18 <= row.start_at.astimezone(TZ).hour < 21
 
 
 def test_coach_mail_day_is_a_suggestion_within_its_week(session: Session) -> None:
@@ -306,8 +308,8 @@ def test_training_preferences_are_set_in_conversation_and_used(session: Session)
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
-    assert row is not None and row.planned_start_at is not None
-    start = row.planned_start_at.astimezone(TZ)
+    assert row is not None and row.start_at is not None
+    start = row.start_at.astimezone(TZ)
     assert (start.hour, start.minute) >= (8, 30)  # after sunrise (about 08:35)
     # Morning = the middle of the session before noon (C11).
     assert start + timedelta(minutes=30) < start.replace(hour=12, minute=0)

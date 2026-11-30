@@ -36,9 +36,9 @@ from tempo.const import (
 )
 from tempo.db.models import (
     ActivityRow,
+    PlanItemRow,
     RecurrenceExceptionRow,
     RecurrenceSeriesRow,
-    StudyBlockRow,
     StudyTaskRow,
     WorkLogRow,
 )
@@ -108,8 +108,8 @@ def close_task(session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo
     task.archived = True
     blocks = list(
         session.scalars(
-            select(StudyBlockRow).where(
-                StudyBlockRow.task_id == task.id, StudyBlockRow.state == "planned"
+            select(PlanItemRow).where(
+                PlanItemRow.task_id == task.id, PlanItemRow.state == "planned"
             )
         )
     )
@@ -171,7 +171,7 @@ def remaining_minutes(task: StudyTaskRow) -> int | None:
 
 
 def complete_block(
-    session: Session, block: StudyBlockRow, now: datetime, tz: ZoneInfo, minutes: int | None
+    session: Session, block: PlanItemRow, now: datetime, tz: ZoneInfo, minutes: int | None
 ) -> int:
     """A study block reported done (fully, or ``minutes`` of it): logged once per block."""
     length = int((block.end_at - block.start_at).total_seconds() // 60)

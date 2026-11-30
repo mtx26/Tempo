@@ -157,9 +157,7 @@ def test_confirm_api_and_planning_respects_order_and_recovery(
         version = replan(s, FakeRouting(), now, TZ, reason="coach plan")
         s.commit()
         assert version.state == "active", version.summary["issues"]
-    placed = sorted(
-        (r.sequence_index, r.planned_start_at) for r in rows(sessions) if r.planned_start_at
-    )
+    placed = sorted((r.sequence_index, r.start_at) for r in rows(sessions) if r.start_at)
     assert [i for i, _ in placed] == [0, 1, 2]
     days = [start.astimezone(TZ).date() for _, start in placed]
     assert days == [date(2026, 11, 25), date(2026, 11, 27), date(2026, 11, 29)]

@@ -4,7 +4,7 @@ Migrations live in ``tempo/db/alembic``; ``tests/integration`` asserts they matc
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
 from sqlalchemy import (
@@ -164,34 +164,98 @@ class WorkLogRow(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("study_task.id", ondelete="CASCADE"))
     block_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("study_block.id", ondelete="SET NULL")
+        ForeignKey("plan_item.id", ondelete="SET NULL")
     )
+    """The study session reported (``log_work``)."""
     minutes: Mapped[int]
     recorded_at: Mapped[datetime]
     note: Mapped[str] = mapped_column(Text, default="", server_default="")
     idempotency_key: Mapped[str | None] = mapped_column(String(200), unique=True)
 
 
-class StudyBlockRow(Base):
-    __tablename__ = "study_block"
-    __table_args__ = (CheckConstraint("end_at > start_at", name="positive_duration"),)
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("study_task.id", ondelete="CASCADE"))
-    schedule_version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedule_version.id"))
-    start_at: Mapped[datetime]
-    end_at: Mapped[datetime]
-    locked: Mapped[bool] = mapped_column(default=False, server_default="false")
-    state: Mapped[str] = mapped_column(String(20), default="planned", server_default="planned")
-    """planned, done, partial, missed, or cancelled (its task was completed: never notified)."""
-
-
 class ScheduleVersion(Base):
+    """One planning computation (the journal of the calculations): its outcome and diagnostics
+    in ``summary``. What it published is in ``plan_item``."""
+
     __tablename__ = "schedule_version"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     state: Mapped[str] = mapped_column(String(20), default="proposed")
     solver_status: Mapped[str] = mapped_column(String(20))
     summary: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+class PlanItemRow(Base):
+    """The published plan, one row per item, each with a stable identifier (§8):
+
+    - ``study``: a study session of ``task_id``; ``state`` planned, done, partial, missed or
+      cancelled (its task was completed: never notified); ``locked`` on the user's request. A
+      session keeps its row from one publication to the next (matched at publication); a past
+      session stays, whatever its state, until the retention purges it (``VERSION_RETENTION``
+      after its end, the former lifetime of its plan version).
+    - ``activity``: the start the plan chose for the flexible activity ``activity_id`` (one row
+      per activity); its status stays in ``activity``.
+    - ``travel``: a journey, identified by its ``anchor`` (what it serves: ``to:<event>``,
+      ``stay-in:<planned location>``, ``stay-out:<planned location>``, ``switch:<day>``,
+      ``home:<day>``); ``state`` is its routing status, ``journey`` the itinerary published and
+      ``observed`` what the worker last observed of it (the only part the worker writes).
+
+    ``version_id``: the computation that last published the row. A placement: what the next
+    computation compares with (its diff). A journey: the worker records an observation only if
+    the row was not published again meanwhile. A study session: read only by the downgrade of
+    revision 0014 (``study_block.schedule_version_id``); it can go once that downgrade is no
+    longer required."""
+
+    __tablename__ = "plan_item"
+    __table_args__ = (
+        CheckConstraint("kind IN ('study', 'activity', 'travel')", name="kind"),
+        CheckConstraint("(kind = 'study') = (task_id IS NOT NULL)", name="study_task"),
+        CheckConstraint("(kind = 'activity') = (activity_id IS NOT NULL)", name="activity_ref"),
+        CheckConstraint("kind = 'study' OR NOT locked", name="lock_only_study"),
+        CheckConstraint("(kind = 'activity') = (state IS NULL)", name="state"),
+        CheckConstraint("kind = 'travel' OR end_at > start_at", name="positive_duration"),
+        Index(
+            "ix_plan_item_activity",
+            "activity_id",
+            unique=True,
+            postgresql_where="kind = 'activity'",
+        ),
+        Index("ix_plan_item_anchor", "anchor", unique=True, postgresql_where="anchor IS NOT NULL"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(10))
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("study_task.id", ondelete="CASCADE")
+    )
+    activity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("activity.id", ondelete="CASCADE")
+    )
+    anchor: Mapped[str | None] = mapped_column(String(200))
+    start_at: Mapped[datetime]
+    end_at: Mapped[datetime]
+    state: Mapped[str | None] = mapped_column(String(20))
+    locked: Mapped[bool] = mapped_column(default=False, server_default="false")
+    origin_id: Mapped[str | None] = mapped_column(String(50))
+    destination_id: Mapped[str | None] = mapped_column(String(50))
+    journey: Mapped[dict[str, Any] | None]
+    observed: Mapped[dict[str, Any] | None]
+    version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("schedule_version.id", ondelete="SET NULL")
+    )
+
+    @property
+    def trip(self) -> dict[str, Any]:
+        """A journey as published, with the worker's latest observation (``observed``,
+        ``refresh_status``, ``refresh_attempt_at``)."""
+        return {
+            **(self.journey or {}),
+            **(self.observed or {}),
+            "start": self.start_at.isoformat(),
+            "end": self.end_at.isoformat(),
+            "origin": self.origin_id,
+            "destination": self.destination_id,
+            "status": self.state,
+        }
 
 
 class AuditEntry(Base):
@@ -343,7 +407,7 @@ class ActivityRow(Base):
 
     Category (``kind``), scheduling mode and lock are independent. Fixed activities occupy
     ``earliest_start_at`` .. ``latest_end_at``; flexible ones move inside that window and their
-    chosen start, ``planned_start_at``, belongs to the plan."""
+    chosen start belongs to the plan (``placement``)."""
 
     __tablename__ = "activity"
     __table_args__ = (
@@ -374,7 +438,6 @@ class ActivityRow(Base):
     """Races: exactly start + duration. Trainings: the window they may move in."""
     preferred_start_at: Mapped[datetime | None]
     place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
-    planned_start_at: Mapped[datetime | None]
     locked: Mapped[bool] = mapped_column(default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
@@ -409,11 +472,29 @@ class ActivityRow(Base):
     """Trainings: darkness only matters outdoors (default)."""
     rest_days: Mapped[int] = mapped_column(default=0, server_default="0")
     """Explicit recovery (coach or user): calendar days after the previous training."""
+    placement: Mapped[PlanItemRow | None] = relationship(
+        cascade="all, delete-orphan", lazy="selectin"
+    )
+    """Where the plan placed a flexible activity (``plan_item``), written by ``place``."""
 
     @property
     def start_at(self) -> datetime | None:
         """Imposed start (fixed) or the one chosen by the plan (flexible, None until placed)."""
-        return self.earliest_start_at if self.scheduling == "fixed" else self.planned_start_at
+        if self.scheduling == "fixed":
+            return self.earliest_start_at
+        return None if self.placement is None else self.placement.start_at
+
+    def place(self, start: datetime | None) -> None:
+        """The plan places this flexible activity at ``start`` (None: it leaves the plan): its
+        single placement row is moved, created or removed."""
+        if start is None or self.duration_minutes is None:
+            self.placement = None
+            return
+        end = start + timedelta(minutes=self.duration_minutes)
+        if self.placement is None:
+            self.placement = PlanItemRow(kind="activity", start_at=start, end_at=end)
+        else:
+            self.placement.start_at, self.placement.end_at = start, end
 
 
 class RecurrenceSeriesRow(Base):

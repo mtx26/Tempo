@@ -38,12 +38,12 @@ from tempo.db.models import (
     PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
+    PlanItemRow,
     PlannedLocationRow,
     ProposalRow,
     ReplanStateRow,
     ScheduleVersion,
     SettingRow,
-    StudyBlockRow,
     TemporaryAccessRow,
 )
 from tempo.domain.models import EventStatus
@@ -294,7 +294,7 @@ def proposal_revision(session: Session, details: dict[str, Any]) -> str | None:
         return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
     parts: list[str] = []
     if "block_id" in details:
-        block = session.get(StudyBlockRow, uuid.UUID(details["block_id"]))
+        block = session.get(PlanItemRow, uuid.UUID(details["block_id"]))
         parts.append(
             "-"
             if block is None
@@ -302,11 +302,12 @@ def proposal_revision(session: Session, details: dict[str, Any]) -> str | None:
         )
     if "activity_id" in details:
         act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
+        placed = None if act is None or act.placement is None else act.placement.start_at
         parts.append(
             "-"
             if act is None
             else f"{act.status}|{act.locked}|{act.earliest_start_at}|{act.latest_end_at}|"
-            f"{act.duration_minutes}|{act.planned_start_at if act.locked else ''}"
+            f"{act.duration_minutes}|{placed if act.locked else ''}"
         )
     return digest("#".join(parts)) if parts else None
 
@@ -358,7 +359,12 @@ def declared_stays(session: Session, directory: PlaceDirectory, tz: ZoneInfo) ->
     time."""
     places = {place.id: place for place in directory.places}  # a planned place is kept
     return [
-        DeclaredStay(places[row.place_id], row.start_at.astimezone(tz), row.end_at.astimezone(tz))
+        DeclaredStay(
+            places[row.place_id],
+            row.start_at.astimezone(tz),
+            row.end_at.astimezone(tz),
+            str(row.id),
+        )
         for row in session.scalars(select(PlannedLocationRow).order_by(PlannedLocationRow.start_at))
     ]
 

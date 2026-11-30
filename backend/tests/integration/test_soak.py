@@ -34,8 +34,8 @@ from tempo.db.models import (
     PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
+    PlanItemRow,
     ScheduleVersion,
-    StudyBlockRow,
 )
 from tempo.db.store import active_version, set_setting
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
@@ -247,12 +247,14 @@ def test_worker_week_of_autonomous_operation(
         assert moved.start_at.astimezone(TZ).hour == 14
         classes = [(e.start_at, e.end_at) for e in s.scalars(select(FixedEventRow))]
         for block in s.scalars(
-            select(StudyBlockRow).where(StudyBlockRow.schedule_version_id == version.id)
+            select(PlanItemRow)
+            .where(PlanItemRow.kind == "study")
+            .where(PlanItemRow.version_id == version.id)
         ):
             assert all(block.end_at <= a or block.start_at >= b for a, b in classes)
 
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        assert training.planned_start_at is not None or training.latest_end_at < Clock.now
+        assert training.start_at is not None or training.latest_end_at < Clock.now
 
         assert (s.scalar(select(func.count()).select_from(NotificationRow)) or 0) < 150
         assert (s.scalar(select(func.count()).select_from(ScheduleVersion)) or 0) < 120

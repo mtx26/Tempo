@@ -68,6 +68,8 @@ class DeclaredStay:
     place: Place
     start: datetime
     end: datetime
+    ref: str = ""
+    """Identifier of the planned location (the identity of the journeys it brings)."""
 
     def __post_init__(self) -> None:
         if utc(self.end, "end") <= utc(self.start, "start"):

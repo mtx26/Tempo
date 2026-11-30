@@ -191,12 +191,12 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                 session.commit()
             items = await client.schedule(start, start + timedelta(days=1))
             (back,) = [i for i in items if i["type"] == "travel"]
-            assert datetime.fromisoformat(back["start"]) == return_at
-            assert back["start"] == back["departure"] == back["legs"][0]["start"]
+            times = (back["start"], back["departure"], back["legs"][0]["start"])
+            assert {datetime.fromisoformat(t) for t in times} == {return_at}
             assert datetime.fromisoformat(back["end"]) == return_at + timedelta(minutes=30)
             next_departure = (await client.summary())["next_departure"]
-            assert next_departure["start"] == next_departure["departure"]
-            assert datetime.fromisoformat(next_departure["departure"]) == outbound_at
+            departure = (next_departure["start"], next_departure["departure"])
+            assert {datetime.fromisoformat(t) for t in departure} == {outbound_at}
 
             # Conversation without Gemini: the error is reported, nothing changes.
             question = await client.conversation("combien d'heures d'étude il me reste ?", "c1")
