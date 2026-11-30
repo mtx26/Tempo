@@ -4,6 +4,8 @@ be tested against a real PostgreSQL without the scheduling loop.
 - ``ics_sync``: download the university feed (URL is a secret, never stored), parse window +
   margin, reconcile, notify near-term changes and request a re-plan when anything changed.
   Protected commitments are never moved here: the re-plan turns conflicts into proposals.
+- ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
+  round, ``planning.profiles``).
 - ``replan``: run the planning pipeline when requested, nightly, or when the plan is stale.
 - ``departure_check``: re-check the next outbound trip from the phone's CURRENT position with live
   routing and notify the user when they must leave now / earlier, are at risk or late.
@@ -19,13 +21,16 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx2
+from psycopg.errors import ForeignKeyViolation
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.ai.llm import Interpreter
@@ -49,6 +54,7 @@ from tempo.const import (
     REPLAN_RETRY_AFTER,
     RETENTION_HOUR,
     STALE_PLAN_AFTER,
+    TICK_SECONDS,
     TRAVEL_REFRESH_FAR,
     TRAVEL_REFRESH_HORIZON,
     TRAVEL_REFRESH_NEAR,
@@ -81,13 +87,15 @@ from tempo.db.store import (
     set_setting,
 )
 from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
+from tempo.planning import profiles
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
 from tempo.sync.training_mail import MailSource, import_messages
 from tempo.transport.departure import DepartureStatus, check_departure
-from tempo.transport.itinerary import journey_payload
+from tempo.transport.itinerary import journey_payload, search
 from tempo.transport.location import LocatedEvent
+from tempo.transport.motis import ServedTimetable
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
 
@@ -363,6 +371,75 @@ def replan_job(
             )
         record_run(session, "replan", started, error)
         return reason
+
+
+# --- travel profiles ---
+
+PROFILES_JOB = "travel_profiles"
+
+
+def travel_profiles_due(sessions: Sessions, now: datetime) -> bool:
+    """After a failed round, the next one waits like an automatic re-plan (MOTIS outage)."""
+    with sessions() as session:
+        run = session.get(JobRunRow, PROFILES_JOB)
+    return (
+        run is None
+        or run.last_status != "error"
+        or run.last_finished_at is None
+        or now - run.last_finished_at >= REPLAN_RETRY_AFTER
+    )
+
+
+def travel_profile_job(
+    sessions: Sessions,
+    routing: RoutingProvider,
+    served: Callable[[], ServedTimetable],
+    now: datetime,
+    tz: ZoneInfo,
+    *,
+    budget: float = TICK_SECONDS,
+) -> dict[str, int]:
+    """Keep only the travel profiles of the timetable MOTIS serves, then complete them,
+    nearest dates first, for at most one tick (``budget`` seconds; the other jobs and the
+    heartbeat keep their pace). Each profile commits on its own and MOTIS is queried outside any
+    transaction. A failed search skips its pair for this round and fails the job; a place
+    deleted meanwhile drops its profile. When the served timetable is unknown, nothing is
+    deleted."""
+    started = monotonic()
+    timetable = served()
+    with sessions.begin() as session:
+        access = access_routing(session, routing)
+        needed = profiles.wanted(session, access, now, tz, timetable.last_day)
+        removed = profiles.prune(session, timetable.version, needed)
+        todo = profiles.missing(session, timetable.version, needed)
+    built, first_error = 0, ""
+    failed, gone = set[tuple[str, str]](), set[tuple[str, str]]()
+    for item in todo:
+        if monotonic() - started >= budget:
+            break
+        pair = (item.origin.id, item.destination.id)
+        if pair in failed or pair in gone:
+            continue
+        try:
+            answers = search(access, item.query)
+        except RoutingUnavailableError as exc:
+            failed.add(pair)
+            first_error = first_error or f"{item.day}: {exc}"
+            continue
+        try:
+            with sessions.begin() as session:
+                profiles.store(session, timetable.version, item, answers, now)
+        except IntegrityError as exc:
+            if not isinstance(exc.orig, ForeignKeyViolation):
+                raise
+            gone.add(pair)  # one of the places was deleted meanwhile: its profiles go with it
+            continue
+        built += 1
+    if failed:
+        raise RoutingUnavailableError(
+            f"travel profiles of {len(failed)} pair(s) not searched, first on {first_error}"
+        )
+    return {"built": built, "missing": len(todo) - built, "removed": removed}
 
 
 # --- departure check ---

@@ -24,6 +24,7 @@ from tempo.sync.training_mail import ImapSource, MailSource
 from tempo.transport.motis import MotisClient
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, RoutingUnavailableError
 from tempo.worker.jobs import (
+    PROFILES_JOB,
     conversation_retention_job,
     departure_job,
     fetch_ics,
@@ -36,6 +37,8 @@ from tempo.worker.jobs import (
     run_job,
     series_job,
     training_mail_job,
+    travel_profile_job,
+    travel_profiles_due,
 )
 
 logger = logging.getLogger("tempo.worker")
@@ -127,6 +130,14 @@ def tick(
             sessions,
             "training_mail",
             lambda: training_mail_job(sessions, mail, now, tz, interpreter),
+        )
+    if isinstance(routing, MotisClient):
+        # Last: building profiles never delays the other jobs; the next re-plan reads them.
+        run_job(
+            sessions,
+            PROFILES_JOB,
+            lambda: travel_profile_job(sessions, routing, routing.timetable, now, tz),
+            due=lambda: travel_profiles_due(sessions, now),
         )
 
 

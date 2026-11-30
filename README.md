@@ -320,6 +320,16 @@ Exploitation :
   démarrage du candidat sur un port de boucle locale, le jeu d'arrêts attendu et un trajet de
   référence. Le graphe précédent reste disponible dans le volume `routing-data` pour une
   restauration. Le journal `import-<version>.log` contient la cause d'un échec.
+- Profils de trajet (job `travel_profiles` du worker, table `travel_profile`) : le worker lit la
+  version du graphe servi sur `GET /metrics` de MOTIS. En fin de tour, après la
+  replanification, les rappels et le contrôle de départ, il complète les profils de l'horizon
+  qui manquent. Il y consacre au plus 30 s par tour (`TICK_SECONDS`), et la replanification
+  suivante lit ce qui est prêt. Après un nouvel import, les profils de l'ancienne version sont
+  supprimés au tour suivant et reconstruits pour la nouvelle ; une paire absente est routée en
+  direct. Quand MOTIS ne répond pas, rien n'est supprimé : `job_run` indique
+  `RoutingUnavailableError` et le tour suivant attend 15 min. La table est un cache : la vider
+  (`TRUNCATE travel_profile`) fait tout reconstruire, et la descente de schéma sous 0015 la
+  supprime.
 - Santé : health checks `api` et `rt-relay` ; table `job_run` (exposée par `get_sources_status`
   et les capteurs HA).
 - Sauvegarde quotidienne (14 jours) dans le volume `backups` ; la copier hors du nœud.

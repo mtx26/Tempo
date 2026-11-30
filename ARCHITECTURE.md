@@ -173,11 +173,11 @@ supplémentaire.
 | `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle) et exceptions. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
-| `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues. |
+| `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues, profils de trajet (`profiles.py` : lieux utilisés par jour, contexte, versions, lecture, §7). |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
-| `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
+| `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`), programme du coach `.docx` (`coach_plan.py`, `coach_import.py`), IMAP restreint (`training_mail.py`). |
-| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, replanification, rappels, contrôle de départ, e-mails, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
+| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ, e-mails, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
 | `../tempo-homeassistant` | Intégration HACS `custom_components/tempo` (dépôt séparé). |
 
 ## 4. Conversation et contrat d'opérations
@@ -909,6 +909,61 @@ temps est bloqué au plus pour la durée de trajet maximale. Aucune durée de tr
 inventée. Un trajet non confirmé empêche le statut `complete`. Une exécution de planification
 partage un cache : une requête identique n'atteint MOTIS qu'une fois.
 
+**Profils de trajet** (table `travel_profile`, `planning/profiles.py`, construits par le worker ;
+le moteur ne les lit pas encore, étape 6 de la refonte E) :
+- **Contenu.** Pour chaque date de l'horizon de planification et chaque paire ordonnée de
+  lieux utilisés ce jour-là, une seule recherche de toute la plage : tous les départs de la
+  journée locale, arrivées jusqu'au trajet maximal après minuit, horaire théorique
+  (`realtimeMode=OFF`). Elle passe par `itinerary.search` et `AccessRouting` : une requête
+  par régime d'accès, comme toute recherche. Les réponses sont gardées porte à porte (étapes
+  `ACCESS` comprises) avec `journey_payload(complete=True)`. Chaque étape garde mode, ligne,
+  direction, opérateur, course et arrêts MOTIS, noms, heures, quais, origine des horaires et arrêts
+  intermédiaires ; chaque trajet garde son nombre de correspondances et son identifiant d'itinéraire,
+  rafraîchissable par `refresh-itinerary`. Un trajet relu (`journey_from_payload`) se publie
+  comme le trajet d'une recherche directe du même horaire (test). Le reste est recalculé à la
+  publication (marges de correspondance, avertissements, fraîcheur et statut des horaires) ou
+  égal à un champ gardé sur l'horaire théorique (heures et quais prévus ; ni temps réel, ni
+  étape supprimée, ni arrêt supprimé, mesuré sur 3 306 étapes). Les avis de service, le temps
+  réel et la position GPS ne sont jamais stockés.
+- **Lieux utilisés un jour donné** : la ou les résidences de l'alternance (les deux un jour de
+  changement, quelle que soit l'heure), les lieux prévus qui couvrent une partie du jour, les
+  lieux des cours suivis (alias résolu) et des activités actives avec trajet (lieu connu, ni
+  à distance ni sur la journée, durée connue) dont la fenêtre rencontre le jour. Une activité
+  fixe a pour fenêtre son occurrence, une activité flexible peut être placée n'importe quel jour
+  de sa fenêtre. Pas de paire depuis le dernier lieu de la veille : un trajet qui en part est
+  routé en direct.
+- **Lecture** (`profile`, `TravelProfile.trips`, `TravelProfile.reserve`) : la même acceptation
+  et le même classement que `find_trips` (`Answer.acceptable`) : bornes de la requête, trajet
+  direct placé dans ces bornes, critères, règles strictes filtrées, moins de règles souples
+  manquées, puis l'objectif. Les préférences de transport sont évaluées à la lecture : en
+  changer ne demande aucune requête. `reserve(T)` donne le trajet que le routage prend pour
+  arriver avant T, départ au plus tard dans la fenêtre du trajet maximal. Une lecture se fait
+  dans la journée du profil. Une absence de profil n'est jamais une erreur : le trajet est
+  routé en direct.
+- **Clé et invalidation.** La clé comprend la version du graphe servi (`feed_version`), les deux
+  lieux (clés étrangères supprimées en cascade), la date et `context_hash`. Ce dernier condense
+  l'identité de routage des deux lieux (coordonnées, arrêt MOTIS), les régimes d'accès du jour
+  (accès par défaut et temporaires, durée, point d'accès) et le trajet porte-à-porte maximal.
+  Une modification de lieu, d'arrêt ou d'accès invalide les paires de ce lieu. Un accès
+  temporaire invalide seulement les dates qu'il touche, et un nouveau trajet maximal, tout le
+  contexte. Une nouvelle date de l'horizon s'ajoute. Les dates passées, les paires inutilisées
+  et les contextes changés sont supprimés. Un profil invalidé est absent, jamais faux : la
+  lecture recalcule `context_hash`.
+- **Version servie.** Le worker n'a pas accès au volume de `READY`, et un nouveau `READY` n'est
+  servi qu'après un import réussi. La version est donc lue chez MOTIS : condensé des jauges
+  `nigiri_timetable_*` de `/metrics` (premier et dernier jour, lieux, courses, courses × jours
+  par jeu de données). MOTIS v2.11.4 les calcule une fois depuis l'horaire statique chargé
+  (`src/endpoints/metrics.cc`) : elles ne changent ni avec le temps réel ni au redémarrage, mais
+  à chaque import (`first_day: TODAY`). Les dates après le dernier jour servi ne sont pas
+  construites. Limite : un nouvel import le même jour, avec seulement un nouvel OpenStreetMap,
+  garde la même version.
+- **Versions.** Seule la version servie est gardée. Quand MOTIS répond à `/metrics`, chaque
+  tour du job supprime d'abord les lignes de toute autre version, puis complète la version
+  servie. Après un nouvel import, les paires pas encore reconstruites sont absentes, donc
+  routées en direct. Quand MOTIS ne répond pas, rien n'est supprimé et les profils restent
+  lisibles : c'est l'horaire théorique en cache de la décision E (trajets non confirmés). La
+  lecture n'interroge jamais MOTIS, et la table ne garde jamais deux versions.
+
 ## 8. Planification
 
 ### D10 — Replanification
@@ -939,7 +994,22 @@ activités flexibles à partir de leurs horaires et contraintes. Le routage priv
 une alternative compatible avec les séances déjà placées. Les corrections s'appuient sur
 les liaisons en conflit et les réservations déjà corrigées sont actualisées à partir du
 nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
-protège le planning jusqu'à une nouvelle recherche.
+protège le planning jusqu'à une nouvelle recherche. Les profils de trajet (§7) existent déjà
+pour les dates de l'horizon, mais ce pipeline route encore chaque trajet en direct ; le
+planificateur de l'étape 6 les lira (`profile`, `TravelProfile.trips`,
+`TravelProfile.reserve`). Domaine d'une lecture de profil :
+- `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
+  transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
+  pendant la recherche, et le profil a été cherché sans eux.
+- Il ne contient aucun temps réel : horaire théorique seulement.
+- Une fenêtre se limite à la journée du profil : départs de la journée locale, arrivées
+  jusqu'au trajet maximal après minuit.
+- L'étape 6 route en direct toute requête hors de ce domaine : critère MOTIS, temps réel,
+  fenêtre à cheval sur deux jours, origine GPS ou paire sans profil.
+
+Un changement du format stocké ou des paramètres de la recherche des profils (fenêtre, mode
+théorique, critères transmis à MOTIS) impose de vider `travel_profile` dans la migration qui
+l'accompagne : ni la version servie ni `context_hash` ne les couvrent.
 
 La demande de recalcul porte une révision (`replan_state.revision`, nouvelle à chaque
 demande). Le service acquitte la révision lue avec les entrées dans la transaction qui publie
@@ -1199,6 +1269,7 @@ flowchart TD
  J --> CHECK[Contrôle de départ toutes les 2 min]
  J --> REM[Rappels arrivés à échéance]
  J --> RET[Rétention quotidienne]
+ J --> PRO[Profils de trajet du graphe servi, en fin de tour]
  CHECK --> STATUS{Encore faisable ?}
  STATUS -->|Oui| KEEP[Rappels de départ 60 et 15 min, configurables]
  STATUS -->|Non| ALERT[Partir plus tôt, en retard, impossible]
@@ -1229,6 +1300,20 @@ flowchart TD
   panne de routage : une notification par jour). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
   au prochain relevé. La proposition se décide dans la conversation.
+- Profils de trajet (`travel_profiles`, §7), quand MOTIS est configuré : dernier job de chaque
+  tour, après la replanification, les rappels, le contrôle de départ et les rétentions. La
+  construction ne retarde donc jamais ces jobs, et la replanification lit au tour suivant les
+  profils terminés. Le job lit la version servie, supprime les lignes d'une autre version et
+  ce qui ne correspond plus, puis complète ce qui manque, dates les plus proches d'abord. Il
+  ne lance plus de recherche après un tour du worker (`TICK_SECONDS`) : le tour suivant
+  commence au plus une recherche et une pause plus tard, et la construction s'y poursuit.
+  Chaque profil est validé seul et MOTIS est interrogé hors transaction. Un lieu supprimé
+  pendant le tour (clé étrangère violée, seule erreur d'intégrité interceptée) fait seulement
+  abandonner sa paire pour le tour. Une recherche en échec écarte sa
+  paire pour le tour, les autres continuent. Le job est alors en erreur
+  (`RoutingUnavailableError`, sans nom de lieu) et le tour suivant attend
+  `REPLAN_RETRY_AFTER`, compté depuis l'heure du tour, comme une replanification automatique.
+  Une panne ne supprime rien.
 - Aucun job ne dépend du LLM ; l'import d'e-mails par LLM (texte libre) passe par une
   proposition à approuver.
 - Le worker et les écrivains des entrées du planning prennent le verrou consultatif avant
@@ -1288,7 +1373,8 @@ flowchart TD
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
   règles en heure locale (sûr aux changements d'heure). Mise à jour des données de routage
   chaque nuit (02:30 UTC) sur le nœud qui porte MOTIS (volume local partagé, contrainte de
-  placement `node.role == manager`).
+  placement `node.role == manager`). Elle a lieu après la replanification de 03:00 locale :
+  les profils de trajet du nouveau graphe servent aux recalculs suivants (§12).
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
   proportionnelle), séries matérialisées sur 60 jours, solveur limité à 10 s.
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
@@ -1848,6 +1934,100 @@ autorisation de déploiement Swarm.
 - Le planificateur actuel garde son fonctionnement ; seules la publication, la lecture du plan
   et l'identité des trajets changent. `key_of` (rattachement d'une séance à la période d'un
   objectif récurrent) reste : la période se déduit de la tâche et du début de la séance.
+
+### Refonte E, étape 4 : profils de trajet (30/11/2026)
+
+- Table `travel_profile` (migration `0015`, nouvelle table seulement), job `travel_profiles`
+  et lecture `planning.profiles.profile` (§7, §8, §10). Étape additive : le planificateur
+  actuel ne lit pas encore les profils.
+- Code partagé : `find_trips` est découpé en `search` (requêtes MOTIS, une par régime d'accès)
+  et en choix. Le choix est `Answer.acceptable` puis le classement, appliqués aussi aux profils
+  lus. `test_itinerary`, `test_access`, `test_travel`, `test_engine` et les tests de régression
+  du transport sont inchangés et passent. Un microbanc de `find_trips` donne le même temps
+  avant et après le découpage : 323 et 331 µs.
+- Corrections après revue indépendante :
+  - Une seule version stockée, celle que MOTIS sert. L'ancienne est supprimée au premier tour
+    qui connaît la nouvelle. Une panne ne supprime rien et les profils restent lisibles
+    (§7).
+  - Un lieu supprimé pendant un tour fait abandonner ses profils, sans erreur ni nom de lieu
+    dans `job_run` ou le journal.
+  - Le job passe en fin de tour : le contrôle de départ et les rappels ne l'attendent plus
+    (§10).
+  - L'attente après un échec se compte depuis l'heure du tour.
+  - Format stocké réduit (§7).
+- Vérifié :
+  - `test_travel_profile.py`, sans base. Un profil d'une journée choisit exactement ce que
+    choisit une recherche directe du même horaire simulé : 51 requêtes, trois objectifs, une
+    ou deux bornes, préférences souples et strictes, accès par défaut et accès temporaire en
+    milieu de journée. La réserve suit l'ordre du routage. Le trajet à pied est placé par la
+    requête de lecture. Un trajet relu se publie comme le trajet d'origine.
+  - `test_travel_profiles.py`, PostgreSQL réel. Construction : une recherche par paire et
+    par date utile, puis rien au tour suivant. Invalidation, un cas par test : coordonnées,
+    arrêt MOTIS, accès d'un lieu, accès temporaire d'une date, trajet maximal, nouvelle date,
+    lieu supprimé. Lecture avec préférences. Nouvel horaire servi : l'ancien est supprimé
+    d'entrée, les paires encore absentes ne sont pas lues. Version illisible : rien n'est
+    supprimé et le profil reste lisible. Recherche en échec : les profils déjà construits
+    restent, le job est en erreur sans nom de lieu, et l'attente suit l'heure du tour. Lieu
+    supprimé par une autre transaction pendant le tour. Tour réel du worker avec un client
+    MOTIS simulé : profils en dernier, après replanification, rappels, contrôle de départ
+    et rétentions.
+  - Migration : `test_migration_data.py` (entrée 0015, profils construits et lus sur la base
+    représentative migrée, aller-retour identique), `python -m tempo.db upgrade`,
+    `downgrade 0013`, `upgrade`.
+  - MOTIS réel Bruxelles (`test_motis_live.py`). Le profil d'un jour relu depuis son JSON
+    donne, pour 5 bornes et deux objectifs, le même départ, la même arrivée et le même nombre
+    de correspondances qu'une recherche directe. L'itinéraire direct, avec son identifiant,
+    figure parmi les trajets du profil.
+    Hors suite, avec le format initial, 35 bornes de 06:00 à 23:00 et deux objectifs le 02/12 :
+    meilleur trajet identique dans 269 cas sur 280 à Bruxelles (4 paires) et 207 sur 210 sur
+    le graphe national (3 paires, dont Louvain–ULB). Les 14 autres sont des égalités du
+    classement : même départ, même arrivée, mêmes correspondances, autres lignes. Aucun cas
+    ne diffère par l'heure ou les correspondances. Les identifiants d'itinéraire sont
+    identiques avec et sans temps réel.
+- Construction mesurée sur MOTIS national avec le format initial (graphe du 27/11, jusqu'au
+  27/01/2027), PostgreSQL local, 10 lieux publics du banc de conception. La semaine fictive
+  comprend deux résidences en alternance hebdomadaire, des cours à l'ULB et à la VUB, trois
+  entraînements flexibles, deux activités fixes et un séjour d'un week-end.
+
+  | Horizon | Profils (requêtes) | Construction (tours, sans pause) | Avec les pauses du worker | Requête p50 / p95 / max | Stockage (format initial) |
+  |---|---:|---:|---:|---:|---:|
+  | 14 jours (défaut) | 76 | 326 s en 10 tours | ≈ 10 min | 3,5 / 8,7 / 10,0 s | 24,2 Mio (312 Kio par profil, 269 itinéraires) |
+  | 42 jours (maximum) | 212 | 779 s en 24 tours | ≈ 25 min | 2,6 / 9,8 / 24,9 s | 44,4 Mio (206 Kio par profil, 164 itinéraires) |
+
+  Un tour a duré de 30 à 42 s : le budget d'un tour, plus la dernière recherche commencée.
+  Après le 21/12, sans STIB, un profil compte moins d'itinéraires. `/metrics` répond en 69 à
+  104 ms. Le format initial faisait 0,8 à 1,2 Mio de JSON par profil, compressé 4 fois par
+  PostgreSQL (pglz).
+- Format réduit et lecture d'un recalcul entier, mesurés sans MOTIS et sans le graphe national
+  (mémoire disponible). Les profils sont générés depuis les réponses MOTIS d'une journée
+  enregistrées par le banc de conception : départs, arrivées et correspondances réels de 90
+  paires et trois types de jour. Les étapes sont synthétisées avec la forme mesurée sur des
+  réponses réelles : 4,7 étapes par itinéraire, arrêts intermédiaires, identifiants
+  d'itinéraire de 660 caractères. Le scénario compte 76 puis 212 profils de 292 itinéraires.
+  - Format : 0,82 Mio de JSON par profil, contre 1,39 Mio au format initial (−41 %). Une fois
+    compressé, 310 Kio, contre 388 Kio (−20 %). Les identifiants synthétiques sont aléatoires
+    et ne se compressent pas : ils pèsent environ 190 Kio par profil.
+  - Lecture de tous les profils en une requête, puis reconstruction des trajets :
+
+    | Profils | Requête et JSON | Trajets | Mémoire gardée | Pic du processus |
+    |---:|---:|---:|---:|---:|
+    | 76 | 1,9 à 2,7 s | 1,3 à 3,2 s | 212 Mio | 307 Mio |
+    | 212 | 5,1 à 11,1 s | 5,4 à 9,7 s | 573 Mio | 692 Mio |
+
+    Les écarts viennent de la charge de la machine, l'étape 5 tournant en parallèle. Tout
+    reconstruire coûte environ 2,7 Mio et 25 à 45 ms par profil. L'étape 6 doit le mesurer
+    avant de choisir de tout charger en une fois.
+- Écarts et limites :
+  - La mise à jour des données de routage tourne à 02:30 UTC, soit 03:30 l'hiver et 04:30
+    l'été : après la replanification nocturne de 03:00 locale. La replanification lit les
+    profils au tour qui suit leur construction. La chaîne nocturne « mise à jour, puis
+    profils, puis replanification » demande d'avancer la mise à jour (`deploy/stack.yml`).
+    Décision non prise.
+  - Le flux STIB s'arrête au 20/12/2026 (dernier jour servi : 21/12). Au-delà, les profils
+    n'ont aucun trajet STIB. Rien n'est compensé.
+  - Un nouvel import le même jour, avec seulement un nouvel OpenStreetMap, garde la version
+    (§7).
+  - Après un nouvel import, les paires pas encore reconstruites sont routées en direct.
 
 ## 13. Décisions techniques conservées
 

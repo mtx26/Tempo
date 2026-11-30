@@ -5,9 +5,10 @@ against a REAL MOTIS v2.11.4 (Brussels and nationwide data, recorded fixtures, l
 transport or format problem raises ``RoutingUnavailableError`` — never partial data.
 """
 
+import hashlib
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,6 +31,10 @@ PLAN_PATH = "/api/v6/plan"
 REFRESH_PATH = "/api/v6/refresh-itinerary"
 GEOCODE_PATH = "/api/v1/geocode"
 HEALTH_PATH = "/api/v1/health"
+METRICS_PATH = "/metrics"
+TIMETABLE_METRICS = "nigiri_timetable_"
+"""Gauges MOTIS v2.11.4 computes once from the loaded static timetable, per dataset
+(``src/endpoints/metrics.cc``): first and last day, locations, trips, transports x days."""
 MAX_ADDRESS_MATCHES = 5
 MAX_SEARCH_WINDOW = timedelta(minutes=5759)
 """MOTIS rejects a ``searchWindow`` of ``plan_max_search_window_minutes`` (5760) or more."""
@@ -44,6 +49,16 @@ class AddressMatch:
     coordinates: Coordinates
     kind: str
     """ADDRESS, PLACE or STOP."""
+
+
+@dataclass(frozen=True, slots=True)
+class ServedTimetable:
+    """The static timetable MOTIS serves now."""
+
+    version: str
+    """Digest of its timetable gauges: changes with every imported graph."""
+    last_day: date
+    """Last service day of its datasets (UTC): later days cannot be routed."""
 
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -243,7 +258,7 @@ class MotisClient:
             "toPlace": request.destination.stop_id or request.destination.as_motis(),
             "arriveBy": str(request.arrive_by).lower(),
             "detailedLegs": "false",
-            "realtimeMode": "REALTIME",
+            "realtimeMode": "REALTIME" if request.realtime else "OFF",
             "time": utc(request.time, "query time").strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         # PONG may stop at its first empty look-ahead, before covering the window. RAPTOR with
@@ -299,6 +314,30 @@ class MotisClient:
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
             raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
         return page
+
+    def timetable(self) -> ServedTimetable:
+        """Identity of the graph being served, read from its timetable gauges: the import
+        marker of the routing service is not visible from here, and a new ``READY`` is not
+        served before its import succeeded."""
+        response = self._call(METRICS_PATH, {})
+        if response.status_code != 200:
+            raise RoutingUnavailableError(f"MOTIS metrics returned HTTP {response.status_code}")
+        gauges = sorted(
+            line.strip()
+            for line in response.text.splitlines()
+            if line.startswith(TIMETABLE_METRICS)
+        )
+        try:
+            last = max(
+                float(line.rpartition(" ")[2])
+                for line in gauges
+                if line.startswith(f"{TIMETABLE_METRICS}last_day_timestamp_seconds")
+            )
+            last_day = datetime.fromtimestamp(last, UTC).date()
+        except (ValueError, OverflowError, OSError) as exc:
+            raise RoutingUnavailableError("MOTIS reports no timetable") from exc
+        version = hashlib.sha256("\n".join(gauges).encode()).hexdigest()[:24]
+        return ServedTimetable(version, last_day)
 
     def refresh_itinerary(self, itinerary_id: str) -> Journey:
         response = self._call(REFRESH_PATH, {"itineraryId": itinerary_id, "detailedLegs": "false"})

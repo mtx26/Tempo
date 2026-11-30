@@ -359,6 +359,30 @@ class TemporaryAccessRow(Base):
     end_at: Mapped[datetime]
 
 
+class TravelProfileRow(Base):
+    """Every journey of one day between two places: the answers of one whole-day MOTIS search
+    on the static timetable of ``feed_version`` (``itinerary.answer_payload``), never real time
+    nor a GPS position. ``context_hash`` digests the rest of what they depend on: routing
+    identity of both places, access regimes of that day, door-to-door limit
+    (``planning.profiles``). Goes with either place."""
+
+    __tablename__ = "travel_profile"
+    feed_version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    """Timetable MOTIS served (``motis.ServedTimetable.version``)."""
+    origin_place_id: Mapped[str] = mapped_column(
+        ForeignKey("place.id", ondelete="CASCADE"), primary_key=True
+    )
+    destination_place_id: Mapped[str] = mapped_column(
+        ForeignKey("place.id", ondelete="CASCADE"), primary_key=True
+    )
+    service_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    """Local day of the departures."""
+    context_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    journeys: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    """One search answer per access regime of the day."""
+    computed_at: Mapped[datetime]
+
+
 class AvailabilityRow(Base):
     """Weekly window in which study is allowed (local wall-clock time). Time only: the user
     studies wherever they are (residence, university, a stay elsewhere)."""

@@ -169,6 +169,8 @@ class PlanRequest:
     starts at that stop, without a first mile; the access leg itself is added by Tempo."""
     destination_access: bool = False
     """The same for ``destination``: transit ends at its stop, without a last mile."""
+    realtime: bool = True
+    """False: route on the static timetable, without live data."""
 
 
 @dataclass(frozen=True, slots=True)

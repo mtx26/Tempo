@@ -121,6 +121,13 @@ class Alternation:
             return None
         return index - 1 if utc(at) < utc(moment) else index
 
+    def residences_on(self, day: date) -> tuple[Place, ...]:
+        """Residences the user is based at during ``day``: both on a change day, whatever the
+        moment of the change."""
+        index = (day - self.first_day).days // self.period_days
+        indices = (index - 1, index) if day == self.change_day(index) else (index,)
+        return tuple(dict.fromkeys(self.residences[i % len(self.residences)] for i in indices))
+
     def residence_at(self, at: datetime) -> Place | None:
         if len(self.residences) == 1:
             return self.residences[0]  # one residence: no change ever

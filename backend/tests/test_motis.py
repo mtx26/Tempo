@@ -358,3 +358,56 @@ def test_geocode_errors_are_routing_unavailable() -> None:
 
     with pytest.raises(RoutingUnavailableError, match="404"):
         client(disabled).geocode("x y z")
+
+
+def test_a_static_request_asks_motis_for_the_timetable_without_real_time() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return ok(request)
+
+    motis = client(handler)
+    motis.plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    motis.plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True, realtime=False))
+    assert [r.url.params["realtimeMode"] for r in seen] == ["REALTIME", "OFF"]
+
+
+METRICS = """# TYPE nigiri_timetable_first_day_timestamp_seconds gauge
+nigiri_timetable_first_day_timestamp_seconds{tag="stib"} 1795737600
+nigiri_timetable_first_day_timestamp_seconds{tag="sncb"} 1795737600
+nigiri_timetable_last_day_timestamp_seconds{tag="stib"} 1797897599
+nigiri_timetable_last_day_timestamp_seconds{tag="sncb"} 1798502399
+nigiri_timetable_trips_count{tag="stib"} 68791
+nigiri_timetable_trips_count{tag="sncb"} 44897
+current_trips_running_scheduled_count{agency_id="STIB/MIVB",tag="stib"} 443
+nigiri_last_update{feed="rt"} 1796016237
+"""
+
+
+def test_the_served_timetable_is_identified_by_its_static_gauges() -> None:
+    """Recorded from MOTIS v2.11.4 (Brussels): the counters of running trips and real time
+    change all the time and never change the version; the timetable gauges do."""
+    seen: list[httpx2.Request] = []
+
+    def handler(text: str) -> Any:
+        def answer(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return httpx2.Response(200, text=text)
+
+        return answer
+
+    served = client(handler(METRICS)).timetable()
+    assert seen[0].method == "GET" and seen[0].url.path == "/metrics"
+    assert served.last_day == datetime(2026, 12, 28, tzinfo=UTC).date()  # latest dataset (SNCB)
+    live = METRICS.replace("} 443", "} 512").replace("1796016237", "1796016299")
+    assert client(handler(live)).timetable() == served
+    reimported = METRICS.replace("68791", "68790")
+    assert client(handler(reimported)).timetable().version != served.version
+
+
+@pytest.mark.parametrize(("status", "text"), [(503, ""), (200, "motis_routing_requests_total 0\n")])
+def test_an_unreadable_timetable_is_a_routing_error(status: int, text: str) -> None:
+    motis = client(lambda request: httpx2.Response(status, text=text))
+    with pytest.raises(RoutingUnavailableError):
+        motis.timetable()

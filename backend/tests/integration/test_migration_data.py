@@ -32,16 +32,26 @@ from zoneinfo import ZoneInfo
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.assistant.pending import active_requests
 from tempo.db.migrations import alembic_config
-from tempo.db.store import digest, proposal_revision, replan_request
+from tempo.db.models import TravelProfileRow
+from tempo.db.store import (
+    access_routing,
+    digest,
+    place_directory,
+    proposal_revision,
+    replan_request,
+)
+from tempo.planning.profiles import profile
 from tempo.planning.service import build_input
-from tempo.worker.jobs import replan_due
+from tempo.transport.motis import ServedTimetable
+from tempo.worker.jobs import replan_due, travel_profile_job
+from tests.test_travel_profile import Network
 
 pytestmark = pytest.mark.integration
 
@@ -425,9 +435,16 @@ def summary_at_head(version: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def travel_profile_table(engine: Engine, loaded: Snapshot) -> None:
+    """0015: a new, empty table; the plan still reads as 0014 migrated it."""
+    plan_published(engine, loaded)
+    assert snapshot(engine)["travel_profile"] == []
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
+    "0015": travel_profile_table,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -667,7 +684,25 @@ def revision_at_0012(loaded: Snapshot, details: dict[str, Any]) -> str | None:
     return digest("#".join(parts)) if parts else None
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = plan_reads
+def profiles_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0015 the worker builds travel profiles from the migrated places, residences, planned
+    locations, classes, activities and temporary access points, and the planner reads them."""
+    plan_reads(engine, loaded)
+    sessions = sessionmaker(engine, expire_on_commit=False)
+    served = ServedTimetable("migrated", NOW.date() + timedelta(days=60))
+    found = travel_profile_job(sessions, Network(), lambda: served, NOW, TZ, budget=600)
+    assert found["built"] and not found["missing"]
+    with sessions() as session:
+        row = session.scalars(select(TravelProfileRow)).first()
+        assert row is not None
+        places = place_directory(session)
+        origin, destination = places.get(row.origin_place_id), places.get(row.destination_place_id)
+        assert origin is not None and destination is not None
+        routing = access_routing(session, Network())
+        assert profile(session, routing, origin, destination, row.service_date, TZ) is not None
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = profiles_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 

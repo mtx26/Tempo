@@ -8,6 +8,7 @@ Assertions are deliberately about invariants (arrival before the deadline, walki
 without realtime...), not exact departure times, because real timetables change daily.
 """
 
+import json
 import os
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -15,8 +16,18 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 
+from tempo.const import MAX_JOURNEY
+from tempo.planning.profiles import day_query
 from tempo.transport.access import ACCESS_MODE, Access, AccessRouting
-from tempo.transport.itinerary import Objective, TripQuery, find_trips
+from tempo.transport.itinerary import (
+    Objective,
+    TravelProfile,
+    TripQuery,
+    answer_from_payload,
+    answer_payload,
+    find_trips,
+    search,
+)
 from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates, Place
@@ -223,3 +234,54 @@ def test_access_to_a_station_with_a_stop_id_boards_there_without_a_walk(
     )
     assert all(j.legs[1].mode == "WALK" for j in walked_out)
     assert all(j.legs[-2].mode == "WALK" for j in walked_back)
+
+
+def test_a_stored_day_profile_chooses_what_a_direct_search_chooses(motis: MotisClient) -> None:
+    """Refonte E, step 4: one whole-day search on the static timetable, stored as JSON and read
+    back, gives for several bounds the journey a direct search of the real MOTIS chooses: same
+    departure, arrival and transfers, and the direct choice is among the profile's journeys
+    with its itinerary identifier (refreshable). Ties of the ranking may be ordered otherwise
+    (measured: 11 of 280 cases, an equivalent itinerary)."""
+    served = motis.timetable()
+    assert served == motis.timetable()  # stable while the same graph is served
+    day = tomorrow_at(0).date()
+    assert served.last_day > day
+    routing = AccessRouting(motis, [], MAX_JOURNEY)
+    query = day_query(CENTRAL, ULB, day, TZ)
+    answers = search(routing, query)
+    assert len(answers) == 1 and len(answers[0].itineraries) > 50
+    stored = json.loads(json.dumps([answer_payload(a) for a in answers]))
+    profile = TravelProfile(
+        CENTRAL.coordinates,
+        ULB.coordinates,
+        tuple(answer_from_payload(a) for a in stored),
+        MAX_JOURNEY,
+    )
+
+    def identity(journey: Journey) -> tuple[object, ...]:
+        legs = tuple((leg.mode, leg.trip_id) for leg in journey.legs)
+        return journey.departure, journey.arrival, journey.transfers, legs, journey.itinerary_id
+
+    start = datetime.combine(day, time(0), tzinfo=TZ)
+    for hour, minute in ((7, 30), (9, 0), (12, 15), (17, 45), (21, 0)):
+        bound = datetime.combine(day, time(hour, minute), tzinfo=TZ)
+        for direct in (
+            TripQuery(
+                CENTRAL.coordinates,
+                ULB.coordinates,
+                depart_after=start,
+                arrive_before=bound,
+                objective=Objective.LATEST_DEPARTURE,
+            ),
+            TripQuery(
+                CENTRAL.coordinates,
+                ULB.coordinates,
+                depart_after=bound,
+                arrive_before=bound + timedelta(hours=2),
+                objective=Objective.EARLIEST_ARRIVAL,
+            ),
+        ):
+            live, read = find_trips(routing, direct).best, profile.trips(direct)
+            assert live is not None and read.best is not None, (bound, direct.objective)
+            assert identity(read.best)[:3] == identity(live)[:3], (bound, direct.objective)
+            assert identity(live) in {identity(j) for j in read.journeys}

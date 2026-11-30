@@ -1,6 +1,6 @@
 """Search MOTIS without paging and select journeys under Tempo's time bounds."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from enum import StrEnum
@@ -148,6 +148,8 @@ class TripQuery:
     preference: Callable[[Journey], tuple[int, int]] | None = None
     alternatives: int = JOURNEY_ALTERNATIVES
     """Alternatives wanted with the best: how many journeys a native search must find."""
+    realtime: bool = True
+    """False: the static timetable only (travel profiles never store real time)."""
 
     def __post_init__(self) -> None:
         if self.depart_after is None and self.arrive_before is None:
@@ -228,26 +230,88 @@ def _move_direct(journey: Journey, departure: datetime) -> Journey:
     )
 
 
+type Bounds = tuple[datetime, datetime, datetime, datetime]
+"""Minimum/maximum departure, then minimum/maximum arrival, in UTC."""
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """What one access regime of a search received, door to door, before Tempo chooses: the
+    single implementation of acceptance, for a live search (``find_trips``) and for a stored
+    whole-day search (``TravelProfile``)."""
+
+    bounds: Bounds
+    itineraries: tuple[Journey, ...] = ()
+    direct: tuple[Journey, ...] = ()
+    """Undated routes without transit, placed within the bounds when chosen."""
+    max_travel: timedelta | None = None
+    """Door-to-door limit Tempo checks itself (personal access legs were added), else None."""
+
+    def acceptable(
+        self,
+        query: TripQuery,
+        ordering: Callable[[Journey], Any],
+        within: Bounds | None = None,
+    ) -> list[Journey]:
+        """Journeys meeting the bounds (narrowed to ``within``) and the query's criteria."""
+        dep_min, dep_max, arr_min, arr_max = self.bounds
+        if within is not None:
+            dep_min, arr_min = max(dep_min, within[0]), max(arr_min, within[2])
+            dep_max, arr_max = min(dep_max, within[1]), min(arr_max, within[3])
+        candidates = list(self.itineraries)
+        for direct in self.direct:
+            earliest = max(dep_min, arr_min - direct.duration)
+            latest = min(dep_max, arr_max - direct.duration)
+            if earliest > latest:
+                continue
+            # A direct route is an undated option. The tolerance cost can change slope
+            # at either official bound, so consider those placements as well as the edges.
+            times = [earliest, latest]
+            if query.preferred_departure is not None:
+                times.append(utc(query.preferred_departure))
+            if query.preferred_arrival is not None:
+                times.append(utc(query.preferred_arrival) - direct.duration)
+            candidates.append(
+                min(
+                    (_move_direct(direct, t) for t in times if earliest <= t <= latest),
+                    key=ordering,
+                )
+            )
+        journeys = []
+        for journey in candidates:
+            departure, arrival = utc(journey.departure), utc(journey.arrival)
+            if not (dep_min <= departure <= dep_max and arr_min <= arrival <= arr_max) or (
+                self.max_travel is not None and journey.duration > self.max_travel
+            ):
+                continue
+            if query.max_walk is not None and walking(journey) > query.max_walk:
+                continue
+            if query.preference is not None and query.preference(journey)[0]:
+                continue
+            journeys.append(journey)
+        return journeys
+
+
 def _search(
     provider: RoutingProvider,
     query: TripQuery,
-    bounds: tuple[datetime, datetime, datetime, datetime],
+    bounds: Bounds,
     *,
     backward: bool,
     rank: Callable[[Journey], Any] | None,
     max_travel: timedelta,
     start: Access | None = None,
     end: Access | None = None,
-) -> list[Journey]:
-    """One MOTIS request (two at most), then Tempo's bounds and criteria. An objective that
-    follows the search direction needs only the first journeys from the anchor (with the
-    alternatives), unless Tempo ranks or filters them itself; any other needs the whole window."""
+) -> Answer:
+    """One MOTIS request (two at most). An objective that follows the search direction needs
+    only the first journeys from the anchor (with the alternatives), unless Tempo ranks or
+    filters them itself; any other needs the whole window."""
     dep_min, dep_max, arr_min, arr_max = bounds
     out = start.duration if start else timedelta(0)
     back = end.duration if end else timedelta(0)
     budget = max_travel - out - back
     if budget <= timedelta(0) or dep_min + out > arr_max - back:
-        return []
+        return Answer(bounds)
     if backward:
         anchor, edge = arr_max - back, arr_min - back
     else:
@@ -276,77 +340,61 @@ def _search(
         else None,
         origin_access=start is not None,
         destination_access=end is not None,
+        realtime=query.realtime,
     )
     ordering = rank or RANKING[query.objective]
 
-    def acceptable(page: PlanPage) -> list[Journey]:
-        candidates = [AccessRouting.door_to_door(j, start, end) for j in page.itineraries]
-        for direct in page.direct:
-            direct = AccessRouting.door_to_door(direct, start, end)
-            earliest = max(dep_min, arr_min - direct.duration)
-            latest = min(dep_max, arr_max - direct.duration)
-            if earliest > latest:
-                continue
-            # A direct route is an undated option. The tolerance cost can change slope
-            # at either official bound, so consider those placements as well as the edges.
-            times = [earliest, latest]
-            if query.preferred_departure is not None:
-                times.append(utc(query.preferred_departure))
-            if query.preferred_arrival is not None:
-                times.append(utc(query.preferred_arrival) - direct.duration)
-            candidates.append(
-                min(
-                    (_move_direct(direct, t) for t in times if earliest <= t <= latest),
-                    key=ordering,
-                )
-            )
-        journeys = []
-        for journey in candidates:
-            departure, arrival = utc(journey.departure), utc(journey.arrival)
-            if not (dep_min <= departure <= dep_max and arr_min <= arrival <= arr_max) or (
-                (out or back) and journey.duration > max_travel
-            ):
-                continue
-            if query.max_walk is not None and walking(journey) > query.max_walk:
-                continue
-            if query.preference is not None and query.preference(journey)[0]:
-                continue
-            journeys.append(journey)
-        return journeys
+    def answer(page: PlanPage) -> Answer:
+        return Answer(
+            bounds,
+            tuple(AccessRouting.door_to_door(j, start, end) for j in page.itineraries),
+            tuple(AccessRouting.door_to_door(j, start, end) for j in page.direct),
+            max_travel if out or back else None,
+        )
 
     page = provider.plan(request)
-    journeys = acceptable(page)
+    found = answer(page)
     # The native extension stops when its first N + 1 hours hold no journey (measured:
     # Bastogne-Liège at night): an answer empty before the edge gets one whole-window request.
     reached = page.reached
     if (
-        not journeys
-        and reached is not None
+        reached is not None
         and (reached > native_edge if backward else reached < native_edge)
+        and not found.acceptable(query, ordering)
     ):
-        journeys = acceptable(provider.plan(replace(request, first=None)))
-    return journeys
+        found = answer(provider.plan(replace(request, first=None)))
+    return found
 
 
-def find_trips(
+def _ranking(query: TripQuery, rank: Callable[[Journey], Any] | None) -> Callable[[Journey], Any]:
+    """The caller's ranking, else fewer soft transport preferences missed, then the objective."""
+    if rank is not None:
+        return rank
+    order = RANKING[query.objective]
+    if query.preference is None:
+        return order
+    scorer = query.preference
+
+    def preferred(journey: Journey) -> Any:
+        return scorer(journey)[1], order(journey)
+
+    return preferred
+
+
+def search(
     provider: Routing, query: TripQuery, *, rank: Callable[[Journey], Any] | None = None
-) -> TripResult:
-    """Search once per relevant access regime, keeping transport and planning bounds distinct."""
-    if query.preference is not None and rank is None:
-        scorer = query.preference
-        order = RANKING[query.objective]
-
-        def preferred(journey: Journey) -> Any:
-            return scorer(journey)[1], order(journey)
-
-        rank = preferred
+) -> list[Answer]:
+    """What MOTIS answers, once per relevant access regime, keeping transport and planning
+    bounds distinct (``find_trips`` chooses among them)."""
+    if query.preference is not None:
+        rank = _ranking(query, rank)  # Tempo ranks: the native first journeys are not enough.
     backward = query.arrive_before is not None and (
         query.depart_after is None or query.objective is Objective.LATEST_DEPARTURE
     )
     if not isinstance(provider, AccessRouting):
         provider = AccessRouting(provider, [], MAX_JOURNEY)
     dep_min, dep_max, arr_min, arr_max = query.bounds(provider.max_journey)
-    result = TripResult()
+    answers = []
     for (out, d1, d2), (back, a1, a2) in product(
         provider.regimes(query.origin, dep_min, dep_max),
         provider.regimes(query.destination, arr_min, arr_max),
@@ -354,7 +402,7 @@ def find_trips(
         if d1 >= a2 or a1 - d2 > provider.max_journey:
             continue
         both_at_same_place = out is not None and back is not None and out.place == back.place
-        result.journeys.extend(
+        answers.append(
             _search(
                 provider.inner,
                 query,
@@ -366,10 +414,63 @@ def find_trips(
                 max_travel=provider.max_journey,
             )
         )
+    return answers
+
+
+def _choose(
+    answers: Iterable[Answer],
+    query: TripQuery,
+    rank: Callable[[Journey], Any] | None,
+    within: Bounds | None = None,
+) -> TripResult:
+    ordering = _ranking(query, rank)
     # The access regimes partition the actual departure and arrival times, and one MOTIS
     # answer is a Pareto set: no journey is found twice.
-    result.journeys.sort(key=rank or RANKING[query.objective])
-    return result
+    journeys = [j for answer in answers for j in answer.acceptable(query, ordering, within)]
+    return TripResult(sorted(journeys, key=ordering))
+
+
+def find_trips(
+    provider: Routing, query: TripQuery, *, rank: Callable[[Journey], Any] | None = None
+) -> TripResult:
+    """Search MOTIS, then choose with Tempo's bounds, criteria and ranking."""
+    return _choose(search(provider, query, rank=rank), query, rank)
+
+
+@dataclass(frozen=True, slots=True)
+class TravelProfile:
+    """The journeys of one whole-day search between two places (``search`` of a day query, on
+    the static timetable), chosen on reading exactly as ``find_trips`` chooses: strict transport
+    preferences filtered, soft ones ranked, then the objective. A query reads inside the day the
+    profile was searched for; a journey dominated over that whole day is not kept by MOTIS."""
+
+    origin: Coordinates
+    destination: Coordinates
+    answers: tuple[Answer, ...]
+    max_journey: timedelta
+    """Door-to-door limit the profile was searched with (single-bound query windows)."""
+
+    def trips(
+        self, query: TripQuery, *, rank: Callable[[Journey], Any] | None = None
+    ) -> TripResult:
+        return _choose(self.answers, query, rank, query.bounds(self.max_journey))
+
+    def reserve(
+        self,
+        arrive_before: datetime,
+        preference: Callable[[Journey], tuple[int, int]] | None = None,
+    ) -> Journey | None:
+        """The journey the routing takes to arrive by ``arrive_before`` whatever ends before:
+        latest departure within the door-to-door limit, transport preferences applied."""
+        query = TripQuery(
+            self.origin,
+            self.destination,
+            depart_after=arrive_before - self.max_journey,
+            arrive_before=arrive_before,
+            objective=Objective.LATEST_DEPARTURE,
+            preference=preference,
+        )
+        return self.trips(query).best
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,10 +583,32 @@ def journey_payload(
     operator_key: str,
     stale: bool = False,
     planning_snapshot: bool = True,
+    complete: bool = False,
 ) -> dict[str, Any]:
-    """Passenger information of a journey (planning, refresh, conversation search)."""
+    """Passenger information of a journey (planning, refresh, conversation search).
+    ``complete``: a journey of the static timetable as a travel profile stores it, only what
+    ``journey_from_payload`` cannot recompute (``STATIC_LEG``)."""
     if journey is None:
         return {"departure": None, "arrival": None, "legs": [], "connections": [], "warnings": []}
+    if complete:
+        return {
+            "departure": journey.departure.isoformat(),
+            "arrival": journey.arrival.isoformat(),
+            "transfers": journey.transfers,
+            "source": journey.source,
+            "itinerary_id": journey.itinerary_id,
+            "legs": [
+                {
+                    **{
+                        key: value
+                        for key, value in leg_payload(leg, operator_key="agency").items()
+                        if key in STATIC_LEG
+                    },
+                    "intermediate_stops": list(leg.intermediate_stops),
+                }
+                for leg in journey.legs
+            ],
+        }
     return {
         "departure": journey.departure.isoformat(),
         "arrival": journey.arrival.isoformat(),
@@ -493,6 +616,101 @@ def journey_payload(
         "connections": connection_margins(journey),
         "warnings": list(journey_notes(journey, planning_snapshot=planning_snapshot).specific),
     }
+
+
+STATIC_LEG = frozenset(
+    {
+        "mode",
+        "line",
+        "headsign",
+        "trip_id",
+        "origin_stop_id",
+        "destination_stop_id",
+        "agency",
+        "from",
+        "to",
+        "start",
+        "end",
+        "departure_track",
+        "arrival_track",
+        "departure_time_reason",
+        "arrival_time_reason",
+    }
+)
+"""Passenger fields a stored leg keeps (with its intermediate stops). The others are either
+recomputed when a trip is published (connections, warnings, freshness and time statuses) or,
+on the static timetable (``realtimeMode=OFF``, measured on 3 306 legs), equal to a kept one or
+constant: scheduled times and tracks equal the kept ones, no real time, no cancelled leg or
+skipped stop."""
+
+
+def journey_from_payload(raw: dict[str, Any]) -> Journey:
+    """The static journey of a ``complete`` payload (travel profiles)."""
+
+    def instant(value: str) -> datetime:
+        return datetime.fromisoformat(value)
+
+    legs = tuple(
+        Leg(
+            leg["mode"],
+            leg["from"],
+            leg["to"],
+            instant(leg["start"]),
+            instant(leg["end"]),
+            instant(leg["start"]),
+            instant(leg["end"]),
+            realtime=False,
+            line=leg["line"],
+            agency=leg["agency"],
+            departure_track=leg["departure_track"],
+            arrival_track=leg["arrival_track"],
+            scheduled_departure_track=leg["departure_track"],
+            scheduled_arrival_track=leg["arrival_track"],
+            departure_time_reason=leg["departure_time_reason"],
+            arrival_time_reason=leg["arrival_time_reason"],
+            trip_id=leg["trip_id"],
+            origin_stop_id=leg["origin_stop_id"],
+            destination_stop_id=leg["destination_stop_id"],
+            headsign=leg["headsign"],
+            intermediate_stops=tuple(leg["intermediate_stops"]),
+        )
+        for leg in raw["legs"]
+    )
+    return Journey(
+        legs,
+        instant(raw["departure"]),
+        instant(raw["arrival"]),
+        raw["transfers"],
+        raw["source"],
+        raw["itinerary_id"],
+    )
+
+
+def answer_payload(answer: Answer) -> dict[str, Any]:
+    """A search answer as stored in a travel profile (``answer_from_payload``)."""
+
+    def journeys(found: tuple[Journey, ...]) -> list[dict[str, Any]]:
+        return [journey_payload(j, operator_key="agency", complete=True) for j in found]
+
+    return {
+        "bounds": [bound.isoformat() for bound in answer.bounds],
+        "max_travel_seconds": None
+        if answer.max_travel is None
+        else int(answer.max_travel.total_seconds()),
+        "itineraries": journeys(answer.itineraries),
+        "direct": journeys(answer.direct),
+    }
+
+
+def answer_from_payload(raw: dict[str, Any]) -> Answer:
+    first, last, earliest, latest = (datetime.fromisoformat(b) for b in raw["bounds"])
+    seconds = raw["max_travel_seconds"]
+    return Answer(
+        (first, last, earliest, latest),
+        tuple(journey_from_payload(j) for j in raw["itineraries"]),
+        tuple(journey_from_payload(j) for j in raw["direct"]),
+        None if seconds is None else timedelta(seconds=seconds),
+    )
 
 
 def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:

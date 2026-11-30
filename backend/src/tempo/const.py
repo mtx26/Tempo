@@ -187,11 +187,12 @@ MAIL_LOOKBACK = timedelta(days=14)
 # --- worker, notifications, retention -----------------------------------------------------------
 
 TICK_SECONDS = 30
+"""Pace of the worker rounds; also the most one round spends completing travel profiles."""
 NIGHTLY_REPLAN = time(3, 0)
 STALE_PLAN_AFTER = timedelta(hours=6)
 REPLAN_RETRY_AFTER = timedelta(minutes=15)
 """Minimum delay between automatic attempts; also the refresh pace while journeys are not
-confirmed by MOTIS (outage)."""
+confirmed by MOTIS (outage) and the wait after a failed round of travel profiles."""
 REMINDER_GRACE = timedelta(hours=6)
 """A reminder missed during an outage still fires after a restart, up to this late."""
 RETENTION_HOUR = 4
