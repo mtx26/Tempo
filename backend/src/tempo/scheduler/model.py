@@ -5,10 +5,11 @@ All datetimes are timezone-aware; time primitives (``utc``, ``Interval``) live i
 ``tempo.timeutil``.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from tempo.const import (
@@ -203,6 +204,75 @@ class ClassSlot:
 
 
 @dataclass(frozen=True, slots=True)
+class Passage:
+    """One way along an arc of the open circuit of located items: the journeys taken one after
+    the other (``spans``: the user travels, nothing else may overlap) and the class tolerance it
+    uses (``early``: leaving the class it starts from before its end, ``late``: arriving at the
+    class it reaches after its start). No span: no journey (same place, or a break in the
+    chain)."""
+
+    spans: tuple[Interval, ...] = ()
+    early: timedelta = timedelta(0)
+    late: timedelta = timedelta(0)
+
+
+type Step = int | str
+"""A node of the circuit: a fixed node by its index, an inserted activity by its id."""
+
+
+class TravelNetwork(Protocol):
+    """The journeys of the plan inside the model (ARCHITECTURE.md §8): an open circuit through
+    the fixed located nodes in chronological order (``nodes[0]``: where the user is when the
+    plan is computed), into which flexible located activities are inserted. A gap ``k`` lies
+    between fixed nodes ``k`` and ``k + 1`` (the last one runs to the end of the horizon, where
+    no journey is invented). The planner reads every journey from here."""
+
+    @property
+    def nodes(self) -> Sequence[tuple[datetime, datetime]]:
+        """Fixed nodes (start, end: the presence of a located commitment; ``nodes[0]`` is an
+        instant), chronological."""
+        ...
+
+    @property
+    def avoid(self) -> Sequence[Interval]:
+        """Constant time the journeys of an inserted activity never overlap (commitments as
+        attended, uncertain periods, held slots); locked and kept blocks are added by the
+        planner. Journeys between fixed nodes do not avoid them (a mandatory journey is kept)."""
+        ...
+
+    def located(self, activity: int) -> bool:
+        """Whether the activity (index in ``PlanningProblem.activities``) has journeys."""
+        ...
+
+    def fixed(self, gap: int) -> Sequence[Passage]:
+        """The ways along gap ``gap`` when nothing is inserted (at least one)."""
+        ...
+
+    def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
+        """From fixed node ``gap`` to the activity starting at ``start``, first of its gap;
+        None: impossible."""
+        ...
+
+    def leave(self, activity: int, start: datetime, gap: int) -> Sequence[Passage]:
+        """The ways from the activity starting at ``start`` to the next fixed node of gap
+        ``gap`` (or to the end), last of its gap; empty: impossible."""
+        ...
+
+    def link(self, before: int, after: int, start: datetime) -> Passage | None:
+        """Directly from activity ``before`` (ended by then) to activity ``after`` starting at
+        ``start``; None: impossible."""
+        ...
+
+    def chain(self, activity: int, start: datetime) -> tuple[int, int, bool] | None:
+        """Where the activity starting at ``start`` sits in the declared bases: the segment
+        (between two changes of base) of its start, of its end, and whether a planned location
+        covers its end. Two activities follow each other directly only within one segment, on
+        the same day or overnight when no planned location covers the night. None: no
+        direct link (base unknown)."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
 class PlanningProblem:
     horizon: Interval
     timezone: ZoneInfo
@@ -225,6 +295,10 @@ class PlanningProblem:
     sport_days: list[date] = field(default_factory=list)
     """Days of fixed trainings and races (recovery of the flexible ones)."""
     sun: Callable[[date], tuple[datetime, datetime]] | None = None
+    travel: TravelNetwork | None = None
+    """The journeys inside the model (``TravelNetwork``). Then the activities' own travel
+    reserves are unused, placing dominates the preferences by construction and a class
+    tolerance is used only when it lets something be placed. None: no journey in the model."""
 
     def __post_init__(self) -> None:
         ids = [d.task_id for d in self.demands]
@@ -304,3 +378,5 @@ class PlanResult:
     solver_status: str = ""
     objective: float | None = None
     study_effort: dict[str, StudyEffort] = field(default_factory=dict)
+    passages: list[tuple[Step, Step, Passage]] = field(default_factory=list)
+    """With a ``TravelNetwork``: the arcs of the circuit taken, in order (from, to, how)."""
