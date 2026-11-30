@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2]).resolve()
-TEST_TREES = (ROOT / "backend" / "tests", ROOT.parent / "tempo-homeassistant" / "tests")
 MAX_OUTPUT = 6000
 
 
@@ -133,9 +132,22 @@ def graph(data: dict[str, Any]) -> None:
     run([graphify, "update", "."], ROOT)
 
 
+def in_test_tree(path: Path) -> bool:
+    """Under the ``tests`` tree of the backend or of the Home Assistant integration, in the main
+    checkout or in an agent worktree."""
+    return any(
+        tests.name == "tests"
+        and (
+            ((tests.parent / "pyproject.toml").exists() and (tests.parent / "src/tempo").is_dir())
+            or (tests.parent / "custom_components/tempo").is_dir()
+        )
+        for tests in path.parents
+    )
+
+
 def tests_only(data: dict[str, Any]) -> None:
     raw = (data.get("tool_input") or {}).get("file_path") or ""
-    if raw and any(within(Path(raw).resolve(), tree) for tree in TEST_TREES):
+    if raw and in_test_tree(Path(raw).resolve()):
         return
     reason = (
         "L'agent tester écrit uniquement sous backend/tests ou tempo-homeassistant/tests, "
