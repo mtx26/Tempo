@@ -8,18 +8,23 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
-from tempo.const import CLASS_ATTENDANCE_SETTING, TRIP_UPDATE_MAX_AGE
+from tempo.const import TRIP_UPDATE_MAX_AGE
 from tempo.db.models import (
     ActivityRow,
-    FixedEventRow,
+    ClassAttendanceRow,
     NotificationRow,
     PlaceRow,
     ProposalRow,
     StudyBlockRow,
     StudyTaskRow,
 )
-from tempo.db.store import active_version, get_setting, pending_proposals, place_directory
-from tempo.domain.models import EventStatus
+from tempo.db.store import (
+    active_version,
+    classes,
+    get_setting,
+    pending_proposals,
+    place_directory,
+)
 from tempo.domain.ops import remaining_minutes
 from tempo.timeutil import utc
 
@@ -105,11 +110,21 @@ def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
     return max(candidates)[1]
 
 
+def attendance_out(stated: ClassAttendanceRow, tz: ZoneInfo) -> dict[str, Any]:
+    """The attendance stated for a class: absent, or its arrival and departure in local
+    time (as answered by ``set_class_attendance`` and shown by ``get_schedule``)."""
+    if stated.absent:
+        return {"absent": True}
+    bounds = (("arrive_at", stated.arrive_at), ("leave_at", stated.leave_at))
+    return {key: value.astimezone(tz).isoformat() for key, value in bounds if value is not None}
+
+
 def schedule_items(
     session: Session,
     start: datetime,
     end: datetime,
     *,
+    tz: ZoneInfo,
     as_of: datetime | None = None,
     done: bool = False,
 ) -> list[dict[str, Any]]:
@@ -117,15 +132,7 @@ def schedule_items(
     activities reported done, even partly: places reached, absent from the plan."""
     items: list[dict[str, Any]] = []
     directory = place_directory(session)
-    attendance = get_setting(session, CLASS_ATTENDANCE_SETTING, {}) or {}
-    for event in session.scalars(
-        select(FixedEventRow).where(
-            FixedEventRow.deleted_at.is_(None),
-            FixedEventRow.status != EventStatus.CANCELLED,
-            FixedEventRow.end_at > start,
-            FixedEventRow.start_at < end,
-        )
-    ):
+    for event, stated in classes(session, start, end):
         place = directory.resolve(event.location)
         items.append(
             {
@@ -137,11 +144,7 @@ def schedule_items(
                 "location": event.location,
                 "place_id": None if place is None else place.id,
                 "fixed": True,
-                **(
-                    {"attendance": attendance[f"event:{event.id}"]}
-                    if f"event:{event.id}" in attendance
-                    else {}
-                ),
+                **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
             }
         )
     subjects = {t.id: t.subject for t in session.scalars(select(StudyTaskRow))}
@@ -302,7 +305,7 @@ def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
 def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
     today = now.astimezone(tz).date()
     day_start = datetime.combine(today, time(0), tzinfo=tz)
-    upcoming = schedule_items(session, now, now + timedelta(days=7), as_of=now)
+    upcoming = schedule_items(session, now, now + timedelta(days=7), tz=tz, as_of=now)
     next_event = next(
         (
             i
@@ -321,7 +324,9 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         ),
         None,
     )
-    today_items = schedule_items(session, day_start, day_start + timedelta(days=1), as_of=now)
+    today_items = schedule_items(
+        session, day_start, day_start + timedelta(days=1), tz=tz, as_of=now
+    )
     today_study = sum(
         (datetime.fromisoformat(i["end"]) - datetime.fromisoformat(i["start"])).total_seconds()
         // 60

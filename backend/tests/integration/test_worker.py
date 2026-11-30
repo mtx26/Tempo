@@ -32,7 +32,14 @@ from tempo.db.models import (
     PlaceRow,
     ScheduleVersion,
 )
-from tempo.db.store import active_version, get_setting, replan_request, request_replan, set_setting
+from tempo.db.store import (
+    active_version,
+    get_setting,
+    replan_request,
+    replan_state,
+    request_replan,
+    set_setting,
+)
 from tempo.planning import service
 from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome, run_planning
 from tempo.planning.service import replan
@@ -45,6 +52,11 @@ from tests.test_engine import FakeRouting
 pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
 NOW = datetime(2026, 12, 7, 6, tzinfo=TZ)
+
+
+def requested_at(session: Session) -> datetime | None:
+    """When the re-plan still waiting for a published plan was requested (None: none)."""
+    return replan_state(session).requested_at
 
 
 def PUBLIC(host: str) -> bool:  # noqa: N802 - constant-like test helper
@@ -115,7 +127,7 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     assert counts["added"] == 3
     with sessions() as s:
         assert len(list(s.scalars(select(FixedEventRow)))) == 3
-        assert get_setting(s, "replan_requested") == NOW.isoformat()
+        assert requested_at(s) == NOW
         kinds = [n.kind for n in s.scalars(select(NotificationRow))]
         assert kinds == ["ics_changed"]
     assert sum(ics_sync(sessions, FEED, NOW, TZ).values()) == 0
@@ -192,7 +204,7 @@ def test_replan_scheduling(sessions: sessionmaker[Session]) -> None:
     assert replan_job(sessions, FakeRouting(), later, TZ) == "first plan"
     assert replan_job(sessions, FakeRouting(), later + timedelta(minutes=1), TZ) is None
     with sessions() as s:
-        set_setting(s, "replan_requested", (later + timedelta(minutes=2)).isoformat())
+        request_replan(s, later + timedelta(minutes=2))
         s.commit()
     assert replan_job(sessions, FakeRouting(), later + timedelta(minutes=3), TZ) == "requested"
     night = datetime(2026, 12, 8, 3, 1, tzinfo=TZ)
@@ -206,7 +218,7 @@ def test_interrupted_replan_keeps_request_and_retry_delay(
 ) -> None:
     configure(sessions)
     with sessions.begin() as session:
-        set_setting(session, "replan_requested", NOW.isoformat())
+        request_replan(session, NOW)
 
     def interrupted(*args: object, **kwargs: object) -> ScheduleVersion:
         raise KeyboardInterrupt
@@ -215,13 +227,13 @@ def test_interrupted_replan_keeps_request_and_retry_delay(
     with pytest.raises(KeyboardInterrupt):
         replan_job(sessions, FakeRouting(), NOW, TZ)
     with sessions() as session:
-        assert get_setting(session, "replan_requested") == NOW.isoformat()
+        assert requested_at(session) == NOW
         assert active_version(session) is None
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=1), TZ) is None
     monkeypatch.setattr(jobs, "replan", replan)
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=20), TZ) == "requested"
     with sessions() as session:
-        assert get_setting(session, "replan_requested") is None
+        assert requested_at(session) is None
         assert active_version(session) is not None
 
 
@@ -234,8 +246,8 @@ def test_busy_planner_leaves_the_worker_request_and_attempt_untouched(
     with sessions.begin() as api:
         api.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": service.REPLAN_LOCK})
         assert replan_job(sessions, FakeRouting(), NOW, TZ) is None
-        assert get_setting(api, "last_replan_attempt") is None
-        assert get_setting(api, "replan_requested") == NOW.isoformat()
+        assert replan_state(api).attempt_at is None
+        assert requested_at(api) == NOW
     assert replan_job(sessions, FakeRouting(), NOW, TZ) == "requested"
 
 
@@ -395,7 +407,7 @@ def test_unknown_replan_does_not_acknowledge_request(
     sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with sessions.begin() as session:
-        set_setting(session, "replan_requested", NOW.isoformat())
+        request_replan(session, NOW)
 
     def unknown(session: Session, *args: object, **kwargs: object) -> ScheduleVersion:
         version = ScheduleVersion(state="rejected", solver_status="UNKNOWN", summary={})
@@ -405,7 +417,7 @@ def test_unknown_replan_does_not_acknowledge_request(
     monkeypatch.setattr(jobs, "replan", unknown)
     assert replan_job(sessions, FakeRouting(), NOW, TZ) == "requested"
     with sessions() as session:
-        assert get_setting(session, "replan_requested") == NOW.isoformat()
+        assert requested_at(session) == NOW
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=1), TZ) is None
 
 
@@ -457,11 +469,11 @@ def test_replan_preserves_another_transactions_new_revision(
 
     with sessions() as session:
         assert active_version(session) is not None
-        assert get_setting(session, "replan_requested") == NOW.isoformat()
+        assert requested_at(session) == NOW
     monkeypatch.setattr(service, "run_planning", run_planning)
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=20), TZ) == "requested"
     with sessions() as session:
-        assert get_setting(session, "replan_requested") is None
+        assert requested_at(session) is None
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -482,7 +494,7 @@ def test_assistant_does_not_acknowledge_unpublished_replan(
         result = run_operation(ctx, "plan_now", {"dry_run": dry_run})
         assert result["ok"] and not result["result"]["published"]
     with sessions() as session:
-        assert get_setting(session, "replan_requested") == NOW.isoformat()
+        assert requested_at(session) == NOW
         assert active_version(session) is None
 
 

@@ -22,13 +22,11 @@ from typing import Annotated, Any, Literal, get_args
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import String, cast, delete, select
+from sqlalchemy import ColumnElement, String, cast, delete, inspect, or_, select
 from sqlalchemy.orm import Session
 
 from tempo.const import (
-    ACCESS_OVERRIDES_SETTING,
     ALTERNATION_SETTING,
-    CLASS_ATTENDANCE_SETTING,
     CONVERSATION_DRAFT_KIND,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
@@ -48,10 +46,12 @@ from tempo.db.models import (
     AvailabilityExceptionRow,
     AvailabilityRow,
     CategoryWindowRow,
+    ClassAttendanceRow,
     FixedEventRow,
     NotificationRow,
     PlaceAliasRow,
     PlaceRow,
+    PlannedLocationRow,
     ProposalRow,
     RecurrenceSeriesRow,
     ReminderRow,
@@ -59,6 +59,7 @@ from tempo.db.models import (
     StudyBlockRow,
     StudyTaskRow,
     SyncRun,
+    TemporaryAccessRow,
 )
 from tempo.db.store import (
     access_routing,
@@ -77,6 +78,7 @@ from tempo.db.store import (
     request_replan,
     residence_alternation,
     set_setting,
+    temporary_accesses,
     temporary_preferences,
     transport_preferences,
 )
@@ -105,6 +107,7 @@ from tempo.planning.service import (
     replan,
 )
 from tempo.planning.views import (
+    attendance_out,
     describe_changes,
     last_planned_place,
     no_journey,
@@ -113,6 +116,7 @@ from tempo.planning.views import (
     task_label,
 )
 from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences, TrainingPreferences
+from tempo.timeutil import utc
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
     Objective,
@@ -259,9 +263,9 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "class_tolerance_minutes": get_setting(ctx.session, "class_tolerance_minutes"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
         "study_preferences": get_setting(ctx.session, "study_preferences", {}) or {},
-        "planned_locations": get_setting(ctx.session, "stays", []) or [],
+        "planned_locations": _planned_locations(ctx),
         "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
-        "temporary_access": get_setting(ctx.session, ACCESS_OVERRIDES_SETTING, []) or [],
+        "temporary_access": _access_periods(ctx),
     }
 
 
@@ -286,7 +290,7 @@ def _range(ctx: OpContext, body: RangeIn) -> tuple[datetime, datetime]:
     mutates=False,
 )
 def get_schedule(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
-    items = schedule_items(ctx.session, *_range(ctx, body), as_of=ctx.now)
+    items = schedule_items(ctx.session, *_range(ctx, body), tz=ctx.tz, as_of=ctx.now)
     version = active_version(ctx.session)
     reasons = {} if version is None else version.summary.get("no_journey", {})
     for item in items:
@@ -480,9 +484,11 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
         return out
     directory = place_directory(ctx.session)
     alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
-    stays = declared_stays(ctx.session, directory)
+    stays = declared_stays(ctx.session, directory, ctx.tz)
     since = last_change(at, stays, alternation)
-    items = schedule_items(ctx.session, since, at + timedelta.resolution, as_of=ctx.now, done=True)
+    items = schedule_items(
+        ctx.session, since, at + timedelta.resolution, tz=ctx.tz, as_of=ctx.now, done=True
+    )
     current = [
         item
         for item in items
@@ -572,10 +578,10 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             for e in exceptions
         ],
         "category_windows": _category_windows(ctx.session),
-        "planned_locations": get_setting(ctx.session, "stays", []) or [],
+        "planned_locations": _planned_locations(ctx),
         "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
         "residence_change_times": get_setting(ctx.session, SWITCHES_SETTING, {}) or {},
-        "temporary_access": get_setting(ctx.session, ACCESS_OVERRIDES_SETTING, []) or [],
+        "temporary_access": _access_periods(ctx),
         "study_preferences": {
             **asdict(Preferences()),
             **(get_setting(ctx.session, "study_preferences", {}) or {}),
@@ -1764,8 +1770,18 @@ def delete_place(ctx: OpContext, body: PlaceIdIn) -> dict[str, Any]:
     uses = place_uses(ctx.session, body.place_id, ctx.now, ctx.tz)
     if uses:
         raise OpError("lieu encore utilisé (" + " ; ".join(uses) + ") : modifiez-les d'abord")
+    # What remains is past dated data, never a use: it goes with its place.
+    ctx.session.execute(delete(PlannedLocationRow).where(PlannedLocationRow.place_id == row.id))
+    ctx.session.execute(delete(TemporaryAccessRow).where(_access_of(row.id)))
     ctx.session.delete(row)
     return {"deleted": body.place_id}
+
+
+def _access_of(place_id: str) -> ColumnElement[bool]:
+    """Temporary access points leaving from or reached at ``place_id``."""
+    return or_(
+        TemporaryAccessRow.place_id == place_id, TemporaryAccessRow.access_place_id == place_id
+    )
 
 
 def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> list[str]:
@@ -1797,11 +1813,16 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
     )
     if tasks:
         uses.append("tâches : " + ", ".join(tasks[:5]))
-    if any(
-        s["place_id"] == place_id and datetime.fromisoformat(s["end"]) > now
-        for s in get_setting(session, "stays", []) or []
-    ):
+    planned = select(PlannedLocationRow.id).where(
+        PlannedLocationRow.place_id == place_id, PlannedLocationRow.end_at > now
+    )
+    if session.scalar(planned.limit(1)) is not None:
         uses.append("lieux prévus")
+    access = select(TemporaryAccessRow.id).where(
+        _access_of(place_id), TemporaryAccessRow.end_at > now
+    )
+    if session.scalar(access.limit(1)) is not None:
+        uses.append("accès temporaires")
     return uses
 
 
@@ -2150,10 +2171,9 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
     event = ctx.session.get(FixedEventRow, _uuid(body.event_id, "event"))
     if event is None or event.deleted_at is not None:
         raise OpError("cours introuvable")
-    ref = f"event:{event.id}"
-    stated: dict[str, Any] = {}
+    row: ClassAttendanceRow | None = None
     if body.attendance == "absent":
-        stated = {"absent": True}
+        row = ClassAttendanceRow(event_id=event.id, absent=True)
     elif body.attendance == "partial":
         if body.arrive_at is None and body.leave_at is None:
             raise OpError("présence partielle : donne arrive_at ou leave_at")
@@ -2163,22 +2183,19 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
             raise OpError(
                 "présence partielle : les heures doivent être dans le cours, arrivée avant départ"
             )
-        stated = {"arrive_at": arrive.isoformat(), "leave_at": leave.isoformat()}
-    current = get_setting(ctx.session, CLASS_ATTENDANCE_SETTING, {}) or {}
-    kept = {
-        k: v
-        for k, v in current.items()
-        if k != ref
-        and (row := ctx.session.get(FixedEventRow, _uuid(k, "event"))) is not None
-        and row.end_at > ctx.now
-    }
-    if stated:
-        kept[ref] = stated
-    set_setting(ctx.session, CLASS_ATTENDANCE_SETTING, kept)
+        row = ClassAttendanceRow(event_id=event.id, absent=False, arrive_at=arrive, leave_at=leave)
+    over = select(FixedEventRow.id).where(FixedEventRow.end_at <= ctx.now)
+    ctx.session.execute(  # this class's previous statement, and those of classes already over
+        delete(ClassAttendanceRow).where(
+            or_(ClassAttendanceRow.event_id == event.id, ClassAttendanceRow.event_id.in_(over))
+        )
+    )
+    if row is not None:
+        ctx.session.add(row)
     return {
         "class": event.summary,
         "start": event.start_at.isoformat(),
-        "attendance": stated or "full",
+        "attendance": "full" if row is None else attendance_out(row, ctx.tz),
     }
 
 
@@ -2203,31 +2220,48 @@ def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, An
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
     if end <= start or end - start > timedelta(days=60):
         raise OpError("période invalide (au plus 60 jours)")
-    stays = _without_period(ctx, get_setting(ctx.session, "stays", []) or [], start, end)
-    stays.append({"place_id": body.place_id, "start": start.isoformat(), "end": end.isoformat()})
-    stays.sort(key=lambda s: s["start"])
-    set_setting(ctx.session, "stays", stays)
-    return {"planned_locations": stays}
+    _cut_period(ctx, PlannedLocationRow, start, end)
+    ctx.session.add(PlannedLocationRow(place_id=body.place_id, start_at=start, end_at=end))
+    return {"planned_locations": _planned_locations(ctx)}
 
 
-def _without_period(
-    ctx: OpContext, items: list[dict[str, Any]], start: datetime, end: datetime
-) -> list[dict[str, Any]]:
-    """Dated temporary instructions with ``[start, end)`` cut out: the parts of an overlapping
-    one outside that period are kept (past ones are dropped). Shared by planned locations and
-    temporary access points."""
-    kept: list[dict[str, Any]] = []
-    for item in items:
-        s_start, s_end = datetime.fromisoformat(item["start"]), datetime.fromisoformat(item["end"])
-        if s_end <= ctx.now:
-            continue
-        pieces = (
-            [(s_start, s_end)]
-            if s_end <= start or end <= s_start
-            else [(s_start, min(s_end, start)), (max(s_start, end), s_end)]
+def _cut_period[Row: (PlannedLocationRow, TemporaryAccessRow)](
+    ctx: OpContext,
+    model: type[Row],
+    start: datetime,
+    end: datetime,
+    *where: ColumnElement[bool],
+) -> None:
+    """Dated temporary instructions (``where``) with ``[start, end)`` cut out: the parts of an
+    overlapping one outside that period are kept (past ones are dropped). Shared by planned
+    locations and temporary access points."""
+    ctx.session.execute(delete(model).where(*where, model.end_at <= ctx.now))
+    overlapping = select(model).where(*where, model.start_at < end, model.end_at > start)
+    for row in ctx.session.scalars(overlapping):
+        before, after = utc(row.start_at) < utc(start), utc(end) < utc(row.end_at)
+        if before and after:  # the part after the period becomes a row of its own
+            kept = {c.key: getattr(row, c.key) for c in inspect(model).column_attrs}
+            ctx.session.add(model(**{**kept, "id": uuid.uuid4(), "start_at": end}))
+        if before:
+            row.end_at = start
+        elif after:
+            row.start_at = end
+        else:
+            ctx.session.delete(row)
+
+
+def _planned_locations(ctx: OpContext) -> list[dict[str, Any]]:
+    """Planned locations as stated: place, local start and end, by start."""
+    return [
+        {
+            "place_id": row.place_id,
+            "start": row.start_at.astimezone(ctx.tz).isoformat(),
+            "end": row.end_at.astimezone(ctx.tz).isoformat(),
+        }
+        for row in ctx.session.scalars(
+            select(PlannedLocationRow).order_by(PlannedLocationRow.start_at)
         )
-        kept += [{**item, "start": a.isoformat(), "end": b.isoformat()} for a, b in pieces if b > a]
-    return kept
+    ]
 
 
 class ClearLocationIn(Strict):
@@ -2245,9 +2279,8 @@ class ClearLocationIn(Strict):
 )
 def clear_planned_location(ctx: OpContext, body: ClearLocationIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    stays = _without_period(ctx, get_setting(ctx.session, "stays", []) or [], start, end)
-    set_setting(ctx.session, "stays", stays)
-    return {"planned_locations": stays}
+    _cut_period(ctx, PlannedLocationRow, start, end)
+    return {"planned_locations": _planned_locations(ctx)}
 
 
 class TemporaryAccessIn(Strict):
@@ -2258,12 +2291,18 @@ class TemporaryAccessIn(Strict):
     end: datetime
 
 
-def _access_overrides(ctx: OpContext, place_id: str, start: datetime, end: datetime) -> Any:
-    """Temporary access points with the given place's ones cut out of ``[start, end)``."""
-    current = get_setting(ctx.session, ACCESS_OVERRIDES_SETTING, []) or []
-    same = [o for o in current if o["place_id"] == place_id]
-    others = [o for o in current if o["place_id"] != place_id]
-    return others + _without_period(ctx, same, start, end)
+def _access_periods(ctx: OpContext) -> list[dict[str, Any]]:
+    """Temporary access points as stated, local start and end, by start then place."""
+    return [
+        {
+            "place_id": a.place_id,
+            "access_place_id": a.access_place_id,
+            "access_minutes": a.access_minutes,
+            "start": a.start_at.astimezone(ctx.tz).isoformat(),
+            "end": a.end_at.astimezone(ctx.tz).isoformat(),
+        }
+        for a in temporary_accesses(ctx.session)
+    ]
 
 
 @operation(
@@ -2285,18 +2324,17 @@ def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, A
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
     if end <= start or end - start > timedelta(days=60):
         raise OpError("période invalide (au plus 60 jours)")
-    overrides = _access_overrides(ctx, body.place_id, start, end)
-    overrides.append(
-        {
-            "place_id": body.place_id,
-            "access_place_id": body.access_place_id,
-            "access_minutes": body.access_minutes,
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-        }
+    _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
+    ctx.session.add(
+        TemporaryAccessRow(
+            place_id=body.place_id,
+            access_place_id=body.access_place_id,
+            access_minutes=body.access_minutes,
+            start_at=start,
+            end_at=end,
+        )
     )
-    set_setting(ctx.session, ACCESS_OVERRIDES_SETTING, overrides)
-    return {"temporary_access": overrides}
+    return {"temporary_access": _access_periods(ctx)}
 
 
 class ClearTemporaryAccessIn(Strict):
@@ -2315,9 +2353,8 @@ class ClearTemporaryAccessIn(Strict):
 )
 def clear_temporary_access(ctx: OpContext, body: ClearTemporaryAccessIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    overrides = _access_overrides(ctx, body.place_id, start, end)
-    set_setting(ctx.session, ACCESS_OVERRIDES_SETTING, overrides)
-    return {"temporary_access": overrides}
+    _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
+    return {"temporary_access": _access_periods(ctx)}
 
 
 class ResidenceAlternationIn(Strict):
@@ -2346,7 +2383,7 @@ def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
     alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
     if alternation is None:
         return {"residence_alternation": None}
-    stays = declared_stays(ctx.session, directory)
+    stays = declared_stays(ctx.session, directory, ctx.tz)
     today = ctx.now.astimezone(ctx.tz).date()
     first = (today - alternation.first_day).days // alternation.period_days
     upcoming = []

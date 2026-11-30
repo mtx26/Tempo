@@ -19,6 +19,7 @@ from tempo.db.models import (
     FixedEventRow,
     PlaceAliasRow,
     PlaceRow,
+    PlannedLocationRow,
     StudyBlockRow,
     StudyTaskRow,
 )
@@ -84,16 +85,8 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     session.add(task)
     # Journeys link commitments directly: the declared evening at home gives the way back.
     evening = start + timedelta(hours=6)
-    set_setting(
-        session,
-        "stays",
-        [
-            {
-                "place_id": "home",
-                "start": evening.isoformat(),
-                "end": (evening + timedelta(hours=12)).isoformat(),
-            }
-        ],
+    session.add(
+        PlannedLocationRow(place_id="home", start_at=evening, end_at=evening + timedelta(hours=12))
     )
     session.flush()
 

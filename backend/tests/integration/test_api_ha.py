@@ -107,7 +107,7 @@ def test_diagnostics_distinguishes_upstream_state_and_redacts_backend_details(
     password = uuid.uuid4().hex
     with engine.begin() as conn:
         conn.execute(text(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'"))
-        conn.execute(text(f"GRANT SELECT ON job_run, app_setting TO {role}"))
+        conn.execute(text(f"GRANT SELECT ON job_run, app_setting, replan_state TO {role}"))
         with Session(bind=conn) as session:
             session.add(
                 JobRunRow(
@@ -147,7 +147,7 @@ def test_diagnostics_distinguishes_upstream_state_and_redacts_backend_details(
         with engine.begin() as conn:
             conn.execute(delete(JobRunRow).where(JobRunRow.name == "reminders"))
             # The role name is generated from a UUID above.
-            conn.execute(text(f"REVOKE SELECT ON job_run, app_setting FROM {role}"))  # noqa: S608
+            conn.execute(text(f"REVOKE SELECT ON job_run, app_setting, replan_state FROM {role}"))  # noqa: S608
             conn.execute(text(f"DROP ROLE {role}"))
 
 

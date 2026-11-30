@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.models import Base, FixedEventRow, StudyBlockRow, StudyTaskRow
-from tempo.db.store import get_setting
+from tempo.db.store import replan_request
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
@@ -274,7 +274,7 @@ def test_conflict_proposal_approval_flow(api: TestClient, engine: Engine) -> Non
     assert "déjà" in again.json()["reply"]
     assert locked_blocks(engine) == []
     with Session(engine) as s:
-        assert get_setting(s, "replan_requested") is not None
+        assert replan_request(s) is not None
 
 
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:

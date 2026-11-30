@@ -290,7 +290,10 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `0007`). La descente garde les données que l'ancien schéma peut contenir (0008 : fenêtres
    d'étude rattachées à la première résidence, heure de changement remise à 12:00 si aucune
    n'était donnée ; perdus : indisponibilités propres à une autre catégorie que l'étude, séances
-   `indoor` / `rest_days`) ; sinon, restaurer la sauvegarde prise avant la mise à jour.
+   `indoor` / `rest_days` ; 0012 : lieux prévus, accès temporaires, présences aux cours, refus
+   du jour et demande de recalcul réécrits dans leurs réglages JSON, instants dans le fuseau
+   `TEMPO_TIMEZONE`, Europe/Brussels par défaut) ; sinon, restaurer la sauvegarde prise avant
+   la mise à jour.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

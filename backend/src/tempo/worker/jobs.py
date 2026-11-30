@@ -75,8 +75,8 @@ from tempo.db.store import (
     notify,
     phone_position,
     record_replan_attempt,
-    replan_attempt,
     replan_request,
+    replan_state,
     request_replan,
     set_setting,
 )
@@ -309,20 +309,15 @@ def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:
     version = active_version(session)
     planned_at = None if version is None else version.summary.get("planned_at")
     last = None if planned_at is None else datetime.fromisoformat(planned_at)
-    request = replan_request(session)
-    attempt_data = replan_attempt(session) or {}
-    attempt_at = attempt_data.get("value")
-    attempt = None if attempt_at is None else datetime.fromisoformat(attempt_at)
-    requested = None if request is None else datetime.fromisoformat(request["value"])
-    revision = None if request is None else request.get("revision")
-    already_attempted = (
-        requested is None
-        or (revision is not None and revision == attempt_data.get("revision"))
-        or (revision is None and attempt is not None and requested <= attempt)
-    )
-    if attempt is not None and already_attempted and (now - attempt < REPLAN_RETRY_AFTER):
+    state = replan_state(session)
+    already_attempted = state.revision is None or state.revision == state.attempt_revision
+    if (
+        state.attempt_at is not None
+        and already_attempted
+        and now - state.attempt_at < REPLAN_RETRY_AFTER
+    ):
         return None
-    if requested is not None:
+    if state.revision is not None:
         return "requested"
     if last is None:
         return "first plan"

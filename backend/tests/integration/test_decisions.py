@@ -29,6 +29,7 @@ from tempo.db.store import (
     notify,
     open_questions,
     propose,
+    record_replan_attempt,
     set_setting,
 )
 from tempo.domain.models import EventStatus
@@ -633,7 +634,7 @@ def test_unconfirmed_journeys_are_refreshed_automatically(session: Session) -> N
     assert down.state == "active" and down.summary["status"] == "partial"
     assert {t["status"] for t in down.summary["travel"]} == {"stale"}
     assert down.summary["journeys_to_refresh"] > 0
-    set_setting(session, "last_replan_attempt", (NOW + timedelta(minutes=1)).isoformat())
+    record_replan_attempt(session, NOW + timedelta(minutes=1), None)
     assert replan_due(session, NOW + timedelta(minutes=5), TZ) is None
     assert replan_due(session, NOW + timedelta(minutes=20), TZ) == "journeys to confirm"
     back = replan(session, FakeRouting(), NOW + timedelta(minutes=20), TZ, reason="t")
@@ -895,7 +896,9 @@ def test_published_calendar_matches_the_validated_day(session: Session) -> None:
         if t["start"].startswith("2026-12-10")
     ]
     assert day == [("home", "mons"), ("mons", "home")]
-    items = [i for i in schedule_items(session, at(10, 0), at(11, 0)) if i["type"] == "travel"]
+    items = [
+        i for i in schedule_items(session, at(10, 0), at(11, 0), tz=TZ) if i["type"] == "travel"
+    ]
     assert [(i["origin"], i["destination"]) for i in items] == day
     spans = sorted(
         (datetime.fromisoformat(i["start"]), datetime.fromisoformat(i["end"])) for i in items

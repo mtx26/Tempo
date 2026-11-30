@@ -17,6 +17,7 @@ The round trip is always the same: after downgrading to 0012, every table equals
 loaded, row by row (JSON compared as objects).
 """
 
+import json
 import re
 import uuid
 from collections.abc import Callable, Iterator
@@ -35,6 +36,9 @@ from sqlalchemy.orm import Session
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.assistant.pending import active_requests
 from tempo.db.migrations import alembic_config
+from tempo.db.store import replan_request
+from tempo.planning.service import build_input
+from tempo.worker.jobs import replan_due
 
 pytestmark = pytest.mark.integration
 
@@ -151,7 +155,94 @@ def revisions_after_base(url: str) -> list[str]:
 
 # --- what each migration step verifies (add one entry per new revision) -------------------------
 
-UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {}
+
+def setting(loaded: Snapshot, key: str) -> Any:
+    """The stored JSON of a setting loaded at 0012 (``{"value": ...}``)."""
+    return next(row["value"] for row in loaded["app_setting"] if row["key"] == key)
+
+
+TYPED_SETTINGS = (
+    "stays",
+    "access_overrides",
+    "class_attendance",
+    "declined_today",
+    "replan_requested",
+    "last_replan_attempt",
+)
+
+
+def parsed(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
+
+
+def dated_data_typed(engine: Engine, loaded: Snapshot) -> None:
+    """0013: planned locations, temporary access points, class attendance and the re-plan
+    request hold exactly the JSON entries (every field); the refusal of the day is the one the
+    refused move proposals give; the JSON settings are gone, the others unchanged."""
+    migrated = snapshot(engine)
+    kept = [row for row in loaded["app_setting"] if row["key"] not in TYPED_SETTINGS]
+    assert migrated["app_setting"] == kept
+    stays = setting(loaded, "stays")["value"]
+    assert stays and all(s.keys() == {"place_id", "start", "end"} for s in stays)
+    assert sorted(
+        (r["place_id"], r["start_at"], r["end_at"]) for r in migrated["planned_location"]
+    ) == sorted((s["place_id"], parsed(s["start"]), parsed(s["end"])) for s in stays)
+    accesses = setting(loaded, "access_overrides")["value"]
+    fields = {"place_id", "access_place_id", "access_minutes", "start", "end"}
+    assert accesses and all(a.keys() == fields for a in accesses)
+    assert sorted(
+        (r["place_id"], r["access_place_id"], r["access_minutes"], r["start_at"], r["end_at"])
+        for r in migrated["temporary_access"]
+    ) == sorted(
+        (
+            a["place_id"],
+            a["access_place_id"],
+            a["access_minutes"],
+            parsed(a["start"]),
+            parsed(a["end"]),
+        )
+        for a in accesses
+    )
+    attendance = setting(loaded, "class_attendance")["value"]
+    assert {stated.get("absent", False) for stated in attendance.values()} == {True, False}
+    assert all(
+        stated.keys() <= {"absent", "arrive_at", "leave_at"} for stated in attendance.values()
+    )
+    assert {
+        f"event:{r['event_id']}": (r["absent"], r["arrive_at"], r["leave_at"])
+        for r in migrated["class_attendance"]
+    } == {
+        ref: (
+            stated.get("absent", False),
+            parsed(stated.get("arrive_at")),
+            parsed(stated.get("leave_at")),
+        )
+        for ref, stated in attendance.items()
+    }
+    request, attempt = setting(loaded, "replan_requested"), setting(loaded, "last_replan_attempt")
+    assert request["revision"] != attempt["revision"]  # a request the worker has not tried yet
+    assert migrated["replan_state"] == [
+        {
+            "singleton": True,
+            "revision": uuid.UUID(request["revision"]),
+            "requested_at": parsed(request["value"]),
+            "attempt_at": parsed(attempt["value"]),
+            "attempt_revision": uuid.UUID(attempt["revision"]),
+        }
+    ]
+    declined = setting(loaded, "declined_today")["value"]
+    days = set(declined.values())
+    refused = {
+        p["details"]["ref"] if p["kind"] == "move_activity" else f"task:{p['details']['task_id']}"
+        for p in loaded["proposal"]
+        if p["status"] == "rejected"
+        and p["kind"] in ("move_activity", "move_block")
+        and p["decided_at"].astimezone(TZ).date().isoformat() in days
+    }
+    assert declined and refused == set(declined)
+
+
+UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {"0013": dated_data_typed}
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
 
@@ -281,7 +372,37 @@ def head_reads(engine: Engine, loaded: Snapshot) -> None:
         assert notifications["notifications"]
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = head_reads
+def dated_data_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0013 the dated data comes from typed rows: the operations return the JSON entries
+    as they were, the planner applies the refusal of the day and sees the waiting request."""
+    head_reads(engine, loaded)
+    with Session(engine) as session:
+        for name in ("get_context", "get_rules"):
+            found = read(session, name)
+            assert found["planned_locations"] == setting(loaded, "stays")["value"], name
+            assert found["temporary_access"] == setting(loaded, "access_overrides")["value"], name
+        items = read(session, "get_schedule", start="2026-12-08T00:00", end="2026-12-20T00:00")
+        shown = {i["id"]: i["attendance"] for i in items["items"] if "attendance" in i}
+        stated = setting(loaded, "class_attendance")["value"]
+        assert shown.keys() == stated.keys()
+        for ref, attendance in stated.items():
+            assert {k: parsed(v) if k != "absent" else v for k, v in shown[ref].items()} == {
+                k: parsed(v) if k != "absent" else v for k, v in attendance.items()
+            }, ref
+        request = replan_request(session)
+        assert (
+            request is not None and request.hex == setting(loaded, "replan_requested")["revision"]
+        )
+        assert replan_due(session, NOW, TZ) == "requested"
+        (refused,) = setting(loaded, "declined_today")["value"]
+        activity = refused.removeprefix("activity:")
+        window = next(a for a in loaded["activity"] if str(a["id"]) == activity)
+        assert window["status"] == "active" and window["latest_end_at"] > NOW  # still placeable
+        requested = {a.activity_id for a in build_input(session, NOW, TZ).data.activities}
+        assert activity not in requested  # refused today: not placed again before tomorrow
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = dated_data_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -323,5 +444,79 @@ def test_representative_data_goes_up_to_head_is_read_and_comes_back_unchanged(
         HEAD_READS(engine, loaded)
         command.downgrade(config, BASE_REVISION)
         assert differences(loaded, snapshot(engine)) == []
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("requested", "attempted"),
+    [("2026-12-08T11:30:00+00:00", True), ("2026-12-08T11:50:00+00:00", False)],
+)
+def test_0013_drops_orphan_entries_and_dates_an_older_request(
+    scratch_url: str, requested: str, attempted: bool
+) -> None:
+    """0013 only: entries whose place or class no longer exists are not carried over (the
+    readers ignored them) and do not come back; a request written before revisions existed gets
+    one, already attempted when the last attempt (at 11:40) came after it. The downgrade writes
+    that revision into both settings, which the former code reads the same way."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    try:
+        load_fixture(engine)
+        loaded = snapshot(engine)
+        stays = setting(loaded, "stays")["value"]
+        accesses = setting(loaded, "access_overrides")["value"]
+        attendance = setting(loaded, "class_attendance")["value"]
+        attempt = {"value": "2026-12-08T11:40:00+00:00", "revision": None}
+        gone = "lieu_supprime"
+        orphans = {
+            "stays": {
+                "value": [
+                    *stays,
+                    {
+                        "place_id": gone,
+                        "start": "2026-12-15T08:00:00+01:00",
+                        "end": "2026-12-16T08:00:00+01:00",
+                    },
+                ]
+            },
+            "access_overrides": {"value": [*accesses, {**accesses[0], "access_place_id": gone}]},
+            "class_attendance": {
+                "value": {**attendance, f"event:{uuid.uuid4()}": {"absent": True}}
+            },
+            "replan_requested": {"value": requested},
+            "last_replan_attempt": attempt,
+        }
+        assert not any(p["id"] == gone for p in loaded["place"])
+        with engine.begin() as conn:
+            for key, value in orphans.items():
+                conn.execute(
+                    text("UPDATE app_setting SET value = CAST(:value AS jsonb) WHERE key = :key"),
+                    {"key": key, "value": json.dumps(value)},
+                )
+        command.upgrade(config, "0013")
+        migrated = snapshot(engine)
+        assert sorted(r["place_id"] for r in migrated["planned_location"]) == sorted(
+            s["place_id"] for s in stays
+        )
+        assert sorted(r["access_place_id"] for r in migrated["temporary_access"]) == sorted(
+            a["access_place_id"] for a in accesses
+        )
+        assert {f"event:{r['event_id']}" for r in migrated["class_attendance"]} == set(attendance)
+        (state,) = migrated["replan_state"]
+        assert state["revision"] is not None and state["requested_at"] == parsed(requested)
+        assert (state["attempt_revision"] == state["revision"]) is attempted
+        command.downgrade(config, BASE_REVISION)
+        restored = {row["key"]: row["value"] for row in snapshot(engine)["app_setting"]}
+        assert restored["stays"] == {"value": stays}
+        assert restored["access_overrides"] == {"value": accesses}
+        assert restored["class_attendance"] == {"value": attendance}
+        revision = state["revision"].hex
+        assert restored["replan_requested"] == {"value": requested, "revision": revision}
+        assert restored["last_replan_attempt"] == {
+            **attempt,
+            "revision": revision if attempted else None,
+        }
     finally:
         engine.dispose()

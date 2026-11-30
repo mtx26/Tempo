@@ -3,6 +3,7 @@
 Small and dependency-free on purpose (database models only), so that synchronisation and
 interpretation code never depends on the planning pipeline:
 - settings (``app_setting``): ``get_setting`` / ``set_setting``;
+- the re-plan request and attempt (``replan_state``);
 - audit trail (``audit_entry``, append-only for the runtime role): ``audit``;
 - notifications, created by ONE function, de-duplicated by key: ``notify``;
 - proposals for protected changes, stamped with their input revision: ``propose``;
@@ -16,14 +17,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, and_, case, delete, or_, select
+from sqlalchemy import ColumnElement, and_, case, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.const import (
-    ACCESS_OVERRIDES_SETTING,
     ALTERNATION_SETTING,
-    CLASS_ATTENDANCE_SETTING,
     CONVERSATION_DRAFT_KIND,
     SETTING_DEFAULTS,
     SWITCHES_SETTING,
@@ -32,16 +31,20 @@ from tempo.const import (
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
+    ClassAttendanceRow,
     FixedEventRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
+    PlannedLocationRow,
     ProposalRow,
+    ReplanStateRow,
     ScheduleVersion,
     SettingRow,
     StudyBlockRow,
+    TemporaryAccessRow,
 )
 from tempo.domain.models import EventStatus
 from tempo.transport.access import Access, AccessRouting
@@ -134,38 +137,59 @@ def _upsert_setting(session: Session, key: str, payload: dict[str, Any]) -> None
     )
 
 
+def _upsert_replan_state(session: Session, **values: Any) -> None:
+    stmt = insert(ReplanStateRow).values(**values)
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["singleton"], set_={key: stmt.excluded[key] for key in values}
+        )
+    )
+
+
 def request_replan(session: Session, now: datetime) -> None:
-    _upsert_setting(
-        session, "replan_requested", {"value": now.isoformat(), "revision": uuid.uuid4().hex}
-    )
+    """Ask for a new plan: a new revision, which replaces a request still waiting.
+
+    Locking invariant of ``replan_state``: a transaction that writes it takes the planner lock
+    (``planning.service.lock_replan``) first, as every catalogue operation and worker job that
+    changes planner inputs does, or never waits for that lock afterwards (departure check). The
+    worker records its attempt in a separate short transaction while its re-plan transaction
+    holds the lock: a writer holding this row while waiting for the lock would deadlock with
+    it."""
+    _upsert_replan_state(session, revision=uuid.uuid4(), requested_at=now)
 
 
-def replan_request(session: Session) -> dict[str, Any] | None:
-    request = session.scalar(select(SettingRow.value).where(SettingRow.key == "replan_requested"))
-    return request if request and request.get("value") is not None else None
+def replan_state(session: Session) -> ReplanStateRow:
+    """The re-plan request and the worker's last attempt, as stored now (all empty before the
+    first request or attempt)."""
+    stored = session.scalars(
+        select(ReplanStateRow).execution_options(populate_existing=True)
+    ).first()
+    return stored or ReplanStateRow()
 
 
-def replan_attempt(session: Session) -> dict[str, Any] | None:
-    return session.scalar(select(SettingRow.value).where(SettingRow.key == "last_replan_attempt"))
+def replan_request(session: Session) -> uuid.UUID | None:
+    """Revision of the request still waiting for a published plan, else None."""
+    return replan_state(session).revision
 
 
-def record_replan_attempt(session: Session, now: datetime, request: dict[str, Any] | None) -> None:
-    revision = None if request is None else request.get("revision")
-    _upsert_setting(
-        session, "last_replan_attempt", {"value": now.isoformat(), "revision": revision}
-    )
+def record_replan_attempt(session: Session, now: datetime, request: uuid.UUID | None) -> None:
+    _upsert_replan_state(session, attempt_at=now, attempt_revision=request)
 
 
-def acknowledge_replan(session: Session, request: dict[str, Any]) -> None:
+def acknowledge_replan(session: Session, request: uuid.UUID) -> None:
     # An API transaction may be writing a newer request and waiting for the planning lock.
     # Leave its request alone, including when its uncommitted write still hides the new value.
-    key = session.scalar(
-        select(SettingRow.key)
-        .where(SettingRow.key == "replan_requested", SettingRow.value == request)
+    waiting = session.scalar(
+        select(ReplanStateRow.singleton)
+        .where(ReplanStateRow.revision == request)
         .with_for_update(skip_locked=True)
     )
-    if key is not None:
-        session.execute(delete(SettingRow).where(SettingRow.key == key))
+    if waiting is not None:
+        session.execute(
+            update(ReplanStateRow)
+            .where(ReplanStateRow.revision == request)
+            .values(revision=None, requested_at=None)
+        )
 
 
 def audit(
@@ -266,10 +290,8 @@ def proposal_revision(session: Session, details: dict[str, Any]) -> str | None:
     recomputes it: a different value means the inputs changed and the proposal is obsolete."""
     if "plan_changes" in details:
         version = active_version(session)
-        request = replan_request(session) or {}
-        return digest(
-            f"{version.id if version else ''}|{request.get('revision', request.get('value'))}"
-        )
+        request = replan_request(session)
+        return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
     parts: list[str] = []
     if "block_id" in details:
         block = session.get(StudyBlockRow, uuid.UUID(details["block_id"]))
@@ -331,12 +353,13 @@ def place_directory(session: Session) -> PlaceDirectory:
     return PlaceDirectory(places, aliases)
 
 
-def declared_stays(session: Session, directory: PlaceDirectory) -> list[DeclaredStay]:
-    """Planned locations stated in the conversation (temporary exceptions), known places only."""
+def declared_stays(session: Session, directory: PlaceDirectory, tz: ZoneInfo) -> list[DeclaredStay]:
+    """Planned locations stated in the conversation (temporary exceptions), by start, in local
+    time."""
+    places = {place.id: place for place in directory.places}  # a planned place is kept
     return [
-        DeclaredStay(place, datetime.fromisoformat(s["start"]), datetime.fromisoformat(s["end"]))
-        for s in get_setting(session, "stays", []) or []
-        if (place := directory.get(s["place_id"])) is not None
+        DeclaredStay(places[row.place_id], row.start_at.astimezone(tz), row.end_at.astimezone(tz))
+        for row in session.scalars(select(PlannedLocationRow).order_by(PlannedLocationRow.start_at))
     ]
 
 
@@ -347,36 +370,42 @@ class AttendedClass(NamedTuple):
     end: datetime
     location: str | None
     uid: str
+    exact: bool
+    """Attendance stated: these times are the user's own (no class tolerance)."""
 
 
-def attended_classes(session: Session, start: datetime, end: datetime) -> list[AttendedClass]:
-    """University events in ``[start, end)`` with the declared attendance applied."""
-    attendance = get_setting(session, CLASS_ATTENDANCE_SETTING, {}) or {}
-    found = []
-    for event in session.scalars(
-        select(FixedEventRow).where(
+def classes(
+    session: Session, start: datetime, end: datetime
+) -> list[tuple[FixedEventRow, ClassAttendanceRow | None]]:
+    """University events in ``[start, end)``, each with the attendance stated for it."""
+    found = session.execute(
+        select(FixedEventRow, ClassAttendanceRow)
+        .outerjoin(ClassAttendanceRow, ClassAttendanceRow.event_id == FixedEventRow.id)
+        .where(
             FixedEventRow.deleted_at.is_(None),
             FixedEventRow.status != EventStatus.CANCELLED,
             FixedEventRow.end_at > start,
             FixedEventRow.start_at < end,
         )
-    ):
-        ref = f"event:{event.id}"
-        stated = attendance.get(ref, {})
-        if stated.get("absent"):
-            continue
-        arrive, leave = stated.get("arrive_at"), stated.get("leave_at")
-        found.append(
-            AttendedClass(
-                ref,
-                event.summary,
-                datetime.fromisoformat(arrive) if arrive else event.start_at,
-                datetime.fromisoformat(leave) if leave else event.end_at,
-                event.location,
-                event.uid,
-            )
+    )
+    return [(event, stated) for event, stated in found]
+
+
+def attended_classes(session: Session, start: datetime, end: datetime) -> list[AttendedClass]:
+    """University events in ``[start, end)`` with the declared attendance applied."""
+    return [
+        AttendedClass(
+            f"event:{event.id}",
+            event.summary,
+            (stated and stated.arrive_at) or event.start_at,
+            (stated and stated.leave_at) or event.end_at,
+            event.location,
+            event.uid,
+            stated is not None,
         )
-    return found
+        for event, stated in classes(session, start, end)
+        if stated is None or not stated.absent
+    ]
 
 
 def residence_alternation(
@@ -431,6 +460,17 @@ def temporary_preferences(session: Session, now: datetime) -> list[dict[str, Any
     ]
 
 
+def temporary_accesses(session: Session) -> list[TemporaryAccessRow]:
+    """Access points stated for a period (``set_temporary_access``), by start then place."""
+    return list(
+        session.scalars(
+            select(TemporaryAccessRow).order_by(
+                TemporaryAccessRow.start_at, TemporaryAccessRow.place_id
+            )
+        )
+    )
+
+
 def access_routing(
     session: Session, routing: RoutingProvider, temporary: list[Access] | None = None
 ) -> AccessRouting:
@@ -438,18 +478,17 @@ def access_routing(
     ``temporary`` accesses (stated for one journey only, never saved) take precedence."""
     directory = place_directory(session)
     accesses = list(temporary or [])
-    for item in get_setting(session, ACCESS_OVERRIDES_SETTING, []) or []:
-        place, point = directory.get(item["place_id"]), directory.get(item["access_place_id"])
-        if place is not None and point is not None:
-            accesses.append(
-                Access(
-                    place,
-                    point,
-                    timedelta(minutes=int(item["access_minutes"])),
-                    datetime.fromisoformat(item["start"]),
-                    datetime.fromisoformat(item["end"]),
-                )
-            )
+    places = {place.id: place for place in directory.places}  # both kept while in use
+    accesses += [
+        Access(
+            places[item.place_id],
+            places[item.access_place_id],
+            timedelta(minutes=item.access_minutes),
+            item.start_at,
+            item.end_at,
+        )
+        for item in temporary_accesses(session)
+    ]
     for row in session.scalars(select(PlaceRow).where(PlaceRow.access_place_id.is_not(None))):
         place, point = directory.get(row.id), directory.get(row.access_place_id)
         if place is not None and point is not None and row.access_minutes:

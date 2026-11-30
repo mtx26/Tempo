@@ -101,14 +101,14 @@ def test_planned_locations_are_not_capped(session: Session) -> None:
     seed(session)
     for day in range(60):
         start = NOW + timedelta(days=day, hours=12)
-        ok(
+        stated = ok(
             session,
             "set_planned_location",
             place_id="club",
             start=start.isoformat(),
             end=(start + timedelta(hours=1)).isoformat(),
         )
-    assert len(get_setting(session, "stays")) == 60
+    assert len(stated["planned_locations"]) == 60
 
 
 def test_locking_and_unlocking_a_block_keeps_it(session: Session) -> None:

@@ -420,13 +420,9 @@ def test_instructions_inside_a_coach_mail_are_only_data(sessions: sessionmaker[S
 # --- known defects of the business data -----------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu D2 — corrigé à l'étape 2 (accès temporaires typés, comptés dans "
-    "place_uses)",
-)
 @pytest.mark.parametrize("used", ["station", "house_b"])
 def test_a_place_used_by_a_temporary_access_is_not_deleted(session: Session, used: str) -> None:
+    """Défaut D2, corrigé à l'étape 2 : accès temporaires typés, comptés dans ``place_uses``."""
     seed(session)
     for place_id, lat in (("station", 50.60), ("house_b", 50.30)):
         ok(session, "upsert_place", place_id=place_id, name=place_id, latitude=lat, longitude=4.5)
@@ -443,26 +439,13 @@ def test_a_place_used_by_a_temporary_access_is_not_deleted(session: Session, use
     assert session.get(PlaceRow, used) is not None
 
 
-@pytest.mark.parametrize(
-    "zone",
-    [
-        "Europe/Brussels",
-        pytest.param(
-            "Pacific/Auckland",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="défaut connu D6 — corrigé à l'étape 2 (refus du jour typé, fuseau "
-                "configuré)",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("zone", ["Europe/Brussels", "Pacific/Auckland"])
 def test_a_refused_move_is_remembered_for_the_configured_local_day(
     session: Session, zone: str
 ) -> None:
     """Refusing a same-day move keeps the item off THE USER'S day. In Auckland (UTC+13) it is
-    already 8 December while it is still 7 December in Brussels, the zone the refusal is
-    stored in today."""
+    already 8 December while it is still 7 December in Brussels, the zone the refusal was
+    stored in before step 2 (défaut D6, corrigé : refus dérivé, fuseau configuré)."""
     auckland = ZoneInfo(zone)
     now = datetime(2026, 12, 8, 7, 0, tzinfo=auckland)
     session.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
@@ -515,3 +498,188 @@ def test_a_refused_move_is_remembered_for_the_configured_local_day(
     run("decide_proposal", proposal_id=str(proposal.id), approve=False)
     replan(session, FakeRouting(), now, auckland, reason="refused")
     assert courses() == [], "refused for today (local day of the configured timezone)"
+
+
+# --- e. dated data stated in the conversation (stored as typed rows from step 2) ----------------
+
+
+def _stays(result: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [(s["place_id"], s["start"], s["end"]) for s in result["planned_locations"]]
+
+
+def test_planned_locations_are_cut_on_overlap_and_past_ones_go_at_the_next_change(
+    session: Session,
+) -> None:
+    """``set_planned_location`` / ``clear_planned_location``: a new period is cut out of the
+    existing ones (their parts outside it are kept), a past one is listed until the next change
+    drops it; every entry is exactly ``place_id``, ``start``, ``end`` in local time."""
+    seed(session)
+    past: dict[str, Any] = {
+        "place_id": "club",
+        "start": "2026-12-05T08:00",
+        "end": "2026-12-06T08:00",
+    }
+    assert _stays(ok(session, "set_planned_location", **past)) == [
+        ("club", "2026-12-05T08:00:00+01:00", "2026-12-06T08:00:00+01:00")
+    ]
+    assert _stays(ok(session, "get_context")) == _stays(ok(session, "get_rules"))
+    assert len(ok(session, "get_context")["planned_locations"]) == 1  # past, still listed
+    ok(session, "set_planned_location", place_id="club", start="2026-12-08", end="2026-12-12")
+    inside = ok(
+        session,
+        "set_planned_location",
+        place_id="home",
+        start="2026-12-09T12:00",
+        end="2026-12-10T12:00",
+    )
+    assert inside["planned_locations"][0] == {
+        "place_id": "club",
+        "start": "2026-12-08T00:00:00+01:00",
+        "end": "2026-12-09T12:00:00+01:00",
+    }
+    assert _stays(inside) == [
+        ("club", "2026-12-08T00:00:00+01:00", "2026-12-09T12:00:00+01:00"),
+        ("home", "2026-12-09T12:00:00+01:00", "2026-12-10T12:00:00+01:00"),
+        ("club", "2026-12-10T12:00:00+01:00", "2026-12-12T00:00:00+01:00"),
+    ]
+    cleared = ok(session, "clear_planned_location", start="2026-12-09", end="2026-12-11")
+    assert _stays(cleared) == [
+        ("club", "2026-12-08T00:00:00+01:00", "2026-12-09T00:00:00+01:00"),
+        ("club", "2026-12-11T00:00:00+01:00", "2026-12-12T00:00:00+01:00"),
+    ]
+    assert _stays(ok(session, "get_context")) == _stays(cleared) == _stays(ok(session, "get_rules"))
+    tuesday = ok(session, "get_location", at="2026-12-08T15:00")
+    assert (tuesday["source"], tuesday["place_id"]) == ("planned_location", "club")
+    assert ok(session, "get_location", at="2026-12-10T15:00")["source"] != "planned_location"
+
+
+def _accesses(result: dict[str, Any]) -> list[tuple[str, str, int, str, str]]:
+    """Temporary access points in chronological order (the stored order is not a rule)."""
+    return sorted(
+        (a["place_id"], a["access_place_id"], a["access_minutes"], a["start"], a["end"])
+        for a in result["temporary_access"]
+    )
+
+
+def test_temporary_access_is_cut_for_its_own_place_only(session: Session) -> None:
+    """``set_temporary_access`` / ``clear_temporary_access`` cut only the periods of their own
+    place and drop its past ones; the entries of another place, even past, stay as they are."""
+    seed(session)
+    ok(session, "upsert_place", place_id="station", name="Gare", latitude=50.6, longitude=4.5)
+
+    def access(place_id: str, start: str, end: str, minutes: int = 15) -> dict[str, Any]:
+        return ok(
+            session,
+            "set_temporary_access",
+            place_id=place_id,
+            access_place_id="station",
+            access_minutes=minutes,
+            start=start,
+            end=end,
+        )
+
+    access("home", "2026-12-01", "2026-12-02")
+    access("club", "2026-12-01", "2026-12-02", minutes=5)
+    access("home", "2026-12-08", "2026-12-12")
+    split = access("home", "2026-12-09", "2026-12-10", minutes=20)
+    assert _accesses(split) == [
+        ("club", "station", 5, "2026-12-01T00:00:00+01:00", "2026-12-02T00:00:00+01:00"),
+        ("home", "station", 15, "2026-12-08T00:00:00+01:00", "2026-12-09T00:00:00+01:00"),
+        ("home", "station", 15, "2026-12-10T00:00:00+01:00", "2026-12-12T00:00:00+01:00"),
+        ("home", "station", 20, "2026-12-09T00:00:00+01:00", "2026-12-10T00:00:00+01:00"),
+    ]
+    assert {frozenset(a) for a in split["temporary_access"]} == {
+        frozenset({"place_id", "access_place_id", "access_minutes", "start", "end"})
+    }
+    cleared = ok(
+        session, "clear_temporary_access", place_id="home", start="2026-12-11", end="2026-12-20"
+    )
+    assert _accesses(cleared) == [
+        ("club", "station", 5, "2026-12-01T00:00:00+01:00", "2026-12-02T00:00:00+01:00"),
+        ("home", "station", 15, "2026-12-08T00:00:00+01:00", "2026-12-09T00:00:00+01:00"),
+        ("home", "station", 15, "2026-12-10T00:00:00+01:00", "2026-12-11T00:00:00+01:00"),
+        ("home", "station", 20, "2026-12-09T00:00:00+01:00", "2026-12-10T00:00:00+01:00"),
+    ]
+    assert _accesses(ok(session, "get_context")) == _accesses(cleared)
+    assert _accesses(ok(session, "get_rules")) == _accesses(cleared)
+
+
+def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
+    session: Session,
+) -> None:
+    """``set_class_attendance``: the stated attendance is shown on the class, in local time
+    in the answer and the schedule alike (a bound left to the class too); a class already
+    over loses it at the next statement; 'full' removes it."""
+    seed(session)
+    session.expire_all()  # the classes as the database returns them (UTC), as in production
+    classes = {e.uid: f"event:{e.id}" for e in session.scalars(select(FixedEventRow))}
+    local = {"arrive_at": "2026-12-08T10:30:00+01:00", "leave_at": "2026-12-08T12:00:00+01:00"}
+
+    def marks(now: datetime) -> dict[str, Any]:
+        items = ok(session, "get_schedule", now=now, start="2026-12-07", end="2026-12-10")
+        return {i["id"]: i.get("attendance") for i in items["items"] if i["type"] == "class"}
+
+    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="absent")
+    partial = ok(
+        session,
+        "set_class_attendance",
+        event_id=classes["class-8"],
+        attendance="partial",
+        arrive_at="2026-12-08T10:30",
+    )
+    assert partial["attendance"] == local
+    shown = marks(NOW)
+    assert shown[classes["class-7"]] == {"absent": True}
+    stated = shown[classes["class-8"]]
+    assert stated == local
+    assert shown[classes["class-9"]] is None
+    after_class = at(7, 13)
+    ok(
+        session,
+        "set_class_attendance",
+        now=after_class,
+        event_id=classes["class-9"],
+        attendance="absent",
+    )
+    shown = marks(after_class)
+    assert shown[classes["class-7"]] is None  # over: dropped at this statement
+    assert shown[classes["class-8"]] == stated
+    assert shown[classes["class-9"]] == {"absent": True}
+    ok(
+        session,
+        "set_class_attendance",
+        now=after_class,
+        event_id=classes["class-8"],
+        attendance="full",
+    )
+    assert marks(after_class)[classes["class-8"]] is None
+
+
+def test_a_place_only_used_by_past_dated_data_can_be_deleted(session: Session) -> None:
+    """A future planned location protects its place; a past one, or a past temporary access,
+    does not."""
+    seed(session)
+    for place_id, latitude in (("ailleurs", 50.2), ("passe", 50.3), ("gare", 50.4)):
+        ok(
+            session,
+            "upsert_place",
+            place_id=place_id,
+            name=place_id,
+            latitude=latitude,
+            longitude=4.2,
+        )
+    ok(session, "set_planned_location", place_id="ailleurs", start="2026-12-08", end="2026-12-09")
+    ok(
+        session,
+        "set_temporary_access",
+        place_id="home",
+        access_place_id="gare",
+        access_minutes=10,
+        start="2026-12-01",
+        end="2026-12-02",
+    )
+    ok(session, "set_planned_location", place_id="passe", start="2026-12-02", end="2026-12-03")
+    assert "lieux prévus" in err(session, "delete_place", place_id="ailleurs")
+    assert ok(session, "delete_place", place_id="passe") == {"deleted": "passe"}
+    assert ok(session, "delete_place", place_id="gare") == {"deleted": "gare"}
+    assert session.get(PlaceRow, "ailleurs") is not None

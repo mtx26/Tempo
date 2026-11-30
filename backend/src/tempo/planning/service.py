@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import ColumnElement, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import CLASS_ATTENDANCE_SETTING, DECLINED_SETTING, EXAM_SETTING
+from tempo.const import EXAM_SETTING
 from tempo.db.models import (
     ActivityRow,
     AvailabilityExceptionRow,
@@ -51,7 +51,6 @@ from tempo.db.store import (
     replan_request,
     residence_alternation,
     resolve_absent,
-    set_setting,
     temporary_preferences,
     transport_preferences,
 )
@@ -85,7 +84,7 @@ from tempo.scheduler.model import (
     TemporaryPreference,
     TrainingPreferences,
 )
-from tempo.timeutil import Interval, end_of_day, subtract, utc
+from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import PositionStatus, assess_position, last_change
 from tempo.transport.places import Place
@@ -378,11 +377,16 @@ def build_input(
     today = now.astimezone(tz).date()
     tomorrow = datetime.combine(today + timedelta(days=1), time(0), tzinfo=tz)
     rules = load_rules(session, now, horizon_end, tz)
-    attendance = get_setting(session, CLASS_ATTENDANCE_SETTING, {}) or {}
-    declined = {
-        ref
-        for ref, day in (get_setting(session, DECLINED_SETTING, {}) or {}).items()
-        if day == today.isoformat()
+    declined = {  # same-day moves the user refused today: not placed again before tomorrow
+        p.details["ref"] if p.kind == "move_activity" else f"task:{p.details['task_id']}"
+        for p in session.scalars(
+            select(ProposalRow).where(
+                ProposalRow.status == "rejected",
+                ProposalRow.kind.in_(MOVE_KINDS),
+                ProposalRow.decided_at >= local_midnight(today, tz),
+                ProposalRow.decided_at < tomorrow,
+            )
+        )
     }
     pending = list(
         session.scalars(
@@ -409,7 +413,7 @@ def build_input(
     commitments: list[Commitment] = []
     answers = get_setting(session, EXAM_SETTING, {}) or {}
     questions: dict[str, datetime] = {}
-    for ref, title, start, end, location, uid in attended_classes(session, now, horizon_end):
+    for ref, title, start, end, location, uid, exact in attended_classes(session, now, horizon_end):
         exam = answers.get(uid, exam_status(title))
         if exam is None:  # uncertain: asked once per series (the answer covers all of it);
             # meanwhile the full arrival margin (safe side). Stable text: never re-notified.
@@ -427,7 +431,7 @@ def build_input(
                 CommitmentKind.CLASS if exam is False else CommitmentKind.EXAM,
                 directory.resolve(location),
                 location,
-                exact_times=ref in attendance,
+                exact_times=exact,
             )
         )
 
@@ -628,7 +632,7 @@ def build_input(
         )
         for item in temporary_preferences(session, now)
     ]
-    stays = declared_stays(session, directory)
+    stays = declared_stays(session, directory, tz)
     position = phone_position(session)
     data = PlanningInput(
         now=now,
@@ -650,7 +654,12 @@ def build_input(
         or directory.get(
             last_planned_place(
                 schedule_items(
-                    session, last_change(now, stays, alternation), now, as_of=now, done=True
+                    session,
+                    last_change(now, stays, alternation),
+                    now,
+                    tz=tz,
+                    as_of=now,
+                    done=True,
                 ),
                 now,
             )
@@ -1269,21 +1278,10 @@ def replan(
     return version
 
 
-def decline_today(session: Session, ref: str, now: datetime, tz: ZoneInfo) -> None:
-    """The user declined a same-day move: the item is not placed again today."""
-    today = now.astimezone(tz).date().isoformat()
-    current = {
-        k: v for k, v in (get_setting(session, DECLINED_SETTING, {}) or {}).items() if v == today
-    }
-    current[ref] = today
-    set_setting(session, DECLINED_SETTING, current)
-
-
 __all__ = [
     "LoadedInput",
     "PlanningNotConfiguredError",
     "build_input",
-    "decline_today",
     "load_rules",
     "lock_block",
     "mark_missed_blocks",

@@ -51,7 +51,7 @@ def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
         items = [
             item
             for item in schedule_items(
-                session, now - CALENDAR_PAST, now + CALENDAR_FUTURE, as_of=now
+                session, now - CALENDAR_PAST, now + CALENDAR_FUTURE, tz=tz, as_of=now
             )
             if item["type"] != "class"  # already on the phone through the university calendar
         ]

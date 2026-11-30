@@ -171,7 +171,7 @@ supplémentaire.
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle) et exceptions. |
-| `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux). |
+| `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts`), publication versionnée (`service.py`), décisions sur propositions (`proposals.py`), vues. |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
@@ -219,7 +219,7 @@ Contrat (implémenté) :
   s'exécute dans un point de sauvegarde : un échec ne laisse aucune écriture. Erreurs métier
   renvoyées comme résultat d'outil (`is_error`), jamais comme succès.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
-  le planning, demande une replanification (`replan_requested`) ; l'assistant appelle
+  le planning, demande une replanification (nouvelle révision dans `replan_state`) ; l'assistant appelle
   `plan_now` pour obtenir le résultat réel.
 - `POST /v1/conversation` et `POST /v1/operations/{name}` (mutations) acceptent
   `Idempotency-Key`. La requête et sa réponse sont enregistrées dans la même transaction.
@@ -393,14 +393,17 @@ classDiagram
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0009`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0013`) :
 `activity` (catégories `personal`, `training`, `race`, `task` ; `scheduling` fixe/flexible ;
 une compétition est toujours fixe par contrainte de base), `study_task` (tâches d'étude et
 personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `study_block`,
-`schedule_version`, `fixed_event` (iCal), `place`, `place_alias`, `phone_position`,
-`availability_window`, `availability_exception`, `proposal`, `notification`, `reminder`,
-`conversation_turn`, `audit_entry`, `job_run`, `sync_run`, `app_setting` (réglages, lieux
-prévus `stays`, préférences).
+`schedule_version`, `fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
+prévus), `temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
+occurrence de cours), `phone_position`, `availability_window`, `availability_exception`,
+`proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
+`sync_run`, `replan_state` (ligne unique : demande de recalcul et dernière tentative du
+worker), `app_setting` (réglages, alternance et heures de changement, réponses « examen »,
+préférences).
 
 Règles du modèle :
 - Catégorie, mode (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
@@ -419,7 +422,9 @@ Règles du modèle :
   completed`, ou volume atteint) : toutes ses séances restantes, verrouillées comprises, sont
   annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé.
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités, tâches,
-  disponibilités, lieux prévus) ne peut pas être supprimé ; ses alias sont conservés quand une
+  disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
+  supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
+  garantissent en base, et leurs lignes passées partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
   changement d'heure), matérialisée sur 60 jours glissants ; l'identité d'une occurrence est son
@@ -607,16 +612,18 @@ Résidences multiples (générique, rien de personnel dans le code) :
   changements). Une seule déclaration datée initialise l'alternance
   (`set_residence_alternation`), la redéclarer est un changement définitif,
   `get_residence_schedule` la montre avec ses exceptions. Les **lieux prévus**
-  (`set_planned_location`) sont des exceptions temporaires : ils priment sans décaler la
-  récurrence ; une nouvelle exception (ou `clear_planned_location`) ne retire que la période
-  qu'elle recouvre. Une seule résidence = alternance d'un lieu (jamais de question).
+  (`set_planned_location`, table `planned_location`) sont des exceptions temporaires : ils
+  priment sans décaler la récurrence ; une nouvelle exception (ou `clear_planned_location`)
+  ne retire que la période qu'elle recouvre, en découpant les lignes existantes, et retire les
+  lieux prévus déjà passés. Une seule résidence = alternance d'un lieu (jamais de question).
 - **Point d'accès aux transports** par lieu, un seul par défaut et persistant
   (`access_place_id` + `access_minutes`, les deux ou aucun, contrainte en base ; durée donnée
   par l'utilisateur, jamais devinée). Un point d'accès différent pour **un seul** trajet se
   donne en conversation (`search_journey` : `access_place_id`, `access_minutes`,
   `access_side`) et n'est jamais enregistré ; pour une **période** (« cette semaine on me
-  dépose à la gare »), `set_temporary_access` / `clear_temporary_access` (réglage JSON
-  `access_overrides`) s'appliquent aussi aux trajets planifiés et aux départs de cette période,
+  dépose à la gare »), `set_temporary_access` / `clear_temporary_access` (table
+  `temporary_access` ; une nouvelle période ne découpe que celles du même lieu et retire ses
+  périodes passées) s'appliquent aussi aux trajets planifiés et aux départs de cette période,
   prioritaires sur l'accès par défaut qui reste inchangé. Un seul adaptateur de routage
   (`transport/access.py`, `db.store.access_routing`) interroge MOTIS depuis/vers le point
   d'accès et ajoute une étape `ACCESS` de durée fixe ; il sert à la planification, aux trajets
@@ -867,11 +874,13 @@ autres engagements gardent leurs heures exactes et toute la marge d'arrivée. La
 change jamais l'heure affichée : les trajets publiés portent l'heure officielle de début
 (`event_start`), seule montrée avec l'heure de départ dans les notifications.
 
-Présence à une séance de cours (`set_class_attendance`, réglage `class_attendance` par
-occurrence `event:<id>`) : « absent » (pas de trajet, le créneau est libre), « partiel » (heures
-d'arrivée et/ou de départ dites par l'utilisateur, dans le cours, sans tolérance en plus ; ex.
-partir à 16h pour un train) ou « complet » (retour à la normale). Le cours iCal lui-même n'est
-jamais modifié ; `get_schedule` montre la présence déclarée sur la séance.
+Présence à une séance de cours (`set_class_attendance`, table `class_attendance`, une ligne
+par occurrence, clé étrangère vers `fixed_event`) : « absent » (pas de trajet, le créneau est
+libre), « partiel » (heures d'arrivée et/ou de départ dites par l'utilisateur, dans le cours,
+sans tolérance en plus ; ex. partir à 16h pour un train) ou « complet » (retour à la normale,
+ligne retirée). Chaque déclaration retire aussi les présences des cours déjà terminés. Un cours
+retiré du flux garde sa présence s'il revient. Le cours iCal lui-même n'est jamais modifié ;
+`get_schedule` montre la présence déclarée sur la séance.
 
 Le nombre de correspondances sert au départage. Les trois alternatives suivantes
 (`JOURNEY_ALTERNATIVES`, aussi le nombre par défaut de la conversation) sont conservées sur
@@ -914,9 +923,10 @@ les liaisons en conflit et les réservations déjà corrigées sont actualisées
 nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
 protège le planning jusqu'à une nouvelle recherche.
 
-La demande de recalcul porte une révision. Le service acquitte la révision lue avec
-les entrées dans la transaction qui publie le plan. Un calcul rejeté, une simulation
-ou un arrêt laisse la demande disponible. Une écriture concurrente est préservée.
+La demande de recalcul porte une révision (`replan_state.revision`, nouvelle à chaque
+demande). Le service acquitte la révision lue avec les entrées dans la transaction qui publie
+le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande disponible. Une
+écriture concurrente est préservée.
 
 **Contraintes dures** (solveur et validateur, jamais relâchées) :
 - aucun chevauchement entre engagements, trajets, périodes incertaines, séances et activités ;
@@ -1003,7 +1013,8 @@ confirmés dès que MOTIS répond, rappels, contrôle de départ.
 
 **Opérations soumises à accord** (`proposal`) : déplacer un élément déjà prévu aujourd'hui
 (`move_activity`, `move_block` : le créneau proposé est réservé jusqu'à la décision ; refus ⇒
-pas de nouveau placement ce jour-là), déplacer une activité dont l'itinéraire réel ne permet
+pas de nouveau placement ce jour-là, jour local du fuseau configuré, lu dans les propositions
+refusées ce jour), déplacer une activité dont l'itinéraire réel ne permet
 plus le créneau prévu, déverrouiller (`unlock_block`, `unlock_activity`), changement du coach
 sur une séance protégée, import d'e-mail interprété par LLM, planifier au-delà d'une échéance
 (via les alternatives simulées puis `update_task`).
@@ -1116,6 +1127,12 @@ stateDiagram-v2
     satellites vocaux déclarant `START_CONVERSATION` acceptent
     `assist_satellite.start_conversation` / `ask_question` (non utilisé : aucun satellite).
   - Une information manquante ne bloque que l'élément et la période concernés (§8).
+- Invariant de verrouillage de `replan_state` (une ligne : demande de recalcul et dernière
+  tentative) : une transaction qui l'écrit prend d'abord le verrou du planificateur
+  (`REPLAN_LOCK`, comme toute opération du catalogue et tout job qui change les entrées du
+  planning), ou ne l'attend jamais ensuite (contrôle de départ). Le worker écrit sa tentative
+  dans une courte transaction séparée pendant que sa transaction de recalcul tient le verrou :
+  un écrivain qui garderait la ligne en attendant le verrou l'interbloquerait.
 
 ## 10. Worker, rappels et notifications
 
@@ -1162,7 +1179,7 @@ flowchart TD
   proposition à approuver.
 - Le worker et les écrivains des entrées du planning prennent le verrou consultatif avant
   les verrous de lignes. Le worker enregistre la tentative et la révision dans une courte
-  transaction. La publication du plan, l'acquittement et l'historique de succès partagent
+  transaction (`replan_state`). La publication du plan, l'acquittement et l'historique de succès partagent
   ensuite une transaction. Une interruption conserve la demande. Le délai de retry s'applique
   à la même révision. Les cycles sans calcul préservent `job_run`. Procrastinate fournit file persistante, exécutions
   périodiques, verrous, retries et récupération des jobs interrompus via une tâche de reprise.
@@ -1690,6 +1707,36 @@ autorisation de déploiement Swarm.
   déplacée, ou modifiée à partir d'une occurrence, garde ses bornes (UNTIL inchangé, COUNT
   réduit aux occurrences restantes). Une occurrence annulée seule avant le déplacement
   réapparaît dans la nouvelle série (comportement antérieur, non traité).
+
+### Refonte E, étape 2 : données datées typées (30/11/2026)
+
+- Lieux prévus, accès temporaires et présences aux cours sont dans `planned_location`,
+  `temporary_access` (clés étrangères `RESTRICT` vers `place`) et `class_attendance` (clé
+  étrangère vers `fixed_event`, supprimée avec le cours). La découpe d'une période se fait sur
+  les lignes. Les opérations rendent les mêmes champs, instants en heure locale ; les accès
+  temporaires sont listés par début puis lieu (avant : ordre d'écriture). Une présence partielle
+  est rendue par une seule fonction, en heure locale, par `set_class_attendance` et
+  `get_schedule` (avant : une borne non donnée gardait le décalage renvoyé par la base).
+- Corrigés : D2, un lieu point de départ ou point d'accès d'un accès temporaire en cours ou à
+  venir n'est plus supprimé (« accès temporaires » dans les usages) ; D6, le refus d'un
+  déplacement du jour se lit dans les propositions `move_*` refusées ce jour local, dans le
+  fuseau configuré (plus de réglage `declined_today` ni de fuseau figé à Bruxelles).
+- `replan_state` (une ligne : révision de la demande en attente, heure de la demande, dernière
+  tentative et sa révision) remplace `replan_requested` et `last_replan_attempt`, avec les
+  mêmes règles : délai de reprise pour la même révision, acquittement dans la transaction de
+  publication, écriture concurrente préservée. La révision reste un jeton renouvelé à chaque
+  demande (UUID, pas un compteur) : la révision des propositions `plan_changes` en attente et
+  les réglages rendus par la descente restent identiques.
+- Migration `0013` : montée et descente vérifiées sur la base représentative
+  (`test_migration_data.py` : contenu identique au JSON, aller-retour identique ligne à ligne)
+  et par `python -m tempo.db upgrade`, `downgrade 0012`, `upgrade` sur une base dédiée. Non
+  repris : les entrées dont le lieu ou le cours n'existe plus, déjà ignorées par les lecteurs
+  (testé, comme la reprise d'une demande antérieure aux révisions). Une entrée hors des
+  contraintes des nouvelles tables fait échouer la migration, volontairement : les opérations
+  les refusaient déjà. La migration n'importe pas le code applicatif ; sa descente date les
+  instants dans `TEMPO_TIMEZONE` (Europe/Brussels par défaut).
+- Restent en JSON (`app_setting`) : alternance, heures de changement, réponses « examen »,
+  préférences temporaires, contrôle de départ, idempotence.
 
 ## 13. Décisions techniques conservées
 

@@ -86,6 +86,23 @@ class FixedEventRow(Base):
     source: Mapped[CalendarSource] = relationship()
 
 
+class ClassAttendanceRow(Base):
+    """Attendance stated for one class occurrence (``set_class_attendance``): absent, or the
+    stated arrival and departure inside the class. No row: the whole class is attended. A row
+    stays while its class is soft-deleted (it may come back) and goes with the class row."""
+
+    __tablename__ = "class_attendance"
+    __table_args__ = (
+        CheckConstraint("absent = (arrive_at IS NULL AND leave_at IS NULL)", name="shape"),
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("fixed_event.id", ondelete="CASCADE"), primary_key=True
+    )
+    absent: Mapped[bool]
+    arrive_at: Mapped[datetime | None]
+    leave_at: Mapped[datetime | None]
+
+
 class SyncRun(Base):
     __tablename__ = "sync_run"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -244,6 +261,38 @@ class PlaceAliasRow(Base):
     __tablename__ = "place_alias"
     alias: Mapped[str] = mapped_column(String(500), primary_key=True)
     place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="CASCADE"))
+
+
+class PlannedLocationRow(Base):
+    """Where the user will be for a period (``set_planned_location``): a temporary exception to
+    the residence alternation, never the real GPS position. A new period is cut out of the
+    existing ones. A place still planned cannot be deleted."""
+
+    __tablename__ = "planned_location"
+    __table_args__ = (CheckConstraint("end_at > start_at", name="positive_duration"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
+    start_at: Mapped[datetime]
+    end_at: Mapped[datetime]
+
+
+class TemporaryAccessRow(Base):
+    """Transport access point of a place for a period (``set_temporary_access``), used instead
+    of the place's default access, which stays unchanged. A new period of a place is cut out of
+    its existing ones. Neither place can be deleted while the row exists."""
+
+    __tablename__ = "temporary_access"
+    __table_args__ = (
+        CheckConstraint("end_at > start_at", name="positive_duration"),
+        CheckConstraint("access_minutes BETWEEN 1 AND 240", name="access_minutes_range"),
+        CheckConstraint("access_place_id <> place_id", name="access_other"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
+    access_place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
+    access_minutes: Mapped[int]
+    start_at: Mapped[datetime]
+    end_at: Mapped[datetime]
 
 
 class AvailabilityRow(Base):
@@ -496,6 +545,25 @@ class SettingRow(Base):
     __tablename__ = "app_setting"
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+class ReplanStateRow(Base):
+    """The re-plan request and the worker's last attempt (a single row).
+
+    ``revision`` identifies the request waiting for a plan: a new one per request, cleared by
+    the publication that read it (a newer request is kept). ``attempt_revision`` is the request
+    the last attempt was made for: the retry delay applies to that request only."""
+
+    __tablename__ = "replan_state"
+    __table_args__ = (
+        CheckConstraint("singleton", name="one_row"),
+        CheckConstraint("(revision IS NULL) = (requested_at IS NULL)", name="request_complete"),
+    )
+    singleton: Mapped[bool] = mapped_column(primary_key=True, default=True, server_default="true")
+    revision: Mapped[uuid.UUID | None]
+    requested_at: Mapped[datetime | None]
+    attempt_at: Mapped[datetime | None]
+    attempt_revision: Mapped[uuid.UUID | None]
 
 
 class JobRunRow(Base):

@@ -21,7 +21,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, audit, notify, proposal_revision, request_replan
 from tempo.domain.ops import DomainError
-from tempo.planning.service import decline_today, release_block
+from tempo.planning.service import release_block
 from tempo.sync.coach_import import apply_weekly_plan
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 
@@ -212,12 +212,8 @@ def decide(
         .values(resolved_at=now)
     )
     if not approve and row.kind in ("move_activity", "move_block"):
-        # Declined same-day move: the item is not re-placed today (from tomorrow onward).
-        ref = (
-            row.details["ref"] if row.kind == "move_activity" else f"task:{row.details['task_id']}"
-        )
-        tz = ZoneInfo(str(row.details.get("timezone", "Europe/Brussels")))
-        decline_today(session, ref, now, tz)
+        # Declined same-day move: the planner reads this refusal and does not place the item
+        # again on the user's local day (from tomorrow onward).
         if row.kind == "move_activity":
             activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
             if activity is not None:
