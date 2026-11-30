@@ -12,6 +12,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -31,6 +32,12 @@ from tempo.assistant.catalog import (
     run_operation,
 )
 from tempo.config import Settings
+from tempo.const import (
+    CONVERSATION_DRAFT_VALIDITY,
+    CONVERSATION_RETENTION,
+    PLAN_PROPOSAL_VALIDITY,
+    PROPOSAL_RETENTION,
+)
 from tempo.db.models import (
     ActivityRow,
     Base,
@@ -44,7 +51,7 @@ from tempo.db.models import (
 from tempo.domain.models import EventStatus
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
-from tempo.worker.jobs import training_mail_job
+from tempo.worker.jobs import conversation_retention_job, retention_job, training_mail_job
 from tests.docx_fixtures import plan_docx
 from tests.integration.test_assistant import (
     AUTH,
@@ -500,6 +507,59 @@ def test_imported_text_reaches_the_model_only_as_a_tool_result(session: Session)
     for request in models.requests:
         assert request["config"].system_instruction == SYSTEM and injection not in SYSTEM
     assert reply.text == "Vous avez un cours vendredi."
+
+
+def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Who reads a waiting request, when it expires and when the worker purges it: a preview
+    is listed to its owner in its thread (with its expiry), to an API client without its
+    content, to nobody else and to nobody once expired; a draft decided once expired becomes
+    obsolete. Each is purged a retention period after its expiry."""
+    with sessions.begin() as s:
+        seed(s)
+    change = {
+        "changes": [
+            {
+                "name": "create_task",
+                "arguments": {"title": "Lot", "estimated_minutes": 60, "splittable": True},
+            }
+        ]
+    }
+    models = ScriptedModels(
+        response(tool_use("preview_plan_changes", change)),
+        response(tool_use("clarify_request", {"question": "Quelle date ?"})),
+    )
+    with TestClient(app_with(database_url, models)) as api:
+        preview = talk(api, "simule")["proposal_id"]
+        draft = talk(api, "ajoute un rendez-vous", thread="tablet")["draft_id"]
+        public = api.post("/v1/operations/list_proposals", json={}, headers=AUTH)
+    assert [(p["id"], p["details"]) for p in public.json()["result"]["proposals"]] == [
+        (preview, {})
+    ]
+    expiry = NOW + PLAN_PROPOSAL_VALIDITY
+    with sessions() as s:
+        owner = lia_context(s)
+        (listed,) = run_operation(owner, "list_proposals", {})["result"]["proposals"]
+        assert listed["id"] == preview
+        assert listed["details"]["expires_at"] == expiry.astimezone(UTC).isoformat()
+        assert not {"user_id", "conversation_id"} & listed["details"].keys()
+        for other in (
+            lia_context(s, thread="tablet"),
+            lia_context(s, user="intruder"),
+            replace(owner, now=expiry),
+        ):
+            assert run_operation(other, "list_proposals", {})["result"]["proposals"] == []
+    late = NOW + CONVERSATION_DRAFT_VALIDITY
+    with TestClient(app_with(database_url, None, now=late)) as api:
+        assert talk(api, f"annule {draft[:8]}", thread="tablet")["status"] == "obsolete"
+    for after, kept in ((timedelta(0), True), (timedelta(seconds=1), False)):
+        conversation_retention_job(sessions, late + CONVERSATION_RETENTION + after)
+        with sessions() as s:
+            assert (s.get(ProposalRow, uuid.UUID(draft)) is not None) is kept
+    assert retention_job(sessions, expiry + PROPOSAL_RETENTION)["proposals"] == 0
+    purged = retention_job(sessions, expiry + PROPOSAL_RETENTION + timedelta(seconds=1))
+    assert purged["proposals"] == 1
 
 
 # --- known defects ----

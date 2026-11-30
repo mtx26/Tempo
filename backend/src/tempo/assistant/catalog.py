@@ -17,7 +17,7 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Literal, get_args
 from zoneinfo import ZoneInfo
 
@@ -616,10 +616,10 @@ def list_proposals(ctx: OpContext, body: ProposalsIn) -> dict[str, Any]:
         query = query.where(
             (ProposalRow.kind != "plan_changes")
             | (
-                (ProposalRow.details["user_id"].astext == ctx.user_id)
+                (ProposalRow.user_id == ctx.user_id)
                 & (
-                    ProposalRow.details["conversation_id"].astext.is_(None)
-                    | (ProposalRow.details["conversation_id"].astext == ctx.conversation_id)
+                    ProposalRow.conversation_id.is_(None)
+                    | (ProposalRow.conversation_id == ctx.conversation_id)
                 )
             )
         )
@@ -2969,17 +2969,16 @@ def stage_plan_changes(
         "plan_changes": body.model_dump(mode="json", exclude_defaults=True)["changes"],
         "keep_activities": body.keep_activities,
         "kept_activities": preview["kept_activities"],
-        "user_id": ctx.user_id,
-        "conversation_id": ctx.conversation_id,
-        "expires_at": (ctx.now + PLAN_PROPOSAL_VALIDITY).astimezone(UTC).isoformat(),
         "diff": preview.get("diff"),
     }
     title = "Changements de planning à confirmer"
-    if draft is not None:
+    expires_at = ctx.now + PLAN_PROPOSAL_VALIDITY
+    if draft is not None:  # a request of this owner and thread (active_requests)
         draft.kind = "plan_changes"
         draft.title = title
         draft.details = details
         draft.input_revision = proposal_revision(ctx.session, details)
+        draft.expires_at = expires_at
         return draft.id
     proposal_id = propose(
         ctx.session,
@@ -2987,6 +2986,9 @@ def stage_plan_changes(
         title,
         details,
         f"plan_changes:{uuid.uuid4()}",
+        user_id=ctx.user_id,
+        conversation_id=ctx.conversation_id,
+        expires_at=expires_at,
     )
     if proposal_id is None:
         raise OpError("la proposition n'a pas pu être enregistrée")

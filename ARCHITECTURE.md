@@ -374,6 +374,9 @@ classDiagram
   kind
   status
   inputRevision
+  userId
+  conversationId
+  expiresAt
  }
  class Reminder {
   targetType
@@ -398,7 +401,7 @@ classDiagram
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0014`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0016`) :
 `activity` (catégories `personal`, `training`, `race`, `task` ; `scheduling` fixe/flexible ;
 une compétition est toujours fixe par contrainte de base), `study_task` (tâches d'étude et
 personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `plan_item` (le plan
@@ -428,6 +431,12 @@ Règles du modèle :
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
   Une activité `remote` n'a pas de trajet.
+- Demande conversationnelle (`proposal` de type `conversation_draft` ou `plan_changes`) :
+  propriétaire `user_id`, fil `conversation_id` et échéance `expires_at` en colonnes ; le
+  contenu (étapes, activités conservées, question, messages, différence) reste dans `details`.
+  Une proposition du planificateur ou du coach n'a ni propriétaire ni échéance (NULL). Un fil
+  NULL désigne une demande antérieure aux fils : son propriétaire la voit et la décide depuis
+  tout fil, mais aucun fil ne la reprend (la reprise exige le même fil).
 - Une tâche n'est pas une séance : le reste dû = estimation − somme du `work_log`
   (`completed_minutes` n'est qu'un cache recalculé). Durée inconnue : tâche conservée, non
   planifiée. Sans échéance : aucune échéance artificielle, elle utilise le temps restant.
@@ -2143,6 +2152,35 @@ autorisation de déploiement Swarm.
   - la référence de 120 s (`--reference`) n'a été lancée que sur la graine 0. Elle y
     place tout : plan A en 233 s et 3 résolutions, perturbation en 20 s et 1 résolution.
     Aucun calcul à 30 ou 20 s n'y arrive sur cette graine.
+
+### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
+
+- Propriétaire, fil et échéance d'une demande conversationnelle passent de `proposal.details`
+  aux colonnes `user_id`, `conversation_id` et `expires_at` (§5). Les écrivains
+  (`save_draft`, `stage_plan_changes`, par `store.propose`) et les lecteurs (`list_proposals`,
+  `pending_proposals`, `active_requests`, `proposals.decide`, rétentions du worker) les
+  utilisent. Comportement inchangé : mêmes portées par utilisateur et par fil, mêmes
+  échéances (seule une demande conversationnelle en a une), mêmes rétentions, mêmes
+  réponses. `proposal_out` montre toujours l'échéance dans `details`, en UTC, sans
+  propriétaire ni fil.
+- La double clé `changes` (brouillon) / `plan_changes` (aperçu) reste : `proposal_revision`
+  reconnaît un aperçu à sa clé `plan_changes`. Un brouillon qui la porterait recevrait une
+  empreinte, et « confirme » sur ce brouillon répondrait « obsolète » après un changement du
+  planning au lieu de demander la précision. Sa fusion relève de l'étape 7c.
+- Migration `0016` : chaque clé présente remplit sa colonne et quitte `details` ; la descente
+  remet chaque colonne non NULL dans `details`, l'échéance en UTC ISO 8601 comme
+  l'application l'écrivait.
+- Vérifié :
+  - `test_migration_data.py` : entrée `0016` (colonnes égales aux clés chargées, rien
+    d'autre ne change) ; lectures à la tête (`list_proposals` de chaque propriétaire et
+    fil, avant et après l'échéance, identique à la réponse de 0015) ; aperçu sans fil et
+    brouillon sans fil, échéances à la microseconde : visibles et décidables par leur
+    propriétaire depuis tout fil, aller-retour exact.
+  - `test_assistant_characterization.py` : portée, échéance et rétention d'une demande par
+    les points d'entrée, test écrit et passé avant la modification.
+  - Sur un PostgreSQL dont le fuseau de session n'est pas UTC (`ssh home`, Europe/Brussels),
+    trois tests de `test_migration_data.py` échouent déjà avant cette étape (descente de 0013 :
+    borne de présence laissée au cours écrite à `+01:00`) ; ils passent avec `PGTZ=UTC`.
 
 ## 13. Décisions techniques conservées
 

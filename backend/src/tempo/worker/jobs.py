@@ -812,10 +812,7 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
                     | (
                         (ProposalRow.status == "pending")
                         & (ProposalRow.kind == "plan_changes")
-                        & (
-                            ProposalRow.details["expires_at"].astext
-                            < (now - PROPOSAL_RETENTION).astimezone(UTC).isoformat()
-                        )
+                        & (ProposalRow.expires_at < now - PROPOSAL_RETENTION)
                     ),
                 ),
             ),
@@ -930,8 +927,7 @@ def conversation_retention_job(sessions: Sessions, now: datetime) -> int:
             session,
             delete(ProposalRow).where(
                 ProposalRow.kind == CONVERSATION_DRAFT_KIND,
-                ProposalRow.details["expires_at"].astext
-                < (now - CONVERSATION_RETENTION).astimezone(UTC).isoformat(),
+                ProposalRow.expires_at < now - CONVERSATION_RETENTION,
             ),
         )
         set_setting(session, "conversation_retention_success_at", now.isoformat())

@@ -47,7 +47,9 @@ from tempo.db.store import (
     proposal_revision,
     replan_request,
 )
+from tempo.domain.ops import DomainError
 from tempo.planning.profiles import profile
+from tempo.planning.proposals import decide
 from tempo.planning.service import build_input
 from tempo.transport.motis import ServedTimetable
 from tempo.worker.jobs import replan_due, travel_profile_job
@@ -441,10 +443,33 @@ def travel_profile_table(engine: Engine, loaded: Snapshot) -> None:
     assert snapshot(engine)["travel_profile"] == []
 
 
+REQUEST_KEYS = ("user_id", "conversation_id", "expires_at")
+
+
+def request_columns(engine: Engine, loaded: Snapshot) -> None:
+    """0016: the owner, thread and expiry of a conversational request leave ``details`` for
+    their columns (NULL when absent: planner and coach proposals); nothing else changes."""
+    travel_profile_table(engine, loaded)
+    migrated = {p["id"]: p for p in snapshot(engine)["proposal"]}
+    assert migrated.keys() == {p["id"] for p in loaded["proposal"]}
+    for before in loaded["proposal"]:
+        details = before["details"]
+        assert migrated[before["id"]] == {
+            **before,
+            "details": {k: v for k, v in details.items() if k not in REQUEST_KEYS},
+            "user_id": details.get("user_id"),
+            "conversation_id": details.get("conversation_id"),
+            "expires_at": parsed(details.get("expires_at")),
+        }
+    kinds = {p["kind"] for p in migrated.values() if p["expires_at"] is not None}
+    assert kinds == {"conversation_draft", "plan_changes"}
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
     "0015": travel_profile_table,
+    "0016": request_columns,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -702,7 +727,62 @@ def profiles_reads(engine: Engine, loaded: Snapshot) -> None:
         assert profile(session, routing, origin, destination, row.service_date, TZ) is not None
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = profiles_reads
+def listed_at_0015(
+    loaded: Snapshot, status: str, user: str, thread: str, now: datetime
+) -> dict[str, dict[str, Any]]:
+    """``list_proposals`` as revision 0015 answered the assistant of ``user`` in ``thread``:
+    details by id (a compound change of its owner, in its thread or without thread, pending
+    until its expiry; never a draft; owner and thread not shown)."""
+    found = {}
+    for p in loaded["proposal"]:
+        details = p["details"]
+        if p["status"] != status or p["kind"] == "conversation_draft":
+            continue
+        if p["kind"] == "plan_changes" and (
+            details["user_id"] != user
+            or details.get("conversation_id") not in (None, thread)
+            or (status == "pending" and instant(parsed(details["expires_at"])) <= now)
+        ):
+            continue
+        found[str(p["id"])] = {
+            k: v for k, v in details.items() if k not in ("user_id", "conversation_id")
+        }
+    return found
+
+
+def request_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0016 the owner, thread and expiry are read from their columns: the assistant of an
+    owner, in its thread or another, and of another user lists what revision 0015 listed, with
+    the same details (the expiry as stored), before and after the expiry of the pending
+    compound change."""
+    profiles_reads(engine, loaded)
+    owner = next(p["details"] for p in loaded["proposal"] if p["kind"] == "plan_changes")
+    user, thread = owner["user_id"], owner["conversation_id"]
+    compound = {str(p["id"]) for p in loaded["proposal"] if p["kind"] == "plan_changes"}
+    before_expiry = datetime(2026, 12, 8, 7, 30, tzinfo=TZ)
+    assert compound & listed_at_0015(loaded, "pending", user, thread, before_expiry).keys()
+    assert not compound & listed_at_0015(loaded, "pending", user, thread, NOW).keys()
+    with Session(engine) as session:
+        for who, where in ((user, thread), (user, "autre fil"), ("autre", thread)):
+            for now in (before_expiry, NOW):
+                ctx = OpContext(
+                    session=session,
+                    now=now,
+                    tz=TZ,
+                    actor="test",
+                    routing=None,
+                    user_id=who,
+                    conversation_id=where,
+                )
+                for status in ("pending", "approved", "rejected", "obsolete"):
+                    outcome = run_operation(ctx, "list_proposals", {"status": status})
+                    assert outcome["ok"], outcome
+                    found = {p["id"]: p["details"] for p in outcome["result"]["proposals"]}
+                    expected = listed_at_0015(loaded, status, who, where, now)
+                    assert found == expected, (who, where, now, status)
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = request_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1052,5 +1132,111 @@ def test_migrated_journeys_keep_their_identifier_at_the_first_recalculation(
         again = migrated.keys() & published.keys()
         assert again, (migrated, published)
         assert all(published[anchor] == migrated[anchor] for anchor in again)
+    finally:
+        engine.dispose()
+
+
+def test_0016_a_request_without_thread_stays_open_to_its_owner_in_any_thread(
+    scratch_url: str,
+) -> None:
+    """0016 with requests the fixture lacks: a compound change written before threads existed
+    and a draft, both without thread, their expiry with microseconds. At the head the owner
+    lists and decides the change from any thread, nobody else does, and neither is a request
+    of a thread. The downgrade gives every key back, the expiry as it was written."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    change, draft = uuid.uuid4(), uuid.uuid4()
+    expiry = "2026-12-08T11:10:00.123456+00:00"  # NOW is 11:00 UTC
+    requests: dict[uuid.UUID, dict[str, Any]] = {
+        change: {
+            "plan_changes": [{"name": "create_task", "arguments": {"title": "Lot"}}],
+            "keep_activities": [],
+            "kept_activities": [],
+            "diff": None,
+            "user_id": "demo-user",
+            "expires_at": expiry,
+        },
+        draft: {
+            "changes": [],
+            "keep_activities": [],
+            "kept_activities": [],
+            "question": "Quelle date ?",
+            "reason": "clarification",
+            "messages": ["Ajoute un rendez-vous"],
+            "user_id": "demo-user",
+            "expires_at": "2026-12-09T08:00:00.500000+00:00",
+        },
+    }
+    try:
+        load_fixture(engine)
+        with engine.begin() as conn:
+            for identifier, details in requests.items():
+                kind = "plan_changes" if identifier == change else "conversation_draft"
+                conn.execute(
+                    text(
+                        "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, "
+                        "created_at) VALUES (:id, :kind, 'Demande', CAST(:details AS jsonb), "
+                        ":key, 'pending', :at)"
+                    ),
+                    {
+                        "id": identifier,
+                        "kind": kind,
+                        "details": json.dumps(details),
+                        "key": f"{kind}:{identifier}",
+                        "at": NOW,
+                    },
+                )
+        loaded = snapshot(engine)
+        command.upgrade(config, "head")
+        rows = {p["id"]: p for p in snapshot(engine)["proposal"]}
+        for identifier, details in requests.items():
+            assert (rows[identifier]["user_id"], rows[identifier]["conversation_id"]) == (
+                "demo-user",
+                None,
+            )
+            assert rows[identifier]["expires_at"] == parsed(details["expires_at"])
+        with Session(engine) as session:
+            for user, thread in (
+                ("demo-user", "demo-conversation"),
+                ("demo-user", "autre fil"),
+                ("autre", "autre fil"),
+            ):
+                ctx = OpContext(
+                    session=session,
+                    now=NOW,
+                    tz=TZ,
+                    actor="test",
+                    routing=None,
+                    user_id=user,
+                    conversation_id=thread,
+                )
+                listed = run_operation(ctx, "list_proposals", {})
+                assert listed["ok"], listed
+                shown = {p["id"]: p["details"] for p in listed["result"]["proposals"]}
+                assert shown.get(str(change)) == (
+                    {k: v for k, v in requests[change].items() if k != "user_id"}
+                    if user == "demo-user"
+                    else None
+                )
+                assert not {change, draft} & {row.id for row in active_requests(ctx)}
+            for user, outcome in (("autre", "introuvable"), ("demo-user", "rejected")):
+                try:
+                    found = decide(
+                        session,
+                        change,
+                        False,
+                        actor="test",
+                        now=NOW,
+                        user_id=user,
+                        conversation_id="autre fil",
+                        apply_plan_changes=lambda _: None,
+                    )["status"]
+                except DomainError as exc:
+                    found = str(exc)
+                assert outcome in found, user
+            session.rollback()
+        command.downgrade(config, BASE_REVISION)
+        assert snapshot(engine)["proposal"] == loaded["proposal"]
     finally:
         engine.dispose()

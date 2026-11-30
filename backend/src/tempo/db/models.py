@@ -626,6 +626,12 @@ class ProposalRow(Base):
     decided_at: Mapped[datetime | None]
     input_revision: Mapped[str | None] = mapped_column(String(64))
     """Digest of the inputs the proposal was computed on; approval re-checks it (obsolete)."""
+    user_id: Mapped[str | None] = mapped_column(String(100))
+    conversation_id: Mapped[str | None] = mapped_column(String(100))
+    """Owner and thread of a conversational request (NULL otherwise; NULL thread: a request
+    written before threads existed, open to its owner in any thread)."""
+    expires_at: Mapped[datetime | None]
+    """End of validity of a conversational request; NULL: no expiry."""
 
 
 class NotificationRow(Base):

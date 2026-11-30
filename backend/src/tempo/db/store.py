@@ -316,15 +316,20 @@ def pending_proposals(now: datetime) -> ColumnElement[bool]:
     return and_(
         ProposalRow.status == "pending",
         ProposalRow.kind != CONVERSATION_DRAFT_KIND,
-        or_(
-            ProposalRow.kind != "plan_changes",
-            ProposalRow.details["expires_at"].astext > now.astimezone(UTC).isoformat(),
-        ),
+        or_(ProposalRow.expires_at.is_(None), ProposalRow.expires_at > now),
     )
 
 
 def propose(
-    session: Session, kind: str, title: str, details: dict[str, Any], dedupe_key: str
+    session: Session,
+    kind: str,
+    title: str,
+    details: dict[str, Any],
+    dedupe_key: str,
+    *,
+    user_id: str | None = None,
+    conversation_id: str | None = None,
+    expires_at: datetime | None = None,
 ) -> uuid.UUID | None:
     stmt = insert(ProposalRow).values(
         id=uuid.uuid4(),
@@ -334,6 +339,9 @@ def propose(
         dedupe_key=dedupe_key[:300],
         created_at=datetime.now(UTC),
         input_revision=proposal_revision(session, details),
+        user_id=user_id,
+        conversation_id=conversation_id,
+        expires_at=expires_at,
     )
     return session.scalar(
         stmt.on_conflict_do_nothing(index_elements=["dedupe_key"]).returning(ProposalRow.id)

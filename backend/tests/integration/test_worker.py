@@ -881,7 +881,7 @@ def test_conversation_retention_purges_old_turns_drafts_and_idempotency_keys(
                 ProposalRow(
                     kind=CONVERSATION_DRAFT_KIND,
                     title="Demande en attente",
-                    details={"expires_at": at.isoformat()},
+                    expires_at=at,
                     dedupe_key=f"draft:{days}",
                     created_at=at - timedelta(days=1),
                 )

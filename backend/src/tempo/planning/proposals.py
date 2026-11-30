@@ -20,15 +20,14 @@ from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 
 
 def proposal_out(row: ProposalRow) -> dict[str, Any]:
+    """The request as read by a client: its content with its expiry (not its owner or thread)."""
+    expiry = row.expires_at
+    shown = {} if expiry is None else {"expires_at": expiry.astimezone(UTC).isoformat()}
     return {
         "id": str(row.id),
         "kind": row.kind,
         "title": row.title,
-        "details": {
-            key: value
-            for key, value in row.details.items()
-            if key not in {"user_id", "conversation_id"}
-        },
+        "details": {**row.details, **shown},
         "status": row.status,
         "created_at": row.created_at.isoformat(),
     }
@@ -173,19 +172,17 @@ def decide(
     compound = row.kind == "plan_changes"
     conversational = draft or compound
     if conversational:
-        owner = row.details["user_id"]
-        thread = row.details.get("conversation_id")
         if (
             user_id is None
-            or user_id != owner
-            or (thread is not None and thread != conversation_id)
+            or user_id != row.user_id
+            or (row.conversation_id is not None and row.conversation_id != conversation_id)
         ):
             raise DomainError("proposition introuvable")
         if compound and apply_plan_changes is None:
             raise DomainError("proposition introuvable")
     if row.status != "pending":
         raise DomainError(f"proposition déjà {row.status}")
-    expired = conversational and now >= datetime.fromisoformat(row.details["expires_at"])
+    expired = row.expires_at is not None and now >= row.expires_at
     if expired or (
         approve
         and row.input_revision is not None

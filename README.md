@@ -312,7 +312,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `TEMPO_TIMEZONE`, Europe/Brussels par défaut ; 0013 : plan publié réécrit dans
    `study_block`, `activity.planned_start_at` et les trajets de la version active, instants des
    trajets en UTC, `flexible_slots` recalculé par l'ancien code, seuls les trajets non routés
-   d'une tentative rejetée) ; sinon, restaurer la
+   d'une tentative rejetée ; 0015 : propriétaire, fil et échéance des demandes réécrits dans
+   `proposal.details`) ; sinon, restaurer la
    sauvegarde prise avant la mise à jour. La montée vers 0014 change une fois l'identifiant des
    trajets dans les agendas abonnés (`travel:<version>:<rang>` devient l'identifiant stable du
    trajet) ; les propositions en attente restent valables.

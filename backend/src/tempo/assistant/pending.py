@@ -1,7 +1,6 @@
 """Clarification of a scoped, uncommitted proposal."""
 
 import uuid
-from datetime import UTC
 from typing import Any, Literal
 
 from pydantic import Field
@@ -81,9 +80,9 @@ def active_requests(ctx: OpContext) -> list[ProposalRow]:
             .where(
                 ProposalRow.kind.in_((CONVERSATION_DRAFT_KIND, "plan_changes")),
                 ProposalRow.status == "pending",
-                ProposalRow.details["expires_at"].astext > ctx.now.astimezone(UTC).isoformat(),
-                ProposalRow.details["user_id"].astext == ctx.user_id,
-                ProposalRow.details["conversation_id"].astext == ctx.conversation_id,
+                ProposalRow.expires_at > ctx.now,
+                ProposalRow.user_id == ctx.user_id,
+                ProposalRow.conversation_id == ctx.conversation_id,
             )
             .order_by(ProposalRow.created_at.desc())
         )
@@ -184,15 +183,14 @@ def save_draft(
         ],
         "keep_activities": body.keep_activities,
         "kept_activities": kept_activities(ctx, body.keep_activities),
-        "user_id": ctx.user_id,
-        "conversation_id": ctx.conversation_id,
         "question": question,
         "reason": reason,
         "messages": [*(draft.details["messages"] if draft is not None else []), message],
-        "expires_at": (ctx.now + CONVERSATION_DRAFT_VALIDITY).astimezone(UTC).isoformat(),
     }
-    if draft is not None:
+    expires_at = ctx.now + CONVERSATION_DRAFT_VALIDITY
+    if draft is not None:  # a draft of this owner and thread (active_requests)
         draft.details = details
+        draft.expires_at = expires_at
         return draft.id
     draft_id = propose(
         ctx.session,
@@ -200,6 +198,9 @@ def save_draft(
         "Demande en attente de précision",
         details,
         f"{CONVERSATION_DRAFT_KIND}:{uuid.uuid4()}",
+        user_id=ctx.user_id,
+        conversation_id=ctx.conversation_id,
+        expires_at=expires_at,
     )
     if draft_id is None:
         raise OpError("le brouillon n'a pas pu être enregistré")
