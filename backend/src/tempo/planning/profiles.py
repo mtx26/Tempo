@@ -45,6 +45,7 @@ from tempo.transport.itinerary import (
     Answer,
     TravelProfile,
     TripQuery,
+    answer_from_payload,
     answer_payload,
 )
 from tempo.transport.places import Coordinates, Place
@@ -252,8 +253,7 @@ def reader(
 ) -> Reader:
     """The stored profiles of the dates ``first`` to ``last`` read in one query, each decoded
     when it is asked for: the journeys of a day from an origin to a destination, if they were
-    searched in the current context, its journeys decoded as they are read
-    (``TravelProfile.stored``); None: absent, or in ``skip`` (route it directly). Only one
+    searched in the current context; None: absent, or in ``skip`` (route it directly). Only one
     timetable version is stored (``prune``)."""
     stored = {
         (origin, destination, day, context): raw
@@ -273,8 +273,11 @@ def reader(
         raw = stored.get((origin.id, destination.id, day, context_hash(routing, query)))
         if raw is None:
             return None
-        return TravelProfile.stored(
-            origin.coordinates, destination.coordinates, json.loads(raw), routing.max_journey
+        return TravelProfile(
+            origin.coordinates,
+            destination.coordinates,
+            tuple(answer_from_payload(answer) for answer in json.loads(raw)),
+            routing.max_journey,
         )
 
     return read

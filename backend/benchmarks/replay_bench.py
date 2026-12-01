@@ -75,7 +75,7 @@ from tempo.scheduler.solver import solve
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
-from tempo.transport.itinerary import TravelProfile, answer_payload, search
+from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
     Journey,
@@ -338,10 +338,10 @@ class ReplayProfiles:
                 [answer_payload(answer) for answer in search(self.access, item.query)]
             )
         self.read += 1
-        return TravelProfile.stored(
+        return TravelProfile(
             origin.coordinates,
             destination.coordinates,
-            json.loads(self._stored[key]),
+            tuple(answer_from_payload(raw) for raw in json.loads(self._stored[key])),
             routing.max_journey,
         )
 

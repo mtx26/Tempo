@@ -1,6 +1,5 @@
 """Search MOTIS without paging and select journeys under Tempo's time bounds."""
 
-import functools
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
@@ -438,132 +437,18 @@ def find_trips(
     return _choose(search(provider, query, rank=rank), query, rank)
 
 
-class Timed:
-    """A journey by its times (UTC) and transfers, built in full only when it is read
-    (``journey``: ``load`` it, a stored one decoded, an undated route placed)."""
-
-    __slots__ = ("_journey", "_load", "arrival", "departure", "transfers")
-
-    def __init__(
-        self,
-        departure: datetime,
-        arrival: datetime,
-        transfers: int,
-        *,
-        load: Callable[[], Journey] | None = None,
-        journey: Journey | None = None,
-    ) -> None:
-        self.departure, self.arrival, self.transfers = departure, arrival, transfers
-        self._load, self._journey = load, journey
-
-    @classmethod
-    def of(cls, journey: Journey) -> "Timed":
-        return cls(utc(journey.departure), utc(journey.arrival), journey.transfers, journey=journey)
-
-    @property
-    def duration(self) -> timedelta:
-        return self.arrival - self.departure
-
-    @property
-    def journey(self) -> Journey:
-        if self._journey is None:
-            assert self._load is not None  # noqa: S101 - one or the other
-            self._journey = self._load()
-        return self._journey
-
-
 @dataclass(frozen=True, slots=True)
-class TimedAnswer:
-    """An ``Answer`` whose itineraries are read by their times (``Timed``)."""
-
-    bounds: Bounds
-    max_travel: timedelta | None
-    itineraries: tuple[Timed, ...]
-    direct: tuple[Journey, ...]
-
-    @classmethod
-    def of(cls, answer: Answer) -> "TimedAnswer":
-        timed = tuple(Timed.of(j) for j in answer.itineraries)
-        return cls(answer.bounds, answer.max_travel, timed, answer.direct)
-
-    @classmethod
-    def stored(cls, raw: dict[str, Any]) -> "TimedAnswer":
-        """A stored answer (``answer_payload``): bounds, times and undated routes decoded, each
-        itinerary when it is read."""
-        first, last, earliest, latest = (datetime.fromisoformat(b) for b in raw["bounds"])
-        seconds = raw["max_travel_seconds"]
-        return cls(
-            (first, last, earliest, latest),
-            None if seconds is None else timedelta(seconds=seconds),
-            tuple(
-                Timed(
-                    utc(datetime.fromisoformat(j["departure"])),
-                    utc(datetime.fromisoformat(j["arrival"])),
-                    j["transfers"],
-                    load=functools.partial(journey_from_payload, j),
-                )
-                for j in raw["itineraries"]
-            ),
-            tuple(journey_from_payload(j) for j in raw["direct"]),
-        )
-
-    def answer(self) -> Answer:
-        return Answer(
-            self.bounds,
-            tuple(t.journey for t in self.itineraries),
-            self.direct,
-            self.max_travel,
-        )
-
-
 class TravelProfile:
     """The journeys of one whole-day search between two places (``search`` of a day query, on
     the static timetable), chosen on reading exactly as ``find_trips`` chooses: strict transport
     preferences filtered, soft ones ranked, then the objective. A query reads inside the day the
-    profile was searched for; a journey dominated over that whole day is not kept by MOTIS.
-    A stored profile (``stored``) is decoded as it is read: the times of its journeys first
-    (``timed``), a journey in full when it is chosen, all of them for ``answers``."""
+    profile was searched for; a journey dominated over that whole day is not kept by MOTIS."""
 
-    __slots__ = ("_answers", "_timed", "destination", "max_journey", "origin")
-
-    def __init__(
-        self,
-        origin: Coordinates,
-        destination: Coordinates,
-        answers: tuple[Answer, ...],
-        max_journey: timedelta,
-    ) -> None:
-        self.origin, self.destination = origin, destination
-        self.max_journey = max_journey
-        """Door-to-door limit the profile was searched with (single-bound query windows)."""
-        self._answers: tuple[Answer, ...] | None = answers
-        self._timed: tuple[TimedAnswer, ...] | None = None
-
-    @classmethod
-    def stored(
-        cls,
-        origin: Coordinates,
-        destination: Coordinates,
-        payload: list[dict[str, Any]],
-        max_journey: timedelta,
-    ) -> "TravelProfile":
-        """A stored profile: its answers as ``answer_payload`` wrote them."""
-        profile = cls(origin, destination, (), max_journey)
-        profile._answers = None
-        profile._timed = tuple(TimedAnswer.stored(raw) for raw in payload)
-        return profile
-
-    @property
-    def answers(self) -> tuple[Answer, ...]:
-        if self._answers is None:
-            self._answers = tuple(t.answer() for t in self.timed)
-        return self._answers
-
-    @property
-    def timed(self) -> tuple[TimedAnswer, ...]:
-        if self._timed is None:
-            self._timed = tuple(TimedAnswer.of(a) for a in self.answers)
-        return self._timed
+    origin: Coordinates
+    destination: Coordinates
+    answers: tuple[Answer, ...]
+    max_journey: timedelta
+    """Door-to-door limit the profile was searched with (single-bound query windows)."""
 
     def trips(
         self, query: TripQuery, *, rank: Callable[[Journey], Any] | None = None
@@ -818,7 +703,14 @@ def answer_payload(answer: Answer) -> dict[str, Any]:
 
 
 def answer_from_payload(raw: dict[str, Any]) -> Answer:
-    return TimedAnswer.stored(raw).answer()
+    first, last, earliest, latest = (datetime.fromisoformat(b) for b in raw["bounds"])
+    seconds = raw["max_travel_seconds"]
+    return Answer(
+        (first, last, earliest, latest),
+        tuple(journey_from_payload(j) for j in raw["itineraries"]),
+        tuple(journey_from_payload(j) for j in raw["direct"]),
+        None if seconds is None else timedelta(seconds=seconds),
+    )
 
 
 def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
