@@ -48,7 +48,7 @@ from tempo.db.store import (
     replan_request,
 )
 from tempo.domain.ops import DomainError
-from tempo.planning.profiles import profile
+from tempo.planning.profiles import reader
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input
 from tempo.transport.motis import ServedTimetable
@@ -757,7 +757,12 @@ def profiles_reads(engine: Engine, loaded: Snapshot) -> None:
         origin, destination = places.get(row.origin_place_id), places.get(row.destination_place_id)
         assert origin is not None and destination is not None
         routing = access_routing(session, Network())
-        assert profile(session, routing, origin, destination, row.service_date, TZ) is not None
+        assert (
+            reader(session, row.service_date, row.service_date, TZ)(
+                routing, origin, destination, row.service_date
+            )
+            is not None
+        )
 
 
 def listed_at_0015(

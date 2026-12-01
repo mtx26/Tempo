@@ -72,6 +72,7 @@ from tempo.planning.engine import (
     _sport_days,
     _study_windows,
     _unknown_places,
+    activity_event,
     find_conflicts,
     first_origin,
     leaving,
@@ -799,20 +800,7 @@ class _Network:
     def _event(self, activity: int, start: datetime) -> LocatedEvent | None:
         key = (activity, start)
         if key not in self._events:
-            request = self.requests[activity]
-            place = _activity_place(self.data, request, start)
-            self._events[key] = (
-                None
-                if place is None
-                else LocatedEvent(
-                    start,
-                    start + request.duration,
-                    place,
-                    f"activity:{request.activity_id}",
-                    request.title,
-                    start,
-                )
-            )
+            self._events[key] = activity_event(self.data, self.requests[activity], start)
         return self._events[key]
 
     def _routed(self, activity: int, block: TravelBlock) -> list[TravelBlock] | None:
@@ -1224,16 +1212,9 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         chosen = {_key(b): b for _, _, passage in final.passages for b in passage.blocks}
         placed = [p for p in final.activities if p.activity_id in kept]
         events = _events(data, items) + [
-            LocatedEvent(
-                p.start,
-                p.end,
-                where,
-                f"activity:{p.activity_id}",
-                by_id[p.activity_id].title,
-                p.start,
-            )
+            event
             for p in placed
-            if (where := _activity_place(data, by_id[p.activity_id], p.start)) is not None
+            if (event := activity_event(data, by_id[p.activity_id], p.start)) is not None
         ]
         avoid = tuple(b.interval for b in final.blocks) + tuple(
             Interval(p.start, p.end) for p in placed
@@ -1250,14 +1231,13 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
                     "travel_clash", title, f"« {title} » : routage indéterminé ; séance non placée"
                 )
             )
-        kept = {p.activity_id for p in placed.activities if p.activity_id not in removed}
         return _conclude(
             data,
             problem,
             placed,
             items,
             by_id,
-            publish(kept, placed),
+            None,
             publish,
             issues=reported,
             questions=[*questions],

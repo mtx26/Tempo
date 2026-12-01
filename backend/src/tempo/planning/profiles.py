@@ -281,15 +281,3 @@ def reader(
         )
 
     return read
-
-
-def profile(
-    session: Session,
-    routing: AccessRouting,
-    origin: Place,
-    destination: Place,
-    day: date,
-    tz: ZoneInfo,
-) -> TravelProfile | None:
-    """One stored profile (``reader`` of its date)."""
-    return reader(session, day, day, tz)(routing, origin, destination, day)

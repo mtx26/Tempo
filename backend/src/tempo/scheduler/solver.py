@@ -611,6 +611,9 @@ class _Builder:
         g = GRID_MINUTES
         duration = math.ceil(item.duration.total_seconds() / 60)
         before, _ = self._reserves(item)
+        # With a network (no reserve around), the starts it cannot take in the constant busy
+        # time (the global no-overlap); the model without one is kept as it is.
+        busy = [] if self.travel is None else self._busy()
         low = max(self.clock.ceil(item.earliest_start), self.h_start + before)
         high = self.clock.floor(item.latest_end) - duration
         windows = (
@@ -626,6 +629,8 @@ class _Builder:
             ):
                 continue
             if item.training and not self._rest_ok(item, self._local(start).date()):
+                continue
+            if any(b < start + duration and start < e for b, e in busy):
                 continue
             starts.append(start)
         found = (duration, starts, [self._slot_cost(item, s, duration) for s in starts])
@@ -742,15 +747,16 @@ class _Builder:
                 match = model.new_bool_var(f"keep_{index}_{k}")
                 model.add_implication(match, block.present)
                 model.add(block.effective == size).only_enforce_if(match)
-                distance = model.new_int_var(0, 2 * 24 * 60, f"dist_{index}_{k}")
+                # The same local day: at most 25 hours apart (a change of clock).
+                distance = model.new_int_var(0, 25 * 60, f"dist_{index}_{k}")
                 model.add_abs_equality(distance, block.start - start)
-                shift = model.new_int_var(0, per_minute * 2 * 24 * 60, f"shift_{index}_{k}")
+                shift = model.new_int_var(0, per_minute * 25 * 60, f"shift_{index}_{k}")
                 model.add(shift >= per_minute * distance).only_enforce_if(match)
                 self.penalties.append(shift)  # bounded with the weight below
                 matches.append(match)
                 by_block.setdefault(id(block), []).append(match)
             model.add_at_most_one(matches)
-            self._prefer(weight * (1 - sum(matches)), weight + per_minute * 2 * 24 * 60)
+            self._prefer(weight * (1 - sum(matches)), weight + per_minute * 25 * 60)
         for matches in by_block.values():
             if len(matches) > 1:
                 model.add_at_most_one(matches)
@@ -1307,8 +1313,13 @@ class _Builder:
                 self._place(weight * spent, choice)
             return
         index, passages = per_start
-        table = [minutes(p) for p in passages]
+        # A start where the way is impossible takes a value the table already has (as ``_way``).
+        known = next(minutes(p) for p in passages if p is not None)
+        table = [known if p is None else minutes(p) for p in passages]
         if not any(table):
+            return
+        if len(set(table)) == 1:
+            self._place(weight * known, choice)
             return
         used = self._element(index, table, f"tol_{len(self.placing)}")
         paid = self.model.new_int_var(0, max(table), f"tolp_{len(self.placing)}")

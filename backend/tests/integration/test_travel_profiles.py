@@ -28,7 +28,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import access_routing, job_statuses, set_setting
 from tempo.domain.models import EventStatus
-from tempo.planning.profiles import profile
+from tempo.planning.profiles import reader
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.itinerary import TransportPreference, TransportPreferences
 from tempo.transport.motis import MotisClient, ServedTimetable
@@ -206,9 +206,10 @@ def test_one_whole_day_search_per_pair_of_places_used_each_day(
     with sessions() as s:
         places = {p.id: Place(p.id, p.name, p.coordinates) for p in s.scalars(select(PlaceRow))}
         access = access_routing(s, routing)
-        monday = profile(s, access, places["home"], places["campus"], date(2026, 12, 7), TZ)
+        read = reader(s, date(2026, 12, 7), date(2026, 12, 7), TZ)
+        monday = read(access, places["home"], places["campus"], date(2026, 12, 7))
         assert monday is not None and monday.reserve(at(7, 9, 50)) is not None
-        assert profile(s, access, places["home"], places["gym"], date(2026, 12, 7), TZ) is None
+        assert read(access, places["home"], places["gym"], date(2026, 12, 7)) is None
 
 
 def test_reading_applies_strict_and_soft_transport_preferences(
@@ -222,7 +223,9 @@ def test_reading_applies_strict_and_soft_transport_preferences(
             for p in (s.get(PlaceRow, "home"), s.get(PlaceRow, "campus"))
             if p is not None
         )
-        found = profile(s, access_routing(s, Motis()), home, campus, date(2026, 12, 7), TZ)
+        found = reader(s, date(2026, 12, 7), date(2026, 12, 7), TZ)(
+            access_routing(s, Motis()), home, campus, date(2026, 12, 7)
+        )
     assert found is not None
 
     def rules(**rule: Any) -> Any:
@@ -352,7 +355,8 @@ def read(sessions: sessionmaker[Session], day: int = 7) -> bool | None:
         home, campus = (s.get(PlaceRow, i) for i in ("home", "campus"))
         assert home is not None and campus is not None
         origin, destination = (Place(p.id, p.name, p.coordinates) for p in (home, campus))
-        found = profile(s, access_routing(s, Motis()), origin, destination, date(2026, 12, day), TZ)
+        when = date(2026, 12, day)
+        found = reader(s, when, when, TZ)(access_routing(s, Motis()), origin, destination, when)
     return None if found is None else found.reserve(at(day, 9, 50)) is not None
 
 

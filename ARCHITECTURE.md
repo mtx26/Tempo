@@ -1058,7 +1058,7 @@ les liaisons en conflit et les réservations déjà corrigées sont actualisées
 nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
 protège le planning jusqu'à une nouvelle recherche. Les profils de trajet (§7) existent déjà
 pour les dates de l'horizon, mais ce pipeline route encore chaque trajet en direct ; le
-planificateur de l'étape 6 les lit (`profile`, `TravelProfile.trips`,
+planificateur de l'étape 6 les lit (`reader`, `TravelProfile.trips`,
 `TravelProfile.reserve`). Domaine d'une lecture de profil :
 - `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
   transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
@@ -2544,6 +2544,44 @@ Le comportement de l'ancien moteur fait référence ; tests communs aux deux mot
   proposition). Le rétablir demanderait une analyse de cause nouvelle : question ouverte. Le
   motif reste lu par la migration 0014 et affiché comme texte d'issue ; le nouveau moteur
   n'émet `travel_clash` que pour un routage indéterminé.
+
+### Refonte E, étape 6c : simplifications de la revue (01/12/2026)
+
+Mêmes solutions optimales ; sans réseau, seuls les domaines de stabilité se resserrent (écarter
+aussi les débuts impossibles y change le créneau choisi entre ex aequo : un test d'opération
+échoue).
+
+- Solveur : un début où le chemin est impossible prend dans la table de tolérance une valeur
+  qu'elle a déjà (une table constante n'a plus d'`element`) ; avec réseau, les débuts d'une
+  activité qui chevauchent le temps occupé constant sont écartés (`_candidates`) ; distance de
+  stabilité bornée à 25 h (un même jour local) au lieu de 48 h, ce qui réduit `bound` et
+  l'échelle de dominance.
+- Planificateur : l'événement d'une activité placée est construit par `engine.activity_event`
+  (circuit, publication, ancien moteur) ; la publication n'est construite qu'une fois
+  (`_conclude` la fait quand on ne la lui donne pas).
+- `profiles.profile` retiré (les tests lisent par `reader`) ; banc : préréglages `no-presolve`
+  et `full-hint` retirés (`Timed` ne fait que mesurer CP-SAT).
+- Non faits : une liste unique des trajets fixes avec propriétaires (les quatre listes
+  alimentent six contraintes `no_overlap` distinctes ; ordre du modèle à préserver, non
+  vérifié) ; `Passage.spans` dérivé de `blocks` (lu à chaque début dans `_way`, perte non
+  mesurée). Pistes « fenêtres larges » non demandées : tables monotones en booléens,
+  intervalle redondant, symétries.
+
+- **Mesure** (`home`, une passe, `--engine new --runs 1`, `s6-rev.jsonl` hors dépôt ; entre
+  parenthèses `s6-acc3`) :
+
+  | Budget | Instances | Publiés | Invalides | Sans solution | Tout placé | Non placées / calcul | p50 / p95 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | 46 habituelles | 45 (46) | 1 (0) | 0 (0) | 45 (43) | 0 (0,15) | 30,4 / 30,7 s |
+  | 20 s | 46 habituelles | 46 (46) | 0 (0) | 0 (0) | 41 (38) | 0,28 (0,35) | 20,5 / 20,7 s |
+  | 30 s | `fenetres-larges` | 5 (3) | 0 | 5 (7) | 3 | 0,2 | 30,9 / 31,1 s |
+  | 20 s | `fenetres-larges` | 2 (2) | 0 | 8 (8) | 2 | 0 | 20,7 / 21,2 s |
+
+  L'échelle de dominance plus grande (PGCD, ×5,5 sur les sondes) ne dégrade pas CP-SAT. Un
+  calcul invalide : `lieux` s5-k8 à 30 s, « journey Résidence A -> Bois de la Cambre leaves r1
+  but the user is at cinq » (trajet partant de la base alors qu'un lieu prévu couvre ce moment)
+  ; non reproduit en rejouant l'instance (solution différente, valide) ; la réparation n'agit
+  pas sur une violation qui ne nomme aucune activité. Cause non établie, à suivre avant 6d.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

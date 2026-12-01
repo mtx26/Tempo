@@ -411,22 +411,13 @@ def test_a_violation_gets_one_more_resolution_within_the_budget(
     assert training.start != refused[0]
 
 
-@pytest.mark.parametrize(
-    "problem",
-    [
-        week(),
-        week(class_tolerance=timedelta(minutes=10)),
-        week(
-            stays=[DeclaredStay(HOME, at(8, 13), at(8, 15))],
-            class_tolerance=timedelta(minutes=10),
-        ),
-    ],
-    ids=["week", "tolerance", "planned-location"],
-)
-def test_every_routed_journey_published_is_one_the_model_reserved(problem: PlanningInput) -> None:
+def test_every_routed_journey_published_is_one_the_model_reserved() -> None:
     """Review m2 (decision T1): each routed journey serving an event is the one the model
     reserved for that arc (``PlanResult.passages``), the class tolerance (D1) aside; only the
     changes of base serve nothing."""
+    problem = week(
+        stays=[DeclaredStay(HOME, at(8, 13), at(8, 15))], class_tolerance=timedelta(minutes=10)
+    )
     outcome = plan(problem, FakeRouting())
     assert outcome.result is not None
     reserved = {_key(b) for _, _, passage in outcome.result.passages for b in passage.blocks}

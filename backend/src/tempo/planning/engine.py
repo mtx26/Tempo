@@ -432,6 +432,17 @@ class Outings:
     are then planned), only avoided between two classes (soft, C1)."""
 
 
+def activity_event(
+    data: PlanningInput, request: ActivityRequest, start: datetime
+) -> LocatedEvent | None:
+    """The located event of the activity placed at ``start`` (None: no journey)."""
+    place = _activity_place(data, request, start)
+    if place is None:
+        return None
+    ref = f"activity:{request.activity_id}"
+    return LocatedEvent(start, start + request.duration, place, ref, request.title, start)
+
+
 def _base(data: PlanningInput, at: datetime) -> Place | None:
     return base_at(at, data.stays, data.alternation)
 
@@ -1034,16 +1045,9 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         # 4. Final journeys with the placed activities, then real-travel corrections.
         placed = {p.activity_id: p for p in result.activities}
         flexible_events = [
-            LocatedEvent(
-                p.start,
-                p.end,
-                where,
-                f"activity:{p.activity_id}",
-                by_id[p.activity_id].title,
-                p.start,
-            )
+            event
             for p in result.activities
-            if (where := _activity_place(data, by_id[p.activity_id], p.start)) is not None
+            if (event := activity_event(data, by_id[p.activity_id], p.start)) is not None
         ]
         final = route_outings(
             events_of(fixed) + flexible_events,
@@ -1155,7 +1159,7 @@ def _conclude(
     result: PlanResult,
     fixed: list[Commitment],
     by_id: dict[str, ActivityRequest],
-    final: Outings,
+    final: Outings | None,
     reroute: Callable[[set[str], PlanResult], Outings],
     *,
     issues: list[Issue],
@@ -1172,10 +1176,11 @@ def _conclude(
 ) -> PlanningOutcome:
     """The outcome of a solved plan (both planners): the ``removed`` activities left unplaced,
     the alternatives of the displaced items and of the ``moves`` (planned slots the itinerary
-    no longer allows) waiting for approval, the published plan routed again without them
-    (``reroute``: the kept activities, the plan), then the diagnostics, the independent
-    validation of the final plan and the status. ``fixed_travel``: the journeys of the fixed
-    chain when they are not in the problem's busy time (the capacity of a deadline);
+    no longer allows) waiting for approval, the published plan (``final``) routed again
+    without them or when not given (``reroute``: the kept activities, the plan), then the
+    diagnostics, the independent validation of the final plan and the status.
+    ``fixed_travel``: the journeys of the fixed chain when they are not in the problem's busy
+    time (the capacity of a deadline);
     ``waiting``: the refs of the sessions waiting for approval published at their current slot,
     whose journeys keep their status without making the plan partial."""
     pending: list[PendingMove] = []
@@ -1243,7 +1248,7 @@ def _conclude(
         # Work held for a pending proposal is not in the published plan: not complete.
         status=PlanStatus.PARTIAL if pending else result.status,
     )
-    if pending or removed:  # the published plan routes only what is really placed
+    if final is None or pending or removed:  # the published plan routes only what is placed
         final = reroute({p.activity_id for p in activities}, result)
 
     outcome = PlanningOutcome(

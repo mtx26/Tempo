@@ -648,12 +648,9 @@ def wide_windows(session: Session, now: datetime) -> datetime:
     return now
 
 
-class Preset(cp_model.CpSolver):
-    """The CP-SAT parameters compared (``--preset``): ``shipped`` (``scheduler.solver``),
-    ``no-presolve`` (``cp_model_presolve`` off), ``full-hint`` (the warm start completed into
-    a whole solution first: a solve with every hinted variable fixed, its answer hinted)."""
+class Timed(cp_model.CpSolver):
+    """CP-SAT as shipped (``scheduler.solver``), its wall time counted."""
 
-    name = "shipped"
     seconds = 0.0
     """Wall time of the resolutions of one planning (reset by ``Bench.plan``)."""
 
@@ -662,30 +659,9 @@ class Preset(cp_model.CpSolver):
     ) -> Any:
         began = clock.perf_counter()
         try:
-            return self._solve(model, callback)
+            return super().solve(model, callback)
         finally:
-            Preset.seconds += clock.perf_counter() - began
-
-    def _solve(
-        self, model: cp_model.CpModel, callback: cp_model.CpSolverSolutionCallback | None
-    ) -> Any:
-        if self.name == "no-presolve":
-            self.parameters.cp_model_presolve = False
-        elif self.name == "full-hint" and model.has_objective():
-            began = clock.perf_counter()
-            first = Preset.__mro__[1]()  # not the patched class
-            first.parameters.fix_variables_to_their_hinted_value = True
-            first.parameters.num_workers = self.parameters.num_workers
-            first.parameters.max_time_in_seconds = self.parameters.max_time_in_seconds / 4
-            if first.solve(model) in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                model.clear_hints()  # type: ignore[no-untyped-call]
-                for index in range(len(model.proto.variables)):
-                    var = model.get_int_var_from_proto_index(index)
-                    model.add_hint(var, first.value(var))
-            self.parameters.max_time_in_seconds = max(
-                0.0, self.parameters.max_time_in_seconds - (clock.perf_counter() - began)
-            )
-        return super().solve(model, callback)
+            Timed.seconds += clock.perf_counter() - began
 
 
 FAMILIES = {
@@ -744,8 +720,6 @@ class Bench:
     reference: bool = False
     engine: str = "current"
     """``current`` (``run_planning``) or ``new`` (``planner.plan``)."""
-    preset: str = "shipped"
-    """The CP-SAT parameters (``Preset``)."""
 
     def plan(
         self, session: Session, profiles: ReplayProfiles, now: datetime, outage: bool
@@ -775,7 +749,7 @@ class Bench:
 
         read = profiles.read
         tables = {"seconds": 0.0, "depth": 0}
-        Preset.seconds = 0.0
+        Timed.seconds = 0.0
 
         def timed(method: Callable[..., Any]) -> Callable[..., Any]:
             """``method`` of ``planner.Tables``, its time added to ``tables`` (outermost)."""
@@ -806,8 +780,7 @@ class Bench:
             patch.object(engine, "solve", counted),
             patch.object(planner, "solve", counted),
             patch.object(service, "run_planning", calculate),
-            patch.object(Preset, "name", self.preset),
-            patch.object(cp_model, "CpSolver", Preset),
+            patch.object(cp_model, "CpSolver", Timed),
             patch.object(planner.Tables, "day", timed(planner.Tables.day)),
             patch.object(planner.Tables, "latest", timed(planner.Tables.latest)),
             patch.object(planner.Tables, "earliest", timed(planner.Tables.earliest)),
@@ -820,7 +793,6 @@ class Bench:
         summary = version.summary
         return {
             "engine": self.engine,
-            "preset": self.preset,
             "budget": self.budget,
             "reference": self.reference,
             "workers": self.workers,
@@ -849,7 +821,7 @@ class Bench:
             "seconds": round(seconds, 2),
             "planner_seconds": round(captured["seconds"], 2),
             "tables_seconds": round(tables["seconds"], 2),
-            "cpsat_seconds": round(Preset.seconds, 2),
+            "cpsat_seconds": round(Timed.seconds, 2),
         }
 
     def family(
@@ -890,13 +862,12 @@ def run(
     reference: bool,
     out: Path,
     planner_name: str = "current",
-    preset: str = "shipped",
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with out.open("a", encoding="utf-8") as sink, Session(engine_) as session:
         for repeat in range(runs):
             for budget in budgets:
-                bench = Bench(timetable, budget, workers, reference, planner_name, preset)
+                bench = Bench(timetable, budget, workers, reference, planner_name)
                 for number in sorted(set(seeds) | set(feature_seeds)):
                     here = [
                         f for f in families if number in (feature_seeds if f.feature else seeds)
@@ -1028,9 +999,6 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--engine", choices=("current", "new"), default="current", help="planner measured"
     )
-    parser.add_argument(
-        "--preset", choices=("shipped", "no-presolve", "full-hint"), default="shipped"
-    )
     parser.add_argument("--out", type=Path, help="JSONL file (default: in the data folder)")
     parser.add_argument("--summarize", type=Path, help="only summarise an existing JSONL file")
     args = parser.parse_args(argv)
@@ -1066,7 +1034,6 @@ def main(argv: list[str]) -> int:
             args.reference is not None,
             out,
             args.engine,
-            args.preset,
         )
     report = summarize(rows) + f"\n\nDurée totale : {clock.perf_counter() - began:.0f} s"
     out.with_suffix(".txt").write_text(report + "\n", encoding="utf-8")
