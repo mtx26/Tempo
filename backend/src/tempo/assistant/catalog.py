@@ -1191,7 +1191,13 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     rule = continuation_rule(series, key)
     end_series_before(ctx.session, series, key, ctx.now)
     new = create_series(
-        ctx.session, rule=rule, first_start=first, tz=ctx.tz, template=template, now=ctx.now
+        ctx.session,
+        rule=rule,
+        first_start=first,
+        tz=ctx.tz,
+        template=template,
+        now=ctx.now,
+        new_id=ctx.new_id,
     )
     return {"previous_series_id": str(series.id), "series_id": str(new.id)}
 
@@ -3183,7 +3189,7 @@ def _audit_target(result: dict[str, Any]) -> tuple[str, str]:
     return "operation", "-"
 
 
-def validation_detail(error: ValidationError | OpError) -> str:
+def validation_detail(error: Exception) -> str:
     if isinstance(error, ValidationError):
         fields = ", ".join(
             f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()[:5]

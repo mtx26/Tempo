@@ -5,7 +5,8 @@ identifiers they created (``ids``), instead of ``$ref`` references resolved at e
 
 Upgrade, for each conversational request (``conversation_draft``, ``plan_changes``): the steps
 of a draft move from ``changes`` to ``plan_changes`` like those of a preview; a ``plan_now`` step
-leaves the steps for ``plan`` (its options, ``{}`` by default); each step keeps its name and
+leaves the steps for ``plan`` (its options without ``dry_run``, ``{}`` by default); each
+step keeps its name and
 arguments (not its ``ref`` name) and gets ``ids: []`` (a step without identifiers creates new
 ones). A pending request whose arguments hold a reference (``$ref``, or the ``is_ref`` marker
 some model answers used) can no longer be replayed: it becomes obsolete.
@@ -52,8 +53,8 @@ def upgrade() -> None:
         plan: dict[str, object] = {}
         kept = []
         for step in steps:
-            if step["name"] == "plan_now":
-                plan = step.get("arguments", {})
+            if step["name"] == "plan_now":  # a simulation is never part of a request
+                plan = {k: v for k, v in step.get("arguments", {}).items() if k != "dry_run"}
             else:
                 kept.append({"name": step["name"], "arguments": step["arguments"], "ids": []})
         text = json.dumps(steps)

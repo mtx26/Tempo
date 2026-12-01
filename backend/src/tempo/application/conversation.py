@@ -65,9 +65,9 @@ clarify_request est obligatoire : une question en texte libre ne suspend rien. C
 sont terminaux et doivent être appelés seuls dans une réponse du modèle. N'annonce jamais \
 une opération préparée comme appliquée. Tempo ajoute les questions du planning si nécessaire.
 - Consultation, simulation ou changement : une question (quoi, quand, pourquoi) se répond \
-avec les outils de lecture sans rien modifier ; « et si » se simule (plan_now dry_run, ou les \
-opérations puis clarify_request : rien n'est appliqué) ; seule une demande de changement \
-modifie. Pour un résultat inattendu \
+avec les outils de lecture sans rien modifier ; « et si » se simule (plan_now dry_run ; après \
+des changements, Tempo en présente l'aperçu sans rien appliquer, même pour un ajout simple) ; \
+seule une demande de changement modifie. Pour un résultat inattendu \
 (trajet absent, élément non planifié), donne d'abord la cause fournie par les outils \
 (no_journey, explain_plan), puis une correction éventuelle.
 - Ponctuel ou permanent : déduis la durée voulue du contexte quand elle est claire (« cette \

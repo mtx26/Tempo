@@ -131,15 +131,16 @@ def test_dry_run_publishes_nothing(session: Session) -> None:
 
 def test_compound_preview_uses_real_plan_and_rolls_back_all_steps(session: Session) -> None:
     """A turn runs its changes for real and previews them with the real re-plan; a failed step
-    records nothing; everything is rolled back, the active plan included."""
+    corrected in the turn records nothing; everything is rolled back, the active plan
+    included."""
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="initial")
     turn = open_turn(replace(ctx(session), user_id="student"), "économie et dentiste")
     task = {"title": "Économie", "estimated_minutes": 90, "splittable": True}
     assert stage(turn, "create_task", task)["ok"]
-    assert not stage(turn, "update_task", {"task_id": "wrong"})["ok"]
-    event = {"title": "Dentiste", "start": "2026-12-10T21:00", "duration_minutes": 30}
-    assert stage(turn, "create_event", {**event, "scheduling": "fixed", "remote": True})["ok"]
+    event = {"title": "Dentiste", "duration_minutes": 30, "scheduling": "fixed", "remote": True}
+    assert not stage(turn, "create_event", {**event, "start": "2026-11-01T21:00"})["ok"]  # past
+    assert stage(turn, "create_event", {**event, "start": "2026-12-10T21:00"})["ok"]
     preview = finish(turn, "Prêt.")
     assert preview.status == "pending_confirmation" and preview.proposal_id is not None
     row = session.get(ProposalRow, uuid.UUID(preview.proposal_id))

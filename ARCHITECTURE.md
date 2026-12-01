@@ -166,7 +166,7 @@ supplémentaire.
 | Module | Responsabilité |
 |---|---|
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
-| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant de chaque entité créée (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
+| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
@@ -230,17 +230,22 @@ Contrat (implémenté) :
   aussi sa propre clé de déduplication.
 - Un tour exécute réellement, dans son point de sauvegarde, les changements que le modèle
   demande : le modèle lit leurs vrais résultats, une étape suivante utilise l'identifiant
-  qu'une étape précédente a créé, et une erreur lui est rendue sans interrompre le tour (il
-  peut la corriger). Une création simple isolée est conservée ; tout autre changement, quel
-  que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
+  qu'une étape précédente a créé (activités et leurs occurrences, tâches, rappels, exceptions
+  de disponibilité), et une erreur lui est rendue sans interrompre le tour : il peut la
+  corriger ; un changement en échec que la même opération ne réussit pas ensuite est annoncé
+  (« Impossible : … ») et le lot n'est pas appliqué. Une création simple isolée est conservée,
+  sauf si le modèle l'a simulée (`plan_now` en `dry_run` après elle) ; tout autre changement,
+  quel que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
   s'il suit la dernière étape, sinon un nouveau) donne le diff et les approbations, puis tout
   est annulé
   (notifications, versions, propositions du solveur et demandes de recalcul comprises) et la
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés
   `ids`), les options du recalcul (`plan`) et les activités à conserver. Les changements
   qu'un tour peut exécuter n'écrivent que dans PostgreSQL et lisent le routage (liste
-  auditée par un test). Les faits annoncés viennent des seuls changements conservés, de
-  `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du modèle.
+  auditée par un test). Les faits annoncés viennent des changements conservés ou en échec
+  non corrigé, de `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du
+  modèle. Les options du recalcul gardent la demande la plus forte du tour (un `plan_now`
+  ultérieur sans option ne les annule pas).
 - `clarify_request` conserve dans la table `proposal` un `conversation_draft` en attente,
   avec les messages concernés, la question, les opérations ordonnées, leurs arguments, les
   activités à conserver et une échéance de 24 h après la dernière précision. L'API distingue
@@ -291,8 +296,8 @@ Contrat (implémenté) :
   `week_start` date un plan du coach dont la semaine est ambiguë. Une décision passe par Gemini : pendant une panne, rien n'est
   décidé (`llm_unavailable`).
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
-  tronquée, le budget de temps épuisé ou une opération répétée annule aussi toutes les
-  écritures métier du tour. Les opérations préparées et validées avant
+  tronquée, le budget de temps épuisé, une opération répétée ou un changement en échec non
+  corrigé annule aussi toutes les écritures métier du tour. Les opérations préparées et validées avant
   l'interruption restent disponibles pour reprise. La planification et le worker
   fonctionnent indépendamment de Gemini.
 - Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
@@ -2277,21 +2282,24 @@ autorisation de déploiement Swarm.
   `$ref` (`resolve_references`, `_save_references`), `stage_plan_changes`,
   `replay_plan_changes`. La règle de confirmation (`_requires_approval`) et la décision en
   langage naturel (7b) sont inchangées.
-- D7 corrigé : l'erreur d'une étape est rendue au modèle sans interrompre le tour ; les faits
-  annoncés viennent des seuls changements conservés, de `plan_now`, des itinéraires et des
-  décisions ; une lecture en erreur ne remplace plus la réponse du modèle. Les deux tests de
-  caractérisation D7 passent sans marqueur.
+- D7 corrigé : l'erreur d'une étape est rendue au modèle sans interrompre le tour ; seul un
+  échec corrigé dans le tour (la même opération réussit ensuite) est tu, sinon il est annoncé
+  et le lot n'est pas appliqué, comme avant ; une lecture en erreur ne remplace plus la
+  réponse du modèle. Les deux tests de caractérisation D7 passent sans marqueur.
 - Données (migration `0017`) : les étapes d'un brouillon passent de `changes` à
   `plan_changes` ; une étape `plan_now` devient `plan` (options du recalcul, `{}` par défaut) ;
   chaque étape reçoit `ids: []` ; une demande en attente contenant une référence (`$ref`,
   `is_ref`) devient obsolète. Descente : clés remises, `plan` redevenu la dernière étape, `ids`
   retirés, demandes conversationnelles en attente obsolètes. `proposal_revision` reconnaît un
   aperçu à son type (un brouillon n'a pas d'empreinte, comme avant).
-- Changements visibles : une erreur d'opération n'annule plus le lot (le modèle peut la
-  corriger) ; « et si » sur un ajout simple isolé passe par `clarify_request` (sinon l'ajout
-  serait appliqué) ; une opération répétée identique d'un `plan_now` avec options n'interrompt
-  plus ; les messages d'échec se terminent par un point (« … . Aucune modification
-  appliquée. »).
+- Changements visibles : une erreur d'opération corrigée dans le tour n'annule plus le lot ;
+  « et si » sur un ajout simple isolé : le modèle l'exécute puis le simule (`plan_now`
+  `dry_run`), Tempo en présente l'aperçu avec le diff et « oui » au message suivant l'applique
+  (un tour, comme avant) ; un `plan_now` avec options répété à l'identique n'interrompt plus ;
+  les messages d'échec se terminent par un point (« … . Aucune modification appliquée. ») ;
+  une décision en échec dit « Impossible : … » une seule fois. Migration : `dry_run` d'un
+  ancien `plan_now` de brouillon est retiré ; un brouillon ne déclare pas de `plan_now` comme
+  étape ; une reprise recalcule avec les options de sa demande.
 - Vérifié (`ssh home`, contrat Home Assistant avec l'intégration inchangée) : les deux tests D7
   sans marqueur ; un client sans Gemini (tour ouvert à la main, puis boucle sur un modèle
   scripté sans fournisseur) prépare deux créations, exécutées exactement deux fois jusqu'à
@@ -2310,8 +2318,11 @@ autorisation de déploiement Swarm.
 - D5 (semaine d'un plan du coach donnée dans la conversation) reste corrigé : le test de
   caractérisation passe sans marqueur.
 - Vérifié (`ssh home`, contrat Home Assistant avec l'intégration inchangée) : une demande de
-  six changements donne un seul aperçu ; une boucle sans réponse s'arrête au budget ; suite
-  complète : 898 réussis, 28 ignorés, 5 échecs attendus (étape 6).
+  six changements donne un seul aperçu ; une boucle sans réponse s'arrête au budget. Après
+  les corrections de la revue (options du recalcul jamais rétrogradées, échec non corrigé
+  annoncé et lot non appliqué, « et si » simulé puis confirmé par « oui », `plan_now` refusé
+  comme étape déclarée) : suite complète, 902 réussis, 28 ignorés, 5 échecs attendus
+  (étape 6).
 
 ## 13. Décisions techniques conservées
 

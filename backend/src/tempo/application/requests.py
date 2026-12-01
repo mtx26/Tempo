@@ -162,13 +162,14 @@ class Turn:
     decidable: dict[str, ProposalRow]
     """What the user may decide: these requests and the proposals of the planner and sources."""
     steps: list[dict[str, Any]] = field(default_factory=list)
-    """Changes run in the turn, in order: name, arguments and the identifiers they created."""
-    results: list[dict[str, Any]] = field(default_factory=list)
-    """The result of each step."""
+    """Changes run in the turn, in order: name, arguments, the identifiers they created and
+    their result (not stored)."""
     plan: PlanIn = field(default_factory=PlanIn)
-    """Options of the re-plan that closes the changes."""
+    """Options of the re-plan that closes the changes: the most demanding asked in the turn."""
     planned: dict[str, Any] | None = None
-    """Result of the last re-plan of the turn, while no step follows it."""
+    """Result of the last re-plan of the turn with these options, while no step follows it."""
+    simulated: bool = False
+    """The model simulated the changes (``plan_now`` ``dry_run`` after them): previewed."""
     working: SessionTransaction | None = None
     """Savepoint of the changes, opened at the first one: a decision taken before it stays."""
     start: int = 0
@@ -218,18 +219,15 @@ def waiting_proposals(ctx: OpContext) -> list[ProposalRow]:
 def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run an operation the model asked for and give back its outcome. A change runs for real in
     the turn's savepoint and becomes a step; a failure records nothing and the model reads the
-    error. The same change twice interrupts the turn."""
-    op = CATALOG.get(name)
+    error. A failed change corrected later in the turn (the same operation succeeds) is not told;
+    otherwise the batch is not applied. The same change twice interrupts the turn."""
     if any(step["name"] == name and step["arguments"] == arguments for step in turn.steps):
         raise TurnInterruptedError("Opération répétée pendant la préparation")
     outcome = _run(turn, name, arguments, [])
+    for earlier in turn.operations if outcome["ok"] else ():
+        if earlier["name"] == name and not earlier["ok"]:
+            earlier.pop("summary", None)
     turn.operations.append(_operation_fact(name, outcome, turn.ctx.tz))
-    logger.info(
-        "assistant tool=%s fields=%s ok=%s",
-        name if op is not None else "unknown",
-        sorted(arguments.keys() & op.model.model_fields.keys()) if op else [],
-        outcome["ok"],
-    )
     return outcome
 
 
@@ -243,16 +241,27 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
     created = len(ctx.created)
     outcome = run_operation(ctx, name, arguments)
     ctx.replay = []
+    logger.info(
+        "assistant tool=%s fields=%s ok=%s",
+        name if op is not None else "unknown",
+        sorted(arguments.keys() & op.model.model_fields.keys()) if op else [],
+        outcome["ok"],
+    )
     if not outcome["ok"] or op is None or not op.mutates:
         return outcome
     if name == "plan_now":
         options = PlanIn.model_validate(arguments)
-        if not options.dry_run:
-            turn.plan, turn.planned = options, outcome["result"]
+        if options.dry_run:
+            turn.simulated = turn.simulated or bool(turn.steps)
+            return outcome
+        if options != PlanIn():  # never back to the default once more was asked
+            turn.plan = options
+        turn.planned = outcome["result"] if options == turn.plan else None
         return outcome
     identifiers = [str(value) for value in ctx.created[created:]]
-    turn.steps.append({"name": name, "arguments": arguments, "ids": identifiers})
-    turn.results.append(outcome["result"])
+    turn.steps.append(
+        {"name": name, "arguments": arguments, "ids": identifiers, "result": outcome["result"]}
+    )
     turn.planned = None
     return outcome
 
@@ -293,10 +302,16 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
     """The model's answer ends the turn. Its changes are kept when they are one isolated simple
-    creation (ARCHITECTURE.md §2) and told as facts, re-planned if needed; any other change is
-    previewed. The most urgent open question is added once per conversation (``said``)."""
+    creation (ARCHITECTURE.md §2) that was not simulated, told as facts and re-planned if needed;
+    any other change is previewed; a failed change not corrected in the turn stops the batch.
+    The most urgent open question is added once per conversation (``said``)."""
     ctx = turn.ctx
-    if turn.plan != PlanIn() or _requires_approval(turn.steps):
+    failed = [
+        op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
+    ]
+    if turn.steps and failed:
+        return abort(turn, f"Lot interrompu lors de {failed[0]['name']} : {failed[0]['error']}")
+    if turn.simulated or turn.plan != PlanIn() or _requires_approval(turn.steps):
         try:
             return _propose(turn, [], [], None)
         except (OpError, ValidationError) as exc:
@@ -335,12 +350,7 @@ def ask(turn: Turn, arguments: dict[str, Any]) -> Reply:
     for the user's answer; nothing is applied."""
     try:
         body = ClarifyIn.model_validate(arguments)
-        steps = list(turn.steps)
-        for change in body.changes:
-            if not any(
-                s["name"] == change.name and s["arguments"] == change.arguments for s in steps
-            ):
-                steps.append(_step(change.name, change.arguments, []))
+        steps = _declared(list(turn.steps), body.changes)
         reply = Reply("", turn.operations, status=body.reason)
         return _suspend(turn, reply, steps, body.keep_activities, None, body.question)
     except (OpError, ValidationError) as exc:
@@ -374,11 +384,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
             if not edited.remove:
                 values = {**step["arguments"], **edited.arguments}
                 steps.append(_step(step["name"], values, step["ids"]))
-        for change in body.changes:
-            if not any(
-                s["name"] == change.name and s["arguments"] == change.arguments for s in steps
-            ):
-                steps.append(_step(change.name, change.arguments, []))
+        steps = _declared(steps, body.changes)
         retained = [activity for activity in details["keep_activities"] if activity not in released]
         keep = list(dict.fromkeys([*retained, *body.keep_activities]))
         kept = kept_activities(ctx, keep)
@@ -386,7 +392,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
             activity for activity in details["kept_activities"] if activity["id"] not in released
         ]:
             raise OpError("une activité à conserver a changé depuis la clarification")
-        turn.plan = PlanIn.model_validate(details["plan"])
+        turn.plan, turn.planned = PlanIn.model_validate(details["plan"]), None
     except (OpError, ValidationError) as exc:
         return abort(turn, validation_detail(exc))
     draft = previous if previous.kind == CONVERSATION_DRAFT_KIND else None
@@ -465,10 +471,8 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
                     (lambda details: replay(ctx, details)) if row.kind == "plan_changes" else None
                 ),
             )["status"]
-    except (OpError, ValidationError) as exc:
-        return "interrupted", f"Impossible : {validation_detail(exc)}. Aucune modification."
-    except DomainError as exc:
-        return "interrupted", f"Impossible : {exc}. Aucune modification."
+    except (OpError, ValidationError, DomainError) as exc:
+        return "interrupted", f"{validation_detail(exc).rstrip('.')}. Aucune modification."
     preview = row.kind == "plan_changes"
     if state == "obsolete":
         again = " Demandez un nouvel aperçu." if preview else ""
@@ -489,12 +493,24 @@ def _requires_approval(steps: list[dict[str, Any]]) -> bool:
 
 
 def _step(name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any]:
-    """A step of a request, checked against the catalogue."""
+    """A step of a request, checked against the catalogue (a re-plan is not a step)."""
     op = CATALOG.get(name)
-    if op is None or not op.mutates:
-        raise OpError(f"opération inconnue : {name}")
+    if op is None or not op.mutates or name == "plan_now":
+        raise OpError(f"étape impossible dans une demande : {name}")
     op.model.model_validate(arguments)
     return {"name": name, "arguments": arguments, "ids": ids}
+
+
+def _declared(steps: list[dict[str, Any]], changes: list[Change]) -> list[dict[str, Any]]:
+    """``steps`` followed by the changes the model declares that are not among them."""
+    for change in changes:
+        if not any(s["name"] == change.name and s["arguments"] == change.arguments for s in steps):
+            steps.append(_step(change.name, change.arguments, []))
+    return steps
+
+
+def _stored(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: step[key] for key in ("name", "arguments", "ids")} for step in steps]
 
 
 def _propose(
@@ -514,9 +530,7 @@ def _propose(
     if kept != kept_activities(ctx, keep):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
     effects = [
-        line
-        for step, done in zip(turn.steps, turn.results, strict=True)
-        for line in _effect(step["name"], done, ctx.tz)
+        line for step in turn.steps for line in _effect(step["name"], step["result"], ctx.tz)
     ]
     for activity in kept:
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
@@ -526,7 +540,7 @@ def _propose(
     warning = f" Attention : {' ; '.join(problems)}." if problems else ""
     _rollback(turn)
     details = {
-        "plan_changes": turn.steps,
+        "plan_changes": _stored(turn.steps),
         "plan": turn.plan.model_dump(mode="json", exclude_defaults=True),
         "keep_activities": keep,
         "kept_activities": kept,
@@ -552,7 +566,7 @@ def _suspend(
     """Keep the steps in a draft that waits for the answer to ``question`` (nothing applied)."""
     _rollback(turn)
     details = {
-        "plan_changes": steps,
+        "plan_changes": _stored(steps),
         "plan": turn.plan.model_dump(mode="json", exclude_defaults=True),
         "keep_activities": keep,
         "kept_activities": kept_activities(turn.ctx, keep),
@@ -653,11 +667,14 @@ def _nothing(reason: str) -> str:
 
 
 def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
-    """An operation run, with what it did in the user's words (``summary``) when it did
-    something: a failure is the model's to explain."""
+    """An operation run, with what it did in the user's words (``summary``): a change and its
+    failure, a re-plan, a journey. A failed read is the model's to explain."""
     fact = {"name": name, "ok": outcome["ok"], "error": outcome.get("error")}
+    operation = CATALOG.get(name)
     if not outcome["ok"]:
-        return fact
+        if operation is None or not operation.mutates:
+            return fact
+        return {**fact, "summary": f"Impossible : {str(outcome['error']).rstrip('.')}."}
     result = outcome["result"]
     if name == "plan_now":
         changes = ", ".join(result.get("changes") or [])
@@ -672,7 +689,6 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
         if problems := result.get("new_problems"):
             message += f" Attention : {' ; '.join(problems)}."
         return {**fact, "summary": message}
-    operation = CATALOG.get(name)
     if operation is not None and operation.mutates:
         return {**fact, "summary": "Fait : " + ". ".join(_effect(name, result, tz)) + "."}
     if name == "search_journey":

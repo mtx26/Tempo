@@ -506,6 +506,79 @@ def test_a_request_holds_every_change_the_user_asks_for(session: Session) -> Non
     assert [step["arguments"] for step in row.details["plan_changes"]] == tasks
 
 
+def test_a_later_replan_without_options_keeps_the_one_asked(session: Session) -> None:
+    """A global re-plan asked in the turn stays the request's re-plan: a later plan_now without
+    options does not make the turn direct."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    llm = ScriptedModels(
+        response(tool_use("plan_now", {"mode": "global"})),
+        response(tool_use("plan_now", {})),
+        response(say("Tout est réorganisé.")),
+    )
+    reply = assistant(llm).reply(ctx, "réorganise tout", [])
+    assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
+    row = session.get(ProposalRow, uuid.UUID(reply.proposal_id))
+    assert row is not None and row.details["plan"] == {"mode": "global"}
+    assert ctx.changed == [] and replan_request(session) is None
+
+
+def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None:
+    """The model may correct a failed change in the turn; when it does not, the failure is told
+    and nothing of the batch is applied (nor announced as done)."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    event = {
+        "title": "Dentiste",
+        "scheduling": "fixed",
+        "start": "2026-12-10T21:00",
+        "duration_minutes": 30,
+        "remote": True,
+    }
+    llm = ScriptedModels(
+        response(tool_use("create_event", event)),
+        response(tool_use("update_task", {"task_id": "faux", "priority": 1})),
+        response(say("C'est fait.")),
+    )
+    reply = assistant(llm).reply(ctx, "ajoute le dentiste et monte la priorité", [])
+    assert reply.status == "interrupted" and "update_task" in reply.text, reply.text
+    assert "invalide" in reply.text and "Aucune modification appliquée" in reply.text
+    assert "Fait :" not in reply.text and "C'est fait" not in reply.text
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Dentiste")) is None
+    assert ctx.changed == [] and replan_request(session) is None
+
+
+def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: Session) -> None:
+    """« Et si j'ajoutais… » in one turn: the model adds then simulates (plan_now dry_run); the
+    addition is previewed with the plan's diff, not applied; « oui » applies it."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    task = {"title": "Chimie", "estimated_minutes": 120, "splittable": True}
+    llm = ScriptedModels(
+        response(tool_use("create_task", task)),
+        response(tool_use("plan_now", {"dry_run": True})),
+        response(say("Voici la simulation.")),
+    )
+    reply = assistant(llm).reply(ctx, "et si j'ajoutais 2 h de chimie ?", [])
+    assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
+    assert reply.text.startswith("Aperçu à confirmer. Ajout de la tâche « Chimie » (120 min).")
+    assert "Aucun autre changement du planning" not in reply.text  # the plan's diff is told
+    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Chimie")) is None
+    applied = assistant(ScriptedModels(*decision_turn(reply.proposal_id))).reply(ctx, "oui", [])
+    assert applied.status == "completed", applied.text
+    assert session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Chimie")).one()
+
+
+def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:
+    """The re-plan of a request is its options, never a declared step."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    declared = {"changes": [{"name": "plan_now", "arguments": {}}], "question": "Quand ?"}
+    llm = ScriptedModels(response(tool_use("clarify_request", declared)))
+    reply = assistant(llm).reply(ctx, "réorganise plus tard", [])
+    assert reply.status == "interrupted" and "plan_now" in reply.text and not reply.draft_id
+
+
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
@@ -936,6 +1009,7 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
     monkeypatch.setitem(CATALOG, "create_event", replace(CATALOG["create_event"], handler=invalid))
     outcome = assistant(ScriptedModels(*decision_turn(proposal))).reply(ctx, "oui", [])
     assert outcome.status == "interrupted" and "étape 2" in outcome.text
+    assert outcome.text.count("Impossible") == 1, outcome.text
     assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Préfixe")) is None
     row = session.get(ProposalRow, uuid.UUID(proposal))
     assert row is not None and row.status == "pending"

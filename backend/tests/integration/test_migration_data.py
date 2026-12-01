@@ -1332,9 +1332,9 @@ def test_0016_a_request_without_thread_stays_open_to_its_owner_in_any_thread(
 def test_0017_moves_the_replan_out_of_the_steps_and_drops_references(scratch_url: str) -> None:
     """0017 with requests the fixture lacks: a pending preview whose step names an earlier one
     (``$ref``) can no longer be replayed and becomes obsolete; a draft's re-plan step becomes its
-    ``plan``. The downgrade puts the re-plan back as the last step, drops the identifiers, and
-    makes the pending conversational requests obsolete (the former code would not replay their
-    identifiers)."""
+    ``plan`` (without ``dry_run``). The downgrade puts the re-plan back as the last step, drops
+    the identifiers, and makes the pending conversational requests obsolete (the former code
+    would not replay their identifiers)."""
     config = alembic_config(scratch_url)
     command.upgrade(config, "0016")
     engine = create_engine(scratch_url)
@@ -1361,7 +1361,7 @@ def test_0017_moves_the_replan_out_of_the_steps_and_drops_references(scratch_url
             {
                 "changes": [
                     {"name": "create_task", "arguments": task},
-                    {"name": "plan_now", "arguments": {"allow_today": True}},
+                    {"name": "plan_now", "arguments": {"allow_today": True, "dry_run": False}},
                 ],
                 "keep_activities": [],
                 "kept_activities": [],
@@ -1406,7 +1406,9 @@ def test_0017_moves_the_replan_out_of_the_steps_and_drops_references(scratch_url
         command.downgrade(config, "0016")
         back = {p["id"]: p for p in snapshot(engine)["proposal"]}
         assert back[draft]["status"] == "obsolete" and back[draft]["decided_at"]
-        assert back[draft]["details"] == requests[draft][1]
+        replan = {"name": "plan_now", "arguments": {"allow_today": True}}  # no simulation
+        before = requests[draft][1]
+        assert back[draft]["details"] == {**before, "changes": [before["changes"][0], replan]}
         assert back[referenced]["details"]["plan_changes"] == [
             {"name": "create_task", "arguments": task},
             requests[referenced][1]["plan_changes"][1],
