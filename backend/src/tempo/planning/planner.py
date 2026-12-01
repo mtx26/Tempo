@@ -25,7 +25,8 @@ beside it (tests, replay benchmark) until it replaces it in ``planning.service.r
    searched in this calculation stays ``routed``.
 5. A session waiting for approval (displaced, or its slot no longer reachable) keeps its
    journeys at its current slot, with their real status (decision D2): a fixed node of the
-   circuit; its alternative is solved like any activity and stays reserved.
+   circuit; its alternative is solved like any activity and stays reserved, out of the
+   published chain (the model's second circuit, ``solver._Builder._bypass``).
 6. The independent validator decides last: when it names placed activities, one more
    resolution within the remaining budget, their slots excluded (the solution as a hint);
    otherwise, or if violations remain, they leave the plan (proposed when already planned). At
@@ -1167,14 +1168,9 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         )
 
     def publish(kept: set[str], final: PlanResult) -> Outings:
-        """The journeys of the final plan: those the model reserved (D1 aside), the sessions
-        waiting for approval with theirs at their current slot."""
-        chosen = {
-            _key(b): b
-            for _, _, passage in final.passages
-            for b in passage.blocks
-            if waiting.isdisjoint(b.serves)
-        }
+        """The journeys of the final plan: those the model reserved for the published chain
+        (D1 aside), the sessions waiting for approval with theirs at their current slot."""
+        chosen = {_key(b): b for _, _, passage in final.passages for b in passage.blocks}
         placed = [p for p in final.activities if p.activity_id in kept]
         events = _events(data, items) + [
             LocatedEvent(

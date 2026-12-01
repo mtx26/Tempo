@@ -1256,6 +1256,11 @@ tourne aujourd'hui à côté (tests sur les deux moteurs, banc de rejeu).
   atteignable, elle reste un nœud fixe à son créneau actuel, ses trajets publiés avec leur
   vrai statut ; tout le reste l'évite, son alternative l'ignore (calculée comme si elle était
   partie) et reste réservée jusqu'à la décision. Ses trajets ne rendent pas le plan `partial`.
+  L'alternative, proposée sans être publiée, est dans le circuit du modèle mais pas dans la
+  chaîne publiée : un second circuit sur les mêmes arcs, sans les alternatives, relie leurs
+  voisins (`_bypass`) ; ce trajet de contournement évite tout ce que le plan publié garde
+  (étude, activités, engagements), sauf l'alternative et ses trajets, et la publication lit
+  cette chaîne.
 - Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; au plus
   deux résolutions.
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
@@ -2459,6 +2464,33 @@ Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilis
     débuts candidats (toute l'horizon, 24 h sur 24, grille de 15 min) multipliés par les
     paires d'activités liables ; la décision (budget, restriction des débuts ou des liens)
     revient à l'utilisateur.
+
+### Refonte E, étape 6c : chaîne publiée autour d'une séance en attente (01/12/2026)
+
+- **Défaut** (`perturbation` s9 à 30 s, s8 au commit des corrections de 6c, chaque fois avec
+  une proposition `itinerary`) : un trajet publié vers la séance en attente croisait l'étude.
+  Le modèle réservait les trajets d'un seul circuit, celui où l'alternative de la séance est
+  insérée (en ignorant la séance, D2) ; la publication retire l'alternative, proposée, et
+  relie directement ses voisins (`solver.py`, `_add_travel` : l'arc fixe de l'intervalle n'est
+  pas pris quand l'alternative y est insérée ; `planner.py`, `publish` : trajets de la séance
+  exclus des choix du modèle puis recalculés). Ce trajet de contournement n'était dans aucune
+  contrainte. Sonde : cours 8-10 h et 18-20 h, séance prévue au club à 16 h 30 qui n'atteint
+  plus le cours de 18 h, alternative à 11 h 30 ; le trajet campus -> club de 15 h à 16 h 30
+  croisait l'étude de 14 h à 15 h 30. L'ancien moteur publie la séance sans trajet : valide.
+- **Correction** (`solver.py`, `_bypass`) : chaque arc est construit par une fabrique
+  (`makers`) ; avec une séance en attente, un second `add_circuit` sur les mêmes arcs, les
+  alternatives absentes, donne la chaîne publiée. L'arc qui relie les voisins d'une
+  alternative y est pris quand celle-ci est entre eux : ses manières sont construites une
+  seconde fois, présentes seulement alors, et évitent ce que le plan publié garde (étude,
+  activités, engagements, créneaux, la séance) sans l'alternative ni ses trajets. Les arrêts
+  des liens d'une alternative sont séparés de ceux des autres liens (un retour à la base
+  partagé aurait été compté dans les deux chaînes). `PlanResult.passages` suit la chaîne
+  publiée ; `publish` reprend tous ses trajets, y compris ceux de la séance (plus de filtre).
+  Sans séance en attente, le modèle est inchangé (mêmes variables, même ordre).
+- **Test commun** : `test_engine.py::test_the_study_avoids_the_journeys_published_for_a_session_waiting_for_approval`
+  (échoue sans la correction avec le nouveau moteur, passe avec l'ancien).
+- Coût : le second circuit et les arcs de contournement n'existent qu'avec une séance en
+  attente (rare) ; mesuré par la passe d'acceptation ci-dessous.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

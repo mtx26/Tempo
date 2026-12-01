@@ -617,6 +617,42 @@ def test_planned_slot_made_infeasible_by_the_itinerary_is_proposed_not_moved() -
     assert outcome.status is OutcomeStatus.PENDING_APPROVAL
 
 
+def test_the_study_avoids_the_journeys_published_for_a_session_waiting_for_approval() -> None:
+    """D2 (replay bench, ``perturbation`` s8 and s9 at 30 s): the session planned at the club at
+    16:30 can no longer reach the 18:00 class (80 min); its alternative can only come before it
+    (11:30), between the same classes. The published plan keeps the session at its slot and
+    not the alternative: the study (14:00-16:30 only) never crosses a published journey, such
+    as the new planner's way to the session (campus -> club, 15:00-16:30)."""
+    routing = FakeRouting({frozenset({"campus", "club"}): 80})
+    request = ActivityRequest(
+        "t",
+        "Entraînement",
+        timedelta(minutes=60),
+        at(8, 10),
+        at(8, 18),
+        place=CLUB,
+        previous_start=at(8, 16, 30),
+    )
+    outcome = run_planning(
+        data(
+            commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
+            activities=[request],
+            demands=[StudyDemand("a", "maths", 120, at(8, 23, 59))],
+            availability=[Interval(at(8, 14), at(8, 16, 30))],
+        ),
+        routing,
+    )
+    check(outcome)
+    (move,) = outcome.pending
+    assert (move.ref, move.reason, move.start) == ("activity:t", "itinerary", at(8, 16, 30))
+    assert outcome.result is not None and outcome.result.blocks
+    assert not any(
+        Interval(trip.start, trip.end).overlaps(block.interval)
+        for trip in outcome.travel
+        for block in outcome.result.blocks
+    )
+
+
 def test_today_items_stay_pinned_and_a_conflict_becomes_a_proposal() -> None:
     """C31: a new class on today's pinned training: proposal, never an automatic move."""
     pinned = Commitment(
