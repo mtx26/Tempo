@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import EXAM_SETTING
+from tempo.const import EXAM_SETTING, WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
     AvailabilityExceptionRow,
@@ -76,8 +76,8 @@ from tempo.planning.engine import (
     PlanningInput,
     PlanningOutcome,
     free_minutes,
-    run_planning,
 )
+from tempo.planning.planner import plan
 from tempo.planning.profiles import reader
 from tempo.planning.views import last_planned_place, schedule_items, task_label
 from tempo.scheduler.model import (
@@ -1205,8 +1205,10 @@ def replan(
     reason: str,
     mode: str = "local",
     allow_today: bool = False,
+    solver_seconds: float = WORKER_SOLVER_SECONDS,
 ) -> ScheduleVersion:
-    """Compute and publish a new plan.
+    """Compute and publish a new plan within ``solver_seconds`` (the worker's budget unless
+    the caller gives its own).
 
     ``mode = "global"`` (explicit request only) drops stability; ``allow_today`` (explicit
     request to reorganise the current day, implied by global) lets today's placements move
@@ -1230,7 +1232,7 @@ def replan(
                 activities=[replace(t, previous_start=None) for t in loaded.data.activities],
             ),
         )
-    outcome = run_planning(loaded.data, routing_with_access)
+    outcome = plan(replace(loaded.data, solver_seconds=solver_seconds), routing_with_access)
     for question, due in loaded.questions.items():
         outcome.questions.append(question)
         outcome.question_due[question] = due

@@ -29,6 +29,7 @@ from tempo.const import (
     ALTERNATION_SETTING,
     CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
+    CONVERSATION_SOLVER_SECONDS,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
     LOCATION_NOW_TOLERANCE,
@@ -2699,6 +2700,7 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             reason="assistant",
             mode=body.mode,
             allow_today=body.allow_today,
+            solver_seconds=CONVERSATION_SOLVER_SECONDS,
         )
         plan = dict(version.summary)
         result = {
@@ -2769,7 +2771,14 @@ def _simulate(ctx: OpContext, change: Callable[[StudyTaskRow], None], task_id: s
         assert row is not None  # noqa: S101 - listed from the active plan
         change(row)
         ctx.session.flush()
-        version = replan(ctx.session, ctx.routing, ctx.now, ctx.tz, reason="simulation")
+        version = replan(
+            ctx.session,
+            ctx.routing,
+            ctx.now,
+            ctx.tz,
+            reason="simulation",
+            solver_seconds=CONVERSATION_SOLVER_SECONDS,
+        )
         plan = dict(version.summary)
     finally:
         savepoint.rollback()

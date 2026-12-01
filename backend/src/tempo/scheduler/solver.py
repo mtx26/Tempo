@@ -51,7 +51,6 @@ from tempo.const import (
     DARK_COST,
     DISTRIBUTION_PER_MINUTE,
     GRID_MINUTES,
-    MAX_BLOCKS_PER_TASK_DAY,
     MISSING_BREAK_COST,
     NO_DEADLINE_PER_MINUTE,
     OUTSIDE_HOURS_COST,
@@ -60,7 +59,6 @@ from tempo.const import (
     PREFERRED_START_PER_MINUTE,
     SAME_SUBJECT_COST,
     SHORT_BLOCK_COST,
-    SOLVER_SECONDS,
     STABILITY_COST,
     TIME_OF_DAY_COST,
     TIMES_OF_DAY,
@@ -456,8 +454,6 @@ class _Builder:
             math.ceil(min(need, capacity) / prefs.preferred_block_minutes) + 1,
             capacity // prefs.min_block_minutes,
         )
-        if self.travel is None:  # the current planner's model bound (removed with it)
-            count = min(count, MAX_BLOCKS_PER_TASK_DAY)
         if not windows or count <= 0:
             return []
         domain = cp_model.Domain.from_intervals(
@@ -1575,7 +1571,7 @@ class _StopAtBound(cp_model.CpSolverSolutionCallback):
 def solve(
     problem: PlanningProblem,
     *,
-    time_limit_seconds: float = SOLVER_SECONDS,
+    time_limit_seconds: float,
     workers: int = 8,
     warm_start: bool = True,
     started: float | None = None,

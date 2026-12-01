@@ -779,7 +779,7 @@ class Bench:
         with (
             patch.object(engine, "solve", counted),
             patch.object(planner, "solve", counted),
-            patch.object(service, "run_planning", calculate),
+            patch.object(service, "plan", calculate),
             patch.object(cp_model, "CpSolver", Timed),
             patch.object(planner.Tables, "day", timed(planner.Tables.day)),
             patch.object(planner.Tables, "latest", timed(planner.Tables.latest)),

@@ -47,7 +47,7 @@ from tests.integration.test_planning_service import NOW, TZ, at, seed, study_row
 from tests.integration.test_worker import configure, ics
 from tests.test_engine import FakeRouting, Timetable
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("planner")]
+pytestmark = pytest.mark.integration
 API_TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 FEED_TOKEN = "Zp4Rk8Wn2Qx6Tb1Mv5Jc9Hd3Ls7Gf0YaEu"
 WEEK = {"start": at(7, 0).isoformat(), "end": at(14, 0).isoformat()}
@@ -274,6 +274,51 @@ def test_missed_study_sessions_stay_readable_after_a_recalculation(session: Sess
     assert past, "the session that was missed disappeared from the schedule"
 
 
+def test_switching_planner_reopens_nothing_and_keeps_identifiers(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Step 6d: a plan published by the former planner, recalculated by the new one, raises
+    the same points (no notification new or reopened) and keeps the identifiers of the items
+    it leaves unchanged."""
+    from tempo.planning import engine, service
+
+    seed(session)
+    session.add(  # a class in a room no place resolves: a point raised to keep
+        FixedEventRow(
+            source_id=get_or_create_source(session, "université").id,
+            uid="room",
+            start_at=at(10, 14),
+            end_at=at(10, 15),
+            summary="Labo",
+            location="Salle polyvalente B",
+            status=EventStatus.CONFIRMED,
+            first_seen_at=NOW,
+            updated_at=NOW,
+        )
+    )
+    session.flush()
+    monkeypatch.setattr(service, "plan", engine.run_planning)
+    replan(session, FakeRouting(), NOW, TZ, reason="former")
+    before = {shape([i])[0]: i["id"] for i in schedule(session)}
+    notifications = {
+        (n.id, n.dedupe_key, n.created_at, n.acknowledged_at, n.resolved_at)
+        for n in session.scalars(select(NotificationRow))
+    }
+    assert notifications
+    monkeypatch.undo()
+    later = NOW + timedelta(minutes=5)
+    assert replan(session, FakeRouting(), later, TZ, reason="new").state == "active"
+    after = {shape([i])[0]: i["id"] for i in schedule(session, later)}
+    assert {k: after[k] for k in before.keys() & after.keys()} == {
+        k: before[k] for k in before.keys() & after.keys()
+    }
+    assert len(before.keys() & after.keys()) > len(before) // 2
+    assert {
+        (n.id, n.dedupe_key, n.created_at, n.acknowledged_at, n.resolved_at)
+        for n in session.scalars(select(NotificationRow))
+    } == notifications
+
+
 def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> None:
     seed(session)
     ok(
@@ -401,13 +446,12 @@ def test_recurring_event_keeps_its_wall_clock_time_across_the_clock_change(
 
 
 def test_routing_outage_keeps_the_previous_journeys_marked_then_refreshes(
-    session: Session, planner: str
+    session: Session,
 ) -> None:
     """Step 6: the journeys kept are those of the stored timetable (travel profiles), marked
     ``unconfirmed``, no longer the published itineraries marked ``stale``."""
     seed(session)
-    if planner == "new":
-        cache_profiles(session, FakeRouting(), NOW, TZ)
+    cache_profiles(session, FakeRouting(), NOW, TZ)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     routed = [i for i in schedule(session) if i["type"] == "travel"]
     assert routed and {i["status"] for i in routed} == {"routed"}
@@ -415,8 +459,7 @@ def test_routing_outage_keeps_the_previous_journeys_marked_then_refreshes(
     down = replan(session, FakeRouting(fail=True), later, TZ, reason="outage")
     assert down.state == "active"
     kept = [i for i in schedule(session, later) if i["type"] == "travel"]
-    marked = "unconfirmed" if planner == "new" else "stale"
-    assert {i["status"] for i in kept} == {marked}  # the itinerary kept, marked
+    assert {i["status"] for i in kept} == {"unconfirmed"}  # the itinerary kept, marked
     assert sorted((i["origin"], i["destination"], i["start"]) for i in kept) == sorted(
         (i["origin"], i["destination"], i["start"]) for i in routed
     )
@@ -727,10 +770,6 @@ def test_a_normal_priority_outing_possible_only_outside_activity_hours_is_placed
     assert at(9, 8) <= local(placed[0]["start"]) and local(placed[0]["end"]) <= at(9, 9)
 
 
-@pytest.mark.step6(
-    reason="défaut connu — corrigé à l'étape 6 (le poids d'une activité sans échéance ne doit "
-    "pas passer sous le coût d'un placement hors heures)",
-)
 def test_a_lowest_priority_outing_possible_only_outside_activity_hours_is_placed(
     session: Session,
 ) -> None:

@@ -92,12 +92,12 @@ MAX_ALTERNATIVE_TASKS = 3
 
 # --- planner (CP-SAT) ---------------------------------------------------------------------------
 
-SOLVER_SECONDS = 10.0
-"""Time limit of one solve (a correction re-solve gets half)."""
+WORKER_SOLVER_SECONDS = 30.0
+"""Time limit of a calculation by the worker (initial value, adjusted on measurement)."""
+CONVERSATION_SOLVER_SECONDS = 20.0
+"""Time limit of a calculation asked in the conversation (``plan_now``, simulation)."""
 MAX_CORRECTIONS = 2
 """Re-placements with the real travel of the final plan (bounded)."""
-MAX_BLOCKS_PER_TASK_DAY = 6
-"""Model size bound only (not a preference): candidate sessions per task and day."""
 
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
 # (tests/test_scheduler.py), so a preference never makes something unplanned.

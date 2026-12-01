@@ -42,7 +42,8 @@ from tempo.db.store import (
     set_setting,
 )
 from tempo.planning import service
-from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome, run_planning
+from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
+from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, RoutingProvider
@@ -276,7 +277,7 @@ def test_worker_and_api_wait_in_the_same_lock_order(
     def held(data: PlanningInput, routing: RoutingProvider) -> PlanningOutcome:
         started.set()
         assert release.wait(timeout=10)
-        return run_planning(data, routing)
+        return plan(data, routing)
 
     def cancel() -> bool:
         with sessions.begin() as session:
@@ -286,7 +287,7 @@ def test_worker_and_api_wait_in_the_same_lock_order(
             result = run_operation(ctx, "cancel_event", {"activity_id": activity_id})
             return result["ok"] is True
 
-    monkeypatch.setattr(service, "run_planning", held)
+    monkeypatch.setattr(service, "plan", held)
     with ThreadPoolExecutor(max_workers=2) as pool:
         worker = pool.submit(replan_job, sessions, FakeRouting(), NOW, TZ)
         try:
@@ -314,7 +315,7 @@ def _worker_parked_before_commit(database_url: str, phase: str, ready: ProcessEv
         stop.wait()
 
     if phase == "calculation":
-        service.run_planning = park  # type: ignore[attr-defined, assignment]
+        service.plan = park  # type: ignore[attr-defined, assignment]
     else:
         jobs.record_run = park
     replan_job(sessionmaker(engine), FakeRouting(), NOW, TZ)
@@ -442,9 +443,9 @@ def test_replan_preserves_another_transactions_new_revision(
             request_replan(writer, NOW)
             if writer_commits_before_publication:
                 writer.commit()
-            return run_planning(data, routing)
+            return plan(data, routing)
 
-        monkeypatch.setattr(service, "run_planning", concurrent_request)
+        monkeypatch.setattr(service, "plan", concurrent_request)
         if from_assistant:
             with sessions.begin() as session:
                 session.execute(text("SET LOCAL statement_timeout = '5s'"))
@@ -472,7 +473,7 @@ def test_replan_preserves_another_transactions_new_revision(
     with sessions() as session:
         assert active_version(session) is not None
         assert requested_at(session) == NOW
-    monkeypatch.setattr(service, "run_planning", run_planning)
+    monkeypatch.setattr(service, "plan", plan)
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=20), TZ) == "requested"
     with sessions() as session:
         assert requested_at(session) is None
@@ -490,7 +491,7 @@ def test_assistant_does_not_acknowledge_unpublished_replan(
         return PlanningOutcome(OutcomeStatus.NO_SOLUTION, None)
 
     if not dry_run:
-        monkeypatch.setattr(service, "run_planning", inconclusive)
+        monkeypatch.setattr(service, "plan", inconclusive)
     with sessions.begin() as session:
         ctx = OpContext(session=session, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
         result = run_operation(ctx, "plan_now", {"dry_run": dry_run})

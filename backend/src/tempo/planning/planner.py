@@ -1,6 +1,7 @@
 """The planner with the journeys inside the single CP-SAT model (ARCHITECTURE.md §8, refonte E
-step 6). ``plan`` takes the input of ``engine.run_planning`` and gives the same outcome; it runs
-beside it (tests, replay benchmark) until it replaces it in ``planning.service.replan``.
+step 6). ``plan`` takes the input of ``engine.run_planning`` and gives the same outcome;
+``planning.service.replan`` calls it since step 6d (``run_planning`` stays for the tests until
+step 6e).
 
 1. Travel tables (``Tables``): for each pair of places and local date the calculation reads,
    the stored travel profile (``PlanningInput.profiles``), else one direct search of that day

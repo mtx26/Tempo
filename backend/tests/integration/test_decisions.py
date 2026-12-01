@@ -43,7 +43,7 @@ from tests.integration.conftest import cache_profiles
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = pytest.mark.usefixtures("planner")
+pytestmark = pytest.mark.integration
 
 
 def ctx(session: Session, now: datetime = NOW) -> OpContext:
@@ -622,7 +622,8 @@ def test_a_rejected_attempt_keeps_its_journeys_with_problems(
     """``explain_plan`` shows, for the last rejected attempt, its journeys that are not routed,
     as the published journeys read (the attempt itself is never published)."""
     from tempo.planning import service
-    from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome, run_planning
+    from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
+    from tempo.planning.planner import plan
     from tests.integration.test_plan_characterization import bare_week
     from tests.test_engine import Timetable
 
@@ -630,11 +631,11 @@ def test_a_rejected_attempt_keeps_its_journeys_with_problems(
     replan(session, Timetable([at(9, 8, 50)]), NOW, TZ, reason="first")
 
     def invalid(data: PlanningInput, routing: Any) -> PlanningOutcome:
-        outcome = run_planning(data, routing)
+        outcome = plan(data, routing)
         outcome.status, outcome.violations = OutcomeStatus.INVALID, ["refusé pour le test"]
         return outcome
 
-    monkeypatch.setattr(service, "run_planning", invalid)
+    monkeypatch.setattr(service, "plan", invalid)
     rejected = replan(session, Timetable([]), NOW + timedelta(minutes=5), TZ, reason="rejected")
     assert rejected.state == "rejected"
     explained = ok(session, "explain_plan", now=NOW + timedelta(minutes=5))
@@ -747,17 +748,15 @@ def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Sess
     assert datetime.fromisoformat(classes[0]["end"]).minute == 0
 
 
-def test_unconfirmed_journeys_are_refreshed_automatically(session: Session, planner: str) -> None:
+def test_unconfirmed_journeys_are_refreshed_automatically(session: Session) -> None:
     """C6: during an outage the plan keeps previous itineraries, then refreshes them. Step 6:
     those of the stored timetable (travel profiles), ``unconfirmed``."""
     seed(session)
-    if planner == "new":
-        cache_profiles(session, FakeRouting(), NOW, TZ)
+    cache_profiles(session, FakeRouting(), NOW, TZ)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     down = replan(session, FakeRouting(fail=True), NOW + timedelta(minutes=1), TZ, reason="t")
     assert down.state == "active" and down.summary["status"] == "partial"
-    marked = {"unconfirmed"} if planner == "new" else {"stale"}
-    assert {t["status"] for t in published_trips(session)} == marked
+    assert {t["status"] for t in published_trips(session)} == {"unconfirmed"}
     assert down.summary["journeys_to_refresh"] > 0
     record_replan_attempt(session, NOW + timedelta(minutes=1), None)
     assert replan_due(session, NOW + timedelta(minutes=5), TZ) is None

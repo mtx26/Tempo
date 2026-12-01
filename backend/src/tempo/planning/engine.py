@@ -38,7 +38,7 @@ from tempo.const import (
     DEPARTURE_LOOKAHEAD,
     MAX_CORRECTIONS,
     MAX_JOURNEY,
-    SOLVER_SECONDS,
+    WORKER_SOLVER_SECONDS,
 )
 from tempo.scheduler.model import (
     ClassSlot,
@@ -215,7 +215,7 @@ class PlanningInput:
     previous_travel: Previous | None = None
     """Itineraries of the published plan by anchor, reused (not revalidated) during a routing
     outage."""
-    solver_seconds: float = SOLVER_SECONDS
+    solver_seconds: float = WORKER_SOLVER_SECONDS
     expired_strict_tasks: dict[str, int] = field(default_factory=dict)
     """Task sessions whose strict deadline already passed with work left: task -> minutes."""
     initial_place: Place | None = None

@@ -1,7 +1,7 @@
 """Characterisation of the planner through ``replan``, the catalogue and the worker, before
 step 6 of the refonte (ARCHITECTURE.md §13): transport preferences, published anchors and
-``Issue`` keys, outages, the observed cancellation, and the targets of step 6 as
-``step6`` (expected to fail with the current planner; every test runs with both).
+``Issue`` keys, outages, the observed cancellation, and the targets of step 6 (``replan``
+runs the new planner since step 6d).
 
 Complements ``tests/test_planner_characterization.py`` (same rules, without a database)."""
 
@@ -39,7 +39,7 @@ from tests.integration.test_planning_service import NOW, TZ, at, published_trips
 from tests.test_engine import FakeRouting, Timetable
 from tests.test_travel_profile import Network
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("planner")]
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
@@ -381,7 +381,7 @@ def _cancellation_setup(sessions: sessionmaker[Session]) -> Menu:
 
 
 def test_a_cancelled_train_observed_by_the_worker_gives_a_proposal_and_moves_nothing(
-    sessions: sessionmaker[Session], planner: str
+    sessions: sessionmaker[Session],
 ) -> None:
     """Today's training was reached by the 17:00 train, now cancelled; the next one arrives
     18:30+. After the recalculation the session keeps its hour and a same-day proposal carries
@@ -421,19 +421,13 @@ def test_a_cancelled_train_observed_by_the_worker_gives_a_proposal_and_moves_not
         assert version.summary["status"] == "pending_approval"
         assert any(t["destination"] == "campus" for t in published_trips(s))
         club = [t for t in published_trips(s) if t["destination"] == "club"]
-        if planner == "new":  # D2: it keeps its way at its slot, now impossible
-            assert [t["status"] for t in club] == ["impossible"]
-        else:  # DEFECT discovered: the session waits for its proposal without its journey
-            assert club == []
+        # D2: it keeps its way at its slot, now impossible
+        assert [t["status"] for t in club] == ["impossible"]
 
 
 # --- targets of step 6 ----
 
 
-@pytest.mark.step6(
-    reason="étape 6 : panne MOTIS = horaire théorique en cache, trajets non confirmés "
-    "(`unconfirmed` remplace `stale`)",
-)
 def test_a_journey_kept_from_the_cache_during_an_outage_is_unconfirmed(session: Session) -> None:
     """The cache is the stored timetable: the travel profiles the worker built."""
     bare_week(session)
@@ -465,10 +459,6 @@ def test_a_pair_without_profile_is_routed_during_the_calculation(
         assert routing.calls  # kept by step 6 for the pairs no profile covers
 
 
-@pytest.mark.step6(
-    reason="étape 6 : aucun appel de routage dans le calcul quand les profils des paires sont "
-    "présents (aujourd'hui `replan` ignore la table travel_profile)",
-)
 def test_no_routing_request_during_the_calculation_when_every_profile_is_present(
     sessions: sessionmaker[Session],
 ) -> None:

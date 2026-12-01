@@ -21,7 +21,6 @@ from tempo.db.store import access_routing
 from tempo.planning.profiles import store, wanted
 from tempo.transport.itinerary import search
 from tempo.transport.routing import RoutingProvider
-from tests.test_engine import planners
 
 BASE_URL = os.environ.get("TEMPO_TEST_DATABASE_URL")
 
@@ -57,14 +56,6 @@ def engine(database_url: str) -> Iterator[Engine]:
     eng = create_engine(database_url)
     yield eng
     eng.dispose()
-
-
-@pytest.fixture(params=["current", "new"])
-def planner(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """The planner ``replan`` runs: the current one, or the step-6 one (``planner.plan``, the
-    travel profiles read from the database). A ``step6`` test is expected to fail with the
-    current one."""
-    yield from planners(request, monkeypatch, "tempo.planning.service")
 
 
 def cache_profiles(session: Session, routing: RoutingProvider, now: datetime, tz: ZoneInfo) -> None:

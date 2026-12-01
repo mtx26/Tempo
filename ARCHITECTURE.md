@@ -708,9 +708,9 @@ Résidences multiples (générique, rien de personnel dans le code) :
   La disponibilité s'évalue à l'heure de départ pour l'accès initial et à l'heure d'arrivée
   pour l'accès final. Seuls les régimes compatibles avec la fenêtre du trajet sont cherchés,
   chacun par sa propre recherche (une ou deux requêtes). Une panne sur l'un d'eux rend tout le
-  trajet indisponible, sans meilleur trajet partiel. Le planning reprend alors l'itinéraire
-  précédent encore compatible (`stale`) ou laisse le trajet `unknown`. La conversation répond
-  `error`.
+  trajet indisponible, sans meilleur trajet partiel. Le planning reprend alors l'horaire
+  théorique du profil de trajet (`unconfirmed`) ou laisse le trajet `unknown`. La conversation
+  répond `error`.
   Les durées d'accès réduisent le budget natif et décalent les bornes transmises à MOTIS.
   Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel.
 - **Résidences** : uniquement l'alternance, toutes à égalité ; plus de réglage
@@ -960,8 +960,8 @@ retiré du flux garde sa présence s'il revient. Le cours iCal lui-même n'est j
 Le nombre de correspondances sert au départage. Les trois alternatives suivantes
 (`JOURNEY_ALTERNATIVES`, aussi le nombre par défaut de la conversation) sont conservées sur
 chaque trajet publié. Une réponse de MOTIS sans trajet donne `impossible`. Si
-la requête échoue, le trajet publié encore compatible avec les bornes est repris (`stale`,
-non revalidé, rafraîchi automatiquement). Sans ce trajet, le statut reste `unknown` et le
+la requête échoue, l'horaire théorique du profil de trajet est repris (`unconfirmed`, non
+revalidé, rafraîchi automatiquement). Sans profil, le statut reste `unknown` et le
 temps est bloqué au plus pour la durée de trajet maximale. Aucune durée de trajet n'est
 inventée. Un trajet non confirmé empêche le statut `complete`. Une exécution de planification
 partage un cache : une requête identique n'atteint MOTIS qu'une fois.
@@ -1047,7 +1047,9 @@ flowchart TD
  VALID -->|Violations| REJ[Version rejetée, plan précédent conservé]
 ```
 
-Pipeline (`planning/engine.py`, fonction pure) : engagements fixes (cours, examens,
+Depuis l'étape 6d, `replan` appelle le planificateur à trajets intégrés (`planner.plan`,
+décrit plus bas) ; le pipeline qui suit est celui de l'ancien moteur, gardé pour les tests
+jusqu'à l'étape 6e. Pipeline (`planning/engine.py`, fonction pure) : engagements fixes (cours, examens,
 compétitions, activités fixes, verrouillées, en cours, et éléments du jour épinglés) → sorties
 du jour et présence (`route_outings`) → un seul solveur (`scheduler/solver.py`) pour l'étude
 et toutes les activités flexibles → trajets réels du plan final → corrections bornées →
@@ -1214,7 +1216,7 @@ impossible : la partie réalisable est planifiée, `deadline_misses` et `deadlin
 **Pannes et informations manquantes** : lieu iCal inconnu ⇒ question, temps bloqué autour du
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
 cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence ;
-panne MOTIS ⇒ itinéraire précédent du même trajet conservé (`stale`, non revalidé), sinon temps
+panne MOTIS ⇒ horaire théorique du profil de trajet (`unconfirmed`, non revalidé), sinon temps
 bloqué prudemment (au plus le trajet maximal), plan `partial`, recalcul automatique toutes les
 15 min ; solveur sans réponse ou violation ⇒ l'ancien plan reste actif. Une panne technique ne
 détruit jamais le dernier plan valide.
@@ -1276,9 +1278,10 @@ tourne aujourd'hui à côté (tests sur les deux moteurs, banc de rejeu).
   avec succès dans ce calcul reste `routed`, un trajet sans table `unknown`, son temps bloqué ;
   le plan est `partial`.
 
-**Performance** : un solve de 10 s au plus (démarrage glouton, arrêt sur borne prouvée), au plus
-deux corrections de 5 s ; deux semaines, six matières et quatre entraînements : plan complet en
-moins de 15 s sur le poste de développement.
+**Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
+20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
+depuis son début, pour au plus deux résolutions (démarrage glouton, arrêt sur borne prouvée).
+Ces valeurs initiales seront ajustées sur mesure.
 
 ### D11 — Diagnostic des résultats
 
@@ -1519,7 +1522,8 @@ flowchart TD
   placement `node.role == manager`). Elle a lieu après la replanification de 03:00 locale :
   les profils de trajet du nouveau graphe servent aux recalculs suivants (§12).
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
-  proportionnelle), séries matérialisées sur 60 jours, solveur limité à 10 s. Le worker
+  proportionnelle), séries matérialisées sur 60 jours, calcul limité à 30 s (worker) ou 20 s
+  (conversation). Le worker
   synchronise l'iCal et les e-mails toutes les 30 min (`ICS_INTERVAL_MINUTES`) et contrôle le
   départ toutes les 2 min (`DEPARTURE_INTERVAL_MINUTES`), réglables par l'environnement.
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
@@ -1549,7 +1553,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (priorités seules quand le temps manque, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance ; éléments du jour épinglés, déplacement proposé, créneau réservé, accord ou refus appliqués ; réorganisation du jour sur demande explicite sans second accord (`test_scheduler.py`, `test_decisions.py`). |
-| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : itinéraires précédents conservés (`stale`), plan `partial`, rafraîchissement automatique ; statut `pending_approval` ; conflits entre toutes catégories. |
+| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; statut `pending_approval` ; conflits entre toutes catégories. |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
@@ -2611,6 +2615,45 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   d'arrivée est omis. Sonde : `.analysis/refonte/s6/probes/s6d/boundary.py`. Corriger ce défaut
   revient à décider d'où part ce trajet (lieu prévu ou résidence) dans `route_outings`, que les
   deux moteurs partagent. La question reste ouverte.
+
+### Refonte E, étape 6d : bascule de `replan` (01/12/2026)
+
+- `planning.service.replan` appelle `planner.plan`. Pour revenir en arrière, il suffit de
+  rétablir l'appel à `engine.run_planning`. L'ancien moteur reste pour les tests paramétrés
+  jusqu'à 6e. Les tests qui passent par `replan` ne tournent plus qu'avec le nouveau moteur ;
+  la fixture `planner` et les marqueurs `step6` de ces tests sont retirés. Ceux de
+  `test_planner_characterization` restent, car ce fichier appelle encore les deux moteurs.
+- Caractérisation : un plan publié par l'ancien moteur, puis recalculé par le nouveau, ne
+  rouvre aucune notification et garde les identifiants des éléments inchangés
+  (`test_switching_planner_reopens_nothing_and_keeps_identifiers`).
+- Budgets : `SOLVER_SECONDS` (10 s) est remplacé par `WORKER_SOLVER_SECONDS` (30 s, valeur par
+  défaut de `replan` et de `PlanningInput`) et `CONVERSATION_SOLVER_SECONDS` (20 s, `plan_now`
+  et simulation). `solve` n'a plus de budget par défaut. `propose_alternatives` et le budget
+  de 60 s d'un tour sont inchangés.
+- `MAX_BLOCKS_PER_TASK_DAY` est retiré. Il ne bornait que le modèle sans réseau, celui de
+  l'ancien moteur : aucun effet sur le nouveau. `MAX_CORRECTIONS` reste jusqu'à 6e.
+- Textes passagers de `unconfirmed` (iCal, Home Assistant, assistant) : non faits, par décision
+  de l'utilisateur. En cas de panne de MOTIS, l'ancien planning sera conservé jusqu'au retour du
+  routage ; une étape suivante retirera `unconfirmed` et `stale`. L'intégration Home Assistant
+  reste inchangée.
+- Le banc patche désormais `service.plan`. `test_non_splittable_located_task_is_one_session`
+  déclare l'activité juste avant son début réel : le nouveau moteur peut la placer à l'instant
+  du calcul, sur le lieu de base.
+- **Mesure** (`home`, une passe, `--engine new --runs 1`, `s6d.jsonl` hors dépôt ; entre
+  parenthèses `s6-acc3`) :
+
+  | Budget | Calculs | Publiés | Invalides | Sans solution | Tout placé | Min non planifiées (moy.) | p50 / p95 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | 56 | 51 (49) | 0 (0) | 5 (7) | 48 (46) | 3 (0) | 30,5 / 31,0 s |
+  | 20 s | 56 | 48 (48) | 0 (0) | 8 (8) | 39 (36) | 10 (24) | 20,5 / 21,0 s |
+
+  Les écarts « sans solution » viennent tous de `fenetres-larges`. Un calcul ne fait toujours
+  qu'une résolution. Le plan invalide `lieux` s5-k8 de `s6-rev` ne se reproduit pas.
+- Écart consigné : le conteneur MOTIS local (`tempo-motis-brussels`) ne tourne pas, donc les
+  tests MOTIS réels n'ont pas été lancés. L'étape ne touche pas au routage.
+- Écarts acceptés (décision utilisateur) : `travel_clash` n'est pas rétabli ; la distance de
+  stabilité reste ramenée à 25 h ; les fenêtres larges restent une limite, sans règle
+  nouvelle.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

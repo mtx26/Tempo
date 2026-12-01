@@ -554,9 +554,12 @@ def test_non_splittable_located_task_is_one_session(session: Session) -> None:
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     session.refresh(sessions_[0])
     assert sessions_[0].start_at is not None
-    assert "pas encore commencée" in err(
-        session, "report_activity", activity_id=str(sessions_[0].id), outcome="done"
+    early = run_operation(
+        ctx(session, sessions_[0].start_at - timedelta(minutes=1)),
+        "report_activity",
+        {"activity_id": str(sessions_[0].id), "outcome": "done"},
     )
+    assert "pas encore commencée" in early["error"]
     after = sessions_[0].start_at + timedelta(minutes=61)
     ok(session, "report_activity", after, activity_id=str(sessions_[0].id), outcome="done")
     row = session.get(StudyTaskRow, __import__("uuid").UUID(task["id"]))
