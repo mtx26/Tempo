@@ -10,7 +10,7 @@ Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study a
 no overlap with busy time or activities, deadlines (soft or strict: never exceeded without the
 user's approval), kept fixed blocks, volume. Everything else (``validate_schedule``): flexible
 activities inside their window and allowed intervals, before their deadline, not where the
-user cannot be (stay elsewhere, unknown location), coach order and explicit recovery, no
+user cannot be (stay elsewhere, unknown location), coach order, no
 overlap with commitments, journeys, other activities or study; every journey to or from a
 flexible activity is feasible (routed, or a previous itinerary kept during an outage) and
 does not overlap a commitment.
@@ -21,7 +21,6 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from tempo.scheduler.model import PlannedBlock, PlanningProblem, PlanResult, PlanStatus
 from tempo.timeutil import Interval, utc
@@ -125,9 +124,6 @@ class PlacedSession:
     deadline: datetime | None = None
     sequence_group: str | None = None
     sequence_index: int = 0
-    training: bool = False
-    rest_days: int = 0
-    """Explicit recovery (days) required after the previous training."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,12 +150,10 @@ def validate_schedule(
     sessions: Sequence[PlacedSession],
     fixed: Sequence[Occupied],
     trips: Sequence[Trip],
-    timezone: ZoneInfo,
     *,
     study: Sequence[Occupied] = (),
     away: Sequence[Interval] = (),
     at_home: frozenset[str] = frozenset(),
-    sport_days: Sequence[datetime] = (),
 ) -> list[str]:
     """Hard rules of everything that is not a study block (module docstring).
 
@@ -198,16 +192,6 @@ def validate_schedule(
         for before, after in itertools.pairwise(members):
             if utc(after.start) < utc(before.end):
                 found.append(f"order broken: {after.title} before {before.title}")
-    sport: list[tuple[datetime, PlacedSession | None]] = [
-        (s.start, s) for s in sessions if s.training
-    ] + [(d, None) for d in sport_days]
-    sport.sort(key=lambda x: utc(x[0]))
-    for (earlier, _), (later, session) in itertools.pairwise(sport):
-        if session is None or not session.rest_days:
-            continue
-        gap = (later.astimezone(timezone).date() - earlier.astimezone(timezone).date()).days
-        if gap < session.rest_days:
-            found.append(f"recovery too short before {session.title} ({gap} day(s))")
     for trip in trips:
         for block in study:
             if _overlap(trip.interval, block.interval):

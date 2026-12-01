@@ -150,7 +150,7 @@ def _notify(session: Session, plan: WeeklyPlan, report: PlanImport, origin: str)
             "coach_plan",
             f"Plan d'entraînement importé ({week})",
             "Séances " + " ; ".join(parts) + ". Les jours proposés par le coach sont des "
-            "suggestions : Tempo peut les déplacer en respectant l'ordre et la récupération.",
+            "suggestions : Tempo peut les déplacer en respectant l'ordre.",
             f"coach_plan:{origin}",
         )
     if report.to_confirm:

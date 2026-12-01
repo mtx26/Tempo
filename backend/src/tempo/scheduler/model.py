@@ -124,8 +124,6 @@ class TrainingPreferences:
     time_of_day: str | None = "morning"
     """Preferred period (``const.TIMES_OF_DAY``); None: no preference."""
     daylight: bool = True
-    rest_days: int = 0
-    """Calendar days the user requires between two trainings (0 = no rule; never invented)."""
 
 
 TRAINING_PREFERENCE_KEYS = frozenset(TrainingPreferences.__dataclass_fields__)
@@ -161,13 +159,11 @@ class FlexibleActivity:
     sequence_group: str | None = None
     """Sessions of one coach week (or of one task) are placed in ``sequence_index`` order."""
     sequence_index: int = 0
-    rest_days: int = 0
-    """Explicit recovery: calendar days required after the previous training."""
     allowed: tuple[Interval, ...] | None = None
     """When set, the session must lie inside one of these intervals (category windows,
     unavailability, presence at the residence): a hard rule."""
     training: bool = False
-    """A training session: the user's training preferences and recovery apply to it."""
+    """A training session: the user's training preferences apply to it."""
     outdoor: bool = True
     """Trainings only: the dark is avoided for outdoor sessions."""
     priority: int = 2
@@ -343,8 +339,6 @@ class PlanningProblem:
     temporary: list[TemporaryPreference] = field(default_factory=list)
     activity_hours: tuple[time, time] = ACTIVITY_HOURS
     classes: list[ClassSlot] = field(default_factory=list)
-    sport_days: list[date] = field(default_factory=list)
-    """Days of fixed trainings and races (recovery of the flexible ones)."""
     sun: Callable[[date], tuple[datetime, datetime]] | None = None
     travel: TravelNetwork | None = None
     """The journeys inside the model (``TravelNetwork``). Then the activities' own travel

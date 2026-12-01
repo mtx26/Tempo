@@ -150,7 +150,6 @@ class ActivityRequest:
     preferred_day: date | None = None
     sequence_group: str | None = None
     sequence_index: int = 0
-    rest_days: int = 0
     allowed: tuple[Interval, ...] | None = None
     """Category windows: the session must lie inside one of them."""
     blocked: tuple[Interval, ...] = ()
@@ -906,14 +905,6 @@ def _study_windows(data: PlanningInput) -> list[Interval]:
     ]
 
 
-def _sport_days(data: PlanningInput, fixed: list[Commitment]) -> list[date]:
-    return [
-        c.start.astimezone(data.timezone).date()
-        for c in fixed
-        if c.kind in (CommitmentKind.TRAINING, CommitmentKind.RACE)
-    ]
-
-
 def _flexible(
     request: ActivityRequest,
     outings: Outings,
@@ -944,7 +935,6 @@ def _flexible(
         preferred_day=request.preferred_day,
         sequence_group=request.sequence_group,
         sequence_index=request.sequence_index,
-        rest_days=request.rest_days,
         allowed=allowed,
         training=request.training,
         outdoor=request.outdoor,
@@ -987,7 +977,6 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     itinerary_moves: set[str] = set()
     sun = _daylight(data.alternation.residences[0])
     classes = [ClassSlot(c.start, c.end, c.title) for c in fixed if c.kind in UNIVERSITY]
-    sport_days = _sport_days(data, fixed)
 
     def flexible(request: ActivityRequest) -> FlexibleActivity:
         c_before, after = corrections.get(request.activity_id, (timedelta(0), timedelta(0)))
@@ -1018,7 +1007,6 @@ def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             temporary=data.temporary,
             activity_hours=data.activity_hours,
             classes=classes,
-            sport_days=sport_days,
             sun=sun,
         )
         result = solve(
@@ -1370,8 +1358,6 @@ def _validate(
     final: Outings,
     by_id: dict[str, ActivityRequest],
 ) -> list[str]:
-    general = data.training_preferences.rest_days
-
     def placed(p: PlacedActivity) -> PlacedSession:
         request = by_id[p.activity_id]
         return PlacedSession(
@@ -1387,8 +1373,6 @@ def _validate(
             deadline=request.deadline,
             sequence_group=request.sequence_group,
             sequence_index=request.sequence_index,
-            training=request.training,
-            rest_days=max(general, request.rest_days) if request.training else 0,
         )
 
     sessions = [placed(p) for p in result.activities]
@@ -1415,9 +1399,6 @@ def _validate(
         if b not in problem.fixed_blocks
     ]
     at_home = frozenset(f"activity:{a}" for a, r in by_id.items() if r.at_home)
-    sport_days = [
-        c.start for c in fixed if c.kind in (CommitmentKind.TRAINING, CommitmentKind.RACE)
-    ]
     # The day as the user lives it: every located commitment (official times; a class lets a
     # journey use its tolerance) and every placed located activity, and the real journeys.
     stops = [
@@ -1458,11 +1439,9 @@ def _validate(
             sessions,
             occupied,
             trips,
-            data.timezone,
             study=study,
             away=final.away,
             at_home=at_home,
-            sport_days=sport_days,
         )
         + validate_journeys(legs, stops, final.uncertain)
     )

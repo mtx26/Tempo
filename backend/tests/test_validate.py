@@ -1,6 +1,5 @@
 """The validator is the deterministic safety net: it must catch plans that break hard rules."""
 
-from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -140,38 +139,22 @@ def session(start: datetime, end: datetime, **kw: Any) -> PlacedSession:
 def test_activity_rules_are_checked_on_the_final_plan() -> None:
     fixed = [Occupied("Cours", Interval(at(8), at(10)))]
     infeasible = Trip("Campus -> Club", Interval(at(10), at(10, 45)), False, "activity:t")
-    found = validate_schedule([session(at(11), at(12))], fixed, [infeasible], TZ)
+    found = validate_schedule([session(at(11), at(12))], fixed, [infeasible])
     assert any("not feasible" in v for v in found)
     away = validate_schedule(
         [session(at(11), at(12))],
         [],
         [],
-        TZ,
         away=[Interval(at(10), at(14))],
         at_home=frozenset({"activity:t"}),
     )
     assert any("away" in v for v in away)
-    late = validate_schedule([session(at(11), at(12), deadline=at(11, 30))], [], [], TZ)
+    late = validate_schedule([session(at(11), at(12), deadline=at(11, 30))], [], [])
     assert any("deadline" in v for v in late)
     study = validate_schedule(
-        [session(at(11), at(12))], [], [], TZ, study=[Occupied("étude", Interval(at(11), at(12)))]
+        [session(at(11), at(12))], [], [], study=[Occupied("étude", Interval(at(11), at(12)))]
     )
     assert any("étude" in v for v in study)
-
-
-def test_explicit_recovery_is_checked() -> None:
-    first = session(at(9), at(10), ref="activity:a", training=True)
-    second = session(
-        at(9, day=2),
-        at(10, day=2),
-        ref="activity:b",
-        training=True,
-        rest_days=2,
-        latest_end=at(22, day=2),
-    )
-    found = validate_schedule([first, second], [], [], TZ)
-    assert any("recovery" in v for v in found)
-    assert validate_schedule([first, replace(second, rest_days=1)], [], [], TZ) == []
 
 
 def test_non_adjacent_overlap_is_detected() -> None:

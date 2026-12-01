@@ -1,5 +1,5 @@
 """M5b on a REAL PostgreSQL: coach .docx plans imported, updated without duplicates, confirmed
-and planned with order/recovery constraints (synthetic fixtures)."""
+and planned with the coach's order (synthetic fixtures)."""
 
 import itertools
 from collections.abc import Iterator
@@ -121,7 +121,7 @@ def test_past_days_are_skipped(sessions: sessionmaker[Session]) -> None:
     assert [r.preferred_day for r in rows(sessions)] == [date(2026, 11, 29)]
 
 
-def test_confirm_api_and_planning_respects_order_and_recovery(
+def test_confirm_api_and_planning_respects_order(
     database_url: str, sessions: sessionmaker[Session]
 ) -> None:
     import_plan(sessions, plan_docx(), "m1")

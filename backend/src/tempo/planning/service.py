@@ -527,7 +527,6 @@ def build_input(
                 preferred_day=act.preferred_day,
                 sequence_group=act.sequence_group,
                 sequence_index=act.sequence_index or 0,
-                rest_days=act.rest_days,
                 allowed=None if act.kind not in rules.windows else tuple(rules.windows[act.kind]),
                 blocked=rules.blocked_for(act.kind),
                 task_id=None if task is None else str(task.id),

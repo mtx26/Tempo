@@ -456,7 +456,6 @@ class ActivityRow(Base):
         ),
         CheckConstraint("latest_end_at > earliest_start_at", name="window"),
         UniqueConstraint("source", "source_ref", name="source_ref"),
-        CheckConstraint("rest_days BETWEEN 0 AND 7", name="rest_days_range"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     kind: Mapped[str] = mapped_column(String(10))
@@ -478,7 +477,7 @@ class ActivityRow(Base):
     user_modified: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Edited by the user: a re-sent coach plan never overwrites it silently."""
     sequence_group: Mapped[str | None] = mapped_column(String(100))
-    """Sessions of one coach plan week keep their order and recovery days (same group)."""
+    """Sessions of one coach plan week keep their order (same group)."""
     sequence_index: Mapped[int | None]
     preferred_day: Mapped[date | None] = mapped_column(Date)
     """The coach's suggested day (a soft preference, not a commitment)."""
@@ -502,8 +501,6 @@ class ActivityRow(Base):
     )
     indoor: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Trainings: darkness only matters outdoors (default)."""
-    rest_days: Mapped[int] = mapped_column(default=0, server_default="0")
-    """Explicit recovery (coach or user): calendar days after the previous training."""
     placement: Mapped[PlanItemRow | None] = relationship(
         cascade="all, delete-orphan", lazy="selectin"
     )

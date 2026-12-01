@@ -79,7 +79,7 @@ class PlanSession:
     """None = no single explicit total duration: to be confirmed by the user."""
     is_race: bool
     order: int
-    """Position of the session in the week (recovery/sequence constraints)."""
+    """Position of the session in the week (sequence constraint)."""
 
 
 @dataclass(slots=True)

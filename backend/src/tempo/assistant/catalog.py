@@ -836,13 +836,6 @@ class EventIn(Strict):
         description="1 low, 2 normal, 3 high: matters only when time runs out",
     )
     indoor: bool = Field(default=False, description="Training indoors (darkness then irrelevant)")
-    rest_days: int = Field(
-        default=0,
-        ge=0,
-        le=7,
-        description="Training: recovery days required after the previous training, only when "
-        "stated by the coach or the user (never invented)",
-    )
     notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
     rrule: str | None = Field(
         default=None,
@@ -940,7 +933,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         "remote": remote,
         "priority": body.priority,
         "indoor": body.indoor,
-        "rest_days": body.rest_days,
     }
     if body.rrule:
         try:
@@ -984,7 +976,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         priority=body.priority,
         locked=locked,
         indoor=body.indoor,
-        rest_days=body.rest_days,
         source="assistant",
     )
     ctx.session.add(row)
@@ -1019,7 +1010,6 @@ class EventUpdateIn(Strict):
     busy: bool | None = None
     priority: int | None = Field(default=None, ge=1, le=3)
     indoor: bool | None = None
-    rest_days: int | None = Field(default=None, ge=0, le=7)
     restore: bool = Field(
         default=False,
         description="Reactivate this cancelled activity with its content, with the other changes "
@@ -1059,7 +1049,6 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         "busy",
         "priority",
         "indoor",
-        "rest_days",
         "duration_minutes",
     ):
         if (value := getattr(body, name)) is not None:
@@ -1122,7 +1111,6 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
         "busy",
         "priority",
         "indoor",
-        "rest_days",
         "notes",
         "scheduling",
     ):
@@ -1856,12 +1844,6 @@ class TrainingPreferencesIn(Strict):
         "evening last); evening = prefer evenings; none = no preference",
     )
     daylight: bool | None = Field(default=None, description="Avoid the dark outdoors (soft)")
-    rest_days: int | None = Field(
-        default=None,
-        ge=0,
-        le=7,
-        description="Recovery days between two trainings, only when the user or coach states it",
-    )
 
 
 class SettingsChangeIn(Strict):

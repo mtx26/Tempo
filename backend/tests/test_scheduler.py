@@ -341,23 +341,17 @@ def test_allowed_intervals_are_hard() -> None:
     assert allowed[0].contains(Interval(result.activities[0].start, result.activities[0].end))
 
 
-def test_coach_order_and_explicit_recovery() -> None:
-    """C28: the coach's order and only explicit recovery days."""
+def test_coach_order() -> None:
+    """C28: the coach's order."""
     first = training(
         "a", earliest_start=at(7, 6), latest_end=at(13, 22), sequence_group="w", sequence_index=0
     )
     second = training(
-        "b",
-        earliest_start=at(7, 6),
-        latest_end=at(13, 22),
-        sequence_group="w",
-        sequence_index=1,
-        rest_days=2,
+        "b", earliest_start=at(7, 6), latest_end=at(13, 22), sequence_group="w", sequence_index=1
     )
     result = run(problem(activities=[second, first]))
     placed = {p.activity_id: p for p in result.activities}
-    gap = (placed["b"].start.date() - placed["a"].start.date()).days
-    assert utc(placed["a"].end) <= utc(placed["b"].start) and gap >= 2
+    assert utc(placed["a"].end) <= utc(placed["b"].start)
 
 
 def test_coach_order_survives_absent_middle_session() -> None:
@@ -369,12 +363,6 @@ def test_coach_order_survives_absent_middle_session() -> None:
     result = run(problem(activities=[replace(item, sequence_group="week") for item in items]))
     assert "b" in result.unplaced
     assert len(result.activities) == 1
-
-
-def test_recovery_after_a_fixed_race() -> None:
-    item = training(earliest_start=at(8, 6), latest_end=at(10, 22), rest_days=2)
-    result = run(problem(activities=[item], sport_days=[date(2026, 12, 7)]))
-    assert result.activities[0].start.date() >= date(2026, 12, 9)
 
 
 def test_training_prefers_days_without_classes_then_mornings() -> None:

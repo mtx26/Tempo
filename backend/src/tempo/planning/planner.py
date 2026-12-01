@@ -70,7 +70,6 @@ from tempo.planning.engine import (
     _presence,
     _requests,
     _settle,
-    _sport_days,
     _study_windows,
     _unknown_places,
     activity_event,
@@ -1188,7 +1187,6 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         temporary=data.temporary,
         activity_hours=data.activity_hours,
         classes=[ClassSlot(c.start, c.end, c.title) for c in fixed if c.kind in UNIVERSITY],
-        sport_days=_sport_days(data, fixed),
         sun=_daylight(data.alternation.residences[0]),
         travel=network,
     )

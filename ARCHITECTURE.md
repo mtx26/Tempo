@@ -24,7 +24,7 @@ et indépendants du LLM.
 | B03 | Tâches : description, durée estimée si connue, échéance facultative, priorité, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
 | B04 | Université : cours et examens fixes synchronisés depuis iCal, modifications et annulations sans doublon. |
 | B05 | Études : volume par matière, échéance souple par défaut ou stricte explicitement, séances flexibles, minutes réellement travaillées. |
-| B06 | Sport : programme du coach autorisé, entraînements flexibles, compétitions fixes, prescription et récupération respectées. |
+| B06 | Sport : programme du coach autorisé, entraînements flexibles, compétitions fixes, prescription et ordre des séances respectés. |
 | B07 | Disponibilités, préférences, contraintes : règles permanentes, récurrentes, temporaires et exceptions, par conversation. |
 | B08 | Lieux : lieux connus, GPS réel fiable, localisations futures, origine indiquée dans la conversation. |
 | B09 | Transport : itinéraires MOTIS par arrivée limite, départ minimum ou plage, critères, allers et retours. |
@@ -110,8 +110,8 @@ M -- T
   les éléments qu'elle couvre.
 - Verrouillage seulement sur demande explicite ; changer l'heure d'une activité ne la
   verrouille pas.
-- Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel, de récupération ou
-  de résultat inventé. Un plan partiel, en attente d'accord ou en panne est annoncé comme tel.
+- Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel ou de résultat
+  inventé. Un plan partiel, en attente d'accord ou en panne est annoncé comme tel.
 - L'IA (Gemini) interprète la conversation ; le code déterministe vérifie, OR-Tools planifie,
   MOTIS calcule les trajets. La planification et le worker ne dépendent jamais du LLM ; sans
   Gemini, la conversation annonce la panne et ne modifie rien.
@@ -446,7 +446,7 @@ classDiagram
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0016`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0018`) :
 `activity` (catégories `personal`, `training`, `race`, `task` ; `scheduling` fixe/flexible ;
 une compétition est toujours fixe par contrainte de base), `study_task` (tâches d'étude et
 personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `plan_item` (le plan
@@ -570,8 +570,7 @@ flowchart TD
   typographiques acceptées). Durée totale : celle du thème, sinon la première ligne du contenu
   si elle n'est qu'une durée (`1h15'`) ; `RAC : 10'`, `r 30''`, `3x80m` restent des parties. Jour suggéré (plan ou texte de l'e-mail) = préférence
   souple dans la semaine ; contenu conservé ; durée absente ⇒
-  `to_confirm` (jamais devinée) ; ordre de la semaine conservé, récupération seulement si elle est
-  explicite (`rest_days`, jamais déduite des jours suggérés) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
+  `to_confirm` (jamais devinée) ; ordre de la semaine conservé ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
   l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
   approbation. Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
   soit le mois ou l'année où la semaine commence ; sans année, la date de fin est la
@@ -726,8 +725,7 @@ Résidences multiples (générique, rien de personnel dans le code) :
   éviter fortement le noir pour une séance extérieure (`indoor` sinon ; lever et coucher du
   soleil à la résidence de référence, la première de l'alternance, les résidences étant proches ;
   bibliothèque `astral`) ; éviter l'entre-deux-cours. Préférences, jamais interdictions (§8). Les
-  lieux autorisés, l'ordre du coach, la semaine et la récupération explicite restent des
-  contraintes dures.
+  lieux autorisés, l'ordre du coach et la semaine restent des contraintes dures.
 - **Heures transmises au modèle** : les horodatages des résultats d'outils sont convertis
   dans le fuseau configuré avant d'être donnés à Gemini (constaté en production : le modèle
   lisait des heures UTC comme locales, cours de l'après-midi et bus annoncés une heure trop
@@ -1088,8 +1086,7 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   incertaine pour un entraînement sans lieu) ;
 - toutes les échéances (souples et strictes) : aucun travail après sans accord ;
 - éléments verrouillés, en cours et épinglés gardés tels quels ;
-- ordre de la semaine du coach entre toutes les séances placées ; récupération explicite (`rest_days` de la séance ou réglage
-  `training_preferences.rest_days`, jamais déduite) ;
+- ordre de la semaine du coach entre toutes les séances placées ;
 - trajets faisables (MOTIS, ou itinéraire précédent conservé pendant une panne) ;
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
   trajets en même temps ; chaque trajet part de là où est l'utilisateur (activité ou arrivée
@@ -1138,7 +1135,7 @@ conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 m
 compris), tolérance de cours 10 min (jamais pour un examen), rappels de départ 60 et 15 min,
 trajet maximal 180 min, heures d'activité 06:00–22:00, séances 90 min (30 à 90), pause 15 min,
 écart de matière 60 min, préférences d'entraînement actives (jours sans cours, `time_of_day`
-matin, éviter le noir), récupération 0 jour.
+matin, éviter le noir).
 
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`), que
 suivent aussi les séances d'une tâche située. Une échéance plus lointaine planifie
@@ -1968,11 +1965,11 @@ autorisation de déploiement Swarm.
   le point de jeton est un port local fermé lève `TransportError` (`test_llm.py`) ; avec un
   jeton encore valide, l'appel du modèle vers un port fermé lève `httpx2.ConnectError`
   (vérifié hors suite). La dépendance `httpx` est retirée.
-- Séries : `indoor` et `rest_days` font partie du modèle d'une série. Les occurrences
-  matérialisées plus tard et celles reconstruites par une modification de toute la série les
-  conservent (`test_operations.py`). Une série enregistrée avant ce correctif n'a pas ces champs
-  dans son modèle : ses nouvelles occurrences les reçoivent après une modification de la série
-  qui les fixe.
+- Séries : `indoor` fait partie du modèle d'une série. Les occurrences matérialisées plus
+  tard et celles reconstruites par une modification de toute la série le conservent
+  (`test_operations.py`). Une série enregistrée avant ce correctif n'a pas ce champ dans son
+  modèle : ses nouvelles occurrences le reçoivent après une modification de la série qui le
+  fixe.
 - Limiteur d'échecs : le flux `/calendar/` a son propre limiteur. Des essais sur le flux, qui
   partagent une adresse derrière le tunnel Cloudflare, ne bloquent plus l'API, ni l'inverse
   (`test_calendar_feed.py`).
@@ -2654,6 +2651,30 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Écarts acceptés (décision utilisateur) : `travel_clash` n'est pas rétabli ; la distance de
   stabilité reste ramenée à 25 h ; les fenêtres larges restent une limite, sans règle
   nouvelle.
+
+### Récupération = activité ordinaire (01/12/2026)
+
+- Demande de l'utilisateur : une récupération est une activité comme un entraînement, sans
+  traitement particulier ; seul l'ordre des séances du coach (`sequence_group`) reste une
+  contrainte. Retirés des deux moteurs (solveur et validateur communs) :
+  `TrainingPreferences.rest_days`, `FlexibleActivity.rest_days`, `PlanningProblem.sport_days`,
+  `_rest_ok` et les paires d'entraînements du solveur, le contrôle « recovery too short » avec
+  `PlacedSession.training` et le paramètre `timezone` de `validate_schedule`, qui ne servaient
+  qu'à lui. Retirés aussi : les champs `rest_days` de `create_event`, `update_event`, des
+  préférences d'entraînement et du modèle d'une série ; la règle du prompt et la récupération
+  de la liste des valeurs jamais inventées ; la promesse de la notification d'import du coach.
+- Migration `0018` : colonne `activity.rest_days` et sa contrainte supprimées ; clé `rest_days`
+  retirée du réglage `training_preferences`, des préférences temporaires, des modèles de séries
+  et des exceptions d'occurrence (un modèle qui la garderait ferait échouer le déplacement de
+  sa série : « champs inconnus »). Descente : colonne remise à 0 ; ni les valeurs ni les clés ne
+  reviennent (l'ancien code les lit avec une valeur par défaut).
+- Vérifié : `test_migration_data.py` (entrée `0018`, déplacement d'une série migrée à la tête,
+  aller-retour ; réglages hors fixture dans
+  `test_0018_drops_rest_days_from_the_training_preferences`) ; l'ordre du coach reste testé
+  (`test_coach_order`, `test_coach_order_survives_absent_middle_session`, import du coach).
+  Pas de banc : le modèle ne fait que perdre des contraintes. Suite complète avec le contrat
+  Home Assistant (`home`) : 1025 réussis, 28 ignorés, 2 échecs attendus (étape 6) ;
+  `lint-imports` : 6 contrats respectés.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

@@ -317,16 +317,17 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `0007`). La descente garde les données que l'ancien schéma peut contenir (0008 : fenêtres
    d'étude rattachées à la première résidence, heure de changement remise à 12:00 si aucune
    n'était donnée ; perdus : indisponibilités propres à une autre catégorie que l'étude, séances
-   `indoor` / `rest_days` ; 0012 : lieux prévus, accès temporaires, présences aux cours, refus
+   `indoor` ; 0012 : lieux prévus, accès temporaires, présences aux cours, refus
    du jour et demande de recalcul réécrits dans leurs réglages JSON, instants dans le fuseau
    `TEMPO_TIMEZONE`, Europe/Brussels par défaut ; 0013 : plan publié réécrit dans
    `study_block`, `activity.planned_start_at` et les trajets de la version active, instants des
    trajets en UTC, `flexible_slots` recalculé par l'ancien code, seuls les trajets non routés
    d'une tentative rejetée ; 0015 : propriétaire, fil et échéance des demandes réécrits dans
-   `proposal.details`) ; sinon, restaurer la
+   `proposal.details` ; 0017 : `activity.rest_days` rétablie à 0) ; sinon, restaurer la
    sauvegarde prise avant la mise à jour. La montée vers 0014 change une fois l'identifiant des
    trajets dans les agendas abonnés (`travel:<version>:<rang>` devient l'identifiant stable du
-   trajet) ; les propositions en attente restent valables.
+   trajet) ; les propositions en attente restent valables. La montée vers 0018 efface la
+   récupération (`rest_days`) des activités, des préférences d'entraînement et des séries.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

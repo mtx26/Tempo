@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.application.requests import active_requests
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.migrations import alembic_config
-from tempo.db.models import TravelProfileRow
+from tempo.db.models import RecurrenceSeriesRow, TravelProfileRow
 from tempo.db.store import (
     access_routing,
     digest,
@@ -496,12 +496,39 @@ def request_steps(engine: Engine, loaded: Snapshot) -> None:
     }
 
 
+def without_rest_days(loaded: Snapshot) -> Snapshot:
+    """The loaded state without ``activity.rest_days`` and without the ``rest_days`` key of the
+    series templates and occurrence overrides."""
+
+    def stripped(rows: Rows, column: str) -> Rows:
+        return [
+            {**r, column: {k: v for k, v in r[column].items() if k != "rest_days"}} for r in rows
+        ]
+
+    return {
+        **loaded,
+        "activity": [{k: v for k, v in a.items() if k != "rest_days"} for a in loaded["activity"]],
+        "recurrence_series": stripped(loaded["recurrence_series"], "template"),
+        "recurrence_exception": stripped(loaded["recurrence_exception"], "overrides"),
+    }
+
+
+def rest_days_dropped(engine: Engine, loaded: Snapshot) -> None:
+    """0018: as 0017 from the loaded state without ``rest_days`` (``without_rest_days``)."""
+    expected = without_rest_days(loaded)
+    request_steps(engine, expected)
+    migrated = snapshot(engine)
+    for table in ("recurrence_series", "recurrence_exception"):
+        assert migrated[table] == expected[table], table
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
     "0015": travel_profile_table,
     "0016": request_columns,
     "0017": request_steps,
+    "0018": rest_days_dropped,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -851,7 +878,31 @@ def steps_reads(engine: Engine, loaded: Snapshot) -> None:
     assert found == waiting
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = steps_reads
+def series_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0018 a series whose template held ``rest_days`` changes time as a whole: its
+    template, copied into the new series, holds only fields the application knows."""
+    steps_reads(engine, loaded)
+    series = next(s for s in loaded["recurrence_series"] if s["template"]["title"] == "Yoga")
+    assert "rest_days" in series["template"]
+    first = min(
+        (a for a in loaded["activity"] if a["series_id"] == series["id"]),
+        key=lambda a: a["earliest_start_at"],
+    )
+    later = first["earliest_start_at"].astimezone(TZ) + timedelta(hours=1)
+    with Session(engine) as session:
+        moved = read(
+            session,
+            "update_event",
+            activity_id=str(first["id"]),
+            scope="series",
+            start=later.isoformat(),
+        )
+        new = session.get(RecurrenceSeriesRow, uuid.UUID(moved["series_id"]))
+        assert new is not None
+        assert new.template == {k: v for k, v in series["template"].items() if k != "rest_days"}
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = series_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -928,7 +979,16 @@ def without_pending_requests(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = without_pending_requests
+def back_without_rest_days(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0018 gives back: as from 0017, except that every activity has
+    ``rest_days`` 0 (the values do not come back) and the series templates and occurrence
+    overrides stay without the key (the former code reads them with a default)."""
+    expected = without_rest_days(without_pending_requests(loaded, head))
+    expected["activity"] = [{**a, "rest_days": 0} for a in expected["activity"]]
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_rest_days
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -1420,3 +1480,38 @@ def test_0017_moves_the_replan_out_of_the_steps_and_drops_references(scratch_url
         ]
     finally:
         engine.dispose()
+
+
+def test_0018_drops_rest_days_from_the_training_preferences(scratch_url: str) -> None:
+    """0018 only (the fixture holds no training preference): ``rest_days`` leaves the permanent
+    training preferences and the temporary ones, every other key and entry kept."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0017")
+    engine = create_engine(scratch_url)
+    period = {"start": "2026-12-14T00:00:00+01:00", "end": "2026-12-21T00:00:00+01:00"}
+    hours = {**period, "key": "activity_hours", "value": {"start": "08:00", "end": "20:30"}}
+    training = {**period, "key": "training_preferences", "value": {"free_days": False}}
+    stored = {
+        "training_preferences": {"daylight": True, "rest_days": 2},
+        "temporary_preferences": [
+            {**training, "value": {"free_days": False, "rest_days": 1}},
+            hours,
+        ],
+    }
+    try:
+        with engine.begin() as conn:
+            for key, value in stored.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"
+                    ),
+                    {"key": key, "value": json.dumps({"value": value})},
+                )
+        command.upgrade(config, "0018")
+        migrated = {row["key"]: row["value"] for row in snapshot(engine)["app_setting"]}
+    finally:
+        engine.dispose()
+    assert migrated == {
+        "training_preferences": {"value": {"daylight": True}},
+        "temporary_preferences": {"value": [training, hours]},
+    }

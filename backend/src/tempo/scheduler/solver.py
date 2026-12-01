@@ -11,7 +11,7 @@ widened, availability narrowed).
 Hard rules (never relaxed): busy time (commitments, journeys, uncertain periods), fixed blocks,
 study availability, activity windows and allowed intervals (category windows, unavailability,
 presence at the residence), deadlines of every kind (no work after a deadline without the user's
-approval), the coach's order, explicit recovery days, block length bounds and the 15-min grid.
+approval), the coach's order, block length bounds and the 15-min grid.
 
 Soft preferences (objective, weights below): placing work beats every preference; then
 activity hours, darkness for outdoor trainings, trainings between classes, class days, time of
@@ -38,7 +38,7 @@ import math
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from time import perf_counter
 from typing import Any
 
@@ -343,7 +343,7 @@ class _Builder:
         self._add_class_zones()
         for index, item in enumerate(self.p.activities):
             self._add_activity(index, item)
-        self._add_sequences_and_rest()
+        self._add_sequences()
         self._add_stability()
         model = self.model
         model.add_no_overlap(self.global_intervals)
@@ -580,17 +580,6 @@ class _Builder:
                 cost += weight + max(1, weight // 240) * abs(start - previous)
         return cost
 
-    def _rest_ok(self, item: FlexibleActivity, day: date) -> bool:
-        """Explicit recovery against fixed trainings and races (days)."""
-        noon = datetime.combine(day, time(12), tzinfo=self.p.timezone)
-        general = self.p.training_at(noon).rest_days
-        need = max(general, item.rest_days)
-        for other in self.p.sport_days:
-            gap = (day - other).days
-            if 0 <= gap < need or (gap < 0 and -gap < general):
-                return False
-        return True
-
     def _reserves(self, item: FlexibleActivity) -> tuple[int, int]:
         """Travel reserved around an activity (minutes before, after); none with a network."""
         if self.travel is not None:
@@ -601,7 +590,7 @@ class _Builder:
         )
 
     def _candidates(self, index: int, item: FlexibleActivity) -> tuple[int, list[int], list[int]]:
-        """Duration, candidate starts (grid, windows, recovery) and their preference costs."""
+        """Duration, candidate starts (grid, windows) and their preference costs."""
         if index in self.candidates:
             return self.candidates[index]
         g = GRID_MINUTES
@@ -623,8 +612,6 @@ class _Builder:
             if windows is not None and not any(
                 s <= start and start + duration <= e for s, e in windows
             ):
-                continue
-            if item.training and not self._rest_ok(item, self._local(start).date()):
                 continue
             if any(b < start + duration and start < e for b, e in busy):
                 continue
@@ -681,17 +668,8 @@ class _Builder:
                 model.add_hint(present, 1)
         self.activities.append(_Activity(item, present, position, start_var, starts, days))
 
-    def _add_sequences_and_rest(self) -> None:
+    def _add_sequences(self) -> None:
         model = self.model
-        day_vars: dict[int, cp_model.IntVar] = {}
-
-        def day_of(i: int) -> cp_model.IntVar:
-            if i not in day_vars:
-                act = self.activities[i]
-                var = model.new_int_var(min(act.days), max(act.days), f"a_day_{i}")
-                model.add_element(act.index, act.days, var)
-                day_vars[i] = var
-            return day_vars[i]
 
         def ends(i: int) -> cp_model.LinearExprT:
             act = self.activities[i]
@@ -707,20 +685,6 @@ class _Builder:
             for a, b in itertools.combinations(members, 2):
                 both = [self.activities[a].present, self.activities[b].present]
                 model.add(self.activities[b].start >= ends(a)).only_enforce_if(both)
-        trainings = [i for i, a in enumerate(self.activities) if a.item.training]
-        general = self.p.training.rest_days
-        for x, i in enumerate(trainings):
-            for j in trainings[x + 1 :]:
-                need_i = max(general, self.activities[i].item.rest_days)
-                need_j = max(general, self.activities[j].item.rest_days)
-                if not need_i and not need_j:
-                    continue
-                later = model.new_bool_var(f"later_{i}_{j}")  # i after j
-                both = [self.activities[i].present, self.activities[j].present]
-                model.add(day_of(i) - day_of(j) >= need_i).only_enforce_if([*both, later])
-                model.add(self.activities[i].start >= ends(j)).only_enforce_if([*both, later])
-                model.add(day_of(j) - day_of(i) >= need_j).only_enforce_if([*both, ~later])
-                model.add(self.activities[j].start >= ends(i)).only_enforce_if([*both, ~later])
 
     def _add_stability(self) -> None:
         """Previous blocks: kept, shifted (cost grows with the shift) or dropped (full cost),
