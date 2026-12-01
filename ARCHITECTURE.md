@@ -273,9 +273,10 @@ Contrat (implémenté) :
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
   l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
   seulement par son village, sans trajet demandé, peut figurer dans le titre ou les notes.
-- Une seule demande attend par fil : une nouvelle demande ou une révision remplace les
-  autres (signalé), une question entre-temps les laisse en attente. Une question ouverte
-  du planning n'est posée qu'une fois par conversation.
+- Plusieurs demandes peuvent attendre dans un fil : une nouvelle demande n'en remplace
+  aucune, seule la révision d'un aperçu remplace l'aperçu révisé. Chaque demande est
+  décidée seule ; un refus ne concerne que la demande refusée. Une question ouverte du
+  planning n'est posée qu'une fois par conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
@@ -315,6 +316,15 @@ Contrat (implémenté) :
   résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique. Ce
   budget est la seule borne d'un tour : ni nombre d'étapes, ni nombre de changements, ni
   nombre d'activités à conserver n'est plafonné.
+- Limites de la conversation : seules restent celles du modèle, le budget de 60 s, la coupe
+  d'un résultat d'outil à 30 000 caractères (`MAX_TOOL_RESULT_CHARS`), l'historique de
+  12 messages sur 24 h et les longueurs dérivées des colonnes. Ni le message de
+  l'utilisateur, ni un message de l'historique, ni la question d'un brouillon, ni un texte
+  de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, rappels de
+  départ, fenêtres hebdomadaires ou de catégorie), ni la période de `get_schedule`, ni le
+  nombre de notifications ou d'entrées d'historique demandées (`limit`, 20 par défaut), ni le
+  nombre d'éléments d'un e-mail importé n'est plafonné ; la note d'un travail déclaré et
+  la raison d'une exception (colonnes sans longueur) suivent `MAX_NOTES_CHARS`.
 
 | Domaine | Opérations |
 |---|---|
@@ -2377,6 +2387,24 @@ autorisation de déploiement Swarm.
   911 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; après le retour aux 90 jours des
   préférences temporaires et le retrait de la borne de la fenêtre flexible, Ruff, mypy et
   tests ciblés (bornes, opérations, catalogue, décisions, worker : 154 réussis, 1 ignoré).
+
+### Refonte E, entrées et limites (01/12/2026)
+
+- Décision 10 (limites conversationnelles) : `MAX_ITEMS` (20 éléments par e-mail importé),
+  les plafonds de listes (50 alias, 5 rappels de départ, 200 fenêtres hebdomadaires,
+  100 fenêtres de catégorie), le maximum de 100 de `list_notifications` et `get_history`,
+  la période de 62 jours de `get_schedule` (l'intégration Home Assistant ne découpe plus sa
+  lecture du calendrier en tranches de 62 jours : `MAX_SCHEDULE_RANGE` et
+  `async_fetch_schedule` retirés, branche `refonte-entrees` de `tempo-homeassistant`), les longueurs
+  arbitraires de texte (message de 4 000 caractères, historique coupé à 8 000, question d'un
+  brouillon 500, recherche de titre et d'adresse 200, extrémités d'un trajet 100, clé
+  d'idempotence de l'API 150) sont supprimés. La note d'un travail déclaré (500) et la raison
+  d'une exception (300) suivent `MAX_NOTES_CHARS` ; la clé d'idempotence de `log_work` et
+  l'utilisateur et le fil de la conversation dérivent de leurs colonnes.
+- Décision 9 (en partie) : une nouvelle demande ne rend plus obsolètes les demandes en
+  attente du fil (message « La demande précédente en attente est abandonnée. » supprimé) ;
+  seule la révision d'un aperçu remplace l'aperçu révisé. Lia reçoit chaque demande avec son
+  identifiant et désigne celle que l'utilisateur accepte ou refuse.
 
 ## 13. Décisions techniques conservées
 

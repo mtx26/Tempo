@@ -238,6 +238,7 @@ AUTH_FAILURE_WINDOW = timedelta(minutes=1)
 AUTH_LOCKOUT = timedelta(minutes=5)
 CALENDAR_PAST = timedelta(days=14)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
+"""How far ahead the change moments of the residence alternation are read from the classes."""
 DOCKER_SECRETS_DIR = Path("/run/secrets")
 
 BUFFER = timedelta(minutes=BUFFER_MINUTES)

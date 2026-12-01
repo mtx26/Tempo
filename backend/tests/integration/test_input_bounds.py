@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from tempo.ai.apply import activity_values
-from tempo.ai.text_parser import ParsedActivity
+from tempo.ai.apply import activity_values, apply_result
+from tempo.ai.text_parser import ParsedActivity, ParseResult
 from tempo.assistant.catalog import run_operation
 from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
 from tests.integration.test_operations import ctx, err, ok
@@ -180,3 +180,26 @@ def test_notes_have_one_bound_refused_in_the_conversation_and_cut_when_imported(
     values, reason = activity_values(item, TZ, date(2026, 12, 7), set(), suggested_day=False)
     assert reason is None and values is not None
     assert (len(values["title"]), len(values["notes"])) == (300, MAX_NOTES_CHARS)
+
+
+def test_lists_periods_and_imports_have_no_artificial_cap(session: Session) -> None:
+    """Decision 10: only the model's technical limits remain (budget, result cut, history,
+    column lengths); lists, the schedule period and the items of an e-mail are not capped."""
+    seed(session)
+    ok(session, "update_settings", departure_reminder_minutes=[90, 60, 45, 30, 15, 5])
+    aliases = [f"salle {index}" for index in range(60)]
+    ok(session, "upsert_place", place_id="club", aliases=aliases)
+    ok(session, "get_schedule", start="2026-12-07T00:00", end="2027-06-07T00:00")
+    trainings = [
+        ParsedActivity("training", f"Footing {index}", date(2026, 12, 8), None, 30, None, "")
+        for index in range(25)
+    ]
+    applied = apply_result(
+        session,
+        ParseResult(activities=trainings),
+        tz=TZ,
+        today=date(2026, 12, 7),
+        source="email",
+        source_ref="many",
+    )
+    assert len(applied.created) == 25 and not applied.rejected

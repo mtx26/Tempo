@@ -611,7 +611,7 @@ def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session
     seed(session)
     models = ScriptedModels(
         response(
-            tool_use("get_schedule", {"start": "2026-12-14T00:00", "end": "2027-03-14T00:00"})
+            tool_use("get_schedule", {"start": "2026-12-20T00:00", "end": "2026-12-14T00:00"})
         ),
         response(
             tool_use("get_schedule", {"start": "2026-12-14T00:00", "end": "2026-12-20T00:00"})

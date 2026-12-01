@@ -34,7 +34,6 @@ from tempo.const import (
     LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
     MAX_NOTES_CHARS,
-    MAX_SCHEDULE_SPAN,
     POSTPONE_STEPS_DAYS,
     SEARCH_SPAN,
     SWITCHES_SETTING,
@@ -60,6 +59,7 @@ from tempo.db.models import (
     StudyTaskRow,
     SyncRun,
     TemporaryAccessRow,
+    WorkLogRow,
     column_length,
 )
 from tempo.db.store import (
@@ -268,13 +268,13 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 class RangeIn(Strict):
     start: datetime = Field(description="Range start (local time if no offset)")
-    end: datetime = Field(description="Range end, at most 62 days after start")
+    end: datetime = Field(description="Range end")
 
 
 def _range(ctx: OpContext, body: RangeIn) -> tuple[datetime, datetime]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > MAX_SCHEDULE_SPAN:
-        raise OpError("intervalle invalide (au plus 62 jours)")
+    if end <= start:
+        raise OpError("intervalle invalide")
     return start, end
 
 
@@ -313,7 +313,7 @@ class ActivitiesIn(Strict):
     start: datetime | None = None
     end: datetime | None = None
     kind: Literal["personal", "training", "race", "task"] | None = None
-    text: str | None = Field(default=None, max_length=200, description="Title contains")
+    text: str | None = Field(default=None, description="Title contains")
     include_inactive: bool = Field(
         default=False,
         description="Also cancelled, done or missed activities (to consult, restore or reuse one)",
@@ -637,7 +637,7 @@ def list_proposals(ctx: OpContext, body: ProposalsIn) -> dict[str, Any]:
 
 class NotificationsIn(Strict):
     unread_only: bool = True
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1)
 
 
 @operation(
@@ -763,7 +763,7 @@ def get_sources_status(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 
 class HistoryIn(Strict):
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1)
 
 
 @operation(
@@ -1512,8 +1512,10 @@ class WorkIn(Strict):
     minutes: int | None = Field(
         default=None, ge=-100_000, le=24 * 60, description="Negative = correction"
     )
-    note: str = Field(default="", max_length=500)
-    idempotency_key: str | None = Field(default=None, max_length=150)
+    note: str = Field(default="", max_length=MAX_NOTES_CHARS)
+    idempotency_key: str | None = Field(
+        default=None, max_length=column_length(WorkLogRow.idempotency_key) - len("user:")
+    )
 
 
 @operation(
@@ -1578,7 +1580,6 @@ class PlaceIn(Strict):
     )
     aliases: list[str] | None = Field(
         default=None,
-        max_length=50,
         description="Full alias list (list_places gives the current ones); omitted = keep "
         "them. A location listing several rooms resolves when each room is an alias: give each "
         "room separately",
@@ -1682,9 +1683,7 @@ def _not_a_duplicate(
 
 
 class AddressIn(Strict):
-    text: str = Field(
-        min_length=3, max_length=200, description="Address or place exactly as the user said it"
-    )
+    text: str = Field(min_length=3, description="Address or place exactly as the user said it")
     near_place_id: str | None = Field(
         default=None, description="Known place to favour nearby matches (default: home)"
     )
@@ -1884,7 +1883,7 @@ class SettingsChangeIn(Strict):
         "and leaving this many minutes before the end (default 10)",
     )
     departure_reminder_minutes: list[Annotated[int, Field(ge=0, le=240)]] | None = Field(
-        default=None, max_length=5, description="Minutes before the advised leave time"
+        default=None, description="Minutes before the advised leave time"
     )
     study_preferences: dict[str, int] | None = Field(
         default=None,
@@ -1997,7 +1996,7 @@ class WindowIn(Strict):
 
 
 class WeeklyIn(Strict):
-    windows: list[WindowIn] = Field(max_length=200)
+    windows: list[WindowIn]
 
 
 @operation(
@@ -2032,9 +2031,7 @@ class CategoryWindowsIn(Strict):
     kind: Literal["training", "personal", "task"] = Field(
         description="Category of flexible activities (task = located task session)"
     )
-    windows: list[CategoryWindowIn] = Field(
-        max_length=100, description="Full list; empty = remove the restriction"
-    )
+    windows: list[CategoryWindowIn] = Field(description="Full list; empty = remove the restriction")
 
 
 def _category_windows(session: Session) -> dict[str, list[dict[str, Any]]]:
@@ -2106,7 +2103,7 @@ class ExceptionIn(Strict):
         description="all = general unavailability (every flexible activity); otherwise only "
         "that category",
     )
-    reason: str = Field(default="", max_length=300)
+    reason: str = Field(default="", max_length=MAX_NOTES_CHARS)
 
 
 @operation(
@@ -2877,8 +2874,8 @@ ENDPOINT = (
 
 
 class JourneyIn(Strict):
-    origin: str = Field(default="planned", min_length=3, max_length=100, description=ENDPOINT)
-    destination: str = Field(min_length=3, max_length=100, description=ENDPOINT)
+    origin: str = Field(default="planned", min_length=3, description=ENDPOINT)
+    destination: str = Field(min_length=3, description=ENDPOINT)
     depart_after: datetime | None = Field(
         default=None, description="Default: end of the origin activity, if any"
     )

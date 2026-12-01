@@ -835,7 +835,7 @@ def test_read_operations_answer(session: Session) -> None:
     assert ok(session, "explain_plan")["active_plan"]["status"] == "complete"
     assert ok(session, "get_history")["entries"]
     assert "intervalle" in err(
-        session, "get_schedule", start="2026-12-07T00:00", end="2027-06-01T00:00"
+        session, "get_schedule", start="2026-12-07T00:00", end="2026-12-06T00:00"
     )
     _ = (date, timedelta)
 

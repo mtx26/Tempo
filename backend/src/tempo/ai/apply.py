@@ -20,9 +20,6 @@ from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
 from tempo.db.models import ActivityRow, PlaceRow, column_length
 from tempo.timeutil import local_midnight
 
-MAX_ITEMS = 20
-"""Items applied per request/e-mail; more is refused (a forged e-mail must not flood the plan)."""
-
 
 @dataclass(slots=True)
 class Applied:
@@ -91,11 +88,6 @@ def apply_result(
     source_ref: str | None = None,
 ) -> Applied:
     outcome = Applied()
-    if len(result.tasks) + len(result.activities) > MAX_ITEMS:
-        outcome.rejected.append(
-            f"plus de {MAX_ITEMS} éléments dans un seul message : rien appliqué"
-        )
-        return outcome
     places = known_places(session)
     outcome.rejected += [
         f"{task.subject} : une tâche d'étude ne vient jamais d'un e-mail" for task in result.tasks

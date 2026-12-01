@@ -82,7 +82,7 @@ def record_work(
         block_id=block_id,
         minutes=minutes,
         recorded_at=now,
-        note=note[:500],
+        note=note,
         idempotency_key=key,
     )
     if key is not None:
