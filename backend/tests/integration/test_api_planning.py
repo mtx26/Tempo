@@ -20,6 +20,14 @@ from tempo.db.store import replan_request
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
+from tests.integration.test_assistant import (
+    ScriptedModels,
+    assistant,
+    decision,
+    decision_turn,
+    response,
+    say,
+)
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -282,11 +290,15 @@ def test_conflict_proposal_approval_flow(api: TestClient, engine: Engine) -> Non
     proposals = done(api, "list_proposals")["proposals"]
     assert len(proposals) == 1 and proposals[0]["kind"] == "unlock_block"
     assert done(api, "get_summary")["pending_proposals"] == 1
-    code = proposals[0]["id"]
-    decided = api.post("/v1/conversation", json={"text": f"confirme {code}"}, headers=AUTH)
+    proposal_id = proposals[0]["id"]
+    api.app.state.assistant = assistant(ScriptedModels(*decision_turn(proposal_id)))  # type: ignore[attr-defined]
+    decided = api.post("/v1/conversation", json={"text": "oui"}, headers=AUTH)
     assert decided.json()["status"] == "completed", decided.text
-    again = api.post("/v1/conversation", json={"text": f"refuse {code}"}, headers=AUTH)
-    assert "déjà" in again.json()["reply"]
+    api.app.state.assistant = assistant(  # type: ignore[attr-defined]
+        ScriptedModels(decision(proposal_id, False), response(say("Elle est déjà décidée.")))
+    )
+    again = api.post("/v1/conversation", json={"text": "non finalement"}, headers=AUTH).json()
+    assert not again["changed"] and not again["operations"][0]["ok"]  # already decided
     assert locked_blocks(engine) == []
     with Session(engine) as s:
         assert replan_request(s) is not None

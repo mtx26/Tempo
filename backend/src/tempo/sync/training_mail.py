@@ -360,7 +360,7 @@ def _ask_week(
             "question",
             "Semaine d'un plan d'entraînement",
             f"Le plan « {name} » reçu par e-mail ne dit pas clairement sa semaine : quel est le "
-            f"lundi de cette semaine ? (proposition {str(proposal)[:8]})",
+            "lundi de cette semaine ?",
             f"proposal:{proposal}",
         )
 

@@ -3,11 +3,11 @@
 The same typed operations are exposed to the conversational assistant (LLM tool use) and to
 authenticated API clients (``GET /v1/operations``, ``POST /v1/operations/{name}``). Each has a
 Pydantic input schema (validated before running), a typed JSON result, an explicit
-``mutates`` flag and, declared with it, its label and confirmation rule. A ``user_only``
-operation (the decision on a proposal) is neither a model tool nor reachable through
-``/v1/operations``: only the user's explicit words in conversation run it. Business rules
-live in the handlers / ``tempo.domain.ops``; an operation never bypasses them, and nothing
-here gives access to SQL, the shell, Docker or secrets.
+``mutates`` flag and, declared with it, its label and confirmation rule. The decision on a
+proposal is not an operation: Lia records the user's own answer in the conversation with
+``decide_proposal`` (``tempo.assistant.pending``). Business rules live in the handlers /
+``tempo.domain.ops``; an operation never bypasses them, and nothing here gives access to SQL,
+the shell, Docker or secrets.
 
 Times: an input datetime without offset is local time in the configured timezone
 (Europe/Brussels). Results always carry ISO 8601 with offset.
@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import ColumnElement, String, cast, delete, inspect, or_, select
+from sqlalchemy import ColumnElement, delete, inspect, or_, select
 from sqlalchemy.orm import Session
 
 from tempo.const import (
@@ -98,7 +98,7 @@ from tempo.domain.ops import (
     sync_task_session,
     update_series,
 )
-from tempo.planning.proposals import decide, proposal_out
+from tempo.planning.proposals import proposal_out
 from tempo.planning.service import PlanningNotConfiguredError, lock_replan, replan
 from tempo.planning.views import (
     attendance_out,
@@ -167,9 +167,6 @@ class Operation:
     mutates: bool
     replan: bool = False
     """A successful run invalidates the plan: a re-plan is requested."""
-    user_only: bool = False
-    """Only the user's own explicit words run it (conversation): never a model tool, never
-    ``/v1/operations``."""
     label: str = "modification"
     """The change in the user's words, in previews and reports (never the tool name)."""
     direct: Callable[[dict[str, Any]], bool] = _never
@@ -188,7 +185,6 @@ def operation(
     *,
     mutates: bool,
     replan: bool = False,
-    user_only: bool = False,
     label: str = "modification",
     direct: Callable[[dict[str, Any]], bool] = _never,
 ) -> Callable[
@@ -197,9 +193,7 @@ def operation(
     def register(
         handler: Callable[[OpContext, Any], dict[str, Any]],
     ) -> Callable[[OpContext, Any], dict[str, Any]]:
-        CATALOG[name] = Operation(
-            name, description, model, handler, mutates, replan, user_only, label, direct
-        )
+        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, label, direct)
         return handler
 
     return register
@@ -2582,73 +2576,6 @@ def cancel_reminder(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     return {"reminder": reminder_out(row)}
 
 
-class DecideIn(Strict):
-    proposal_id: str
-    approve: bool
-    week_start: date | None = Field(
-        default=None,
-        description="Coach plan whose week the document left unclear: a day of that week as "
-        "the user gives it (its Monday is used)",
-    )
-
-
-@operation(
-    "decide_proposal",
-    "Apply the user's explicit natural-language decision on ONE identified proposal. Never "
-    "decide without an explicit answer. A proposal whose inputs changed becomes obsolete.",
-    DecideIn,
-    mutates=True,
-    user_only=True,
-    label="décision sur la proposition",
-)
-def decide_proposal(ctx: OpContext, body: DecideIn) -> dict[str, Any]:
-    code = body.proposal_id
-    if re.fullmatch(r"[0-9a-f]{8}", code):
-        matches = list(
-            ctx.session.scalars(
-                select(ProposalRow.id).where(cast(ProposalRow.id, String).startswith(code)).limit(2)
-            )
-        )
-        if len(matches) != 1:
-            raise OpError("code de proposition introuvable ou ambigu")
-        code = str(matches[0])
-    if body.week_start is not None:
-        pending = ctx.session.get(ProposalRow, _uuid(code, "proposal"))
-        if pending is None or pending.kind != "coach_plan":
-            raise OpError("week_start ne concerne qu'un plan d'entraînement en attente")
-        monday = body.week_start - timedelta(days=body.week_start.weekday())
-        pending.details = {**pending.details, "week_start": monday.isoformat()}
-    applied: list[str] = []
-
-    def apply(details: dict[str, Any]) -> None:
-        batch = PreviewIn.model_validate(
-            {
-                "changes": details["plan_changes"],
-                "keep_activities": details.get("keep_activities", []),
-            }
-        )
-        if "kept_activities" in details and details["kept_activities"] != kept_activities(
-            ctx, batch.keep_activities
-        ):
-            raise OpError("une activité à conserver a changé depuis l'aperçu")
-        _run_plan_changes(ctx, batch, simulate=False)
-        applied.extend(change.name for change in batch.changes)
-
-    return {
-        "proposal": decide(
-            ctx.session,
-            _uuid(code, "proposal"),
-            body.approve,
-            actor=ctx.actor,
-            now=ctx.now,
-            user_id=ctx.user_id,
-            conversation_id=ctx.conversation_id,
-            apply_plan_changes=apply if ctx.user_id is not None else None,
-        ),
-        "applied_operations": applied,
-    }
-
-
 class ExamIn(Strict):
     event_id: str = Field(description="event:<id> of one occurrence (get_schedule)")
     exam: bool = Field(description="As stated by the user: an examination or a regular class")
@@ -2908,6 +2835,19 @@ def _run_plan_changes(ctx: OpContext, body: PreviewIn, *, simulate: bool) -> dic
     if not simulate:
         ctx.changed.extend(execution.changed)
     return {**result, "simulated_operations": results, "kept_activities": kept}
+
+
+def replay_plan_changes(ctx: OpContext, details: dict[str, Any]) -> None:
+    """Apply a confirmed compound change: its steps run again, for real, in order; the
+    activities kept by the preview must be as they were."""
+    batch = PreviewIn.model_validate(
+        {"changes": details["plan_changes"], "keep_activities": details.get("keep_activities", [])}
+    )
+    if "kept_activities" in details and details["kept_activities"] != kept_activities(
+        ctx, batch.keep_activities
+    ):
+        raise OpError("une activité à conserver a changé depuis l'aperçu")
+    _run_plan_changes(ctx, batch, simulate=False)
 
 
 def resolve_references(value: Any, references: dict[str, Any]) -> Any:
@@ -3405,7 +3345,6 @@ def tool_definitions() -> list[dict[str, Any]]:
             "input_schema": op.model.model_json_schema(),
         }
         for op in sorted(CATALOG.values(), key=lambda o: o.name)
-        if not op.user_only
     ]
 
 
@@ -3413,7 +3352,6 @@ AUDIT_KEYS = (
     ("activity", "id"),
     ("task", "id"),
     ("reminder", "id"),
-    ("proposal", "id"),
     ("series_id", None),
     ("block_id", None),
     ("place_id", None),

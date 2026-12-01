@@ -37,6 +37,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, set_setting
 from tempo.domain.models import EventStatus
+from tempo.planning.proposals import decide
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
@@ -604,8 +605,8 @@ def test_displaced_session_is_proposed_its_slot_is_held_and_applied_on_approval(
         if i["type"] == "study"
     ]
     assert all(not (local(i["start"]) < target_end and target < local(i["end"])) for i in meanwhile)
-    decided = ok(session, "decide_proposal", now=now, proposal_id=str(proposal.id), approve=True)
-    assert decided["proposal"]["status"] == "approved"
+    decided = decide(session, proposal.id, True, actor="test", now=now)
+    assert decided["status"] == "approved"
     for moment in (now, now + timedelta(minutes=10)):  # right after, and once recalculated
         study = [
             i for i in schedule(session, moment, start=at(8, 0), days=6) if i["type"] == "study"
@@ -620,7 +621,7 @@ def test_displaced_session_is_proposed_its_slot_is_held_and_applied_on_approval(
 
 def test_refused_displacement_does_not_place_the_session_again_today(session: Session) -> None:
     proposal, now = _displaced_block(session)
-    ok(session, "decide_proposal", now=now, proposal_id=str(proposal.id), approve=False)
+    decide(session, proposal.id, False, actor="test", now=now)
     replan(session, FakeRouting(), now + timedelta(minutes=1), TZ, reason="refused")
     study = [
         i
@@ -681,7 +682,7 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_agrees_to_unlo
     assert proposal.kind == "unlock_activity"
     listed = ok(session, "list_proposals")["proposals"]
     assert [p["kind"] for p in listed] == ["unlock_activity"]
-    ok(session, "decide_proposal", proposal_id=str(proposal.id), approve=True)
+    decide(session, proposal.id, True, actor="test", now=NOW)
     replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="unlocked")
     freed = next(i for i in schedule(session) if i["type"] == "training")
     assert freed["locked"] is False

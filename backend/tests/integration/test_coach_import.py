@@ -14,9 +14,16 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
-from tempo.assistant.catalog import OpContext, pending_question, run_operation
+from tempo.assistant.catalog import OpContext, pending_question
 from tempo.config import Settings
-from tempo.db.models import ActivityRow, AvailabilityRow, Base, NotificationRow, PlaceRow
+from tempo.db.models import (
+    ActivityRow,
+    AvailabilityRow,
+    Base,
+    NotificationRow,
+    PlaceRow,
+    ProposalRow,
+)
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
 from tempo.sync.coach_import import apply_weekly_plan
@@ -24,6 +31,13 @@ from tempo.sync.coach_plan import parse_plan_docx
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import training_mail_job
 from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
+from tests.integration.test_assistant import (
+    ScriptedModels,
+    assistant,
+    response,
+    say,
+    tool_use,
+)
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -186,7 +200,8 @@ def test_plan_with_an_unclear_week_waits_for_the_users_answer(
     sessions: sessionmaker[Session],
 ) -> None:
     """No import is lost on an unclear week: the plan waits as a proposal, its question is
-    asked at the next exchange, and the answer (a day of the week) imports it."""
+    asked at the next exchange, and the answer (a day of the week, its Monday used) imports
+    it: the model records the user's answer with ``decide_proposal``."""
     message = MailMessage(
         "<unclear@coach>",
         "coach@club.be",
@@ -198,16 +213,19 @@ def test_plan_with_an_unclear_week_waits_for_the_users_answer(
     stats = training_mail_job(sessions, _Mail([message]), now, TZ, None)
     assert stats["proposals"] == 1 and stats["trainings"] == 0 and not rows(sessions)
     with sessions() as s:
-        context = OpContext(session=s, now=now, tz=TZ, actor="test", routing=FakeRouting())
+        context = OpContext(
+            session=s, now=now, tz=TZ, actor="assistant", routing=FakeRouting(), user_id="u"
+        )
         waiting = pending_question(s)
         assert waiting is not None and "Plan.docx" in waiting["question"]
-        code = waiting["question"].rsplit("proposition ", 1)[1][:8]
-        answered = run_operation(
-            context,
-            "decide_proposal",
-            {"proposal_id": code, "approve": True, "week_start": "2026-11-25"},
+        assert waiting["question"].endswith("quel est le lundi de cette semaine ?")
+        plan = s.scalars(select(ProposalRow).where(ProposalRow.kind == "coach_plan")).one()
+        answer = {"proposal_id": str(plan.id), "approve": True, "week_start": "2026-11-25"}
+        model = ScriptedModels(
+            response(tool_use("decide_proposal", answer)), response(say("Importé."))
         )
-        assert answered["ok"], answered
+        answered = assistant(model).reply(context, "c'est la semaine du 25 novembre", [])
+        assert answered.status == "completed", answered
         s.commit()
         assert pending_question(s) is None
     days = sorted(r.preferred_day for r in rows(sessions) if r.preferred_day)

@@ -27,6 +27,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, propose, set_setting
 from tempo.domain.ops import expand_all_series
+from tempo.planning.proposals import decide
 from tempo.planning.service import replan
 from tempo.transport.motis import AddressMatch
 from tempo.transport.places import Coordinates
@@ -614,8 +615,8 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     act.earliest_start_at = at(9, 19)  # inputs change after the proposal was computed
     act.latest_end_at = at(9, 20)
     session.flush()
-    decided = ok(session, "decide_proposal", proposal_id=str(proposal.id), approve=True)
-    assert decided["proposal"]["status"] == "obsolete"
+    decided = decide(session, proposal.id, True, actor="test", now=NOW)
+    assert decided["status"] == "obsolete"
     session.refresh(act)
     assert act.locked  # nothing applied
 

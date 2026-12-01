@@ -34,6 +34,7 @@ from tempo.db.store import (
 )
 from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining_minutes
+from tempo.planning.proposals import decide
 from tempo.planning.service import mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
@@ -144,7 +145,7 @@ def test_same_day_move_is_proposed_and_applied_only_on_approval(session: Session
     # The held slot stays free for it while the user decides.
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert row.start_at == first
-    ok(session, "decide_proposal", proposal_id=str(proposal.id), approve=True)
+    decide(session, proposal.id, True, actor="test", now=NOW)
     assert row.start_at == target and row.locked is False
     final = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert row.start_at == target and final.summary["pending_approval"] == []
@@ -179,7 +180,7 @@ def test_declined_same_day_move_is_not_replaced_today(session: Session) -> None:
     )
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
-    ok(session, "decide_proposal", proposal_id=str(proposal.id), approve=False)
+    decide(session, proposal.id, False, actor="test", now=NOW)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert row.start_at is not None
     assert row.start_at.astimezone(TZ).date() == date(2026, 12, 8)
@@ -652,7 +653,7 @@ def test_a_move_proposed_for_a_session_brings_it_back_with_its_identifier(
     identifier = uuid.UUID(proposal.details["ref"].removeprefix("block:"))
     assert proposal.details["ref"].startswith("block:") and uuid.UUID(proposal.details["task_id"])
     assert session.get(PlanItemRow, identifier) is None
-    ok(session, "decide_proposal", now=now, proposal_id=str(proposal.id), approve=True)
+    decide(session, proposal.id, True, actor="test", now=now)
     row = session.get(PlanItemRow, identifier)
     assert row is not None and (row.kind, row.state, row.locked) == ("study", "planned", False)
     target = (proposal.details["to_start"], proposal.details["to_end"])

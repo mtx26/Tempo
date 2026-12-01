@@ -165,7 +165,7 @@ supplémentaire.
 
 | Module | Responsabilité |
 |---|---|
-| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, `user_only`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). Une opération `user_only` (`decide_proposal`) n'est ni un outil du modèle ni accessible par `/v1/operations` (réponse d'une opération inconnue) : seule la réponse explicite de l'utilisateur en conversation l'exécute. |
+| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`assistant/pending.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `assistant/agent.py` | Boucle d'appels d'outils (`ToolLoopAssistant`) sur Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé : chaque appel passe par `run_operation`) ; client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié) ; bornée à 16 étapes et à un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
@@ -204,8 +204,10 @@ sequenceDiagram
  A->>P: Simuler le lot complet et vérifier le souper
  P-->>A: Résultats et diff
  A->>DB: Convertir le brouillon en proposition
- A-->>U: Aperçu complet et code
- U->>A: Confirme CODE
+ A-->>U: Aperçu complet. Êtes-vous d'accord ?
+ U->>A: Oui, vas-y
+ A->>L: Demandes en attente et réponse
+ L-->>A: decide_proposal (accord)
  A->>DB: Vérifier fil, échéance et révision
  alt Proposition valide
  A->>DB: Appliquer le lot et sa décision dans une transaction
@@ -243,9 +245,9 @@ Contrat (implémenté) :
   à conserver. Un lot devient une seule proposition `plan_changes` après simulation.
   La même ligne et le même identifiant sont utilisés quand le lot vient d'un brouillon.
 - Un événement qui bloque une journée entière exige un aperçu. Une question sur un aperçu
-  en attente conserve son code. Une correction explicite dans
+  le laisse en attente. Une correction explicite dans
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
-  l'ancien code devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
+  l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
   seulement par son village, sans trajet demandé, peut figurer dans le titre ou les notes.
   Un identifiant de lieu référencé dans un lot doit venir d'une étape antérieure nommée.
 - Une seule demande attend par fil : une nouvelle demande ou une révision remplace les
@@ -257,11 +259,29 @@ Contrat (implémenté) :
   utilisent le profil Tempo. Le jeton d'API identifie un client de confiance. Les historiques
   antérieurs dépourvus d'identité sont écartés. Les propositions antérieures gardent leur
   règle d'identification par utilisateur.
-- « Confirme CODE » ou « refuse CODE » traite une proposition prête dans le fil concerné
-  pendant 15 min. « Annule CODE » abandonne aussi un brouillon. Ces commandes restent
-  disponibles pendant une panne Gemini. Le backend relit la proposition sous le verrou du
-  planificateur et compare la version active et la révision de recalcul. Il rejoue ensuite
-  les étapes approuvées ensemble. En cas d'échec, la décision et le lot sont annulés ensemble.
+- Confirmation en langage naturel (« oui », « vas-y », « non merci »...). Lia reçoit comme
+  données, avec leurs identifiants, les demandes en attente de la décision de l'utilisateur :
+  aperçus et brouillons non expirés du fil (`active_requests`) et propositions du planificateur
+  et du coach. Elle estime si le DERNIER message de l'utilisateur exprime son accord ou son
+  refus et l'enregistre par `decide_proposal`, outil de contrôle de la conversation (hors
+  catalogue : ni `/v1/operations`, ni autre client) ; si le message est ambigu ou si plusieurs
+  demandes peuvent être visées, elle demande laquelle. Garde : seule une demande en attente
+  avant le message de l'utilisateur peut être décidée (une proposition du planificateur créée
+  entre deux tours l'est, une demande préparée pendant le tour non : Lia ne confirme pas ses
+  propres propositions). Un même message peut confirmer une demande et en formuler une
+  nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
+  accord déjà clair, puis traite la nouvelle demande selon la règle habituelle (création simple
+  directe, sinon aperçu et accord au message suivant). La décision s'applique aussitôt, au
+  niveau du tour, avant les changements qu'il prépare : rien de ce qui est annulé ensuite
+  (aperçu requis, interruption) ne la défait ; demandée après un changement déjà préparé, elle
+  est refusée (« Décide la proposition avant de préparer d'autres changements. ») ; une panne de
+  Gemini annule tout le tour, décision comprise. Le backend relit la proposition sous le verrou du planificateur, vérifie fil, échéance (15 min
+  pour un aperçu, 24 h pour un brouillon, aucune pour le planificateur et le coach) et
+  révision, puis rejoue les étapes approuvées ensemble ; en cas d'échec, la décision et le lot
+  sont annulés ensemble. La réponse est le fait réel (confirmé, refusé, plus valable). Un
+  brouillon ne se confirme pas (il attend sa précision) mais peut être abandonné ;
+  `week_start` date un plan du coach dont la semaine est ambiguë. Une décision passe par Gemini : pendant une panne, rien n'est
+  décidé (`llm_unavailable`).
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
   tronquée, une limite d'appels atteinte ou un échec après le début d'un lot annule aussi
   toutes les écritures métier du tour. Les opérations préparées et validées avant
@@ -277,7 +297,7 @@ Contrat (implémenté) :
 | Événements | `create_event` (fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel), `update_event` (portée occurrence / suivantes / série), `cancel_event`, `set_lock`, `report_activity`, `confirm_activity` |
 | Tâches et études | `create_task`, `update_task`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_weekly_availability`, `set_category_windows`, `add_availability_exception`, `delete_availability_exception`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
-| Rappels et validation | `create_reminder`, `cancel_reminder`, `decide_proposal`, `acknowledge_notification` |
+| Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `preview_plan_changes`, `propose_alternatives`, `search_journey` |
 
 ## 5. Modèle métier
@@ -531,8 +551,9 @@ flowchart TD
   prochaine telle date (règle des e-mails) et le calendrier la confirme. Sans intervalle
   lundi→dimanche clair, le
   plan attend dans une proposition `coach_plan` avec ses séances ; sa question est posée au
-  prochain échange, même dans une nouvelle conversation, et `decide_proposal(week_start)`
-  l'importe sans renvoi du document.
+  prochain échange, même dans une nouvelle conversation, et la réponse de l'utilisateur,
+  enregistrée par `decide_proposal` avec `week_start` (un jour de la semaine, son lundi
+  retenu), l'importe sans renvoi du document.
 - **Études** : une étude peut être sans matière (« Étude ») ; un objectif récurrent (`per` :
   jour, semaine ou mois, par exemple 8 h par semaine) est dû à chaque période de l'horizon,
   chacune à partir de son début ; la période courante ne compte que son travail, l'objectif
@@ -1235,9 +1256,19 @@ stateDiagram-v2
   proposé au même élément (sans verrouiller) ; refuser libère l'élément, qui n'est plus replacé
   ce jour-là. Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels
   relatifs suivent le planning publié, jamais une proposition.
-- Accord et refus se font en conversation (`decide_proposal` sur une proposition identifiée,
-  uniquement sur réponse explicite : « confirme CODE », « refuse CODE »). L'opération est
-  `user_only` : ni outil de Gemini ni `/v1/operations`.
+- Accord et refus se font en conversation, en langage naturel (§4). Objectif : éviter les
+  modifications involontaires, sans sécurité excessive pour un usage personnel. Garanties :
+  aucune opération du catalogue ne décide une proposition ; `decide_proposal` n'existe que dans
+  un tour ouvert par un message de l'utilisateur (`POST /v1/conversation`) et seulement sur une
+  demande en attente avant ce message (une proposition du planificateur créée entre deux tours
+  est décidable), jamais sur une demande préparée ou révisée pendant le tour, ni après un
+  changement préparé dans le tour ; une panne de Gemini annule tout le tour ;
+  révision, échéance et rejeu sont vérifiés par `proposals.decide` sous le verrou du
+  planificateur ; la réponse affiche le fait réel. Limites : la décision repose sur
+  l'interprétation de Gemini (erreur possible) ; un contenu importé lu pendant le tour pourrait
+  l'influencer ; un « oui » est attribué à l'utilisateur parce qu'il arrive dans le texte de
+  `/v1/conversation` (pour un futur client MCP, un LLM tiers pourrait relayer « oui » : point à
+  traiter à l'étape 8).
 - Les questions du planificateur et des sources passent par
   `db.store.notify` (dédupliquées par clé). Les notifications
   `question` persistantes (redémarrages compris) avec leur échéance (`due_at`) et leur
@@ -1836,13 +1867,9 @@ autorisation de déploiement Swarm.
 - Limiteur d'échecs : le flux `/calendar/` a son propre limiteur. Des essais sur le flux, qui
   partagent une adresse derrière le tunnel Cloudflare, ne bloquent plus l'API, ni l'inverse
   (`test_calendar_feed.py`).
-- `decide_proposal` est `user_only` : absente des outils de Gemini et de `/v1/operations`
-  (404 comme une opération inconnue, `test_assistant.py`). L'accord reste possible en
-  conversation (« confirme CODE ») ; l'intégration Home Assistant ne l'appelle pas.
-  Conséquence (défaut D5, traité à l'étape 7 de la refonte) : importer un plan du coach dont
-  la semaine est ambiguë exige `decide_proposal` avec `week_start`, que ni « confirme CODE »
-  ni Gemini ne transmettent ; ce chemin n'existe plus hors tests (`test_coach_import.py`)
-  jusqu'à l'étape 7. Avant ce correctif, seul un appel brut à `/v1/operations` le permettait.
+- `decide_proposal` n'est plus accessible par `/v1/operations` (404 comme une opération
+  inconnue, `test_assistant.py`), ce qui laissait le défaut D5 sans chemin hors tests ; l'étape
+  7b a remplacé ce mécanisme (décision en langage naturel) et corrigé D5.
 
 ### Refonte E, étape 1 : registre des opérations et couches (30/11/2026)
 
@@ -2165,8 +2192,8 @@ autorisation de déploiement Swarm.
   propriétaire ni fil.
 - La double clé `changes` (brouillon) / `plan_changes` (aperçu) reste : `proposal_revision`
   reconnaît un aperçu à sa clé `plan_changes`. Un brouillon qui la porterait recevrait une
-  empreinte, et « confirme » sur ce brouillon répondrait « obsolète » après un changement du
-  planning au lieu de demander la précision. Sa fusion relève de l'étape 7c.
+  empreinte, et sa confirmation répondrait « obsolète » après un changement du planning au
+  lieu de demander la précision. Sa fusion relève de l'étape 7c.
 - Migration `0016` : chaque clé présente remplit sa colonne et quitte `details` ; la descente
   remet chaque colonne non NULL dans `details`, l'échéance en UTC ISO 8601 comme
   l'application l'écrivait.
@@ -2181,6 +2208,43 @@ autorisation de déploiement Swarm.
   - Sur un PostgreSQL dont le fuseau de session n'est pas UTC (`ssh home`, Europe/Brussels),
     trois tests de `test_migration_data.py` échouent déjà avant cette étape (descente de 0013 :
     borne de présence laissée au cours écrite à `+01:00`) ; ils passent avec `PGTZ=UTC`.
+
+### Refonte E, étape 7b : confirmation en langage naturel (30/11/2026)
+
+- Plus aucun code : ni préfixe d'identifiant, ni code secret (essayé puis abandonné le même
+  jour, sans migration). L'expression `PROPOSAL_DECISION` et le chemin de décision de l'API,
+  l'opération de catalogue `decide_proposal` et l'attribut `user_only` sont retirés.
+  `decide_proposal` devient un outil de contrôle de la conversation (`assistant/pending.py` :
+  `DecideIn`, `waiting_proposals`, `decide_request`), sur `proposals.decide` et
+  `catalog.replay_plan_changes`. L'aperçu finit par « Êtes-vous d'accord ? », le brouillon par
+  « Pour abandonner la demande, dites-le simplement. » ; la question du plan du coach ne cite
+  plus d'identifiant.
+- Garde (`agent._undecidable`) : la liste des demandes en attente avant le message de
+  l'utilisateur (demandes non expirées du fil, propositions du planificateur et du coach) est
+  prise au début du tour ; toute autre reçoit « Cette demande n'attend pas de décision. ».
+- Décision et nouvelle demande dans un même message (`ToolLoopAssistant._reply`) : la
+  décision s'applique aussitôt dans le point de sauvegarde du tour ; celui des changements
+  préparés (`working`) n'est ouvert qu'au premier d'entre eux, et une décision demandée ensuite
+  reçoit une erreur courte. Dans un pas à plusieurs appels, la décision passe d'abord. Un
+  aperçu ou une interruption de la nouvelle demande n'annule donc pas la décision ; une panne
+  de Gemini annule le tour, décision comprise. La réponse donne le fait de la décision, puis le
+  résultat ou l'aperçu de la nouvelle demande.
+- Changements visibles : une décision passe par Gemini (`used_llm` vrai, rien pendant une
+  panne) ; la réponse est le fait (« Confirmé : … », « Refusé : … », « Demande
+  abandonnée. », « Cette demande n'est plus valable… ») ; une demande expirée n'est plus
+  présentée ni décidable en conversation ; `operations` contient `decide_proposal` ; l'audit
+  `op:decide_proposal` disparaît (les audits `proposal_*` restent). D5 est corrigé : le test de
+  caractérisation passe sans marqueur. Home Assistant 0.7.1 est inchangé (« Répondez à Tempo,
+  par exemple « accepte la proposition » ou « refuse ». »).
+- Vérifié (`ssh home`) : `test_assistant_characterization.py` (un modèle scripté qui affirme
+  avoir confirmé ou décide une demande préparée pendant le tour ne décide rien ; au tour
+  suivant « ouais vas-y » applique, « non merci » refuse ; « oui, et ajoute le dentiste
+  demain » confirme puis crée directement ; « oui, et annule mon rendez-vous de jeudi »
+  confirme puis présente l'aperçu de l'annulation, appliquée au message suivant ; une
+  décision après un changement préparé dans le tour est refusée ; une panne de Gemini après la
+  décision laisse tout intact ; `/v1/operations` ne décide rien),
+  `test_assistant.py`, contrat Home Assistant avec l'intégration inchangée ; suite complète :
+  894 réussis, 28 ignorés, 7 échecs attendus (D7 et étape 6).
 
 ## 13. Décisions techniques conservées
 
@@ -2221,7 +2285,8 @@ autorisation de déploiement Swarm.
 - le plan publié repose sur trois supports aux identifiants instables ;
 - Lia exécute ses mutations de façon spéculative et recopie les propriétés des opérations
   dans plusieurs registres parallèles ;
-- le code d'accord est dérivé d'un identifiant exposé, et des données métier datées sont
+- la confirmation repose sur un code dérivé d'un identifiant exposé (retiré à l'étape 7b), et
+  des données métier datées sont
   stockées en JSON.
 
 **Options étudiées.** Statu quo corrigé, refonte évolutive par représentations, refonte
@@ -2266,14 +2331,17 @@ mesures et prototypes de conception sont conservés hors dépôt.
   - Les accès en voiture ou à pied passent par `fromOffsets`/`toOffsets`.
   - En panne MOTIS, le plan s'appuie sur l'horaire théorique en cache, avec des trajets non
     confirmés et un plan partiel.
-- **Confirmation.**
+- **Confirmation** (décision de l'utilisateur du 30/11/2026, qui remplace le code secret de
+  6 chiffres retenu le même jour).
   - La confirmation obligatoire est conservée (§2). Un ensemble cohérent de changements se
     confirme en une fois.
-  - Code secret de 6 chiffres, haché et à usage unique, lié à la demande et à la révision de
-    ses données, limité à 3 essais.
-  - Le code apparaît seulement dans des textes rédigés par Tempo : jamais dans ce qu'un LLM
-    lit, ni dans les attributs de Home Assistant.
-  - « confirme CODE » et « refuse CODE » sont reconnus sans LLM.
+  - L'utilisateur confirme ou refuse en langage naturel. Lia estime son accord et
+    l'enregistre par un outil de contrôle de la conversation, hors catalogue, sur une demande
+    déjà présentée, jamais dans le tour qui l'a préparée (§4, §9).
+  - Motif : ergonomie (rien à recopier) et simplicité du code ; l'objectif est d'éviter les
+    modifications involontaires, pas une sécurité excessive pour un usage personnel. Une liste
+    fermée de réponses reconnues sans LLM a été écartée : l'utilisateur veut un vrai langage
+    naturel, jugé par l'IA.
   - Expiration : PLAN_PROPOSAL_VALIDITY pour une demande de conversation, 24 h pour un
     brouillon. Les propositions du planificateur et du coach n'expirent pas.
 - **IA.**

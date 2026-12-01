@@ -2,14 +2,14 @@
 ``POST /v1/conversation`` with a scripted Gemini client, on a REAL PostgreSQL.
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: requests and
-confirmation by secret code, conversation logic independent of Gemini). The scripted client
+their confirmation in natural language by the user, conversation logic independent of
+Gemini). The scripted client
 is the one of ``test_assistant.py``. Rule retained (ARCHITECTURE.md §2 « Confirmation ») : one
 isolated simple creation is applied directly, every other change (batch, cancellation,
 recurrence, lock, day-long event, setting...) is previewed and applied at confirmation, in one
 go. Known defects are written as the EXPECTED behaviour with ``xfail(strict=True)``."""
 
 import json
-import re
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -27,7 +27,9 @@ from tempo.assistant.agent import SYSTEM, _effect, _requires_approval
 from tempo.assistant.catalog import (
     CATALOG,
     PREVIEWABLE_OPERATIONS,
+    NoInput,
     OpContext,
+    Operation,
     PreviewChange,
     run_operation,
 )
@@ -58,6 +60,8 @@ from tests.integration.test_assistant import (
     TOKEN,
     ScriptedModels,
     assistant,
+    decision,
+    decision_turn,
     outage,
     response,
     say,
@@ -106,12 +110,6 @@ def talk(api: TestClient, message: str, user: str = "student", thread: str = "ph
     )
     assert reply.status_code == 200, reply.text
     return reply.json()
-
-
-def code_of(text_: str, command: str = "confirme") -> str:
-    found = re.search(rf"{command} (\w+)", text_)
-    assert found, text_
-    return found.group(1)
 
 
 # --- direct application or preview: the retained product rule ----
@@ -226,22 +224,20 @@ def test_every_other_change_is_previewed_then_applied_once_on_confirmation(
     )
     reply = assistant(models).reply(ctx, "fais-le", [])
     assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
-    assert f"confirme {code_of(reply.text)}" in reply.text  # the confirmation is asked
+    assert reply.text.endswith("Êtes-vous d'accord ?")  # the confirmation is asked
     assert _effects(session) == before and ctx.changed == []  # nothing applied yet
-    refused = run_operation(
-        ctx, "decide_proposal", {"proposal_id": reply.proposal_id, "approve": False}
+    refused = assistant(ScriptedModels(*decision_turn(reply.proposal_id, False))).reply(
+        ctx, "non", []
     )
-    assert refused["ok"] and _effects(session) == before  # a refusal changes nothing
+    assert refused.status == "rejected" and _effects(session) == before  # changes nothing
     again = assistant(
         ScriptedModels(
             response(*(tool_use(name, args) for name, args in calls)), response(say("Prêt."))
         )
     ).reply(ctx, "fais-le", [])
     assert again.proposal_id is not None
-    approved = run_operation(
-        ctx, "decide_proposal", {"proposal_id": again.proposal_id, "approve": True}
-    )
-    assert approved["ok"], approved
+    approved = assistant(ScriptedModels(*decision_turn(again.proposal_id))).reply(ctx, "oui", [])
+    assert approved.status == "completed", approved
     assert _effects(session) != before or case in {"cancellation", "durable setting"}
     if case == "cancellation":
         assert (
@@ -377,7 +373,6 @@ LABELS = {
     "cancel_reminder": "Annulation du rappel",
     "set_exam": "Statut d'examen",
     "acknowledge_notification": "Notification lue",
-    "decide_proposal": "Décision sur la proposition",
     "plan_now": "Modification",  # no label of its own
 }
 
@@ -458,7 +453,11 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
     assert asked["status"] == "clarification" and "Quelle date ?" in asked["reply"]
     draft = asked["draft_id"]
     # A new process: a fresh assistant instance, the same database, the same thread.
-    second = ScriptedModels(response(tool_use("resume_request", {"draft_id": draft})))
+    second = ScriptedModels(
+        response(tool_use("resume_request", {"draft_id": draft})),
+        decision(draft),  # another user's « oui » in the same thread
+        response(say("Je ne vois rien à confirmer.")),
+    )
     with TestClient(app_with(database_url, second)) as api:
         resumed = talk(api, "vendredi")
         assert resumed["status"] == "pending_confirmation" and resumed["proposal_id"] == draft
@@ -467,11 +466,11 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
         with sessions() as s:
             assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")) is None
         # Another user of the same thread does not see, nor can confirm, the request.
-        other = talk(api, f"confirme {draft[:8]}", user="intruder")
-        assert other["changed"] is False
-    with TestClient(app_with(database_url, None)) as api:  # confirmation needs no Gemini
-        done = talk(api, f"confirme {code_of(resumed['reply'])}")
-    assert done["used_llm"] is False and done["changed"] is True
+        other = talk(api, "oui", user="intruder")
+        assert other["changed"] is False and not other["operations"][0]["ok"]
+    with TestClient(app_with(database_url, ScriptedModels(*decision_turn(draft)))) as api:
+        done = talk(api, "oui, c'est bon")  # yet another process: the owner's answer
+    assert done["status"] == "completed" and done["changed"] is True
     with sessions() as s:
         assert s.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")).one()
 
@@ -514,8 +513,9 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
 ) -> None:
     """Who reads a waiting request, when it expires and when the worker purges it: a preview
     is listed to its owner in its thread (with its expiry), to an API client without its
-    content, to nobody else and to nobody once expired; a draft decided once expired becomes
-    obsolete. Each is purged a retention period after its expiry."""
+    content, to nobody else and to nobody once expired; an expired draft no longer waits for a
+    decision (the model cannot decide it). Each is purged a retention period after its
+    expiry."""
     with sessions.begin() as s:
         seed(s)
     change = {
@@ -551,8 +551,11 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
         ):
             assert run_operation(other, "list_proposals", {})["result"]["proposals"] == []
     late = NOW + CONVERSATION_DRAFT_VALIDITY
-    with TestClient(app_with(database_url, None, now=late)) as api:
-        assert talk(api, f"annule {draft[:8]}", thread="tablet")["status"] == "obsolete"
+    models = ScriptedModels(decision(draft, False), response(say("Elle a expiré.")))
+    with TestClient(app_with(database_url, models, late)) as api:
+        dropped = talk(api, "laisse tomber", thread="tablet")
+    assert not dropped["changed"] and not dropped["operations"][0]["ok"]
+    assert draft not in models.requests[0]["contents"][-1].parts[0].text  # not in its context
     for after, kept in ((timedelta(0), True), (timedelta(seconds=1), False)):
         conversation_retention_job(sessions, late + CONVERSATION_RETENTION + after)
         with sessions() as s:
@@ -637,11 +640,6 @@ def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session
     assert reply.text == "Rien de prévu la semaine du 14."
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu D5 — corrigé à l'étape 7 (semaine d'un plan du coach donnée en "
-    "conversation)",
-)
 def test_the_week_of_a_coach_plan_can_be_given_in_the_conversation(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
@@ -679,39 +677,199 @@ def test_the_week_of_a_coach_plan_can_be_given_in_the_conversation(
     assert len(imported) == 3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu — corrigé à l'étape 7 (code d'accord secret, absent de toute lecture)",
-)
-def test_the_confirmation_code_is_absent_from_everything_a_client_or_the_model_can_read(
-    sessions: sessionmaker[Session], database_url: str
+def test_only_the_users_answer_after_the_presentation_decides_a_request(
+    sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """No operation of the catalogue decides a request. The model records the user's own answer
+    (``decide_proposal``, a control tool of the conversation) only on a request that waited
+    before the user's message: a request prepared during the turn is refused to it, and a
+    preview it prepares stays waiting whatever it says. In a later turn, « ouais vas-y »
+    applies the preview, « non merci » refuses another one."""
     with sessions.begin() as s:
         seed(s)
-    change = {
-        "changes": [
-            {
-                "name": "create_task",
-                "arguments": {"title": "Lot", "estimated_minutes": 60, "splittable": True},
-            }
-        ]
-    }
-    models = ScriptedModels(response(tool_use("preview_plan_changes", change)))
+        two = _two_creations(s)
+    made = uuid.uuid4()
+
+    def prepare(ctx: OpContext, _: NoInput) -> dict[str, Any]:
+        """Stands for whatever prepares a request during the turn (a re-plan, for instance)."""
+        ctx.session.add(
+            ProposalRow(
+                id=made, kind="training_import", title="Préparée", dedupe_key="t", created_at=NOW
+            )
+        )
+        ctx.session.flush()
+        return {}
+
+    monkeypatch.setitem(
+        CATALOG, "prepare", Operation("prepare", "Prépare", NoInput, prepare, mutates=False)
+    )
+    models = ScriptedModels(
+        response(*(tool_use(name, args) for name, args in two)),
+        response(say("Oui, c'est confirmé.")),
+        response(tool_use("prepare", {})),
+        decision(str(made)),
+        response(say("Voilà, j'ai confirmé.")),
+    )
     with TestClient(app_with(database_url, models)) as api:
-        previewed = talk(api, "simule")
-        code = code_of(previewed["reply"])
-        assert previewed["status"] == "pending_confirmation"
-        readable = []
-        for name in ("list_proposals", "get_summary", "list_notifications", "get_context"):
-            read = api.post(f"/v1/operations/{name}", json={}, headers=AUTH)
-            assert read.status_code == 200, read.text
-            readable.append(read.text)
-        listed = api.post(
-            "/v1/operations/list_proposals", json={"status": "pending"}, headers=AUTH
-        ).text
+        previewed = talk(api, "ajoute la physique et le coiffeur")
+        assert previewed["status"] == "pending_confirmation" and not previewed["changed"]
+        assert previewed["reply"].endswith("Êtes-vous d'accord ?")  # the claim is not a fact
+        same_turn = talk(api, "prépare autre chose")
+        assert not same_turn["changed"] and not same_turn["operations"][1]["ok"]
+        assert "Cette demande n'attend pas de décision." in same_turn["reply"]
+        models.script += decision_turn(previewed["proposal_id"])
+        applied = talk(api, "ouais vas-y")
+        assert (applied["status"], applied["changed"]) == ("completed", True), applied
+        models.script += [
+            response(tool_use("create_event", {**SIMPLE_EVENT, "rrule": "FREQ=WEEKLY;COUNT=3"})),
+            response(say("Prêt.")),
+        ]
+        another = talk(api, "le dentiste chaque semaine")["proposal_id"]
+        models.script += decision_turn(another, False)
+        refused = talk(api, "non merci")
+        assert (refused["status"], refused["changed"]) == ("rejected", True), refused
+        names = {operation["name"] for operation in api.get("/v1/operations", headers=AUTH).json()}
+        direct = {"proposal_id": str(made), "approve": True}
+        assert "decide_proposal" not in names
+        assert (
+            api.post("/v1/operations/decide_proposal", headers=AUTH, json=direct).status_code == 404
+        )
     with sessions() as s:
-        ctx = lia_context(s)
-        for name in ("list_proposals", "get_summary", "list_notifications"):
-            readable.append(json.dumps(run_operation(ctx, name, {})))
-    blob = "\n".join([*readable, listed])
-    assert code not in blob, "the confirmation code can be read without being told by Tempo"
+        assert {(p.id, p.status) for p in s.scalars(select(ProposalRow))} == {
+            (made, "pending"),
+            (uuid.UUID(previewed["proposal_id"]), "approved"),
+            (uuid.UUID(another), "rejected"),
+        }
+        assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")) is not None
+        dentist = select(ActivityRow).where(ActivityRow.title == SIMPLE_EVENT["title"])
+        assert list(s.scalars(dentist)) == []
+
+
+def _waiting_preview(api: TestClient, models: ScriptedModels, two: list[Any]) -> str:
+    """A preview of two creations (Physique, Coiffeur), waiting for the user's answer."""
+    models.script += [
+        response(*(tool_use(name, args) for name, args in two)),
+        response(say("Prêt.")),
+    ]
+    preview: str = talk(api, "ajoute la physique et le coiffeur")["proposal_id"]
+    return preview
+
+
+def _yes(preview: str) -> Any:
+    """The model records the user's agreement with the waiting preview."""
+    return tool_use("decide_proposal", {"proposal_id": preview, "approve": True})
+
+
+def _applied(sessions: sessionmaker[Session]) -> tuple[bool, list[str]]:
+    """Whether the preview's task exists, and which of the tested activities are active."""
+    with sessions() as s:
+        physics = s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique"))
+        titles = sorted(
+            a.title
+            for a in s.scalars(select(ActivityRow).where(ActivityRow.status == "active"))
+            if a.title in {"Coiffeur", "Dentiste", "À annuler"}
+        )
+    return physics is not None, titles
+
+
+def test_a_confirmation_and_a_new_request_in_one_message(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """« oui, et ajoute le dentiste demain » : the waiting preview is confirmed (its fact, no new
+    question about it), then the new request follows the usual rule: one simple creation is
+    applied directly."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        models.script += [
+            response(_yes(preview), tool_use("create_event", SIMPLE_EVENT)),
+            response(say("C'est fait.")),
+        ]
+        both = talk(api, "oui, et ajoute le dentiste demain")
+    assert (both["status"], both["changed"]) == ("completed", True), both
+    assert both["reply"].startswith("Confirmé : les changements de l'aperçu.\nFait : Ajout")
+    assert "Dentiste" in both["reply"] and "d'accord" not in both["reply"]
+    assert _applied(sessions) == (True, ["Coiffeur", "Dentiste"])
+
+
+def test_a_confirmation_and_a_request_to_preview_in_one_message(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """« oui, et annule mon rendez-vous de jeudi » : the waiting preview is confirmed, the
+    cancellation gets its own preview and is applied only on the next answer."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+        ((_, cancel),) = _cancellation(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        models.script += [
+            response(_yes(preview), tool_use("cancel_event", cancel)),
+            response(say("C'est fait.")),
+        ]
+        both = talk(api, "oui, et annule mon rendez-vous de jeudi")
+        assert (both["status"], both["changed"]) == ("pending_confirmation", True), both
+        assert both["reply"].startswith(
+            "Confirmé : les changements de l'aperçu.\nAperçu à confirmer"
+        )
+        assert both["reply"].endswith("Êtes-vous d'accord ?") and both["proposal_id"] != preview
+        assert _applied(sessions) == (True, ["Coiffeur", "À annuler"])
+        models.script += decision_turn(both["proposal_id"])
+        assert talk(api, "oui")["status"] == "completed"
+    with sessions() as s:
+        status = s.scalars(select(ActivityRow).where(ActivityRow.title == "À annuler")).one().status
+    assert status == "cancelled"
+
+
+def test_a_decision_after_a_change_prepared_in_the_turn_is_refused(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """A decision comes before the changes of the turn: after one is prepared (which may change
+    the request's inputs), the model is told to decide first and nothing is decided; the
+    prepared change follows its usual rule."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        models.script += [
+            response(tool_use("create_event", SIMPLE_EVENT)),
+            response(_yes(preview)),
+            response(say("C'est fait.")),
+        ]
+        late = talk(api, "ajoute le dentiste demain, et oui pour l'aperçu")
+    assert (late["status"], late["changed"]) == ("completed", True), late
+    (told,) = tool_results(models.requests[-1])
+    assert told == {
+        "ok": False,
+        "error": "Décide la proposition avant de préparer d'autres changements.",
+    }
+    assert _applied(sessions) == (False, ["Dentiste"])
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(preview))
+        assert row is not None and row.status == "pending"
+
+
+def test_a_model_outage_after_a_decision_leaves_everything_as_it_was(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """The decision is part of the turn: when the model fails later in the turn, nothing is
+    applied, the waiting preview included, and the outage is told."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        models.script += [response(_yes(preview)), outage()]
+        failed = talk(api, "oui")
+    assert failed["error"] == "llm_unavailable" and failed["changed"] is False
+    assert _applied(sessions) == (False, [])
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(preview))
+        assert row is not None and row.status == "pending"

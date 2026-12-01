@@ -1,9 +1,15 @@
-"""Clarification of a scoped, uncommitted proposal."""
+"""Conversational requests: clarification of a scoped, uncommitted proposal, and the user's
+decision on a waiting request (ARCHITECTURE.md §4, §9).
+
+The model estimates from the user's words whether they agree (``decide_proposal``, a control
+tool of the conversation, outside the operation catalogue); only a request that was waiting
+before the user's message can be decided, never one prepared during the turn."""
 
 import uuid
+from datetime import date, timedelta
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 from sqlalchemy import select
 
 from tempo.assistant.catalog import (
@@ -13,7 +19,9 @@ from tempo.assistant.catalog import (
     PreviewChange,
     Strict,
     kept_activities,
+    replay_plan_changes,
     resolve_references,
+    validation_detail,
 )
 from tempo.const import (
     CONVERSATION_DRAFT_KIND,
@@ -22,8 +30,13 @@ from tempo.const import (
 )
 from tempo.db.models import ProposalRow
 from tempo.db.store import propose
+from tempo.domain.ops import DomainError
+from tempo.planning.proposals import decide
+from tempo.planning.service import lock_replan
 
 ClarificationStatus = Literal["clarification", "missing_information"]
+Decided = Literal["completed", "rejected", "obsolete", "interrupted"]
+"""Outcome of the user's decision, as the conversation reports it."""
 
 
 class PreparedChanges(Strict):
@@ -54,7 +67,28 @@ class ResumeIn(PreparedChanges):
     reason: ClarificationStatus = "clarification"
 
 
+class DecideIn(Strict):
+    proposal_id: uuid.UUID = Field(
+        description="Exact id of one request listed as waiting for the user's decision."
+    )
+    approve: bool = Field(description="True: the user agrees; False: the user refuses.")
+    week_start: date | None = Field(
+        default=None,
+        description="Coach plan whose week the document left unclear: a day of that week as "
+        "the user gives it (its Monday is used)",
+    )
+
+
 CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
+    "decide_proposal": (
+        DecideIn,
+        "Record the user's own decision on ONE request listed as waiting for a decision, only "
+        "when the user's LAST message clearly agrees or refuses it. Never on your own initiative, "
+        "never on a request prepared in this turn; if the message is ambiguous or several "
+        "requests may be meant, ask which one instead. A draft can only be refused. Applied "
+        "at once: call it before preparing other changes; a new request in the same message "
+        "is then handled as usual.",
+    ),
     "clarify_request": (
         ClarifyIn,
         "Pause a new request for a clarification or because a required fact is missing. "
@@ -205,3 +239,59 @@ def save_draft(
     if draft_id is None:
         raise OpError("le brouillon n'a pas pu être enregistré")
     return draft_id
+
+
+def waiting_proposals(ctx: OpContext) -> list[ProposalRow]:
+    """Proposals of the planner and the sources (no owner) waiting for the user's decision,
+    oldest first; with the requests of the thread (``active_requests``), what the user may
+    decide."""
+    return list(
+        ctx.session.scalars(
+            select(ProposalRow)
+            .where(ProposalRow.status == "pending", ProposalRow.user_id.is_(None))
+            .order_by(ProposalRow.created_at)
+        )
+    )
+
+
+def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[Decided, str]:
+    """Apply the user's decision with ``proposals.decide`` under the planner lock (§9): owner,
+    thread, expiry and revision checked again, a compound change replayed, everything or
+    nothing. Returns the outcome (``completed``, ``rejected``, ``obsolete`` or
+    ``interrupted``) and its fact, in Tempo's words."""
+    lock_replan(ctx.session)
+    try:
+        with ctx.session.begin_nested():
+            if body.week_start is not None:
+                if row.kind != "coach_plan":
+                    raise OpError("week_start ne concerne qu'un plan d'entraînement en attente")
+                monday = body.week_start - timedelta(days=body.week_start.weekday())
+                row.details = {**row.details, "week_start": monday.isoformat()}
+            state = decide(
+                ctx.session,
+                row.id,
+                body.approve,
+                actor=ctx.actor,
+                now=ctx.now,
+                user_id=ctx.user_id,
+                conversation_id=ctx.conversation_id,
+                apply_plan_changes=(
+                    (lambda details: replay_plan_changes(ctx, details))
+                    if row.kind == "plan_changes"
+                    else None
+                ),
+            )["status"]
+    except (OpError, ValidationError) as exc:
+        return "interrupted", f"Impossible : {validation_detail(exc)}. Aucune modification."
+    except DomainError as exc:
+        return "interrupted", f"Impossible : {exc}. Aucune modification."
+    preview = row.kind == "plan_changes"
+    if state == "obsolete":
+        again = " Demandez un nouvel aperçu." if preview else ""
+        return "obsolete", f"Cette demande n'est plus valable ; aucune modification.{again}"
+    if state == "rejected" and row.kind == CONVERSATION_DRAFT_KIND:
+        return "rejected", "Demande abandonnée."
+    subject = "les changements de l'aperçu" if preview else f"« {row.title.rstrip(' .?!')} »"
+    if state == "approved":
+        return "completed", f"Confirmé : {subject}."
+    return "rejected", f"Refusé : {subject}."

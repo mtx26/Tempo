@@ -29,6 +29,7 @@ from tempo.sync.coach_plan import parse_plan_docx
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import departure_job
 from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
+from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -105,9 +106,11 @@ def test_coach_change_on_protected_session_becomes_a_proposal(
         assert proposal.kind == "coach_plan_change"
         kept = s.get(ActivityRow, row_id)
         assert kept is not None and kept.notes == "ma version"  # not overwritten
-    with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as api:
+    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    app.state.assistant = assistant(ScriptedModels(*decision_turn(str(proposal.id))))
+    with TestClient(app) as api:
         decided = api.post(
-            "/v1/conversation", json={"text": f"confirme {proposal.id}"}, headers=AUTH
+            "/v1/conversation", json={"text": "oui, prends sa version"}, headers=AUTH
         )
         assert decided.json()["status"] == "completed", decided.text
     with sessions() as s:

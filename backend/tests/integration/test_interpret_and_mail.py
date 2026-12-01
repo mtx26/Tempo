@@ -17,6 +17,7 @@ from tempo.config import Settings
 from tempo.db.models import ActivityRow, Base, NotificationRow, PlaceRow, ProposalRow, StudyTaskRow
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import training_mail_job
+from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 
 pytestmark = pytest.mark.integration
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
@@ -106,7 +107,8 @@ def test_training_mail_import_is_narrow_idempotent_and_protects_races(
     listed = api.post("/v1/operations/list_proposals", json={}, headers=AUTH).json()
     proposals = listed["result"]["proposals"]
     assert len(proposals) == 1 and proposals[0]["kind"] == "training_import"
-    approve = {"text": f"confirme {proposals[0]['id']}"}
+    api.app.state.assistant = assistant(ScriptedModels(*decision_turn(proposals[0]["id"])))  # type: ignore[attr-defined]
+    approve = {"text": "d'accord, ajoute-les"}
     decided = api.post("/v1/conversation", json=approve, headers=AUTH)
     assert decided.json()["status"] == "completed", decided.text
     with clean() as s:

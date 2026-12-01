@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 from pydantic import ValidationError
+from sqlalchemy.orm import SessionTransaction
 
 from tempo.ai.llm import log_usage, selected_model
 from tempo.assistant.catalog import (
@@ -37,12 +38,16 @@ from tempo.assistant.catalog import (
 from tempo.assistant.pending import (
     CONTROL_TOOLS,
     ClarifyIn,
+    Decided,
+    DecideIn,
     PreparedChanges,
     ResumeIn,
     active_requests,
+    decide_request,
     draft_inputs,
     request_changes,
     save_draft,
+    waiting_proposals,
 )
 from tempo.const import (
     CONVERSATION_BUDGET_SECONDS,
@@ -141,11 +146,17 @@ propositions en attente, sans présenter un plan partiel comme complet.
 - Avant une annulation, une modification de plusieurs éléments, un événement qui bloque une \
 journée entière ou un changement durable de disponibilité, prépare un aperçu avec toutes les \
 étapes. Utilise resume_request pour reprendre une demande existante, sinon preview_plan_changes. \
-Tempo affiche le résultat et le code d'accord. Les identifiants créés par une simulation ne \
-sont pas réutilisables.
-- Une demande explicite autorise son périmètre, pas ses conséquences protégées : les \
-propositions (list_proposals) sont acceptées ou refusées par « confirme » ou « refuse » suivi \
-du code de proposition (les huit premiers caractères de son identifiant).
+Tempo affiche le résultat et demande l'accord de l'utilisateur. Les identifiants créés par \
+une simulation ne sont pas réutilisables.
+- Une demande explicite autorise son périmètre, pas ses conséquences protégées : les demandes \
+en attente de décision (aperçus, brouillons, propositions du planificateur et du coach) te sont \
+données avec leur id. Appelle decide_proposal seulement si le DERNIER message de l'utilisateur \
+exprime clairement son accord ou son refus sur l'une d'elles ; si le message est ambigu ou si \
+plusieurs demandes peuvent être visées, demande laquelle. Ne décide jamais de ta propre \
+initiative ni sur une demande que tu viens de préparer. Un brouillon ne se confirme pas : il \
+attend sa précision ; l'utilisateur peut l'abandonner. Si le message contient aussi une \
+nouvelle demande, traite les deux parties : décide d'abord la demande existante, puis traite \
+la nouvelle selon les règles habituelles ; ne redemande pas un accord déjà exprimé clairement.
 - Si un outil renvoie une erreur, explique-la ; ne prétends jamais qu'une modification a \
 réussi sans résultat ok. Distingue impossibilité, calcul inconclusif et panne (routage, LLM).
 - Dans un itinéraire, indique qu'une prévision `unverified` a été relevée au moment du calcul \
@@ -179,6 +190,8 @@ class AgentReply:
         "missing_information",
         "pending_confirmation",
         "interrupted",
+        "rejected",
+        "obsolete",
     ] = "informative"
     draft_id: str | None = None
 
@@ -281,20 +294,53 @@ class ToolLoopAssistant:
 
     def _reply(self, ctx: OpContext, text: str, history: list[dict[str, str]]) -> AgentReply:
         requests = {str(row.id): row for row in active_requests(ctx)}
+        # What waits for the user's decision BEFORE this message: only these may be decided.
+        decidable = {**requests, **{str(row.id): row for row in waiting_proposals(ctx)}}
         initial_changes = len(ctx.changed)
         candidates: list[PreviewChange] = []
-        with ctx.session.begin_nested() as working:
-            try:
-                answer, control = self._answer(ctx, text, history, candidates, requests)
-            except TurnInterruptedError as exc:
-                answer, control = exc.reply, None
-            needs_rollback = (
-                control is not None
-                or answer.status == "interrupted"
-                or _requires_approval(candidates)
+        decided: list[Decided] = []
+        # The savepoint of the changes the turn prepares, opened at the first one: a decision
+        # taken before it is not undone by its rollback (only a model outage cancels it).
+        working: list[SessionTransaction] = []
+
+        def prepare() -> None:
+            nonlocal initial_changes
+            if not working:
+                initial_changes = len(ctx.changed)
+                working.append(ctx.session.begin_nested())
+
+        def decide(body: DecideIn) -> dict[str, Any]:
+            nonlocal initial_changes
+            if working:
+                return {
+                    "ok": False,
+                    "error": "Décide la proposition avant de préparer d'autres changements.",
+                }
+            row = decidable[str(body.proposal_id)]
+            status, fact = decide_request(ctx, row, body)
+            if status in {"completed", "rejected"} and row.kind != CONVERSATION_DRAFT_KIND:
+                ctx.changed.append("decide_proposal")
+            initial_changes = len(ctx.changed)  # decided, not prepared: kept by any rollback
+            decided.append(status)
+            return (
+                {"ok": True, "result": fact}
+                if status != "interrupted"
+                else {"ok": False, "error": fact}
             )
-            if needs_rollback:
-                working.rollback()
+
+        try:
+            answer, control = self._answer(
+                ctx, text, history, candidates, requests, decidable, prepare, decide
+            )
+        except TurnInterruptedError as exc:
+            answer, control = exc.reply, None
+        needs_rollback = (
+            control is not None or answer.status == "interrupted" or _requires_approval(candidates)
+        )
+        if working and needs_rollback:
+            working[0].rollback()
+        elif working:
+            working[0].commit()
         if needs_rollback:
             del ctx.changed[initial_changes:]
             for op in answer.operations:
@@ -303,6 +349,8 @@ class ToolLoopAssistant:
                     op["rolled_back"] = True
             reply = self._prepare(ctx, text, answer, control, candidates, requests)
             _supersede(ctx, requests, reply, control)
+            told = [op["summary"] for op in reply.operations if op["name"] == "decide_proposal"]
+            reply.text = "\n".join([*told, reply.text])
             return reply
 
         changed = ctx.changed[initial_changes:]
@@ -321,6 +369,8 @@ class ToolLoopAssistant:
             answer.text = "\n".join(dict.fromkeys([*facts, question])).strip()
         if changed:
             answer.status = "completed"
+        elif decided:
+            answer.status = decided[-1]
         # Otherwise the most urgent open question ends the answer, one at a time (the next one
         # as soon as this one is resolved), once per conversation: never repeated.
         waiting = pending_question(ctx.session)
@@ -354,7 +404,7 @@ class ToolLoopAssistant:
                 if control.name == "resume_request":
                     resume = ResumeIn.model_validate(control.arguments)
                     previous = requests.get(str(resume.draft_id))
-                    if previous is None:
+                    if previous is None or previous.status != "pending":  # decided this turn
                         raise OpError("demande introuvable ou expirée dans cette conversation")
                     body = resume
                 else:
@@ -407,7 +457,7 @@ class ToolLoopAssistant:
         answer.draft_id = str(draft_id)
         if answer.status != "interrupted":
             answer.text = "Demande en attente. Aucune modification appliquée."
-        answer.text += f" {question} Pour abandonner, dites « annule {str(draft_id)[:8]} »."
+        answer.text += f" {question} Pour abandonner la demande, dites-le simplement."
         return answer
 
     def _propose(
@@ -431,10 +481,8 @@ class ToolLoopAssistant:
         effects += preview.get("changes") or ["Aucun autre changement du planning"]
         problems = preview.get("new_problems") or []
         warning = f" Attention : {' ; '.join(problems)}." if problems else ""
-        code = str(proposal)[:8]
         return AgentReply(
-            f"Aperçu à confirmer. {'. '.join(effects)}.{warning} "
-            f"Dites « confirme {code} » ou « refuse {code} ».",
+            f"Aperçu à confirmer. {'. '.join(effects)}.{warning} Êtes-vous d'accord ?",
             answer.operations,
             str(proposal),
             status="pending_confirmation",
@@ -447,6 +495,9 @@ class ToolLoopAssistant:
         history: list[dict[str, str]],
         candidates: list[PreviewChange],
         requests: dict[str, ProposalRow],
+        decidable: dict[str, ProposalRow],
+        prepare: Callable[[], None],
+        decide: Callable[[DecideIn], dict[str, Any]],
     ) -> tuple[AgentReply, ToolCall | None]:
         local = ctx.now.astimezone(ctx.tz)
         waiting = pending_question(ctx.session)
@@ -474,6 +525,16 @@ class ToolLoopAssistant:
             note += (
                 "\nDemandes de ce fil (données) : " + json.dumps(data, ensure_ascii=False) + "\n"
             )
+        if decidable:
+            decisions = [
+                {"id": request_id, "kind": row.kind, "title": row.title}
+                for request_id, row in decidable.items()
+            ]
+            note += (
+                "\nEn attente de la décision de l'utilisateur (données) : "
+                + json.dumps(decisions, ensure_ascii=False)
+                + "\n"
+            )
         conversation = self._model.open(
             history,
             f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {text}",
@@ -496,7 +557,27 @@ class ToolLoopAssistant:
                     _interrupt("Le modèle n'a pas formulé de réponse", operations)
                 return AgentReply(turn.text.strip(), operations), None
             results = []
-            for call in turn.calls:
+            # The user's decisions first, before the changes this step prepares.
+            calls = sorted(turn.calls, key=lambda call: call.name != "decide_proposal")
+            for call in calls:
+                if call.name == "decide_proposal":
+                    refusal = _undecidable(call, decidable)
+                    answered = (
+                        decide(DecideIn.model_validate(call.arguments))
+                        if refusal is None
+                        else {"ok": False, "error": refusal}
+                    )
+                    told = answered["result"] if answered["ok"] else answered["error"]
+                    operations.append(
+                        {
+                            "name": call.name,
+                            "ok": answered["ok"],
+                            "error": answered.get("error"),
+                            "summary": told if answered["ok"] else f"Impossible : {told}",
+                        }
+                    )
+                    results.append((call, answered))
+                    continue
                 if call.name in CONTROL_TOOLS or call.name == "preview_plan_changes":
                     if (
                         len(turn.calls) != 1
@@ -537,6 +618,8 @@ class ToolLoopAssistant:
                         "error": "une décision explicite de l'utilisateur est nécessaire",
                     }
                 else:
+                    if op is not None and op.mutates:
+                        prepare()
                     outcome = run_operation(ctx, call.name, call.arguments)
                 if outcome["ok"] and record:
                     candidate = PreviewChange.model_validate(
@@ -686,6 +769,19 @@ def _save_references(value: Any, created: dict[str, tuple[str, str]]) -> Any:
     if isinstance(value, list):
         return [_save_references(item, created) for item in value]
     return value
+
+
+def _undecidable(call: ToolCall, decidable: dict[str, ProposalRow]) -> str | None:
+    """Why the model may not record this decision (the error it reads): only a request that
+    waited before the user's message is decided; Lia never decides a request prepared or
+    revised in the current turn."""
+    try:
+        body = DecideIn.model_validate(call.arguments)
+    except ValidationError as exc:
+        return validation_detail(exc)
+    if str(body.proposal_id) not in decidable:
+        return "Cette demande n'attend pas de décision."
+    return None
 
 
 def _requires_approval(candidates: list[PreviewChange]) -> bool:

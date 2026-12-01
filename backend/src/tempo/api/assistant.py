@@ -1,8 +1,9 @@
 """Conversation and operation routes (bearer token required, mounted in ``api.app``).
 
 - ``POST /v1/conversation``: the natural-language interface used by Home Assistant (text or
-  voice). The Gemini assistant runs catalogue operations; when Gemini is unavailable (not
-  configured, outage, refusal) the error is reported to the user as is: there is no second
+  voice). The Gemini assistant runs catalogue operations and records the user's own decision on
+  a waiting request (``decide_proposal``, outside the catalogue); when Gemini is unavailable
+  (not configured, outage, refusal) the error is reported to the user as is: there is no second
   conversational path. Planning and background jobs never depend on it.
 - ``GET /v1/operations`` / ``POST /v1/operations/{name}``: the typed operation catalogue for
   authenticated clients (same validation and rules as the assistant). An ``Idempotency-Key``
@@ -12,7 +13,6 @@
 import hashlib
 import json
 import logging
-import re
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -24,12 +24,7 @@ from sqlalchemy.orm import Session
 from tempo.api.location import SessionDep
 from tempo.assistant.agent import Assistant, LLMUnavailableError
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
-from tempo.const import (
-    CONVERSATION_DRAFT_KIND,
-    HISTORY_TURNS,
-    HISTORY_WINDOW,
-    IDEMPOTENCY_RETENTION,
-)
+from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION
 from tempo.db.models import ConversationTurnRow
 from tempo.db.store import get_setting, set_setting
 from tempo.transport.routing import RoutingProvider
@@ -37,12 +32,6 @@ from tempo.transport.routing import RoutingProvider
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1")
 IdempotencyKey = Annotated[str | None, Header(max_length=150)]
-PROPOSAL_DECISION = re.compile(
-    r"(confirme|accepte|refuse|annule)\s+(?:(?:la proposition|le brouillon)\s+)?"
-    r"([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)"
-    r"[.!]?",
-    re.IGNORECASE,
-)
 
 
 def _context(request: Request, session: Any, actor: str) -> OpContext:
@@ -79,7 +68,7 @@ def call_operation(
     idempotency_key: IdempotencyKey = None,
 ) -> dict[str, Any]:
     operation = CATALOG.get(name)
-    if operation is None or operation.user_only:
+    if operation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown operation")
     key = fingerprint = None
     if idempotency_key and operation.mutates:
@@ -183,57 +172,31 @@ def conversation(
         text("SELECT pg_advisory_xact_lock(hashtext('conversation'), hashtext(:scope))"),
         {"scope": scope},
     )
-    decision = PROPOSAL_DECISION.fullmatch(body.text.strip())
-    if decision:
-        response = _decide(ctx, decision[2].lower(), decision[1].lower() in {"confirme", "accepte"})
-    else:
-        assistant: Assistant | None = getattr(request.app.state, "assistant", None)
-        if assistant is None:
-            return _unavailable("assistant Gemini non configuré (compte de service Vertex AI)")
-        history = _history(session, scope, ctx.now)
-        try:
-            reply = assistant.reply(ctx, body.text, history)
-        except LLMUnavailableError as exc:
-            logger.warning("assistant unavailable: %s", exc)
-            return _unavailable(str(exc))
-        response = {
-            "reply": reply.text,
-            "used_llm": True,
-            "operations": reply.operations,
-            "changed": bool(ctx.changed),
-            "status": reply.status,
-        }
-        if reply.proposal_id is not None:
-            response["proposal_id"] = reply.proposal_id
-        if reply.draft_id is not None:
-            response["draft_id"] = reply.draft_id
+    assistant: Assistant | None = getattr(request.app.state, "assistant", None)
+    if assistant is None:
+        return _unavailable("assistant Gemini non configuré (compte de service Vertex AI)")
+    history = _history(session, scope, ctx.now)
+    try:
+        reply = assistant.reply(ctx, body.text, history)
+    except LLMUnavailableError as exc:
+        logger.warning("assistant unavailable: %s", exc)
+        return _unavailable(str(exc))
+    response: dict[str, Any] = {
+        "reply": reply.text,
+        "used_llm": True,
+        "operations": reply.operations,
+        "changed": bool(ctx.changed),
+        "status": reply.status,
+    }
+    if reply.proposal_id is not None:
+        response["proposal_id"] = reply.proposal_id
+    if reply.draft_id is not None:
+        response["draft_id"] = reply.draft_id
     _remember(session, scope, "user", body.text)
     _remember(session, scope, "assistant", response["reply"])
     if key is not None:
         _remember_response(session, key, fingerprint, response)
     return response
-
-
-def _decide(ctx: OpContext, code: str, approve: bool) -> dict[str, Any]:
-    outcome = run_operation(ctx, "decide_proposal", {"proposal_id": code, "approve": approve})
-    result = outcome.get("result", {})
-    proposal = result.get("proposal", {})
-    state = proposal.get("status")
-    is_draft = proposal.get("kind") == CONVERSATION_DRAFT_KIND
-    return {
-        "reply": {
-            "approved": "Proposition approuvée. Les changements confirmés ont été appliqués.",
-            "rejected": "Demande abandonnée." if is_draft else "Proposition refusée.",
-            "obsolete": "La proposition a expiré ou le planning a changé. "
-            "Demandez un nouvel aperçu.",
-        }.get(state, outcome.get("error", "Proposition indisponible.")),
-        "used_llm": False,
-        "operations": [
-            {"name": "decide_proposal", "ok": outcome["ok"], "error": outcome.get("error")}
-        ],
-        "changed": not is_draft and state in {"approved", "rejected"},
-        "status": "completed" if state == "approved" else state or "interrupted",
-    }
 
 
 def _unavailable(reason: str) -> dict[str, Any]:

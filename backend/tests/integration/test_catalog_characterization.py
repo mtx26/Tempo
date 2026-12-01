@@ -30,6 +30,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
+from tempo.planning.proposals import decide
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
@@ -495,7 +496,7 @@ def test_a_refused_move_is_remembered_for_the_configured_local_day(
     )
     replan(session, FakeRouting(), now, auckland, reason="clash")
     (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
-    run("decide_proposal", proposal_id=str(proposal.id), approve=False)
+    decide(session, proposal.id, False, actor="test", now=now)
     replan(session, FakeRouting(), now, auckland, reason="refused")
     assert courses() == [], "refused for today (local day of the configured timezone)"
 

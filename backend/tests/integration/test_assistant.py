@@ -98,6 +98,16 @@ def outage() -> httpx2.ConnectError:
     return httpx2.ConnectError("Vertex AI unreachable")
 
 
+def decision(proposal_id: str, approve: bool = True) -> SimpleNamespace:
+    """The model records the user's own answer on a request presented before their message."""
+    return response(tool_use("decide_proposal", {"proposal_id": proposal_id, "approve": approve}))
+
+
+def decision_turn(proposal_id: str, approve: bool = True) -> list[SimpleNamespace]:
+    """The decision, then the model's answer once it has read the outcome."""
+    return [decision(proposal_id, approve), response(say("C'est noté."))]
+
+
 def test_solre_workday_survives_clarification(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
@@ -224,13 +234,12 @@ def test_solre_workday_survives_clarification(
             assert row is not None
             work_step, cancel_step = row.details["plan_changes"]
             assert work_step["arguments"] == work and cancel_step == cancellation
-        approval = api.post(
-            "/v1/conversation", headers=AUTH, json={"text": f"confirme {draft_id[:8]}"}
-        ).json()
+        assert preview["reply"].endswith("Êtes-vous d'accord ?")
+        llm.script += decision_turn(draft_id)
+        approval = api.post("/v1/conversation", headers=AUTH, json={"text": "Oui, vas-y."}).json()
         assert approval["changed"], approval
-        duplicate = api.post(
-            "/v1/conversation", headers=AUTH, json={"text": f"confirme {draft_id[:8]}"}
-        ).json()
+        llm.script += [decision(draft_id), response(say("C'est déjà fait."))]
+        duplicate = api.post("/v1/conversation", headers=AUTH, json={"text": "Oui !"}).json()
         assert not duplicate["changed"]
     with sessions() as session:
         added = session.scalars(select(ActivityRow).where(ActivityRow.title == work["title"])).one()
@@ -351,10 +360,12 @@ def test_revise_workday_preview_after_question_about_hours(
         and session.scalar(select(ActivityRow).where(ActivityRow.title == title)) is None
     )
     assert session.get(PlaceRow, "solre_sur_sambre") is None
-    former = run_operation(ctx, "decide_proposal", {"proposal_id": original_id, "approve": True})
-    assert not former["ok"]
-    approval = run_operation(ctx, "decide_proposal", {"proposal_id": new_id, "approve": True})
-    assert approval["ok"], approval
+    former = assistant(
+        ScriptedModels(decision(original_id), response(say("Cet aperçu a été remplacé.")))
+    ).reply(ctx, "oui", [])
+    assert not former.operations[0]["ok"] and ctx.changed == []
+    approval = assistant(ScriptedModels(*decision_turn(new_id))).reply(ctx, "oui", [])
+    assert approval.status == "completed", approval
     activity = session.scalars(select(ActivityRow).where(ActivityRow.title == title)).one()
     assert activity.remote and not activity.all_day
     assert activity.earliest_start_at == datetime(2026, 11, 28, 8, tzinfo=TZ)
@@ -412,10 +423,10 @@ def test_compound_request_previews_real_results_before_applying(session: Session
     assert replan_request(session) is None
     assert reply.proposal_id is not None
     assert ctx.changed == []
-    decision = run_operation(
-        ctx, "decide_proposal", {"proposal_id": reply.proposal_id, "approve": True}
+    decided = assistant(ScriptedModels(*decision_turn(reply.proposal_id))).reply(
+        ctx, "d'accord", []
     )
-    assert decision["result"]["proposal"]["status"] == "approved"
+    assert decided.status == "completed" and decided.text.startswith("Confirmé"), decided.text
     assert session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")).one()
     # the request carries the stable cached system prompt, tools and today's date
     first = llm.requests[0]
@@ -745,7 +756,7 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         )
         assert preview.status_code == 200 and not preview.json()["changed"]
         proposal_id = preview.json()["proposal_id"]
-        assert proposal_id[:8] in preview.json()["reply"]
+        assert preview.json()["reply"].endswith("Êtes-vous d'accord ?")
         with sessions() as session:
             row = session.get(ProposalRow, uuid.UUID(proposal_id))
             assert row is not None and row.details["plan_changes"] == changes["changes"]
@@ -754,13 +765,17 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
                 is None
             )
             assert replan_request(session) is None
-        app.state.assistant = None
+        answer = {"proposal_id": proposal_id, "approve": decision != "rejected"}
+        # Another user's « oui »: the request is not theirs, the model cannot decide it.
+        script.script += [
+            response(tool_use("decide_proposal", answer)),
+            response(say("Aucune demande à confirmer.")),
+        ]
         response_other = api.post(
-            "/v1/conversation",
-            headers=AUTH,
-            json={"text": f"confirme {proposal_id[:8]}", "user_id": "b"},
+            "/v1/conversation", headers=AUTH, json={"text": "oui", "user_id": "b"}
         )
         assert not response_other.json()["changed"]
+        assert not response_other.json()["operations"][0]["ok"]
         if decision == "expired":
             app.state.clock = lambda: NOW + timedelta(minutes=16)
         if decision == "stale":
@@ -772,16 +787,20 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
                 ).status_code
                 == 200
             )
-        command = "refuse" if decision == "rejected" else "confirme"
-        payload = {"text": f"{command} {proposal_id[:8]}", "user_id": "a"}
+        script.script += [
+            response(tool_use("decide_proposal", answer)),
+            response(say("C'est noté.")),  # the model reads the outcome and answers
+        ]
+        said = "non merci" if decision == "rejected" else "ouais vas-y"
+        payload = {"text": said, "user_id": "a"}
         with ThreadPoolExecutor(max_workers=2) as pool:
             calls = [
                 pool.submit(api.post, "/v1/conversation", headers=approval_key, json=payload)
                 for _ in range(2)
             ]
             first, retry = [call.result(timeout=20) for call in calls]
-        assert first.json() == retry.json()
-        assert first.json()["used_llm"] is False
+        assert first.json() == retry.json()  # one decision, replayed by its key
+        assert first.json()["operations"][0]["name"] == "decide_proposal"
         assert first.json()["changed"] == (decision in {"approved", "rejected"})
     with sessions() as session:
         tasks = list(
@@ -790,8 +809,9 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         assert len(tasks) == int(decision == "approved")
         row = session.get(ProposalRow, uuid.UUID(proposal_id))
         assert row is not None
-        assert row.status == ("obsolete" if decision in {"expired", "stale"} else decision)
-    assert len(script.requests) == 1
+        expected = {"expired": "pending", "stale": "obsolete"}.get(decision, decision)
+        assert row.status == expected
+    assert len(script.requests) == 5  # preview, the other user, the decision (2 each); no replay
 
 
 def test_simulator_cannot_call_a_new_external_mutation(
@@ -872,8 +892,8 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
         raise OpError("La deuxième étape n'est plus faisable")
 
     monkeypatch.setitem(CATALOG, "create_event", replace(CATALOG["create_event"], handler=invalid))
-    outcome = run_operation(ctx, "decide_proposal", {"proposal_id": proposal, "approve": True})
-    assert not outcome["ok"] and "étape 2" in outcome["error"]
+    outcome = assistant(ScriptedModels(*decision_turn(proposal))).reply(ctx, "oui", [])
+    assert outcome.status == "interrupted" and "étape 2" in outcome.text
     assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Préfixe")) is None
     row = session.get(ProposalRow, uuid.UUID(proposal))
     assert row is not None and row.status == "pending"
@@ -1075,16 +1095,19 @@ def test_only_owner_and_thread_can_resume_or_cancel(
         assert not wrong["changed"] and "introuvable" in wrong["reply"]
         sent = llm.requests[-1]["contents"]
         assert len(sent) == 1 and "rapport 3 h" not in sent[0].parts[0].text
-        for command, scope in (("annule", other), ("confirme", owner), ("annule", owner)):
+        # Another user or thread cannot decide it; its owner cannot confirm a draft (it waits
+        # for its answer), only abandon it.
+        for said, scope, approve, status in (
+            ("laisse tomber", other, False, "informative"),
+            ("oui", owner, True, "interrupted"),
+            ("non, laisse tomber", owner, False, "rejected"),
+        ):
+            llm.script += decision_turn(draft_id, approve)
             outcome = api.post(
-                "/v1/conversation",
-                headers=AUTH,
-                json={**scope, "text": f"{command} {draft_id[:8]}"},
+                "/v1/conversation", headers=AUTH, json={**scope, "text": said}
             ).json()
             assert not outcome["changed"]
-            assert outcome["status"] == (
-                "rejected" if (command, scope) == ("annule", owner) else "interrupted"
-            )
+            assert outcome["status"] == status, outcome
     with sessions() as session:
         draft = session.get(ProposalRow, uuid.UUID(draft_id))
         assert draft is not None and draft.status == "rejected"
@@ -1276,14 +1299,7 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
         )
     ).reply(ctx, "2 heures", [])
     assert resumed.proposal_id == first.draft_id, resumed.text
-    approval = run_operation(
-        ctx,
-        "decide_proposal",
-        {
-            "proposal_id": first.draft_id,
-            "approve": True,
-        },
-    )
-    assert approval["ok"], approval
+    approval = assistant(ScriptedModels(*decision_turn(first.draft_id))).reply(ctx, "parfait", [])
+    assert approval.status == "completed", approval
     task = session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")).one()
     assert task.effort_minutes == 120
