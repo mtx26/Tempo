@@ -65,6 +65,7 @@ from tempo.planning.engine import (
     _daylight,
     _events,
     _flexible,
+    _origin,
     _pinned_blocks,
     _presence,
     _requests,
@@ -864,7 +865,7 @@ class _Network:
             return []
         gap = self._skip(activity, gap - 1, -1) + 1
         if gap == 0:
-            origin, after = first_origin(self.data, start, _base(self.data, start))
+            origin, after = first_origin(self.data, start, _origin(self.data, start))
             if origin is None:
                 return []
             legs = self._reach(activity, origin, event, after)
@@ -880,7 +881,7 @@ class _Network:
             if legs is None:
                 return []
             return [Passage.of(legs, early=self._early(node, legs))]
-        origin = _base(self.data, start)
+        origin = _origin(self.data, start)
         if origin is None:
             return []
         found: list[Passage] = []
@@ -932,7 +933,7 @@ class _Network:
             origin: Place | None = event.place
             not_before: datetime | None = event.end
         else:
-            origin = _base(self.data, following.official.start)
+            origin = _origin(self.data, following.official.start)
             not_before = _after(stop[1], before)
         if origin is None:
             return []
@@ -970,7 +971,7 @@ class _Network:
         return None if legs is None else Passage.of(legs)
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
-        event, origin = self._event(activity, start), _base(self.data, start)
+        event, origin = self._event(activity, start), _origin(self.data, start)
         if event is None or origin is None:
             return None
         legs = self._reach(activity, origin, event, None)

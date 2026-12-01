@@ -434,6 +434,12 @@ def _base(data: PlanningInput, at: datetime) -> Place | None:
     return base_at(at, data.stays, data.alternation)
 
 
+def _origin(data: PlanningInput, start: datetime) -> Place | None:
+    """Where a chain whose first event starts at ``start`` leaves from: the base just before
+    it (an event at the very start of a planned location is reached from where the user was)."""
+    return base_at(start - timedelta(minutes=1), data.stays, data.alternation)
+
+
 def _changed(data: PlanningInput, after: datetime, before: datetime) -> bool:
     return utc(last_change(before, data.stays, data.alternation)) > utc(after)
 
@@ -601,7 +607,7 @@ def route_outings(
             chain, start_known, depart_after = [], False, None
             continue
         if not chain:
-            start_base = _base(data, event.start) if start_known else None
+            start_base = _origin(data, event.start) if start_known else None
         chain.append(event)
     if chain:
         last = max(chain, key=lambda e: utc(e.end))

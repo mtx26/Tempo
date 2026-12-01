@@ -270,6 +270,25 @@ def test_stay_elsewhere_excludes_residence_trainings_not_study() -> None:
     assert outcome.result is not None and len(outcome.result.blocks) == 1
 
 
+def test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before() -> None:
+    """One presence at a time: the user is at the residence until the planned location begins,
+    so an activity there at its very start is reached from the residence (not « déjà sur
+    place »), by the journey of the activity."""
+    stays = [DeclaredStay(FRIEND, at(8, 20), at(9, 12), ref="s")]
+    visit = ActivityRequest(
+        "run", "Sortie", timedelta(minutes=60), at(8, 20), at(8, 21), place=FRIEND
+    )
+    outcome = plan(
+        data(activities=[visit], stays=stays, horizon_end=at(9, 23)),
+        FakeRouting({frozenset({"friend", "home"}): 10}),
+    )
+    check(outcome)
+    assert [(a.activity_id, a.start) for a in outcome.activities] == [("run", at(8, 20))]
+    assert outcome.no_journey == {}
+    there = next(b for b in outcome.travel if b.anchor == "to:activity:run")
+    assert (there.origin, there.destination, there.end) == (HOME, FRIEND, at(8, 20))
+
+
 def test_temporary_stay_has_its_journeys_there_and_back() -> None:
     """Going to a planned location and coming back are mandatory journeys too."""
     stay = DeclaredStay(FRIEND, at(8, 10), at(9, 18))

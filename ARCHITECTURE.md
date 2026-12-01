@@ -659,6 +659,8 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   fortement évité entre deux cours (préférence, C1) : s'il n'y a pas d'autre créneau, les
   trajets vers la maison et retour sont planifiés pour lui. L'étude se fait là où est
   l'utilisateur (résidence, université, séjour) ;
+- une chaîne part de la base juste avant son premier événement : un événement au début exact
+  d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois) ;
 - **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
   cette heure) sont des trajets obligatoires qui partent de la base active. Le validateur
@@ -2703,6 +2705,17 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   cognitive totale 4 260 → 4 136 ; contrats d'import 6/6.
 - Écart consigné : le MOTIS local (`tempo-motis-brussels`, port 18080) ne répond pas ;
   `test_motis_live` n'a pas été lancé.
+- Défaut aux bornes d'un lieu prévu (étape 6c), décision « une seule présence » : l'origine
+  d'un début de chaîne est la base juste avant son premier événement (`engine._origin`, dans
+  `route_outings` et dans le réseau du modèle). Une activité au lieu prévu qui commence à son
+  début exact a désormais son trajet depuis la résidence
+  (`test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before`). Reste
+  ouvert : une activité qui suit de près la fin d'un lieu prévu n'est jamais publiée dans un
+  plan invalide (le modèle tient le trajet de retour du lieu prévu pour du temps occupé), mais
+  elle part de la résidence après ce retour, ou reste non placée quand ce détour ne tient pas
+  (sonde : lieu prévu 18:00-20:00, activité au club entre 20:00 et 22:00, 30 min depuis le lieu
+  prévu, 60 depuis la résidence). La faire partir du lieu prévu après sa fin demande que le
+  modèle remplace ce retour, trajet fixe de la chaîne, par le trajet de l'activité : non fait.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 
