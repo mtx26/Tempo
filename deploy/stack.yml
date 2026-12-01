@@ -6,7 +6,7 @@
 #
 # Network model (Home Assistant is the only UI):
 #   api      publishes ONE port on the node (TEMPO_API_PORT, default 18000, mode host) for Home
-#            Assistant running with host networking; bearer token required, auth rate-limited
+#            Assistant running with host networking; bearer token required
 #   backend  internal: api, worker, migrate, postgres, backup
 #   routing  internal: api, worker, rt-relay, routing (MOTIS)
 #   egress   outbound Internet: api (LLM), worker (iCal, IMAP, LLM), rt-relay (Belgian Mobility
@@ -73,7 +73,6 @@ services:
       TEMPO_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
     # tempo_calendar_token: secret path of the read-only iCalendar feed /calendar/<token>.ics.
     secrets: [tempo_api_token, tempo_calendar_token, tempo_database_url, tempo_gcp_credentials]
-    # During a token rotation add: tempo_api_token_previous.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 30s
@@ -84,7 +83,7 @@ services:
     # egress: only needed for the LLM (Vertex AI).
     networks: [backend, routing, egress]
     deploy:
-      replicas: 1  # in-memory failed-attempt limiters (API, calendar feed): exactly one replica
+      replicas: 1
       resources: {limits: {memory: 1G}}
       update_config: {order: stop-first, failure_action: rollback}
       rollback_config: {order: stop-first}
