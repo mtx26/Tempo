@@ -572,8 +572,8 @@ flowchart TD
 
 - **Université** (`sync/ics.py`, `sync/ics_repository.py`) : identité (UID, RECURRENCE-ID UTC) ;
   suppression logique avec historique ; une seule règle contre les suppressions massives :
-  plus de la moitié des occurrences actives de la fenêtre retirées (un flux vide compris)
-  ⇒ sync `suspect`, suppressions retenues ; UID invalides jamais supprimés ; événements journée
+  un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
+  vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; événements journée
   entière et repères de durée nulle (congés, échéances) jamais traités comme des engagements,
   signalés seulement s'ils tombent dans la fenêtre synchronisée ; verrou consultatif par
   source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
@@ -2429,9 +2429,14 @@ autorisation de déploiement Swarm.
   compte, une heure de la journée écrite seule dans le thème (« 18h ») serait donc lue comme
   une durée, et deux candidates rendent la durée ambiguë (à confirmer).
 
-- Décision 14 (données entrantes) : iCal, une seule règle (plus de la moitié des occurrences
-  actives de la fenêtre retirées, flux vide compris, ⇒ `suspect`) ; `ICS_SUSPECT_MIN_REMOVALS`
-  et `ICS_SUSPECT_REMOVAL_RATIO` supprimées : retirer 2 cours sur 3 est désormais retenu.
+- Décision 14 (données entrantes) : iCal, une seule règle (flux vide alors que des cours sont
+  actifs ⇒ `suspect`, rien retiré) ; `ICS_SUSPECT_MIN_REMOVALS` et `ICS_SUSPECT_REMOVAL_RATIO`
+  supprimées ; les vraies annulations s'appliquent même en fin de semestre (revue I1).
+  Coach : une durée en heures porte l'apostrophe du coach (`1h15'`) ; « Footing 18h » est une
+  heure, pas une durée (durée à confirmer). Valeur hors limites (entier ou date) ⇒ erreur
+  « valeur hors limites » de l'opération au lieu d'une erreur 500. GPS : une position datée de
+  plus de 10 min dans le passé OU le futur n'est pas fraîche ; la tolérance « maintenant » passe
+  de 15 à 10 min (fusion des deux constantes).
   E-mails du coach : expéditeur exact et verdict du serveur de réception, toujours exigé
   (option cachée `training_require_authentication` supprimée) ; retirés car redondants : le
   plafond de 200 messages (la recherche porte sur 14 jours d'un seul expéditeur), celui de

@@ -154,20 +154,18 @@ def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Sessio
         assert any(n.kind == "ics_suspect" for n in s.scalars(select(NotificationRow)))
 
 
-def test_a_feed_removing_more_than_half_of_the_classes_is_suspect(
+def test_a_feed_that_still_has_classes_applies_its_removals(
     sessions: sessionmaker[Session],
 ) -> None:
-    """One rule (decision 14): removing more than half of the active classes of the window is
-    withheld; up to half is applied."""
+    """One rule (decision 14): only an empty feed is withheld; real cancellations apply, even
+    most of the remaining classes (end of term)."""
     a, b = (
         ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
         ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
     )
     ics_sync(sessions, FEED, NOW, TZ)
-    assert ics_sync(sessions, ics(a), NOW + timedelta(hours=1), TZ)["removed"] == 0
-    with sessions() as s:
-        assert all(e.deleted_at is None for e in s.scalars(select(FixedEventRow)))
-    assert ics_sync(sessions, ics(a, b), NOW + timedelta(hours=2), TZ)["removed"] == 1
+    assert ics_sync(sessions, ics(a, b), NOW + timedelta(hours=1), TZ)["removed"] == 1
+    assert ics_sync(sessions, ics(a), NOW + timedelta(hours=2), TZ)["removed"] == 1
 
 
 def test_garbage_feed_is_a_job_error(sessions: sessionmaker[Session]) -> None:

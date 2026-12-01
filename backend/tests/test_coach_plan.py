@@ -43,7 +43,8 @@ def test_example_week_with_the_coach_structure() -> None:
         ("Test VMA", None),
         ("10 km de Namur 45'", 45),  # "r" of "Namur" is not the recovery notation
         ("Fartlek (r 1') 50'", 50),
-        ("Sortie longue 7h", 7 * 60),  # no upper bound (decision 11, formerly 6 h)
+        ("Sortie longue 7h'", 7 * 60),  # no upper bound (decision 11, formerly 6 h)
+        ("Footing 18h", None),  # a clock time, not a duration: hours need the apostrophe
     ],
 )
 def test_total_duration_is_explicit_and_unique(text: str, minutes: int | None) -> None:

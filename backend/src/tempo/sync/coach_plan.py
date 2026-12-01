@@ -55,7 +55,7 @@ PART_PREFIX = re.compile(
     r"(?:^|[\s(,;+])(rac|retour au calme|echauffement|echauf|ech\.?|r|recup|recuperation|x)"
     r"\s*[:=]?\s*$"
 )
-_DURATION = re.compile(r"(?<![\d.])(\d{1,2})\s*h\s*(\d{2})?\s*'?|(?<![\dx.])(\d{1,3})\s*'(?!')")
+_DURATION = re.compile(r"(?<![\d.])(\d{1,2})\s*h\s*(\d{2})?\s*'|(?<![\dx.])(\d{1,3})\s*'(?!')")
 _QUOTES = str.maketrans(
     {"\u2019": "'", "\u2018": "'", "\u2032": "'", "\u201d": '"', "\u201c": '"', "\u2033": '"'}
 )

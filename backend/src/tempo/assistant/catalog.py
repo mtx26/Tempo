@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement, delete, inspect, or_, select
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from tempo.const import (
@@ -3230,6 +3231,8 @@ def run_operation(ctx: OpContext, name: str, arguments: dict[str, Any]) -> dict[
         return {"ok": False, "error": validation_detail(exc)}
     except DomainError as exc:
         return {"ok": False, "error": str(exc)}
+    except (OverflowError, DataError):
+        return {"ok": False, "error": "valeur hors limites"}
     if writes:
         ctx.changed.append(name)
     return {"ok": True, "result": result}

@@ -213,8 +213,7 @@ def apply_ics_sync(
         for key, row in stored.items()
         if key not in incoming and row.deleted_at is None and key[0] not in imported.invalid_uids
     ]
-    active = sum(1 for row in stored.values() if row.deleted_at is None)
-    suspect = 2 * len(to_remove) > active
+    suspect = bool(to_remove) and not incoming  # an empty feed, never applied
     if not suspect:
         for key, row in to_remove:
             row.deleted_at = now

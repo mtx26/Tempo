@@ -150,7 +150,7 @@ def assess_position(position: PhonePosition | None, now: datetime) -> PositionSt
     """Only two checks: freshness and accuracy."""
     if position is None:
         return PositionStatus.UNAVAILABLE
-    if now - position.observed_at > MAX_POSITION_AGE:
+    if abs(now - position.observed_at) > MAX_POSITION_AGE:
         return PositionStatus.STALE
     if position.accuracy_m > MAX_POSITION_ACCURACY_M:
         return PositionStatus.INACCURATE
