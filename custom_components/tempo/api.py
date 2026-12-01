@@ -146,7 +146,7 @@ class TempoApiClient:
         return await self.result("get_summary")
 
     async def schedule(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
-        """Operation get_schedule for [start, end) (maximum 62 days)."""
+        """Operation get_schedule for [start, end)."""
         found = await self.result(
             "get_schedule", {"start": start.isoformat(), "end": end.isoformat()}
         )
