@@ -290,7 +290,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `tempo_calendar_token`, `tempo_ics_url`, `tempo_bmc_partner_key`, `tempo_gcp_credentials`,
    `tempo_training_imap_password`. Un seul rôle PostgreSQL, `tempo_owner`, propriétaire du
    schéma : `migrate`, `api` et `worker` reçoivent `tempo_owner_database_url` sous le nom
-   `tempo_database_url`.
+   `tempo_database_url`. Ce rôle est superutilisateur dans l'image officielle (choix assumé,
+   décision 13 : usage personnel, base jamais publiée).
 5. **Pile** : *Stacks > Add stack*, nom `tempo`, *Web editor* = contenu de `deploy/stack.yml`,
    *Environment variables* (valeurs dans `deploy/.env`, ignoré par git) : `TEMPO_VERSION`
    (`0.1.0`), `TEMPO_VERTEX_PROJECT_ID`, `TEMPO_TRAINING_IMAP_HOST`, `TEMPO_TRAINING_IMAP_USER`,
