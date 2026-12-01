@@ -27,7 +27,6 @@ from sqlalchemy.orm import Session
 
 from tempo.const import (
     ALTERNATION_SETTING,
-    CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
@@ -801,9 +800,7 @@ class EventIn(Strict):
     )
     start: datetime | None = Field(default=None, description="Fixed start (or all-day first day)")
     end: datetime | None = Field(default=None, description="Fixed end (alternative to duration)")
-    duration_minutes: int | None = Field(
-        default=None, gt=0, le=CALENDAR_FUTURE // timedelta(minutes=1)
-    )
+    duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
     window_end: datetime | None = None
     preferred_start: datetime | None = Field(
@@ -855,7 +852,7 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
             raise OpError("un événement journée entière a besoin d'un jour (start)")
         first = _local(body.start, ctx.tz).astimezone(ctx.tz).date()
         last = body.all_day_last_day or first
-        if last < first or (last - first).days > CALENDAR_FUTURE.days:
+        if last < first:
             raise OpError("dernier jour invalide")
         begin = datetime.combine(first, time(0), tzinfo=ctx.tz)
         finish = datetime.combine(last + timedelta(days=1), time(0), tzinfo=ctx.tz)
@@ -1007,9 +1004,7 @@ class EventUpdateIn(Strict):
     preferred_start: datetime | None = Field(
         default=None, description="Flexible: a preferred time only (soft)"
     )
-    duration_minutes: int | None = Field(
-        default=None, gt=0, le=CALENDAR_FUTURE // timedelta(minutes=1)
-    )
+    duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
     window_end: datetime | None = None
     scheduling: Literal["fixed", "flexible"] | None = None
@@ -1300,7 +1295,7 @@ def _study_session(ctx: OpContext, target: str) -> PlanItemRow | None:
 class ReportIn(Strict):
     activity_id: str
     outcome: Literal["done", "partial", "missed"]
-    actual_minutes: int | None = Field(default=None, ge=1, le=24 * 60)
+    actual_minutes: int | None = Field(default=None, ge=1)
 
 
 @operation(
@@ -1334,7 +1329,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
 
 class ConfirmIn(Strict):
     activity_id: str
-    duration_minutes: int = Field(gt=0, le=24 * 60)
+    duration_minutes: int = Field(gt=0)
     start: datetime | None = Field(default=None, description="Race start (required for a race)")
 
 
@@ -1509,9 +1504,7 @@ def update_task(ctx: OpContext, body: TaskUpdateIn) -> dict[str, Any]:
 class WorkIn(Strict):
     task_id: str | None = None
     block_id: str | None = Field(default=None, description="Study block done (all or part)")
-    minutes: int | None = Field(
-        default=None, ge=-100_000, le=24 * 60, description="Negative = correction"
-    )
+    minutes: int | None = Field(default=None, description="Negative = correction")
     note: str = Field(default="", max_length=MAX_NOTES_CHARS)
     idempotency_key: str | None = Field(
         default=None, max_length=column_length(WorkLogRow.idempotency_key) - len("user:")
@@ -1951,8 +1944,8 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
             raise OpError("heures d'activité : la fin doit suivre le début")
     if period[0] is not None and period[1] is not None:
         start, end = _local(period[0], ctx.tz), _local(period[1], ctx.tz)
-        if end <= start or end <= ctx.now or end - start > timedelta(days=90):
-            raise OpError("période invalide (future, au plus 90 jours)")
+        if end <= start or end <= ctx.now:
+            raise OpError("période invalide (fin future, après le début)")
         if not values or set(values) - set(TEMPORARY_KEYS):
             raise OpError("préférences temporaires autorisées : " + ", ".join(TEMPORARY_KEYS))
         items = temporary_preferences(ctx.session, ctx.now)
@@ -2093,7 +2086,7 @@ def _minute(text: str) -> int:
 class ExceptionIn(Strict):
     day: date
     last_day: date | None = Field(
-        default=None, description="Same hours every day from day to last_day (at most 31 days)"
+        default=None, description="Same hours every day from day to last_day"
     )
     start: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
     end: str = Field(default="24:00", pattern=r"^(\d{2}:\d{2}|24:00)$")
@@ -2121,8 +2114,8 @@ def add_availability_exception(ctx: OpContext, body: ExceptionIn) -> dict[str, A
     if end <= start:
         raise OpError("fin avant début")
     last = body.last_day or body.day
-    if last < body.day or (last - body.day).days > 31:
-        raise OpError("plage de jours invalide (au plus 31 jours)")
+    if last < body.day:
+        raise OpError("plage de jours invalide")
     rows = [
         AvailabilityExceptionRow(
             id=ctx.new_id(),
@@ -2232,8 +2225,8 @@ class LocationIntentIn(Strict):
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > CALENDAR_FUTURE:
-        raise OpError(f"période invalide (au plus {CALENDAR_FUTURE.days} jours)")
+    if end <= start:
+        raise OpError("période invalide")
     _cut_period(ctx, PlannedLocationRow, start, end)
     ctx.session.add(PlannedLocationRow(place_id=body.place_id, start_at=start, end_at=end))
     return {"planned_locations": _planned_locations(ctx)}
@@ -2336,8 +2329,8 @@ def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, A
     if body.place_id == body.access_place_id:
         raise OpError("le point d'accès doit être un autre lieu")
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > CALENDAR_FUTURE:
-        raise OpError(f"période invalide (au plus {CALENDAR_FUTURE.days} jours)")
+    if end <= start:
+        raise OpError("période invalide")
     _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
     ctx.session.add(
         TemporaryAccessRow(

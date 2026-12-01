@@ -220,12 +220,16 @@ Contrat (implémenté) :
 - Chaque opération valide ses arguments (Pydantic, `extra="forbid"`) avant exécution et
   s'exécute dans un point de sauvegarde : un échec ne laisse aucune écriture. Erreurs métier
   renvoyées comme résultat d'outil (`is_error`), jamais comme succès.
-- Bornes de saisie : un lieu prévu, un accès temporaire et la durée d'un événement, à la
-  création comme à la modification, couvrent au plus la connaissance du calendrier
-  (`CALENDAR_FUTURE`, 60 jours) ; pour un événement d'une journée entière, le dernier jour est
-  au plus 60 jours après le premier ; des préférences temporaires valent au plus 90 jours
-  (borne inchangée, aucune restriction sans accord) ; la fenêtre d'une activité flexible n'a
-  pas de borne haute (le planificateur ne regarde que son horizon). Un texte
+- Bornes de saisie : aucune durée maximale pour une période datée ou une durée (lieu prévu,
+  accès temporaire, exception de disponibilité, préférences temporaires, événement d'une ou
+  plusieurs journées, durée d'un événement, minutes confirmées, déclarées ou travaillées) :
+  seule une fin avant le début (ou une période temporaire déjà finie) est refusée. Une valeur
+  que la colonne ou la bibliothèque ne peut pas représenter (entier au-delà de 32 bits, date
+  après l'an 9999) fait échouer la requête sans rien écrire (erreur technique, pas de
+  message métier).
+  `CALENDAR_FUTURE` (60 jours) est la fenêtre de synchronisation (iCal, séries, entraînements
+  reçus par e-mail, flux exporté), pas une borne de saisie ; la fenêtre d'une activité
+  flexible n'a pas de borne haute (le planificateur ne regarde que son horizon). Un texte
   enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
   `MAX_NOTES_CHARS` (refusées au-delà dans la conversation, coupées dans un contenu importé).
   L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
@@ -510,7 +514,8 @@ Règles du modèle :
   garantissent en base, et leurs lignes passées partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
-  changement d'heure), matérialisée sur 60 jours glissants ; l'identité d'une occurrence est son
+  changement d'heure), matérialisée sur 60 jours glissants, sans nombre maximal
+  d'occurrences ; l'identité d'une occurrence est son
   heure locale d'origine. Une exception (déplacement, annulation) est conservée lors des
   réexpansions ; « cette occurrence et les suivantes » coupe la série (UNTIL) et en crée une
   nouvelle. Les lignes annulées restent pour l'historique.
@@ -2405,6 +2410,17 @@ autorisation de déploiement Swarm.
   attente du fil (message « La demande précédente en attente est abandonnée. » supprimé) ;
   seule la révision d'un aperçu remplace l'aperçu révisé. Lia reçoit chaque demande avec son
   identifiant et désigne celle que l'utilisateur accepte ou refuse.
+
+- Décision 11 (limites de saisie) : `MAX_SERIES_OCCURRENCES` (400 occurrences par
+  expansion, troncature silencieuse) est supprimée, la fenêtre suffit ; les préférences
+  temporaires n'ont plus de durée maximale (90 jours) ; un lieu prévu, un accès temporaire,
+  un événement d'une journée entière et la durée d'un événement ne sont plus bornés par
+  `CALENDAR_FUTURE`, ni une plage d'exceptions de disponibilité par 31 jours ; les 24 h de
+  `confirm_activity`, `report_activity` et `log_work` (et la correction de −100 000 min) sont
+  retirées : la fenêtre de l'activité, la séance et le journal (jamais sous zéro) bornent déjà
+  ces valeurs. L'heuristique de 6 h du plan du coach est retirée : toute durée explicite
+  compte, une heure de la journée écrite seule dans le thème (« 18h ») serait donc lue comme
+  une durée, et deux candidates rendent la durée ambiguë (à confirmer).
 
 ## 13. Décisions techniques conservées
 

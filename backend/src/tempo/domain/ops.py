@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 from tempo.const import (
     CALENDAR_FUTURE,
     GRID_MINUTES,
-    MAX_SERIES_OCCURRENCES,
     MIN_SESSION_MINUTES,
     SESSION_MINUTES,
 )
@@ -338,7 +337,7 @@ def recurrence_starts(
     upper = end.astimezone(tz) + timedelta(days=1)
     start_utc, end_utc = start.astimezone(UTC), end.astimezone(UTC)
     found: list[datetime] = []
-    for local in rule.xafter(lower, inc=True, count=MAX_SERIES_OCCURRENCES):
+    for local in rule.xafter(lower, inc=True):
         if local >= upper:
             break
         if start_utc <= local.astimezone(UTC) < end_utc:

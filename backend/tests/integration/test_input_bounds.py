@@ -11,87 +11,109 @@ from tempo.ai.apply import activity_values, apply_result
 from tempo.ai.text_parser import ParsedActivity, ParseResult
 from tempo.assistant.catalog import run_operation
 from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
+from tempo.db.models import ActivityRow
 from tests.integration.test_operations import ctx, err, ok
-from tests.integration.test_planning_service import TZ, seed
+from tests.integration.test_planning_service import NOW, TZ, seed
 
 pytestmark = pytest.mark.integration
 
 INVALID = "arguments invalides"
 
 
-def test_all_day_event_spans_at_most_the_known_calendar(session: Session) -> None:
+def test_dated_periods_and_durations_have_no_upper_bound(session: Session) -> None:
+    """Decision 11: the known calendar (``CALENDAR_FUTURE``) is a synchronisation window, not a
+    bound of what the user states; only an end before the start is refused."""
     seed(session)
-    args: dict[str, Any] = {
-        "title": "Stage",
-        "scheduling": "fixed",
-        "all_day": True,
-        "start": "2026-12-10",
-    }
-    assert CALENDAR_FUTURE.days == 60  # 2026-12-10 + 60 days = 2027-02-08
+    beyond = CALENDAR_FUTURE + timedelta(days=60)
     assert "dernier jour invalide" in err(
-        session, "create_event", **args, all_day_last_day="2027-02-09"
-    )
-    ok(session, "create_event", **args, all_day_last_day="2027-02-08")
-
-
-def test_flexible_window_has_no_upper_bound(session: Session) -> None:
-    """The planner only looks at its horizon: a wider window restricts nothing."""
-    seed(session)  # horizon_days = 6
-    created = ok(
         session,
         "create_event",
-        title="Sortie",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-08T00:00",
-        window_end="2027-06-08T00:00",
+        title="Stage",
+        scheduling="fixed",
+        all_day=True,
+        start="2026-12-10",
+        all_day_last_day="2026-12-09",
     )
-    assert created["activity"]["id"]
-
-
-def test_event_duration_has_the_same_bound_at_creation_and_update(session: Session) -> None:
-    seed(session)
-    longest = CALENDAR_FUTURE // timedelta(minutes=1)
+    ok(
+        session,
+        "create_event",
+        title="Stage",
+        scheduling="fixed",
+        all_day=True,
+        start="2026-12-10",
+        all_day_last_day="2027-04-10",
+    )
+    longest = beyond // timedelta(minutes=1)
     fixed: dict[str, Any] = {"title": "Voyage", "scheduling": "fixed", "start": "2026-12-10T08:00"}
-    assert INVALID in err(session, "create_event", **fixed, duration_minutes=longest + 1)
-    created = ok(session, "create_event", **fixed, duration_minutes=60)
-    activity_id = created["activity"]["id"]
-    too_long = err(session, "update_event", activity_id=activity_id, duration_minutes=longest + 1)
-    assert INVALID in too_long
-    ok(session, "update_event", activity_id=activity_id, duration_minutes=longest)
-    ok(session, "create_event", **fixed, duration_minutes=longest)
+    activity_id = ok(session, "create_event", **fixed, duration_minutes=longest)["activity"]["id"]
+    ok(session, "update_event", activity_id=activity_id, duration_minutes=longest + 1)
+    period: dict[str, Any] = {"start": "2026-12-08T00:00", "end": "2027-06-08T00:00"}
+    ok(session, "set_planned_location", place_id="club", **period)
+    assert "période invalide" in err(
+        session, "set_planned_location", place_id="club", start=period["end"], end=period["start"]
+    )
+    access = {"place_id": "home", "access_place_id": "club", "access_minutes": 10, **period}
+    ok(session, "set_temporary_access", **access)
+    ok(
+        session,
+        "add_availability_exception",
+        day="2026-12-14",
+        last_day="2027-02-14",
+        available=False,
+    )
 
 
-def test_temporary_preferences_hold_at_most_90_days(session: Session) -> None:
+def test_temporary_preferences_have_no_maximum_length(session: Session) -> None:
     seed(session)
     args: dict[str, Any] = {
         "training_preferences": {"daylight": True},
         "period_start": "2026-12-08T00:00",
     }
-    assert "période invalide (future, au plus 90 jours)" in err(
-        session, "update_settings", **args, period_end="2027-03-08T00:01"
+    ok(session, "update_settings", **args, period_end="2027-12-08T00:00")
+    assert "période invalide" in err(
+        session, "update_settings", **args, period_end="2026-12-07T05:00"
     )
-    ok(session, "update_settings", **args, period_end="2027-03-08T00:00")
 
 
-def test_planned_location_and_temporary_access_hold_at_most_60_days(session: Session) -> None:
+def test_reported_and_confirmed_minutes_have_no_daily_bound(session: Session) -> None:
+    """A day is not a bound of work or of a session: confirm, report and log_work accept more
+    than 24 h; the record itself refuses what is impossible (a correction below zero)."""
     seed(session)
-    period: dict[str, Any] = {"start": "2026-12-08T00:00"}
-    too_long, longest = "2027-02-06T00:01", "2027-02-06T00:00"
-    assert "période invalide (au plus 60 jours)" in err(
-        session, "set_planned_location", place_id="club", **period, end=too_long
+    task = ok(session, "create_task", title="Mémoire", estimated_minutes=6000, splittable=True)
+    ok(session, "log_work", task_id=task["task"]["id"], minutes=30 * 60)
+    assert "correction impossible" in err(
+        session, "log_work", task_id=task["task"]["id"], minutes=-31 * 60
     )
-    ok(session, "set_planned_location", place_id="club", **period, end=longest)
-    access: dict[str, Any] = {
-        "place_id": "home",
-        "access_place_id": "club",
-        "access_minutes": 10,
-        **period,
-    }
-    assert "période invalide (au plus 60 jours)" in err(
-        session, "set_temporary_access", **access, end=too_long
+    raid = ok(
+        session,
+        "create_event",
+        now=NOW - timedelta(days=3),
+        title="Raid",
+        scheduling="fixed",
+        start="2026-12-05T08:00",
+        duration_minutes=60,
     )
-    ok(session, "set_temporary_access", **access, end=longest)
+    report = ok(
+        session,
+        "report_activity",
+        activity_id=raid["activity"]["id"],
+        outcome="partial",
+        actual_minutes=25 * 60,
+    )
+    assert report["activity"]["status"] == "partial"
+    week = ActivityRow(
+        kind="training",
+        title="Stage",
+        scheduling="flexible",
+        status="to_confirm",
+        earliest_start_at=NOW,
+        latest_end_at=NOW + timedelta(days=7),
+        source="coach",
+    )
+    session.add(week)
+    session.flush()
+    confirmed = ok(session, "confirm_activity", activity_id=str(week.id), duration_minutes=26 * 60)
+    assert confirmed["activity"]["duration_minutes"] == 26 * 60
 
 
 def test_residence_alternation_has_no_artificial_cap(session: Session) -> None:

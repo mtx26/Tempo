@@ -60,8 +60,6 @@ BREAK_MINUTES = 15
 """Preferred break between two study sessions (consecutive sessions stay allowed)."""
 SAME_SUBJECT_GAP_MINUTES = 60
 """Same subject again within this gap (or right after its class) is avoided: alternation."""
-MAX_SERIES_OCCURRENCES = 400
-"""Bound of one recurrence expansion: a daily rule may still list several times a day."""
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
@@ -184,9 +182,7 @@ LATE_REMINDER = timedelta(minutes=5)
 
 CALENDAR_FUTURE = timedelta(days=60)
 """How far ahead the calendar is known: iCal reconciled, recurrences materialised, trainings
-imported by e-mail and the calendar feed exported. Also the longest dated period stated in the
-conversation (all-day event, planned location, temporary access) and the
-longest event duration."""
+imported by e-mail and the calendar feed exported. Not a bound of what the user states."""
 ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""

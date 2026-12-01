@@ -108,7 +108,7 @@ def total_duration(text: str) -> int | None:
             continue  # part of the session (warm-up, recovery, repetitions)
         hours_form = match[3] is None
         minutes = int(match[1]) * 60 + int(match[2] or 0) if hours_form else int(match[3])
-        if 0 < minutes <= 6 * 60:
+        if minutes:
             totals.add(minutes)
     return totals.pop() if len(totals) == 1 else None
 
