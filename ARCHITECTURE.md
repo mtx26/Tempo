@@ -507,7 +507,11 @@ Règles du modèle :
   est recalculée avant chaque replanification. Tâche déclarée terminée (`update_task
   completed`, ou volume atteint) : toutes ses séances restantes, verrouillées comprises, sont
   annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé. Les activités
-  passées ne sont jamais purgées : seules les données techniques le sont (§10).
+  passées ne sont jamais purgées : seules les données techniques le sont (§10). Les vues
+  courantes commencent au présent : la liste « à confirmer » (résumé, donc statut Home
+  Assistant et Lia) garde les séances jusqu'à 7 jours après leur fenêtre
+  (`TO_CONFIRM_PAST`), et `list_activities` sans date part de maintenant ; l'historique se
+  consulte en donnant une date de début.
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités, tâches,
   disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
   supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
@@ -2438,6 +2442,22 @@ autorisation de déploiement Swarm.
   `MAX_POSITION_AGE` ; retirés : le refus d'une position datée du futur, la revérification
   du fuseau et de la précision négative (déjà refusés à l'entrée), le motif `device_tracker.`
   de l'entité poussée (seul le traceur configuré est lu) et la précision maximale de 100 km.
+
+- Historique (décision de l'utilisateur) : la liste « à confirmer » du résumé ne garde que
+  les séances dont la fenêtre a fini il y a moins de 7 jours (`TO_CONFIRM_PAST`, ou à
+  venir) ; `list_activities` sans date commence maintenant, sans plafond de 100 lignes (la
+  coupe des résultats d'outils couvre la conversation) ; les activités restent en base et se
+  consultent avec une date de début. `planning/views.py` est touché pour ce seul filtre.
+
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant avec la branche
+  `refonte-entrees` de l'intégration) : Ruff, mypy strict, `lint-imports` (6 contrats) ;
+  suite complète 912 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage), 5 échecs
+  attendus (étape 6) ; intégration : Ruff, mypy strict, 71 tests. Nouveaux tests : demandes
+  cumulées et décidées une à une, listes et périodes sans plafond, durées et minutes au-delà
+  de 24 h, série de plus de 400 occurrences, durée du coach au-delà de 6 h, règle unique
+  des suppressions iCal, fraîcheur unique du GPS, historique et liste « à confirmer ». Non
+  vérifié : `test_imap_live.py` (GreenMail absent ; adapté à l'authentification obligatoire)
+  et le vrai Gemini sur plusieurs demandes en attente.
 
 ## 13. Décisions techniques conservées
 

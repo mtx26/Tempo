@@ -170,6 +170,9 @@ REPORTED_DELAY = timedelta(minutes=2)
 """A real-time delay of a transit leg is reported from this much."""
 PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
 """A preferred boarding time matches departures this close."""
+TO_CONFIRM_PAST = timedelta(days=7)
+"""Sessions still to confirm are listed (status, Lia) until this long after their window; older
+ones stay in the history."""
 NEAR_TERM_CHANGE = timedelta(days=7)
 """An iCal change of a class starting within this is notified."""
 REMINDER_GRACE = timedelta(hours=6)

@@ -309,7 +309,9 @@ def get_summary(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 
 class ActivitiesIn(Strict):
-    start: datetime | None = None
+    start: datetime | None = Field(
+        default=None, description="Default: now (upcoming activities); earlier for the history"
+    )
     end: datetime | None = None
     kind: Literal["personal", "training", "race", "task"] | None = None
     text: str | None = Field(default=None, description="Title contains")
@@ -359,14 +361,13 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         query = query.where(ActivityRow.status.in_(("active", "to_confirm")))
     if body.kind:
         query = query.where(ActivityRow.kind == body.kind)
-    if body.start:
-        query = query.where(ActivityRow.latest_end_at > _local(body.start, ctx.tz))
+    start = ctx.now if body.start is None else _local(body.start, ctx.tz)
+    query = query.where(ActivityRow.latest_end_at > start)
     if body.end:
         query = query.where(ActivityRow.earliest_start_at < _local(body.end, ctx.tz))
     if body.text:
         query = query.where(ActivityRow.title.ilike(f"%{body.text}%"))
-    rows = list(ctx.session.scalars(query.limit(100)))
-    return {"activities": [activity_out(r) for r in rows]}
+    return {"activities": [activity_out(r) for r in ctx.session.scalars(query)]}
 
 
 class TasksIn(Strict):

@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tempo.const import TRIP_UPDATE_MAX_AGE
+from tempo.const import TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE
 from tempo.db.models import (
     ActivityRow,
     ClassAttendanceRow,
@@ -361,7 +361,10 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         }
         for a in session.scalars(
             select(ActivityRow)
-            .where(ActivityRow.status == "to_confirm")
+            .where(
+                ActivityRow.status == "to_confirm",
+                ActivityRow.latest_end_at > now - TO_CONFIRM_PAST,
+            )
             .order_by(ActivityRow.earliest_start_at)
         )
     ]

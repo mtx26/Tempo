@@ -142,7 +142,10 @@ def test_confirm_api_and_planning_respects_order_and_recovery(
         )
         set_setting(s, "horizon_days", 10)
         s.commit()
-    with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as api:
+    now = datetime(2026, 11, 22, 18, tzinfo=TZ).astimezone(UTC)
+    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    app.state.clock = lambda: now
+    with TestClient(app) as api:
         summary = api.post("/v1/operations/get_summary", json={}, headers=AUTH).json()
         assert [a["kind"] for a in summary["result"]["to_confirm"]] == ["training"]
         vma = next(
@@ -167,7 +170,6 @@ def test_confirm_api_and_planning_respects_order_and_recovery(
         again = confirm(50)
         assert again.status_code == 422 and "déjà" in again.json()["detail"]
     with sessions() as s:
-        now = datetime(2026, 11, 22, 18, tzinfo=TZ).astimezone(UTC)
         version = replan(s, FakeRouting(), now, TZ, reason="coach plan")
         s.commit()
         assert version.state == "active", version.summary["issues"]
