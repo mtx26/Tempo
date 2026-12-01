@@ -1432,21 +1432,25 @@ def _validate(
         for c in fixed
         if c.place is not None
     ] + [
-        Stop(by_id[p.activity_id].title, where.id, Interval(p.start, p.end))
+        Stop(
+            f"{by_id[p.activity_id].title} {p.start.isoformat()}",
+            where.id,
+            Interval(p.start, p.end),
+        )
         for p in result.activities
         if (where := _activity_place(data, by_id[p.activity_id], p.start)) is not None
     ]
     # A change of base serves no event: it leaves from the declared base (``_base_changes``).
     legs = [
         Leg(
-            f"{b.origin.name} -> {b.destination.name}",
+            f"{t.label} for {t.serves}" if t.serves else t.label,
             b.origin.id,
             b.destination.id,
             Interval(b.start, b.end),
             b.status.feasible,
             from_base=not b.serves,
         )
-        for b in journeys
+        for b, t in zip(journeys, trips, strict=True)
     ]
     return (
         validate_plan(problem, result)

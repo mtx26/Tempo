@@ -398,10 +398,8 @@ class Tables:
         """The journeys of ``query`` in the tables of the days its departures span (one, or
         two across midnight), ranked as ``find_trips`` ranks them. None: a table is missing."""
         d1, d2, _, _ = query.bounds(self.routing.max_journey)
-        first, last = self._day_of(origin, d1), self._day_of(origin, d2)
-        days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
-        tables = [self.day(origin, destination, day) for day in days[:2]]
-        if len(days) > 2 or any(t is None for t in tables):
+        tables = self._tables(origin, destination, d1, d2)
+        if any(t is None for t in tables):
             return None
         answers = tuple(a for t in tables if t is not None for a in t.profile.answers)
         profile = TravelProfile(
@@ -414,6 +412,11 @@ def _best(found: Iterable[Ranked | None]) -> Journey | None:
     """The best-ranked of the journeys found in each table."""
     ranked = [r for r in found if r is not None]
     return min(ranked, key=lambda r: r[0])[1] if ranked else None
+
+
+def _after(by: datetime | None, back: list[TravelBlock]) -> datetime | None:
+    """When the way on may leave a stop: once there (``by``, else the arrival of ``back``)."""
+    return max([*([by] if by else []), *(b.end for b in back[-1:])], key=utc, default=None)
 
 
 def _key(block: TravelBlock) -> LegKey:
@@ -882,13 +885,14 @@ class _Network:
                 return []
             return [Passage.of(legs, early=self._early(node, legs))]
         origin = _base(self.data, start)
-        out = None if origin is None else self._reach(activity, origin, event, stop[1])
-        if out is None:
+        if origin is None:
             return []
-        return [
-            Passage.of(back + out, early=early)
-            for back, early in self._out_of(activity, node, stop)
-        ]
+        found: list[Passage] = []
+        for back, early in self._out_of(activity, node, stop):
+            out = self._reach(activity, origin, event, _after(stop[1], back))
+            if out is not None:
+                found.append(Passage.of(back + out, early=early))
+        return found
 
     @staticmethod
     def _early(node: _Node, legs: list[TravelBlock]) -> timedelta:
@@ -932,7 +936,8 @@ class _Network:
             origin: Place | None = event.place
             not_before: datetime | None = event.end
         else:
-            origin, not_before = _base(self.data, following.official.start), stop[1]
+            origin = _base(self.data, following.official.start)
+            not_before = _after(stop[1], before)
         if origin is None:
             return []
         after = event.ref if stop is None else ""
@@ -1152,7 +1157,6 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         ]
         circuit = _circuit(data, legs, fixed + pending, requests, chain, waiting)
     items, outings, network = circuit.items, circuit.outings, circuit.network
-    journeys = [b for b in circuit.official.travel if utc(b.end) > utc(b.start)]
     held = outings.uncertain + list(data.reserved)
     # The same pinned blocks as ``run_planning``, against the chain on time (the class
     # tolerance is the model's decision; an unknown way back is not yet decided).
@@ -1161,8 +1165,8 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         [Interval(c.start, c.end) for c in items]
         + [
             Interval(b.start, b.end)
-            for b in journeys
-            if not (b.returning and b.status is TravelStatus.UNKNOWN)
+            for b in circuit.official.travel
+            if utc(b.end) > utc(b.start) and not (b.returning and b.status is TravelStatus.UNKNOWN)
         ]
         + held,
     )
@@ -1250,8 +1254,10 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             kept_blocks=kept_blocks,
             fixed_travel=[
                 Interval(b.start, b.end)
-                for b in journeys
-                if b.serves and not (b.returning and b.status is TravelStatus.UNKNOWN)
+                for b in outings.travel
+                if utc(b.end) > utc(b.start)
+                and b.serves
+                and not (b.returning and b.status is TravelStatus.UNKNOWN)
             ],
             waiting=waiting,
         )

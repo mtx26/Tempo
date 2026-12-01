@@ -355,6 +355,46 @@ class Timetable:
         return PlanPage(tuple([j for j in trips if j.departure >= time]))
 
 
+class PairTimetable:
+    """``Timetable`` per pair of places (none: no train)."""
+
+    def __init__(self, departures: dict[frozenset[str], list[datetime]]) -> None:
+        self.departures = departures
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        pair = frozenset({PLACES[request.origin], PLACES[request.destination]})
+        return Timetable(self.departures.get(pair, [])).plan(request)
+
+
+def test_the_way_from_a_new_base_leaves_once_there() -> None:
+    """The residence changes at 10:00, after a class: an activity reached from the new
+    residence is reached only after the way back there arrives (12:30), never by a train
+    leaving it at 10:05 while the user is still on campus."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 10)})
+    swim = ActivityRequest(
+        "x", "Natation", timedelta(minutes=30), at(11, 10), at(11, 12), place=CLUB
+    )
+    route = PairTimetable(
+        {
+            frozenset({"home", "campus"}): [at(11, 7)],
+            frozenset({"campus", "dad"}): [at(11, 12), at(11, 18)],
+            frozenset({"dad", "club"}): [at(11, 10, 5), at(11, 13), at(11, 16)],
+        }
+    )
+    outcome = run_planning(
+        data(
+            alternation=alternation,
+            commitments=[lecture(11, 8, 10)],
+            activities=[swim],
+            now=at(10, 20),
+            horizon_end=at(11, 23, 59),
+        ),
+        route,
+    )
+    check(outcome)
+    assert outcome.unplaced_activities == ["x"]
+
+
 def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
     demand = StudyDemand("maths", "Maths", 90, target=at(8, 16, 45))
     route = Timetable([at(8, 13), at(8, 16), at(8, 17)])

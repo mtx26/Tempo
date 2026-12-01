@@ -24,6 +24,7 @@ from tempo.planning.engine import (
 from tempo.planning.planner import _best, _Day, _key, plan
 from tempo.scheduler.model import PlanningProblem, PlanResult, StudyDemand
 from tempo.scheduler.solver import solve
+from tempo.scheduler.validate import validate_journeys
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
@@ -409,6 +410,28 @@ def test_a_violation_gets_one_more_resolution_within_the_budget(
     assert outcome.status is OutcomeStatus.COMPLETE
     (training,) = outcome.activities
     assert training.start != refused[0]
+
+
+def test_a_journey_violation_names_the_activity_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A violation of a journey (only places in its label) names the placed activity it
+    serves: the plan gets its second resolution instead of being invalid."""
+    real = validate_journeys
+    refused: list[str] = []
+
+    def validate(legs: Any, stops: Any, uncertain: Any = ()) -> list[str]:
+        found = real(legs, stops, uncertain)
+        served = [g.label for g in legs if "activity:t" in g.label]
+        if not refused and served:
+            refused.append(served[0])
+            return [*found, f"journey {served[0]} leaves somewhere else"]
+        return found
+
+    monkeypatch.setattr("tempo.planning.engine.validate_journeys", validate)
+    outcome = plan(week(), FakeRouting())
+    assert refused and outcome.violations == []
+    assert outcome.status is OutcomeStatus.COMPLETE
 
 
 def test_every_routed_journey_published_is_one_the_model_reserved() -> None:

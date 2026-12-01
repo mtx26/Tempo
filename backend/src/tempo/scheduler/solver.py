@@ -822,7 +822,12 @@ class _Builder:
                 into = model.new_bool_var(f"in_{gap}_{i}")
                 arcs.append((gap, node_of[i], into))
                 makers[gap, node_of[i]] = functools.partial(
-                    self._ways, tail=gap, head=aid, act=act, options=_options(entry), owners=(aid,)
+                    self._ways,
+                    tail=gap,
+                    head=aid,
+                    act=act,
+                    options=self._options(entry),
+                    owners=(aid,),
                 )
                 makers[gap, node_of[i]](into)
                 out = model.new_bool_var(f"out_{i}_{gap}")
@@ -832,7 +837,7 @@ class _Builder:
                     tail=aid,
                     head=gap + 1,
                     act=act,
-                    options=_options(exits),
+                    options=self._options(exits),
                     owners=(aid,),
                 )
                 makers[node_of[i], gap + 1](out)
@@ -1140,6 +1145,13 @@ class _Builder:
             stop = _Stop(presence, passages, point, [])
         stops[key] = stop
         return stop
+
+    @staticmethod
+    def _options(ways: list[list[Passage]]) -> list[list[Passage | None]]:
+        """The ways of an arc by start transposed: option ``k`` is the ``k``-th way at each
+        start (None where there are fewer)."""
+        width = max(len(w) for w in ways)
+        return [[w[k] if k < len(w) else None for w in ways] for k in range(width)]
 
     def _ways(
         self,
@@ -1690,10 +1702,3 @@ def _route(builder: _Builder, solver: cp_model.CpSolver) -> list[tuple[Step, Ste
 
 
 __all__ = ["ClassSlot", "objective_lower_bound", "same_subject", "solve"]
-
-
-def _options(ways: list[list[Passage]]) -> list[list[Passage | None]]:
-    """The ways of an arc by start transposed: option ``k`` is the ``k``-th way at each start
-    (None where there are fewer)."""
-    width = max(len(w) for w in ways)
-    return [[w[k] if k < len(w) else None for w in ways] for k in range(width)]

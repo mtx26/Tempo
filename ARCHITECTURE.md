@@ -2581,7 +2581,36 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   calcul invalide : `lieux` s5-k8 à 30 s, « journey Résidence A -> Bois de la Cambre leaves r1
   but the user is at cinq » (trajet partant de la base alors qu'un lieu prévu couvre ce moment)
   ; non reproduit en rejouant l'instance (solution différente, valide) ; la réparation n'agit
-  pas sur une violation qui ne nomme aucune activité. Cause non établie, à suivre avant 6d.
+  pas sur une violation qui ne nomme aucune activité. Cause : section suivante.
+
+### Refonte E, étape 6c : plan invalide du banc (01/12/2026)
+
+- **Cause** : dans `_Network.arrive`, après un cours suivi d'un changement de base, le trajet
+  vers l'activité depuis la nouvelle base n'était borné que par `stop[1]` (None pour un
+  changement de base) : il pouvait partir avant l'arrivée du retour vers cette base. Les étapes
+  d'un chemin sont constantes ; le solveur interdit leur chevauchement, pas leur ordre.
+  Défaut antérieur à F1 ; l'ancien moteur n'est pas touché. Désormais, le trajet suivant part
+  après `stop[1]` et après l'arrivée du retour (`_after`), dans `arrive` comme dans `leave`.
+  Pour `leave`, aucun cas n'a été construit : le trajet fixe de changement de base, occupé,
+  chevauche l'activité. Test commun aux deux moteurs : `test_the_way_from_a_new_base_leaves_once_there`.
+- **Réparation** : une violation de trajet nomme désormais l'activité qu'il sert
+  (« Origine -> Destination for activity:<id> »). La violation d'une présence porte le libellé
+  « titre début » d'une séance. `_faulty` les reconnaît, donc la seconde résolution s'applique.
+- **Revue** : `_moves` relie toujours un créneau prévu à toute activité prévue du même
+  intervalle ; le restreindre aux seules voisines ajouterait une règle, donc rien n'a changé.
+  `fixed_travel` (capacité avant échéance) relit la chaîne avec
+  tolérance, comme avant F4. Seuls les blocs épinglés se jugent contre la chaîne à l'heure.
+  `Tables.trips` réutilise `_tables`.
+- **Défaut commun aux deux moteurs, non corrigé** : quand une activité suit de près la fin d'un
+  lieu prévu, la chaîne part de la base en vigueur au début de l'activité (`_base(start)`). Son
+  trajet peut alors partir de cette base avant la fin du lieu prévu ; le trajet de retour
+  (`_base_changes`) est omis parce que l'intervalle de la chaîne couvre ce moment. Exemple : un
+  lieu prévu de 18:00 à 20:00, une activité à 20:30 à une heure de la résidence. Le validateur
+  refuse ce plan (« leaves home but the user is at friend »), qui n'est donc pas publié. Un cas
+  voisin : une activité au lieu prévu qui commence à son début exact, alors que le trajet
+  d'arrivée est omis. Sonde : `.analysis/refonte/s6/probes/s6d/boundary.py`. Corriger ce défaut
+  revient à décider d'où part ce trajet (lieu prévu ou résidence) dans `route_outings`, que les
+  deux moteurs partagent. La question reste ouverte.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 
