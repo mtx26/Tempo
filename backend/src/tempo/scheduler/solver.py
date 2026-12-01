@@ -81,7 +81,7 @@ from tempo.scheduler.model import (
     TravelNetwork,
     study_effort,
 )
-from tempo.timeutil import Interval, utc
+from tempo.timeutil import utc
 
 # --- objective weights ---------------------------------------------------------------------
 # Leaving work unplanned dominates every preference an item can accumulate (checked in
@@ -580,26 +580,16 @@ class _Builder:
                 cost += weight + max(1, weight // 240) * abs(start - previous)
         return cost
 
-    def _reserves(self, item: FlexibleActivity) -> tuple[int, int]:
-        """Travel reserved around an activity (minutes before, after); none with a network."""
-        if self.travel is not None:
-            return 0, 0
-        return (
-            math.ceil(item.travel_before.total_seconds() / 60),
-            math.ceil(item.travel_after.total_seconds() / 60),
-        )
-
     def _candidates(self, index: int, item: FlexibleActivity) -> tuple[int, list[int], list[int]]:
         """Duration, candidate starts (grid, windows) and their preference costs."""
         if index in self.candidates:
             return self.candidates[index]
         g = GRID_MINUTES
         duration = math.ceil(item.duration.total_seconds() / 60)
-        before, _ = self._reserves(item)
-        # With a network (no reserve around), the starts it cannot take in the constant busy
-        # time (the global no-overlap); the model without one is kept as it is.
+        # With a network, the starts it cannot take in the constant busy time (the global
+        # no-overlap); the model without one is kept as it is.
         busy = [] if self.travel is None else self._busy()
-        low = max(self.clock.ceil(item.earliest_start), self.h_start + before)
+        low = max(self.clock.ceil(item.earliest_start), self.h_start)
         high = self.clock.floor(item.latest_end) - duration
         windows = (
             None
@@ -636,8 +626,7 @@ class _Builder:
     def _add_activity(self, index: int, item: FlexibleActivity) -> None:
         model, g = self.model, GRID_MINUTES
         duration, starts, costs = self._candidates(index, item)
-        before, after = self._reserves(item)
-        low = max(self.clock.ceil(item.earliest_start), self.h_start + before)
+        low = max(self.clock.ceil(item.earliest_start), self.h_start)
         present = model.new_bool_var(f"a_present_{index}")
         self._place(self._placing(item, duration), 1 - present)
         if not starts:
@@ -654,12 +643,12 @@ class _Builder:
             model.add(paid == cost).only_enforce_if(present)
             model.add(paid == 0).only_enforce_if(~present)
             self._prefer(paid, max(costs))
-        reserved = model.new_optional_fixed_size_interval_var(
-            start_var - before, before + duration + after, present, f"a_res_{index}"
+        session = model.new_optional_fixed_size_interval_var(
+            start_var, duration, present, f"a_session_{index}"
         )
-        self.global_intervals.append(reserved)
-        self.own_intervals.append(reserved)
-        self.own_of[item.activity_id] = reserved
+        self.global_intervals.append(session)
+        self.own_intervals.append(session)
+        self.own_of[item.activity_id] = session
         days = [self._day_of(s) for s in starts]
         if item.previous_start is not None:
             hint = self.clock.floor(item.previous_start)
@@ -1603,12 +1592,7 @@ def solve(
             continue
         begins = clock.to_datetime(solver.value(act.start))
         ends = begins + item.duration
-        reserved = (
-            Interval(begins, ends)
-            if problem.travel is not None
-            else Interval(begins - item.travel_before, ends + item.travel_after)
-        )
-        placed.append(PlacedActivity(item.activity_id, begins, ends, reserved))
+        placed.append(PlacedActivity(item.activity_id, begins, ends))
         opens, closes = problem.hours_on(begins.date())
         if begins < datetime.combine(begins.date(), opens, tzinfo=problem.timezone) or ends > (
             datetime.combine(begins.date(), closes, tzinfo=problem.timezone)

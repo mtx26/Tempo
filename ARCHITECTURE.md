@@ -1032,42 +1032,35 @@ production) :
 flowchart TD
  TR[Changement, demande ou worker] --> LOCK[Verrou PostgreSQL de replanification]
  LOCK --> IN[Entrées : engagements, présence, règles, plan publié]
- IN --> FIX[Sorties des engagements fixes et épinglés : trajets MOTIS]
+ IN --> TAB[Tables de trajets : profils, sinon recherche MOTIS de la journée]
+ TAB --> FIX[Chaîne des engagements fixes et épinglés]
  FIX --> DISP{Élément du jour qui ne tient plus ?}
  DISP -->|Oui| ALT[Alternative calculée, proposée]
- DISP --> CP[UN modèle CP-SAT : étude + activités flexibles]
- CP --> ROUTE[Trajets réels du plan final]
- ROUTE --> CORR{Trajet réel incompatible ?}
- CORR -->|Oui, au plus 2 fois| CP
- CORR -->|Créneau prévu devenu infaisable| ALT
- ROUTE --> VALID{Validateur indépendant}
+ DISP --> CP[UN modèle CP-SAT : étude + activités flexibles + leurs trajets]
+ CP --> VALID{Validateur indépendant}
+ VALID -->|Activités en faute| CP
  VALID -->|Valide| PUB[Publication atomique + questions + propositions]
  VALID -->|Violations| REJ[Version rejetée, plan précédent conservé]
 ```
 
-Depuis l'étape 6d, `replan` appelle le planificateur à trajets intégrés (`planner.plan`,
-décrit plus bas) ; le pipeline qui suit est celui de l'ancien moteur, gardé pour les tests
-jusqu'à l'étape 6e. Pipeline (`planning/engine.py`, fonction pure) : engagements fixes (cours, examens,
-compétitions, activités fixes, verrouillées, en cours, et éléments du jour épinglés) → sorties
-du jour et présence (`route_outings`) → un seul solveur (`scheduler/solver.py`) pour l'étude
-et toutes les activités flexibles → trajets réels du plan final → corrections bornées →
-validateur indépendant (`scheduler/validate.py`) sur le plan final. Le solveur place les
-activités flexibles à partir de leurs horaires et contraintes. Le routage privilégie ensuite
-une alternative compatible avec les séances déjà placées. Les corrections s'appuient sur
-les liaisons en conflit et les réservations déjà corrigées sont actualisées à partir du
-nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
-protège le planning jusqu'à une nouvelle recherche. Les profils de trajet (§7) existent déjà
-pour les dates de l'horizon, mais ce pipeline route encore chaque trajet en direct ; le
-planificateur de l'étape 6 les lit (`reader`, `TravelProfile.trips`,
-`TravelProfile.reserve`). Domaine d'une lecture de profil :
+`replan` appelle le planificateur unique, à trajets intégrés (`planning/planner.py`, `plan`,
+fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son résultat
+(`PlanningInput`, `PlanningOutcome`) et les règles partagées : chaîne des trajets et présence
+(`route_outings`), conclusion, capacités et validation. Engagements fixes (cours, examens,
+compétitions, activités fixes, verrouillées, en cours, et éléments du jour épinglés) → chaîne
+des trajets lus dans les tables → un seul modèle (`scheduler/solver.py`) pour l'étude, toutes
+les activités flexibles et leurs trajets → validateur indépendant (`scheduler/validate.py`) sur
+le plan final. Quand un trajet reste indéterminé, un créneau bloqué par prudence protège le
+planning jusqu'à une nouvelle recherche. Les tables lisent les profils de trajet (§7,
+`TravelProfile.trips`). Domaine d'une lecture de profil :
 - `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
   transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
   pendant la recherche, et le profil a été cherché sans eux.
 - Il ne contient aucun temps réel : horaire théorique seulement.
 - Une fenêtre se limite à la journée du profil : départs de la journée locale, arrivées
   jusqu'au trajet maximal après minuit.
-- L'étape 6 route en direct toute requête hors de ce domaine : critère MOTIS, temps réel,
-  fenêtre à cheval sur deux jours, origine GPS ou paire sans profil.
+- Le planificateur route en direct ce qui sort de ce domaine : origine GPS ou paire sans
+  profil (une recherche de la journée, temps réel compris).
 
 Un changement du format stocké ou des paramètres de la recherche des profils (fenêtre, mode
 théorique, critères transmis à MOTIS) impose de vider `travel_profile` dans la migration qui
@@ -1218,16 +1211,15 @@ bloqué prudemment (au plus le trajet maximal), plan `partial`, recalcul automat
 15 min ; solveur sans réponse ou violation ⇒ l'ancien plan reste actif. Une panne technique ne
 détruit jamais le dernier plan valide.
 
-**Planificateur à trajets intégrés** (`planning/planner.py`, `plan`, étape 6 de la refonte E) :
-même entrée et même résultat que `run_planning`, qu'il remplacera dans `replan` (étape 6d) ; il
-tourne aujourd'hui à côté (tests sur les deux moteurs, banc de rejeu).
+**Planificateur à trajets intégrés** (`planning/planner.py`, `plan`, étape 6 de la refonte E,
+seul planificateur depuis l'étape 6e) :
 - Tables de trajets : pour chaque paire de lieux et date lue, le profil (`PlanningInput.profiles`,
   sauf paire d'un trajet publié compromis), sinon une recherche directe de la journée (temps
   réel, accès compris) ; depuis la position GPS, une recherche jusqu'à l'horizon du contrôle de
   départ. Chaque table est lue ou cherchée une fois ; une fenêtre à cheval sur minuit lit les
   tables des deux jours. Le choix y est celui du routage (départ au plus tard arrivant à temps,
   arrivée au plus tôt pour un retour, préférences de transport).
-- Une seule implémentation d'un trajet (`_Legs`, contrat de `plan_day_travel`) lit ces tables :
+- Une seule implémentation d'un trajet (`_Legs`, contrat `engine.Legs`) lit ces tables :
   la chaîne fixe (`route_outings` sur les engagements, à l'heure et avec la tolérance) et les
   trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
   `first_origin`). Après un engagement de lieu inconnu, l'activité suivante est placée sans
@@ -2675,6 +2667,42 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   Pas de banc : le modèle ne fait que perdre des contraintes. Suite complète avec le contrat
   Home Assistant (`home`) : 1025 réussis, 28 ignorés, 2 échecs attendus (étape 6) ;
   `lint-imports` : 6 contrats respectés.
+
+### Refonte E, étape 6e : suppression de l'ancien moteur (01/12/2026)
+
+- Un seul planificateur : `planner.plan`. Retirés : `engine.run_planning` (boucle de
+  corrections, retours provisoires, bloc remplaçant, re-routage), `_uncovered_travel`,
+  `_travel_clashes`, `MAX_CORRECTIONS` ; dans `transport/travel.py`, `plan_day_travel`,
+  `_outbound`, `_return_trip`, `_trip`, `_Rules`, `Previous` ; `itinerary.CachedRouting` ;
+  `service._previous_travel` et `PlanningInput.previous_travel` ; `FlexibleActivity.travel_before`
+  et `travel_after`, `PlacedActivity.reserved` (la réserve autour d'une activité ne servait
+  qu'à l'ancien moteur) ; l'option `--engine` du banc de rejeu. `route_outings` ne reçoit plus
+  le routage : les trajets viennent toujours de `planner._Legs` (`engine.Legs`), qui rend un
+  `TravelPlan` (gardé : contrat entre la chaîne et `_Legs`). `travel.class_trip` (classement
+  partagé), `TravelStatus` et ses textes de panne (`stale`, `unconfirmed`) restent : une étape
+  suivante les traite. `engine.py` garde les entrées, le résultat et les règles partagées
+  (chaîne, conclusion, capacités, validation) ; sa fusion avec `planner.py` (plus de
+  2 300 lignes) n'apporterait aucune simplification.
+- Le retour arrière vers l'ancien moteur prévu en 6d (« rétablir l'appel ») n'a plus d'objet.
+- Budget à une seule source : `PlanningInput.solver_seconds` (par défaut
+  `WORKER_SOLVER_SECONDS`) ; `replan` ne le remplace que si l'appelant en donne un.
+- `Tables._tables` lit chaque jour de la fenêtre au lieu de la tronquer à deux : une fenêtre
+  ne dépasse jamais 24 h (trajet maximal, retour avant un arrêt du même jour, six heures sans
+  arrêt), donc deux jours au plus ; aucun effet observable.
+- Tests : le paramétrage par moteur (`planners`, marqueur `step6`) est retiré, chaque
+  assertion du nouveau moteur est gardée. Les tests de `plan_day_travel` (`test_travel`,
+  `test_alerts`, `test_transport_regressions`, `test_motis_live`) passent par `_Legs` sur les
+  tables (`tests.test_travel.day_travel`). Supprimés, leur comportement n'existant plus :
+  itinéraire publié gardé pendant une panne (`stale`), cache `CachedRouting` (la lecture
+  unique des tables est couverte par `test_planner`), retour par une alternative évitant
+  l'étude hors tolérance de cours, et, à la demande de l'utilisateur (étape suivante),
+  les tests d'épinglage et de propositions de déplacement du moteur. Le test de recalcul de 6d
+  compare deux calculs du planificateur.
+- Mesures `metrics` (`s6e-avant` d9bd54d, `s6e-apres`) : planning/ 4 386 → 4 087 SLOC,
+  scheduler/ 1 889 → 1 872, transport/ 2 860 → 2 598 ; fonctions 790 → 778 ; complexité
+  cognitive totale 4 260 → 4 136 ; contrats d'import 6/6.
+- Écart consigné : le MOTIS local (`tempo-motis-brussels`, port 18080) ne répond pas ;
+  `test_motis_live` n'a pas été lancé.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

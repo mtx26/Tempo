@@ -96,8 +96,6 @@ WORKER_SOLVER_SECONDS = 30.0
 """Time limit of a calculation by the worker (initial value, adjusted on measurement)."""
 CONVERSATION_SOLVER_SECONDS = 20.0
 """Time limit of a calculation asked in the conversation (``plan_now``, simulation)."""
-MAX_CORRECTIONS = 2
-"""Re-placements with the real travel of the final plan (bounded)."""
 
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
 # (tests/test_scheduler.py), so a preference never makes something unplanned.

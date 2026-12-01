@@ -9,12 +9,13 @@ re-run by the worker:
    a stop (``route_outings``). The same chain gives the user's presence.
 2. Pinned items (the current day's existing placements, which only move with the user's
    approval) that no longer fit are displaced: an alternative is computed and proposed.
-3. ONE CP-SAT model places study blocks and flexible activities together (no category first).
-4. The journeys of the final plan are routed; a flexible activity whose real journey does not
-   fit is re-placed with the real travel (at most ``MAX_CORRECTIONS`` times), or, when it was
-   already planned there, displaced and proposed to the user.
-5. The independent validator checks the WHOLE final plan; with violations nothing is
+3. ONE CP-SAT model places study blocks, flexible activities and their journeys together
+   (``planner.plan``, the single planner).
+4. The independent validator checks the WHOLE final plan; with violations nothing is
    published (``status = invalid``).
+
+This module holds the input and outcome of a calculation and the rules shared with the
+planner: the chain of journeys (``route_outings``), the conclusion and the validation.
 
 Status: ``complete`` only when all work and activities are placed, every mandatory journey is
 confirmed by MOTIS and nothing waits for the user; ``partial`` when something is missing,
@@ -36,12 +37,10 @@ from tempo.const import (
     ARRIVED_RADIUS_M,
     BUFFER,
     DEPARTURE_LOOKAHEAD,
-    MAX_CORRECTIONS,
     MAX_JOURNEY,
     WORKER_SOLVER_SECONDS,
 )
 from tempo.scheduler.model import (
-    ClassSlot,
     FlexibleActivity,
     PlacedActivity,
     PlannedBlock,
@@ -54,7 +53,6 @@ from tempo.scheduler.model import (
     TrainingPreferences,
     study_effort,
 )
-from tempo.scheduler.solver import solve
 from tempo.scheduler.validate import (
     Leg,
     Occupied,
@@ -66,14 +64,10 @@ from tempo.scheduler.validate import (
     validate_schedule,
 )
 from tempo.timeutil import Interval, end_of_day, subtract, utc
-from tempo.transport.access import AccessRouting, Routing
+from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import (
-    CachedRouting,
-    Objective,
     TransportPreferences,
     TravelProfile,
-    TripQuery,
-    find_trips,
 )
 from tempo.transport.location import (
     Alternation,
@@ -84,19 +78,16 @@ from tempo.transport.location import (
     last_change,
 )
 from tempo.transport.places import Place
-from tempo.transport.routing import RoutingUnavailableError
 from tempo.transport.travel import (
     Issue,
-    Previous,
     TravelBlock,
     TravelPlan,
     TravelStatus,
-    plan_day_travel,
 )
 
 type Legs = Callable[..., TravelPlan]
-"""What gives the journeys of one part of the chain (``plan_day_travel``'s signature): MOTIS
-through ``travel`` for ``run_planning``, the journeys the model chose for ``planner.plan``."""
+"""What gives the journeys of one part of the chain (``planner._Legs``: the travel tables, or
+the journeys the model chose)."""
 
 
 class CommitmentKind(StrEnum):
@@ -211,9 +202,6 @@ class PlanningInput:
     class_tolerance: timedelta = timedelta(0)
     """The user may arrive this late at a class and leave it this early (never an exam)."""
     max_journey: timedelta = MAX_JOURNEY
-    previous_travel: Previous | None = None
-    """Itineraries of the published plan by anchor, reused (not revalidated) during a routing
-    outage."""
     solver_seconds: float = WORKER_SOLVER_SECONDS
     expired_strict_tasks: dict[str, int] = field(default_factory=dict)
     """Task sessions whose strict deadline already passed with work left: task -> minutes."""
@@ -508,10 +496,9 @@ def first_origin(
 def route_outings(
     events: list[LocatedEvent],
     data: PlanningInput,
-    routing: Routing,
     *,
     avoid: tuple[Interval, ...] = (),
-    legs: Legs = plan_day_travel,
+    legs: Legs,
 ) -> Outings:
     """Route the chronological chain of located events.
 
@@ -572,13 +559,11 @@ def route_outings(
         end_place, return_by, anchor = (None, None, "") if stop is None else stop
         plan = legs(
             outing,
-            routing,
             buffer=data.buffer,
             start_place=start_place,
             end_place=end_place,
             return_by=return_by,
             max_journey=data.max_journey,
-            previous=data.previous_travel,
             avoid=avoid,
             earliest_departure=depart_after,
             preferences=data.transport_preferences,
@@ -621,7 +606,7 @@ def route_outings(
     if chain:
         last = max(chain, key=lambda e: utc(e.end))
         route(chain, start_base, start_known, depart_after, leaving(data, last, None))
-    _base_changes(data, routing, spans, out, legs)
+    _base_changes(data, spans, out, legs)
     _presence_questions(data, events, out)
     residences = {p.id for p in data.alternation.residences}
     out.away += [Interval(s.start, s.end) for s in data.stays if s.place.id not in residences]
@@ -696,10 +681,9 @@ def _presence_questions(data: PlanningInput, events: list[LocatedEvent], out: Ou
 
 def _base_changes(
     data: PlanningInput,
-    routing: Routing,
     spans: list[Interval],
     out: Outings,
-    legs: Legs = plan_day_travel,
+    legs: Legs,
 ) -> None:
     """Journeys of a change of base outside the chain, from the declared base (no return is
     invented): going to a planned location at its start (arriving by then), coming back at its
@@ -734,11 +718,9 @@ def _base_changes(
             target = LocatedEvent(moment, moment + timedelta(minutes=1), after, "", title)
             plan = legs(
                 [target],
-                routing,
                 buffer=timedelta(0),
                 start_place=before,
                 max_journey=data.max_journey,
-                previous=data.previous_travel,
                 preferences=data.transport_preferences,
                 anchor=anchor,
             )
@@ -746,10 +728,8 @@ def _base_changes(
             leave = LocatedEvent(moment - timedelta(minutes=1), moment, before, "", title)
             plan = legs(
                 [leave],
-                routing,
                 end_place=after,
                 max_journey=data.max_journey,
-                previous=data.previous_travel,
                 preferences=data.transport_preferences,
                 anchor=anchor,
             )
@@ -909,12 +889,11 @@ def _flexible(
     request: ActivityRequest,
     outings: Outings,
     *,
-    travel: tuple[timedelta, timedelta] = (timedelta(0), timedelta(0)),
     deadline: bool,
 ) -> FlexibleActivity:
     """The activity as the solver places it: its windows less the unavailability, the periods
-    away (a training at the residence) or uncertain; never after its deadline; ``travel``
-    reserved before and after it; ``deadline``: its full placement weight."""
+    away (a training at the residence) or uncertain; never after its deadline; ``deadline``:
+    its full placement weight."""
     blocked = list(request.blocked)
     windows = list(request.allowed or (Interval(request.earliest_start, request.latest_end),))
     removed = blocked + (outings.away if request.at_home else outings.uncertain)
@@ -930,8 +909,6 @@ def _flexible(
         latest_end=latest if utc(latest) > utc(request.earliest_start) else request.latest_end,
         preferred_start=request.preferred_start,
         previous_start=request.previous_start,
-        travel_before=travel[0],
-        travel_after=travel[1],
         preferred_day=request.preferred_day,
         sequence_group=request.sequence_group,
         sequence_index=request.sequence_index,
@@ -943,212 +920,13 @@ def _flexible(
     )
 
 
-def run_planning(data: PlanningInput, routing: Routing) -> PlanningOutcome:
-    routing = (
-        replace(routing, inner=CachedRouting(routing.inner))
-        if isinstance(routing, AccessRouting)
-        else CachedRouting(routing)
-    )
-    tz, now = data.timezone, utc(data.now)
-    horizon = Interval(now, utc(data.horizon_end))
-    fixed = _current(data)
-    issues, questions, due = _unknown_places(fixed)
-    conflicts = find_conflicts(fixed, data.fixed_blocks, data.now)
-    by_id = {r.activity_id: r for r in data.activities}
-
-    def events_of(items: list[Commitment]) -> list[LocatedEvent]:
-        return _events(data, items)
-
-    # 1-2. Fixed outings; pinned items that no longer fit are displaced (approval needed).
-    fixed, displaced, outings = _settle(
-        fixed, lambda items: route_outings(events_of(items), data, routing)
-    )
-    fixed_busy = [Interval(c.start, c.end) for c in fixed]
-    # A return whose journey is unknown before the activities are placed is provisional:
-    # the final routing decides it (and re-plans around it when it touches something).
-    provisional = [
-        b for b in outings.travel if not (b.returning and b.status is TravelStatus.UNKNOWN)
-    ]
-    initial_busy = fixed_busy + _busy(provisional) + outings.uncertain + list(data.reserved)
-    base_busy = initial_busy
-    kept_blocks, displaced_blocks = _pinned_blocks(data, base_busy)
-    requests = _requests(data, fixed, displaced)
-    corrections: dict[str, tuple[timedelta, timedelta]] = {}
-    itinerary_moves: set[str] = set()
-    sun = _daylight(data.alternation.residences[0])
-    classes = [ClassSlot(c.start, c.end, c.title) for c in fixed if c.kind in UNIVERSITY]
-
-    def flexible(request: ActivityRequest) -> FlexibleActivity:
-        c_before, after = corrections.get(request.activity_id, (timedelta(0), timedelta(0)))
-        return _flexible(
-            request,
-            outings,
-            travel=(c_before, after),
-            deadline=request.deadline is not None,
-        )
-
-    # Displaced blocks keep their effort in the solve: the block found for it is the
-    # alternative proposed to the user (removed from the published plan below).
-    demands = list(data.demands)
-
-    attempt = 0
-    while True:
-        problem = PlanningProblem(
-            horizon=horizon,
-            timezone=tz,
-            availability=_study_windows(data),
-            busy=base_busy,
-            demands=demands,
-            activities=[flexible(r) for r in requests],
-            fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now] + kept_blocks,
-            preferences=data.preferences,
-            previous_blocks=[b for b in data.previous_blocks if utc(b.start) >= now],
-            training=data.training_preferences,
-            temporary=data.temporary,
-            activity_hours=data.activity_hours,
-            classes=classes,
-            sun=sun,
-        )
-        result = solve(
-            problem,
-            time_limit_seconds=data.solver_seconds if attempt == 0 else data.solver_seconds / 2,
-        )
-        if result.status is PlanStatus.NO_SOLUTION:
-            issues.append(
-                Issue(
-                    "no_answer",
-                    "",
-                    f"no answer within the solver time limit ({result.solver_status}): "
-                    "inconclusive, not a proof of impossibility; the previous plan is kept",
-                )
-            )
-            return PlanningOutcome(
-                OutcomeStatus.NO_SOLUTION,
-                None,
-                issues=issues,
-                conflicts=conflicts,
-                questions=questions + outings.questions,
-                question_due={**due, **outings.question_due},
-            )
-        # 4. Final journeys with the placed activities, then real-travel corrections.
-        placed = {p.activity_id: p for p in result.activities}
-        flexible_events = [
-            event
-            for p in result.activities
-            if (event := activity_event(data, by_id[p.activity_id], p.start)) is not None
-        ]
-        final = route_outings(
-            events_of(fixed) + flexible_events,
-            data,
-            routing,
-            avoid=tuple(b.interval for b in result.blocks),
-        )
-        clashes = _travel_clashes(
-            result, final, [_presence(c, data.class_tolerance) for c in fixed]
-        )
-        extra = _uncovered_travel(result, final, initial_busy)
-        if (not clashes and not extra) or attempt >= MAX_CORRECTIONS:
-            break
-        attempt += 1
-        base_busy = initial_busy + extra
-        # Refresh corrections from the actual routes of this placement. A solved conflict
-        # keeps its new reservation while the next pass fixes another activity.
-        recheck = (corrections.keys() | set(clashes)) & placed.keys()
-        corrections = {}
-        for activity_id in recheck:
-            spot = placed[activity_id]
-            request = by_id[activity_id]
-            if (
-                activity_id in clashes
-                and request.previous_start is not None
-                and utc(request.previous_start) == utc(spot.start)
-            ):
-                itinerary_moves.add(activity_id)  # its planned slot no longer works
-            own = [b for b in final.travel if f"activity:{activity_id}" in b.serves]
-            before = max(
-                [utc(spot.start) - utc(b.start) for b in own if utc(b.end) <= utc(spot.start)],
-                default=timedelta(0),
-            )
-            for trip in own:
-                if trip.status is not TravelStatus.IMPOSSIBLE or utc(trip.end) > utc(spot.start):
-                    continue
-                earliest = utc(trip.start)
-                latest = utc(request.latest_end) - request.duration - data.buffer
-                if latest <= earliest:
-                    continue
-                try:
-                    feasible = find_trips(
-                        routing,
-                        TripQuery(
-                            trip.origin.coordinates,
-                            trip.destination.coordinates,
-                            depart_after=earliest,
-                            arrive_before=latest,
-                            objective=Objective.EARLIEST_ARRIVAL,
-                        ),
-                    ).best
-                except RoutingUnavailableError:
-                    continue
-                if feasible is not None:
-                    before = max(before, utc(feasible.arrival) - earliest + data.buffer)
-            after = max(
-                [
-                    b.journey.duration if b.journey is not None else utc(b.end) - utc(b.start)
-                    for b in own
-                    if utc(b.start) >= utc(spot.end)
-                ],
-                default=timedelta(0),
-            )
-            corrections[activity_id] = (before, after)
-    # Unresolved clashes after the bounded corrections: left unplaced, reported.
-    for activity_id in clashes:
-        own = [b for b in final.travel if f"activity:{activity_id}" in b.serves]
-        detail = (
-            "routage indéterminé"
-            if any(b.status in (TravelStatus.UNKNOWN, TravelStatus.STALE) for b in own)
-            else "aucun créneau compatible trouvé après les recherches effectuées"
-        )
-        title = by_id[activity_id].title
-        issues.append(Issue("travel_clash", title, f"« {title} » : {detail} ; séance non placée"))
-    clashing = set(clashes)
-
-    def reroute(kept: set[str], placed: PlanResult) -> Outings:
-        return route_outings(
-            events_of(fixed)
-            + [e for e in flexible_events if e.ref.removeprefix("activity:") in kept],
-            data,
-            routing,
-            avoid=tuple(b.interval for b in placed.blocks),
-        )
-
-    return _conclude(
-        data,
-        problem,
-        result,
-        fixed,
-        by_id,
-        final,
-        reroute,
-        issues=issues,
-        questions=questions,
-        due=due,
-        conflicts=conflicts,
-        displaced=displaced,
-        moves=itinerary_moves,
-        removed=clashing,
-        displaced_blocks=displaced_blocks,
-        kept_blocks=kept_blocks,
-    )
-
-
 def _conclude(
     data: PlanningInput,
     problem: PlanningProblem,
     result: PlanResult,
     fixed: list[Commitment],
     by_id: dict[str, ActivityRequest],
-    final: Outings | None,
-    reroute: Callable[[set[str], PlanResult], Outings],
+    route: Callable[[set[str], PlanResult], Outings],
     *,
     issues: list[Issue],
     questions: list[str],
@@ -1159,16 +937,15 @@ def _conclude(
     removed: set[str],
     displaced_blocks: list[PlannedBlock],
     kept_blocks: list[PlannedBlock],
-    fixed_travel: list[Interval] | None = None,
-    waiting: set[str] | None = None,
+    fixed_travel: list[Interval],
+    waiting: set[str],
 ) -> PlanningOutcome:
-    """The outcome of a solved plan (both planners): the ``removed`` activities left unplaced,
-    the alternatives of the displaced items and of the ``moves`` (planned slots the itinerary
-    no longer allows) waiting for approval, the published plan (``final``) routed again
-    without them or when not given (``reroute``: the kept activities, the plan), then the
-    diagnostics, the independent validation of the final plan and the status.
-    ``fixed_travel``: the journeys of the fixed chain when they are not in the problem's busy
-    time (the capacity of a deadline);
+    """The outcome of a solved plan: the ``removed`` activities left unplaced, the alternatives
+    of the displaced items and of the ``moves`` (planned slots the itinerary no longer allows)
+    waiting for approval, the journeys of the published plan (``route``: the kept activities,
+    the plan), then the diagnostics, the independent validation of the final plan and the
+    status. ``fixed_travel``: the journeys of the fixed chain, not in the problem's busy time
+    (the capacity of a deadline);
     ``waiting``: the refs of the sessions waiting for approval published at their current slot,
     whose journeys keep their status without making the plan partial."""
     pending: list[PendingMove] = []
@@ -1236,8 +1013,7 @@ def _conclude(
         # Work held for a pending proposal is not in the published plan: not complete.
         status=PlanStatus.PARTIAL if pending else result.status,
     )
-    if final is None or pending or removed:  # the published plan routes only what is placed
-        final = reroute({p.activity_id for p in activities}, result)
+    final = route({p.activity_id for p in activities}, result)  # only what is placed
 
     outcome = PlanningOutcome(
         status=OutcomeStatus.COMPLETE,
@@ -1271,13 +1047,13 @@ def _conclude(
             )
         )
     _task_sessions(data, outcome)
-    _deadline_capacity(data, problem, outcome, fixed_travel or [])
+    _deadline_capacity(data, problem, outcome, fixed_travel)
     _study_capacity(problem, outcome)
     outcome.violations = _validate(data, problem, result, fixed, final, by_id)
     outcome.unconfirmed_journeys = sum(
         1
         for b in final.travel
-        if b.status is not TravelStatus.ROUTED and (waiting or set()).isdisjoint(b.serves)
+        if b.status is not TravelStatus.ROUTED and waiting.isdisjoint(b.serves)
     )
     if outcome.violations:
         outcome.status = OutcomeStatus.INVALID
@@ -1292,62 +1068,6 @@ def _conclude(
     elif outcome.pending:
         outcome.status = OutcomeStatus.PENDING_APPROVAL
     return outcome
-
-
-def _uncovered_travel(result: PlanResult, final: Outings, busy: list[Interval]) -> list[Interval]:
-    """Final journeys to reserve at their actual times in the next solve. The placed
-    activities' own journeys are handled by corrections, except for study on a return."""
-    served = {f"activity:{p.activity_id}" for p in result.activities}
-    study = [b.interval for b in result.blocks]
-    placed = study + [a.reserved for a in result.activities]
-    found: list[Interval] = []
-    for block in final.travel:
-        own = not served.isdisjoint(block.serves)
-        outbound = block.returning or (block.serves and block.serves[-1] not in served)
-        if utc(block.end) <= utc(block.start) or (
-            own and (not outbound or not block.status.feasible)
-        ):
-            continue
-        span = Interval(block.start, block.end)
-        occupied = study if own else placed
-        if any(span.overlaps(p) for p in occupied) and not any(b.contains(span) for b in busy):
-            found.append(span)
-    return found
-
-
-def _travel_clashes(
-    result: PlanResult,
-    final: Outings,
-    attended: list[LocatedEvent],
-) -> list[str]:
-    """Placed activities whose REAL journeys (final plan) are infeasible or overlap
-    something: commitments, uncertain periods, study blocks or other activities."""
-    clashes: list[str] = []
-    # Journeys reach commitments at the attended times (class tolerance included).
-    taken = [Interval(e.start, e.end) for e in attended] + final.uncertain
-    study = [b.interval for b in result.blocks]
-    sessions = {p.activity_id: Interval(p.start, p.end) for p in result.activities}
-    for activity_id, span in sessions.items():
-        ref = f"activity:{activity_id}"
-        own = [b for b in final.travel if ref in b.serves]
-        occupied = taken + [s for a, s in sessions.items() if a != activity_id]
-        other_trips = [
-            Interval(b.start, b.end)
-            for b in final.travel
-            if ref not in b.serves and utc(b.end) > utc(b.start)
-        ]
-        if (
-            any(not b.status.feasible for b in own)
-            or any(
-                Interval(b.start, b.end).overlaps(x)
-                for b in own
-                if utc(b.end) > utc(b.start)
-                for x in (occupied if utc(b.start) >= utc(span.end) else occupied + study)
-            )
-            or any(span.overlaps(x) for x in [*other_trips, *final.uncertain])
-        ):
-            clashes.append(activity_id)
-    return clashes
 
 
 def _validate(
@@ -1482,7 +1202,11 @@ def _study_capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
     """Study time of the horizon, computed, never asked: free once commitments, activities and
     journeys are placed, what the plan uses of it, and its weekly average."""
     start, end = problem.horizon.start, problem.horizon.end
-    taken = problem.busy + [a.reserved for a in outcome.activities] + _busy(outcome.travel)
+    taken = (
+        problem.busy
+        + [Interval(a.start, a.end) for a in outcome.activities]
+        + _busy(outcome.travel)
+    )
     free = free_minutes(problem.availability, taken, end, start)
     blocks = [] if outcome.result is None else outcome.result.blocks
     planned = sum(
@@ -1506,7 +1230,7 @@ def _deadline_capacity(
 ) -> None:
     by_task = {d.task_id: d for d in data.demands}
     fixed = problem.busy + fixed_travel + [b.interval for b in problem.fixed_blocks]
-    taken = fixed + [a.reserved for a in outcome.activities] + _busy(outcome.travel)
+    taken = fixed + [Interval(a.start, a.end) for a in outcome.activities] + _busy(outcome.travel)
     for task_id in outcome.deadline_misses:
         demand = by_task.get(task_id)
         if demand is None or demand.target is None:

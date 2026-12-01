@@ -55,7 +55,6 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "integration: requires external services (PostgreSQL, MOTIS); skipped when unavailable",
-    "step6: target of step 6 of the refonte, expected to fail with the current planner",
 ]
 
 [tool.ruff]

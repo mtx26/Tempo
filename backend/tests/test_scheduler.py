@@ -316,17 +316,11 @@ def test_moving_is_cheaper_further_in_time() -> None:
 # --- flexible activities ---
 
 
-def test_activity_uses_its_preferred_time_with_travel_reserved() -> None:
-    item = training(
-        preferred_start=at(8, 18),
-        travel_before=timedelta(minutes=40),
-        travel_after=timedelta(minutes=30),
-        training=False,
-    )
+def test_activity_uses_its_preferred_time() -> None:
+    item = training(preferred_start=at(8, 18), training=False)
     result = run(problem(activities=[item]))
     (placed,) = result.activities
-    assert placed.start == at(8, 18)
-    assert placed.reserved == Interval(at(8, 17, 20), at(8, 19, 30))
+    assert (placed.start, placed.end) == (at(8, 18), at(8, 18) + item.duration)
 
 
 def test_activity_without_room_is_unplaced_not_forced() -> None:

@@ -118,7 +118,7 @@ def test_block_after_a_soft_deadline_is_detected() -> None:
 
 
 def test_block_overlapping_a_placed_activity_is_detected() -> None:
-    activity = PlacedActivity("t", at(10), at(11), Interval(at(9, 30), at(11, 30)))
+    activity = PlacedActivity("t", at(10), at(11, 30))
     result = PlanResult(PlanStatus.PARTIAL, [block(at(11), at(12))], activities=[activity])
     assert any("busy" in v for v in validate_plan(make_problem(), result))
 

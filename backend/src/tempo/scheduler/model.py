@@ -152,8 +152,6 @@ class FlexibleActivity:
     preferred_start: datetime | None = None
     previous_start: datetime | None = None
     """Start in the published plan (stability)."""
-    travel_before: timedelta = timedelta(0)
-    travel_after: timedelta = timedelta(0)
     preferred_day: date | None = None
     """Coach's suggested day: a soft preference, never a constraint."""
     sequence_group: str | None = None
@@ -187,8 +185,6 @@ class PlacedActivity:
     activity_id: str
     start: datetime
     end: datetime
-    reserved: Interval
-    """Session plus travel before/after: what nothing else may overlap."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,7 +1,6 @@
-"""The planner with the journeys inside the single CP-SAT model (ARCHITECTURE.md §8, refonte E
-step 6). ``plan`` takes the input of ``engine.run_planning`` and gives the same outcome;
-``planning.service.replan`` calls it since step 6d (``run_planning`` stays for the tests until
-step 6e).
+"""The planner, with the journeys inside the single CP-SAT model (ARCHITECTURE.md §8): ``plan``
+takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
+(``planning.service.replan``).
 
 1. Travel tables (``Tables``): for each pair of places and local date the calculation reads,
    the stored travel profile (``PlanningInput.profiles``), else one direct search of that day
@@ -350,12 +349,10 @@ class Tables:
         self, origin: Place, destination: Place, first: datetime, last: datetime
     ) -> list[_Day | None]:
         """The tables of the departures from ``first`` to ``last``: one day, or two across
-        midnight."""
+        midnight (a window never reaches 24 h: the journey limit, or a stop the same day)."""
         day = self._day_of(origin, first)
         days = (self._day_of(origin, last) - day).days
-        return [
-            self.day(origin, destination, day + timedelta(days=n)) for n in range(min(days, 1) + 1)
-        ]
+        return [self.day(origin, destination, day + timedelta(days=n)) for n in range(days + 1)]
 
     def latest(self, origin: Place, destination: Place, deadline: datetime) -> Journey | None:
         key = (origin.id, destination.id, deadline)
@@ -424,8 +421,8 @@ def _key(block: TravelBlock) -> LegKey:
 
 
 class _Legs:
-    """The journeys of one part of the chain read from the travel tables (``engine.Legs``, the
-    contract of ``travel.plan_day_travel``): the planner's single implementation of a journey.
+    """The journeys of one part of the chain read from the travel tables (``engine.Legs``): the
+    planner's single implementation of a journey.
     With ``chosen`` (publication) a journey the model reserved is taken as it is
     (``_publish``)."""
 
@@ -534,21 +531,20 @@ class _Legs:
     def __call__(
         self,
         events: Iterable[LocatedEvent],
-        routing: Routing,
         *,
         buffer: timedelta = BUFFER,
         start_place: Place | None = None,
         end_place: Place | None = None,
         return_by: datetime | None = None,
         max_journey: timedelta = MAX_JOURNEY,
-        previous: object = None,
         avoid: tuple[Interval, ...] = (),
         earliest_departure: datetime | None = None,
         preferences: TransportPreferences | None = None,
         anchor: str = "",
     ) -> TravelPlan:
-        """``travel.plan_day_travel``'s contract (``routing`` and ``previous`` unused: the
-        tables are read, nothing published before is kept)."""
+        """The journeys of one part of the chain (``engine.Legs``): from ``start_place`` through
+        ``events`` to ``end_place``, by ``return_by``; read in the tables, nothing published
+        before is kept."""
         plan = TravelPlan()
         ordered = sorted((e for e in events if e.place is not None), key=lambda e: utc(e.start))
         if not ordered:
@@ -1127,8 +1123,6 @@ def _circuit(
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     """Plan with the journeys inside the model (module docstring)."""
     began = clock.perf_counter()
-    # The itinerary of the published plan is no fallback here: the stored timetable is.
-    data = replace(data, previous_travel=None)
     tz, now = data.timezone, utc(data.now)
     tables = Tables(data, routing, failure=_probe(routing))
     legs = _Legs(data, tables)
@@ -1140,7 +1134,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
 
     def chain(items: list[Commitment], *, tolerance: bool = True) -> Outings:
         events = _events(data if tolerance else on_time, items)
-        return route_outings(events, data, routing, legs=legs)
+        return route_outings(events, data, legs=legs)
 
     fixed, displaced, _ = _settle(fixed, chain)
     requests = _requests(data, fixed, displaced)
@@ -1158,8 +1152,8 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         circuit = _circuit(data, legs, fixed + pending, requests, chain, waiting)
     items, outings, network = circuit.items, circuit.outings, circuit.network
     held = outings.uncertain + list(data.reserved)
-    # The same pinned blocks as ``run_planning``, against the chain on time (the class
-    # tolerance is the model's decision; an unknown way back is not yet decided).
+    # The pinned blocks, against the chain on time (the class tolerance is the model's
+    # decision; an unknown way back is not yet decided).
     kept_blocks, displaced_blocks = _pinned_blocks(
         data,
         [Interval(c.start, c.end) for c in items]
@@ -1222,7 +1216,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         avoid = tuple(b.interval for b in final.blocks) + tuple(
             Interval(p.start, p.end) for p in placed
         )
-        return route_outings(events, data, routing, avoid=avoid, legs=_Legs(data, tables, chosen))
+        return route_outings(events, data, avoid=avoid, legs=_Legs(data, tables, chosen))
 
     def conclude(placed: PlanResult, removed: set[str], moved: set[str]) -> PlanningOutcome:
         reported = [*issues]
@@ -1240,7 +1234,6 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             placed,
             items,
             by_id,
-            None,
             publish,
             issues=reported,
             questions=[*questions],

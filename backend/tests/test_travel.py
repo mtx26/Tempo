@@ -1,15 +1,19 @@
-"""Mandatory travel of an outing (base -> commitments -> base)."""
+"""Mandatory travel of an outing (base -> commitments -> base), as the planner publishes it
+(``planner._Legs`` on the travel tables)."""
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
 
 from tempo.const import JOURNEY_ALTERNATIVES
+from tempo.planning.engine import PlanningInput
+from tempo.planning.planner import Tables, _Legs, _probe
 from tempo.timeutil import Interval
-from tempo.transport.itinerary import CachedRouting
-from tempo.transport.location import LocatedEvent
+from tempo.transport.location import Alternation, LocatedEvent
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
-from tempo.transport.travel import TravelStatus, plan_day_travel
+from tempo.transport.travel import TravelPlan, TravelStatus
 
 HOME = Place("home", "Kot", Coordinates(50.668, 4.612))
 CAMPUS = Place("campus", "Campus", Coordinates(50.669, 4.615))
@@ -21,9 +25,31 @@ def at(hour: int, minute: int = 0) -> datetime:
     return datetime(2026, 12, 1, hour, minute, tzinfo=UTC)
 
 
+def day_travel(events: list[LocatedEvent], routing: Any, **options: Any) -> TravelPlan:
+    """The journeys of ``events`` (``start_place``, ``end_place``, ``return_by``, ``buffer``,
+    ``max_journey``, ``avoid``) as the planner publishes them, the model having kept the
+    routing's own choice: its single implementation of a journey (``planner._Legs``) on the
+    travel tables of ``routing`` read in one calculation."""
+    tz = ZoneInfo("Europe/Brussels")
+    data = PlanningInput(
+        now=datetime(2026, 11, 30, tzinfo=UTC),
+        horizon_end=datetime(2026, 12, 3, tzinfo=UTC),
+        timezone=tz,
+        alternation=Alternation(
+            (Place("base", "Base", Coordinates(50.0, 4.0)),), date(2026, 11, 30), 7, tz, switches={}
+        ),
+        commitments=[],
+        activities=[],
+        availability=[],
+        demands=[],
+    )
+    return _Legs(data, Tables(data, routing, failure=_probe(routing)), {})(events, **options)
+
+
 @dataclass
 class FakeRouting:
-    """Deterministic provider: door-to-door minutes per place pair, departures every 15 min."""
+    """Deterministic provider: door-to-door minutes per place pair, departures every 15 min
+    (every one of the window asked)."""
 
     minutes: dict[tuple[str, str], int]
     fail: bool = False
@@ -41,14 +67,18 @@ class FakeRouting:
         if self.fail:
             raise RoutingUnavailableError("down")
         duration = timedelta(minutes=self.minutes[(self._id(origin), self._id(destination))])
-        if arrive_by:
-            arrival = time - timedelta(minutes=time.minute % 15)
-            departure = arrival - duration
-        else:
-            departure = time + timedelta(minutes=-time.minute % 15)
-            arrival = departure + duration
-        leg = Leg("BUS", "a", "b", departure, arrival, departure, arrival, realtime=False)
-        return PlanPage(tuple([Journey((leg,), departure, arrival, transfers=0, source="fake")]))
+        window = request.window or timedelta(0)
+        first = (time - window if arrive_by else time).replace(second=0, microsecond=0)
+        first += timedelta(minutes=-first.minute % 15)
+        journeys = []
+        while first <= time + (timedelta(0) if arrive_by else window):
+            departure, arrival = (
+                (first - duration, first) if arrive_by else (first, first + duration)
+            )
+            leg = Leg("BUS", "a", "b", departure, arrival, departure, arrival, realtime=False)
+            journeys.append(Journey((leg,), departure, arrival, transfers=0, source="fake"))
+            first += timedelta(minutes=15)
+        return PlanPage(tuple(journeys))
 
 
 TIMES = {
@@ -70,7 +100,7 @@ def located(place: Place, start: datetime, end: datetime) -> LocatedEvent:
 
 def test_travel_block_is_inserted_between_events_at_different_places() -> None:
     events = [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER, start_place=CAMPUS)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER, start_place=CAMPUS)
     (block,) = plan.blocks
     assert block.status is TravelStatus.ROUTED
     assert block.origin == CAMPUS
@@ -83,13 +113,13 @@ def test_travel_block_is_inserted_between_events_at_different_places() -> None:
 
 def test_no_travel_between_events_at_the_same_place() -> None:
     events = [located(CAMPUS, at(8), at(10)), located(CAMPUS, at(11), at(12))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
     assert plan.blocks == []
 
 
 def test_impossible_connection_is_reported_and_gap_blocked() -> None:
     events = [located(CAMPUS, at(8), at(10)), located(POOL, at(10, 30), at(12))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
     (block,) = plan.blocks
     assert block.status is TravelStatus.IMPOSSIBLE
     assert (block.start, block.end) == (at(10), at(10, 30))
@@ -99,7 +129,7 @@ def test_impossible_connection_is_reported_and_gap_blocked() -> None:
 
 def test_routing_outage_is_reported_never_invented() -> None:
     events = [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))]
-    plan = plan_day_travel(events, FakeRouting(TIMES, fail=True), buffer=BUFFER)
+    plan = day_travel(events, FakeRouting(TIMES, fail=True), buffer=BUFFER)
     (block,) = plan.blocks
     assert block.status is TravelStatus.UNKNOWN
     assert block.journey is None
@@ -109,7 +139,7 @@ def test_routing_outage_is_reported_never_invented() -> None:
 
 def test_return_journey_to_end_place_is_planned() -> None:
     events = [located(POOL, at(18), at(19))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER, end_place=HOME)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER, end_place=HOME)
     (block,) = plan.blocks
     assert block.origin == POOL
     assert block.destination == HOME
@@ -119,7 +149,7 @@ def test_return_journey_to_end_place_is_planned() -> None:
 
 def test_outbound_journey_from_start_place_is_planned() -> None:
     events = [located(CAMPUS, at(8), at(10))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER, start_place=HOME)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER, start_place=HOME)
     (block,) = plan.blocks
     assert block.origin == HOME
     assert block.end == at(8)
@@ -128,7 +158,7 @@ def test_outbound_journey_from_start_place_is_planned() -> None:
 
 def test_travel_blocks_become_busy_intervals() -> None:
     events = [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
     (busy,) = [Interval(b.start, b.end) for b in plan.blocks]
     assert isinstance(busy, Interval)
     assert busy.end == at(12)
@@ -136,45 +166,13 @@ def test_travel_blocks_become_busy_intervals() -> None:
 
 def test_events_are_processed_in_chronological_order() -> None:
     events = [located(POOL, at(12), at(13)), located(CAMPUS, at(8), at(10))]
-    plan = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
+    plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER)
     assert [b.destination for b in plan.blocks] == [POOL]
-
-
-def test_identical_routing_queries_are_cached() -> None:
-    events = [located(CAMPUS, at(10, 30), at(12)), located(POOL, at(15), at(16))]
-    routing = FakeRouting(TIMES)
-    # One planning run shares one cache (the engine wraps its provider in CachedRouting).
-    cached = CachedRouting(routing)
-    for _ in range(3):
-        plan_day_travel(events, cached, buffer=BUFFER, start_place=HOME, end_place=HOME)
-    assert len(routing.calls) == len(set(routing.calls))
-
-
-def test_outage_keeps_the_previous_itinerary_not_revalidated() -> None:
-    """C6: during a MOTIS outage the published itinerary of the same leg is kept (stale)."""
-    events = [located(CAMPUS, at(8), at(10))]
-    fresh = plan_day_travel(events, FakeRouting(TIMES), buffer=BUFFER, start_place=HOME)
-    kept = fresh.blocks[0].journey
-    assert kept is not None
-
-    def previous(
-        origin: Place, destination: Place, when: datetime, outbound: bool
-    ) -> Journey | None:
-        return (
-            kept if (origin, destination, when, outbound) == (HOME, CAMPUS, at(8), True) else None
-        )
-
-    down = plan_day_travel(
-        events, FakeRouting(TIMES, fail=True), buffer=BUFFER, start_place=HOME, previous=previous
-    )
-    (block,) = down.blocks
-    assert block.status is TravelStatus.STALE and block.status.feasible
-    assert block.journey == kept and (block.start, block.end) == (kept.departure, at(8))
 
 
 def test_outage_without_previous_itinerary_blocks_up_to_the_longest_journey() -> None:
     events = [located(CAMPUS, at(12), at(13))]
-    plan = plan_day_travel(
+    plan = day_travel(
         events,
         FakeRouting(TIMES, fail=True),
         buffer=BUFFER,
@@ -190,12 +188,10 @@ def test_way_back_has_a_deadline_and_is_reported_when_it_cannot_be_kept() -> Non
     """The return trip is not unbounded: it must reach the base before ``return_by``."""
     routing = FakeRouting(TIMES)
     events = [located(POOL, at(9), at(10))]
-    ok = plan_day_travel(events, routing, start_place=CAMPUS, end_place=CAMPUS, return_by=at(11))
+    ok = day_travel(events, routing, start_place=CAMPUS, end_place=CAMPUS, return_by=at(11))
     back = ok.blocks[-1]
     assert back.status is TravelStatus.ROUTED and back.end <= at(11)
-    late = plan_day_travel(
-        events, routing, start_place=CAMPUS, end_place=CAMPUS, return_by=at(10, 30)
-    )
+    late = day_travel(events, routing, start_place=CAMPUS, end_place=CAMPUS, return_by=at(10, 30))
     assert late.blocks[-1].status is TravelStatus.IMPOSSIBLE
     assert any("no return journey" in issue.text for issue in late.issues)
 
@@ -216,7 +212,7 @@ def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns
 
     events = [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))]
     for provider in (Empty(), TooLate()):
-        plan = plan_day_travel(events, provider, buffer=BUFFER)
+        plan = day_travel(events, provider, buffer=BUFFER)
         (block,) = plan.blocks
         assert block.status is TravelStatus.IMPOSSIBLE and not block.status.feasible
         assert block.journey is None and (block.start, block.end) == (at(10), at(12))
@@ -237,7 +233,7 @@ def test_a_planned_trip_keeps_only_the_first_alternatives() -> None:
                 journeys.append(Journey((leg,), start, end, 0, "fake"))
             return PlanPage(tuple(journeys))
 
-    plan = plan_day_travel(
+    plan = day_travel(
         [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))],
         Every5Minutes(),
         buffer=BUFFER,

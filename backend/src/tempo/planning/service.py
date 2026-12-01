@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import EXAM_SETTING, WORKER_SOLVER_SECONDS
+from tempo.const import EXAM_SETTING
 from tempo.db.models import (
     ActivityRow,
     AvailabilityExceptionRow,
@@ -93,9 +93,8 @@ from tempo.scheduler.model import (
 from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import PositionStatus, assess_position, last_change
-from tempo.transport.places import Place
-from tempo.transport.routing import Journey, Leg, RoutingProvider
-from tempo.transport.travel import Issue, Previous, TravelBlock, TravelStatus
+from tempo.transport.routing import RoutingProvider
+from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 
 ACTIVITY_KINDS = {"race": CommitmentKind.RACE, "training": CommitmentKind.TRAINING}
 ACTOR = "planner"
@@ -216,61 +215,6 @@ class LoadedInput:
     """Load to watch (``pace``): the regular distribution no longer suffices."""
     questions: dict[str, datetime] = field(default_factory=dict)
     """Questions about the sources (e.g. is this an exam?), with when the answer is needed."""
-
-
-def _previous_travel(session: Session) -> Previous:
-    """Itineraries of the published plan by leg, reused (not revalidated) when MOTIS is down."""
-    known: dict[tuple[str | None, str | None, datetime, bool], Journey] = {}
-    for row in session.scalars(
-        select(PlanItemRow).where(
-            PlanItemRow.kind == "travel", PlanItemRow.state.in_(("routed", "stale"))
-        )
-    ):
-        trip = row.trip
-        if not trip.get("legs"):
-            continue
-        legs = tuple(
-            Leg(
-                leg["mode"],
-                leg.get("from") or "",
-                leg.get("to") or "",
-                datetime.fromisoformat(leg["start"]),
-                datetime.fromisoformat(leg["end"]),
-                datetime.fromisoformat(leg.get("scheduled_start") or leg["start"]),
-                datetime.fromisoformat(leg.get("scheduled_end") or leg["end"]),
-                False,  # The previous plan is a fallback, not a live observation.
-                line=leg.get("line"),
-                agency=leg.get("agency"),
-                departure_track=leg.get("departure_track"),
-                arrival_track=leg.get("arrival_track"),
-                scheduled_departure_track=leg.get("scheduled_departure_track"),
-                scheduled_arrival_track=leg.get("scheduled_arrival_track"),
-                skipped_stops=tuple(leg.get("skipped_stops") or ()),
-            )
-            for leg in trip["legs"]
-        )
-        journey = Journey(
-            legs,
-            datetime.fromisoformat(trip["departure"]),
-            datetime.fromisoformat(trip["arrival"]),
-            max(0, sum(1 for leg in legs if leg.mode not in ("WALK", "ACCESS")) - 1),
-            "previous plan",
-        )
-        outbound = not trip.get("returning")
-        # The leg's identity: the official start reached, or the official end left.
-        at = (
-            (trip.get("event_start") or trip["end"])
-            if outbound
-            else (trip.get("event_end") or trip["start"])
-        )
-        known[(row.origin_id, row.destination_id, utc(datetime.fromisoformat(at)), outbound)] = (
-            journey
-        )
-
-    def lookup(origin: Place, destination: Place, at: datetime, outbound: bool) -> Journey | None:
-        return known.get((origin.id, destination.id, utc(at), outbound))
-
-    return lookup
 
 
 def _study_demands(
@@ -678,7 +622,6 @@ def build_input(
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),
         class_tolerance=timedelta(minutes=int(get_setting(session, "class_tolerance_minutes"))),
         max_journey=timedelta(minutes=int(get_setting(session, "max_journey_minutes"))),
-        previous_travel=_previous_travel(session),
         # Read only by the step-6 planner (``planner.plan``); the day before ``now``: a journey
         # just after midnight reads the table of its deadline's day.
         profiles=reader(
@@ -1204,10 +1147,10 @@ def replan(
     reason: str,
     mode: str = "local",
     allow_today: bool = False,
-    solver_seconds: float = WORKER_SOLVER_SECONDS,
+    solver_seconds: float | None = None,
 ) -> ScheduleVersion:
-    """Compute and publish a new plan within ``solver_seconds`` (the worker's budget unless
-    the caller gives its own).
+    """Compute and publish a new plan within ``solver_seconds`` (else
+    ``PlanningInput.solver_seconds``, the worker's budget).
 
     ``mode = "global"`` (explicit request only) drops stability; ``allow_today`` (explicit
     request to reorganise the current day, implied by global) lets today's placements move
@@ -1231,7 +1174,12 @@ def replan(
                 activities=[replace(t, previous_start=None) for t in loaded.data.activities],
             ),
         )
-    outcome = plan(replace(loaded.data, solver_seconds=solver_seconds), routing_with_access)
+    data = (
+        loaded.data
+        if solver_seconds is None
+        else replace(loaded.data, solver_seconds=solver_seconds)
+    )
+    outcome = plan(data, routing_with_access)
     for question, due in loaded.questions.items():
         outcome.questions.append(question)
         outcome.question_due[question] = due

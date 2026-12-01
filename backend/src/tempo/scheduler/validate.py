@@ -77,11 +77,11 @@ def _check_block(problem: PlanningProblem, block: PlannedBlock, taken: list[Inte
 
 
 def validate_plan(problem: PlanningProblem, result: PlanResult) -> list[str]:
-    """Study blocks of the final plan (``taken``: placed activities with their travel)."""
+    """Study blocks of the final plan (``taken``: the placed activities)."""
     prefs = problem.preferences
     demands = {d.task_id: d for d in problem.demands}
     violations: list[str] = []
-    taken = [a.reserved for a in result.activities]
+    taken = [Interval(a.start, a.end) for a in result.activities]
     for kept in problem.fixed_blocks:
         if kept not in result.blocks:
             violations.append(f"fixed block dropped or moved: {_label(kept)}")

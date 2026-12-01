@@ -133,7 +133,7 @@ def compare_hints(limit: float) -> list[dict[str, object]]:
         "fenetres disjointes": replace(previous, busy=unavailable, availability=disjoint),
         "activite flexible": replace(previous, busy=unavailable, activities=[flexible]),
     }
-    rows = []
+    rows: list[dict[str, object]] = []
     for name, case in cases.items():
         for hints in (True, False):
             for _ in range(3):

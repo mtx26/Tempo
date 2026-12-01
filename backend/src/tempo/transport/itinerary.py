@@ -785,16 +785,3 @@ def _stop(name: str | None, track: str | None, scheduled: str | None) -> str:
         change = f", prévu {scheduled}" if scheduled and scheduled != track else ""
         return f"{name or '?'} (quai {track}{change})"
     return f"{name or '?'} (quai prévu {scheduled})" if scheduled else name or "?"
-
-
-class CachedRouting:
-    """Provider wrapper for one planning run: identical requests reach MOTIS once."""
-
-    def __init__(self, provider: RoutingProvider) -> None:
-        self._provider = provider
-        self._cache: dict[PlanRequest, PlanPage] = {}
-
-    def plan(self, request: PlanRequest) -> PlanPage:
-        if request not in self._cache:
-            self._cache[request] = self._provider.plan(request)
-        return self._cache[request]

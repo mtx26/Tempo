@@ -8,7 +8,6 @@ routing provider that replays recorded MOTIS answers. Run from backend/:
         uv run python -m benchmarks.replay_bench --seeds 0 --families tolerance,perturbation
     uv run python -m benchmarks.replay_bench                    # full pass (long)
     uv run python -m benchmarks.replay_bench --reference        # 120 s per solve, once
-    uv run python -m benchmarks.replay_bench --engine new       # the step-6 planner
     uv run python -m benchmarks.replay_bench --summarize FILE.jsonl
 
 Data (never versioned, GTFS licences not checked): ``TEMPO_BENCH_REPLAY_DIR`` holds
@@ -22,12 +21,10 @@ an appointment, 3 to 8 located flexible activities per week, a training at the r
 study without place, two residences alternating weekly), then one family per situation
 (``FAMILIES``). Measures per planning: published or not (the independent validator,
 ``scheduler.validate``, runs on the whole final plan), activities and minutes not placed,
-CP-SAT solves, routing requests by motive, and times (with the new planner: the time spent in
-its travel tables, profiles read and decoded included, and in CP-SAT); the summary gives p50
-and p95.
-
-Planners (``--engine``): ``current`` (``engine.run_planning``, the budget per solve) or ``new``
-(``planner.plan``, reading the replayed profiles, the budget for the whole calculation).
+CP-SAT solves, routing requests by motive, and times (the time spent in the planner's travel
+tables, profiles read and decoded included, and in CP-SAT); the summary gives p50 and p95.
+The planner (``planner.plan``) reads the replayed profiles; the budget is for the whole
+calculation.
 """
 
 import argparse
@@ -69,7 +66,6 @@ from tempo.db.models import (
 from tempo.db.store import access_routing, set_setting
 from tempo.domain.models import EventStatus, TargetKind
 from tempo.planning import engine, planner, service
-from tempo.planning.engine import run_planning
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
 from tempo.sync.ics_repository import get_or_create_source
@@ -299,8 +295,7 @@ class ReplayProfiles:
     whole-day search of the replay per pair and date the horizon used when they were built
     (``built``, from ``profiles.wanted``), searched through ``access`` (the access points of
     that time), kept as stored (``answer_payload``, JSON) and read like ``profiles.profile``.
-    Built before the calculation is timed (``build``), as the worker builds them at night. The
-    current planner does not read them: its requests are only classified (``covered``)."""
+    Built before the calculation is timed (``build``), as the worker builds them at night."""
 
     def __init__(self, access: AccessRouting, built: Mapping[Key, Wanted]) -> None:
         self.access = access
@@ -718,8 +713,6 @@ class Bench:
     budget: float
     workers: int
     reference: bool = False
-    engine: str = "current"
-    """``current`` (``run_planning``) or ``new`` (``planner.plan``)."""
 
     def plan(
         self, session: Session, profiles: ReplayProfiles, now: datetime, outage: bool
@@ -768,16 +761,12 @@ class Bench:
 
         def calculate(data: engine.PlanningInput, provider: Any) -> engine.PlanningOutcome:
             began = clock.perf_counter()
-            data = replace(data, solver_seconds=self.budget)
-            if self.engine == "new":
-                outcome = planner.plan(replace(data, profiles=profiles.profile), provider)
-            else:
-                outcome = run_planning(data, provider)
+            data = replace(data, solver_seconds=self.budget, profiles=profiles.profile)
+            outcome = planner.plan(data, provider)
             captured.update(outcome=outcome, seconds=clock.perf_counter() - began)
             return outcome
 
         with (
-            patch.object(engine, "solve", counted),
             patch.object(planner, "solve", counted),
             patch.object(service, "plan", calculate),
             patch.object(cp_model, "CpSolver", Timed),
@@ -792,7 +781,6 @@ class Bench:
         outcome: engine.PlanningOutcome = captured["outcome"]
         summary = version.summary
         return {
-            "engine": self.engine,
             "budget": self.budget,
             "reference": self.reference,
             "workers": self.workers,
@@ -834,8 +822,7 @@ class Bench:
             now = family.early(session, NOW) if family.early else NOW
             built = needed(session, ReplayRouting(self.timetable), now)
             profiles = ReplayProfiles(access_routing(session, ReplayRouting(self.timetable)), built)
-            if self.engine == "new":
-                profiles.build()
+            profiles.build()
             change = family.late(session, now) if family.late else None
             yield {**self.plan(session, profiles, now, family.outage), "change": change}
             for follower in followers:
@@ -861,13 +848,12 @@ def run(
     workers: int,
     reference: bool,
     out: Path,
-    planner_name: str = "current",
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with out.open("a", encoding="utf-8") as sink, Session(engine_) as session:
         for repeat in range(runs):
             for budget in budgets:
-                bench = Bench(timetable, budget, workers, reference, planner_name)
+                bench = Bench(timetable, budget, workers, reference)
                 for number in sorted(set(seeds) | set(feature_seeds)):
                     here = [
                         f for f in families if number in (feature_seeds if f.feature else seeds)
@@ -996,9 +982,6 @@ def main(argv: list[str]) -> int:
         default=None,
         help="feasibility reference: one run with this budget (at least 120 s per solve)",
     )
-    parser.add_argument(
-        "--engine", choices=("current", "new"), default="current", help="planner measured"
-    )
     parser.add_argument("--out", type=Path, help="JSONL file (default: in the data folder)")
     parser.add_argument("--summarize", type=Path, help="only summarise an existing JSONL file")
     args = parser.parse_args(argv)
@@ -1033,7 +1016,6 @@ def main(argv: list[str]) -> int:
             args.workers,
             args.reference is not None,
             out,
-            args.engine,
         )
     report = summarize(rows) + f"\n\nDurée totale : {clock.perf_counter() - began:.0f} s"
     out.with_suffix(".txt").write_text(report + "\n", encoding="utf-8")

@@ -274,14 +274,10 @@ def test_missed_study_sessions_stay_readable_after_a_recalculation(session: Sess
     assert past, "the session that was missed disappeared from the schedule"
 
 
-def test_switching_planner_reopens_nothing_and_keeps_identifiers(
-    session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Step 6d: a plan published by the former planner, recalculated by the new one, raises
-    the same points (no notification new or reopened) and keeps the identifiers of the items
-    it leaves unchanged."""
-    from tempo.planning import engine, service
-
+def test_a_recalculation_reopens_nothing_and_keeps_identifiers(session: Session) -> None:
+    """Step 6d: a published plan, recalculated, raises the same points (no notification new or
+    reopened) and keeps the identifiers of the items it leaves unchanged (since step 6e the
+    former planner is gone: both calculations are the planner's)."""
     seed(session)
     session.add(  # a class in a room no place resolves: a point raised to keep
         FixedEventRow(
@@ -297,7 +293,6 @@ def test_switching_planner_reopens_nothing_and_keeps_identifiers(
         )
     )
     session.flush()
-    monkeypatch.setattr(service, "plan", engine.run_planning)
     replan(session, FakeRouting(), NOW, TZ, reason="former")
     before = {shape([i])[0]: i["id"] for i in schedule(session)}
     notifications = {
@@ -305,7 +300,6 @@ def test_switching_planner_reopens_nothing_and_keeps_identifiers(
         for n in session.scalars(select(NotificationRow))
     }
     assert notifications
-    monkeypatch.undo()
     later = NOW + timedelta(minutes=5)
     assert replan(session, FakeRouting(), later, TZ, reason="new").state == "active"
     after = {shape([i])[0]: i["id"] for i in schedule(session, later)}

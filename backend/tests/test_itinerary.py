@@ -9,7 +9,6 @@ import pytest
 from tempo.const import JOURNEY_ALTERNATIVES
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
-    CachedRouting,
     Objective,
     TransportPreference,
     TransportPreferences,
@@ -137,14 +136,6 @@ def test_queries_are_validated() -> None:
         TripQuery(A, B)
     with pytest.raises(ValueError, match="empty"):
         TripQuery(A, B, depart_after=at(10), arrive_before=at(9))
-
-
-def test_cached_routing_calls_the_provider_once_per_request() -> None:
-    provider = Timetable()
-    cached = CachedRouting(provider)
-    for _ in range(3):
-        cached.plan(PlanRequest(A, B, at(9)))
-    assert len(provider.calls) == 1
 
 
 def test_objectives_opposite_to_the_search_direction_need_one_request() -> None:
