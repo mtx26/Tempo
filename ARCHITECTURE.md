@@ -1444,7 +1444,7 @@ flowchart TD
   Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
   la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
 - Sécurité : un jeton d'API aléatoire et un jeton distinct pour le flux `/calendar/<jeton>.ics`
-  (mauvais jeton : 404), tous deux générés par `secrets.token_urlsafe` (`deploy/make_*_secrets.py`)
+  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`deploy/make_*_secrets.py`)
   et comparés à temps constant (`hmac.compare_digest`) ; la protection contre les essais repose
   sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
   `/health` seul public sans jeton,
@@ -2389,11 +2389,13 @@ autorisation de déploiement Swarm.
   (mauvais jeton : 404), comparés par `hmac.compare_digest` dans `api/app.py` et
   `api/calendar_feed.py`. Supprimés : la rotation (`api_token_previous`, secret
   `tempo_api_token_previous`), les contrôles de composition (32 caractères au moins, 16
-  distincts, pas d'espace, jetons différents entre eux), les limiteurs d'échecs (`api/auth.py`,
+  distincts, pas d'espace), les limiteurs d'échecs (`api/auth.py`,
   `AUTH_*`, réponses 429) et `proxy_headers=False`, qui ne servait qu'à l'adresse cliente des
   limiteurs. Les essais sont arrêtés par le réseau (port non exposé, tunnel limité à
   `/calendar/`) et les jetons viennent de `secrets.token_urlsafe(32)` ; un jeton faible saisi à
-  la main n'est plus refusé au démarrage. Intégration Home Assistant 0.7.2 : erreur « trop de
+  la main n'est plus refusé au démarrage. Une seule vérification reste (demande de
+  l'utilisateur) : jeton du calendrier différent du jeton d'API, car le lien du calendrier est
+  partagé et ne doit jamais ouvrir l'API (`Settings`, refus au démarrage). Intégration Home Assistant 0.7.2 : erreur « trop de
   tentatives » retirée (un 429 deviendrait une erreur inattendue).
 - Décision 13 : image officielle `postgres:16-alpine` (l'empreinte qui servait de base à
   `tempo-postgres`) pour la base et la sauvegarde, un seul rôle, `tempo_owner`, propriétaire du

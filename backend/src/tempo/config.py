@@ -6,7 +6,7 @@ Secrets are typed ``SecretStr`` so they never appear in ``repr`` or logs.
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tempo.const import DOCKER_SECRETS_DIR
@@ -65,3 +65,11 @@ class Settings(LlmSettings):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"unknown IANA timezone: {value!r}") from exc
         return value
+
+    @model_validator(mode="after")
+    def _calendar_token_is_not_the_api_token(self) -> "Settings":
+        # The calendar URL is shared: it must never open the API.
+        token = self.calendar_token
+        if token is not None and token.get_secret_value() == self.api_token.get_secret_value():
+            raise ValueError("calendar_token must differ from api_token")
+        return self

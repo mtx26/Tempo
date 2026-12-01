@@ -24,6 +24,12 @@ def test_missing_token_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings()
 
 
+def test_the_calendar_token_must_differ_from_the_api_token() -> None:
+    with pytest.raises(ValidationError):
+        Settings(api_token=VALID_TOKEN, calendar_token=VALID_TOKEN)
+    assert Settings(api_token=VALID_TOKEN, calendar_token=VALID_TOKEN[::-1]).calendar_token
+
+
 def test_unknown_timezone_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Settings(api_token=VALID_TOKEN, timezone="Mars/Olympus")
