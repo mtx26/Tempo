@@ -182,8 +182,9 @@ def test_a_planned_location_is_reached_before_it_starts_and_left_when_it_ends(
     (into,) = [r for a, r in rows.items() if a and a.startswith("stay-in:")]
     assert (into.origin_id, into.destination_id) == ("home", "club")
     assert into.end_at == at(8, 18)  # arrives by the start of the stay
-    (out,) = [r for r in rows.values() if r.origin_id == "club" and r.destination_id != "campus"]
-    assert out.start_at == at(9, 7)  # leaves when the stay ends
+    (out,) = [r for r in rows.values() if r.origin_id == "club"]
+    # Left after its end, directly for the class that day: no return home first (C2).
+    assert (out.destination_id, out.start_at) == ("campus", at(9, 9, 20))
     assert any(a and a.startswith("to:") and r.destination_id == "campus" for a, r in rows.items())
     assert_coherent(schedule(session, start=at(8, 0), days=3))
 

@@ -661,6 +661,10 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   l'utilisateur (résidence, université, séjour) ;
 - une chaîne part de la base juste avant son premier événement : un événement au début exact
   d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois) ;
+- l'utilisateur reste au lieu prévu jusqu'à sa fin quand il y est alors (entre deux parties
+  de la chaîne) : la chaîne repart de là (`Outings.starts`). Si l'événement suivant est le même
+  jour, sans autre changement de base entre-temps, son trajet part du lieu prévu après sa fin
+  et remplace le retour (`engine._left`) ; sinon le retour se fait à la fin du lieu prévu ;
 - **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
   cette heure) sont des trajets obligatoires qui partent de la base active. Le validateur
@@ -1227,7 +1231,12 @@ seul planificateur depuis l'étape 6e) :
   `first_origin`). Après un engagement de lieu inconnu, l'activité suivante est placée sans
   trajet d'arrivée (« point de départ inconnu »).
 - Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`) : circuit ouvert des nœuds
-  situés fixes, chaque activité située insérée dans un intervalle ou absente. Deux activités
+  situés fixes, chaque activité située insérée dans un intervalle ou absente. La fin d'un lieu
+  prévu où l'utilisateur se trouve alors (`Outings.starts` de la chaîne fixe) est un nœud fixe
+  où la chaîne repart (`_Node.stay`) : aucun trajet n'y mène (la chaîne s'arrête avant, comme en
+  fin d'horizon) ; sans activité insérée après lui, son intervalle porte le retour du lieu
+  prévu ; une activité insérée part du lieu prévu après sa fin, le même jour, à la place de ce
+  retour. La publication arrête la chaîne aux mêmes nœuds (`route_outings(starts=...)`). Deux activités
   d'un même intervalle se suivent comme `leaving` les enchaîne : directement, ou par un arrêt
   (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
   vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
@@ -2709,13 +2718,60 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   d'un début de chaîne est la base juste avant son premier événement (`engine._origin`, dans
   `route_outings` et dans le réseau du modèle). Une activité au lieu prévu qui commence à son
   début exact a désormais son trajet depuis la résidence
-  (`test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before`). Reste
-  ouvert : une activité qui suit de près la fin d'un lieu prévu n'est jamais publiée dans un
-  plan invalide (le modèle tient le trajet de retour du lieu prévu pour du temps occupé), mais
-  elle part de la résidence après ce retour, ou reste non placée quand ce détour ne tient pas
+  (`test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before`). Le défaut
+  voisin (une activité qui suit de près la fin d'un lieu prévu partait de la résidence après
+  le retour, ou restait non placée) est corrigé à l'étape suivante (C2).
+
+### Refonte E, étape C2 : trajet direct après la fin d'un lieu prévu (01/12/2026)
+
+- Défaut laissé ouvert en 6e (sonde `s6d/boundary.py`) : une activité qui suivait de près la
+  fin d'un lieu prévu partait de la résidence après le retour du lieu prévu, ou restait non
+  placée quand ce détour ne tenait pas, le modèle comptant ce retour comme du temps occupé.
+- Règle (décision « trajets automatiques et directs ») : l'utilisateur qui se trouve au lieu
+  prévu à sa fin y reste jusque-là, et la chaîne repart de là. Si l'événement suivant est le
+  même jour, sans autre changement de base entre-temps (`engine._left`), son trajet part du
+  lieu prévu après sa fin et remplace le retour ; sinon le retour se fait à la fin, comme
+  avant. La règle vaut pour les engagements fixes comme pour les activités (une seule chaîne).
+- Chaîne (`route_outings`) : un début de chaîne précédé d'une telle fin commence par elle (un
+  événement d'une minute au lieu prévu, sans trajet vers lui). Ces fins sont relevées dans
+  `Outings.starts`, avec celles dont `_base_changes` fait le retour. Le premier départ du plan
+  (`first_origin`) se décide au début de la chaîne et non plus dans `route`.
+- Modèle : chaque fin relevée par la chaîne fixe devient un nœud fixe du circuit (`_Node.stay`).
+  Aucun trajet n'y mène : la chaîne s'arrête avant, `leave` comme en fin d'horizon. Quand rien
+  n'est inséré, son intervalle porte le retour, qui n'est plus du temps occupé
+  (`_Circuit.busy`). Une activité insérée après lui part du lieu prévu après sa fin le même
+  jour, sinon après ce retour (`engine.resuming`, dans `_Network.arrive`). La publication
+  s'arrête aux mêmes nœuds (`route_outings(starts=...)`) et réutilise les trajets du modèle.
+- Effets observables :
+  - un engagement fixe le jour où finit le lieu prévu est rejoint depuis ce lieu ;
+    `test_a_planned_location_is_reached_before_it_starts_and_left_when_it_ends`
+    (caractérisation, lieu prévu au club jusqu'à 07:00, cours à 10:00) attend désormais
+    club -> campus à 09:20 au lieu de club -> résidence à 07:00 puis résidence -> campus ;
+  - effet de bord : une activité placée pendant le lieu prévu, suivie d'une activité après sa
+    fin le même jour, revient au lieu prévu puis en repart au lieu d'aller directement de
+    l'une à l'autre (le nœud de fin sépare les deux intervalles du circuit) ;
+  - une activité ne peut toujours pas chevaucher la fin d'un lieu prévu où l'utilisateur se
+    trouve (avant : le retour, temps occupé ; maintenant : le nœud).
+- Vérifié : `test_an_activity_after_a_planned_location_leaves_from_there_after_its_end`
   (sonde : lieu prévu 18:00-20:00, activité au club entre 20:00 et 22:00, 30 min depuis le lieu
-  prévu, 60 depuis la résidence). La faire partir du lieu prévu après sa fin demande que le
-  modèle remplace ce retour, trajet fixe de la chaîne, par le trajet de l'activité : non fait.
+  prévu, 60 depuis la résidence ; écrit avant le changement, échouait : activité non placée)
+  donne l'activité à 20:45 et le trajet ami -> club parti à 20:05, sans retour.
+  `test_an_activity_the_morning_after_a_planned_location_follows_its_return` couvre le
+  lendemain (retour à 22:00, puis départ de la résidence) : le premier banc l'a révélé, une
+  activité du lendemain matin n'était plus placée (`_out_of` sautait la seule variante du
+  nœud, son événement suivi étant l'officiel lui-même).
+- Banc (un passage, `s6c2b`, comparé à `s6e`) : à 30 s, 51 calculs publiés sur 56, aucun
+  invalide, 5 sans solution (`fenetres-larges`), 49 tout placé, comme avant ; à 20 s, 48
+  publiés, aucun invalide, 8 sans solution, 44 tout placé (42 avant). Écart consigné :
+  `lieux` s5-k8 pose désormais une question « base ou obligation » sur le lieu prévu du jeudi
+  soir (une séance au début de ce lieu prévu, ailleurs). Le modèle permettait déjà ce placement,
+  et la question n'entre pas dans son coût ; C2 change la solution trouvée dans le temps
+  imparti (quatre rejeux : coût parfois meilleur, parfois moins bon). Le premier passage (`s6c2`, avant le correctif ci-dessus) avait un calcul
+  `INFEASIBLE` (`perturbation` s9-k8, 20 s), sur une instance sans lieu prévu où C2 ne change
+  rien. Il n'a pas été reproduit en quatre passages : défaut latent du modèle, à part.
+- Mesures `metrics` (`c2-avant` 8cef8da, `c2-apres`) : SLOC 19 057 → 19 122, fonctions
+  779 → 783 ; complexité cognitive totale 4 136 → 4 168 (`route_outings` 58 → 71,
+  `_gap_ways` 27 → 31, `_base_changes` 16 → 19) ; contrats d'import 6/6.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

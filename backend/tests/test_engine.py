@@ -289,6 +289,46 @@ def test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before()
     assert (there.origin, there.destination, there.end) == (HOME, FRIEND, at(8, 20))
 
 
+def test_an_activity_after_a_planned_location_leaves_from_there_after_its_end() -> None:
+    """Direct journeys: the user is at the planned location until its end, and the journey to
+    an activity that evening leaves from there after it, instead of its return (30 minutes
+    to the club from there, 60 from the residence: the detour would not fit)."""
+    stays = [DeclaredStay(FRIEND, at(8, 18), at(8, 20), ref="s")]
+    run = ActivityRequest("run", "Footing", timedelta(minutes=60), at(8, 20), at(8, 22), place=CLUB)
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 14, 16)], activities=[run], stays=stays, horizon_end=at(9, 23)
+        ),
+        FakeRouting({frozenset({"friend", "home"}): 10, frozenset({"home", "club"}): 60}),
+    )
+    check(outcome)
+    assert outcome.status is OutcomeStatus.COMPLETE
+    assert [a.activity_id for a in outcome.activities] == ["run"]
+    assert trips(outcome, 8) == [("home", "campus"), ("campus", "friend"), ("friend", "club")]
+    there = next(b for b in outcome.travel if b.anchor == "to:activity:run")
+    assert utc(there.start) >= utc(at(8, 20))
+
+
+def test_an_activity_the_morning_after_a_planned_location_follows_its_return() -> None:
+    """The planned location of the evening ends with its return to the residence; an activity
+    the next morning leaves from there (C2: only a journey that same day replaces the return)."""
+    stays = [DeclaredStay(FRIEND, at(8, 19), at(8, 22), ref="s")]
+    run = ActivityRequest("run", "Piste", timedelta(minutes=60), at(9, 6), at(9, 8, 30), place=CLUB)
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 14, 16), lecture(9, 10, 12)],
+            activities=[run],
+            stays=stays,
+            horizon_end=at(9, 23),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert [(a.activity_id, a.start) for a in outcome.activities] == [("run", at(9, 6))]
+    assert trips(outcome, 8)[-1] == ("friend", "home")
+    assert trips(outcome, 9) == [("home", "club"), ("club", "campus")]
+
+
 def test_temporary_stay_has_its_journeys_there_and_back() -> None:
     """Going to a planned location and coming back are mandatory journeys too."""
     stay = DeclaredStay(FRIEND, at(8, 10), at(9, 18))
