@@ -4,6 +4,7 @@ an outage keeps the stored timetable unconfirmed, the journeys published are tho
 reserved (the class tolerance chosen by the 6:1 rule in the free time), placing dominates every
 preference, and the validator's refusal gets one more resolution."""
 
+import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -24,7 +25,7 @@ from tempo.scheduler.model import PlanningProblem, PlanResult, StudyDemand
 from tempo.scheduler.solver import solve
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Access, AccessRouting
-from tempo.transport.itinerary import Objective, TravelProfile, TripQuery, search
+from tempo.transport.itinerary import Objective, TravelProfile, TripQuery, answer_payload, search
 from tempo.transport.places import Place
 from tempo.transport.routing import (
     Journey,
@@ -50,24 +51,39 @@ def times(journey: Journey | None) -> tuple[datetime, datetime] | None:
     return None if journey is None else (utc(journey.departure), utc(journey.arrival))
 
 
+@pytest.mark.parametrize("kept", [False, True], ids=["searched", "stored"])
 @pytest.mark.parametrize("preference", [None, PREFERENCES, STRICT], ids=["none", "soft", "strict"])
 @pytest.mark.parametrize("access", [False, True], ids=["direct", "access"])
-def test_the_tables_choose_as_the_routing_does(preference: object, access: bool) -> None:
+def test_the_tables_choose_as_the_routing_does(
+    preference: object, access: bool, kept: bool
+) -> None:
     """Every 5 minutes of the day, the latest departure arriving by then and the earliest
     arrival leaving from then (within 3 h) are those ``TravelProfile`` reads (``reserve``,
-    ``trips``): same acceptance, same ranking, access regimes and walks included."""
+    ``trips``): same acceptance, same ranking, access regimes and walks included. Read from a
+    stored profile (``TravelProfile.stored``, each journey decoded when it is chosen), the
+    table gives the very journey the whole decoded profile reserves."""
     accesses = (
         [Access(PROFILE_HOME, STOP, timedelta(minutes=10), profile_at(9), profile_at(15))]
         if access
         else []
     )
     profile = day_profile(AccessRouting(Network(), accesses, timedelta(minutes=180)))
+    if kept:
+        payload = json.loads(json.dumps([answer_payload(a) for a in profile.answers]))
+        profile = TravelProfile.stored(
+            profile.origin, profile.destination, payload, profile.max_journey
+        )
+        decoded = TravelProfile.stored(
+            profile.origin, profile.destination, payload, profile.max_journey
+        )
     table = _Day(profile, True, preference)  # type: ignore[arg-type]
     for minutes in range(0, 24 * 60, 5):
         instant = profile_at(0) + timedelta(minutes=minutes)
         reserve = profile.reserve(instant, preference)  # type: ignore[arg-type]
         expected = None if reserve is None else (utc(reserve.departure), utc(reserve.arrival))
         assert times(table.latest(instant)) == expected, instant
+        if kept:  # the whole profile decoded at once
+            assert table.latest(instant) == decoded.reserve(instant, preference)  # type: ignore[arg-type]
         until = instant + timedelta(hours=3)
         best = profile.trips(
             TripQuery(

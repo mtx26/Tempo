@@ -33,6 +33,7 @@ beside it (tests, replay benchmark) until it replaces it in ``planning.service.r
    most two resolutions; a solution found is never lost.
 """
 
+import functools
 import itertools
 import time as clock
 from bisect import bisect_left, bisect_right
@@ -91,7 +92,8 @@ from tempo.scheduler.solver import solve
 from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.access import AccessRouting, Routing
 from tempo.transport.itinerary import (
-    Answer,
+    Bounds,
+    Timed,
     TransportPreferences,
     TravelProfile,
     TripQuery,
@@ -119,7 +121,7 @@ GPS = "gps"
 MINUTE = timedelta(minutes=1)
 
 type Key = tuple[str, str, date]
-type Ranked = tuple[tuple[Any, ...], Journey]
+type Ranked = tuple[tuple[Any, ...], Timed]
 type LegKey = tuple[bool, str, tuple[str, ...], str, str]
 """A journey's identity in the chain: returning?, anchor, what it serves, origin, destination."""
 
@@ -143,7 +145,8 @@ class _Day:
     exactly as ``TravelProfile.trips`` makes them (``itinerary.Answer.acceptable`` and the
     ranking): the latest departure arriving by an instant (``TravelProfile.reserve``) and the
     earliest arrival leaving after one. Soft transport preferences rank first, strict ones
-    filter."""
+    filter. Read by their times (``TravelProfile.timed``): a stored journey is decoded when it
+    is chosen, or when a transport preference judges it."""
 
     def __init__(
         self,
@@ -155,59 +158,53 @@ class _Day:
         self.stored = stored
         """Read from a stored profile (unconfirmed during an outage), not searched now."""
         self.preference = preference
-        found: dict[int, list[Journey]] = {}
-        self.directs: list[tuple[Answer, Journey]] = []
-        for answer in profile.answers:
+        found: dict[int, list[Timed]] = {}
+        self.directs: list[tuple[timedelta | None, Bounds, Journey]] = []
+        for answer in profile.timed:
             d1, d2, a1, a2 = answer.bounds
-            for journey in answer.itineraries:
-                departure, arrival = utc(journey.departure), utc(journey.arrival)
-                if not (d1 <= departure <= d2 and a1 <= arrival <= a2) or not self._accepted(
-                    answer, journey
-                ):
+            for trip in answer.itineraries:
+                if not (
+                    d1 <= trip.departure <= d2 and a1 <= trip.arrival <= a2
+                ) or not self._accepted(answer.max_travel, trip):
                     continue
-                found.setdefault(self._missed(journey), []).append(journey)
-            self.directs += [(answer, journey) for journey in answer.direct]
+                found.setdefault(self._missed(trip), []).append(trip)
+            self.directs += [(answer.max_travel, answer.bounds, walk) for walk in answer.direct]
         self.levels: dict[int, _Level] = {}
         for missed in sorted(found):
             level = _Level()
             best: Ranked | None = None
-            for journey in sorted(found[missed], key=lambda j: utc(j.arrival)):
-                key: tuple[Any, ...] = (
-                    -utc(journey.departure).timestamp(),
-                    journey.transfers,
-                    journey.duration,
-                )
+            for trip in sorted(found[missed], key=lambda t: t.arrival):
+                key: tuple[Any, ...] = (-trip.departure.timestamp(), trip.transfers, trip.duration)
                 if best is None or key < best[0]:
-                    best = (key, journey)
-                level.arrivals.append(utc(journey.arrival))
+                    best = (key, trip)
+                level.arrivals.append(trip.arrival)
                 level.latest.append(best)
             suffix: list[Ranked] = []
             best = None
-            for journey in sorted(found[missed], key=lambda j: utc(j.departure), reverse=True):
-                key = (utc(journey.arrival), journey.transfers, journey.duration)
+            for trip in sorted(found[missed], key=lambda t: t.departure, reverse=True):
+                key = (trip.arrival, trip.transfers, trip.duration)
                 if best is None or key < best[0]:
-                    best = (key, journey)
-                level.departures.append(utc(journey.departure))
+                    best = (key, trip)
+                level.departures.append(trip.departure)
                 suffix.append(best)
             level.departures.reverse()
             level.earliest = suffix[::-1]
             self.levels[missed] = level
 
-    def _missed(self, journey: Journey) -> int:
-        return 0 if self.preference is None else self.preference(journey)[1]
+    def _missed(self, trip: Timed) -> int:
+        return 0 if self.preference is None else self.preference(trip.journey)[1]
 
-    def _accepted(self, answer: Answer, journey: Journey) -> bool:
-        if answer.max_travel is not None and journey.duration > answer.max_travel:
+    def _accepted(self, max_travel: timedelta | None, trip: Timed) -> bool:
+        if max_travel is not None and trip.duration > max_travel:
             return False
-        return self.preference is None or not self.preference(journey)[0]
+        return self.preference is None or not self.preference(trip.journey)[0]
 
     def _direct(
         self, bounds: tuple[datetime, datetime, datetime, datetime], late: bool
     ) -> Ranked | None:
         """The best undated route placed within ``bounds`` (``late``: as late as possible)."""
         best: Ranked | None = None
-        for answer, walk in self.directs:
-            d1, d2, a1, a2 = answer.bounds
+        for max_travel, (d1, d2, a1, a2), walk in self.directs:
             dep_min, dep_max = max(d1, bounds[0]), min(d2, bounds[1])
             arr_min, arr_max = max(a1, bounds[2]), min(a2, bounds[3])
             earliest = max(dep_min, arr_min - walk.duration)
@@ -215,8 +212,13 @@ class _Day:
             if earliest > latest:
                 continue
             for departure in (earliest, latest):
-                moved = _move_direct(walk, departure)
-                if not self._accepted(answer, moved):
+                moved = Timed(  # placed when chosen (``_move_direct``)
+                    utc(departure),
+                    utc(departure) + walk.duration,
+                    walk.transfers,
+                    load=functools.partial(_move_direct, walk, departure),
+                )
+                if not self._accepted(max_travel, moved):
                     continue
                 order = (
                     (-departure.timestamp(), moved.transfers, moved.duration)
@@ -240,13 +242,13 @@ class _Day:
             index = bisect_right(level.arrivals, deadline) - 1
             if index < 0:
                 continue
-            order, journey = level.latest[index]
-            if utc(journey.departure) < low:
+            order, trip = level.latest[index]
+            if trip.departure < low:
                 continue
             if best is None or (missed, *order) < best[0]:
-                best = ((missed, *order), journey)
+                best = ((missed, *order), trip)
             break
-        return None if best is None else best[1]
+        return None if best is None else best[1].journey
 
     def earliest(self, after: datetime, until: datetime) -> Journey | None:
         """The earliest arrival by ``until`` leaving from ``after``."""
@@ -258,13 +260,13 @@ class _Day:
             index = bisect_left(level.departures, after)
             if index >= len(level.departures):
                 continue
-            order, journey = level.earliest[index]
-            if utc(journey.arrival) > until:
+            order, trip = level.earliest[index]
+            if trip.arrival > until:
                 continue
             if best is None or (missed, *order) < best[0]:
-                best = ((missed, *order), journey)
+                best = ((missed, *order), trip)
             break
-        return None if best is None else best[1]
+        return None if best is None else best[1].journey
 
 
 class Tables:

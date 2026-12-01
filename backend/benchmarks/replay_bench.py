@@ -22,7 +22,9 @@ an appointment, 3 to 8 located flexible activities per week, a training at the r
 study without place, two residences alternating weekly), then one family per situation
 (``FAMILIES``). Measures per planning: published or not (the independent validator,
 ``scheduler.validate``, runs on the whole final plan), activities and minutes not placed,
-CP-SAT solves, routing requests by motive, and times; the summary gives p50 and p95.
+CP-SAT solves, routing requests by motive, and times (with the new planner: the time spent in
+its travel tables, profiles read and decoded included, and in CP-SAT); the summary gives p50
+and p95.
 
 Planners (``--engine``): ``current`` (``engine.run_planning``, the budget per solve) or ``new``
 (``planner.plan``, reading the replayed profiles, the budget for the whole calculation).
@@ -73,7 +75,7 @@ from tempo.scheduler.solver import solve
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
-from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
+from tempo.transport.itinerary import TravelProfile, answer_payload, search
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
     Journey,
@@ -336,10 +338,10 @@ class ReplayProfiles:
                 [answer_payload(answer) for answer in search(self.access, item.query)]
             )
         self.read += 1
-        return TravelProfile(
+        return TravelProfile.stored(
             origin.coordinates,
             destination.coordinates,
-            tuple(answer_from_payload(raw) for raw in json.loads(self._stored[key])),
+            json.loads(self._stored[key]),
             routing.max_journey,
         )
 
@@ -652,9 +654,20 @@ class Preset(cp_model.CpSolver):
     a whole solution first: a solve with every hinted variable fixed, its answer hinted)."""
 
     name = "shipped"
+    seconds = 0.0
+    """Wall time of the resolutions of one planning (reset by ``Bench.plan``)."""
 
     def solve(
         self, model: cp_model.CpModel, callback: cp_model.CpSolverSolutionCallback | None = None
+    ) -> Any:
+        began = clock.perf_counter()
+        try:
+            return self._solve(model, callback)
+        finally:
+            Preset.seconds += clock.perf_counter() - began
+
+    def _solve(
+        self, model: cp_model.CpModel, callback: cp_model.CpSolverSolutionCallback | None
     ) -> Any:
         if self.name == "no-presolve":
             self.parameters.cp_model_presolve = False
@@ -761,6 +774,23 @@ class Bench:
             return result
 
         read = profiles.read
+        tables = {"seconds": 0.0, "depth": 0}
+        Preset.seconds = 0.0
+
+        def timed(method: Callable[..., Any]) -> Callable[..., Any]:
+            """``method`` of ``planner.Tables``, its time added to ``tables`` (outermost)."""
+
+            def run(*args: Any, **kwargs: Any) -> Any:
+                tables["depth"] += 1
+                began = clock.perf_counter()
+                try:
+                    return method(*args, **kwargs)
+                finally:
+                    tables["depth"] -= 1
+                    if not tables["depth"]:
+                        tables["seconds"] += clock.perf_counter() - began
+
+            return run
 
         def calculate(data: engine.PlanningInput, provider: Any) -> engine.PlanningOutcome:
             began = clock.perf_counter()
@@ -778,6 +808,10 @@ class Bench:
             patch.object(service, "run_planning", calculate),
             patch.object(Preset, "name", self.preset),
             patch.object(cp_model, "CpSolver", Preset),
+            patch.object(planner.Tables, "day", timed(planner.Tables.day)),
+            patch.object(planner.Tables, "latest", timed(planner.Tables.latest)),
+            patch.object(planner.Tables, "earliest", timed(planner.Tables.earliest)),
+            patch.object(planner.Tables, "trips", timed(planner.Tables.trips)),
         ):
             began = clock.perf_counter()
             version = service.replan(session, routing, now, TZ, reason="replay benchmark")
@@ -814,6 +848,8 @@ class Bench:
             ),
             "seconds": round(seconds, 2),
             "planner_seconds": round(captured["seconds"], 2),
+            "tables_seconds": round(tables["seconds"], 2),
+            "cpsat_seconds": round(Preset.seconds, 2),
         }
 
     def family(

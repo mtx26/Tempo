@@ -994,7 +994,10 @@ production) :
   inventé.
 - **Lecture** (`reader`, `TravelProfile.trips`, `TravelProfile.reserve`) : `build_input` lit en
   une requête les profils des dates de l'horizon (et de la veille), en texte, et n'en décode
-  un qu'à sa première lecture par le planificateur. La même acceptation
+  un qu'à sa première lecture par le planificateur (`TravelProfile.stored`) : d'abord les
+  bornes, les heures et les correspondances de ses trajets (`timed`), un trajet complet
+  seulement quand il est choisi ou qu'une préférence de transport le juge, tous pour
+  `answers` (publication). La même acceptation
   et le même classement que `find_trips` (`Answer.acceptable`) : bornes de la requête, trajet
   direct placé dans ces bornes, critères, règles strictes filtrées, moins de règles souples
   manquées, puis l'objectif. Les préférences de transport sont évaluées à la lecture : en
@@ -2355,8 +2358,8 @@ autorisation de déploiement Swarm.
   - la sonde n'est appelée que par `plan` ;
   - texte `unconfirmed` absent de l'iCal et de Home Assistant (6d) ;
   - lecture des profils : 276 par calcul sur le banc ; en production chacune coûte une requête
-    et un décodage (25 à 45 ms mesurés à l'étape 4), à réduire avant 6d (lecture groupée,
-    décodage des seules heures pour le modèle) ;
+    et un décodage (25 à 45 ms mesurés à l'étape 4) ; lecture groupée et décodage paresseux
+    depuis (corrections de 6c et « décodage des profils » ci-dessous) ;
   - bloc épinglé déplacé géré comme avant (D10 non corrigé).
 
 ### Refonte E, corrections de l'étape 6c (30/11/2026)
@@ -2491,6 +2494,57 @@ Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilis
   (échoue sans la correction avec le nouveau moteur, passe avec l'ancien).
 - Coût : le second circuit et les arcs de contournement n'existent qu'avec une séance en
   attente (rare) ; mesuré par la passe d'acceptation ci-dessous.
+
+### Refonte E, étape 6c : décodage des profils (01/12/2026)
+
+- **Cause** : un profil lu était décodé en entier (`answer_from_payload` : chaque trajet, ses
+  étapes et leurs horaires validés) puis rangé, alors que le modèle ne lit que des heures ; et
+  chaque recherche `latest` ou `earliest` d'une table construisait deux trajets à pied placés
+  (`_move_direct`), retenus ou non.
+- **Réduction, mêmes trajets choisis** (`itinerary.py`, `planner.py`, `profiles.py`) :
+  `TravelProfile.stored` garde la charge utile lue et n'en décode d'abord que les bornes, les
+  heures et les correspondances (`timed`, `Timed`) ; un trajet complet est construit quand il
+  est choisi, qu'une préférence de transport le juge ou que la publication lit `answers` ; un
+  trajet à pied placé est construit quand il est retenu. `answer_from_payload` passe par le
+  même décodage ; `_Day` range des `Timed`. Lecteur de production et banc utilisent
+  `TravelProfile.stored`. Test : `test_the_tables_choose_as_the_routing_does[stored]` (même
+  trajet que le profil décodé en entier, à chaque instant de 5 min, préférences et accès
+  compris).
+- **Mesure** (`home` libre, `--engine new`, budget 20 s, médiane de 3 exécutions appariées,
+  `s6dec-before3.jsonl` et `s6dec-final3.jsonl` hors dépôt ; le banc note désormais le temps
+  passé dans les tables, lecture, décodage et recherches compris, `tables_seconds`, et dans
+  CP-SAT, `cpsat_seconds`) :
+
+  | Instance | Profils lus | Tables avant | Tables après | Python hors CP-SAT avant / après |
+  |---|---:|---:|---:|---:|
+  | `graines` s2 | 216 | 1,23 s | 1,14 s | 2,20 / 2,24 s |
+  | `graines` s5 | 437 | 3,36 s | 3,03 s | 5,19 / 4,96 s |
+  | `fenetres-larges` s2 | 777 | 5,58 s | 5,38 s | 14,65 / 13,79 s |
+  | `fenetres-larges` s5 | 960 | 7,83 s | 7,51 s | 24,46 / 23,61 s |
+
+  Gain faible (4 à 10 % du temps des tables) : sur ce banc, le décodage n'est plus le coût
+  principal des tables, mais le nombre de recherches `latest` et `earliest` (une par début
+  candidat, lieu et intervalle ; plusieurs centaines de milliers sur `fenetres-larges`). La
+  part de 60 % relevée plus haut venait d'un profil cProfile, qui grossit les appels Python.
+  Écart d'une exécution à l'autre jusqu'à 30 % (une première paire à une seule exécution
+  donnait −12 à −38 %). Les trajets rejoués n'ont qu'une étape ; ceux de MOTIS en ont
+  plusieurs, avec arrêts et avis : le gain du décodage paresseux y est plus grand, non mesuré
+  ici. Le texte JSON reste analysé en entier à la première lecture d'un profil.
+- **Passe d'acceptation des deux correctifs** (`home` libre, une passe, `--engine new --runs 1`,
+  112 calculs, `s6-acc3.jsonl` hors dépôt ; entre parenthèses, la passe du commit précédent,
+  `perf-acc.jsonl`) :
+
+  | Budget | Instances | Publiés | Invalides | Sans solution | Tout placé | Non placées / calcul | p50 / p95 / max |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | 46 habituelles | 46 (45) | 0 (1) | 0 (0) | 43 (44) | 0,15 | 30,5 / 30,9 / 31,3 s |
+  | 20 s | 46 habituelles | 46 (46) | 0 (0) | 0 (0) | 38 (34) | 0,35 | 20,6 / 20,8 / 20,9 s |
+  | 30 s | `fenetres-larges` | 3 (3) | 0 | 7 (7) | 3 | 0 | 31,0 / 31,3 / 31,3 s |
+  | 20 s | `fenetres-larges` | 2 (0) | 0 | 8 (10) | 2 | 0 | 20,9 / 23,1 / 23,2 s |
+
+  Une résolution par calcul. Calculs avec une séance en attente `itinerary` : `perturbation`
+  s9 et `panne` s5 à 30 s, `perturbation` s4 (deux séances) à 20 s, tous valides. Une seule
+  passe : la variabilité entre passes n'est pas mesurée ; `fenetres-larges` reste hors
+  critère (décision de l'utilisateur, voir plus haut).
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 
