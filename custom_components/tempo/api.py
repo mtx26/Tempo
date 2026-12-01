@@ -25,10 +25,6 @@ class TempoAuthError(TempoError):
     """The token was rejected (HTTP 401/403)."""
 
 
-class TempoRateLimitedError(TempoError):
-    """Too many requests / failed attempts (HTTP 429)."""
-
-
 class TempoNotFoundError(TempoError):
     """The resource or route does not exist (HTTP 404)."""
 
@@ -102,8 +98,6 @@ class TempoApiClient:
             ) as resp:
                 if resp.status in (401, 403):
                     raise TempoAuthError("authentication rejected")
-                if resp.status == 429:
-                    raise TempoRateLimitedError("rate limited")
                 if resp.status == 404:
                     raise TempoNotFoundError(f"{method} {path} not found")
                 if resp.status == 409:

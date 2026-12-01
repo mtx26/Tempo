@@ -48,7 +48,6 @@
     "error": {
       "cannot_connect": "Failed to connect to the Tempo backend.",
       "invalid_auth": "Invalid token.",
-      "rate_limited": "Too many failed attempts. Wait a moment and try again.",
       "invalid_url": "Invalid URL (http or https required).",
       "unknown": "Unexpected error.",
       "model_unavailable": "This model is not accessible for the Google Cloud project; choose another one.",
@@ -82,7 +81,6 @@
     "error": {
       "cannot_connect": "Failed to connect to the Tempo backend.",
       "invalid_auth": "Invalid token.",
-      "rate_limited": "Too many failed attempts. Wait a moment and try again.",
       "invalid_notify_service": "Unknown notify service (expected notify.xxx).",
       "unknown": "Unexpected error.",
       "model_unavailable": "This model is not accessible for the Google Cloud project; choose another one."
