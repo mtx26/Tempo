@@ -7,6 +7,8 @@ this package is SKIPPED with an explicit reason — never silently passed.
 import os
 import uuid
 from collections.abc import Iterator
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from alembic import command
@@ -15,6 +17,11 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
 from tempo.db.migrations import alembic_config, upgrade_to_head
+from tempo.db.store import access_routing
+from tempo.planning.profiles import store, wanted
+from tempo.transport.itinerary import search
+from tempo.transport.routing import RoutingProvider
+from tests.test_engine import planners
 
 BASE_URL = os.environ.get("TEMPO_TEST_DATABASE_URL")
 
@@ -50,6 +57,23 @@ def engine(database_url: str) -> Iterator[Engine]:
     eng = create_engine(database_url)
     yield eng
     eng.dispose()
+
+
+@pytest.fixture(params=["current", "new"])
+def planner(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The planner ``replan`` runs: the current one, or the step-6 one (``planner.plan``, the
+    travel profiles read from the database). A ``step6`` test is expected to fail with the
+    current one."""
+    yield from planners(request, monkeypatch, "tempo.planning.service")
+
+
+def cache_profiles(session: Session, routing: RoutingProvider, now: datetime, tz: ZoneInfo) -> None:
+    """The travel profiles the worker builds for the horizon (``travel_profile_job``), searched
+    in ``routing``."""
+    access = access_routing(session, routing)
+    for item in wanted(session, access, now, tz, date.max).values():
+        store(session, "test", item, search(access, item.query), now)
+    session.flush()
 
 
 @pytest.fixture

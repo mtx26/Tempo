@@ -41,12 +41,13 @@ from tempo.planning.proposals import decide
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
+from tests.integration.conftest import cache_profiles
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
 from tests.test_engine import FakeRouting, Timetable
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("planner")]
 API_TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 FEED_TOKEN = "Zp4Rk8Wn2Qx6Tb1Mv5Jc9Hd3Ls7Gf0YaEu"
 WEEK = {"start": at(7, 0).isoformat(), "end": at(14, 0).isoformat()}
@@ -400,9 +401,13 @@ def test_recurring_event_keeps_its_wall_clock_time_across_the_clock_change(
 
 
 def test_routing_outage_keeps_the_previous_journeys_marked_then_refreshes(
-    session: Session,
+    session: Session, planner: str
 ) -> None:
+    """Step 6: the journeys kept are those of the stored timetable (travel profiles), marked
+    ``unconfirmed``, no longer the published itineraries marked ``stale``."""
     seed(session)
+    if planner == "new":
+        cache_profiles(session, FakeRouting(), NOW, TZ)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     routed = [i for i in schedule(session) if i["type"] == "travel"]
     assert routed and {i["status"] for i in routed} == {"routed"}
@@ -410,7 +415,8 @@ def test_routing_outage_keeps_the_previous_journeys_marked_then_refreshes(
     down = replan(session, FakeRouting(fail=True), later, TZ, reason="outage")
     assert down.state == "active"
     kept = [i for i in schedule(session, later) if i["type"] == "travel"]
-    assert {i["status"] for i in kept} == {"stale"}  # the previous itinerary, marked
+    marked = "unconfirmed" if planner == "new" else "stale"
+    assert {i["status"] for i in kept} == {marked}  # the itinerary kept, marked
     assert sorted((i["origin"], i["destination"], i["start"]) for i in kept) == sorted(
         (i["origin"], i["destination"], i["start"]) for i in routed
     )
@@ -721,8 +727,7 @@ def test_a_normal_priority_outing_possible_only_outside_activity_hours_is_placed
     assert at(9, 8) <= local(placed[0]["start"]) and local(placed[0]["end"]) <= at(9, 9)
 
 
-@pytest.mark.xfail(
-    strict=True,
+@pytest.mark.step6(
     reason="défaut connu — corrigé à l'étape 6 (le poids d'une activité sans échéance ne doit "
     "pas passer sous le coût d'un placement hors heures)",
 )

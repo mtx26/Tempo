@@ -101,7 +101,7 @@ def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
         if utc(end) > utc(at) or (item.get("attendance") or {}).get("absent"):
             continue
         if item["type"] == "travel":
-            if item["status"] in ("routed", "stale"):
+            if item["status"] in ("routed", "stale", "unconfirmed"):
                 candidates.append((utc(end), item["destination"]))
         elif item.get("place_id") and not (item.get("remote") or item.get("all_day")):
             candidates.append((utc(end), item["place_id"]))

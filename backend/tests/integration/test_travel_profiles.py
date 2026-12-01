@@ -145,12 +145,28 @@ def configure(sessions: sessionmaker[Session]) -> None:
         s.commit()
 
 
-EXPECTED = {
-    7: {("home", "campus"), ("campus", "home")},
-    8: {("home", "gym"), ("gym", "home")},
-    9: {(a, b) for a in ("home", "campus", "gym") for b in ("home", "campus", "gym") if a != b},
-    10: {("home", "dad"), ("dad", "home")},
+PLACES = {
+    6: {"home"},
+    7: {"home", "campus"},
+    8: {"home", "gym"},
+    9: {"home", "campus", "gym"},
+    10: {"home", "dad"},
+    11: {"home", "dad"},
 }
+"""Places used each day (``useful_places``)."""
+
+
+def pairs(day: int) -> set[tuple[str, str]]:
+    """The profiles of a day: to a place used that day, from one used that day or the day
+    before (the first journey of a day leaves from where the previous one ended)."""
+    return {(a, b) for a in PLACES[day] | PLACES[day - 1] for b in PLACES[day] if a != b}
+
+
+EXPECTED = {day: pairs(day) for day in (7, 8, 9, 10)}
+
+
+def using(place: str) -> dict[int, set[tuple[str, str]]]:
+    return {day: {p for p in found if place in p} for day, found in EXPECTED.items()}
 
 
 def stored(sessions: sessionmaker[Session]) -> dict[tuple[str, str, str, int], TravelProfileRow]:
@@ -180,13 +196,13 @@ def test_one_whole_day_search_per_pair_of_places_used_each_day(
 ) -> None:
     configure(sessions)
     routing = Motis()
-    assert build(sessions, routing) == {"built": 12, "missing": 0, "removed": 0}
+    assert build(sessions, routing) == {"built": 18, "missing": 0, "removed": 0}
     assert set(stored(sessions)) == keys(EXPECTED)
-    assert len(routing.calls) == 12
+    assert len(routing.calls) == 18
     assert all(r.first is None and not r.realtime for r in routing.calls)
     assert {r.window for r in routing.calls} == {timedelta(hours=24, minutes=1)}
     assert build(sessions, routing)["built"] == 0  # incremental: nothing missing
-    assert len(routing.calls) == 12
+    assert len(routing.calls) == 18
     with sessions() as s:
         places = {p.id: Place(p.id, p.name, p.coordinates) for p in s.scalars(select(PlaceRow))}
         access = access_routing(s, routing)
@@ -233,7 +249,7 @@ def test_reading_applies_strict_and_soft_transport_preferences(
             lambda s: s.execute(
                 update(PlaceRow).where(PlaceRow.id == "gym").values(latitude=50.81)
             ),
-            {8: EXPECTED[8], 9: {p for p in EXPECTED[9] if "gym" in p}},
+            using("gym"),
             1,
             id="coordinates of a place",
         ),
@@ -241,7 +257,7 @@ def test_reading_applies_strict_and_soft_transport_preferences(
             lambda s: s.execute(
                 update(PlaceRow).where(PlaceRow.id == "campus").values(motis_stop_id="sncb_9")
             ),
-            {7: EXPECTED[7], 9: {p for p in EXPECTED[9] if "campus" in p}},
+            using("campus"),
             1,
             id="MOTIS stop of a place",
         ),
@@ -251,7 +267,7 @@ def test_reading_applies_strict_and_soft_transport_preferences(
                 .where(PlaceRow.id == "home")
                 .values(access_place_id="stop", access_minutes=10)
             ),
-            {day: {p for p in pairs if "home" in p} for day, pairs in EXPECTED.items()},
+            using("home"),
             1,
             id="access point of a place",
         ),
@@ -308,7 +324,7 @@ def test_a_new_date_is_added_and_a_past_one_removed(sessions: sessionmaker[Sessi
     tomorrow = NOW + timedelta(days=1)
     assert build(sessions, routing, tomorrow) == {"built": 2, "missing": 0, "removed": 2}
     # Friday 11: home, and Dad's until the end of the stay
-    assert set(stored(sessions)) == keys({**EXPECTED, 11: EXPECTED[10]}) - keys({7: EXPECTED[7]})
+    assert set(stored(sessions)) == keys({**EXPECTED, 11: pairs(11)}) - keys({7: EXPECTED[7]})
 
 
 def test_a_deleted_place_takes_its_profiles(sessions: sessionmaker[Session]) -> None:
@@ -350,12 +366,12 @@ def test_a_new_timetable_replaces_the_previous_one_at_the_start_of_a_round(
     v2 = ServedTimetable("v2", V1.last_day)
     later = NOW + timedelta(hours=1)
     partial = build(sessions, Closed(), later, v2, budget=4)
-    assert partial == {"built": 3, "missing": 9, "removed": 12}
-    assert set(stored(sessions)) == keys({7: EXPECTED[7], 8: {("gym", "home")}}, "v2")
+    assert partial == {"built": 3, "missing": 15, "removed": 18}
+    assert set(stored(sessions)) == keys({7: EXPECTED[7], 8: {("campus", "gym")}}, "v2")
     assert read(sessions) is False  # the new timetable, without any journey
     assert read(sessions, 9) is None  # not built yet: routed directly
     assert build(sessions, Closed(), later, v2, budget=100) == {
-        "built": 9,
+        "built": 15,
         "missing": 0,
         "removed": 0,
     }
@@ -389,9 +405,9 @@ def test_a_failed_search_keeps_what_was_built_and_fails_the_job(
     configure(sessions)
     routing = Motis(fail_from=3)
     assert not run_job(sessions, PROFILES_JOB, lambda: build(sessions, routing))
-    assert set(stored(sessions)) == keys({7: EXPECTED[7], 8: {("gym", "home")}})
-    # 3 searches, then one failed search per remaining pair (home -> gym is not tried twice)
-    assert len(routing.calls) == 11
+    assert set(stored(sessions)) == keys({7: EXPECTED[7], 8: {("campus", "gym")}})
+    # 3 searches, then one failed search per remaining pair (a pair is not tried twice)
+    assert len(routing.calls) == 13
     with sessions() as s:
         (run,) = [j for j in s.scalars(select(JobRunRow)) if j.name == PROFILES_JOB]
     assert run.last_status == "error" and run.last_error is not None
@@ -406,7 +422,7 @@ class Deleting(Motis):
         self.sessions, self.place = sessions, place
 
     def plan(self, request: PlanRequest) -> PlanPage:
-        if len(self.calls) == 2:  # Tuesday gym -> home, the first search with the gym
+        if len(self.calls) == 2:  # Tuesday campus -> gym, the first search with the gym
             with self.sessions.begin() as s:
                 s.delete(s.get(PlaceRow, self.place))
         return super().plan(request)
@@ -509,4 +525,4 @@ def test_profiles_are_the_last_job_of_a_worker_round(
     started = {name: run.last_started_at for name, run in runs.items()}
     others = ("replan", "reminders", "departure_check", "retention", "conversation_retention")
     assert all(started[name] < started[PROFILES_JOB] for name in others)  # type: ignore[operator]
-    assert len(stored(sessions)) == 12
+    assert len(stored(sessions)) == 18

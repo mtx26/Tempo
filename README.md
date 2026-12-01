@@ -193,11 +193,16 @@ export TEMPO_BENCH_REPLAY_DIR=<dossier des journeys-*.json> TEMPO_TEST_DATABASE_
 uv run python -m benchmarks.replay_bench --seeds 0 --families tolerance,perturbation --runs 1  # essai
 uv run python -m benchmarks.replay_bench                  # passe complète : 30 et 20 s, 2 exécutions
 uv run python -m benchmarks.replay_bench --reference      # référence : 120 s par résolution
+uv run python -m benchmarks.replay_bench --engine new     # planificateur de l'étape 6
 uv run python -m benchmarks.replay_bench --summarize <résultats.jsonl>
 ```
 
 Les mesures sont écrites dans le dossier des données : JSONL par planification et synthèse
-texte à côté. `--out` choisit le fichier JSONL, `--workers` règle CP-SAT.
+texte à côté. `--out` choisit le fichier JSONL, `--workers` règle CP-SAT. `--engine new` mesure
+`planning.planner.plan` : il lit les profils de trajet rejoués, construits avant le chronomètre
+comme la nuit, et son budget couvre tout le calcul. `--preset` compare des paramètres CP-SAT
+(`shipped` : ceux du module, `no-presolve`, `full-hint` : indication complétée en une solution
+entière) ; la famille `fenetres-larges` donne à chaque activité flexible tout l'horizon.
 
 ### Pile de développement
 

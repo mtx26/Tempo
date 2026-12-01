@@ -31,12 +31,14 @@ by one global factor (their ratios are kept), and the dominance is asserted. Wit
 network the model is unchanged.
 """
 
+import bisect
 import itertools
 import math
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from time import perf_counter
+from typing import Any
 
 from ortools.sat.python import cp_model
 
@@ -65,6 +67,7 @@ from tempo.const import (
 )
 from tempo.domain.models import TargetKind
 from tempo.scheduler.model import (
+    Chain,
     ClassSlot,
     FlexibleActivity,
     Passage,
@@ -126,19 +129,40 @@ class _Activity:
 
 @dataclass(slots=True)
 class _Way:
-    """One way of taking an arc of the circuit: its literal, and its passage (constant, or one
-    per start of ``activity``, None where it is impossible)."""
+    """One way of taking an arc of the circuit: its literal, and its parts, each a passage
+    (constant, or one per start of its activity, None where it is impossible), taken one after
+    the other."""
 
     tail: Step
     head: Step
     choice: cp_model.IntVar
-    activity: _Activity | None
-    passages: list[Passage | None]
+    parts: list[tuple["_Activity | None", list[Passage | None]]]
+
+    def at(self, k: int) -> Passage | None:
+        """Its passage at start ``k`` of its activity (a single part)."""
+        act, passages = self.parts[0]
+        return passages[0 if act is None else k]
 
     def passage(self, solver: cp_model.CpSolver) -> Passage | None:
-        if self.activity is None:
-            return self.passages[0]
-        return self.passages[solver.value(self.activity.index)]
+        total = Passage()
+        for act, passages in self.parts:
+            found = passages[0 if act is None else solver.value(act.index)]
+            if found is None:
+                return None
+            total = total + found
+        return total
+
+
+@dataclass(slots=True)
+class _Stop:
+    """The way out of an activity to its stop, or into it from its base, shared by its links
+    of one kind (``_Builder._stop``)."""
+
+    presence: cp_model.IntVar
+    passages: list[Passage | None]
+    point: cp_model.LinearExpr | int
+    """Its arrival (out of the activity) or its departure (into it)."""
+    kinds: list[cp_model.IntVar]
 
 
 class _Clock:
@@ -203,13 +227,25 @@ class _Builder:
         self.travel: TravelNetwork | None = problem.travel
         self.scale = 1
         """Factor of every placement weight (``_dominance``); 1 without a network."""
+        self.placing: list[cp_model.LinearExprT] = []
+        """With a network: the placement and tolerance costs, scaled once all are known."""
+        self.bound = 0
+        """The most the other costs (preferences, stability) can add up to."""
         self.candidates: dict[int, tuple[int, list[int], list[int]]] = {}
         self.ways: list[_Way] = []
+        self.features: dict[tuple[int, str], Any] = {}
         self.gaps: list[cp_model.IntVar] = []
         self.own_intervals: list[cp_model.IntervalVar] = []
         """Study blocks and activities: what every journey avoids."""
         self.inserted_travel: list[cp_model.IntervalVar] = []
+        self.owners: list[tuple[str, ...]] = []
+        """The activities each inserted journey goes to or comes from."""
         self.fixed_travel: list[cp_model.IntervalVar] = []
+        self.waiting_travel: dict[str, list[cp_model.IntervalVar]] = {}
+        """The journeys of a session waiting for approval at its current slot."""
+        self.own_of: dict[str, cp_model.IntervalVar] = {}
+        self.waiting: dict[str, tuple[Span, set[int]]] = {}
+        """Per waiting session: its slot and the gaps of its journeys (warm start)."""
         last = problem.horizon.end.astimezone(tz).date()
         self.days: list[Span] = []
         day = self.first_day
@@ -254,7 +290,7 @@ class _Builder:
     def _zone(self, start: int, length: int, cost: int, tag: str) -> cp_model.IntervalVar:
         """Optional fixed interval kept by default; dropping it (to let a block in) costs."""
         on = self.model.new_bool_var(f"zone_{tag}")
-        self.penalties.append(cost * (1 - on))
+        self._prefer(cost * (1 - on), cost)
         return self.model.new_optional_fixed_size_interval_var(start, length, on, f"z_{tag}")
 
     # -- build --------------------------------------------------------------------------------
@@ -281,8 +317,6 @@ class _Builder:
                 self.study_gaps.setdefault(day, []).append(
                     self.model.new_fixed_size_interval_var(start, end - start, f"study_gap_{index}")
                 )
-        if self.travel is not None:
-            self.scale = self._dominance()
         for demand in self.p.demands:
             self._add_demand(demand)
         self._add_fixed_block_zones()
@@ -317,7 +351,22 @@ class _Builder:
         model.add_no_overlap(self.break_intervals)
         for intervals in self.subject_intervals.values():
             model.add_no_overlap(intervals)
-        model.minimize(sum(self.penalties))
+        if self.travel is None:
+            model.minimize(sum(self.penalties))
+        else:
+            self.scale = self._dominance()
+            preferences = cp_model.LinearExpr.sum(self.penalties)
+            placing = cp_model.LinearExpr.sum(self.placing)
+            model.minimize(preferences + self.scale * placing)
+
+    def _prefer(self, cost: cp_model.LinearExprT, most: int) -> None:
+        """A preference or stability cost, at most ``most``."""
+        self.penalties.append(cost)
+        self.bound += most
+
+    def _place(self, cost: cp_model.LinearExprT) -> None:
+        """A placement or class tolerance cost: scaled with a network (``_dominance``)."""
+        (self.penalties if self.travel is None else self.placing).append(cost)
 
     def _add_demand(self, demand: StudyDemand) -> None:
         prefs, g, model = self.prefs, self.prefs.granularity_minutes, self.model
@@ -351,13 +400,15 @@ class _Builder:
                 load = sum(b.effective for b in family)
                 excess = model.new_int_var(0, 24 * 60, f"excess_{demand.task_id}_{index}")
                 model.add(excess >= load - share)
-                self.penalties.append(DISTRIBUTION_PER_MINUTE * excess)
+                self._prefer(DISTRIBUTION_PER_MINUTE * excess, DISTRIBUTION_PER_MINUTE * 24 * 60)
         unplanned = model.new_int_var(0, need, f"unplanned_{demand.task_id}")
         overshoot = model.new_int_var(0, prefs.min_block_minutes, f"over_{demand.task_id}")
         model.add(sum(b.effective for b in mine) + unplanned - overshoot == need)
         weight = NO_DEADLINE_PER_MINUTE if demand.target is None else UNPLANNED_PER_MINUTE
-        self.penalties.append(self.scale * weight * demand.priority * unplanned)
-        self.penalties.append(OVERSHOOT_PER_MINUTE * overshoot)
+        self._place(weight * demand.priority * unplanned)
+        self._prefer(
+            OVERSHOOT_PER_MINUTE * overshoot, OVERSHOOT_PER_MINUTE * prefs.min_block_minutes
+        )
 
     def _add_family(
         self, demand: StudyDemand, day: int, free: list[Span], need: int
@@ -400,19 +451,19 @@ class _Builder:
             model.add(effective == 0).only_enforce_if(~present)
             short = model.new_bool_var(f"short_{tag}")
             model.add(size == prefs.preferred_block_minutes // g).only_enforce_if([present, ~short])
-            self.penalties.append(SHORT_BLOCK_COST * short)
+            self._prefer(SHORT_BLOCK_COST * short, SHORT_BLOCK_COST)
             # Preferred break after the session (soft): the session plus its break must not
             # overlap another study session; dropping the break costs.
             rest = model.new_bool_var(f"break_{tag}")
             model.add_implication(rest, present)
-            self.penalties.append(MISSING_BREAK_COST * (present - rest))
+            self._prefer(MISSING_BREAK_COST * (present - rest), MISSING_BREAK_COST)
             self.break_intervals.append(
                 self._extended(start, end, prefs.break_minutes, rest, present, f"bk_{tag}")
             )
             # Subject alternation (soft): same subject again within the gap costs.
             alternate = model.new_bool_var(f"alt_{tag}")
             model.add_implication(alternate, present)
-            self.penalties.append(SAME_SUBJECT_COST * (present - alternate))
+            self._prefer(SAME_SUBJECT_COST * (present - alternate), SAME_SUBJECT_COST)
             gap = prefs.min_gap_same_subject_minutes
             self.subject_intervals.setdefault(demand.subject, []).append(
                 self._extended(start, end, gap, alternate, present, f"sj_{tag}")
@@ -553,15 +604,24 @@ class _Builder:
         return weight * item.priority * duration
 
     def _dominance(self) -> int:
-        """The smallest factor of the placement weights such that placing any activity costs
-        less than every preference and stability cost it can accumulate (its ratios with the
-        other placement weights unchanged). The class tolerance is a trade, not a preference:
-        it stays outside this bound."""
-        scale = 1
+        """The smallest factor of the placement weights (their ratios unchanged) such that
+        placing anything (an activity, the shortest study block) and a single minute of class
+        tolerance each cost more than all the preferences and stability costs of the plan
+        together (``bound``): no preference ever leaves something unplaced or buys tolerance.
+        Asserted."""
+        g = self.prefs.granularity_minutes
+        shortest = math.ceil(self.prefs.min_block_minutes / g) * g
+        units = [TOLERANCE_PER_MINUTE * NO_DEADLINE_PER_MINUTE]
         for index, item in enumerate(self.p.activities):
-            duration, starts, costs = self._candidates(index, item)
+            duration, starts, _ = self._candidates(index, item)
             if starts:
-                scale = max(scale, max(costs) // self._placing(item, duration) + 1)
+                units.append(self._placing(item, duration))
+        for demand in self.p.demands:
+            if need := self.to_plan[demand.task_id]:
+                weight = NO_DEADLINE_PER_MINUTE if demand.target is None else UNPLANNED_PER_MINUTE
+                units.append(weight * demand.priority * min(need, shortest))
+        scale = self.bound // min(units) + 1
+        assert scale * min(units) > self.bound, "placing must dominate the preferences"  # noqa: S101
         return scale
 
     def _add_activity(self, index: int, item: FlexibleActivity) -> None:
@@ -570,10 +630,7 @@ class _Builder:
         before, after = self._reserves(item)
         low = max(self.clock.ceil(item.earliest_start), self.h_start + before)
         present = model.new_bool_var(f"a_present_{index}")
-        placing = self.scale * self._placing(item, duration)
-        self.penalties.append(placing * (1 - present))
-        if self.travel is not None and starts:
-            assert placing > max(costs), "placing must dominate the preferences"  # noqa: S101
+        self._place(self._placing(item, duration) * (1 - present))
         if not starts:
             model.add(present == 0)
             starts = [max(low, 0) // g * g]
@@ -587,12 +644,13 @@ class _Builder:
             paid = model.new_int_var(0, max(costs), f"a_paid_{index}")
             model.add(paid == cost).only_enforce_if(present)
             model.add(paid == 0).only_enforce_if(~present)
-            self.penalties.append(paid)
+            self._prefer(paid, max(costs))
         reserved = model.new_optional_fixed_size_interval_var(
             start_var - before, before + duration + after, present, f"a_res_{index}"
         )
         self.global_intervals.append(reserved)
         self.own_intervals.append(reserved)
+        self.own_of[item.activity_id] = reserved
         days = [self._day_of(s) for s in starts]
         if item.previous_start is not None:
             hint = self.clock.floor(item.previous_start)
@@ -667,11 +725,11 @@ class _Builder:
                 model.add_abs_equality(distance, block.start - start)
                 shift = model.new_int_var(0, per_minute * 2 * 24 * 60, f"shift_{index}_{k}")
                 model.add(shift >= per_minute * distance).only_enforce_if(match)
-                self.penalties.append(shift)
+                self.penalties.append(shift)  # bounded with the weight below
                 matches.append(match)
                 by_block.setdefault(id(block), []).append(match)
             model.add_at_most_one(matches)
-            self.penalties.append(weight * (1 - sum(matches)))
+            self._prefer(weight * (1 - sum(matches)), weight + per_minute * 2 * 24 * 60)
         for matches in by_block.values():
             if len(matches) > 1:
                 model.add_at_most_one(matches)
@@ -687,11 +745,18 @@ class _Builder:
         closing = model.new_bool_var("closing")
         model.add(closing == 1)
         arcs: list[tuple[int, int, cp_model.LiteralT]] = [(n, 0, closing)]
+        waiting = {
+            node: self.p.activities[owner].activity_id
+            for node in range(n)
+            if (owner := net.owner(node)) is not None
+        }
         for gap in range(n):
             taken = model.new_bool_var(f"gap_{gap}")
             arcs.append((gap, gap + 1, taken))
             self.gaps.append(taken)
-            self._ways(taken, gap, gap + 1, None, [[way] for way in net.fixed(gap)], fixed=True)
+            ways: list[list[Passage | None]] = [[way] for way in net.fixed(gap)]
+            serving = waiting.get(gap) or waiting.get(gap + 1) or ""
+            self._ways(taken, gap, gap + 1, None, ways, fixed=True, owners=(serving,))
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         node_of = {i: n + 1 + j for j, (i, _) in enumerate(located)}
         for i, act in located:
@@ -712,71 +777,221 @@ class _Builder:
                 ]
                 if not any(entry) or not any(exits):
                     continue
+                aid = act.item.activity_id
                 into = model.new_bool_var(f"in_{gap}_{i}")
                 arcs.append((gap, node_of[i], into))
-                self._ways(into, gap, act.item.activity_id, act, [entry])
+                self._ways(into, gap, aid, act, [entry], owners=(aid,))
                 out = model.new_bool_var(f"out_{i}_{gap}")
                 arcs.append((node_of[i], gap + 1, out))
                 width = max(len(ways) for ways in exits)
                 options = [[w[k] if k < len(w) else None for w in exits] for k in range(width)]
-                self._ways(out, act.item.activity_id, gap + 1, act, options)
+                self._ways(out, aid, gap + 1, act, options, owners=(aid,))
+        starts = [start for start, _ in nodes]
+        chains = {i: [net.chain(i, self._local(s)) for s in a.starts] for i, a in located}
+        stops: dict[tuple[int, str], _Stop | None] = {}
         for i, before in located:
             for j, after in located:
                 if i != j:
-                    self._link(net, i, before, j, after, node_of, arcs)
+                    self._link(net, (i, before), (j, after), node_of, arcs, starts, chains, stops)
+        for stop in stops.values():
+            if stop is not None:
+                model.add(stop.presence == sum(stop.kinds))
         model.add_circuit(arcs)
+        for node, aid in waiting.items():
+            # Everything but its own alternative avoids a waiting session and its journeys.
+            start, end = nodes[node]
+            self.waiting[aid] = ((start, end), {node - 1, node})
+            others = [iv for iv in self.own_intervals if iv is not self.own_of.get(aid)]
+            travel = [
+                iv
+                for iv, owners in zip(self.inserted_travel, self.owners, strict=True)
+                if aid not in owners
+            ]
+            slot = model.new_fixed_size_interval_var(start, end - start, f"waiting_{node}")
+            model.add_no_overlap([slot, *others, *travel])
+            model.add_no_overlap(self.waiting_travel.get(aid, []) + others)
 
     def _link(
         self,
         net: TravelNetwork,
-        i: int,
-        before: _Activity,
-        j: int,
-        after: _Activity,
+        first: tuple[int, _Activity],
+        second: tuple[int, _Activity],
         node_of: dict[int, int],
         arcs: list[tuple[int, int, cp_model.LiteralT]],
+        nodes: list[int],
+        chains: dict[int, list[Chain | None]],
+        stops: dict[tuple[int, str], "_Stop | None"],
     ) -> None:
-        """Activity ``before`` directly followed by ``after``: same segment of declared bases,
-        on the same day or overnight without a planned location covering the night."""
+        """Activity ``before`` directly followed by ``after`` in one gap, as ``engine.leaving``
+        chains them: directly (D), or through a stop: back to the base when the base changes
+        during ``before`` or a planned location covers the night (H), to a planned location
+        beginning after it that day (S), or nothing when the base changes overnight (B), then
+        from the base of ``after``. Only the starts of ``after`` in a gap where ``before`` can
+        end are read."""
         model = self.model
-        ends = before.starts[0] + math.ceil(before.item.duration.total_seconds() / 60)
-        if ends > after.starts[-1]:
-            return
-        chains = [net.chain(i, self._local(s)) for s in before.starts]
-        keys = [(c[1], c[2]) for c in chains if c is not None and c[0] == c[1]]
-        if not keys:
-            return
-        following = [net.chain(j, self._local(s)) for s in after.starts]
-        segments = {k for k, _ in keys}
-        ways = [
-            net.link(i, j, self._local(s)) if c is not None and c[0] in segments else None
-            for s, c in zip(after.starts, following, strict=True)
+        (i, before), (j, after) = first, second
+        duration = math.ceil(before.item.duration.total_seconds() / 60)
+
+        def gap(minute: int) -> int:  # the last fixed node begun by then
+            return bisect.bisect_right(nodes, minute)
+
+        mine, theirs = chains[i], chains[j]
+        ends = [s + duration for s, c in zip(before.starts, mine, strict=True) if c is not None]
+        gaps = {gap(e) for e in ends}
+        allowed = [
+            c is not None and s >= min(ends, default=10**9) and gap(s) in gaps
+            for s, c in zip(after.starts, theirs, strict=True)
         ]
-        if not any(ways):
+        if not any(allowed):
+            return
+        direct = [
+            net.link(i, j, self._local(s)) if ok else None
+            for s, ok in zip(after.starts, allowed, strict=True)
+        ]
+        known = [c for c in mine if c is not None]
+        later = [s for s, ok in zip(after.starts, allowed, strict=True) if ok]
+        night = max(self._day_of(s) for s in later) > min(self._day_of(e) for e in ends)
+        segments = {c.end for c in known} | {
+            c.start for c, ok in zip(theirs, allowed, strict=True) if c is not None and ok
+        }
+        possible = {
+            "home": any(c.straddle or (night and c.covered) for c in known),
+            "stay": any(c.stay is not None and self.clock.floor(c.stay) < later[-1] for c in known),
+            "break": night and len(segments) > 1,
+        }
+        if not any(direct) and not any(possible.values()):
             return
         lit = model.new_bool_var(f"link_{i}_{j}")
         arcs.append((node_of[i], node_of[j], lit))
-        departure = self._ways(lit, before.item.activity_id, after.item.activity_id, after, [ways])
-        finish = before.start + math.ceil(before.item.duration.total_seconds() / 60)
+        finish = before.start + duration
         model.add(after.start >= finish).only_enforce_if(lit)
-        if departure is not None:
-            model.add(departure >= finish).only_enforce_if(lit)
-        own = [-1 if c is None or c[0] != c[1] else c[1] for c in chains]
-        theirs = [-2 if c is None else c[0] for c in following]
-        mine = model.new_int_var(min(own), max(own), f"seg_{i}_{j}")
-        model.add_element(before.index, own, mine)
-        other = model.new_int_var(min(theirs), max(theirs), f"seg_{j}_{i}")
-        model.add_element(after.index, theirs, other)
-        model.add(mine == other).only_enforce_if(lit)
-        covered = [int(c is not None and c[2]) for c in chains]
-        if any(covered):
-            night = model.new_bool_var(f"cov_{i}_{j}")
-            model.add_element(before.index, covered, night)
-            first = model.new_int_var(min(before.days), max(before.days), f"d_{i}_{j}")
-            model.add_element(before.index, before.days, first)
-            second = model.new_int_var(min(after.days), max(after.days), f"d_{j}_{i}")
-            model.add_element(after.index, after.days, second)
-            model.add(first == second).only_enforce_if([lit, night])
+        if len(known) < len(mine):
+            linkable = self._feature(i, before, "linkable", [int(c is not None) for c in mine])
+            self._when(lit, linkable == 1)
+        aid, bid = before.item.activity_id, after.item.activity_id
+        kinds: list[cp_model.IntVar] = []
+        if any(direct):
+            way = lit if not any(possible.values()) else model.new_bool_var(f"kd_{i}_{j}")
+            kinds.append(way)
+            self.ways.append(_Way(aid, bid, way, [(after, direct)]))
+            departure = self._way(
+                way, f"{aid}_{bid}", after, direct, point="departure", owners=(aid, bid)
+            )
+            assert departure is not None  # noqa: S101 - asked for
+            model.add(departure >= finish).only_enforce_if(way)
+        if not any(possible.values()):
+            return
+        ours = [known[0] if c is None else c for c in mine]  # never read where None
+        yours = [known[0] if c is None else c for c in theirs]
+
+        def table(name: str, values: list[int]) -> Any:
+            return self._feature(i, before, name, values)
+
+        straddle = table("straddle", [int(c.straddle) for c in ours])
+        covered = table("covered", [int(c.covered) for c in ours])
+        ended = table("ended", [self._day_of(s + duration) for s in before.starts])
+        floors = [10**9 if c.stay is None else self.clock.floor(c.stay) for c in ours]
+        stay = table("stay", floors)
+        segment = table("ends_in", [c.end for c in ours])
+        begun = self._feature(j, after, "day", [self._day_of(s) for s in after.starts])
+        arrived = self._feature(j, after, "starts_in", [c.start for c in yours])
+        overnight = model.new_bool_var(f"night_{i}_{j}")
+        self._when(overnight, begun >= ended + 1)
+        self._when(~overnight, begun <= ended)
+        changed = model.new_bool_var(f"changed_{i}_{j}")
+        self._when(changed, segment != arrived)
+        self._when(~changed, segment == arrived)
+        if kinds:  # D: no stop before the next activity
+            self._when(kinds[0], straddle == 0, covered + overnight <= 1)
+            self._when(kinds[0], stay >= after.start, changed + overnight <= 1)
+            if any(c.base for c in known):  # its place: the base at its start
+                start = table("starts_in", [c.start for c in ours])
+                self._when(kinds[0], start == arrived)
+        resume = self._stop(net, (j, after), "resume", chains[j], stops)
+        for name in ("home", "stay", "break"):
+            pause = None if name == "break" else self._stop(net, first, name, chains[i], stops)
+            if not possible[name] or resume is None or (name != "break" and pause is None):
+                continue
+            kind = model.new_bool_var(f"k{name}_{i}_{j}")
+            kinds.append(kind)
+            resume.kinds.append(kind)
+            parts: list[tuple[_Activity | None, list[Passage | None]]] = [(after, resume.passages)]
+            if pause is not None:
+                pause.kinds.append(kind)
+                parts.insert(0, (before, pause.passages))
+                model.add(pause.point <= resume.point).only_enforce_if(kind)
+            self.ways.append(_Way(aid, bid, kind, parts))
+            if name == "home":  # the base changes during it, or a planned location covers the night
+                self._when(kind, 2 * straddle + overnight + covered >= 2)
+            elif name == "stay":
+                self._when(kind, straddle == 0, covered + overnight <= 1)
+                self._when(kind, stay <= after.start - 1)
+                model.add(resume.point >= stay).only_enforce_if(kind)
+            else:
+                self._when(kind, straddle == 0, covered == 0, overnight == 1, changed == 1)
+                self._when(kind, stay >= after.start)
+        model.add(sum(kinds) == lit)
+
+    def _feature(self, index: int, act: _Activity, name: str, values: list[int]) -> Any:
+        """``values`` read at the activity's start, one variable per activity and name."""
+        key = (index, name)
+        if key not in self.features:
+            self.features[key] = self._table(
+                act, act.index, act.starts, values, f"f_{name}_{index}"
+            )
+        return self.features[key]
+
+    def _when(self, lit: cp_model.LiteralT, *conditions: Any) -> None:
+        """``conditions`` hold when ``lit`` does (a constant one: ``lit`` false if it fails)."""
+        for condition in conditions:
+            if isinstance(condition, bool):
+                if not condition:
+                    self.model.add_bool_or([~lit])
+            else:
+                self.model.add(condition).only_enforce_if(lit)
+
+    def _stop(
+        self,
+        net: TravelNetwork,
+        activity: tuple[int, _Activity],
+        name: str,
+        chains: list[Chain | None],
+        stops: dict[tuple[int, str], "_Stop | None"],
+    ) -> "_Stop | None":
+        """The way out of the activity to its stop (``home``: the base at its end, ``stay``:
+        the planned location beginning after it) or into it from its base (``resume``), shared
+        by its links of a kind (present when one is taken). None: impossible at every start."""
+        index, act = activity
+        key = (index, name)
+        if key in stops:
+            return stops[key]
+        passages: list[Passage | None] = []
+        for s, c in zip(act.starts, chains, strict=True):
+            if c is None:
+                passages.append(None)
+            elif name == "resume":
+                passages.append(net.resume(index, self._local(s)))
+            elif name == "home" and (c.straddle or c.covered):
+                passages.append(net.pause(index, self._local(s), False))
+            elif name == "stay" and c.stay is not None:
+                passages.append(net.pause(index, self._local(s), True))
+            else:
+                passages.append(None)
+        stop = None
+        if any(passages):
+            presence = self.model.new_bool_var(f"stop_{name}_{index}")
+            point = self._way(
+                presence,
+                f"{name}_{index}",
+                act,
+                passages,
+                point="departure" if name == "resume" else "arrival",
+                owners=(act.item.activity_id,),
+            )
+            assert point is not None  # noqa: S101 - asked for
+            stop = _Stop(presence, passages, point, [])
+        stops[key] = stop
+        return stop
 
     def _ways(
         self,
@@ -787,117 +1002,158 @@ class _Builder:
         options: list[list[Passage | None]],
         *,
         fixed: bool = False,
-    ) -> cp_model.LinearExpr | int | None:
-        """The ways of taking ``arc``, exactly one when it is taken. Returns the departure of
-        the first journey of a single way (None: no journey), for a link."""
+        owners: tuple[str, ...] = (),
+    ) -> None:
+        """The ways of taking ``arc``, exactly one when it is taken."""
         if len(options) == 1:
-            return self._way(arc, tail, head, act, options[0], fixed=fixed)
+            self.ways.append(_Way(tail, head, arc, [(act, options[0])]))
+            self._way(arc, f"{tail}_{head}", act, options[0], fixed=fixed, owners=owners)
+            return
         choices = [self.model.new_bool_var(f"way_{tail}_{head}_{k}") for k in range(len(options))]
         self.model.add(sum(choices) == arc)
-        for choice, passages in zip(choices, options, strict=True):
-            self._way(choice, tail, head, act, passages, fixed=fixed)
-        return None
+        for k, (choice, passages) in enumerate(zip(choices, options, strict=True)):
+            self.ways.append(_Way(tail, head, choice, [(act, passages)]))
+            self._way(choice, f"{tail}_{head}_{k}", act, passages, fixed=fixed, owners=owners)
 
     def _way(
         self,
         choice: cp_model.IntVar,
-        tail: Step,
-        head: Step,
+        tag: str,
         act: _Activity | None,
         passages: list[Passage | None],
         *,
         fixed: bool = False,
+        point: str | None = None,
+        owners: tuple[str, ...] = (),
     ) -> cp_model.LinearExpr | int | None:
         """One way, taken when ``choice`` holds: its passage (constant without ``act``, else
-        one per start of ``act``) as optional intervals, its class tolerance as a cost."""
+        one per start of ``act``) as optional intervals, its class tolerance as a cost. With
+        ``point``: the ``departure`` of its first journey (the activity's start without one) or
+        the ``arrival`` of its last (the activity's end without one). ``owners``: the
+        activities it goes to or comes from (a fixed way: the waiting session it serves)."""
         model = self.model
-        self.ways.append(_Way(tail, head, choice, act, passages))
         if act is None:
             (passage,) = passages
             assert passage is not None  # noqa: S101 - a fixed gap is always passable
             for k, span in enumerate(passage.spans):
                 start, end = self.clock.floor(span.start), self.clock.ceil(span.end)
                 if end > start:
-                    (self.fixed_travel if fixed else self.inserted_travel).append(
-                        model.new_optional_fixed_size_interval_var(
-                            start, end - start, choice, f"t_{tail}_{head}_{k}"
-                        )
+                    found = model.new_optional_fixed_size_interval_var(
+                        start, end - start, choice, f"t_{tag}_{k}"
                     )
-            self._tolerance(choice, None, [passage])
+                    if owners and owners[0]:  # a waiting session's own journey
+                        self.waiting_travel.setdefault(owners[0], []).append(found)
+                    elif fixed:
+                        self.fixed_travel.append(found)
+                    else:
+                        self.inserted_travel.append(found)
+                        self.owners.append(owners)
+            self._tolerance(choice, passage)
             return None
         if not any(passages):
             model.add(choice == 0)
             return None
+        # Only the starts where the way is possible are encoded: a local position, the start
+        # index less the first of them, when the way is taken.
+        valid = [k for k, p in enumerate(passages) if p is not None]
+        low, high = valid[0], valid[-1]
+        passages, starts = passages[low : high + 1], act.starts[low : high + 1]
+        index: cp_model.LinearExpr = act.index
+        if len(starts) < len(act.starts):
+            index = model.new_int_var(0, high - low, f"at_{tag}")
+            model.add(index == act.index - low).only_enforce_if(choice)
         if not all(passages):
-            possible = model.new_bool_var(f"ok_{tail}_{head}")
-            model.add_element(act.index, [int(p is not None) for p in passages], possible)
+            possible = model.new_bool_var(f"ok_{tag}")
+            model.add_element(index, [int(p is not None) for p in passages], possible)
             model.add_implication(choice, possible)
-        departure: cp_model.LinearExpr | int | None = None
         width = max(len(p.spans) for p in passages if p is not None)
         for k in range(width):
-            starts, ends = [], []
-            for s, p in zip(act.starts, passages, strict=True):
-                piece = p.spans[k] if p is not None and k < len(p.spans) else None
-                starts.append(s if piece is None else self.clock.floor(piece.start))
-                ends.append(s if piece is None else self.clock.ceil(piece.end))
-            begin = self._table(act, starts, f"ts_{tail}_{head}_{k}")
-            finish = self._table(act, ends, f"te_{tail}_{head}_{k}")
-            if k == 0:
-                departure = begin
-            moving = [int(e > s) for s, e in zip(starts, ends, strict=True)]
+            # A start where the way is impossible, or has no such journey, takes a value the
+            # table already has (zero length): fewer values to encode, the same model.
+            pieces = [p.spans[k] if p is not None and k < len(p.spans) else None for p in passages]
+            known = next(self.clock.floor(x.start) for x in pieces if x is not None)
+            begins = [known if x is None else self.clock.floor(x.start) for x in pieces]
+            ends = [known if x is None else self.clock.ceil(x.end) for x in pieces]
+            moving = [int(e > b) for b, e in zip(begins, ends, strict=True)]
             if not any(moving):
                 continue
-            lengths = [e - s for s, e in zip(starts, ends, strict=True)]
-            size = model.new_int_var(min(lengths), max(lengths), f"tz_{tail}_{head}_{k}")
-            model.add(size == finish - begin)
+            begin = self._table(act, index, starts, begins, f"ts_{tag}_{k}")
+            finish = self._table(act, index, starts, ends, f"te_{tag}_{k}")
+            lengths = [e - b for b, e in zip(begins, ends, strict=True)]
+            size = model.new_int_var(min(lengths), max(lengths), f"tz_{tag}_{k}")
+            model.add(size == finish - begin).only_enforce_if(choice)
             present = choice
             if not all(moving):
-                nonzero = model.new_bool_var(f"nz_{tail}_{head}_{k}")
+                nonzero = model.new_bool_var(f"nz_{tag}_{k}")
                 model.add(size >= 1).only_enforce_if(nonzero)
                 model.add(size == 0).only_enforce_if(~nonzero)
-                present = model.new_bool_var(f"mv_{tail}_{head}_{k}")
+                present = model.new_bool_var(f"mv_{tag}_{k}")
                 model.add_bool_and([choice, nonzero]).only_enforce_if(present)
                 model.add_bool_or([~choice, ~nonzero]).only_enforce_if(~present)
             self.inserted_travel.append(
-                model.new_optional_interval_var(
-                    begin, size, finish, present, f"t_{tail}_{head}_{k}"
-                )
+                model.new_optional_interval_var(begin, size, finish, present, f"t_{tag}_{k}")
             )
-        self._tolerance(choice, act, passages)
-        return departure
+            self.owners.append(owners)
+        self._tolerance(choice, (index, passages))
+        if point is None:
+            return None
+        duration = math.ceil(act.item.duration.total_seconds() / 60)
+        values = [
+            (start if point == "departure" else start + duration)
+            if p is None or not p.spans
+            else self.clock.floor(p.spans[0].start)
+            if point == "departure"
+            else self.clock.ceil(p.spans[-1].end)
+            for start, p in zip(starts, passages, strict=True)
+        ]
+        return self._table(act, index, starts, values, f"t{point[0]}_{tag}")
 
-    def _table(self, act: _Activity, values: list[int], tag: str) -> cp_model.LinearExpr | int:
-        """``values[index]`` of the activity's start: a constant, or its start shifted by a
-        constant, when it is one (fewer element constraints)."""
+    def _table(
+        self,
+        act: _Activity,
+        index: cp_model.LinearExpr,
+        starts: list[int],
+        values: list[int],
+        tag: str,
+    ) -> cp_model.LinearExpr | int:
+        """``values[index]``, the activity starting at ``starts[index]``: a constant, or its
+        start shifted by a constant, when it is one (fewer element constraints)."""
         if len(set(values)) == 1:
             return values[0]
-        shifts = {v - s for v, s in zip(values, act.starts, strict=True)}
+        shifts = {v - s for v, s in zip(values, starts, strict=True)}
         if len(shifts) == 1:
             return act.start + shifts.pop()
         var = self.model.new_int_var(min(values), max(values), tag)
-        self.model.add_element(act.index, values, var)
+        self.model.add_element(index, values, var)
         return var
 
     def _tolerance(
-        self, choice: cp_model.IntVar, act: _Activity | None, passages: list[Passage | None]
+        self,
+        choice: cp_model.IntVar,
+        per_start: tuple[cp_model.LinearExpr, list[Passage | None]] | Passage,
     ) -> None:
         """A class tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of the least valued
-        work (a task without deadline at priority 1), at the scale of the placement weights."""
-        minutes = [
-            0 if p is None else math.ceil((p.early + p.late).total_seconds() / 60) for p in passages
-        ]
-        if not any(minutes):
+        work (a task without deadline at priority 1), at the scale of the placement weights:
+        a constant passage, or one per start (its index, the passages)."""
+        weight = TOLERANCE_PER_MINUTE * NO_DEADLINE_PER_MINUTE
+
+        def minutes(p: Passage | None) -> int:
+            return 0 if p is None else math.ceil((p.early + p.late).total_seconds() / 60)
+
+        if isinstance(per_start, Passage):
+            if spent := minutes(per_start):
+                self._place(weight * spent * choice)
             return
-        weight = self.scale * TOLERANCE_PER_MINUTE * NO_DEADLINE_PER_MINUTE
-        if act is None:
-            self.penalties.append(weight * minutes[0] * choice)
+        index, passages = per_start
+        table = [minutes(p) for p in passages]
+        if not any(table):
             return
-        used = self.model.new_int_var(0, max(minutes), f"tol_{len(self.penalties)}")
-        self.model.add_element(act.index, minutes, used)
-        paid = self.model.new_int_var(0, max(minutes), f"tolp_{len(self.penalties)}")
+        used = self.model.new_int_var(0, max(table), f"tol_{len(self.placing)}")
+        self.model.add_element(index, table, used)
+        paid = self.model.new_int_var(0, max(table), f"tolp_{len(self.placing)}")
         self.model.add(paid == used).only_enforce_if(choice)
         self.model.add(paid == 0).only_enforce_if(~choice)
-        self.penalties.append(weight * paid)
+        self._place(weight * paid)
 
     # -- warm start ---------------------------------------------------------------------------
     def hint(self, previous: PlanResult) -> None:
@@ -946,17 +1202,17 @@ class _Builder:
             return [(self.clock.floor(w.start), self.clock.ceil(w.end)) for w in passage.spans]
 
         default = {
-            gap: spans(ways[0].passages[0] or Passage())
+            gap: spans(ways[0].at(0) or Passage())
             for gap in range(n)
             if (ways := by_arc.get((gap, gap + 1)))
         }
         held: list[Span] = list(self._busy())
         used: set[int] = set()
-        located = [a for i, a in enumerate(self.activities) if net.located(i)]
-        for act in sorted(located, key=lambda a: len(a.starts)):
+        located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
+        for index, act in sorted(located, key=lambda ia: len(ia[1].starts)):
             item, aid = act.item, act.item.activity_id
             duration = math.ceil(item.duration.total_seconds() / 60)
-            _, _, costs = self.candidates[self.activities.index(act)]
+            _, _, costs = self.candidates[index]
             previous = (
                 None if item.previous_start is None else self.clock.floor(item.previous_start)
             )
@@ -964,22 +1220,26 @@ class _Builder:
                 range(len(act.starts)),
                 key=lambda k: (act.starts[k] != previous, costs[k] if k < len(costs) else 0),
             )
+            own = self.waiting[aid][1] if aid in self.waiting else set()
+            around = held + [slot for a, (slot, _) in self.waiting.items() if a != aid]
             chosen = None
             for k in order:
                 for gap in range(n):
                     if gap in used:
                         continue
-                    entry = [w for w in by_arc.get((gap, aid), []) if w.passages[k] is not None]
-                    exits = [w for w in by_arc.get((aid, gap + 1), []) if w.passages[k] is not None]
+                    entry = [w for w in by_arc.get((gap, aid), []) if w.at(k) is not None]
+                    exits = [w for w in by_arc.get((aid, gap + 1), []) if w.at(k) is not None]
                     if not entry or not exits:
                         continue
                     start = act.starts[k]
                     taken = [
-                        *spans(entry[0].passages[k] or Passage()),
+                        *spans(entry[0].at(k) or Passage()),
                         (start, start + duration),
-                        *spans(exits[0].passages[k] or Passage()),
+                        *spans(exits[0].at(k) or Passage()),
                     ]
-                    others = held + [s for g, d in default.items() if g != gap for s in d]
+                    others = around + [
+                        s for g, d in default.items() if g != gap and g not in own for s in d
+                    ]
                     if any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
                         continue
                     chosen = (k, gap, entry[0], exits[0], taken)
@@ -1151,9 +1411,11 @@ def solve(
     solver.parameters.max_time_in_seconds = limit
     solver.parameters.num_workers = workers
     if problem.travel is not None:
-        # Measured: probing the start encodings of the circuit's element constraints takes
-        # most of a short budget before the first solution (4 s of 5 on a 4-day week).
+        # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget
+        # on a 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one
+        # round finding a first solution 10 s earlier and a better plan.
         solver.parameters.cp_model_probing_level = 0
+        solver.parameters.max_presolve_iterations = 1
     prefs = problem.preferences
     stopper = _StopAtBound(
         objective_lower_bound(

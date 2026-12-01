@@ -39,8 +39,11 @@ from tempo.planning.service import mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import replan_due
+from tests.integration.conftest import cache_profiles
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
+
+pytestmark = pytest.mark.usefixtures("planner")
 
 
 def ctx(session: Session, now: datetime = NOW) -> OpContext:
@@ -744,13 +747,17 @@ def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Sess
     assert datetime.fromisoformat(classes[0]["end"]).minute == 0
 
 
-def test_unconfirmed_journeys_are_refreshed_automatically(session: Session) -> None:
-    """C6: during an outage the plan keeps previous itineraries, then refreshes them."""
+def test_unconfirmed_journeys_are_refreshed_automatically(session: Session, planner: str) -> None:
+    """C6: during an outage the plan keeps previous itineraries, then refreshes them. Step 6:
+    those of the stored timetable (travel profiles), ``unconfirmed``."""
     seed(session)
+    if planner == "new":
+        cache_profiles(session, FakeRouting(), NOW, TZ)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     down = replan(session, FakeRouting(fail=True), NOW + timedelta(minutes=1), TZ, reason="t")
     assert down.state == "active" and down.summary["status"] == "partial"
-    assert {t["status"] for t in published_trips(session)} == {"stale"}
+    marked = {"unconfirmed"} if planner == "new" else {"stale"}
+    assert {t["status"] for t in published_trips(session)} == marked
     assert down.summary["journeys_to_refresh"] > 0
     record_replan_attempt(session, NOW + timedelta(minutes=1), None)
     assert replan_due(session, NOW + timedelta(minutes=5), TZ) is None

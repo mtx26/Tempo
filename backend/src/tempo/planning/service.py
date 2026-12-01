@@ -78,6 +78,7 @@ from tempo.planning.engine import (
     free_minutes,
     run_planning,
 )
+from tempo.planning.profiles import reader
 from tempo.planning.views import last_planned_place, schedule_items, task_label
 from tempo.scheduler.model import (
     STUDY_PREFERENCE_KEYS,
@@ -632,6 +633,12 @@ def build_input(
     ]
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)
+    compromised = {  # journeys found compromised in real time: their pairs routed directly
+        (row.origin_id, row.destination_id, row.start_at.astimezone(tz).date())
+        for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
+        if (row.observed or {}).get("refresh_status") == "disrupted"
+    }
+
     data = PlanningInput(
         now=now,
         horizon_end=horizon_end,
@@ -673,6 +680,15 @@ def build_input(
         class_tolerance=timedelta(minutes=int(get_setting(session, "class_tolerance_minutes"))),
         max_journey=timedelta(minutes=int(get_setting(session, "max_journey_minutes"))),
         previous_travel=_previous_travel(session),
+        # Read only by the step-6 planner (``planner.plan``); the day before ``now``: a journey
+        # just after midnight reads the table of its deadline's day.
+        profiles=reader(
+            session,
+            now.astimezone(tz).date() - timedelta(days=1),
+            horizon_end.astimezone(tz).date(),
+            tz,
+            compromised,
+        ),
         expired_strict_tasks=expired,
     )
     return LoadedInput(data, task_ids, spread, warnings, questions)
@@ -1264,7 +1280,9 @@ def replan(
         ],
         "unconfirmed_journeys": outcome.unconfirmed_journeys,
         "journeys_to_refresh": sum(
-            1 for b in outcome.travel if b.status in (TravelStatus.STALE, TravelStatus.UNKNOWN)
+            1
+            for b in outcome.travel
+            if b.status in (TravelStatus.STALE, TravelStatus.UNCONFIRMED, TravelStatus.UNKNOWN)
         ),
     }
     usable = outcome.status in (

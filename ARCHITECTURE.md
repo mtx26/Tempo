@@ -967,7 +967,8 @@ inventée. Un trajet non confirmé empêche le statut `complete`. Une exécution
 partage un cache : une requête identique n'atteint MOTIS qu'une fois.
 
 **Profils de trajet** (table `travel_profile`, `planning/profiles.py`, construits par le worker ;
-le moteur ne les lit pas encore, étape 6 de la refonte E) :
+lus par le planificateur de l'étape 6, `planning/planner.py`, encore à côté du moteur en
+production) :
 - **Contenu.** Pour chaque date de l'horizon de planification et chaque paire ordonnée de
   lieux utilisés ce jour-là, une seule recherche de toute la plage : tous les départs de la
   journée locale, arrivées jusqu'au trajet maximal après minuit, horaire théorique
@@ -987,9 +988,13 @@ le moteur ne les lit pas encore, étape 6 de la refonte E) :
   lieux des cours suivis (alias résolu) et des activités actives avec trajet (lieu connu, ni
   à distance ni sur la journée, durée connue) dont la fenêtre rencontre le jour. Une activité
   fixe a pour fenêtre son occurrence, une activité flexible peut être placée n'importe quel jour
-  de sa fenêtre. Pas de paire depuis le dernier lieu de la veille : un trajet qui en part est
-  routé en direct.
-- **Lecture** (`profile`, `TravelProfile.trips`, `TravelProfile.reserve`) : la même acceptation
+  de sa fenêtre. Une paire d'un jour part aussi d'un lieu utilisé la veille et, hors
+  résidences, des lieux du dernier jour antérieur qui en utilisait (un week-end sans
+  engagement) : le premier trajet du jour part du dernier lieu atteint, aucun retour n'étant
+  inventé.
+- **Lecture** (`reader`, `TravelProfile.trips`, `TravelProfile.reserve`) : `build_input` lit en
+  une requête les profils des dates de l'horizon (et de la veille), en texte, et n'en décode
+  un qu'à sa première lecture par le planificateur. La même acceptation
   et le même classement que `find_trips` (`Answer.acceptable`) : bornes de la requête, trajet
   direct placé dans ces bornes, critères, règles strictes filtrées, moins de règles souples
   manquées, puis l'objectif. Les préférences de transport sont évaluées à la lecture : en
@@ -1053,7 +1058,7 @@ les liaisons en conflit et les réservations déjà corrigées sont actualisées
 nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
 protège le planning jusqu'à une nouvelle recherche. Les profils de trajet (§7) existent déjà
 pour les dates de l'horizon, mais ce pipeline route encore chaque trajet en direct ; le
-planificateur de l'étape 6 les lira (`profile`, `TravelProfile.trips`,
+planificateur de l'étape 6 les lit (`profile`, `TravelProfile.trips`,
 `TravelProfile.reserve`). Domaine d'une lecture de profil :
 - `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
   transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
@@ -1213,6 +1218,57 @@ panne MOTIS ⇒ itinéraire précédent du même trajet conservé (`stale`, non 
 bloqué prudemment (au plus le trajet maximal), plan `partial`, recalcul automatique toutes les
 15 min ; solveur sans réponse ou violation ⇒ l'ancien plan reste actif. Une panne technique ne
 détruit jamais le dernier plan valide.
+
+**Planificateur à trajets intégrés** (`planning/planner.py`, `plan`, étape 6 de la refonte E) :
+même entrée et même résultat que `run_planning`, qu'il remplacera dans `replan` (étape 6d) ; il
+tourne aujourd'hui à côté (tests sur les deux moteurs, banc de rejeu).
+- Tables de trajets : pour chaque paire de lieux et date lue, le profil (`PlanningInput.profiles`,
+  sauf paire d'un trajet publié compromis), sinon une recherche directe de la journée (temps
+  réel, accès compris) ; depuis la position GPS, une recherche jusqu'à l'horizon du contrôle de
+  départ. Chaque table est lue ou cherchée une fois ; une fenêtre à cheval sur minuit lit les
+  tables des deux jours. Le choix y est celui du routage (départ au plus tard arrivant à temps,
+  arrivée au plus tôt pour un retour, préférences de transport).
+- Une seule implémentation d'un trajet (`_Legs`, contrat de `plan_day_travel`) lit ces tables :
+  la chaîne fixe (`route_outings` sur les engagements, à l'heure et avec la tolérance) et les
+  trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
+  `first_origin`). Après un engagement de lieu inconnu, l'activité suivante est placée sans
+  trajet d'arrivée (« point de départ inconnu »).
+- Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`) : circuit ouvert des nœuds
+  situés fixes, chaque activité située insérée dans un intervalle ou absente. Deux activités
+  d'un même intervalle se suivent comme `leaving` les enchaîne : directement, ou par un arrêt
+  (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
+  vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
+  depuis la base de la seconde. Les trajets d'une activité insérée évitent les engagements
+  tels que suivis, les blocs verrouillés et gardés, les périodes incertaines et les créneaux
+  réservés ; ceux entre deux nœuds fixes ne contournent que ce que le modèle place.
+- Tolérance de cours (décision D1) : dans le modèle, une minute utilisée coûte
+  `TOLERANCE_PER_MINUTE` minutes du travail le moins valorisé, donc seulement pour placer
+  quelque chose. À la publication, sur un arc vers ou depuis un cours, la règle 6:1 de
+  `travel.class_trip` (une minute de tolérance contre six minutes de trajet et d'attente)
+  choisit parmi les trajets qui ne croisent ni l'étude ni les activités placées : la tolérance
+  évite aussi une longue attente dans le temps laissé libre.
+- Placer domine : 5 000 × priorité par minute pour toute activité, un quart pour une séance de
+  tâche sans échéance ; ces poids sont multipliés par un même facteur, le plus petit qui rend
+  le placement de n'importe quoi (et une minute de tolérance) plus cher que la somme bornée de
+  toutes les préférences et de la stabilité (assertion à la construction). Plus de plafond de
+  séances par tâche et par jour.
+- Séance en attente de proposition (décision D2) : déplacée ou dont le créneau n'est plus
+  atteignable, elle reste un nœud fixe à son créneau actuel, ses trajets publiés avec leur
+  vrai statut ; tout le reste l'évite, son alternative l'ignore (calculée comme si elle était
+  partie) et reste réservée jusqu'à la décision. Ses trajets ne rendent pas le plan `partial`.
+- Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; au plus
+  deux résolutions.
+- Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
+  porte ses `TravelBlock`), jamais recalculés ; `route_outings` ne fait que les ancrer et en
+  tirer problèmes et questions. Le validateur indépendant décide en dernier : s'il nomme des
+  activités placées (référence, ou titre et début), une seconde résolution dans le budget
+  restant exclut leur créneau (solution précédente en indication) ; sinon, ou si des
+  violations restent, elles sortent du plan (proposées si elles étaient prévues).
+- Panne MOTIS (sonde `check` du service de routage, ou recherche en échec) : plus aucune
+  recherche dans le calcul ; les trajets d'un profil sont `unconfirmed` (horaire théorique non
+  revalidé, chacun `routing_unavailable`, une notification `routing_outage`), un trajet cherché
+  avec succès dans ce calcul reste `routed`, un trajet sans table `unknown`, son temps bloqué ;
+  le plan est `partial`.
 
 **Performance** : un solve de 10 s au plus (démarrage glouton, arrêt sur borne prouvée), au plus
 deux corrections de 5 s ; deux semaines, six matières et quatre entraînements : plan complet en
@@ -2222,6 +2278,146 @@ autorisation de déploiement Swarm.
   - la référence de 120 s (`--reference`) n'a été lancée que sur la graine 0. Elle y
     place tout : plan A en 233 s et 3 résolutions, perturbation en 20 s et 1 résolution.
     Aucun calcul à 30 ou 20 s n'y arrive sur cette graine.
+
+### Refonte E, étapes 6b et 6c : planificateur à trajets intégrés, en fantôme (30/11/2026)
+
+- **6b, le modèle** (`scheduler/solver.py`, `scheduler/model.py`). `PlanningProblem.travel`
+  (`TravelNetwork`) met les trajets dans l'unique modèle CP-SAT : circuit ouvert
+  (`add_circuit`) des nœuds situés fixes, nœud de fin d'horizon sans trajet, chaque activité
+  située insérée dans un intervalle ou absente, chaque arc pris d'une manière (`Passage`) lue
+  au début de l'activité (`add_element`). Deux non-chevauchements : les trajets d'une activité
+  insérée évitent toute constante, ceux entre deux nœuds fixes seulement l'étude et les
+  activités. Tolérance de cours au coût `TOLERANCE_PER_MINUTE` × `NO_DEADLINE_PER_MINUTE`
+  (7 500 par minute). Poids de placement multipliés par une échelle globale qui domine toute
+  préférence et la stabilité (assertion). Sans réseau, le modèle est identique, indications
+  comprises : 43 modèles des tests comparés à ceux de a83fcdd ; `test_scheduler` et
+  `test_validate` inchangés. Invariants : `tests/test_scheduler_travel.py`.
+- **6c, le planificateur** (`planning/planner.py`, `plan`), décrit au §8. Il tourne à côté de
+  `run_planning`, que `replan` appelle toujours. Partagés plutôt que copiés :
+  - règles de la chaîne de présence (`engine.leaving`, `engine.first_origin`) ;
+  - préparation (`_settle`, `_requests`, `_flexible`) et conclusion (`_conclude`) de
+    `run_planning`, refactorisé sans changement de comportement ;
+  - recherche de trajets injectable (`travel.TripFinder`), pour lire les tables.
+- Autres ajouts : statut `unconfirmed`, profils lus par `build_input`
+  (`PlanningInput.profiles`, paire d'un trajet compromis exclue), sonde
+  `MotisClient.available` (devenue `check`, corrections ci-dessous). Profils : une paire d'un jour peut partir d'un lieu de la veille (§7).
+- Choix techniques mesurés :
+  - préréglage CP-SAT réduit avec réseau : sans sondage (4 s sur 5 avant la première solution
+    d'une semaine de 4 jours), un seul tour (17 s ramenées à 7 s sur deux semaines et
+    18 activités, première solution 10 s plus tôt, meilleur plan) ;
+  - chaque arc n'encode que les débuts où il est possible ;
+  - liens entre activités limités à un même intervalle ;
+  - lecture d'une fenêtre à cheval sur minuit dans les deux tables.
+- Tests : `test_engine`, `test_planner_characterization` et, par `replan`,
+  `test_plan_characterization`, `test_planner_replan_characterization`, `test_decisions` tournent
+  sur les deux moteurs (`planners`, fixture `planner`). Les cibles `step6` échouent avec le moteur
+  actuel et passent avec le nouveau.
+- Écarts approuvés, écrits par moteur dans les tests :
+  - tolérance publiée seulement si le modèle l'a utilisée (départ 7:05 pour un cours seul, 14:00
+    au retour), remplacé par la décision D1 (corrections ci-dessous) ;
+  - panne : sans profil, trajet `unknown` au lieu de `stale` ; avec profil, `unconfirmed`.
+- Nouveaux tests : `tests/test_planner.py` (tables identiques à `TravelProfile`, aucune requête
+  avec profils, panne, tolérance B, réparation). Le double `FakeRouting` répond à toute une
+  journée quand on la lui demande, et à la sonde.
+- Banc de rejeu (`--engine new`, une exécution, 8 workers) sur `home` (Ryzen 3 5400U), comparé
+  à l'exécution 0 de la référence de l'étape 6a (moteur actuel, poste de développement). Données
+  hors dépôt (`new-full.jsonl`, `full-run0.jsonl`). Le budget couvre tout le calcul du nouveau
+  moteur, une résolution pour l'actuel.
+
+  | Budget | Moteur | Calculs | Publiés | Invalides | Sans solution | Tout placé | Activités non placées | Min non planifiées | Résolutions | Requêtes GPS / manquantes / couvertes | Temps p50 / p95 / max |
+  |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | actuel | 46 | 30 | 12 | 4 | 1 | 7,4 | 106 | 2,9 | 0 / 11,1 / 47,8 | 63,5 / 64,8 / 65,5 s |
+  | 30 s | nouveau | 46 | 46 | 0 | 0 | 42 | 0,0 | 15 | 1,0 | 0,1 / 9,8 / 0,1 | 30,4 / 30,9 / 31,0 s |
+  | 20 s | actuel | 46 | 24 | 12 | 10 | 0 | 7,3 | 509 | 2,7 | 0,1 / 9,7 / 42,2 | 42,6 / 43,3 / 44,6 s |
+  | 20 s | nouveau | 46 | 46 | 0 | 0 | 32 | 0,3 | 19 | 1,0 | 0,1 / 9,7 / 0,1 | 20,6 / 20,9 / 21,3 s |
+
+  - Tolérance 10 (`tolerance` contre `graines`, tolérance 0) : tout placé 8 sur 10 contre 10 à
+    30 s, 7 contre 8 à 20 s ; 36 à 39 minutes de tolérance utilisées par calcul en moyenne (au
+    plus 99), chacune au coût de 7 500.
+  - Les 0,1 requête « couverte » viennent de `acces` : la recherche directe d'une journée sans
+    profil (accès temporaire) a un régime qui commence à minuit, que le banc date du lendemain,
+    couvert.
+  - Requêtes « manquantes » : jours après un lieu atteint plus tôt que la veille, paires d'un
+    changement fait après les profils (`perturbation`, `acces`). Sur la graine 0, les paires
+    partant d'un lieu de la veille font passer les profils de 120 à 166 et ces requêtes de 24
+    à 2.
+  - Profils lus : 276 par calcul en moyenne, sur 342 utiles.
+  - Une seule exécution : la variabilité entre exécutions n'est pas mesurée. Les machines
+    diffèrent.
+- Limites et suites :
+  - `replan` n'appelle pas encore `plan` (6d) ; budgets 30/20 s et retrait de
+    `MAX_CORRECTIONS`, `MAX_BLOCKS_PER_TASK_DAY` et de l'ancien moteur en 6d et 6e ;
+  - la sonde n'est appelée que par `plan` ;
+  - texte `unconfirmed` absent de l'iCal et de Home Assistant (6d) ;
+  - lecture des profils : 276 par calcul sur le banc ; en production chacune coûte une requête
+    et un décodage (25 à 45 ms mesurés à l'étape 4), à réduire avant 6d (lecture groupée,
+    décodage des seules heures pour le modèle) ;
+  - bloc épinglé déplacé géré comme avant (D10 non corrigé).
+
+### Refonte E, corrections de l'étape 6c (30/11/2026)
+
+Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilisateur.
+
+- **Une seule implémentation des trajets (T1).** `_Legs` (`planning/planner.py`) lit les tables
+  et produit les `TravelBlock` de la chaîne fixe, des arcs du circuit et du plan publié ;
+  chaque `Passage` porte ses blocs (`Passage.blocks`). La publication reprend les blocs que le
+  modèle a réservés (clé : retour ou non, ancre, ce qu'il sert, origine, destination) ;
+  `route_outings` reçoit cette lecture (`legs=`) et ne route plus rien. Supprimés : la
+  matérialisation par `travel.py` (`_materialize`), `Tables.find`, `Tables.mixed`,
+  `Tables.direct`, `TripFinder` et la réparation structurelle (`_faulty` par écart
+  modèle/publication). `travel.class_trip` est extrait de `travel._trip` et partagé.
+- **Tolérance (D1).** La règle 6:1 de `travel.class_trip` choisit le trajet publié d'un arc de
+  cours parmi ceux qui partent au plus tôt au départ du modèle (aller) ou arrivent au plus tard
+  à son arrivée (retour), sans croiser l'étude ni les activités. Attentes communes aux deux
+  moteurs rétablies (départ 9:28, retour 11:55, `test_plan_characterization`). Écart accepté
+  par l'utilisateur (01/12) : le footing après le 11:52 (`test_a_class_may_be_left_early…`)
+  suit le 13:30 avec le nouveau moteur, le modèle ne dépensant la tolérance que pour placer
+  quelque chose (pas de règle « au plus tôt ») ; c'est l'attente de référence, celle de
+  l'ancien moteur reste jusqu'à 6e.
+- **Liens entre segments (T2)** : sortes de lien de `leaving` dans le modèle (direct, retour à
+  la base, lieu prévu, rupture), retours et reprises partagés par activité. Sonde P1 : test
+  commun (`test_two_activities_of_one_gap_follow_each_other_through_a_planned_location`).
+- **Lieu inconnu (T3)** : l'activité suivante est placée sans trajet d'arrivée. Sonde P3 :
+  test commun.
+- **Dominance (T4)** : `bound` cumule le maximum de chaque coût de préférence et de stabilité ;
+  l'échelle rend tout placement et une minute de tolérance plus chers que cette somme
+  (assertion). Sondes P4, P5a, P5b : tests de `test_planner.py`. Sans réseau, le modèle est
+  inchangé (mêmes termes, même ordre).
+- **Réparation (T5)** : seconde résolution dans le budget restant, créneaux nommés par le
+  validateur exclus ; test qui la provoque (`test_a_violation_gets_one_more_resolution…`).
+- **Panne (T6, M5)** : la sonde devient `check()` (lève l'erreur et sa raison) ; en échec,
+  aucune recherche ; un trajet cherché avec succès dans le calcul reste `routed`.
+- **D2** : séance en attente = nœud fixe à son créneau, trajets au vrai statut, évitée par tout
+  sauf son alternative (`TravelNetwork.owner`) ; nouveau moteur seulement, l'ancien publie
+  toujours la séance sans trajet (correction risquée dans `run_planning`).
+- **Mineurs** : M3 (fautives par identifiants), M4 (plus d'état `_current`, plus de mutation de
+  `requests`), M6 (`enumerate`). Nuit d'un lien jugée sur le jour de fin de la première
+  activité. `_moves` juge encore depuis les nœuds fixes voisins (non corrigé).
+- **Profils (T7)** : `profiles.reader`, une requête par calcul (texte JSON, décodé à la
+  lecture) ; sur `home`, 300 profils (14,2 Mo) : 276 lectures en 0,46 s une par une contre
+  0,34 s groupées (requête 0,06 s), base locale sans latence réseau. `wanted` ajoute les lieux
+  du dernier jour antérieur qui en avait hors résidences.
+- **Mesures CP-SAT (T7)**, `home`, une passe, nouveau moteur, données hors dépôt
+  (`preset-*.jsonl`, `new-acc.jsonl`). Une suite de tests d'un autre arbre tournait en même
+  temps (charge 9 à 11) : temps et résultats non comparables à 6c ; dans ces conditions le
+  commit 110181f lui-même ne trouve aucune solution sur `graines` s5 à 20 s.
+  - Préréglages, 16 calculs à 20 s (`graines`, `tolerance`, `perturbation`, `fenetres-larges`,
+    graines 5 à 8) : livré 9 publiés et 7 sans solution ; `cp_model_presolve=False` 6 et 7 (3
+    invalides, défaut D1 corrigé depuis) ; indication complétée 9 et 7, p95 29,5 s. Le
+    préréglage livré est gardé.
+  - Passe d'acceptation (112 calculs) : à 30 s, 41 publiés sur 56 (hors `fenetres-larges` : 41
+    sur 46, 4 sans solution, 1 invalide : trajet Flagey -> Stade sur une séance d'étude,
+    `perturbation` s8) ; à 20 s, 32 sur 56 (32 sur 46, 14 sans solution) ; `fenetres-larges` :
+    aucun plan aux deux budgets ; une résolution ; p95 35,7 et 24,2 s ; 259 à 271 profils lus.
+    **Critères d'acceptation non atteints.** Modèle de `graines` s5 : 7 363 variables avant
+    présolution, construction 4,5 s, présolution d'environ 10 s.
+- **Recherches directes sur un vrai MOTIS** : non mesurées (Docker arrêté, 2 Go libres sur le
+  poste).
+- **Suppressions possibles en 6e** (le nouveau moteur seul) : dans `travel.py`, `_outbound`,
+  `_return_trip`, `plan_day_travel`, `_Rules`, `Previous`, `_trip`, `TravelPlan` (gardé comme
+  contrat de `_Legs` tant que `route_outings` l'attend) ; dans `engine.py`, `run_planning`,
+  `MAX_CORRECTIONS`, `_uncovered_travel`, `_travel_clashes`, `CachedRouting`,
+  `previous_travel` ; `MAX_BLOCKS_PER_TASK_DAY`.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

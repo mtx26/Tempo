@@ -8,6 +8,7 @@ routing provider that replays recorded MOTIS answers. Run from backend/:
         uv run python -m benchmarks.replay_bench --seeds 0 --families tolerance,perturbation
     uv run python -m benchmarks.replay_bench                    # full pass (long)
     uv run python -m benchmarks.replay_bench --reference        # 120 s per solve, once
+    uv run python -m benchmarks.replay_bench --engine new       # the step-6 planner
     uv run python -m benchmarks.replay_bench --summarize FILE.jsonl
 
 Data (never versioned, GTFS licences not checked): ``TEMPO_BENCH_REPLAY_DIR`` holds
@@ -22,6 +23,9 @@ study without place, two residences alternating weekly), then one family per sit
 (``FAMILIES``). Measures per planning: published or not (the independent validator,
 ``scheduler.validate``, runs on the whole final plan), activities and minutes not placed,
 CP-SAT solves, routing requests by motive, and times; the summary gives p50 and p95.
+
+Planners (``--engine``): ``current`` (``engine.run_planning``, the budget per solve) or ``new``
+(``planner.plan``, reading the replayed profiles, the budget for the whole calculation).
 """
 
 import argparse
@@ -42,6 +46,7 @@ from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from ortools.sat.python import cp_model
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -61,7 +66,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import access_routing, set_setting
 from tempo.domain.models import EventStatus, TargetKind
-from tempo.planning import engine, service
+from tempo.planning import engine, planner, service
 from tempo.planning.engine import run_planning
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
@@ -209,6 +214,11 @@ class ReplayRouting:
         self.down = False
         self.requests: Counter[str] = Counter()
 
+    def check(self) -> None:
+        """The health probe of the routing service."""
+        if self.down:
+            raise RoutingUnavailableError("MOTIS unavailable (replay)")
+
     def place_of(self, point: Coordinates) -> tuple[str, bool]:
         """The place answering for ``point``, and whether it is only near it (phone)."""
         exact = self.points.get((point.lat, point.lon))
@@ -287,13 +297,23 @@ class ReplayProfiles:
     whole-day search of the replay per pair and date the horizon used when they were built
     (``built``, from ``profiles.wanted``), searched through ``access`` (the access points of
     that time), kept as stored (``answer_payload``, JSON) and read like ``profiles.profile``.
-    Searched on first reading. The current planner does not read them: its requests are only
-    classified (``covered``)."""
+    Built before the calculation is timed (``build``), as the worker builds them at night. The
+    current planner does not read them: its requests are only classified (``covered``)."""
 
     def __init__(self, access: AccessRouting, built: Mapping[Key, Wanted]) -> None:
         self.access = access
         self.built = dict(built)
         self._stored: dict[Key, str] = {}
+        self.read = 0
+        """Profiles read (one database row each in production)."""
+
+    def build(self) -> None:
+        """Search and store every profile, outside the timed calculation."""
+        for key, item in self.built.items():
+            if key not in self._stored:
+                self._stored[key] = json.dumps(
+                    [answer_payload(answer) for answer in search(self.access, item.query)]
+                )
 
     def covered(self, needed: Mapping[Key, Wanted]) -> set[Key]:
         """Needed profiles built in the same context (what ``profiles.missing`` leaves out)."""
@@ -315,6 +335,7 @@ class ReplayProfiles:
             self._stored[key] = json.dumps(
                 [answer_payload(answer) for answer in search(self.access, item.query)]
             )
+        self.read += 1
         return TravelProfile(
             origin.coordinates,
             destination.coordinates,
@@ -614,6 +635,46 @@ class Family:
     outage: bool = False
 
 
+def wide_windows(session: Session, now: datetime) -> datetime:
+    """Every flexible activity may take place anywhere in the two weeks: the largest model
+    (probe P6 of the step-6 review)."""
+    end = at(MONDAY + timedelta(days=HORIZON_DAYS), 22)
+    for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling != "fixed")):
+        if row.kind != "race":
+            row.earliest_start_at, row.latest_end_at = now, end
+    session.flush()
+    return now
+
+
+class Preset(cp_model.CpSolver):
+    """The CP-SAT parameters compared (``--preset``): ``shipped`` (``scheduler.solver``),
+    ``no-presolve`` (``cp_model_presolve`` off), ``full-hint`` (the warm start completed into
+    a whole solution first: a solve with every hinted variable fixed, its answer hinted)."""
+
+    name = "shipped"
+
+    def solve(
+        self, model: cp_model.CpModel, callback: cp_model.CpSolverSolutionCallback | None = None
+    ) -> Any:
+        if self.name == "no-presolve":
+            self.parameters.cp_model_presolve = False
+        elif self.name == "full-hint" and model.has_objective():
+            began = clock.perf_counter()
+            first = Preset.__mro__[1]()  # not the patched class
+            first.parameters.fix_variables_to_their_hinted_value = True
+            first.parameters.num_workers = self.parameters.num_workers
+            first.parameters.max_time_in_seconds = self.parameters.max_time_in_seconds / 4
+            if first.solve(model) in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                model.clear_hints()  # type: ignore[no-untyped-call]
+                for index in range(len(model.proto.variables)):
+                    var = model.get_int_var_from_proto_index(index)
+                    model.add_hint(var, first.value(var))
+            self.parameters.max_time_in_seconds = max(
+                0.0, self.parameters.max_time_in_seconds - (clock.perf_counter() - began)
+            )
+        return super().solve(model, callback)
+
+
 FAMILIES = {
     f.name: f
     for f in (
@@ -628,6 +689,7 @@ FAMILIES = {
         Family("lieu-inconnu", early=unknown_place),
         Family("gps", early=phone_position),
         Family("panne", previous=True, outage=True),
+        Family("fenetres-larges", feature=False, early=wide_windows),
     )
 }
 
@@ -667,6 +729,10 @@ class Bench:
     budget: float
     workers: int
     reference: bool = False
+    engine: str = "current"
+    """``current`` (``run_planning``) or ``new`` (``planner.plan``)."""
+    preset: str = "shipped"
+    """The CP-SAT parameters (``Preset``)."""
 
     def plan(
         self, session: Session, profiles: ReplayProfiles, now: datetime, outage: bool
@@ -694,19 +760,33 @@ class Bench:
             )
             return result
 
-        def planner(data: engine.PlanningInput, provider: Any) -> engine.PlanningOutcome:
+        read = profiles.read
+
+        def calculate(data: engine.PlanningInput, provider: Any) -> engine.PlanningOutcome:
             began = clock.perf_counter()
-            outcome = run_planning(replace(data, solver_seconds=self.budget), provider)
+            data = replace(data, solver_seconds=self.budget)
+            if self.engine == "new":
+                outcome = planner.plan(replace(data, profiles=profiles.profile), provider)
+            else:
+                outcome = run_planning(data, provider)
             captured.update(outcome=outcome, seconds=clock.perf_counter() - began)
             return outcome
 
-        with patch.object(engine, "solve", counted), patch.object(service, "run_planning", planner):
+        with (
+            patch.object(engine, "solve", counted),
+            patch.object(planner, "solve", counted),
+            patch.object(service, "run_planning", calculate),
+            patch.object(Preset, "name", self.preset),
+            patch.object(cp_model, "CpSolver", Preset),
+        ):
             began = clock.perf_counter()
             version = service.replan(session, routing, now, TZ, reason="replay benchmark")
             seconds = clock.perf_counter() - began
         outcome: engine.PlanningOutcome = captured["outcome"]
         summary = version.summary
         return {
+            "engine": self.engine,
+            "preset": self.preset,
             "budget": self.budget,
             "reference": self.reference,
             "workers": self.workers,
@@ -726,6 +806,12 @@ class Bench:
             "requests": {m: routing.requests[m] for m in MOTIVES},
             "profiles_needed": len(needs),
             "profiles_covered": len(routing.covered),
+            "profiles_read": profiles.read - read,
+            "tolerance_minutes": 0
+            if outcome.result is None
+            else sum(
+                int((p.early + p.late).total_seconds() // 60) for _, _, p in outcome.result.passages
+            ),
             "seconds": round(seconds, 2),
             "planner_seconds": round(captured["seconds"], 2),
         }
@@ -740,6 +826,8 @@ class Bench:
             now = family.early(session, NOW) if family.early else NOW
             built = needed(session, ReplayRouting(self.timetable), now)
             profiles = ReplayProfiles(access_routing(session, ReplayRouting(self.timetable)), built)
+            if self.engine == "new":
+                profiles.build()
             change = family.late(session, now) if family.late else None
             yield {**self.plan(session, profiles, now, family.outage), "change": change}
             for follower in followers:
@@ -765,12 +853,14 @@ def run(
     workers: int,
     reference: bool,
     out: Path,
+    planner_name: str = "current",
+    preset: str = "shipped",
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with out.open("a", encoding="utf-8") as sink, Session(engine_) as session:
         for repeat in range(runs):
             for budget in budgets:
-                bench = Bench(timetable, budget, workers, reference)
+                bench = Bench(timetable, budget, workers, reference, planner_name, preset)
                 for number in sorted(set(seeds) | set(feature_seeds)):
                     here = [
                         f for f in families if number in (feature_seeds if f.feature else seeds)
@@ -899,6 +989,12 @@ def main(argv: list[str]) -> int:
         default=None,
         help="feasibility reference: one run with this budget (at least 120 s per solve)",
     )
+    parser.add_argument(
+        "--engine", choices=("current", "new"), default="current", help="planner measured"
+    )
+    parser.add_argument(
+        "--preset", choices=("shipped", "no-presolve", "full-hint"), default="shipped"
+    )
     parser.add_argument("--out", type=Path, help="JSONL file (default: in the data folder)")
     parser.add_argument("--summarize", type=Path, help="only summarise an existing JSONL file")
     args = parser.parse_args(argv)
@@ -933,6 +1029,8 @@ def main(argv: list[str]) -> int:
             args.workers,
             args.reference is not None,
             out,
+            args.engine,
+            args.preset,
         )
     report = summarize(rows) + f"\n\nDurée totale : {clock.perf_counter() - began:.0f} s"
     out.with_suffix(".txt").write_text(report + "\n", encoding="utf-8")

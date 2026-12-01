@@ -1,11 +1,12 @@
 """Characterisation of the planner before step 6 of the refonte (ARCHITECTURE.md §13): what
 ``run_planning`` publishes today for the rules the single CP-SAT model must keep, and the
-targets of step 6 as ``xfail(strict=True)``.
+targets of step 6 as ``step6`` (expected to fail with the current planner).
 
 No database, no MOTIS (the fake routings of ``test_engine``). Every test goes through
-``compute``: the one place to point at the new engine when it replaces ``run_planning``.
-Assertions are observable (journeys, places, statuses, ``Issue`` codes and subjects), never
-the number of corrections nor an internal function."""
+``compute``, with the current planner and with the step-6 one (``planner.plan``); where an
+approved decision of step 6 changes the outcome, the test says so. Assertions are observable
+(journeys, places, statuses, ``Issue`` codes and subjects), never the number of corrections
+nor an internal function."""
 
 from collections.abc import Iterator
 from dataclasses import replace
@@ -43,11 +44,17 @@ from tests.test_engine import (
     check,
     data,
     lecture,
+    planners,
     trips,
 )
 
 TOLERANCE = timedelta(minutes=10)
 BUFFER = timedelta(minutes=10)
+
+
+@pytest.fixture(autouse=True, params=["current", "new"])
+def engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    yield from planners(request, monkeypatch, __name__)
 
 
 def compute(problem: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -229,9 +236,15 @@ def test_an_access_point_adds_its_leg_only_while_it_applies(
 # --- class tolerance on an arc with a flexible activity ----
 
 
-def test_a_class_may_be_left_early_towards_a_flexible_activity_only_within_the_tolerance() -> None:
+def test_a_class_may_be_left_early_towards_a_flexible_activity_only_within_the_tolerance(
+    engine: str,
+) -> None:
     """Way out of a class to a training: the 11:52 train (8 min before the official end) is
-    taken with the tolerance and brings the training earlier than the 13:30 train without."""
+    taken with the tolerance and brings the training earlier than the 13:30 train without.
+    Step 6 (decision D1): the model spends tolerance only to place something; nothing prefers
+    the earlier training, so it follows the 13:30 train and the class is left at its end (the
+    6:1 rule then keeps the 13:30: no wait to avoid). Accepted by the user (01/12, no "as early
+    as possible" rule): the reference outcome; the old engine's one stays until step 6e."""
     trains = Timetable([at(8, 9), at(8, 11, 52), at(8, 13, 30)])
     request = ActivityRequest(
         "t", "Footing", timedelta(minutes=60), at(8, 12, 20), at(8, 16), place=CLUB, training=True
@@ -249,9 +262,12 @@ def test_a_class_may_be_left_early_towards_a_flexible_activity_only_within_the_t
         found[tolerance] = (out, placed.start)
     early, late = found[TOLERANCE], found[timedelta(0)]
     assert early[0].journey is not None and late[0].journey is not None
-    assert local(early[0].journey.departure) == "11:52" and early[0].start < at(8, 12)
     assert local(late[0].journey.departure) == "13:30" and late[0].start >= at(8, 12)
-    assert early[1] < late[1]
+    if engine == "new":
+        assert local(early[0].journey.departure) == "13:30" and early[0].start >= at(8, 12)
+    else:
+        assert local(early[0].journey.departure) == "11:52" and early[0].start < at(8, 12)
+        assert early[1] < late[1]
 
 
 def test_a_class_may_be_reached_late_from_a_flexible_activity_only_within_the_tolerance() -> None:
@@ -337,10 +353,14 @@ def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> 
 # --- pinned items ----
 
 
-def test_a_pinned_session_whose_own_journey_no_longer_works_is_proposed_not_kept() -> None:
+def test_a_pinned_session_whose_own_journey_no_longer_works_is_proposed_not_kept(
+    engine: str,
+) -> None:
     """Today's training at the club ends 15:45, a new class starts at 16:00 on the campus
     (30 min door to door): the way between them is impossible, so the session is a same-day
-    proposal and leaves the plan; the class keeps its journey."""
+    proposal and leaves the plan; the class keeps its journey. Step 6 (decision D2, the new
+    planner only): until the user decides, the session keeps its journeys at its slot, with
+    their real status (the way to the class impossible)."""
     pinned = Commitment(
         "activity:t",
         "Footing",
@@ -360,7 +380,14 @@ def test_a_pinned_session_whose_own_journey_no_longer_works_is_proposed_not_kept
     (move,) = outcome.pending
     assert (move.ref, move.reason, move.start) == ("activity:t", "same_day", at(8, 15))
     assert outcome.activities == [] and outcome.unplaced_activities == []
-    assert trips(outcome, 8) == [("home", "campus")]
+    if engine == "new":
+        journeys = sorted(outcome.travel, key=lambda b: utc(b.start))
+        assert [(b.origin.id, b.destination.id, b.status) for b in journeys] == [
+            ("home", "club", TravelStatus.ROUTED),
+            ("club", "campus", TravelStatus.IMPOSSIBLE),
+        ]
+    else:
+        assert trips(outcome, 8) == [("home", "campus")]
     assert outcome.status is OutcomeStatus.PENDING_APPROVAL
 
 
@@ -527,8 +554,7 @@ def test_a_calculation_without_correction_takes_at_most_two_resolutions(
     assert 1 <= len(solves) <= 2
 
 
-@pytest.mark.xfail(
-    strict=True,
+@pytest.mark.step6(
     reason="étape 6 : au plus 2 résolutions CP-SAT par calcul (aujourd'hui 1 + MAX_CORRECTIONS)",
 )
 def test_a_calculation_needing_real_journeys_takes_at_most_two_resolutions(
@@ -538,8 +564,7 @@ def test_a_calculation_needing_real_journeys_takes_at_most_two_resolutions(
     assert len(solves) <= 2
 
 
-@pytest.mark.xfail(
-    strict=True,
+@pytest.mark.step6(
     reason="étape 6 : 0 non placé quand un placement existe (corrections bornées aujourd'hui, "
     "MAX_CORRECTIONS) ; le créneau 8:00-9:00 existe",
 )

@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from tempo.const import (
     BUFFER,
@@ -68,12 +69,15 @@ class TravelStatus(StrEnum):
     ROUTED = "routed"
     STALE = "stale"
     """Routing unavailable: the itinerary of the published plan is kept, not revalidated."""
+    UNCONFIRMED = "unconfirmed"
+    """Routing unavailable: the itinerary of the stored timetable (travel profile), not
+    confirmed in real time."""
     IMPOSSIBLE = "impossible"
     UNKNOWN = "unknown"
 
     @property
     def feasible(self) -> bool:
-        return self in (TravelStatus.ROUTED, TravelStatus.STALE)
+        return self in (TravelStatus.ROUTED, TravelStatus.STALE, TravelStatus.UNCONFIRMED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +126,65 @@ class _Rules:
         return None if self.previous is None else self.previous(origin, destination, at, outbound)
 
 
+def class_trip(
+    origin: Place,
+    destination: Place,
+    *,
+    depart_after: datetime | None,
+    arrive_before: datetime,
+    occupied_window: Interval,
+    official_end: datetime | None,
+    official_start: datetime | None,
+    buffer: timedelta,
+    avoid: tuple[Interval, ...] = (),
+    preferences: TransportPreferences | None = None,
+) -> tuple[TripQuery, Callable[[Journey], Any] | None]:
+    """The search of one leg and how its journeys rank: the attendance at a class (a tolerance
+    minute costs ``TOLERANCE_PER_MINUTE`` minutes of travel and waiting), the time to avoid
+    (``avoid``) and the transport preferences. None: the plain order of the objective."""
+    official_deadline = official_start - buffer if official_start is not None else None
+    tolerance = (official_end is not None and depart_after != official_end) or (
+        official_deadline is not None and arrive_before != official_deadline
+    )
+    preference = preferences.for_route(origin.name, destination.name) if preferences else None
+
+    def rank(journey: Journey) -> tuple[bool, bool, int, float, bool, int]:
+        early = max(0.0, _minutes(official_end, journey.departure)) if official_end else 0.0
+        late = 0.0
+        end = journey.arrival
+        if official_start is not None and official_deadline is not None:
+            late = max(0.0, _minutes(journey.arrival, official_deadline))
+            cost = _minutes(official_deadline, journey.departure)
+            end = arrival_end(journey, official_start, buffer)
+        else:
+            cost = _minutes(journey.arrival, official_end or occupied_window.start)
+        crosses = any(
+            utc(journey.departure) < utc(w.end) and utc(w.start) < utc(end) for w in avoid
+        )
+        return (
+            crosses,
+            preference is not None and bool(early or late),
+            preference(journey)[1] if preference is not None else 0,
+            cost + TOLERANCE_PER_MINUTE * (early + late),
+            bool(early or late),
+            journey.transfers,
+        )
+
+    query = TripQuery(
+        origin.coordinates,
+        destination.coordinates,
+        depart_after=depart_after,
+        arrive_before=arrive_before,
+        objective=Objective.LATEST_DEPARTURE if official_start else Objective.EARLIEST_ARRIVAL,
+        span=MAX_TRAVEL,
+        preferred_departure=official_end if tolerance else None,
+        preferred_arrival=official_deadline if tolerance else None,
+        preference=preference,
+    )
+    ranked = preference or tolerance or any(occupied_window.overlaps(w) for w in avoid)
+    return query, rank if ranked else None
+
+
 def _trip(
     routing: Routing,
     origin: Place,
@@ -135,61 +198,27 @@ def _trip(
     official_start: datetime | None = None,
 ) -> TripResult:
     """Search once and apply attendance and study preferences to the returned alternatives."""
-    official_deadline = official_start - rules.buffer if official_start is not None else None
-    tolerance = (official_end is not None and depart_after != official_end) or (
-        official_deadline is not None and arrive_before != official_deadline
+    query, rank = class_trip(
+        origin,
+        destination,
+        depart_after=depart_after,
+        arrive_before=arrive_before,
+        occupied_window=occupied_window,
+        official_end=official_end,
+        official_start=official_start,
+        buffer=rules.buffer,
+        avoid=rules.avoid,
+        preferences=rules.preferences,
     )
-    preference = (
-        rules.preferences.for_route(origin.name, destination.name) if rules.preferences else None
-    )
-
-    def rank(journey: Journey) -> tuple[bool, bool, int, float, bool, int]:
-        early = max(0.0, _minutes(official_end, journey.departure)) if official_end else 0.0
-        late = 0.0
-        end = journey.arrival
-        if official_start is not None and official_deadline is not None:
-            late = max(0.0, _minutes(journey.arrival, official_deadline))
-            cost = _minutes(official_deadline, journey.departure)
-            end = _arrival_end(journey, official_start, rules.buffer)
-        else:
-            cost = _minutes(journey.arrival, official_end or occupied_window.start)
-        crosses = any(
-            utc(journey.departure) < utc(w.end) and utc(w.start) < utc(end) for w in rules.avoid
-        )
-        return (
-            crosses,
-            preference is not None and bool(early or late),
-            preference(journey)[1] if preference is not None else 0,
-            cost + TOLERANCE_PER_MINUTE * (early + late),
-            bool(early or late),
-            journey.transfers,
-        )
-
-    return find_trips(
-        routing,
-        TripQuery(
-            origin.coordinates,
-            destination.coordinates,
-            depart_after=depart_after,
-            arrive_before=arrive_before,
-            objective=Objective.LATEST_DEPARTURE if official_start else Objective.EARLIEST_ARRIVAL,
-            span=MAX_TRAVEL,
-            preferred_departure=official_end if tolerance else None,
-            preferred_arrival=official_deadline if tolerance else None,
-            preference=preference,
-        ),
-        rank=rank
-        if preference or tolerance or any(occupied_window.overlaps(w) for w in rules.avoid)
-        else None,
-    )
+    return find_trips(routing, query, rank=rank)
 
 
-def _label(origin: Place, destination: Place, when: datetime) -> str:
+def journey_label(origin: Place, destination: Place, when: datetime) -> str:
     # UTC in labels: one stable text per journey, whatever timezone the caller used.
     return f"{origin.name} -> {destination.name} ({utc(when).isoformat()})"
 
 
-def _journey_warnings(plan: TravelPlan, journey: Journey, label: str) -> None:
+def journey_warnings(plan: TravelPlan, journey: Journey, label: str) -> None:
     notes = journey_notes(journey, planning_snapshot=True)
     for message in [*(f"{note} ({label})" for note in notes.specific), *notes.general]:
         if message not in plan.warnings:
@@ -242,7 +271,7 @@ def _outbound(
 
     deadline = target.start - rules.buffer
     not_before = earliest_departure if previous is None else previous.end
-    label = _label(origin, destination, official_deadline)
+    label = journey_label(origin, destination, official_deadline)
     # Conservative start when nothing is known: never more than an acceptable journey.
     worst = deadline - rules.max_journey
     gap_start = worst if not_before is None else max(not_before, worst, key=utc)
@@ -280,7 +309,7 @@ def _outbound(
             )
             block(
                 kept.departure,
-                _arrival_end(kept, official_start, rules.buffer),
+                arrival_end(kept, official_start, rules.buffer),
                 TravelStatus.STALE,
                 kept,
             )
@@ -297,15 +326,15 @@ def _outbound(
         return
     block(
         journey.departure,
-        _arrival_end(journey, official_start, rules.buffer),
+        arrival_end(journey, official_start, rules.buffer),
         TravelStatus.ROUTED,
         journey,
         tuple(found.alternatives[:JOURNEY_ALTERNATIVES]),
     )
-    _journey_warnings(plan, journey, label)
+    journey_warnings(plan, journey, label)
 
 
-def _arrival_end(journey: Journey, official_start: datetime, buffer: timedelta) -> datetime:
+def arrival_end(journey: Journey, official_start: datetime, buffer: timedelta) -> datetime:
     """End of an outbound block: the official start, or later when tolerance is used (the
     user is there ``buffer`` after arriving)."""
     return max(official_start, journey.arrival + buffer, key=utc)
@@ -324,7 +353,7 @@ def _return_trip(
     origin = last.place
     assert origin is not None  # noqa: S101 - unknown places are never routed
     official_end = last.official_end or last.end
-    label = _label(origin, end_place, official_end)
+    label = journey_label(origin, end_place, official_end)
     start = last.end
     if utc(return_by) <= utc(start):
         plan.issues.append(Issue("no_return", label, f"no return journey found {label}"))
@@ -391,7 +420,7 @@ def _return_trip(
         )
     )
     if journey is not None and status is TravelStatus.ROUTED:
-        _journey_warnings(plan, journey, label)
+        journey_warnings(plan, journey, label)
 
 
 def plan_day_travel(

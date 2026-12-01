@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from tempo.scheduler.model import (
+    Chain,
     FlexibleActivity,
     Passage,
     PlannedBlock,
@@ -78,8 +79,17 @@ class Network:
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
         return self._trip(self.places[before], self.places[after], start)
 
-    def chain(self, activity: int, start: datetime) -> tuple[int, int, bool] | None:
-        return 0, 0, False
+    def chain(self, activity: int, start: datetime) -> Chain | None:
+        return Chain(0, 0, straddle=False, covered=False, stay=None)
+
+    def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
+        return None
+
+    def owner(self, node: int) -> int | None:
+        return None
+
+    def resume(self, activity: int, start: datetime) -> Passage | None:
+        return None
 
 
 DEPOT = ((at(7), at(7)), "home")

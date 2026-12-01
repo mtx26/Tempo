@@ -22,6 +22,7 @@ from tempo.const import (
 )
 from tempo.domain.models import TargetKind
 from tempo.timeutil import Interval, utc
+from tempo.transport.travel import TravelBlock
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,11 +210,47 @@ class Passage:
     the other (``spans``: the user travels, nothing else may overlap) and the class tolerance it
     uses (``early``: leaving the class it starts from before its end, ``late``: arriving at the
     class it reaches after its start). No span: no journey (same place, or a break in the
-    chain)."""
+    chain). ``blocks``: the journeys themselves, as published (``spans`` are their times)."""
 
     spans: tuple[Interval, ...] = ()
     early: timedelta = timedelta(0)
     late: timedelta = timedelta(0)
+    blocks: tuple[TravelBlock, ...] = ()
+
+    @classmethod
+    def of(
+        cls,
+        blocks: Sequence[TravelBlock],
+        early: timedelta = timedelta(0),
+        late: timedelta = timedelta(0),
+    ) -> "Passage":
+        spans = tuple(Interval(b.start, b.end) for b in blocks if utc(b.end) > utc(b.start))
+        return cls(spans, early, late, tuple(blocks))
+
+    def __add__(self, other: "Passage") -> "Passage":
+        return Passage(
+            self.spans + other.spans,
+            self.early + other.early,
+            self.late + other.late,
+            self.blocks + other.blocks,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Chain:
+    """Where an activity at one start sits among the declared bases, what decides how the
+    chain goes on after it (``engine.leaving``): the segments (between two changes of base) of
+    its start and of its end, whether its base changes during it (``straddle``), whether a
+    planned location covers its end, and the first planned location beginning after it on the
+    day of its end."""
+
+    start: int
+    end: int
+    straddle: bool
+    covered: bool
+    stay: datetime | None
+    base: bool = False
+    """Its place is the base in force at its start (a training at the residence)."""
 
 
 type Step = int | str
@@ -244,6 +281,12 @@ class TravelNetwork(Protocol):
         """Whether the activity (index in ``PlanningProblem.activities``) has journeys."""
         ...
 
+    def owner(self, node: int) -> int | None:
+        """The activity whose session waiting for approval is fixed node ``node``, at its
+        current slot: every other item avoids it and its journeys, its own alternative ignores
+        them (decision D2). None: a commitment."""
+        ...
+
     def fixed(self, gap: int) -> Sequence[Passage]:
         """The ways along gap ``gap`` when nothing is inserted (at least one)."""
         ...
@@ -263,12 +306,20 @@ class TravelNetwork(Protocol):
         ``start``; None: impossible."""
         ...
 
-    def chain(self, activity: int, start: datetime) -> tuple[int, int, bool] | None:
-        """Where the activity starting at ``start`` sits in the declared bases: the segment
-        (between two changes of base) of its start, of its end, and whether a planned location
-        covers its end. Two activities follow each other directly only within one segment, on
-        the same day or overnight when no planned location covers the night. None: no
-        direct link (base unknown)."""
+    def chain(self, activity: int, start: datetime) -> Chain | None:
+        """Where the activity starting at ``start`` sits in the declared bases (``Chain``);
+        None: no link with another activity (base unknown)."""
+        ...
+
+    def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
+        """After the activity starting at ``start``, when the chain stops before the next
+        activity: back to the base in force at its end (``stay`` False), or to the planned
+        location beginning after it (``Chain.stay``) by its start. None: impossible."""
+        ...
+
+    def resume(self, activity: int, start: datetime) -> Passage | None:
+        """To the activity starting at ``start`` from the base in force then, the chain having
+        stopped before it. None: impossible."""
         ...
 
 

@@ -53,7 +53,10 @@ packages = ["src/tempo"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
-markers = ["integration: requires external services (PostgreSQL, MOTIS); skipped when unavailable"]
+markers = [
+    "integration: requires external services (PostgreSQL, MOTIS); skipped when unavailable",
+    "step6: target of step 6 of the refonte, expected to fail with the current planner",
+]
 
 [tool.ruff]
 line-length = 100

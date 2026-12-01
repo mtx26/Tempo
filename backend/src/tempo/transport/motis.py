@@ -315,6 +315,13 @@ class MotisClient:
             raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
         return page
 
+    def check(self) -> None:
+        """The routing service answers its health probe (``/api/v1/health``); else
+        ``RoutingUnavailableError`` says why."""
+        response = self._call(HEALTH_PATH, {})
+        if response.status_code != 200:
+            raise RoutingUnavailableError(f"MOTIS health returned HTTP {response.status_code}")
+
     def timetable(self) -> ServedTimetable:
         """Identity of the graph being served, read from its timetable gauges: the import
         marker of the routing service is not visible from here, and a new ``READY`` is not
