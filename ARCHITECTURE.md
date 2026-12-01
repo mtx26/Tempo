@@ -220,6 +220,16 @@ Contrat (implémenté) :
 - Chaque opération valide ses arguments (Pydantic, `extra="forbid"`) avant exécution et
   s'exécute dans un point de sauvegarde : un échec ne laisse aucune écriture. Erreurs métier
   renvoyées comme résultat d'outil (`is_error`), jamais comme succès.
+- Bornes de saisie : un lieu prévu, un accès temporaire et la durée d'un événement, à la
+  création comme à la modification, couvrent au plus la connaissance du calendrier
+  (`CALENDAR_FUTURE`, 60 jours) ; pour un événement d'une journée entière, le dernier jour est
+  au plus 60 jours après le premier ; des préférences temporaires valent au plus 90 jours
+  (borne inchangée, aucune restriction sans accord) ; la fenêtre d'une activité flexible n'a
+  pas de borne haute (le planificateur ne regarde que son horizon). Un texte
+  enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
+  `MAX_NOTES_CHARS` (refusées au-delà dans la conversation, coupées dans un contenu importé).
+  L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
+  affichées plafonnés.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
   le planning, demande une replanification (nouvelle révision dans `replan_state`) ; l'assistant appelle
   `plan_now` pour obtenir le résultat réel.
@@ -482,7 +492,8 @@ Règles du modèle :
   des blocs d'étude. La fenêtre finit à la fin locale du jour d'échéance (souple ou stricte) et
   est recalculée avant chaque replanification. Tâche déclarée terminée (`update_task
   completed`, ou volume atteint) : toutes ses séances restantes, verrouillées comprises, sont
-  annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé.
+  annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé. Les activités
+  passées ne sont jamais purgées : seules les données techniques le sont (§10).
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités, tâches,
   disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
   supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
@@ -1340,7 +1351,21 @@ flowchart TD
   activité ou un cours ; l'échéance est recalculée depuis la cible à chaque contrôle (un
   déplacement déplace le rappel, une annulation l'annule). Identité = rappel + instant dû :
   pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage
-  (jusqu'à 6 h, marqué « en retard »).
+  (jusqu'à 6 h, marqué « en retard » au-delà de 5 min).
+- Seuils de présence et de notification, regroupés dans `const.py` (valeurs inchangées) : une
+  position du téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus ;
+  un instant à moins de 15 min de maintenant est répondu avec la position réelle ; à 150 m de
+  la destination, l'utilisateur est déjà arrivé ; à 300 m d'un lieu, son point d'accès au
+  transport sert ; le prochain départ est contrôlé en direct à partir de 2 h avant ; un départ
+  conseillé à moins de 5 min est annoncé « partez maintenant » ; un retard en temps réel est
+  signalé à partir de 2 min ; une heure d'embarquement préférée accepte ±15 min ; un
+  changement iCal est notifié pour un cours des 7 prochains jours ; un rappel manqué part
+  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min. Ces deux validités de
+  position (10 et 15 min) restent distinctes.
+- Rétention quotidienne (`RETENTION_HOUR`) des seules données techniques : notifications lues
+  90 j, propositions décidées 180 j, plans remplacés et séances d'étude terminées 30 j,
+  tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
+  l'historique et restent (§5).
 - Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; le
   message ne donne que l'heure officielle de début et l'heure de départ ; sur le
   prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
@@ -1432,7 +1457,9 @@ flowchart TD
   placement `node.role == manager`). Elle a lieu après la replanification de 03:00 locale :
   les profils de trajet du nouveau graphe servent aux recalculs suivants (§12).
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
-  proportionnelle), séries matérialisées sur 60 jours, solveur limité à 10 s.
+  proportionnelle), séries matérialisées sur 60 jours, solveur limité à 10 s. Le worker
+  synchronise l'iCal et les e-mails toutes les 30 min (`ICS_INTERVAL_MINUTES`) et contrôle le
+  départ toutes les 2 min (`DEPARTURE_INTERVAL_MINUTES`), réglables par l'environnement.
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
   `/v1/diagnostics` authentifié combine les statistiques PostgreSQL, l'historique `job_run`,
   le dernier succès des jobs, le dernier signal du worker et les états de MOTIS et du relais.
@@ -2323,6 +2350,33 @@ autorisation de déploiement Swarm.
   annoncé et lot non appliqué, « et si » simulé puis confirmé par « oui », `plan_now` refusé
   comme étape déclarée) : suite complète, 902 réussis, 28 ignorés, 5 échecs attendus
   (étape 6).
+
+### Refonte E, étape 9a : bornes de saisie, rétentions et seuils (01/12/2026)
+
+- Décision H : une seule borne pour les périodes datées et la durée d'un événement,
+  `CALENDAR_FUTURE` (60 jours), sans restriction : avant, journée entière sur 31 jours, lieu
+  prévu et accès temporaire 60 jours, durée 14 jours à la création et 24 h à la modification.
+  Les préférences temporaires gardent 90 jours (passer à 60 serait une restriction, à
+  soumettre à l'utilisateur). La fenêtre flexible n'a plus de borne haute (14 jours en dur
+  avant ; le planificateur ne regarde que son horizon). Les plafonds de l'alternance (4 résidences, période de 28 jours, 12 périodes
+  affichées) sont retirés sans remplacement.
+- Longueurs de texte dérivées des colonnes (`db.models.column_length`) dans le catalogue,
+  l'import iCal (UID), l'import du coach, l'analyse de texte et les notifications ; notes
+  bornées par `MAX_NOTES_CHARS` (10 000, la borne de l'import ; la conversation acceptait
+  5 000) ; un corps d'e-mail est coupé à `MAX_INPUT_CHARS`, la borne de l'interpréteur.
+- Décision F : les activités ne sont plus purgées (`ACTIVITY_RETENTION` supprimée) ; les
+  purges techniques gardent leurs durées.
+- Seuils de présence et de notification regroupés dans `const.py` (§10), valeurs inchangées ;
+  le délai « en retard » d'un rappel (5 min) y rejoint les autres. Intervalle iCal du worker
+  dans `const.py`. Défauts en ligne de `get_setting` retirés hors planification.
+- Code mort : `ParseResult.understood`, compteurs `skipped_past` et `unchanged` de l'import du
+  coach. Le reste du point (constantes MOTIS, défauts de fonctions du transport et du
+  planificateur, `workers=8`) et les alternatives calculées attendent l'étape 6 (9b).
+- Vérifié (`ssh home`) : caractérisation des bornes et de la purge des activités sur main
+  (14 réussis) ; suite complète avec le contrat Home Assistant après la première version,
+  911 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; après le retour aux 90 jours des
+  préférences temporaires et le retrait de la borne de la fenêtre flexible, Ruff, mypy et
+  tests ciblés (bornes, opérations, catalogue, décisions, worker : 154 réussis, 1 ignoré).
 
 ## 13. Décisions techniques conservées
 

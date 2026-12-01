@@ -35,7 +35,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.ai.llm import Interpreter
 from tempo.const import (
-    ACTIVITY_RETENTION,
     ARRIVED_RADIUS_M,
     CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
@@ -44,6 +43,7 @@ from tempo.const import (
     ICS_MARGIN,
     ICS_PAST,
     IDEMPOTENCY_RETENTION,
+    LATE_REMINDER,
     MAIL_LOOKBACK,
     MAX_ICS_BYTES,
     NEAR_TERM_CHANGE,
@@ -281,7 +281,7 @@ def ics_sync(
                 "ics_warning",
                 "Horaire : élément à vérifier",
                 warning,
-                f"icsw:{warning}"[:300],
+                f"icsw:{warning}",
             )
         session.commit()
         return counts
@@ -613,7 +613,7 @@ def departure_job(
             return None
         position = phone_position(session)
         # The outbound block ends at the commitment start (the margin is inside the block).
-        buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes", 10)))
+        buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
         advice = check_departure(
             target,
@@ -776,8 +776,9 @@ def retention_due(sessions: Sessions, now: datetime, tz: ZoneInfo, job: str = "r
 
 
 def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
-    """Purge personal data that is no longer useful. ``audit_entry`` is append-only for the
-    runtime role and is pruned only by the owner role (README.md)."""
+    """Purge personal data that is no longer useful; activities are history and stay (§5).
+    ``audit_entry`` is append-only for the runtime role and is pruned only by the owner role
+    (README.md)."""
     with sessions() as session:
         lock_replan(session)
         old_versions = select(ScheduleVersion.id).where(
@@ -815,10 +816,6 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
                         & (ProposalRow.expires_at < now - PROPOSAL_RETENTION)
                     ),
                 ),
-            ),
-            "activities": _deleted(
-                session,
-                delete(ActivityRow).where(ActivityRow.latest_end_at < now - ACTIVITY_RETENTION),
             ),
         }
         set_setting(session, "retention_success_at", now.isoformat())
@@ -879,7 +876,7 @@ def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:
             for due in due_times:
                 if now - due > REMINDER_GRACE:
                     continue
-                late = now - due > timedelta(minutes=5)
+                late = now - due > LATE_REMINDER
                 notify(
                     session,
                     "reminder",

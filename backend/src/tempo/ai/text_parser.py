@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
+from tempo.db.models import ActivityRow, StudyTaskRow, column_length
 from tempo.text import plain as _plain
 
 WEEKDAYS = {
@@ -63,10 +64,6 @@ class ParseResult:
     tasks: list[ParsedTask] = field(default_factory=list)
     replan: bool = False
     unparsed: list[str] = field(default_factory=list)
-
-    @property
-    def understood(self) -> bool:
-        return bool(self.activities or self.tasks or self.replan)
 
 
 _DATE = r"(?P<d>\d{1,2})[/.-](?P<m>\d{1,2})(?:[/.-](?P<y>\d{2,4}))?"
@@ -164,7 +161,8 @@ def parse_activity_line(line: str, today: date) -> ParsedActivity | None:
     kind = "race" if match["race"] else "training"
     if not title or (kind == "race" and start is None):
         return None
-    return ParsedActivity(kind, title[:300], day, start, duration, place, notes.strip())
+    title = title[: column_length(ActivityRow.title)]
+    return ParsedActivity(kind, title, day, start, duration, place, notes.strip())
 
 
 def parse_task(text: str, today: date) -> ParsedTask | None:
@@ -179,7 +177,8 @@ def parse_task(text: str, today: date) -> ParsedTask | None:
     # Recover the subject with its original accents when possible.
     original = re.search(re.escape(subject_plain), _plain(text))
     subject = text[original.start() : original.end()] if original else subject_plain
-    return ParsedTask(subject.strip()[:200], minutes, target, match["hard"] is not None)
+    subject = subject.strip()[: column_length(StudyTaskRow.subject)]
+    return ParsedTask(subject, minutes, target, match["hard"] is not None)
 
 
 def parse_text(text: str, today: date) -> ParseResult:

@@ -1,0 +1,182 @@
+"""Input bounds of the catalogue (ARCHITECTURE.md §4), on a REAL PostgreSQL: dated periods,
+flexible windows, durations, residence alternation, text lengths and notes."""
+
+from datetime import date, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy.orm import Session
+
+from tempo.ai.apply import activity_values
+from tempo.ai.text_parser import ParsedActivity
+from tempo.assistant.catalog import run_operation
+from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
+from tests.integration.test_operations import ctx, err, ok
+from tests.integration.test_planning_service import TZ, seed
+
+pytestmark = pytest.mark.integration
+
+INVALID = "arguments invalides"
+
+
+def test_all_day_event_spans_at_most_the_known_calendar(session: Session) -> None:
+    seed(session)
+    args: dict[str, Any] = {
+        "title": "Stage",
+        "scheduling": "fixed",
+        "all_day": True,
+        "start": "2026-12-10",
+    }
+    assert CALENDAR_FUTURE.days == 60  # 2026-12-10 + 60 days = 2027-02-08
+    assert "dernier jour invalide" in err(
+        session, "create_event", **args, all_day_last_day="2027-02-09"
+    )
+    ok(session, "create_event", **args, all_day_last_day="2027-02-08")
+
+
+def test_flexible_window_has_no_upper_bound(session: Session) -> None:
+    """The planner only looks at its horizon: a wider window restricts nothing."""
+    seed(session)  # horizon_days = 6
+    created = ok(
+        session,
+        "create_event",
+        title="Sortie",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-08T00:00",
+        window_end="2027-06-08T00:00",
+    )
+    assert created["activity"]["id"]
+
+
+def test_event_duration_has_the_same_bound_at_creation_and_update(session: Session) -> None:
+    seed(session)
+    longest = CALENDAR_FUTURE // timedelta(minutes=1)
+    fixed: dict[str, Any] = {"title": "Voyage", "scheduling": "fixed", "start": "2026-12-10T08:00"}
+    assert INVALID in err(session, "create_event", **fixed, duration_minutes=longest + 1)
+    created = ok(session, "create_event", **fixed, duration_minutes=60)
+    activity_id = created["activity"]["id"]
+    too_long = err(session, "update_event", activity_id=activity_id, duration_minutes=longest + 1)
+    assert INVALID in too_long
+    ok(session, "update_event", activity_id=activity_id, duration_minutes=longest)
+    ok(session, "create_event", **fixed, duration_minutes=longest)
+
+
+def test_temporary_preferences_hold_at_most_90_days(session: Session) -> None:
+    seed(session)
+    args: dict[str, Any] = {
+        "training_preferences": {"daylight": True},
+        "period_start": "2026-12-08T00:00",
+    }
+    assert "période invalide (future, au plus 90 jours)" in err(
+        session, "update_settings", **args, period_end="2027-03-08T00:01"
+    )
+    ok(session, "update_settings", **args, period_end="2027-03-08T00:00")
+
+
+def test_planned_location_and_temporary_access_hold_at_most_60_days(session: Session) -> None:
+    seed(session)
+    period: dict[str, Any] = {"start": "2026-12-08T00:00"}
+    too_long, longest = "2027-02-06T00:01", "2027-02-06T00:00"
+    assert "période invalide (au plus 60 jours)" in err(
+        session, "set_planned_location", place_id="club", **period, end=too_long
+    )
+    ok(session, "set_planned_location", place_id="club", **period, end=longest)
+    access: dict[str, Any] = {
+        "place_id": "home",
+        "access_place_id": "club",
+        "access_minutes": 10,
+        **period,
+    }
+    assert "période invalide (au plus 60 jours)" in err(
+        session, "set_temporary_access", **access, end=too_long
+    )
+    ok(session, "set_temporary_access", **access, end=longest)
+
+
+def test_residence_alternation_has_no_artificial_cap(session: Session) -> None:
+    seed(session)
+    for place_id, latitude in (("a", 50.1), ("b", 50.2)):
+        ok(
+            session,
+            "upsert_place",
+            place_id=place_id,
+            name=place_id,
+            latitude=latitude,
+            longitude=5,
+        )
+    five = ["home", "campus", "club", "a", "b"]
+    stated = ok(session, "set_residence_alternation", residences=five, from_date="2026-12-11")
+    assert stated["residence_alternation"]["residences"] == five
+    monthly = ok(
+        session,
+        "set_residence_alternation",
+        residences=["home", "club"],
+        from_date="2026-12-11",
+        period_days=29,
+    )
+    assert monthly["residence_alternation"]["period_days"] == 29
+    assert len(ok(session, "get_residence_schedule", periods=13)["periods"]) == 13
+
+
+def test_texts_are_bounded_by_their_columns(session: Session) -> None:
+    seed(session)
+    event: dict[str, Any] = {
+        "scheduling": "fixed",
+        "start": "2026-12-10T08:00",
+        "duration_minutes": 60,
+    }
+    assert INVALID in err(session, "create_event", title="x" * 301, **event)
+    created = ok(session, "create_event", title="x" * 300, **event)
+    activity_id = created["activity"]["id"]
+    assert INVALID in err(session, "update_event", activity_id=activity_id, title="x" * 301)
+    ok(session, "update_event", activity_id=activity_id, title="y" * 300)
+    assert INVALID in err(session, "create_task", title="x" * 201, splittable=True)
+    task = ok(session, "create_task", title="x" * 200, splittable=True)["task"]
+    assert INVALID in err(session, "update_task", task_id=task["id"], title="x" * 201)
+    ok(session, "update_task", task_id=task["id"], title="y" * 200)
+    place: dict[str, Any] = {"latitude": 50.6, "longitude": 4.5}
+    too_long = run_operation(ctx(session), "upsert_place", {"place_id": "p", "name": "x" * 201})
+    assert INVALID in too_long["error"]
+    ok(session, "upsert_place", place_id="p", name="x" * 200, motis_stop_id="s" * 300, **place)
+    assert INVALID in err(session, "upsert_place", place_id="p", motis_stop_id="s" * 301)
+    reminder: dict[str, Any] = {"at": "2026-12-10T08:00"}
+    assert INVALID in err(session, "create_reminder", message="x" * 301, **reminder)
+    ok(session, "create_reminder", message="x" * 300, **reminder)
+
+
+def test_notes_have_one_bound_refused_in_the_conversation_and_cut_when_imported(
+    session: Session,
+) -> None:
+    assert MAX_NOTES_CHARS == 10_000
+    seed(session)
+    event: dict[str, Any] = {
+        "title": "Rendez-vous",
+        "scheduling": "fixed",
+        "start": "2026-12-10T08:00",
+        "duration_minutes": 60,
+    }
+    assert INVALID in err(session, "create_event", **event, notes="n" * (MAX_NOTES_CHARS + 1))
+    activity_id = ok(session, "create_event", **event, notes="n" * MAX_NOTES_CHARS)["activity"][
+        "id"
+    ]
+    assert INVALID in err(
+        session, "update_event", activity_id=activity_id, notes="n" * (MAX_NOTES_CHARS + 1)
+    )
+    ok(session, "update_event", activity_id=activity_id, notes="m" * MAX_NOTES_CHARS)
+    assert INVALID in err(
+        session, "create_task", title="Analyse", splittable=True, notes="n" * (MAX_NOTES_CHARS + 1)
+    )
+    task = ok(
+        session, "create_task", title="Analyse", splittable=True, notes="n" * MAX_NOTES_CHARS
+    )["task"]
+    assert INVALID in err(
+        session, "update_task", task_id=task["id"], notes="n" * (MAX_NOTES_CHARS + 1)
+    )
+    ok(session, "update_task", task_id=task["id"], notes="m" * MAX_NOTES_CHARS)
+    item = ParsedActivity(
+        "training", "t" * 400, date(2026, 12, 10), None, 60, None, "n" * (MAX_NOTES_CHARS * 2)
+    )
+    values, reason = activity_values(item, TZ, date(2026, 12, 7), set(), suggested_day=False)
+    assert reason is None and values is not None
+    assert (len(values["title"]), len(values["notes"])) == (300, MAX_NOTES_CHARS)

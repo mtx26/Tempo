@@ -357,8 +357,9 @@ Exploitation :
   Exercice mensuel : `docker exec <tâche backup> sh /scripts/restore_drill.sh` (restaure le
   dernier dump dans une base temporaire, compare les comptes, la supprime).
 - La rétention automatique conserve les notifications lues 90 j, les propositions décidées
-  et les activités 180 j, les plans remplacés et les séances d'étude terminées 30 j (le travail
-  enregistré reste) et les conversations 7 j. Les brouillons de
+  180 j, les plans remplacés et les séances d'étude terminées 30 j (le travail
+  enregistré reste) et les conversations 7 j. Les activités ne sont jamais purgées
+  (historique). Les brouillons de
   conversation sont purgés 7 j après expiration. Seul le rôle propriétaire purge `audit_entry`.
 - Les purges de rétention et de conversation reprennent indépendamment après un échec.
   Le dernier succès est enregistré avec chaque purge dans `app_setting`.

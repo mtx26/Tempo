@@ -19,7 +19,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.ai.llm import GeminiInterpreter, Interpreter, build_interpreter, selected_model
 from tempo.config import LlmSettings
-from tempo.const import DEPARTURE_INTERVAL_MINUTES, DOCKER_SECRETS_DIR, TICK_SECONDS
+from tempo.const import (
+    DEPARTURE_INTERVAL_MINUTES,
+    DOCKER_SECRETS_DIR,
+    ICS_INTERVAL_MINUTES,
+    TICK_SECONDS,
+)
 from tempo.sync.training_mail import ImapSource, MailSource
 from tempo.transport.motis import MotisClient
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, RoutingUnavailableError
@@ -59,7 +64,7 @@ class WorkerSettings(LlmSettings):
     """University iCal feed (Docker secret ``tempo_ics_url``): often embeds a personal token."""
     motis_url: str | None = None
     timezone: str = "Europe/Brussels"
-    ics_interval_minutes: int = 30
+    ics_interval_minutes: int = ICS_INTERVAL_MINUTES
     training_imap_host: str | None = None
     training_imap_user: str | None = None
     training_imap_password: SecretStr | None = None

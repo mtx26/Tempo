@@ -22,7 +22,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, QueryableAttribute, mapped_column, relationship
 
 from tempo.domain.models import EventStatus, TargetKind
 from tempo.transport.places import Coordinates
@@ -45,6 +45,14 @@ class Base(DeclarativeBase):
 
 def _enum(enum_cls: type[EventStatus] | type[TargetKind], name: str) -> Enum:
     return Enum(enum_cls, name=name, values_callable=lambda e: [m.value for m in e])
+
+
+def column_length(attribute: QueryableAttribute[Any]) -> int:
+    """Length of a ``String(n)`` column: the bound of every text written to it."""
+    column_type = attribute.type
+    if not isinstance(column_type, String) or column_type.length is None:
+        raise TypeError(f"{attribute} has no length")
+    return column_type.length
 
 
 class CalendarSource(Base):

@@ -762,6 +762,30 @@ def test_retention_purges_only_old_data(sessions: sessionmaker[Session]) -> None
         assert [v.state for v in s.scalars(select(ScheduleVersion))] == ["active"]
 
 
+def test_retention_keeps_activities_as_history(sessions: sessionmaker[Session]) -> None:
+    """Activities are history (ARCHITECTURE.md §5): never purged, however old."""
+    from tempo.worker.jobs import retention_job
+
+    now = datetime(2027, 6, 1, tzinfo=TZ)
+    with sessions() as s:
+        for title, end in (("old", now - timedelta(days=3650)), ("recent", now)):
+            s.add(
+                ActivityRow(
+                    kind="personal",
+                    title=title,
+                    scheduling="fixed",
+                    duration_minutes=60,
+                    earliest_start_at=end - timedelta(hours=1),
+                    latest_end_at=end,
+                    status="done",
+                )
+            )
+        s.commit()
+    assert "activities" not in retention_job(sessions, now)
+    with sessions() as s:
+        assert sorted(a.title for a in s.scalars(select(ActivityRow))) == ["old", "recent"]
+
+
 def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[Session]) -> None:
     """A past study session lives as long as its plan version did (VERSION_RETENTION after its
     end); the work logged on it stays, without the session."""

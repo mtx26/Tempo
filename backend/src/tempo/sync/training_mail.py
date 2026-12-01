@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from tempo.ai.apply import apply_result, from_extraction, known_places, result_to_json
-from tempo.ai.llm import Interpreter
+from tempo.ai.llm import MAX_INPUT_CHARS, Interpreter
 from tempo.ai.text_parser import ParseResult, parse_text
 from tempo.db.store import get_setting, notify, propose, request_replan, set_setting
 from tempo.sync.coach_import import apply_weekly_plan
@@ -38,7 +38,6 @@ from tempo.sync.coach_plan import MAX_DOCX_BYTES, PlanFormatError, WeeklyPlan, p
 logger = logging.getLogger(__name__)
 MAX_MESSAGES = 200
 MAX_MESSAGE_BYTES = 1_000_000
-MAX_BODY_CHARS = 20_000
 MAX_SEEN = 2000
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -95,13 +94,13 @@ def _text_body(message: EmailMessage) -> str:
         return ""
     content = part.get_content()
     # Truncate BEFORE any processing: bounded work whatever the message size.
-    text = (content if isinstance(content, str) else "")[: MAX_BODY_CHARS * 4]
+    text = (content if isinstance(content, str) else "")[: MAX_INPUT_CHARS * 4]
     if part.get_content_type() == "text/html":
         extractor = _TextExtractor()
         extractor.feed(text)
         extractor.close()
         text = "".join(extractor.parts)
-    return text[:MAX_BODY_CHARS]
+    return text[:MAX_INPUT_CHARS]
 
 
 DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -240,7 +239,7 @@ def import_messages(
     """Process each NEW message once (seen digests are kept), each in its own savepoint so one
     bad message can never block the others."""
     stats = {"trainings": 0, "proposals": 0, "unparsed": 0, "failed": 0}
-    seen: list[str] = list(get_setting(session, "training_mail_seen", []) or [])
+    seen: list[str] = list(get_setting(session, "training_mail_seen") or [])
     known = set(seen)
     for message in messages:
         if message.digest in known:
@@ -377,7 +376,7 @@ def _propose(
     propose(
         session,
         "training_import",
-        f"Ajouter depuis l'e-mail : {titles}"[:300],
+        f"Ajouter depuis l'e-mail : {titles}",
         {
             "result": result_to_json(result),
             "source_ref": f"{message.digest}:{origin}",

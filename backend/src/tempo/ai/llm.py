@@ -27,6 +27,7 @@ from tempo.db.store import get_setting
 logger = logging.getLogger(__name__)
 
 MAX_INPUT_CHARS = 20_000
+"""Longest text interpreted (an e-mail body is cut to it before any processing)."""
 NOT_TEXT_MODELS = (
     "tts",
     "image",

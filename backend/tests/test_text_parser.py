@@ -84,8 +84,6 @@ def test_parse_text_mixed_message() -> None:
     )
     assert len(result.activities) == 1 and result.replan
     assert result.unparsed == ["Salut !", "merci"]
-    assert result.understood
-    assert not parse_text("rien de spécial", TODAY).understood
 
 
 def test_sender_authentication_results() -> None:

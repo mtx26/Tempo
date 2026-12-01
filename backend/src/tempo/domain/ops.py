@@ -42,6 +42,7 @@ from tempo.db.models import (
     RecurrenceSeriesRow,
     StudyTaskRow,
     WorkLogRow,
+    column_length,
 )
 from tempo.db.store import get_setting
 from tempo.timeutil import end_of_day, local_midnight
@@ -369,7 +370,7 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
         raise DomainError("durée de l'occurrence inconnue")
     window = max(duration, int(template.get("window_minutes") or duration))
     row.kind = template.get("kind", "personal")
-    row.title = str(template.get("title", "Événement"))[:300]
+    row.title = str(template.get("title", "Événement"))[: column_length(ActivityRow.title)]
     row.notes = str(template.get("notes", ""))
     row.scheduling = template.get("scheduling", "fixed")
     row.duration_minutes = duration

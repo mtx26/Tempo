@@ -28,6 +28,8 @@ from docx import Document
 from docx.table import Table
 
 from tempo.ai.text_parser import resolve_day
+from tempo.const import MAX_NOTES_CHARS
+from tempo.db.models import ActivityRow, column_length
 from tempo.text import plain as _plain
 
 MAX_DOCX_BYTES = 2_000_000
@@ -230,8 +232,8 @@ def _parse_document(document: Any, today: date) -> WeeklyPlan:
             plan.sessions.append(
                 PlanSession(
                     weekday=weekday,
-                    title=title[:300],
-                    notes=body[:10_000],
+                    title=title[: column_length(ActivityRow.title)],
+                    notes=body[:MAX_NOTES_CHARS],
                     duration_minutes=_duration(entries, theme),
                     is_race=any(word in plain for word in RACE_WORDS),
                     order=order,

@@ -27,11 +27,13 @@ from sqlalchemy.orm import Session
 
 from tempo.const import (
     ALTERNATION_SETTING,
+    CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
     LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
+    MAX_NOTES_CHARS,
     MAX_SCHEDULE_SPAN,
     POSTPONE_STEPS_DAYS,
     SEARCH_SPAN,
@@ -58,6 +60,7 @@ from tempo.db.models import (
     StudyTaskRow,
     SyncRun,
     TemporaryAccessRow,
+    column_length,
 )
 from tempo.db.store import (
     access_routing,
@@ -256,7 +259,7 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "buffer_minutes": get_setting(ctx.session, "buffer_minutes"),
         "class_tolerance_minutes": get_setting(ctx.session, "class_tolerance_minutes"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
-        "study_preferences": get_setting(ctx.session, "study_preferences", {}) or {},
+        "study_preferences": get_setting(ctx.session, "study_preferences") or {},
         "planned_locations": _planned_locations(ctx),
         "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
         "temporary_access": _access_periods(ctx),
@@ -574,16 +577,16 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "category_windows": _category_windows(ctx.session),
         "planned_locations": _planned_locations(ctx),
         "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
-        "residence_change_times": get_setting(ctx.session, SWITCHES_SETTING, {}) or {},
+        "residence_change_times": get_setting(ctx.session, SWITCHES_SETTING) or {},
         "temporary_access": _access_periods(ctx),
         "study_preferences": {
             **asdict(Preferences()),
-            **(get_setting(ctx.session, "study_preferences", {}) or {}),
+            **(get_setting(ctx.session, "study_preferences") or {}),
         },
         "activity_hours": get_setting(ctx.session, "activity_hours"),
         "training_preferences": {
             **asdict(TrainingPreferences()),
-            **(get_setting(ctx.session, "training_preferences", {}) or {}),
+            **(get_setting(ctx.session, "training_preferences") or {}),
         },
         "temporary_preferences": temporary_preferences(ctx.session, ctx.now),
         "transport_preferences": get_setting(ctx.session, "transport_preferences"),
@@ -786,7 +789,7 @@ def get_history(ctx: OpContext, body: HistoryIn) -> dict[str, Any]:
 
 
 class EventIn(Strict):
-    title: str = Field(min_length=1, max_length=300)
+    title: str = Field(min_length=1, max_length=column_length(ActivityRow.title))
     kind: Literal["personal", "training", "race"] = Field(
         default="personal",
         description="training = sport session (flexible by default, prescribed content in "
@@ -798,7 +801,9 @@ class EventIn(Strict):
     )
     start: datetime | None = Field(default=None, description="Fixed start (or all-day first day)")
     end: datetime | None = Field(default=None, description="Fixed end (alternative to duration)")
-    duration_minutes: int | None = Field(default=None, gt=0, le=14 * 24 * 60)
+    duration_minutes: int | None = Field(
+        default=None, gt=0, le=CALENDAR_FUTURE // timedelta(minutes=1)
+    )
     window_start: datetime | None = None
     window_end: datetime | None = None
     preferred_start: datetime | None = Field(
@@ -837,7 +842,7 @@ class EventIn(Strict):
         description="Training: recovery days required after the previous training, only when "
         "stated by the coach or the user (never invented)",
     )
-    notes: str = Field(default="", max_length=5000)
+    notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
     rrule: str | None = Field(
         default=None,
         description="RFC 5545 RRULE for a recurring event, e.g. FREQ=WEEKLY;BYDAY=TU;COUNT=10",
@@ -850,7 +855,7 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
             raise OpError("un événement journée entière a besoin d'un jour (start)")
         first = _local(body.start, ctx.tz).astimezone(ctx.tz).date()
         last = body.all_day_last_day or first
-        if last < first or (last - first).days > 31:
+        if last < first or (last - first).days > CALENDAR_FUTURE.days:
             raise OpError("dernier jour invalide")
         begin = datetime.combine(first, time(0), tzinfo=ctx.tz)
         finish = datetime.combine(last + timedelta(days=1), time(0), tzinfo=ctx.tz)
@@ -874,8 +879,6 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
     begin, finish = _local(body.window_start, ctx.tz), _local(body.window_end, ctx.tz)
     if finish - begin < timedelta(minutes=body.duration_minutes):
         raise OpError("fenêtre plus courte que la durée")
-    if finish - begin > timedelta(days=14):
-        raise OpError("fenêtre de plus de 14 jours")
     return begin, finish, body.duration_minutes
 
 
@@ -995,7 +998,7 @@ class EventUpdateIn(Strict):
     scope: Literal["occurrence", "following", "series"] = Field(
         default="occurrence", description="For recurring events: this one, this and following, all"
     )
-    title: str | None = Field(default=None, max_length=300)
+    title: str | None = Field(default=None, max_length=column_length(ActivityRow.title))
     start: datetime | None = Field(
         default=None,
         description="Fixed: new start. Flexible: the time the user asks for (planned there "
@@ -1004,7 +1007,9 @@ class EventUpdateIn(Strict):
     preferred_start: datetime | None = Field(
         default=None, description="Flexible: a preferred time only (soft)"
     )
-    duration_minutes: int | None = Field(default=None, gt=0, le=24 * 60)
+    duration_minutes: int | None = Field(
+        default=None, gt=0, le=CALENDAR_FUTURE // timedelta(minutes=1)
+    )
     window_start: datetime | None = None
     window_end: datetime | None = None
     scheduling: Literal["fixed", "flexible"] | None = None
@@ -1026,7 +1031,7 @@ class EventUpdateIn(Strict):
             raise ValueError("restore : une activité à la fois (scope occurrence)")
         return self
 
-    notes: str | None = Field(default=None, max_length=5000)
+    notes: str | None = Field(default=None, max_length=MAX_NOTES_CHARS)
 
 
 def _activity(ctx: OpContext, activity_id: str) -> ActivityRow:
@@ -1370,7 +1375,7 @@ class TaskIn(Strict):
     title: str = Field(
         default="Étude",
         min_length=1,
-        max_length=200,
+        max_length=column_length(StudyTaskRow.subject),
         description="Study subject or task title (omitted: study without subject)",
     )
     kind: Literal["study", "personal"] = "study"
@@ -1391,7 +1396,7 @@ class TaskIn(Strict):
         "from its place; ask the user when unclear"
     )
     place_id: str | None = None
-    notes: str = Field(default="", max_length=5000)
+    notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
     per: Literal["day", "week", "month"] | None = Field(
         default=None,
         description="Recurring goal: estimated_minutes per day, week or month, renewed every "
@@ -1441,7 +1446,7 @@ def create_task(ctx: OpContext, body: TaskIn) -> dict[str, Any]:
 
 class TaskUpdateIn(Strict):
     task_id: str
-    title: str | None = Field(default=None, max_length=200)
+    title: str | None = Field(default=None, max_length=column_length(StudyTaskRow.subject))
     estimated_minutes: int | None = Field(default=None, gt=0, le=100_000)
     target_date: date | None = None
     clear_target_date: bool = False
@@ -1449,7 +1454,7 @@ class TaskUpdateIn(Strict):
     priority: int | None = Field(default=None, ge=1, le=3)
     splittable: bool | None = None
     place_id: str | None = None
-    notes: str | None = Field(default=None, max_length=5000)
+    notes: str | None = Field(default=None, max_length=MAX_NOTES_CHARS)
     completed: bool | None = Field(
         default=None,
         description="True = the user says the task is fully done (or abandoned): every "
@@ -1554,7 +1559,10 @@ def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
 class PlaceIn(Strict):
     place_id: str = Field(pattern=r"^[a-z0-9_]{1,50}$")
     name: str | None = Field(
-        default=None, min_length=1, max_length=200, description="Required for a new place"
+        default=None,
+        min_length=1,
+        max_length=column_length(PlaceRow.name),
+        description="Required for a new place",
     )
     latitude: float | None = Field(
         default=None, ge=-90, le=90, description="Required for a new place; omitted = unchanged"
@@ -1565,7 +1573,7 @@ class PlaceIn(Strict):
     motis_stop_id: str | None = Field(
         default=None,
         min_length=1,
-        max_length=300,
+        max_length=column_length(PlaceRow.motis_stop_id),
         description="Copy only the MOTIS stop ID from the geocoder result confirmed by the user",
     )
     aliases: list[str] | None = Field(
@@ -1956,10 +1964,10 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
         set_setting(ctx.session, TEMPORARY_SETTING, items)
         return {"temporary": sorted(values), "start": start.isoformat(), "end": end.isoformat()}
     if "training_preferences" in values:
-        current = get_setting(ctx.session, "training_preferences", {}) or {}
+        current = get_setting(ctx.session, "training_preferences") or {}
         values["training_preferences"] = {**current, **values["training_preferences"]}
     if "study_preferences" in values:
-        current = get_setting(ctx.session, "study_preferences", {}) or {}
+        current = get_setting(ctx.session, "study_preferences") or {}
         merged = {**current, **values["study_preferences"]}
         unknown = set(merged) - STUDY_PREFERENCE_KEYS
         if unknown:
@@ -2227,8 +2235,8 @@ class LocationIntentIn(Strict):
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > timedelta(days=60):
-        raise OpError("période invalide (au plus 60 jours)")
+    if end <= start or end - start > CALENDAR_FUTURE:
+        raise OpError(f"période invalide (au plus {CALENDAR_FUTURE.days} jours)")
     _cut_period(ctx, PlannedLocationRow, start, end)
     ctx.session.add(PlannedLocationRow(place_id=body.place_id, start_at=start, end_at=end))
     return {"planned_locations": _planned_locations(ctx)}
@@ -2331,8 +2339,8 @@ def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, A
     if body.place_id == body.access_place_id:
         raise OpError("le point d'accès doit être un autre lieu")
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > timedelta(days=60):
-        raise OpError("période invalide (au plus 60 jours)")
+    if end <= start or end - start > CALENDAR_FUTURE:
+        raise OpError(f"période invalide (au plus {CALENDAR_FUTURE.days} jours)")
     _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
     ctx.session.add(
         TemporaryAccessRow(
@@ -2369,7 +2377,6 @@ def clear_temporary_access(ctx: OpContext, body: ClearTemporaryAccessIn) -> dict
 class ResidenceAlternationIn(Strict):
     residences: list[str] = Field(
         min_length=1,
-        max_length=4,
         description="Place ids in rotation order; the first one is the residence in force from "
         "the stated change on",
     )
@@ -2384,7 +2391,7 @@ class ResidenceAlternationIn(Strict):
         "a change day without classes is asked. Only an explicit time the user gives for EVERY "
         "change",
     )
-    period_days: int = Field(default=7, ge=1, le=28, description="7 = one week each")
+    period_days: int = Field(default=7, ge=1, description="7 = one week each")
 
 
 def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
@@ -2485,7 +2492,7 @@ def set_residence_switch(ctx: OpContext, body: ResidenceSwitchIn) -> dict[str, A
         raise OpError("aucune alternance de résidences : rien à régler")
     if (body.day - alternation.first_day).days % alternation.period_days:
         raise OpError("ce jour n'est pas un jour de changement de résidence")
-    switches = dict(get_setting(ctx.session, SWITCHES_SETTING, {}) or {})
+    switches = dict(get_setting(ctx.session, SWITCHES_SETTING) or {})
     if body.at is None:
         switches.pop(body.day.isoformat(), None)
     else:
@@ -2514,7 +2521,7 @@ def clear_residence_alternation(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 
 class ResidenceScheduleIn(Strict):
-    periods: int = Field(default=4, ge=1, le=12)
+    periods: int = Field(default=4, ge=1)
 
 
 @operation(
@@ -2532,7 +2539,7 @@ def get_residence_schedule(ctx: OpContext, body: ResidenceScheduleIn) -> dict[st
 
 
 class ReminderIn(Strict):
-    message: str = Field(min_length=1, max_length=300)
+    message: str = Field(min_length=1, max_length=column_length(ReminderRow.message))
     at: datetime | None = Field(default=None, description="Absolute time")
     target_id: str | None = Field(default=None, description="activity:<id> or event:<id> (class)")
     offset_minutes: int = Field(
@@ -2610,7 +2617,7 @@ def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
     event = ctx.session.get(FixedEventRow, _uuid(body.event_id, "event"))
     if event is None:
         raise OpError("événement universitaire introuvable")
-    answers = dict(get_setting(ctx.session, EXAM_SETTING, {}) or {})
+    answers = dict(get_setting(ctx.session, EXAM_SETTING) or {})
     answers[event.uid] = body.exam
     set_setting(ctx.session, EXAM_SETTING, answers)
     return {"title": event.summary, "exam": body.exam}

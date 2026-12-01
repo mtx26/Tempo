@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from tempo.const import (
     ALTERNATION_SETTING,
     CONVERSATION_DRAFT_KIND,
+    MAX_SCHEDULE_SPAN,
     SETTING_DEFAULTS,
     SWITCHES_SETTING,
     TEMPORARY_SETTING,
@@ -45,6 +46,7 @@ from tempo.db.models import (
     ScheduleVersion,
     SettingRow,
     TemporaryAccessRow,
+    column_length,
 )
 from tempo.domain.models import EventStatus
 from tempo.transport.access import Access, AccessRouting
@@ -227,9 +229,9 @@ def notify(
     stmt = insert(NotificationRow).values(
         id=uuid.uuid4(),
         kind=kind,
-        title=title[:300],
+        title=title[: column_length(NotificationRow.title)],
         message=message,
-        dedupe_key=dedupe_key[:300],
+        dedupe_key=dedupe_key[: column_length(NotificationRow.dedupe_key)],
         created_at=datetime.now(UTC),
         due_at=due_at,
     )
@@ -335,9 +337,9 @@ def propose(
     stmt = insert(ProposalRow).values(
         id=uuid.uuid4(),
         kind=kind,
-        title=title[:300],
+        title=title[: column_length(ProposalRow.title)],
         details=details,
-        dedupe_key=dedupe_key[:300],
+        dedupe_key=dedupe_key[: column_length(ProposalRow.dedupe_key)],
         created_at=datetime.now(UTC),
         input_revision=proposal_revision(session, kind, details),
         user_id=user_id,
@@ -446,13 +448,13 @@ def residence_alternation(
     switches: dict[date, datetime] = {}
     if alternation.switch_at is None:  # after the last attended class of each change day
         for lesson in attended_classes(
-            session, moment - timedelta(days=alternation.period_days), moment + timedelta(days=62)
+            session, moment - timedelta(days=alternation.period_days), moment + MAX_SCHEDULE_SPAN
         ):
             end = lesson.end
             day = end.astimezone(tz).date()
             if (day - alternation.first_day).days % alternation.period_days == 0:
                 switches[day] = max(switches.get(day, end), end, key=lambda x: x.timestamp())
-    for day_text, clock in (get_setting(session, SWITCHES_SETTING, {}) or {}).items():
+    for day_text, clock in (get_setting(session, SWITCHES_SETTING) or {}).items():
         day = date.fromisoformat(day_text)
         switches[day] = datetime.combine(day, time.fromisoformat(clock), tzinfo=tz)
     return replace(alternation, switches=switches)
@@ -470,7 +472,7 @@ def temporary_preferences(session: Session, now: datetime) -> list[dict[str, Any
     """Temporary preferences still in force or to come (expired ones are ignored)."""
     return [
         item
-        for item in get_setting(session, TEMPORARY_SETTING, []) or []
+        for item in get_setting(session, TEMPORARY_SETTING) or []
         if datetime.fromisoformat(item["end"]) > now
     ]
 

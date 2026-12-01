@@ -22,13 +22,11 @@ from zoneinfo import ZoneInfo
 import recurring_ical_events
 from icalendar import Calendar
 
+from tempo.db.models import FixedEventRow, column_length
 from tempo.domain.models import EventStatus, FixedEvent
 
 type EventKey = tuple[str, str | None]
 type Window = tuple[datetime, datetime]
-
-
-MAX_UID_LENGTH = 512
 
 
 class IcsParseError(ValueError):
@@ -119,8 +117,9 @@ def _recurrence_key(component: Any, default_tz: ZoneInfo) -> str | None:
 
 def _source_problem(component: Any, default_tz: ZoneInfo) -> str | None:
     """Return why a raw VEVENT cannot be trusted, or ``None``."""
-    if len(_text(component, "UID") or "") > MAX_UID_LENGTH:
-        return f"UID longer than {MAX_UID_LENGTH} characters"
+    longest = column_length(FixedEventRow.uid)
+    if len(_text(component, "UID") or "") > longest:
+        return f"UID longer than {longest} characters"
     values: dict[str, datetime] = {}
     for name in ("DTSTART", "DTEND"):
         if name not in component:

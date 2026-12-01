@@ -133,7 +133,7 @@ MISSING_BREAK_COST = 150
 SHORT_BLOCK_COST = 100
 OVERSHOOT_PER_MINUTE = 2
 
-# --- transport and presence ---------------------------------------------------------------------
+# --- transport -----------------------------------------------------------------------------------
 
 MAX_TRAVEL = timedelta(hours=6)
 """Search span of one journey request; bound of a return without known next commitment."""
@@ -142,18 +142,6 @@ JOURNEY_ALTERNATIVES = 3
 """Alternatives shown with the best journey: conversation default and planned trips."""
 SEARCH_SPAN = timedelta(hours=2)
 """Default window around a single journey bound."""
-REPORTED_DELAY = timedelta(minutes=2)
-MAX_POSITION_AGE = timedelta(minutes=10)
-MAX_POSITION_ACCURACY_M = 200.0
-"""A phone position is trusted only when this fresh and this precise."""
-ARRIVED_RADIUS_M = 150.0
-LEAVE_NOW_WINDOW = timedelta(minutes=5)
-ACCESS_SNAP_RADIUS_M = 300.0
-"""A position this close to a place uses the place's transport access point."""
-DEPARTURE_LOOKAHEAD = timedelta(hours=2)
-"""The next departure is checked live, and the phone position used, this long before it."""
-DEPARTURE_INTERVAL_MINUTES = 2
-"""Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
 TRAVEL_REFRESH_NEAR = timedelta(seconds=60)
 TRAVEL_REFRESH_FAR = timedelta(minutes=5)
 TRAVEL_REFRESH_HORIZON = timedelta(hours=6)
@@ -165,47 +153,73 @@ TRIP_UPDATE_MAX_AGE = timedelta(seconds=90)
 """GTFS Realtime best practices, for feeds published every 30 seconds."""
 MAX_CLOCK_SKEW = timedelta(minutes=2)
 """A feed or prediction timestamp this far in the future is clock drift, not an error."""
+
+# --- presence and notification thresholds (ARCHITECTURE.md §10) --------------------------------
+
+MAX_POSITION_AGE = timedelta(minutes=10)
+MAX_POSITION_ACCURACY_M = 200.0
+"""A phone position is trusted only when this fresh and this precise."""
 LOCATION_NOW_TOLERANCE = timedelta(minutes=15)
 """An instant this close to now is answered with the real phone position."""
+ARRIVED_RADIUS_M = 150.0
+"""A trusted position this close to the destination: already there, no trip needed."""
+ACCESS_SNAP_RADIUS_M = 300.0
+"""A position this close to a place uses the place's transport access point."""
+DEPARTURE_LOOKAHEAD = timedelta(hours=2)
+"""The next departure is checked live, and the phone position used, this long before it."""
+LEAVE_NOW_WINDOW = timedelta(minutes=5)
+"""A departure advised this close to now is announced as « partez maintenant »."""
+REPORTED_DELAY = timedelta(minutes=2)
+"""A real-time delay of a transit leg is reported from this much."""
 PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
 """A preferred boarding time matches departures this close."""
+NEAR_TERM_CHANGE = timedelta(days=7)
+"""An iCal change of a class starting within this is notified."""
+REMINDER_GRACE = timedelta(hours=6)
+"""A reminder missed during an outage still fires after a restart, up to this late."""
+LATE_REMINDER = timedelta(minutes=5)
+"""A reminder fired more than this after its due time is marked « en retard »."""
 
 # --- synchronisation ----------------------------------------------------------------------------
 
 CALENDAR_FUTURE = timedelta(days=60)
 """How far ahead the calendar is known: iCal reconciled, recurrences materialised, trainings
-imported by e-mail and the calendar feed exported."""
+imported by e-mail and the calendar feed exported. Also the longest dated period stated in the
+conversation (all-day event, planned location, temporary access) and the
+longest event duration."""
 ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""
 MAX_ICS_BYTES = 10 * 1024 * 1024
 ICS_SUSPECT_MIN_REMOVALS = 3
 ICS_SUSPECT_REMOVAL_RATIO = 0.5
-NEAR_TERM_CHANGE = timedelta(days=7)
 MAIL_LOOKBACK = timedelta(days=14)
 
-# --- worker, notifications, retention -----------------------------------------------------------
+# --- worker and retention -----------------------------------------------------------------------
 
 TICK_SECONDS = 30
 """Pace of the worker rounds; also the most one round spends completing travel profiles."""
+ICS_INTERVAL_MINUTES = 30
+"""Pace of the iCal and e-mail synchronisation (``TEMPO_ICS_INTERVAL_MINUTES``)."""
+DEPARTURE_INTERVAL_MINUTES = 2
+"""Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
 NIGHTLY_REPLAN = time(3, 0)
 STALE_PLAN_AFTER = timedelta(hours=6)
 REPLAN_RETRY_AFTER = timedelta(minutes=15)
 """Minimum delay between automatic attempts; also the refresh pace while journeys are not
 confirmed by MOTIS (outage) and the wait after a failed round of travel profiles."""
-REMINDER_GRACE = timedelta(hours=6)
-"""A reminder missed during an outage still fires after a restart, up to this late."""
+WORKER_HEARTBEAT_MAX_AGE = timedelta(minutes=5)
+# Retention purges technical data only: activities are history and are never purged
+# (ARCHITECTURE.md §5).
 RETENTION_HOUR = 4
 NOTIFICATION_RETENTION = timedelta(days=90)
 PROPOSAL_RETENTION = timedelta(days=180)
+VERSION_RETENTION = timedelta(days=30)
+CONVERSATION_RETENTION = timedelta(days=7)
+IDEMPOTENCY_RETENTION = timedelta(days=2)
 PLAN_PROPOSAL_VALIDITY = timedelta(minutes=15)
 CONVERSATION_DRAFT_VALIDITY = timedelta(hours=24)
 CONVERSATION_DRAFT_KIND = "conversation_draft"
-WORKER_HEARTBEAT_MAX_AGE = timedelta(minutes=5)
-VERSION_RETENTION = timedelta(days=30)
-ACTIVITY_RETENTION = timedelta(days=180)
-CONVERSATION_RETENTION = timedelta(days=7)
-IDEMPOTENCY_RETENTION = timedelta(days=2)
 
 # --- assistant and API --------------------------------------------------------------------------
 
@@ -216,6 +230,9 @@ CONVERSATION_BUDGET_SECONDS = 60.0
 """No new model call after this; Home Assistant waits longer (one re-plan + the answer)."""
 MIN_CALL_SECONDS = 5.0
 MAX_TOOL_RESULT_CHARS = 30_000
+MAX_NOTES_CHARS = 10_000
+"""Notes of an activity or a task (a column without length): longer is refused in the
+conversation and cut in imported content. Other texts are bounded by their column."""
 AUTH_MAX_FAILURES = 10
 AUTH_FAILURE_WINDOW = timedelta(minutes=1)
 AUTH_LOCKOUT = timedelta(minutes=5)

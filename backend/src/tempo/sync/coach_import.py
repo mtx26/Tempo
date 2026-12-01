@@ -32,11 +32,9 @@ PROTECTED_STATUSES = frozenset({"done", "cancelled"})
 class PlanImport:
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
-    unchanged: int = 0
     removed: list[str] = field(default_factory=list)
     to_confirm: list[str] = field(default_factory=list)
     protected_changes: list[str] = field(default_factory=list)
-    skipped_past: int = 0
 
 
 def _protected(row: ActivityRow) -> bool:
@@ -88,7 +86,6 @@ def apply_weekly_plan(
     for item in plan.sessions:
         day = plan.day(item.weekday)
         if day < today:
-            report.skipped_past += 1
             continue
         ref = f"{prefix}{item.weekday}"
         wanted.add(ref)
@@ -117,9 +114,7 @@ def apply_weekly_plan(
                     f"coach_plan_change:{row.id}:{origin}",
                 )
             continue
-        elif all(getattr(row, key) == value for key, value in values.items()):
-            report.unchanged += 1
-        else:
+        elif any(getattr(row, key) != value for key, value in values.items()):
             for key, value in values.items():
                 setattr(row, key, value)
             report.updated.append(label)

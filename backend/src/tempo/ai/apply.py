@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from tempo.ai.llm import Extraction
 from tempo.ai.text_parser import ParsedActivity, ParsedTask, ParseResult
-from tempo.const import CALENDAR_FUTURE
-from tempo.db.models import ActivityRow, PlaceRow
+from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
+from tempo.db.models import ActivityRow, PlaceRow, column_length
 from tempo.timeutil import local_midnight
 
 MAX_ITEMS = 20
@@ -65,8 +65,8 @@ def activity_values(
         latest = local_midnight(item.day + timedelta(days=1), tz)
     values = {
         "kind": item.kind,
-        "title": item.title[:300],
-        "notes": item.notes[:10_000],
+        "title": item.title[: column_length(ActivityRow.title)],
+        "notes": item.notes[:MAX_NOTES_CHARS],
         "duration_minutes": item.duration_minutes,
         "earliest_start_at": earliest,
         "latest_end_at": latest,
