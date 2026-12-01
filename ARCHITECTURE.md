@@ -2419,6 +2419,47 @@ Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilis
   `MAX_CORRECTIONS`, `_uncovered_travel`, `_travel_clashes`, `CachedRouting`,
   `previous_travel` ; `MAX_BLOCKS_PER_TASK_DAY`.
 
+### Refonte E, étape 6c : coût du modèle (01/12/2026)
+
+- **Causes mesurées** (`home` libre, un calcul profilé : cProfile, journal CP-SAT et taille du
+  modèle, script hors dépôt). `graines` s5 à 20 s : le commit des corrections de 6c compte
+  162 000 cellules `add_element` pour 88 000 valeurs distinctes (110181f : 182 000 cellules,
+  55 000 valeurs) ; la présolution, qui développe chaque table en littéraux, prend les 11 s
+  restantes sans commencer la recherche ; la construction Python prend environ 9 s sous profil,
+  dont 60 % pour lire et décoder les profils (447 tables jour × paire). Les valeurs distinctes
+  pèsent plus que les cellules : tables de départ des liens directs (29 000 cellules, 26 000
+  valeurs), heures de début et de fin des trajets (une valeur presque par cellule).
+  `fenetres-larges` s5 : 1,88 M cellules, construction de 52 s sous profil (399 000 appels
+  `link`, une table par paire d'activités et par début), limite CP-SAT nulle.
+- **Réductions** (`solver.py`, `planner.py`, sans règle ni changement de comportement) :
+  débuts impossibles exclus par le domaine de la position locale (plus de table
+  « possible ») ; départ d'un lien direct contraint sur le début de son premier trajet (plus
+  de table de départ) ; un instant de trajet est le début de l'activité plus une table de
+  décalages, qui prend peu de valeurs ; tables égales et positions locales partagées (le lien
+  direct ne dépend que du lieu quitté et des intervalles où l'activité quittée finit) ;
+  caractéristiques des liens calculées une fois par activité ; recherches `latest` et
+  `earliest`, événements et liens directs mémorisés par calcul.
+- **Effet** (profil, `graines` s5) : 109 000 cellules, 8 000 et 4 300 valeurs distinctes pour
+  les débuts et fins de trajets, recherche lancée à 1,8 s, première solution à 2,6 s.
+  `fenetres-larges` s5 : 655 000 cellules, construction de 40 s sous profil.
+- **Passe d'acceptation** (`home` libre, une passe, `--engine new --runs 1`, 112 calculs,
+  `perf-acc.jsonl` hors dépôt ; entre parenthèses, la passe du commit des corrections de 6c) :
+  - 46 instances hors `fenetres-larges`, à 30 s : 45 publiées (46), 1 invalide (0),
+    0 sans solution (0), 44 tout placé (32), p95 30,6 s (31,2) ; à 20 s : 46 publiées (31),
+    0 invalide, 0 sans solution (15), 34 tout placé (27), p95 20,9 s (21,3) ; une résolution
+    par calcul. Le commit 110181f plaçait tout dans 42 et 32 cas.
+  - Invalide : `perturbation` s9 à 30 s, « journey VUB Etterbeek -> Stade Roi Baudouin
+    overlaps study Analyse », sans seconde résolution (budget épuisé). Même défaut que
+    `perturbation` s8 au commit des corrections (« Place Flagey -> Stade »), non corrigé ici :
+    les réductions ne changent pas les solutions admises, seulement le chemin de la recherche.
+  - `fenetres-larges` : 3 plans sur 10 à 30 s (graines k3 et k4), aucun à 20 s ; la seule
+    construction du modèle dépasse 20 s pour 8 activités par semaine (jusqu'à 33 s) ; à 60 s
+    (sonde, graines 2, 5, 9), seule la graine 2 (k5) a un plan, les graines k8 aucun.
+    **Critère non atteint** pour cette famille sans règle nouvelle : la taille vient des
+    débuts candidats (toute l'horizon, 24 h sur 24, grille de 15 min) multipliés par les
+    paires d'activités liables ; la décision (budget, restriction des débuts ou des liens)
+    revient à l'utilisateur.
+
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 
 - Propriétaire, fil et échéance d'une demande conversationnelle passent de `proposal.details`

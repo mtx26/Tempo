@@ -281,6 +281,8 @@ class Tables:
         self.failure = failure
         """Why MOTIS is unavailable (its probe, or a failed search): no further search."""
         self.days: dict[Key, _Day | None] = {}
+        self.found: dict[tuple[Any, ...], Journey | None] = {}
+        """The answers of ``latest`` and ``earliest``, read once."""
 
     @property
     def down(self) -> bool:
@@ -343,14 +345,20 @@ class Tables:
         return utc(instant).astimezone(self.data.timezone).date()
 
     def latest(self, origin: Place, destination: Place, deadline: datetime) -> Journey | None:
-        table = self.day(origin, destination, self._day_of(origin, deadline - MINUTE))
-        return None if table is None else table.latest(deadline)
+        key = (origin.id, destination.id, deadline)
+        if key not in self.found:
+            table = self.day(origin, destination, self._day_of(origin, deadline - MINUTE))
+            self.found[key] = None if table is None else table.latest(deadline)
+        return self.found[key]
 
     def earliest(
         self, origin: Place, destination: Place, after: datetime, until: datetime
     ) -> Journey | None:
-        table = self.day(origin, destination, self._day_of(origin, after))
-        return None if table is None else table.earliest(after, until)
+        key = (origin.id, destination.id, after, until)
+        if key not in self.found:
+            table = self.day(origin, destination, self._day_of(origin, after))
+            self.found[key] = None if table is None else table.earliest(after, until)
+        return self.found[key]
 
     def unavailable(self, origin: Place, destination: Place, instant: datetime) -> bool:
         """Whether a lookup at ``instant`` found no table because MOTIS is unavailable."""
@@ -726,6 +734,9 @@ class _Network:
         """Activities a journey of which could not be read (MOTIS unavailable)."""
         self._segments: dict[datetime, int] = {}
         self._chains: dict[tuple[int, datetime], Chain | None] = {}
+        self._events: dict[tuple[int, datetime], LocatedEvent | None] = {}
+        self._links: dict[tuple[str, int, datetime], Passage | None] = {}
+        """Direct ways by place left, activity and start (``link``)."""
 
     @property
     def nodes(self) -> Sequence[tuple[datetime, datetime]]:
@@ -758,18 +769,23 @@ class _Network:
         return self.ways[gap]
 
     def _event(self, activity: int, start: datetime) -> LocatedEvent | None:
-        request = self.requests[activity]
-        place = _activity_place(self.data, request, start)
-        if place is None:
-            return None
-        return LocatedEvent(
-            start,
-            start + request.duration,
-            place,
-            f"activity:{request.activity_id}",
-            request.title,
-            start,
-        )
+        key = (activity, start)
+        if key not in self._events:
+            request = self.requests[activity]
+            place = _activity_place(self.data, request, start)
+            self._events[key] = (
+                None
+                if place is None
+                else LocatedEvent(
+                    start,
+                    start + request.duration,
+                    place,
+                    f"activity:{request.activity_id}",
+                    request.title,
+                    start,
+                )
+            )
+        return self._events[key]
 
     def _routed(self, activity: int, block: TravelBlock) -> list[TravelBlock] | None:
         """The journey when it is routed; None otherwise (impossible, or unknown: noted)."""
@@ -889,13 +905,20 @@ class _Network:
         ]
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
-        event = self._event(after, start)
         origin = _activity_place(self.data, self.requests[before], start)
-        if event is None or origin is None:
+        if origin is None:
+            return None
+        key = (origin.id, after, start)
+        if key not in self._links:  # the same way from every activity at that place
+            event = self._event(after, start)
+            legs = None if event is None else self._reach(after, origin, event, None)
+            self._links[key] = None if legs is None else Passage.of(legs)
+        way = self._links[key]
+        if way is None:
             return None
         ref = f"activity:{self.requests[before].activity_id}"
-        legs = self._reach(after, origin, event, None, ref)
-        return None if legs is None else Passage.of(legs)
+        blocks = tuple(replace(b, serves=(ref, *b.serves)) for b in way.blocks)
+        return Passage(way.spans, way.early, way.late, blocks)
 
     def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
         event, chain = self._event(activity, start), self.chain(activity, start)
