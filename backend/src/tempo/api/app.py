@@ -23,7 +23,7 @@ from tempo.api.auth import FailureLimiter, token_matches
 from tempo.api.calendar_feed import calendar_router
 from tempo.api.llm import router as llm_router
 from tempo.api.location import router as location_router
-from tempo.assistant.agent import build_assistant
+from tempo.application.gemini import build_assistant
 from tempo.config import Settings
 from tempo.const import WORKER_HEARTBEAT_MAX_AGE
 from tempo.db.store import job_statuses, replan_request

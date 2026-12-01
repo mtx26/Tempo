@@ -22,7 +22,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from tempo.api.location import SessionDep
-from tempo.assistant.agent import Assistant, LLMUnavailableError
+from tempo.application.conversation import LLMUnavailableError, ToolLoopAssistant
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
 from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION
 from tempo.db.models import ConversationTurnRow
@@ -172,7 +172,7 @@ def conversation(
         text("SELECT pg_advisory_xact_lock(hashtext('conversation'), hashtext(:scope))"),
         {"scope": scope},
     )
-    assistant: Assistant | None = getattr(request.app.state, "assistant", None)
+    assistant: ToolLoopAssistant | None = getattr(request.app.state, "assistant", None)
     if assistant is None:
         return _unavailable("assistant Gemini non configuré (compte de service Vertex AI)")
     history = _history(session, scope, ctx.now)

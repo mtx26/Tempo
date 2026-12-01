@@ -186,7 +186,7 @@ def decide(
     if expired or (
         approve
         and row.input_revision is not None
-        and proposal_revision(session, row.details) != row.input_revision
+        and proposal_revision(session, row.kind, row.details) != row.input_revision
     ):
         row.status, row.decided_at = "obsolete", now
         if not conversational:

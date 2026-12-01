@@ -16,6 +16,7 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 """
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -384,7 +385,12 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.rest_days = int(template.get("rest_days", row.rest_days or 0))
 
 
-def expand_series(session: Session, series: RecurrenceSeriesRow, now: datetime) -> int:
+def expand_series(
+    session: Session,
+    series: RecurrenceSeriesRow,
+    now: datetime,
+    new_id: Callable[[], uuid.UUID] = uuid.uuid4,
+) -> int:
     """Materialise missing occurrences up to ``now + CALENDAR_FUTURE``. Existing rows (possibly
     edited by the user) are never overwritten. Returns the number of rows created."""
     if series.ended_at is not None:
@@ -415,6 +421,7 @@ def expand_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
             if "start" in overrides:
                 start = datetime.fromisoformat(overrides["start"])
         row = ActivityRow(
+            id=new_id(),
             series_id=series.id,
             occurrence_key=occurrence.key,
             source="series",
@@ -448,6 +455,7 @@ def create_series(
     tz: ZoneInfo,
     template: dict[str, Any],
     now: datetime,
+    new_id: Callable[[], uuid.UUID] = uuid.uuid4,
 ) -> RecurrenceSeriesRow:
     unknown = set(template) - TEMPLATE_FIELDS
     if unknown:
@@ -460,7 +468,7 @@ def create_series(
     )
     session.add(series)
     session.flush()
-    expand_series(session, series, now)
+    expand_series(session, series, now, new_id)
     return series
 
 

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from tempo.application.requests import finish, open_turn, stage
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
@@ -129,16 +130,21 @@ def test_dry_run_publishes_nothing(session: Session) -> None:
 
 
 def test_compound_preview_uses_real_plan_and_rolls_back_all_steps(session: Session) -> None:
+    """A turn runs its changes for real and previews them with the real re-plan; a failed step
+    records nothing; everything is rolled back, the active plan included."""
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="initial")
-    change = {
-        "name": "create_task",
-        "arguments": {"title": "Économie", "estimated_minutes": 90, "splittable": True},
-    }
-    preview = ok(session, "preview_plan_changes", changes=[change])
-    assert preview["published"] is False and preview["diff"]["added_blocks"] >= 1
-    invalid = {"name": "update_task", "arguments": {"task_id": "wrong"}}
-    assert "étape 2" in err(session, "preview_plan_changes", changes=[change, invalid])
+    turn = open_turn(replace(ctx(session), user_id="student"), "économie et dentiste")
+    task = {"title": "Économie", "estimated_minutes": 90, "splittable": True}
+    assert stage(turn, "create_task", task)["ok"]
+    assert not stage(turn, "update_task", {"task_id": "wrong"})["ok"]
+    event = {"title": "Dentiste", "start": "2026-12-10T21:00", "duration_minutes": 30}
+    assert stage(turn, "create_event", {**event, "scheduling": "fixed", "remote": True})["ok"]
+    preview = finish(turn, "Prêt.")
+    assert preview.status == "pending_confirmation" and preview.proposal_id is not None
+    row = session.get(ProposalRow, uuid.UUID(preview.proposal_id))
+    assert row is not None and row.details["diff"]["added_blocks"] >= 1
+    assert [s["name"] for s in row.details["plan_changes"]] == ["create_task", "create_event"]
     assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
     active = active_version(session)
     assert active is not None and active.id == first.id

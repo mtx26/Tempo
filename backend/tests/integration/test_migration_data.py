@@ -36,8 +36,8 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
+from tempo.application.requests import active_requests
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.assistant.pending import active_requests
 from tempo.db.migrations import alembic_config
 from tempo.db.models import TravelProfileRow
 from tempo.db.store import (
@@ -446,23 +446,54 @@ def travel_profile_table(engine: Engine, loaded: Snapshot) -> None:
 REQUEST_KEYS = ("user_id", "conversation_id", "expires_at")
 
 
+def proposals_at_0016(loaded: Snapshot) -> dict[uuid.UUID, dict[str, Any]]:
+    """The proposals once the owner, thread and expiry left ``details`` for their columns."""
+    return {
+        p["id"]: {
+            **p,
+            "details": {k: v for k, v in p["details"].items() if k not in REQUEST_KEYS},
+            "user_id": p["details"].get("user_id"),
+            "conversation_id": p["details"].get("conversation_id"),
+            "expires_at": parsed(p["details"].get("expires_at")),
+        }
+        for p in loaded["proposal"]
+    }
+
+
 def request_columns(engine: Engine, loaded: Snapshot) -> None:
     """0016: the owner, thread and expiry of a conversational request leave ``details`` for
     their columns (NULL when absent: planner and coach proposals); nothing else changes."""
     travel_profile_table(engine, loaded)
     migrated = {p["id"]: p for p in snapshot(engine)["proposal"]}
-    assert migrated.keys() == {p["id"] for p in loaded["proposal"]}
-    for before in loaded["proposal"]:
-        details = before["details"]
-        assert migrated[before["id"]] == {
-            **before,
-            "details": {k: v for k, v in details.items() if k not in REQUEST_KEYS},
-            "user_id": details.get("user_id"),
-            "conversation_id": details.get("conversation_id"),
-            "expires_at": parsed(details.get("expires_at")),
-        }
+    assert migrated == proposals_at_0016(loaded)
     kinds = {p["kind"] for p in migrated.values() if p["expires_at"] is not None}
     assert kinds == {"conversation_draft", "plan_changes"}
+
+
+CONVERSATIONAL = ("conversation_draft", "plan_changes")
+
+
+def steps_at_0017(kind: str, details: dict[str, Any]) -> dict[str, Any]:
+    """The details of a request of the fixture at 0017 (none holds a re-plan step or a
+    reference): the steps under ``plan_changes``, each with ``ids: []``, and a default ``plan``."""
+    if kind not in CONVERSATIONAL:
+        return details
+    steps = details["changes" if kind == "conversation_draft" else "plan_changes"]
+    assert not any(step["name"] == "plan_now" for step in steps)
+    assert "$ref" not in json.dumps(steps)
+    rest = {k: v for k, v in details.items() if k != "changes"}
+    return {**rest, "plan_changes": [{**step, "ids": []} for step in steps], "plan": {}}
+
+
+def request_steps(engine: Engine, loaded: Snapshot) -> None:
+    """0017: a draft's steps join those of a preview under ``plan_changes``, with the
+    identifiers to replay and the re-plan apart; nothing else changes."""
+    travel_profile_table(engine, loaded)
+    migrated = {p["id"]: p for p in snapshot(engine)["proposal"]}
+    assert migrated == {
+        identifier: {**p, "details": steps_at_0017(p["kind"], p["details"])}
+        for identifier, p in proposals_at_0016(loaded).items()
+    }
 
 
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
@@ -470,6 +501,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0014": plan_published,
     "0015": travel_profile_table,
     "0016": request_columns,
+    "0017": request_steps,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -660,7 +692,8 @@ def plan_reads(engine: Engine, loaded: Snapshot) -> None:
         assert any(p["input_revision"] for p in pending)
         for proposal in pending:  # their inputs read the same: none becomes obsolete
             details = proposal["details"]
-            assert proposal_revision(session, details) == revision_at_0012(loaded, details)
+            revision = proposal_revision(session, proposal["kind"], details)
+            assert revision == revision_at_0012(loaded, details)
         trips = read(session, "explain_plan")["active_plan"]["journeys_with_problems"]
         assert sorted(t["status"] for t in trips) == ["impossible", "stale"]
         data = build_input(session, NOW, TZ).data
@@ -759,6 +792,7 @@ def request_reads(engine: Engine, loaded: Snapshot) -> None:
     owner = next(p["details"] for p in loaded["proposal"] if p["kind"] == "plan_changes")
     user, thread = owner["user_id"], owner["conversation_id"]
     compound = {str(p["id"]) for p in loaded["proposal"] if p["kind"] == "plan_changes"}
+    kinds = {str(p["id"]): p["kind"] for p in loaded["proposal"]}
     before_expiry = datetime(2026, 12, 8, 7, 30, tzinfo=TZ)
     assert compound & listed_at_0015(loaded, "pending", user, thread, before_expiry).keys()
     assert not compound & listed_at_0015(loaded, "pending", user, thread, NOW).keys()
@@ -778,11 +812,41 @@ def request_reads(engine: Engine, loaded: Snapshot) -> None:
                     outcome = run_operation(ctx, "list_proposals", {"status": status})
                     assert outcome["ok"], outcome
                     found = {p["id"]: p["details"] for p in outcome["result"]["proposals"]}
-                    expected = listed_at_0015(loaded, status, who, where, now)
+                    expected = {
+                        identifier: steps_at_0017(kinds[identifier], details)
+                        for identifier, details in listed_at_0015(
+                            loaded, status, who, where, now
+                        ).items()
+                    }
                     assert found == expected, (who, where, now, status)
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = request_reads
+def steps_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0017 the conversation reads a migrated draft of its thread with its steps (no
+    identifier yet: its first run creates them) and its default re-plan."""
+    request_reads(engine, loaded)
+    owner = next(p for p in loaded["proposal"] if p["kind"] == "plan_changes")["details"]
+    waiting = {
+        str(identifier): steps_at_0017(p["kind"], p["details"])
+        for identifier, p in proposals_at_0016(loaded).items()
+        if p["kind"] == "conversation_draft" and p["status"] == "pending" and p["expires_at"] > NOW
+    }
+    assert waiting
+    with Session(engine) as session:
+        ctx = OpContext(
+            session=session,
+            now=NOW,
+            tz=TZ,
+            actor="test",
+            routing=None,
+            user_id=owner["user_id"],
+            conversation_id=owner["conversation_id"],
+        )
+        found = {str(row.id): row.details for row in active_requests(ctx)}
+    assert found == waiting
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = steps_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -836,7 +900,30 @@ def utc_text(value: str) -> str:
     return datetime.fromisoformat(value).astimezone(UTC).isoformat()
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = without_dead_copies
+class AnyInstant:
+    """Equal to any instant: the moment a downgrade decides a request."""
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, datetime)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def without_pending_requests(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0017 gives back: as from 0014, except that a conversational
+    request still pending is obsolete (the former code would not replay its identifiers),
+    decided at the downgrade."""
+    expected = without_dead_copies(loaded, head)
+    expected["proposal"] = [
+        {**p, "status": "obsolete", "decided_at": AnyInstant()}
+        if p["kind"] in CONVERSATIONAL and p["status"] == "pending"
+        else p
+        for p in expected["proposal"]
+    ]
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = without_pending_requests
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -1188,7 +1275,7 @@ def test_0016_a_request_without_thread_stays_open_to_its_owner_in_any_thread(
                     },
                 )
         loaded = snapshot(engine)
-        command.upgrade(config, "head")
+        command.upgrade(config, "0016")
         rows = {p["id"]: p for p in snapshot(engine)["proposal"]}
         for identifier, details in requests.items():
             assert (rows[identifier]["user_id"], rows[identifier]["conversation_id"]) == (
@@ -1238,5 +1325,91 @@ def test_0016_a_request_without_thread_stays_open_to_its_owner_in_any_thread(
             session.rollback()
         command.downgrade(config, BASE_REVISION)
         assert snapshot(engine)["proposal"] == loaded["proposal"]
+    finally:
+        engine.dispose()
+
+
+def test_0017_moves_the_replan_out_of_the_steps_and_drops_references(scratch_url: str) -> None:
+    """0017 with requests the fixture lacks: a pending preview whose step names an earlier one
+    (``$ref``) can no longer be replayed and becomes obsolete; a draft's re-plan step becomes its
+    ``plan``. The downgrade puts the re-plan back as the last step, drops the identifiers, and
+    makes the pending conversational requests obsolete (the former code would not replay their
+    identifiers)."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0016")
+    engine = create_engine(scratch_url)
+    task = {"title": "Lot", "estimated_minutes": 60, "splittable": True}
+    referenced, draft = uuid.uuid4(), uuid.uuid4()
+    requests: dict[uuid.UUID, tuple[str, dict[str, Any]]] = {
+        referenced: (
+            "plan_changes",
+            {
+                "plan_changes": [
+                    {"name": "create_task", "ref": "task", "arguments": task},
+                    {
+                        "name": "update_task",
+                        "arguments": {"task_id": {"$ref": "task.task.id"}, "priority": 1},
+                    },
+                ],
+                "keep_activities": [],
+                "kept_activities": [],
+                "diff": None,
+            },
+        ),
+        draft: (
+            "conversation_draft",
+            {
+                "changes": [
+                    {"name": "create_task", "arguments": task},
+                    {"name": "plan_now", "arguments": {"allow_today": True}},
+                ],
+                "keep_activities": [],
+                "kept_activities": [],
+                "question": "Quelle date ?",
+                "reason": "clarification",
+                "messages": ["Ajoute le lot"],
+            },
+        ),
+    }
+    try:
+        with engine.begin() as conn:
+            for identifier, (kind, details) in requests.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, "
+                        "created_at, user_id, conversation_id, expires_at) VALUES (:id, :kind, "
+                        "'Demande', CAST(:details AS jsonb), :key, 'pending', :at, 'demo-user', "
+                        "'fil', :expiry)"
+                    ),
+                    {
+                        "id": identifier,
+                        "kind": kind,
+                        "details": json.dumps(details),
+                        "key": f"{kind}:{identifier}",
+                        "at": NOW,
+                        "expiry": NOW + timedelta(hours=1),
+                    },
+                )
+        command.upgrade(config, "0017")
+        rows = {p["id"]: p for p in snapshot(engine)["proposal"]}
+        assert rows[referenced]["status"] == "obsolete" and rows[referenced]["decided_at"]
+        assert [s["name"] for s in rows[referenced]["details"]["plan_changes"]] == [
+            "create_task",
+            "update_task",
+        ]
+        assert (rows[draft]["status"], rows[draft]["decided_at"]) == ("pending", None)
+        assert rows[draft]["details"]["plan_changes"] == [
+            {"name": "create_task", "arguments": task, "ids": []}
+        ]
+        assert rows[draft]["details"]["plan"] == {"allow_today": True}
+        assert "changes" not in rows[draft]["details"]
+        command.downgrade(config, "0016")
+        back = {p["id"]: p for p in snapshot(engine)["proposal"]}
+        assert back[draft]["status"] == "obsolete" and back[draft]["decided_at"]
+        assert back[draft]["details"] == requests[draft][1]
+        assert back[referenced]["details"]["plan_changes"] == [
+            {"name": "create_task", "arguments": task},
+            requests[referenced][1]["plan_changes"][1],
+        ]
     finally:
         engine.dispose()

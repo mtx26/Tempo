@@ -285,10 +285,11 @@ def open_questions(session: Session) -> list[NotificationRow]:
     )
 
 
-def proposal_revision(session: Session, details: dict[str, Any]) -> str | None:
-    """Digest of the state a proposal was computed on (its target block / activity). Approval
-    recomputes it: a different value means the inputs changed and the proposal is obsolete."""
-    if "plan_changes" in details:
+def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> str | None:
+    """Digest of the state a proposal was computed on (the plan for a conversation's preview, its
+    target block / activity otherwise). Approval recomputes it: a different value means the
+    inputs changed and the proposal is obsolete. A draft has none (it is never approved)."""
+    if kind == "plan_changes":
         version = active_version(session)
         request = replan_request(session)
         return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
@@ -338,7 +339,7 @@ def propose(
         details=details,
         dedupe_key=dedupe_key[:300],
         created_at=datetime.now(UTC),
-        input_revision=proposal_revision(session, details),
+        input_revision=proposal_revision(session, kind, details),
         user_id=user_id,
         conversation_id=conversation_id,
         expires_at=expires_at,

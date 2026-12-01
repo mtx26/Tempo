@@ -1,5 +1,6 @@
 """Guard rails of the conversation (Lia) observed through ``ToolLoopAssistant`` and
-``POST /v1/conversation`` with a scripted Gemini client, on a REAL PostgreSQL.
+``POST /v1/conversation`` with a scripted Gemini client (and once without any provider), on a
+REAL PostgreSQL.
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: requests and
 their confirmation in natural language by the user, conversation logic independent of
@@ -11,6 +12,7 @@ go. Known defects are written as the EXPECTED behaviour with ``xfail(strict=True
 
 import json
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -23,16 +25,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
-from tempo.assistant.agent import SYSTEM, _effect, _requires_approval
-from tempo.assistant.catalog import (
-    CATALOG,
-    PREVIEWABLE_OPERATIONS,
-    NoInput,
-    OpContext,
-    Operation,
-    PreviewChange,
-    run_operation,
+from tempo.application.conversation import SYSTEM, ModelTurn, ToolCall, ToolLoopAssistant
+from tempo.application.requests import (
+    _effect,
+    _requires_approval,
+    finish,
+    open_turn,
+    stage,
 )
+from tempo.assistant.catalog import CATALOG, NoInput, OpContext, Operation, run_operation
 from tempo.config import Settings
 from tempo.const import (
     CONVERSATION_DRAFT_VALIDITY,
@@ -325,11 +326,9 @@ def test_only_one_isolated_simple_creation_skips_the_confirmation() -> None:
     """The confirmation predicate over every change a preview can hold (§2 « Confirmation »)."""
 
     def confirmed(*changes: tuple[str, dict[str, Any]]) -> bool:
-        return _requires_approval(
-            [PreviewChange.model_validate({"name": n, "arguments": a}) for n, a in changes]
-        )
+        return _requires_approval([{"name": n, "arguments": a} for n, a in changes])
 
-    for name in sorted(PREVIEWABLE_OPERATIONS - {"create_event"}):
+    for name in sorted(n for n, op in CATALOG.items() if op.mutates and n != "create_event"):
         assert confirmed((name, {})) is (name not in SIMPLE_ALONE), name
     assert not confirmed(("create_event", SIMPLE_EVENT))
     assert not confirmed(("create_event", {**SIMPLE_EVENT, "all_day": True, "busy": False}))
@@ -518,16 +517,10 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
     expiry."""
     with sessions.begin() as s:
         seed(s)
-    change = {
-        "changes": [
-            {
-                "name": "create_task",
-                "arguments": {"title": "Lot", "estimated_minutes": 60, "splittable": True},
-            }
-        ]
-    }
+        two = _two_creations(s)
     models = ScriptedModels(
-        response(tool_use("preview_plan_changes", change)),
+        response(*(tool_use(name, args) for name, args in two)),
+        response(say("Prêt.")),
         response(tool_use("clarify_request", {"question": "Quelle date ?"})),
     )
     with TestClient(app_with(database_url, models)) as api:
@@ -565,14 +558,9 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
     assert purged["proposals"] == 1
 
 
-# --- known defects ----
+# --- defects corrected by the refonte (D7, D5) ----
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu D7 — corrigé à l'étape 7 (une erreur corrigée dans le même tour ne "
-    "casse pas le lot)",
-)
 def test_an_operation_error_corrected_in_the_same_turn_does_not_abort_the_batch(
     session: Session,
 ) -> None:
@@ -619,11 +607,6 @@ def test_an_operation_error_corrected_in_the_same_turn_does_not_abort_the_batch(
     assert [c["name"] for c in row.details["plan_changes"]] == ["create_task", "create_event"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu D7 — corrigé à l'étape 7 (une lecture en erreur ne remplace pas la "
-    "réponse du modèle)",
-)
 def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session) -> None:
     seed(session)
     models = ScriptedModels(
@@ -873,3 +856,65 @@ def test_a_model_outage_after_a_decision_leaves_everything_as_it_was(
     with sessions() as s:
         row = s.get(ProposalRow, uuid.UUID(preview))
         assert row is not None and row.status == "pending"
+
+
+class Scripted:
+    """A model without any provider (``ChatModel``): its answers are given in advance."""
+
+    def __init__(self, *answers: ModelTurn) -> None:
+        self.answers = list(answers)
+        self.results: list[list[tuple[ToolCall, dict[str, Any]]]] = []
+
+    def open(self, session: Session, history: list[dict[str, str]], text: str) -> list[str]:
+        return [text]
+
+    def step(self, conversation: Any, seconds: float) -> ModelTurn:
+        return self.answers.pop(0)
+
+    def add_results(
+        self, conversation: Any, results: list[tuple[ToolCall, dict[str, Any]]]
+    ) -> None:
+        self.results.append(results)
+
+
+def test_a_client_without_gemini_prepares_then_the_user_decides(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The requests need no model provider. A turn opened by hand runs two creations (once
+    each, real results) and ends with a preview that changes nothing; in the next turn, the
+    loop over a scripted model records the user's agreement: the same creations run once more,
+    under the identifiers the preview showed."""
+    seed(session)
+    ctx = lia_context(session)
+    runs: Counter[str] = Counter()
+    for name in ("create_task", "create_event"):
+        handler = CATALOG[name].handler
+
+        def counted(
+            ctx: OpContext, body: Any, name: str = name, handler: Any = handler
+        ) -> dict[str, Any]:
+            runs[name] += 1
+            result: dict[str, Any] = handler(ctx, body)
+            return result
+
+        monkeypatch.setitem(CATALOG, name, replace(CATALOG[name], handler=counted))
+    before = _effects(session)
+    turn = open_turn(ctx, "ajoute la physique et le coiffeur")
+    shown = [stage(turn, name, args) for name, args in _two_creations(session)]
+    preview = finish(turn, "Prêt.")
+    assert preview.status == "pending_confirmation" and preview.proposal_id is not None
+    assert _effects(session) == before and ctx.changed == []
+    agreement = ToolCall(
+        "1", "decide_proposal", {"proposal_id": preview.proposal_id, "approve": True}
+    )
+    model = Scripted(ModelTurn([agreement]), ModelTurn([], "C'est noté."))
+    done = ToolLoopAssistant(model).reply(ctx, "oui", [])
+    assert done.status == "completed" and done.text.startswith("Confirmé"), done.text
+    assert model.results == [[(agreement, {"ok": True, "result": done.operations[0]["summary"]})]]
+    assert runs == {"create_task": 2, "create_event": 2}  # the preview, then the approval
+    task = session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")).one()
+    event = session.scalars(select(ActivityRow).where(ActivityRow.title == "Coiffeur")).one()
+    assert (str(task.id), str(event.id)) == (
+        shown[0]["result"]["task"]["id"],
+        shown[1]["result"]["activity"]["id"],
+    )

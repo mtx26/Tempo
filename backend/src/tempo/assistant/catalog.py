@@ -5,7 +5,7 @@ authenticated API clients (``GET /v1/operations``, ``POST /v1/operations/{name}`
 Pydantic input schema (validated before running), a typed JSON result, an explicit
 ``mutates`` flag and, declared with it, its label and confirmation rule. The decision on a
 proposal is not an operation: Lia records the user's own answer in the conversation with
-``decide_proposal`` (``tempo.assistant.pending``). Business rules live in the handlers /
+``decide_proposal`` (``tempo.application.requests``). Business rules live in the handlers /
 ``tempo.domain.ops``; an operation never bypasses them, and nothing here gives access to SQL,
 the shell, Docker or secrets.
 
@@ -16,9 +16,9 @@ Times: an input datetime without offset is local time in the configured timezone
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -32,9 +32,7 @@ from tempo.const import (
     JOURNEY_ALTERNATIVES,
     LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
-    MAX_PLAN_CHANGES,
     MAX_SCHEDULE_SPAN,
-    PLAN_PROPOSAL_VALIDITY,
     POSTPONE_STEPS_DAYS,
     SEARCH_SPAN,
     SWITCHES_SETTING,
@@ -72,8 +70,6 @@ from tempo.db.store import (
     pending_proposals,
     phone_position,
     place_directory,
-    proposal_revision,
-    propose,
     reference_residence,
     request_replan,
     residence_alternation,
@@ -144,6 +140,16 @@ class OpContext:
     user_id: str | None = None
     conversation_id: str = "default"
     """Mutating operations run in this context (for the re-plan request and the audit)."""
+    created: list[uuid.UUID] = field(default_factory=list)
+    """Identifiers of the entities created through ``new_id``, in order."""
+    replay: list[uuid.UUID] = field(default_factory=list)
+    """Identifiers to give back first: a confirmed request recreates what its preview showed."""
+
+    def new_id(self) -> uuid.UUID:
+        """Identifier of an entity an operation creates (ids that later steps can name)."""
+        value = self.replay.pop(0) if self.replay else uuid.uuid4()
+        self.created.append(value)
+        return value
 
 
 class OpError(Exception):
@@ -941,6 +947,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
                 tz=ctx.tz,
                 template=template,
                 now=ctx.now,
+                new_id=ctx.new_id,
             )
         except DomainError as exc:
             raise OpError(str(exc)) from exc
@@ -957,6 +964,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             "first": activity_out(rows[0]) if rows else None,
         }
     row = ActivityRow(
+        id=ctx.new_id(),
         kind=body.kind,
         title=body.title,
         notes=body.notes,
@@ -1406,6 +1414,7 @@ def create_task(ctx: OpContext, body: TaskIn) -> dict[str, Any]:
     if body.per is not None and body.target_date is not None:
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
     row = StudyTaskRow(
+        id=ctx.new_id(),
         subject=body.title,
         kind=body.kind,
         effort_minutes=body.estimated_minutes,
@@ -2105,6 +2114,7 @@ def add_availability_exception(ctx: OpContext, body: ExceptionIn) -> dict[str, A
         raise OpError("plage de jours invalide (au plus 31 jours)")
     rows = [
         AvailabilityExceptionRow(
+            id=ctx.new_id(),
             day=body.day + timedelta(days=offset),
             start_minute=start,
             end_minute=end,
@@ -2539,7 +2549,7 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
 
     if (body.at is None) == (body.target_id is None):
         raise OpError("indiquez soit une heure, soit une activité cible")
-    row = ReminderRow(message=body.message, offset_minutes=body.offset_minutes)
+    row = ReminderRow(id=ctx.new_id(), message=body.message, offset_minutes=body.offset_minutes)
     if body.at is not None:
         row.target_type, row.remind_at = "time", _local(body.at, ctx.tz)
         if body.rrule:
@@ -2720,170 +2730,6 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
     return result
 
 
-class PreviewChange(Strict):
-    # Audit additions to this allowlist: only transactional SQL and read-only routing.
-    name: Literal[
-        "create_event",
-        "update_event",
-        "cancel_event",
-        "set_lock",
-        "report_activity",
-        "confirm_activity",
-        "create_task",
-        "update_task",
-        "log_work",
-        "upsert_place",
-        "delete_place",
-        "update_settings",
-        "set_class_attendance",
-        "set_weekly_availability",
-        "set_category_windows",
-        "add_availability_exception",
-        "delete_availability_exception",
-        "set_planned_location",
-        "clear_planned_location",
-        "set_temporary_access",
-        "clear_temporary_access",
-        "set_residence_alternation",
-        "set_residence_switch",
-        "clear_residence_alternation",
-        "create_reminder",
-        "cancel_reminder",
-        "set_exam",
-        "acknowledge_notification",
-        "plan_now",
-    ]
-    arguments: dict[str, Any] = Field(
-        description="Exact catalogue arguments. Use string identifiers from lookup tools. "
-        'Inside this batch only, use {"$ref": "step.result_key"} for a named earlier result.'
-    )
-    ref: str | None = Field(
-        default=None,
-        pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,39}$",
-        description='Name this result for later steps, e.g. {"$ref": "work.activity.id"}.',
-    )
-
-
-class PreviewIn(Strict):
-    changes: list[PreviewChange] = Field(min_length=1, max_length=MAX_PLAN_CHANGES)
-    keep_activities: list[str] = Field(
-        default_factory=list,
-        max_length=20,
-        description="Activity ids that must keep their time, duration and place.",
-    )
-
-
-PREVIEWABLE_OPERATIONS = frozenset(get_args(PreviewChange.model_fields["name"].annotation))
-
-
-@operation(
-    "preview_plan_changes",
-    "Simulate a compound planning change before applying it. Use the exact arguments of "
-    "each operation. Returns the plan comparison and pending approvals, with no changes applied.",
-    PreviewIn,
-    mutates=False,
-)
-def preview_plan_changes(ctx: OpContext, body: PreviewIn) -> dict[str, Any]:
-    lock_replan(ctx.session)
-    savepoint = ctx.session.begin_nested()
-    try:
-        return _run_plan_changes(replace(ctx, changed=[]), body, simulate=True)
-    finally:
-        savepoint.rollback()
-
-
-def _run_plan_changes(ctx: OpContext, body: PreviewIn, *, simulate: bool) -> dict[str, Any]:
-    execution = replace(ctx, changed=[])
-    kept = kept_activities(ctx, body.keep_activities)
-    references: dict[str, Any] = {}
-    applied: set[tuple[str, str]] = set()
-    results = []
-    # The enclosing preview savepoint also rolls back the recalculation. Seeing its writes
-    # here lets the same check detect a move during both preview and confirmation.
-    options = PlanIn()
-    for index, change in enumerate(body.changes, start=1):
-        if change.name == "plan_now":
-            if index != len(body.changes):
-                raise OpError("le recalcul doit être la dernière étape")
-            options = PlanIn.model_validate(change.arguments)
-            if options.dry_run:
-                raise OpError(
-                    "un recalcul simulé ne peut pas faire partie des changements à appliquer"
-                )
-            break
-        arguments = resolve_references(change.arguments, references)
-        model = CATALOG[change.name].model.model_validate(arguments)
-        identity = (change.name, model.model_dump_json())
-        if identity in applied:
-            raise OpError(f"opération répétée à l'étape {index}")
-        applied.add(identity)
-        outcome = run_operation(execution, change.name, arguments)
-        if not outcome["ok"]:
-            raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
-        if change.ref is not None:
-            if change.ref in references:
-                raise OpError(f"référence d'opération répétée : {change.ref}")
-            references[change.ref] = outcome["result"]
-        results.append({"name": change.name, "preview_result": outcome["result"]})
-    result = plan_now(execution, options)
-    if not simulate and result.get("state") != "active":
-        raise OpError("le recalcul n'a pas abouti, le lot est annulé")
-    if kept != kept_activities(ctx, body.keep_activities):
-        raise OpError("le lot déplacerait ou modifierait une activité à conserver")
-    if simulate:
-        result["published"] = False
-    if not simulate:
-        ctx.changed.extend(execution.changed)
-    return {**result, "simulated_operations": results, "kept_activities": kept}
-
-
-def replay_plan_changes(ctx: OpContext, details: dict[str, Any]) -> None:
-    """Apply a confirmed compound change: its steps run again, for real, in order; the
-    activities kept by the preview must be as they were."""
-    batch = PreviewIn.model_validate(
-        {"changes": details["plan_changes"], "keep_activities": details.get("keep_activities", [])}
-    )
-    if "kept_activities" in details and details["kept_activities"] != kept_activities(
-        ctx, batch.keep_activities
-    ):
-        raise OpError("une activité à conserver a changé depuis l'aperçu")
-    _run_plan_changes(ctx, batch, simulate=False)
-
-
-def resolve_references(value: Any, references: dict[str, Any]) -> Any:
-    """Use values returned by an earlier operation in this same execution."""
-    if isinstance(value, dict):
-        if "$ref" in value:
-            if value.keys() - {"$ref", "prefix"} or not isinstance(value["$ref"], str):
-                raise OpError("référence d'opération invalide")
-            result: Any = references
-            for key in value["$ref"].split("."):
-                if not isinstance(result, dict) or key not in result:
-                    raise OpError(f"référence à un résultat indisponible : {value['$ref']}")
-                result = result[key]
-            prefix = value.get("prefix", "")
-            if not isinstance(prefix, str) or not isinstance(result, str):
-                raise OpError("la référence d'opération doit désigner un identifiant")
-            return prefix + result
-        resolved = {}
-        for key, item in value.items():
-            # Some model responses represent a named place result with a boolean marker.
-            if (
-                key == "place_id"
-                and isinstance(item, dict)
-                and item.keys() == {"is_ref", "ref"}
-                and item["is_ref"] is True
-                and isinstance(item["ref"], str)
-                and "." not in item["ref"]
-            ):
-                item = {"$ref": f"{item['ref']}.place_id"}
-            resolved[key] = resolve_references(item, references)
-        return resolved
-    if isinstance(value, list):
-        return [resolve_references(item, references) for item in value]
-    return value
-
-
 def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
     kept = []
     for activity_id in ids:
@@ -2898,41 +2744,6 @@ def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
             }
         )
     return kept
-
-
-def stage_plan_changes(
-    ctx: OpContext, body: PreviewIn, preview: dict[str, Any], draft: ProposalRow | None = None
-) -> uuid.UUID:
-    if preview.get("state") != "active":
-        raise OpError("le calcul n'a pas produit de planning valide à confirmer")
-    details = {
-        "plan_changes": body.model_dump(mode="json", exclude_defaults=True)["changes"],
-        "keep_activities": body.keep_activities,
-        "kept_activities": preview["kept_activities"],
-        "diff": preview.get("diff"),
-    }
-    title = "Changements de planning à confirmer"
-    expires_at = ctx.now + PLAN_PROPOSAL_VALIDITY
-    if draft is not None:  # a request of this owner and thread (active_requests)
-        draft.kind = "plan_changes"
-        draft.title = title
-        draft.details = details
-        draft.input_revision = proposal_revision(ctx.session, details)
-        draft.expires_at = expires_at
-        return draft.id
-    proposal_id = propose(
-        ctx.session,
-        "plan_changes",
-        title,
-        details,
-        f"plan_changes:{uuid.uuid4()}",
-        user_id=ctx.user_id,
-        conversation_id=ctx.conversation_id,
-        expires_at=expires_at,
-    )
-    if proposal_id is None:
-        raise OpError("la proposition n'a pas pu être enregistrée")
-    return proposal_id
 
 
 def _simulate(ctx: OpContext, change: Callable[[StudyTaskRow], None], task_id: str) -> Any:

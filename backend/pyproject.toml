@@ -97,6 +97,7 @@ exclude = ["*/alembic/versions/*"]
 # entre modules"). They encode documented rules only; a broken contract is an audit finding.
 [tool.importlinter]
 root_package = "tempo"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Pas de cycle entre les paquets de tempo"
@@ -110,8 +111,8 @@ name = "const n'a aucune dépendance interne"
 type = "forbidden"
 source_modules = ["tempo.const"]
 forbidden_modules = [
-    "tempo.ai", "tempo.api", "tempo.assistant", "tempo.config", "tempo.db", "tempo.domain",
-    "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text",
+    "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
+    "tempo.domain", "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text",
     "tempo.timeutil", "tempo.transport", "tempo.worker",
 ]
 
@@ -120,8 +121,8 @@ name = "transport ne dépend que de timeutil (et des modules de base const, logs
 type = "forbidden"
 source_modules = ["tempo.transport"]
 forbidden_modules = [
-    "tempo.ai", "tempo.api", "tempo.assistant", "tempo.config", "tempo.db", "tempo.domain",
-    "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text", "tempo.worker",
+    "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
+    "tempo.domain", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text", "tempo.worker",
 ]
 
 [[tool.importlinter.contracts]]
@@ -129,6 +130,7 @@ name = "Couches de ARCHITECTURE.md §3, de la plus haute à la plus basse"
 type = "layers"
 layers = [
     "tempo.api | tempo.worker",
+    "tempo.application",
     "tempo.assistant",
     "tempo.planning",
     "tempo.sync",
@@ -142,8 +144,16 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "Le worker ne dépend pas de la conversation (assistant, §2)"
+name = "Le worker ne dépend pas de la conversation (application, assistant, §2)"
 type = "forbidden"
 # planning, scheduler and sync sit below assistant in the layers contract.
 source_modules = ["tempo.worker"]
-forbidden_modules = ["tempo.assistant"]
+forbidden_modules = ["tempo.application", "tempo.assistant"]
+
+[[tool.importlinter.contracts]]
+name = "La conversation ne dépend pas de Gemini (seul application.gemini le connaît, §3)"
+type = "forbidden"
+# Direct imports: planning reaches tempo.ai for the coach's e-mails, never for the conversation.
+source_modules = ["tempo.application.conversation", "tempo.application.requests"]
+forbidden_modules = ["tempo.application.gemini", "tempo.ai", "google"]
+allow_indirect_imports = true

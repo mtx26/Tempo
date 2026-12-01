@@ -24,8 +24,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api import assistant as conversation_routes
 from tempo.api.app import create_app
-from tempo.assistant.agent import SYSTEM, GeminiChat, LLMUnavailableError, ToolLoopAssistant
-from tempo.assistant.catalog import CATALOG, NoInput, OpContext, Operation, OpError, run_operation
+from tempo.application.conversation import SYSTEM, LLMUnavailableError, ToolLoopAssistant
+from tempo.application.gemini import GeminiChat
+from tempo.assistant.catalog import CATALOG, OpContext, OpError, run_operation
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
@@ -84,7 +85,7 @@ class ScriptedModels:
 
 def assistant(models: ScriptedModels, **options: Any) -> ToolLoopAssistant:
     client = SimpleNamespace(models=models)
-    return ToolLoopAssistant(GeminiChat(client), model="gemini-model-under-test", **options)
+    return ToolLoopAssistant(GeminiChat(client, "gemini-model-under-test"), **options)
 
 
 def tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
@@ -188,7 +189,7 @@ def test_solre_workday_survives_clarification(
         draft_id = initial["draft_id"]
         with sessions() as session:
             draft = session.get(ProposalRow, uuid.UUID(draft_id))
-            assert draft is not None and draft.details["changes"][0]["arguments"] == work
+            assert draft is not None and draft.details["plan_changes"][0]["arguments"] == work
             assert (
                 session.scalar(select(ActivityRow).where(ActivityRow.title == work["title"]))
                 is None
@@ -233,7 +234,7 @@ def test_solre_workday_survives_clarification(
             row = session.get(ProposalRow, uuid.UUID(draft_id))
             assert row is not None
             work_step, cancel_step = row.details["plan_changes"]
-            assert work_step["arguments"] == work and cancel_step == cancellation
+            assert work_step["arguments"] == work and cancel_step == {**cancellation, "ids": []}
         assert preview["reply"].endswith("Êtes-vous d'accord ?")
         llm.script += decision_turn(draft_id)
         approval = api.post("/v1/conversation", headers=AUTH, json={"text": "Oui, vas-y."}).json()
@@ -272,12 +273,11 @@ def test_revise_workday_preview_after_question_about_hours(
         "start": "2026-11-28T00:00",
         "remote": True,
     }
-    changes = []
+    changes: list[dict[str, Any]] = []
     if with_saved_place:
         changes.append(
             {
                 "name": "upsert_place",
-                "ref": "place",
                 "arguments": {
                     "place_id": "solre_sur_sambre",
                     "name": "Solre-sur-Sambre",
@@ -288,13 +288,10 @@ def test_revise_workday_preview_after_question_about_hours(
         )
         work["place_id"] = "solre_sur_sambre"
     changes.append({"name": "create_event", "arguments": work})
-    first_turn = (
-        [response(tool_use("preview_plan_changes", {"changes": changes}))]
-        if with_saved_place
-        else [response(tool_use("create_event", work)), response(say("Voici le résultat."))]
-    )
     script = ScriptedModels(
-        *first_turn, response(say("Pour le 28 novembre, de minuit au minuit suivant."))
+        response(*(tool_use(change["name"], change["arguments"]) for change in changes)),
+        response(say("Voici le résultat.")),
+        response(say("Pour le 28 novembre, de minuit au minuit suivant.")),
     )
     agent = assistant(script)
     original = agent.reply(ctx, "Demain je travaille toute la journée à Solre, sans trajet.", [])
@@ -314,7 +311,7 @@ def test_revise_workday_preview_after_question_about_hours(
         "end": "2026-11-28T17:00",
     }
     if with_saved_place:
-        edit["place_id"] = {"is_ref": True, "ref": "place"}
+        edit["place_id"] = "solre_sur_sambre"
         script.script.append(
             response(
                 tool_use(
@@ -702,14 +699,14 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
     assert llm.requests[0]["config"].http_options.timeout == 60_000
 
 
-@pytest.mark.parametrize("failure", ["invalid", "truncated", "limit"])
+@pytest.mark.parametrize("failure", ["repeated", "truncated", "limit"])
 def test_interrupted_compound_turn_never_commits_a_prefix(session: Session, failure: str) -> None:
     seed(session)
     first = response(
         tool_use("create_task", {"title": "Lot A", "estimated_minutes": 45, "splittable": True})
     )
     following = {
-        "invalid": [response(tool_use("update_task", {"task_id": "faux"}))],
+        "repeated": [first],
         "truncated": [response(tool_use("create_task", {"title": "Lot B"}), finish="MAX_TOKENS")],
         "limit": [response(tool_use("get_summary", {}))] * 15,
     }
@@ -736,15 +733,20 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
 ) -> None:
     with sessions.begin() as session:
         seed(session)
-    changes = {
-        "changes": [
-            {
-                "name": "create_task",
-                "arguments": {"title": "Lot approuvé", "estimated_minutes": 60, "splittable": True},
-            },
-        ]
-    }
-    script = ScriptedModels(response(tool_use("preview_plan_changes", changes)))
+    changes: list[dict[str, Any]] = [
+        {
+            "name": "create_task",
+            "arguments": {"title": "Lot approuvé", "estimated_minutes": 60, "splittable": True},
+        },
+        {
+            "name": "create_task",
+            "arguments": {"title": "Lot complément", "estimated_minutes": 30, "splittable": True},
+        },
+    ]
+    script = ScriptedModels(
+        response(*(tool_use(change["name"], change["arguments"]) for change in changes)),
+        response(say("Prêt.")),
+    )
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
     app.state.assistant = assistant(script)
     app.state.routing = FakeRouting()
@@ -759,7 +761,9 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         assert preview.json()["reply"].endswith("Êtes-vous d'accord ?")
         with sessions() as session:
             row = session.get(ProposalRow, uuid.UUID(proposal_id))
-            assert row is not None and row.details["plan_changes"] == changes["changes"]
+            assert row is not None
+            steps = row.details["plan_changes"]
+            assert [{"name": s["name"], "arguments": s["arguments"]} for s in steps] == changes
             assert (
                 session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Lot approuvé"))
                 is None
@@ -811,26 +815,47 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         assert row is not None
         expected = {"expired": "pending", "stale": "obsolete"}.get(decision, decision)
         assert row.status == expected
-    assert len(script.requests) == 5  # preview, the other user, the decision (2 each); no replay
+    assert len(script.requests) == 6  # preview, the other user, the decision (2 each); no replay
 
 
-def test_simulator_cannot_call_a_new_external_mutation(
-    session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    writes: list[str] = []
+TRANSACTIONAL = {
+    "create_event",
+    "update_event",
+    "cancel_event",
+    "set_lock",
+    "report_activity",
+    "confirm_activity",
+    "create_task",
+    "update_task",
+    "log_work",
+    "upsert_place",
+    "delete_place",
+    "update_settings",
+    "set_class_attendance",
+    "set_weekly_availability",
+    "set_category_windows",
+    "add_availability_exception",
+    "delete_availability_exception",
+    "set_planned_location",
+    "clear_planned_location",
+    "set_temporary_access",
+    "clear_temporary_access",
+    "set_residence_alternation",
+    "set_residence_switch",
+    "clear_residence_alternation",
+    "create_reminder",
+    "cancel_reminder",
+    "set_exam",
+    "acknowledge_notification",
+    "plan_now",
+}
+"""Changes audited as transactional: they only write PostgreSQL and read routing."""
 
-    def external_write(ctx: OpContext, arguments: NoInput) -> dict[str, Any]:
-        writes.append("sent")
-        return {}
 
-    op = Operation("external_write", "External", NoInput, external_write, True)
-    monkeypatch.setitem(CATALOG, op.name, op)
-    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=FakeRouting())
-    outcome = run_operation(
-        ctx, "preview_plan_changes", {"changes": [{"name": op.name, "arguments": {}}]}
-    )
-    assert not outcome["ok"] and "arguments invalides" in outcome["error"]
-    assert writes == []
+def test_a_turn_runs_only_changes_audited_as_transactional() -> None:
+    """A turn runs the model's changes for real and rolls them back for a preview: a new
+    mutation of the catalogue fails here until it is audited (nothing outside PostgreSQL)."""
+    assert {name for name, op in CATALOG.items() if op.mutates} == TRANSACTIONAL
 
 
 def test_approval_rolls_back_the_prefix_on_a_business_failure(
@@ -1015,7 +1040,14 @@ def test_a_new_request_replaces_the_one_waiting_in_the_thread(session: Session) 
         conversation_id="c",
     )
     first = {"title": "Projet A", "estimated_minutes": 60, "splittable": True}
-    second = {"title": "Projet B", "estimated_minutes": 30, "splittable": True}
+    second = {
+        "title": "Projet B",
+        "scheduling": "fixed",
+        "start": "2026-12-10T21:00",
+        "duration_minutes": 30,
+        "remote": True,
+        "rrule": "FREQ=WEEKLY;COUNT=3",
+    }
     models = ScriptedModels(
         response(
             tool_use(
@@ -1027,11 +1059,8 @@ def test_a_new_request_replaces_the_one_waiting_in_the_thread(session: Session) 
             )
         ),
         response(say("Il fera beau.")),
-        response(
-            tool_use(
-                "preview_plan_changes", {"changes": [{"name": "create_task", "arguments": second}]}
-            )
-        ),
+        response(tool_use("create_event", second)),
+        response(say("Prêt.")),
         response(say("Avec plaisir.")),
     )
     bot = assistant(models)
@@ -1170,7 +1199,14 @@ def test_independent_request_and_idempotent_clarification(
     with sessions.begin() as session:
         seed(session)
     work = {"title": "Projet en attente", "estimated_minutes": 60, "splittable": True}
-    other = {"title": "Projet indépendant", "estimated_minutes": 45, "splittable": True}
+    other = {
+        "title": "Projet indépendant",
+        "scheduling": "fixed",
+        "start": "2026-12-10T21:00",
+        "duration_minutes": 45,
+        "remote": True,
+        "rrule": "FREQ=WEEKLY;COUNT=2",
+    }
     llm = ScriptedModels(
         response(
             tool_use(
@@ -1181,14 +1217,8 @@ def test_independent_request_and_idempotent_clarification(
                 },
             )
         ),
-        response(
-            tool_use(
-                "preview_plan_changes",
-                {
-                    "changes": [{"name": "create_task", "arguments": other}],
-                },
-            )
-        ),
+        response(tool_use("create_event", other)),
+        response(say("Prêt.")),
     )
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
     app.state.assistant = assistant(llm)
@@ -1208,13 +1238,14 @@ def test_independent_request_and_idempotent_clarification(
         second = api.post(
             "/v1/conversation", headers=AUTH, json={"text": "Prépare un autre projet indépendant"}
         ).json()
-    assert len(llm.requests) == 2
+    assert len(llm.requests) == 3
     with sessions() as session:
         draft = session.get(ProposalRow, uuid.UUID(first["draft_id"]))
         independent = session.get(ProposalRow, uuid.UUID(second["proposal_id"]))
         assert draft is not None and independent is not None and draft.id != independent.id
-        assert draft.details["changes"][0]["arguments"] == work
-        assert independent.details["plan_changes"] == [{"name": "create_task", "arguments": other}]
+        assert draft.details["plan_changes"][0]["arguments"] == work
+        (step,) = independent.details["plan_changes"]
+        assert (step["name"], step["arguments"]) == ("create_event", other)
 
 
 def test_expired_draft_cannot_be_resumed(session: Session) -> None:
@@ -1252,31 +1283,19 @@ def test_text_question_does_not_suspend_prepared_operation(session: Session) -> 
 
 
 def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> None:
+    """A step names what an earlier step of the turn created: the draft keeps the identifier,
+    the preview and the approval recreate the entity under it."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    project = {"title": "Projet", "estimated_minutes": 60, "splittable": True}
     script = ScriptedModels(
-        response(
-            tool_use(
-                "clarify_request",
-                {
-                    "changes": [
-                        {
-                            "name": "create_task",
-                            "ref": "task",
-                            "arguments": {
-                                "title": "Projet",
-                                "estimated_minutes": 60,
-                                "splittable": True,
-                            },
-                        }
-                    ],
-                    "question": "Quelle durée finale ?",
-                },
-            )
-        ),
+        response(tool_use("create_task", project)),
+        response(tool_use("clarify_request", {"question": "Quelle durée finale ?"})),
     )
     first = assistant(script).reply(ctx, "Prépare le projet", [])
     assert first.draft_id is not None
+    (created,) = tool_results(script.requests[1])
+    task_id = created["result"]["task"]["id"]
     resumed = assistant(
         ScriptedModels(
             response(
@@ -1287,10 +1306,7 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
                         "changes": [
                             {
                                 "name": "update_task",
-                                "arguments": {
-                                    "task_id": {"$ref": "task.task.id"},
-                                    "estimated_minutes": 120,
-                                },
+                                "arguments": {"task_id": task_id, "estimated_minutes": 120},
                             }
                         ],
                     },
@@ -1302,4 +1318,4 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
     approval = assistant(ScriptedModels(*decision_turn(first.draft_id))).reply(ctx, "parfait", [])
     assert approval.status == "completed", approval
     task = session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")).one()
-    assert task.effort_minutes == 120
+    assert task.effort_minutes == 120 and str(task.id) == task_id
