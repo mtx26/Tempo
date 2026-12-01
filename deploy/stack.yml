@@ -23,7 +23,7 @@ x-hardening: &hardening
 x-backend-image: &backend-image ${TEMPO_REGISTRY:-ghcr.io/mtx26}/tempo-backend:${TEMPO_VERSION:?set TEMPO_VERSION}
 # Official PostgreSQL 16 image (Alpine variant: the data directory keeps its C library, hence
 # its collations), for the database and its backups.
-x-postgres-image: &postgres-image postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+x-postgres-image: &postgres-image postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
 
 # One database role, tempo_owner (POSTGRES_USER): it owns the schema and every service uses it.
 # Secret tempo_owner_database_url is mounted as /run/secrets/tempo_database_url.

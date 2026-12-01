@@ -274,7 +274,7 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `tempo-routing` (MOTIS v2.11.4 + `routing/config/belgium.yml`) : `latest` et `sha-<court>`
    à chaque push sur `main`, `X.Y.Z` pour une étiquette `vX.Y.Z` (version à figer dans
    `TEMPO_VERSION`). PostgreSQL et sa sauvegarde utilisent l'image officielle
-   `postgres:16-alpine`, épinglée par empreinte dans la pile. Images publiques : aucun registre
+   `postgres:16.16-alpine3.24`, version exacte testée, épinglée aussi par empreinte dans la pile. Images publiques : aucun registre
    à déclarer dans Portainer.
 2. **Serveur** : MOTIS et la mise à jour des données tournent sur le nœud manager (volume
    local partagé) ; prévoir ~8 Go de RAM libres (MOTIS : 6 Go max).
@@ -338,7 +338,7 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
 11. **Passage d'une pile à deux rôles** (image `tempo-postgres`, rôle applicatif `tempo_app`) :
    faire une sauvegarde, puis *Update the stack* avec le nouveau `deploy/stack.yml` et la
    nouvelle `TEMPO_VERSION`. Rien d'autre n'est requis : le volume `pgdata` est repris tel quel
-   par `postgres:16-alpine` (base de l'ancienne image, même PostgreSQL 16 et même bibliothèque
+   par `postgres:16.16-alpine3.24` (base de l'ancienne image, même PostgreSQL 16 et même bibliothèque
    C, donc mêmes collations), aucune migration ne touche aux données, et `migrate`, `api` et
    `worker` se connectent avec le rôle propriétaire par le secret existant
    `tempo_owner_database_url`. Après vérification (`tempo_api` sain, sauvegarde du jour
