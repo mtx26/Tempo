@@ -16,6 +16,7 @@ import pytest
 from tempo.sync.training_mail import ImapSource
 
 HOST = os.environ.get("TEMPO_TEST_IMAP")
+PASS = "mx.club.test; dmarc=pass header.from=club.test"
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not HOST, reason="TEMPO_TEST_IMAP not set: real IMAP not tested"),
@@ -29,8 +30,11 @@ def send(
     body: str,
     display: str | None = None,
     attachment: bytes | None = None,
+    verdict: str | None = None,
 ) -> None:
     message = EmailMessage()
+    if verdict is not None:  # the test server adds none: written as the receiving server would
+        message["Authentication-Results"] = verdict
     message["From"] = f"{display} <{sender}>" if display else sender
     message["To"] = user
     message["Subject"] = subject
@@ -48,35 +52,22 @@ def send(
         smtp.send_message(message)
 
 
-def test_only_the_authorised_sender_is_read() -> None:
+def test_only_the_authorised_and_authenticated_sender_is_read() -> None:
     assert HOST is not None
     user = f"student-{uuid.uuid4().hex[:8]}@localhost"
-    send(user, "coach@club.test", "Programme", "mardi 15/12 : footing 40 min", "Coach")
+    send(user, "coach@club.test", "Programme", "mardi 15/12 : footing 40 min", "Coach", None, PASS)
+    send(user, "coach@club.test", "Sans preuve", "mercredi 16/12 : footing 30 min", "Coach")
     send(user, "bank@bank.test", "Relevé", "secret financial content")
-    send(user, "someone@club.test", "Spoof", "coach@club.test lundi 14/12 : 10 km")
+    send(
+        user, "someone@club.test", "Spoof", "coach@club.test lundi 14/12 : 10 km", None, None, PASS
+    )
     # Test server certificate is self-signed: verification disabled ONLY in this test.
     insecure = ssl.create_default_context()
     insecure.check_hostname = False
     insecure.verify_mode = ssl.CERT_NONE
     since = datetime.now(UTC).date() - timedelta(days=1)
-    strict = ImapSource(
-        HOST,
-        user,
-        user,
-        "coach@club.test",
-        port=3993,
-        ssl_context=insecure,
-        trusted_authserv_id="mx.club.test",
-    )
-    assert strict.fetch(since) == []  # no Authentication-Results from this test server
     source = ImapSource(
-        HOST,
-        user,
-        user,
-        "coach@club.test",
-        port=3993,
-        ssl_context=insecure,
-        require_authentication=False,
+        HOST, user, user, "coach@club.test", "mx.club.test", port=3993, ssl_context=insecure
     )
     messages = source.fetch(since)
     assert [m.subject for m in messages] == ["Programme"]
@@ -86,7 +77,7 @@ def test_only_the_authorised_sender_is_read() -> None:
 
 def test_invalid_sender_configuration_is_refused() -> None:
     with pytest.raises(ValueError):
-        ImapSource("h", "u", "p", 'coach@x.test" OR ALL')
+        ImapSource("h", "u", "p", 'coach@x.test" OR ALL', "mx.x.test")
 
 
 def test_coach_docx_attachment_is_extracted() -> None:
@@ -95,18 +86,12 @@ def test_coach_docx_attachment_is_extracted() -> None:
     assert HOST is not None
     user = f"student-{uuid.uuid4().hex[:8]}@localhost"
     docx = plan_docx()
-    send(user, "coach@club.test", "plan", "Confirme la réception", "Jean-Charles", docx)
+    send(user, "coach@club.test", "plan", "Confirme la réception", "Jean-Charles", docx, PASS)
     insecure = ssl.create_default_context()
     insecure.check_hostname = False
     insecure.verify_mode = ssl.CERT_NONE
     source = ImapSource(
-        HOST,
-        user,
-        user,
-        "coach@club.test",
-        port=3993,
-        ssl_context=insecure,
-        require_authentication=False,
+        HOST, user, user, "coach@club.test", "mx.club.test", port=3993, ssl_context=insecure
     )
     [message] = source.fetch(datetime.now(UTC).date() - timedelta(days=1))
     assert message.subject == "plan" and "Confirme" in message.body

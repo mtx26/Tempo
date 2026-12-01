@@ -1344,6 +1344,10 @@ def test_gps_origin_is_used_without_exposing_coordinates(session: Session) -> No
     assert (where["source"], where["position"]) == ("gps", "real")
     found = ok(session, "search_journey", origin="gps", destination="place:campus")
     assert (found["status"], found["from"]) == ("ok", "position actuelle")
+    # One freshness (10 min) for the position and for « now » (formerly 15 min for « now »).
+    soon = ok(session, "get_location", at=(NOW + timedelta(minutes=10)).isoformat())
+    later = ok(session, "get_location", at=(NOW + timedelta(minutes=11)).isoformat())
+    assert soon["source"] == "gps" and "gps" not in later
 
 
 def test_journey_from_the_planned_location(session: Session) -> None:

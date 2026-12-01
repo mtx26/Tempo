@@ -30,9 +30,9 @@ from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
-    LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
     MAX_NOTES_CHARS,
+    MAX_POSITION_AGE,
     POSTPONE_STEPS_DAYS,
     SEARCH_SPAN,
     SWITCHES_SETTING,
@@ -473,7 +473,7 @@ class LocationIn(Strict):
 def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     at = ctx.now if body.at is None else _local(body.at, ctx.tz)
     out: dict[str, Any] = {"at": at.isoformat()}
-    if abs(at - ctx.now) <= LOCATION_NOW_TOLERANCE:
+    if abs(at - ctx.now) <= MAX_POSITION_AGE:
         out["gps"] = get_position(ctx, NoInput())
     if out.get("gps", {}).get("reliable_now"):
         out.update(source="gps", position="real", detail="position réelle du téléphone")
@@ -3027,7 +3027,7 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
             return "planned : lieu inconnu à l'heure de départ, précisez l'origine"
         return _endpoint(ctx, f"place:{where['place_id']}")
     if kind == "gps":
-        if departure is not None and abs(departure - ctx.now) > LOCATION_NOW_TOLERANCE:
+        if departure is not None and abs(departure - ctx.now) > MAX_POSITION_AGE:
             return "gps : indiquez un départ immédiat"
         position = phone_position(ctx.session)
         if position is None or assess_position(position, ctx.now) is not PositionStatus.FRESH:

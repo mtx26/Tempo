@@ -3,11 +3,12 @@
 Access is narrow by construction (ARCHITECTURE.md: never the whole mailbox):
 - the mailbox is opened read-only (``EXAMINE``) and searched server-side with
   ``FROM <authorised sender> SINCE <date>``; other messages are never downloaded;
-- each downloaded message's ``From`` address is checked again (exact match) and discarded
-  otherwise; message bodies are never logged;
-- e-mail ``From`` can be forged, so only flexible trainings parsed deterministically are added
-  directly. Races (fixed commitments) and anything interpreted by the optional LLM become
-  ``training_import`` proposals that the user approves in Home Assistant.
+- a message is read only when its ``From`` is exactly the authorised sender AND the user's own
+  receiving server authenticated it (``authenticated``: its DMARC, or aligned DKIM, verdict);
+  message bodies are never logged;
+- only flexible trainings parsed deterministically are added directly. Races (fixed
+  commitments) and anything interpreted by the optional LLM become ``training_import``
+  proposals that the user approves.
 """
 
 import email
@@ -33,10 +34,9 @@ from tempo.ai.llm import MAX_INPUT_CHARS, Interpreter
 from tempo.ai.text_parser import ParseResult, parse_text
 from tempo.db.store import get_setting, notify, propose, request_replan, set_setting
 from tempo.sync.coach_import import apply_weekly_plan
-from tempo.sync.coach_plan import MAX_DOCX_BYTES, PlanFormatError, WeeklyPlan, parse_plan_docx
+from tempo.sync.coach_plan import PlanFormatError, WeeklyPlan, parse_plan_docx
 
 logger = logging.getLogger(__name__)
-MAX_MESSAGES = 200
 MAX_MESSAGE_BYTES = 1_000_000
 MAX_SEEN = 2000
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -49,7 +49,7 @@ class MailMessage:
     subject: str
     body: str
     attachments: tuple[tuple[str, bytes], ...] = ()
-    """``.docx`` attachments only (file name, content), size-checked."""
+    """``.docx`` attachments only (file name, content)."""
 
     @property
     def digest(self) -> str:
@@ -93,8 +93,7 @@ def _text_body(message: EmailMessage) -> str:
     if part is None:
         return ""
     content = part.get_content()
-    # Truncate BEFORE any processing: bounded work whatever the message size.
-    text = (content if isinstance(content, str) else "")[: MAX_INPUT_CHARS * 4]
+    text = content if isinstance(content, str) else ""
     if part.get_content_type() == "text/html":
         extractor = _TextExtractor()
         extractor.feed(text)
@@ -104,20 +103,18 @@ def _text_body(message: EmailMessage) -> str:
 
 
 DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-MAX_ATTACHMENTS = 3
 
 
 def docx_attachments(message: EmailMessage) -> tuple[tuple[str, bytes], ...]:
+    """The ``.docx`` attachments; ``parse_plan_docx`` checks each one (unreadable: reported)."""
     found: list[tuple[str, bytes]] = []
     for part in message.iter_attachments():
         name = str(part.get_filename() or "")
         if part.get_content_type() != DOCX_TYPE and not name.casefold().endswith(".docx"):
             continue
         content = part.get_payload(decode=True)
-        if isinstance(content, bytes) and 0 < len(content) <= MAX_DOCX_BYTES:
-            found.append((name[:200] or "plan.docx", content))
-        if len(found) >= MAX_ATTACHMENTS:
-            break
+        if isinstance(content, bytes):
+            found.append((name or "plan.docx", content))
     return tuple(found)
 
 
@@ -152,26 +149,20 @@ class ImapSource:
         user: str,
         password: str,
         allowed_sender: str,
+        trusted_authserv_id: str,
         *,
         mailbox: str = "INBOX",
         port: int = 993,
         ssl_context: ssl.SSLContext | None = None,
-        require_authentication: bool = True,
-        trusted_authserv_id: str | None = None,
     ) -> None:
         if "@" not in allowed_sender or any(c in allowed_sender for c in '"\\\r\n '):
             raise ValueError("allowed sender must be one plain e-mail address")
-        self._authserv = (trusted_authserv_id or "").strip()
-        if require_authentication and not self._authserv:
-            raise ValueError(
-                "the authserv-id of the receiving mail server is required to check DMARC/DKIM"
-            )
+        self._authserv = trusted_authserv_id
         self._host, self._port, self._user, self._password = host, port, user, password
         self._sender = allowed_sender.casefold()
         self._mailbox = mailbox
         # Certificate verification is ON by default; only tests inject another context.
         self._ssl = ssl_context or ssl.create_default_context()
-        self._require_auth = require_authentication
 
     @staticmethod
     def _small_enough(imap: imaplib.IMAP4_SSL, uid: str) -> bool:
@@ -193,7 +184,7 @@ class ImapSource:
             )
             if status != "OK":
                 raise RuntimeError("IMAP search failed")
-            uids = (data[0] or b"").split()[-MAX_MESSAGES:]
+            uids = (data[0] or b"").split()
             for raw_uid in uids:
                 uid = raw_uid.decode()
                 if not self._small_enough(imap, uid):
@@ -208,14 +199,14 @@ class ImapSource:
                 sender = parseaddr(str(message.get("From", "")))[1].casefold()
                 if sender != self._sender:
                     continue  # server search is not trusted alone
-                if self._require_auth and not authenticated(message, sender, self._authserv):
+                if not authenticated(message, sender, self._authserv):
                     logger.warning("training e-mail ignored: sender authentication not proven")
                     continue
                 messages.append(
                     MailMessage(
-                        str(message.get("Message-ID", f"uid-{uid}")).strip()[:250],
+                        str(message.get("Message-ID", f"uid-{uid}")).strip(),
                         sender,
-                        str(message.get("Subject", ""))[:300],
+                        str(message.get("Subject", "")),
                         _text_body(message),
                         docx_attachments(message),
                     )

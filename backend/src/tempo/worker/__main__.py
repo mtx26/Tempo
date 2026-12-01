@@ -72,8 +72,6 @@ class WorkerSettings(LlmSettings):
     training_imap_mailbox: str = "INBOX"
     training_allowed_sender: str | None = None
     """The ONLY sender whose e-mails are read (exact address)."""
-    training_require_authentication: bool = True
-    """Only accept e-mails whose provider recorded DMARC/DKIM pass (anti-spoofing)."""
     training_authserv_id: str | None = None
     """authserv-id of the user's receiving mail server (first word of its
     ``Authentication-Results`` header, e.g. ``mx.google.com``): only its verdict is trusted."""
@@ -152,14 +150,13 @@ def mail_source(settings: WorkerSettings) -> MailSource | None:
         settings.training_imap_user,
         settings.training_imap_password,
         settings.training_allowed_sender,
+        settings.training_authserv_id,
     )
-    if any(value is None for value in required):
-        logger.warning("training e-mail import disabled (IMAP host/user/password/sender not set)")
-        return None
-    if settings.training_require_authentication and not settings.training_authserv_id:
+    if not all(required):
         logger.warning(
-            "training e-mail import disabled: TEMPO_TRAINING_AUTHSERV_ID (receiving server "
-            "that verifies DMARC/DKIM) is required to authenticate the coach"
+            "training e-mail import disabled (IMAP host/user/password/sender or "
+            "TEMPO_TRAINING_AUTHSERV_ID, the receiving server that authenticates the coach, "
+            "not set)"
         )
         return None
     assert settings.training_imap_password is not None  # noqa: S101 - narrowed above
@@ -168,9 +165,8 @@ def mail_source(settings: WorkerSettings) -> MailSource | None:
         settings.training_imap_user or "",
         settings.training_imap_password.get_secret_value(),
         settings.training_allowed_sender or "",
+        settings.training_authserv_id or "",
         mailbox=settings.training_imap_mailbox,
-        require_authentication=settings.training_require_authentication,
-        trusted_authserv_id=settings.training_authserv_id,
     )
 
 

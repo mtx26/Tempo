@@ -37,9 +37,6 @@ class PhonePosition:
     observed_at: datetime
     entity_id: str
 
-    def __post_init__(self) -> None:
-        utc(self.observed_at, "observed_at")
-
 
 @dataclass(frozen=True, slots=True)
 class LocatedEvent:
@@ -149,19 +146,13 @@ class Alternation:
         return found
 
 
-def assess_position(
-    position: PhonePosition | None,
-    now: datetime,
-    *,
-    max_age: timedelta = MAX_POSITION_AGE,
-    max_accuracy_m: float = MAX_POSITION_ACCURACY_M,
-) -> PositionStatus:
+def assess_position(position: PhonePosition | None, now: datetime) -> PositionStatus:
+    """Only two checks: freshness and accuracy."""
     if position is None:
         return PositionStatus.UNAVAILABLE
-    age = utc(now, "now") - position.observed_at.astimezone(UTC)
-    if age < timedelta(0) or age > max_age:
+    if now - position.observed_at > MAX_POSITION_AGE:
         return PositionStatus.STALE
-    if not 0 <= position.accuracy_m <= max_accuracy_m:
+    if position.accuracy_m > MAX_POSITION_ACCURACY_M:
         return PositionStatus.INACCURATE
     return PositionStatus.FRESH
 

@@ -156,9 +156,8 @@ MAX_CLOCK_SKEW = timedelta(minutes=2)
 
 MAX_POSITION_AGE = timedelta(minutes=10)
 MAX_POSITION_ACCURACY_M = 200.0
-"""A phone position is trusted only when this fresh and this precise."""
-LOCATION_NOW_TOLERANCE = timedelta(minutes=15)
-"""An instant this close to now is answered with the real phone position."""
+"""A phone position is trusted only when this fresh and this precise; an instant this close to
+now (location, immediate departure) is answered with it."""
 ARRIVED_RADIUS_M = 150.0
 """A trusted position this close to the destination: already there, no trip needed."""
 ACCESS_SNAP_RADIUS_M = 300.0
@@ -187,8 +186,6 @@ ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""
 MAX_ICS_BYTES = 10 * 1024 * 1024
-ICS_SUSPECT_MIN_REMOVALS = 3
-ICS_SUSPECT_REMOVAL_RATIO = 0.5
 MAIL_LOOKBACK = timedelta(days=14)
 
 # --- worker and retention -----------------------------------------------------------------------

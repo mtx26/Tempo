@@ -552,7 +552,7 @@ temps est replanifié, et l'utilisateur peut encore la déclarer faite.
 ```mermaid
 flowchart TD
  I[iCal université] --> IP[icalendar + recurring-ical-events]
- M[Messagerie] --> F{Expéditeur exact, DMARC/DKIM, objet}
+ M[Messagerie] --> F{Expéditeur exact et DMARC/DKIM du serveur de réception}
  F -->|Non| IGN[Ignorer]
  F -->|Oui| D[DOCX du programme hebdomadaire]
  D --> DP[Extraction du tableau lundi-dimanche]
@@ -567,19 +567,22 @@ flowchart TD
 ```
 
 - **Université** (`sync/ics.py`, `sync/ics_repository.py`) : identité (UID, RECURRENCE-ID UTC) ;
-  suppression logique avec historique ; flux vide ou plus de 50 % de suppressions (au moins 3)
+  suppression logique avec historique ; une seule règle contre les suppressions massives :
+  plus de la moitié des occurrences actives de la fenêtre retirées (un flux vide compris)
   ⇒ sync `suspect`, suppressions retenues ; UID invalides jamais supprimés ; événements journée
   entière et repères de durée nulle (congés, échéances) jamais traités comme des engagements,
   signalés seulement s'ils tombent dans la fenêtre synchronisée ; verrou consultatif par
   source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
   première occurrence, avec avertissement ; une série déplacée est appariée par UID et mise à
   jour en place. Une panne ou un import partiel n'est jamais une suppression générale.
-- **Sport** (`sync/coach_plan.py`, `sync/coach_import.py`, `sync/training_mail.py`) : seul
-  l'expéditeur exact configuré est lu (filtre IMAP + revérification), et seulement si le
-  serveur de réception de l'utilisateur (son `authserv-id`, réglage obligatoire) a enregistré
+- **Sport** (`sync/coach_plan.py`, `sync/coach_import.py`, `sync/training_mail.py`) : un
+  e-mail est lu seulement si son expéditeur est exactement l'adresse configurée (recherche IMAP
+  `FROM`, puis comparaison exacte du `From`) et si le serveur de réception de l'utilisateur
+  (son `authserv-id`, réglage obligatoire, sans option pour s'en passer) l'a authentifié :
   DMARC aligné sur `header.from` ou DKIM aligné sur le domaine de l'expéditeur, dans le plus
   récent `Authentication-Results` à son nom (un en-tête écrit par l'expéditeur n'est jamais
-  cru) ; boîte en lecture seule ; plan lu dans le `.docx` au format réel du coach (tableau
+  cru). Les autres bornes de lecture se limitent à la taille d'un message (1 Mo, avant
+  téléchargement) et aux contrôles du `.docx` par son analyseur (illisible : signalé) ; boîte en lecture seule ; plan lu dans le `.docx` au format réel du coach (tableau
   « S3 | 23 au 29/11/2026 », puis lignes « Objectif », « Thème de la séance », « Contenu » suivies
   de 7 colonnes lundi→dimanche sans noms de jours ; ligne fusionnée ignorée ; apostrophes
   typographiques acceptées). Durée totale : celle du thème, sinon la première ligne du contenu
@@ -1367,16 +1370,16 @@ flowchart TD
   déplacement déplace le rappel, une annulation l'annule). Identité = rappel + instant dû :
   pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage
   (jusqu'à 6 h, marqué « en retard » au-delà de 5 min).
-- Seuils de présence et de notification, regroupés dans `const.py` (valeurs inchangées) : une
-  position du téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus ;
-  un instant à moins de 15 min de maintenant est répondu avec la position réelle ; à 150 m de
+- Seuils de présence et de notification, regroupés dans `const.py` : une position du
+  téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus, seuls
+  contrôles de sa fiabilité ; la même fraîcheur de 10 min fait d'un instant proche le
+  « maintenant » répondu avec la position réelle (localisation, départ immédiat) ; à 150 m de
   la destination, l'utilisateur est déjà arrivé ; à 300 m d'un lieu, son point d'accès au
   transport sert ; le prochain départ est contrôlé en direct à partir de 2 h avant ; un départ
   conseillé à moins de 5 min est annoncé « partez maintenant » ; un retard en temps réel est
   signalé à partir de 2 min ; une heure d'embarquement préférée accepte ±15 min ; un
   changement iCal est notifié pour un cours des 7 prochains jours ; un rappel manqué part
-  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min. Ces deux validités de
-  position (10 et 15 min) restent distinctes.
+  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min.
 - Rétention quotidienne (`RETENTION_HOUR`) des seules données techniques : notifications lues
   90 j, propositions décidées 180 j, plans remplacés et séances d'étude terminées 30 j,
   tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
@@ -2421,6 +2424,20 @@ autorisation de déploiement Swarm.
   ces valeurs. L'heuristique de 6 h du plan du coach est retirée : toute durée explicite
   compte, une heure de la journée écrite seule dans le thème (« 18h ») serait donc lue comme
   une durée, et deux candidates rendent la durée ambiguë (à confirmer).
+
+- Décision 14 (données entrantes) : iCal, une seule règle (plus de la moitié des occurrences
+  actives de la fenêtre retirées, flux vide compris, ⇒ `suspect`) ; `ICS_SUSPECT_MIN_REMOVALS`
+  et `ICS_SUSPECT_REMOVAL_RATIO` supprimées : retirer 2 cours sur 3 est désormais retenu.
+  E-mails du coach : expéditeur exact et verdict du serveur de réception, toujours exigé
+  (option cachée `training_require_authentication` supprimée) ; retirés car redondants : le
+  plafond de 200 messages (la recherche porte sur 14 jours d'un seul expéditeur), celui de
+  3 pièces jointes et leur filtre de taille (l'analyseur du `.docx` contrôle et signale),
+  la double coupe du corps (le message fait au plus 1 Mo) et les coupes de l'identifiant, de
+  l'objet et du nom de fichier (la base coupe à la longueur de ses colonnes). GPS : fraîcheur
+  (10 min) et précision (200 m) seulement ; `LOCATION_NOW_TOLERANCE` (15 min) fusionnée dans
+  `MAX_POSITION_AGE` ; retirés : le refus d'une position datée du futur, la revérification
+  du fuseau et de la précision négative (déjà refusés à l'entrée), le motif `device_tracker.`
+  de l'entité poussée (seul le traceur configuré est lu) et la précision maximale de 100 km.
 
 ## 13. Décisions techniques conservées
 
