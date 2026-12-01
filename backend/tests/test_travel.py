@@ -29,7 +29,9 @@ def day_travel(events: list[LocatedEvent], routing: Any, **options: Any) -> Trav
     """The journeys of ``events`` (``start_place``, ``end_place``, ``return_by``, ``buffer``,
     ``max_journey``, ``avoid``) as the planner publishes them, the model having kept the
     routing's own choice: its single implementation of a journey (``planner._Legs``) on the
-    travel tables of ``routing`` read in one calculation."""
+    travel tables of ``routing`` read in one calculation. It relies on the planner's private
+    ``_Legs`` and ``_probe``; ``max_journey`` only bounds the block (the time an impossible or
+    unknown journey keeps), not the search of the tables."""
     tz = ZoneInfo("Europe/Brussels")
     data = PlanningInput(
         now=datetime(2026, 11, 30, tzinfo=UTC),

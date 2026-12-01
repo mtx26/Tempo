@@ -2670,7 +2670,10 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   retirée du réglage `training_preferences`, des préférences temporaires, des modèles de séries
   et des exceptions d'occurrence (un modèle qui la garderait ferait échouer le déplacement de
   sa série : « champs inconnus »). Descente : colonne remise à 0 ; ni les valeurs ni les clés ne
-  reviennent (l'ancien code les lit avec une valeur par défaut).
+  reviennent (l'ancien code les lit avec une valeur par défaut). Une demande conversationnelle
+  encore en attente dont les arguments contiennent `rest_days` échoue proprement à sa
+  confirmation (« arguments invalides ») ; les demandes expirent en 24 h, aucun nettoyage n'est
+  fait.
 - Vérifié : `test_migration_data.py` (entrée `0018`, déplacement d'une série migrée à la tête,
   aller-retour ; réglages hors fixture dans
   `test_0018_drops_rest_days_from_the_training_preferences`) ; l'ordre du coach reste testé
@@ -2708,7 +2711,9 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   unique des tables est couverte par `test_planner`), retour par une alternative évitant
   l'étude hors tolérance de cours, et, à la demande de l'utilisateur (étape suivante),
   les tests d'épinglage et de propositions de déplacement du moteur. Le test de recalcul de 6d
-  compare deux calculs du planificateur.
+  compare deux calculs du planificateur. Rétabli après la revue de B et C :
+  `test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept` (F3), qui passe
+  tel quel sur `planner.plan` et ne teste pas l'épinglage.
 - Mesures `metrics` (`s6e-avant` d9bd54d, `s6e-apres`) : planning/ 4 386 → 4 087 SLOC,
   scheduler/ 1 889 → 1 872, transport/ 2 860 → 2 598 ; fonctions 790 → 778 ; complexité
   cognitive totale 4 260 → 4 136 ; contrats d'import 6/6.
@@ -2718,9 +2723,16 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   d'un début de chaîne est la base juste avant son premier événement (`engine._origin`, dans
   `route_outings` et dans le réseau du modèle). Une activité au lieu prévu qui commence à son
   début exact a désormais son trajet depuis la résidence
-  (`test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before`). Le défaut
-  voisin (une activité qui suit de près la fin d'un lieu prévu partait de la résidence après
-  le retour, ou restait non placée) est corrigé à l'étape suivante (C2).
+  (`test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before`). Deux effets
+  de la même règle, voulus (revue de B et C) : un engagement fixe au début exact d'un lieu
+  prévu reçoit son trajet depuis la résidence (dîner chez l'ami à 20:00, lieu prévu à partir de
+  20:00 : trajet résidence -> ami,
+  `test_a_commitment_at_the_start_of_a_planned_location_is_reached_from_the_residence`) ; un
+  changement de résidence fixé à l'heure exacte d'un cours part de l'ancienne résidence, où
+  l'utilisateur se trouve juste avant
+  (`test_a_residence_change_at_the_start_of_a_class_leaves_from_the_former_residence`). Le
+  défaut voisin (une activité qui suit de près la fin d'un lieu prévu partait de la résidence
+  après le retour, ou restait non placée) est corrigé à l'étape suivante (C2).
 
 ### Refonte E, étape C2 : trajet direct après la fin d'un lieu prévu (01/12/2026)
 

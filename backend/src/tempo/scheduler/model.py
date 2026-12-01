@@ -337,9 +337,9 @@ class PlanningProblem:
     classes: list[ClassSlot] = field(default_factory=list)
     sun: Callable[[date], tuple[datetime, datetime]] | None = None
     travel: TravelNetwork | None = None
-    """The journeys inside the model (``TravelNetwork``). Then the activities' own travel
-    reserves are unused, placing dominates the preferences by construction and a class
-    tolerance is used only when it lets something be placed. None: no journey in the model."""
+    """The journeys inside the model (``TravelNetwork``). Then placing dominates the
+    preferences by construction and a class tolerance is used only when it lets something be
+    placed. None: no journey in the model."""
 
     def __post_init__(self) -> None:
         ids = [d.task_id for d in self.demands]

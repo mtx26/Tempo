@@ -622,8 +622,8 @@ def build_input(
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),
         class_tolerance=timedelta(minutes=int(get_setting(session, "class_tolerance_minutes"))),
         max_journey=timedelta(minutes=int(get_setting(session, "max_journey_minutes"))),
-        # Read only by the step-6 planner (``planner.plan``); the day before ``now``: a journey
-        # just after midnight reads the table of its deadline's day.
+        # Read by the planner (``planner.plan``); the day before ``now``: a journey just after
+        # midnight reads the table of its deadline's day.
         profiles=reader(
             session,
             now.astimezone(tz).date() - timedelta(days=1),

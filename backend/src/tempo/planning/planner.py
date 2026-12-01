@@ -1025,7 +1025,7 @@ def _gap_ways(nodes: list[_Node], official: Outings, tolerated: Outings) -> list
     """The ways along each gap when nothing is inserted: the journeys of the fixed chain on
     time and with the class tolerance (when it changes them). A tolerance that makes a journey
     feasible is the only way. An impossible or unknown journey keeps the time it blocks from
-    the attended times, as the current planner."""
+    the attended times."""
     refs = ["", *(n.official.ref for n in nodes)]
 
     def legs(outings: Outings, gap: int) -> list[TravelBlock]:

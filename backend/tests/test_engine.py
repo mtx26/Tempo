@@ -289,6 +289,35 @@ def test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before()
     assert (there.origin, there.destination, there.end) == (HOME, FRIEND, at(8, 20))
 
 
+def test_a_commitment_at_the_start_of_a_planned_location_is_reached_from_the_residence() -> None:
+    """One presence at a time (``engine._origin``): a dinner at the friend's at 20:00, when the
+    planned location there begins, is reached from the residence, where the user is before."""
+    stays = [DeclaredStay(FRIEND, at(8, 20), at(9, 12), ref="s")]
+    dinner = Commitment("dinner", "Dîner", at(8, 20), at(8, 22), CommitmentKind.OTHER, FRIEND)
+    outcome = plan(
+        data(commitments=[dinner], stays=stays, horizon_end=at(9, 23)),
+        FakeRouting({frozenset({"friend", "home"}): 10}),
+    )
+    check(outcome)
+    assert outcome.no_journey == {}
+    there = next(b for b in outcome.travel if b.anchor == "to:dinner")
+    assert (there.origin, there.destination, there.end) == (HOME, FRIEND, at(8, 20))
+
+
+def test_a_residence_change_at_the_start_of_a_class_leaves_from_the_former_residence() -> None:
+    """One presence at a time (``engine._origin``): the change to the father's is stated at
+    16:00, when the Friday class begins; the class is reached from the mother's, where the
+    user is just before."""
+    stated = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
+    outcome = plan(
+        data(alternation=stated, commitments=[lecture(11, 16, 18)], horizon_end=at(11, 23, 59)),
+        FakeRouting(),
+    )
+    check(outcome)
+    there = next(b for b in outcome.travel if b.anchor == "to:class-11-16")
+    assert (there.origin, there.destination) == (HOME, CAMPUS)
+
+
 def test_an_activity_after_a_planned_location_leaves_from_there_after_its_end() -> None:
     """Direct journeys: the user is at the planned location until its end, and the journey to
     an activity that evening leaves from there after it, instead of its return (30 minutes
@@ -659,6 +688,41 @@ def test_outage_without_profile_leaves_the_journey_unknown_and_the_plan_not_comp
     check(down)
     assert {b.status for b in down.travel} == {TravelStatus.UNKNOWN}
     assert down.status is OutcomeStatus.PARTIAL and down.unconfirmed_journeys == 1
+
+
+def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() -> None:
+    """Review F3: a session reachable only from the planned activity before it (5 minutes
+    away), not from the class (170 minutes): both stay where they are, nothing proposed."""
+    routing = FakeRouting({frozenset({"campus", "friend"}): 170, frozenset({"club", "friend"}): 5})
+    club = ActivityRequest(
+        "a",
+        "Club",
+        timedelta(minutes=60),
+        at(8, 10),
+        at(8, 18),
+        place=CLUB,
+        previous_start=at(8, 11),
+    )
+    friend = ActivityRequest(
+        "b",
+        "Ami",
+        timedelta(minutes=45),
+        at(8, 10),
+        at(8, 18),
+        place=FRIEND,
+        previous_start=at(8, 12, 45),
+    )
+    outcome = plan(
+        data(commitments=[lecture(8, 8, 10), lecture(8, 18, 20)], activities=[club, friend]),
+        routing,
+    )
+    check(outcome)
+    assert outcome.pending == []
+    assert [(p.activity_id, p.start) for p in outcome.activities] == [
+        ("a", at(8, 11)),
+        ("b", at(8, 12, 45)),
+    ]
+    assert outcome.status is OutcomeStatus.COMPLETE
 
 
 def test_real_itinerary_conflict_is_corrected_without_invalid_plan() -> None:
