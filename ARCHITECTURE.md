@@ -166,7 +166,7 @@ supplémentaire.
 | Module | Responsabilité |
 |---|---|
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
-| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant de chaque entité créée (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée à 16 étapes et à un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait). `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
+| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant de chaque entité créée (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
@@ -231,9 +231,10 @@ Contrat (implémenté) :
 - Un tour exécute réellement, dans son point de sauvegarde, les changements que le modèle
   demande : le modèle lit leurs vrais résultats, une étape suivante utilise l'identifiant
   qu'une étape précédente a créé, et une erreur lui est rendue sans interrompre le tour (il
-  peut la corriger). Une création simple isolée est conservée ; tout autre changement (au plus
-  cinq étapes) est prévisualisé : le recalcul du tour (le dernier `plan_now` s'il suit la
-  dernière étape, sinon un nouveau) donne le diff et les approbations, puis tout est annulé
+  peut la corriger). Une création simple isolée est conservée ; tout autre changement, quel
+  que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
+  s'il suit la dernière étape, sinon un nouveau) donne le diff et les approbations, puis tout
+  est annulé
   (notifications, versions, propositions du solveur et demandes de recalcul comprises) et la
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés
   `ids`), les options du recalcul (`plan`) et les activités à conserver. Les changements
@@ -290,13 +291,15 @@ Contrat (implémenté) :
   `week_start` date un plan du coach dont la semaine est ambiguë. Une décision passe par Gemini : pendant une panne, rien n'est
   décidé (`llm_unavailable`).
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
-  tronquée, une limite d'appels atteinte ou une opération répétée annule aussi toutes les
+  tronquée, le budget de temps épuisé ou une opération répétée annule aussi toutes les
   écritures métier du tour. Les opérations préparées et validées avant
   l'interruption restent disponibles pour reprise. La planification et le worker
   fonctionnent indépendamment de Gemini.
 - Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
   temps restant) ; Home Assistant attend jusqu'à 150 s, de sorte que l'utilisateur entend le
-  résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique.
+  résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique. Ce
+  budget est la seule borne d'un tour : ni nombre d'étapes, ni nombre de changements, ni
+  nombre d'activités à conserver n'est plafonné.
 
 | Domaine | Opérations |
 |---|---|
@@ -2296,6 +2299,19 @@ autorisation de déploiement Swarm.
   (entrée `0017`, lectures à la tête, aller-retour, références et re-planification de
   `0017`) ; `lint-imports` (6 contrats). Suite complète : 898 réussis, 28 ignorés, 5 échecs
   attendus (étape 6).
+
+### Refonte E, étape 7d : limites artificielles retirées (01/12/2026)
+
+- Décision H : `MAX_PLAN_CHANGES` (cinq changements par demande, cinq corrections par
+  reprise), les plafonds de 20 activités à conserver ou à libérer et `MAX_AGENT_STEPS` (16
+  appels au modèle par tour) sont supprimés. Le budget de 60 s reste la seule borne d'un tour :
+  il protège l'attente de Home Assistant (150 s). Une boucle sans fin s'arrête donc au budget
+  (« Je manque de temps pour finir »), et le coût d'un tour aux appels rapides peut croître.
+- D5 (semaine d'un plan du coach donnée dans la conversation) reste corrigé : le test de
+  caractérisation passe sans marqueur.
+- Vérifié (`ssh home`, contrat Home Assistant avec l'intégration inchangée) : une demande de
+  six changements donne un seul aperçu ; une boucle sans réponse s'arrête au budget ; suite
+  complète : 898 réussis, 28 ignorés, 5 échecs attendus (étape 6).
 
 ## 13. Décisions techniques conservées
 

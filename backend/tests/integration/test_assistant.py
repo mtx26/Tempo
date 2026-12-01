@@ -4,6 +4,7 @@ The scripted client stands in for Gemini on Vertex AI (no network, no cost): it 
 harness runs the operations the model asks for, returns their real results, keeps going until
 the model answers, and falls back to the deterministic parser when the LLM is unavailable."""
 
+import itertools
 import logging
 import uuid
 from collections.abc import Iterator
@@ -480,12 +481,29 @@ def test_unavailable_llm_raises_to_be_reported(session: Session) -> None:
         assistant(refused).reply(ctx, "bonjour", [])
 
 
-def test_runaway_loop_is_bounded(session: Session) -> None:
+def test_runaway_loop_is_bounded_by_the_time_budget(session: Session) -> None:
+    """No cap on the number of steps: a model that never answers is stopped by the 60 s
+    budget (each step here takes 10 s), nothing changed."""
     seed(session)
     llm = ScriptedModels(*[response(tool_use("get_summary", {})) for _ in range(20)])
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    reply = assistant(llm).reply(ctx, "boucle", [])
-    assert "trop longue" in reply.text and len(llm.requests) == 16
+    reply = assistant(llm, clock=itertools.count(0, 10).__next__).reply(ctx, "boucle", [])
+    assert "manque de temps" in reply.text and len(llm.requests) == 5
+
+
+def test_a_request_holds_every_change_the_user_asks_for(session: Session) -> None:
+    """No artificial cap on the steps of a request (formerly five): six changes, one preview."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    tasks = [{"title": f"Tâche {n}", "estimated_minutes": 30, "splittable": True} for n in range(6)]
+    llm = ScriptedModels(
+        response(*(tool_use("create_task", task) for task in tasks)), response(say("Prêt."))
+    )
+    reply = assistant(llm).reply(ctx, "ajoute ces six tâches", [])
+    assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
+    row = session.get(ProposalRow, uuid.UUID(reply.proposal_id))
+    assert row is not None
+    assert [step["arguments"] for step in row.details["plan_changes"]] == tasks
 
 
 @pytest.fixture
@@ -699,7 +717,7 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
     assert llm.requests[0]["config"].http_options.timeout == 60_000
 
 
-@pytest.mark.parametrize("failure", ["repeated", "truncated", "limit"])
+@pytest.mark.parametrize("failure", ["repeated", "truncated"])
 def test_interrupted_compound_turn_never_commits_a_prefix(session: Session, failure: str) -> None:
     seed(session)
     first = response(
@@ -708,7 +726,6 @@ def test_interrupted_compound_turn_never_commits_a_prefix(session: Session, fail
     following = {
         "repeated": [first],
         "truncated": [response(tool_use("create_task", {"title": "Lot B"}), finish="MAX_TOKENS")],
-        "limit": [response(tool_use("get_summary", {}))] * 15,
     }
     ctx = OpContext(
         session=session, now=NOW, tz=TZ, actor="assistant", routing=FakeRouting(), user_id="a"

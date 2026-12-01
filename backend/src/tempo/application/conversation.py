@@ -2,8 +2,8 @@
 
 The model only interprets the user's words and chooses tools: catalogue operations and the
 control tools of the requests (``tempo.application.requests``), which apply the business rules
-and keep the turn's changes until the user agrees. The loop is bounded in steps and wall-clock
-time and reports only results it received. A provider adapter (``ChatModel``: Gemini in
+and keep the turn's changes until the user agrees. The loop is bounded by its wall-clock budget
+and reports only results it received. A provider adapter (``ChatModel``: Gemini in
 ``tempo.application.gemini``) carries the messages; when the model is unavailable (not
 configured, outage, refusal), the turn changes nothing and callers report the outage.
 """
@@ -34,7 +34,6 @@ from tempo.assistant.catalog import OpContext, pending_question
 from tempo.const import (
     CONVERSATION_BUDGET_SECONDS,
     CONVERSATION_DRAFT_KIND,
-    MAX_AGENT_STEPS,
     MAX_TOOL_RESULT_CHARS,
     MIN_CALL_SECONDS,
 )
@@ -209,8 +208,9 @@ def dump_result(result: dict[str, Any]) -> str:
 
 
 class ToolLoopAssistant:
-    """The single conversation loop, whatever the model provider: bounded steps and wall-clock
-    budget, every action through the requests of the turn, honest partial answers."""
+    """The single conversation loop, whatever the model provider: a wall-clock budget (no
+    new model call once spent), every action through the requests of the turn, honest partial
+    answers."""
 
     def __init__(
         self,
@@ -237,7 +237,7 @@ class ToolLoopAssistant:
         conversation = self._model.open(ctx.session, history, _message(turn))
         deadline = self._clock() + self._budget
         try:
-            for _ in range(MAX_AGENT_STEPS):
+            while True:
                 remaining = deadline - self._clock()
                 if remaining < MIN_CALL_SECONDS:
                     return abort(turn, "Je manque de temps pour finir")
@@ -266,7 +266,6 @@ class ToolLoopAssistant:
                     )
                     results.append((call, local_times(outcome, ctx.tz)))
                 self._model.add_results(conversation, results)
-            return abort(turn, "Demande trop longue à traiter en une fois")
         except TurnInterruptedError as exc:
             return abort(turn, str(exc))
 

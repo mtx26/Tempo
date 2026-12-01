@@ -38,7 +38,6 @@ from tempo.assistant.catalog import (
 from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_DRAFT_VALIDITY,
-    MAX_PLAN_CHANGES,
     PLAN_PROPOSAL_VALIDITY,
 )
 from tempo.db.models import ProposalRow
@@ -64,8 +63,8 @@ class Change(Strict):
 
 
 class PreparedChanges(Strict):
-    changes: list[Change] = Field(default_factory=list, max_length=MAX_PLAN_CHANGES)
-    keep_activities: list[str] = Field(default_factory=list, max_length=20)
+    changes: list[Change] = Field(default_factory=list)
+    keep_activities: list[str] = Field(default_factory=list)
 
 
 class ClarifyIn(PreparedChanges):
@@ -81,10 +80,9 @@ class ChangeEdit(Strict):
 
 class ResumeIn(PreparedChanges):
     draft_id: uuid.UUID = Field(description="Exact id of the draft or pending preview to revise.")
-    edits: list[ChangeEdit] = Field(default_factory=list, max_length=MAX_PLAN_CHANGES)
+    edits: list[ChangeEdit] = Field(default_factory=list)
     release_activities: list[str] = Field(
         default_factory=list,
-        max_length=20,
         description="Previously kept activity ids the user explicitly no longer needs to keep.",
     )
     question: str | None = Field(default=None, min_length=1, max_length=500)
@@ -222,11 +220,8 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     the turn's savepoint and becomes a step; a failure records nothing and the model reads the
     error. The same change twice interrupts the turn."""
     op = CATALOG.get(name)
-    if op is not None and op.mutates and name != "plan_now":
-        if len(turn.steps) >= MAX_PLAN_CHANGES:
-            raise TurnInterruptedError("Demande trop longue à traiter en une fois")
-        if any(step["name"] == name and step["arguments"] == arguments for step in turn.steps):
-            raise TurnInterruptedError("Opération répétée pendant la préparation")
+    if any(step["name"] == name and step["arguments"] == arguments for step in turn.steps):
+        raise TurnInterruptedError("Opération répétée pendant la préparation")
     outcome = _run(turn, name, arguments, [])
     turn.operations.append(_operation_fact(name, outcome, turn.ctx.tz))
     logger.info(
