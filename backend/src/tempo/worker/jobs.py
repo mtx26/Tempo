@@ -777,8 +777,7 @@ def retention_due(sessions: Sessions, now: datetime, tz: ZoneInfo, job: str = "r
 
 def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
     """Purge personal data that is no longer useful; activities are history and stay (§5).
-    ``audit_entry`` is append-only for the runtime role and is pruned only by the owner role
-    (README.md)."""
+    ``audit_entry`` is never purged here."""
     with sessions() as session:
         lock_replan(session)
         old_versions = select(ScheduleVersion.id).where(

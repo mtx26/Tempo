@@ -1416,7 +1416,7 @@ flowchart TD
  subgraph SW[Docker Swarm sur serveur Debian]
  API[tempo-api]
  W[tempo-worker]
- DB[(tempo-postgres)]
+ DB[(postgres)]
  M[tempo-routing / MOTIS]
  RT[tempo-rt-relay]
  UP[tempo-routing-update]
@@ -1449,8 +1449,11 @@ flowchart TD
   sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
   `/health` seul public sans jeton,
   OpenAPI désactivé côté HTTP ; secrets Docker (`/run/secrets`) ; images non root, système de
-  fichiers en lecture seule, dépendances épinglées ; deux rôles PostgreSQL (propriétaire DDL,
-  rôle applicatif DML, audit en ajout seul) ; logs sans jeton ni données personnelles.
+  fichiers en lecture seule, dépendances épinglées ; image officielle `postgres:16-alpine` pour
+  la base et la sauvegarde, un seul rôle PostgreSQL propriétaire du schéma ; journalisation
+  standard (`logging.basicConfig`, `httpx2` limité aux avertissements car certaines URL sont
+  secrètes, pas de journal d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni
+  données personnelles.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
   sauvegarde ; versions de planning ; sauvegarde quotidienne + exercice de restauration ;
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
@@ -1494,7 +1497,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, rôles, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; `scripts/backup.sh` et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend`, `tempo-routing`, `tempo-postgres` publiées par la CI sur étiquette de version, aucun fichier du dépôt monté ; images construites et image PostgreSQL vérifiée localement : rôle `tempo_app` créé, sauvegarde produite). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation HACS (dépôt privé : installation manuelle). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16-alpine` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation HACS (dépôt privé : installation manuelle). |
 
 Recette sur la pile complète (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels,
 worker actif) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
@@ -2379,6 +2382,44 @@ autorisation de déploiement Swarm.
   911 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; après le retour aux 90 jours des
   préférences temporaires et le retrait de la borne de la fenêtre flexible, Ruff, mypy et
   tests ciblés (bornes, opérations, catalogue, décisions, worker : 154 réussis, 1 ignoré).
+
+### Décisions 12-13 : authentification et PostgreSQL (01/12/2026)
+
+- Décision 12 : un jeton d'API aléatoire et un jeton distinct pour `/calendar/<jeton>.ics`
+  (mauvais jeton : 404), comparés par `hmac.compare_digest` dans `api/app.py` et
+  `api/calendar_feed.py`. Supprimés : la rotation (`api_token_previous`, secret
+  `tempo_api_token_previous`), les contrôles de composition (32 caractères au moins, 16
+  distincts, pas d'espace, jetons différents entre eux), les limiteurs d'échecs (`api/auth.py`,
+  `AUTH_*`, réponses 429) et `proxy_headers=False`, qui ne servait qu'à l'adresse cliente des
+  limiteurs. Les essais sont arrêtés par le réseau (port non exposé, tunnel limité à
+  `/calendar/`) et les jetons viennent de `secrets.token_urlsafe(32)` ; un jeton faible saisi à
+  la main n'est plus refusé au démarrage. Intégration Home Assistant 0.7.2 : erreur « trop de
+  tentatives » retirée (un 429 deviendrait une erreur inattendue).
+- Décision 13 : image officielle `postgres:16-alpine` (l'empreinte qui servait de base à
+  `tempo-postgres`) pour la base et la sauvegarde, un seul rôle, `tempo_owner`, propriétaire du
+  schéma. Supprimés : `deploy/postgres.Dockerfile`, `deploy/db/init-roles.sh`,
+  `python -m tempo.db grant-runtime`, le rôle `tempo_app` et ses deux secrets, l'audit en ajout
+  seul par privilèges (aucune purge automatique de `audit_entry`, comme avant), l'image
+  `tempo-postgres` de la CI. La boucle de `deploy/backup/backup.sh` est écrite dans la commande
+  du service `backup` : l'image officielle ne contient pas le script et la pile n'en monte
+  aucun (éditeur web de Portainer) ; même contrôle de l'archive, mêmes 14 jours, purge après
+  une sauvegarde réussie seulement. `restore_drill.sh` reste dans le dépôt et passe par l'entrée
+  standard de `docker exec`. `tempo.logs` garde `basicConfig` et le niveau d'avertissement de
+  `httpx2` (URL iCal secrète) ; le second réglage du niveau racine, redondant, est retiré.
+- Variante Alpine plutôt que `postgres:16` (Debian) : le répertoire de données de production a
+  été initialisé avec la bibliothèque C musl ; la glibc de la variante Debian trierait le texte
+  autrement et rendrait ses index incohérents.
+- Production : rien n'est déployé. Passage décrit au README (Déploiement Swarm, point 11) :
+  mise à jour de la pile seule, aucune migration, aucune donnée touchée.
+- Vérifié (`ssh home`, contrat Home Assistant avec l'intégration 0.7.2) : décision 12 seule,
+  895 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; avec la décision 13, 893 réussis (les
+  deux tests du rôle applicatif retirés), mêmes ignorés et échecs attendus ; Ruff, mypy strict
+  et contrats d'import propres ; intégration : 70 réussis, Ruff et mypy strict propres. Pile
+  rendue par `docker stack config`. La commande de sauvegarde rendue a tourné dans
+  `postgres:16-alpine` (empreinte épinglée) contre une base jetable : archive écrite et relue,
+  dump de plus de 14 jours supprimé ; base absente : « BACKUP FAILED », archive précédente
+  gardée ; `restore_drill.sh` par `docker exec -i ... sh -s` : 6 tables identiques. Non
+  vérifié : le passage sur la production (non déployé).
 
 ## 13. Décisions techniques conservées
 
