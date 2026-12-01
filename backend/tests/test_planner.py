@@ -18,9 +18,10 @@ from tempo.planning.engine import (
     CommitmentKind,
     OutcomeStatus,
     PlanningInput,
+    PlanningOutcome,
     ProfileReader,
 )
-from tempo.planning.planner import _Day, plan
+from tempo.planning.planner import _best, _Day, _key, plan
 from tempo.scheduler.model import PlanningProblem, PlanResult, StudyDemand
 from tempo.scheduler.solver import solve
 from tempo.timeutil import Interval, utc
@@ -33,6 +34,7 @@ from tempo.transport.itinerary import (
     answer_payload,
     search,
 )
+from tempo.transport.location import DeclaredStay
 from tempo.transport.places import Place
 from tempo.transport.routing import (
     Journey,
@@ -42,7 +44,19 @@ from tempo.transport.routing import (
     RoutingUnavailableError,
 )
 from tempo.transport.travel import TravelStatus
-from tests.test_engine import CAMPUS, CLUB, DAD, TZ, FakeRouting, Timetable, at, data, lecture
+from tests.test_engine import (
+    CAMPUS,
+    CLUB,
+    DAD,
+    FRIEND,
+    HOME,
+    TZ,
+    FakeRouting,
+    Timetable,
+    at,
+    data,
+    lecture,
+)
 from tests.test_travel_profile import HOME as PROFILE_HOME
 from tests.test_travel_profile import (
     PREFERENCES,
@@ -87,7 +101,7 @@ def test_the_tables_choose_as_the_routing_does(
         instant = profile_at(0) + timedelta(minutes=minutes)
         reserve = profile.reserve(instant, preference)  # type: ignore[arg-type]
         expected = None if reserve is None else (utc(reserve.departure), utc(reserve.arrival))
-        assert times(table.latest(instant)) == expected, instant
+        assert times(_best([table.latest(instant)])) == expected, instant
         until = instant + timedelta(hours=3)
         best = profile.trips(
             TripQuery(
@@ -100,7 +114,7 @@ def test_the_tables_choose_as_the_routing_does(
             )
         ).best
         expected = None if best is None else (utc(best.departure), utc(best.arrival))
-        assert times(table.earliest(instant, until)) == expected, instant
+        assert times(_best([table.earliest(instant, until)])) == expected, instant
 
 
 class Counting:
@@ -223,6 +237,32 @@ def test_during_an_outage_a_journey_searched_in_the_calculation_stays_routed() -
     outcome = plan(replace(problem, profiles=campus_only), Failing(CLUB))
     status = {b.start.astimezone(TZ).day: b.status for b in outcome.travel if not b.returning}
     assert status == {8: TravelStatus.ROUTED, 9: TravelStatus.UNCONFIRMED}
+
+
+class FailingFrom:
+    """MOTIS answering its probe and the searches before ``day``, failing from then."""
+
+    def __init__(self, day: date) -> None:
+        self.inner = FakeRouting()
+        self.day = day
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        if request.time.astimezone(TZ).date() >= self.day:
+            raise RoutingUnavailableError("MOTIS down")
+        return self.inner.plan(request)
+
+
+def test_a_journey_searched_in_the_calculation_stays_routed_when_the_next_day_fails() -> None:
+    """Review m3: the way back from a party ending at 23:30 is searched in Tuesday's timetable;
+    Wednesday's search fails. The journey found stays ``routed`` (it is not from a stored
+    profile), Wednesday's way is ``unknown``."""
+    party = Commitment("party", "Soiree", at(8, 21), at(8, 23, 30), CommitmentKind.OTHER, CAMPUS)
+    stay = DeclaredStay(FRIEND, at(8, 18), at(9, 20), ref="weekend")
+    outcome = plan(data(commitments=[party], stays=[stay]), FailingFrom(date(2026, 12, 9)))
+    (back,) = [b for b in outcome.travel if b.origin == CAMPUS]
+    assert (back.status, back.start) == (TravelStatus.ROUTED, at(8, 23, 30))
+    (home,) = [b for b in outcome.travel if utc(b.start) >= at(9, 0)]
+    assert (home.origin, home.status) == (FRIEND, TravelStatus.UNKNOWN)
 
 
 def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free() -> None:
@@ -369,3 +409,123 @@ def test_a_violation_gets_one_more_resolution_within_the_budget(
     assert outcome.status is OutcomeStatus.COMPLETE
     (training,) = outcome.activities
     assert training.start != refused[0]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        week(),
+        week(class_tolerance=timedelta(minutes=10)),
+        week(
+            stays=[DeclaredStay(HOME, at(8, 13), at(8, 15))],
+            class_tolerance=timedelta(minutes=10),
+        ),
+    ],
+    ids=["week", "tolerance", "planned-location"],
+)
+def test_every_routed_journey_published_is_one_the_model_reserved(problem: PlanningInput) -> None:
+    """Review m2 (decision T1): each routed journey serving an event is the one the model
+    reserved for that arc (``PlanResult.passages``), the class tolerance (D1) aside; only the
+    changes of base serve nothing."""
+    outcome = plan(problem, FakeRouting())
+    assert outcome.result is not None
+    reserved = {_key(b) for _, _, passage in outcome.result.passages for b in passage.blocks}
+    routed = [b for b in outcome.travel if b.serves and b.status is TravelStatus.ROUTED]
+    assert routed
+    assert all(_key(b) in reserved for b in routed), [_key(b) for b in routed]
+
+
+def _proposed(outcome: PlanningOutcome) -> dict[str, Interval]:
+    """The alternatives proposed, by activity."""
+    return {
+        p.ref.removeprefix("activity:"): Interval(p.to_start, p.to_end)
+        for p in outcome.pending
+        if p.to_start is not None and p.to_end is not None
+    }
+
+
+def _consistent(outcome: PlanningOutcome) -> None:
+    """Valid, the study clear of the published journeys and of the alternatives proposed."""
+    assert outcome.violations == [] and outcome.result is not None
+    taken = [Interval(b.start, b.end) for b in outcome.travel] + list(_proposed(outcome).values())
+    assert not [b for b in outcome.result.blocks if any(b.interval.overlaps(t) for t in taken)]
+
+
+def test_an_alternative_is_reached_from_an_activity_placed_before_it() -> None:
+    """Review m5: a training whose planned slot (16:30) no longer reaches the 18:00 class (80
+    minutes away): proposed earlier at the club, reached from the visit at the friend's
+    (11:00-12:00, 30 minutes away) and leaving in time for the class."""
+    routing = FakeRouting({frozenset({"campus", "club"}): 80})
+    training = ActivityRequest(
+        "t",
+        "Entrainement",
+        timedelta(minutes=60),
+        at(8, 10),
+        at(8, 18),
+        place=CLUB,
+        previous_start=at(8, 16, 30),
+    )
+    visit = ActivityRequest(
+        "u", "Visite", timedelta(minutes=60), at(8, 11), at(8, 14), place=FRIEND
+    )
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
+            activities=[training, visit],
+            demands=[StudyDemand("a", "maths", 90, at(8, 23, 59))],
+            availability=[Interval(at(8, 13), at(8, 16, 30))],
+        ),
+        routing,
+    )
+    _consistent(outcome)
+    assert [(p.activity_id, p.start) for p in outcome.activities] == [("u", at(8, 11))]
+    (move,) = outcome.pending
+    assert (move.ref, move.reason, move.start) == ("activity:t", "itinerary", at(8, 16, 30))
+    slot = _proposed(outcome)["t"]
+    assert at(8, 12, 30) <= slot.start and slot.end + timedelta(minutes=80) <= at(8, 18)
+
+
+def test_two_sessions_waiting_for_approval_get_consecutive_alternatives() -> None:
+    """Review m5: two planned sessions no longer reachable (80 minutes from the campus, 10
+    between them): both wait for approval, their alternatives follow each other in the
+    afternoon, each reachable from the other or the classes."""
+    routing = FakeRouting(
+        {
+            frozenset({"campus", "club"}): 80,
+            frozenset({"campus", "friend"}): 80,
+            frozenset({"club", "friend"}): 10,
+        }
+    )
+    club = ActivityRequest(
+        "t1",
+        "Club",
+        timedelta(minutes=60),
+        at(8, 10),
+        at(8, 18),
+        place=CLUB,
+        previous_start=at(8, 16),
+    )
+    friend = ActivityRequest(
+        "t2",
+        "Ami",
+        timedelta(minutes=30),
+        at(8, 10),
+        at(8, 18),
+        place=FRIEND,
+        previous_start=at(8, 17, 15),
+    )
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
+            activities=[club, friend],
+            demands=[StudyDemand("a", "maths", 120, at(8, 23, 59))],
+            availability=[Interval(at(8, 10), at(8, 18))],
+        ),
+        routing,
+    )
+    _consistent(outcome)
+    assert outcome.status is OutcomeStatus.PENDING_APPROVAL and outcome.activities == []
+    assert {p.ref for p in outcome.pending} == {"activity:t1", "activity:t2"}
+    first, second = sorted(_proposed(outcome).values(), key=lambda s: utc(s.start))
+    assert at(8, 11, 20) <= first.start and first.end + timedelta(minutes=10) <= second.start
+    assert second.end + timedelta(minutes=80) <= at(8, 18)

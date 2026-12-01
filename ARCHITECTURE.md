@@ -1248,9 +1248,10 @@ tourne aujourd'hui à côté (tests sur les deux moteurs, banc de rejeu).
   choisit parmi les trajets qui ne croisent ni l'étude ni les activités placées : la tolérance
   évite aussi une longue attente dans le temps laissé libre.
 - Placer domine : 5 000 × priorité par minute pour toute activité, un quart pour une séance de
-  tâche sans échéance ; ces poids sont multipliés par un même facteur, le plus petit qui rend
-  le placement de n'importe quoi (et une minute de tolérance) plus cher que la somme bornée de
-  toutes les préférences et de la stabilité (assertion à la construction). Plus de plafond de
+  tâche sans échéance ; ces poids et celui de la tolérance de cours sont multipliés par un même
+  facteur, le plus petit qui rend toute différence de placement (un multiple du plus grand
+  commun diviseur de ces poids) plus chère que la somme bornée de toutes les préférences et de
+  la stabilité. Plus de plafond de
   séances par tâche et par jour.
 - Séance en attente de proposition (décision D2) : déplacée ou dont le créneau n'est plus
   atteignable, elle reste un nœud fixe à son créneau actuel, ses trajets publiés avec leur
@@ -2294,7 +2295,7 @@ autorisation de déploiement Swarm.
   insérée évitent toute constante, ceux entre deux nœuds fixes seulement l'étude et les
   activités. Tolérance de cours au coût `TOLERANCE_PER_MINUTE` × `NO_DEADLINE_PER_MINUTE`
   (7 500 par minute). Poids de placement multipliés par une échelle globale qui domine toute
-  préférence et la stabilité (assertion). Sans réseau, le modèle est identique, indications
+  préférence et la stabilité (PGCD des poids, revue de 6c). Sans réseau, le modèle est identique, indications
   comprises : 43 modèles des tests comparés à ceux de a83fcdd ; `test_scheduler` et
   `test_validate` inchangés. Invariants : `tests/test_scheduler_travel.py`.
 - **6c, le planificateur** (`planning/planner.py`, `plan`), décrit au §8. Il tourne à côté de
@@ -2302,7 +2303,8 @@ autorisation de déploiement Swarm.
   - règles de la chaîne de présence (`engine.leaving`, `engine.first_origin`) ;
   - préparation (`_settle`, `_requests`, `_flexible`) et conclusion (`_conclude`) de
     `run_planning`, refactorisé sans changement de comportement ;
-  - recherche de trajets injectable (`travel.TripFinder`), pour lire les tables.
+  - chaîne de la publication (`engine.route_outings`) avec ses trajets lus dans les tables
+    (`planner._Legs`, contrat `engine.Legs`).
 - Autres ajouts : statut `unconfirmed`, profils lus par `build_input`
   (`PlanningInput.profiles`, paire d'un trajet compromis exclue), sonde
   `MotisClient.available` (devenue `check`, corrections ci-dessous). Profils : une paire d'un jour peut partir d'un lieu de la veille (§7).
@@ -2322,7 +2324,7 @@ autorisation de déploiement Swarm.
     au retour), remplacé par la décision D1 (corrections ci-dessous) ;
   - panne : sans profil, trajet `unknown` au lieu de `stale` ; avec profil, `unconfirmed`.
 - Nouveaux tests : `tests/test_planner.py` (tables identiques à `TravelProfile`, aucune requête
-  avec profils, panne, tolérance B, réparation). Le double `FakeRouting` répond à toute une
+  avec profils, panne, tolérance D1, réparation). Le double `FakeRouting` répond à toute une
   journée quand on la lui demande, et à la sonde.
 - Banc de rejeu (`--engine new`, une exécution, 8 workers) sur `home` (Ryzen 3 5400U), comparé
   à l'exécution 0 de la référence de l'étape 6a (moteur actuel, poste de développement). Données
@@ -2397,7 +2399,8 @@ Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilis
   toujours la séance sans trajet (correction risquée dans `run_planning`).
 - **Mineurs** : M3 (fautives par identifiants), M4 (plus d'état `_current`, plus de mutation de
   `requests`), M6 (`enumerate`). Nuit d'un lien jugée sur le jour de fin de la première
-  activité. `_moves` juge encore depuis les nœuds fixes voisins (non corrigé).
+  activité. `_moves` juge depuis les nœuds fixes voisins et, depuis la revue, les activités prévues
+  voisines.
 - **Profils (T7)** : `profiles.reader`, une requête par calcul (texte JSON, décodé à la
   lecture) ; sur `home`, 300 profils (14,2 Mo) : 276 lectures en 0,46 s une par une contre
   0,34 s groupées (requête 0,06 s), base locale sans latence réseau. `wanted` ajoute les lieux
@@ -2510,6 +2513,37 @@ Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilis
   | 20 s | 46 habituelles | 46 (46) | 0 (0) | 0 (0) | 38 (34) | 0,35 | 20,6 / 20,8 / 20,9 s |
   | 30 s | `fenetres-larges` | 3 (3) | 0 | 7 (7) | 3 | 0 | 31,0 / 31,3 / 31,3 s |
   | 20 s | `fenetres-larges` | 2 (0) | 0 | 8 (10) | 2 | 0 | 20,9 / 23,1 / 23,2 s |
+
+### Refonte E, étape 6c : corrections de la revue (01/12/2026)
+
+Le comportement de l'ancien moteur fait référence ; tests communs aux deux moteurs
+(`test_engine`) sauf mention.
+
+- **Minuit** : `Tables.latest`/`earliest` lisent les tables des jours de départ de la fenêtre
+  (deux à cheval sur minuit), le meilleur trajet selon le classement de chaque table
+  (`_best`) ; un retour à 00:10 après une soirée n'est plus `impossible`.
+- **Départ anticipé** : vers un lieu prévu, le retour depuis un cours a deux variantes, comme
+  l'aller (`_into`) : à l'heure, ou anticipé dans la tolérance avec `early` payé
+  (`TravelNetwork.arrive` rend une liste de chemins).
+- **Dominance (T4)** : l'échelle des poids de placement se fonde sur leur plus grand commun
+  diviseur (`_place` le tient, 1 250 en pratique) : deux plans qui placent différemment, tolérance
+  comprise, diffèrent d'au moins `scale × pgcd` > somme bornée des préférences et de la
+  stabilité. Tests du solveur (`test_scheduler_travel`).
+- **Créneau prévu** : `_moves` juge aussi le créneau depuis les activités prévues voisines du même
+  intervalle (laisser le modèle juger seul fait échouer deux tests de proposition).
+- **Blocs épinglés** : jugés contre la chaîne à l'heure (`_Circuit.official`) ; la tolérance de
+  cours reste une décision du modèle.
+- **Panne** : un trajet est `unconfirmed` si sa propre table vient d'un profil
+  (`Tables.stored`), pas quand une table voisine manque (test du nouveau moteur).
+- **Invariant T1** : tout trajet routé publié qui sert un événement a la clé d'un trajet réservé
+  par le modèle ; tests des séances en attente (alternative reliée à une activité, deux
+  alternatives consécutives) : nouveau moteur.
+- **Écart ouvert, `travel_clash`** : l'ancien moteur ajoute `travel_clash` « aucun créneau
+  compatible trouvé après les recherches effectuées » à une séance non placée à cause des
+  trajets ; le nouveau ne la distingue pas d'un manque de créneau (`unplaced` seul, ou une
+  proposition). Le rétablir demanderait une analyse de cause nouvelle : question ouverte. Le
+  motif reste lu par la migration 0014 et affiché comme texte d'issue ; le nouveau moteur
+  n'émet `travel_clash` que pour un routage indéterminé.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

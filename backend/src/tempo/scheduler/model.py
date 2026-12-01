@@ -291,9 +291,9 @@ class TravelNetwork(Protocol):
         """The ways along gap ``gap`` when nothing is inserted (at least one)."""
         ...
 
-    def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
-        """From fixed node ``gap`` to the activity starting at ``start``, first of its gap;
-        None: impossible."""
+    def arrive(self, gap: int, activity: int, start: datetime) -> Sequence[Passage]:
+        """The ways from fixed node ``gap`` to the activity starting at ``start``, first of its
+        gap; empty: impossible."""
         ...
 
     def leave(self, activity: int, start: datetime, gap: int) -> Sequence[Passage]:

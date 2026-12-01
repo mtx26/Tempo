@@ -237,6 +237,8 @@ class _Builder:
         """With a network: the placement and tolerance costs, scaled once all are known."""
         self.bound = 0
         """The most the other costs (preferences, stability) can add up to."""
+        self.unit = 0
+        """The greatest common divisor of the placement weights (``_place``)."""
         self.candidates: dict[int, tuple[int, list[int], list[int]]] = {}
         self.ways: list[_Way] = []
         self.features: dict[tuple[int, str], Any] = {}
@@ -394,9 +396,11 @@ class _Builder:
         self.penalties.append(cost)
         self.bound += most
 
-    def _place(self, cost: cp_model.LinearExprT) -> None:
-        """A placement or class tolerance cost: scaled with a network (``_dominance``)."""
-        (self.penalties if self.travel is None else self.placing).append(cost)
+    def _place(self, weight: int, amount: cp_model.LinearExprT) -> None:
+        """A placement or class tolerance cost, ``weight`` per unit of ``amount``: scaled with
+        a network (``_dominance``)."""
+        self.unit = math.gcd(self.unit, weight)
+        (self.penalties if self.travel is None else self.placing).append(weight * amount)
 
     def _add_demand(self, demand: StudyDemand) -> None:
         prefs, g, model = self.prefs, self.prefs.granularity_minutes, self.model
@@ -435,7 +439,7 @@ class _Builder:
         overshoot = model.new_int_var(0, prefs.min_block_minutes, f"over_{demand.task_id}")
         model.add(sum(b.effective for b in mine) + unplanned - overshoot == need)
         weight = NO_DEADLINE_PER_MINUTE if demand.target is None else UNPLANNED_PER_MINUTE
-        self._place(weight * demand.priority * unplanned)
+        self._place(weight * demand.priority, unplanned)
         self._prefer(
             OVERSHOOT_PER_MINUTE * overshoot, OVERSHOOT_PER_MINUTE * prefs.min_block_minutes
         )
@@ -634,25 +638,12 @@ class _Builder:
         return weight * item.priority * duration
 
     def _dominance(self) -> int:
-        """The smallest factor of the placement weights (their ratios unchanged) such that
-        placing anything (an activity, the shortest study block) and a single minute of class
-        tolerance each cost more than all the preferences and stability costs of the plan
-        together (``bound``): no preference ever leaves something unplaced or buys tolerance.
-        Asserted."""
-        g = self.prefs.granularity_minutes
-        shortest = math.ceil(self.prefs.min_block_minutes / g) * g
-        units = [TOLERANCE_PER_MINUTE * NO_DEADLINE_PER_MINUTE]
-        for index, item in enumerate(self.p.activities):
-            duration, starts, _ = self._candidates(index, item)
-            if starts:
-                units.append(self._placing(item, duration))
-        for demand in self.p.demands:
-            if need := self.to_plan[demand.task_id]:
-                weight = NO_DEADLINE_PER_MINUTE if demand.target is None else UNPLANNED_PER_MINUTE
-                units.append(weight * demand.priority * min(need, shortest))
-        scale = self.bound // min(units) + 1
-        assert scale * min(units) > self.bound, "placing must dominate the preferences"  # noqa: S101
-        return scale
+        """The smallest factor of the placement weights (their ratios unchanged) such that any
+        two plans placing differently, class tolerance included, differ by more than all the
+        preferences and stability costs of the plan together (``bound``): the placement costs
+        differ by a multiple of ``unit``, the greatest common divisor of their weights. No
+        preference ever leaves something unplaced or buys tolerance."""
+        return self.bound // max(self.unit, 1) + 1
 
     def _add_activity(self, index: int, item: FlexibleActivity) -> None:
         model, g = self.model, GRID_MINUTES
@@ -660,7 +651,7 @@ class _Builder:
         before, after = self._reserves(item)
         low = max(self.clock.ceil(item.earliest_start), self.h_start + before)
         present = model.new_bool_var(f"a_present_{index}")
-        self._place(self._placing(item, duration) * (1 - present))
+        self._place(self._placing(item, duration), 1 - present)
         if not starts:
             model.add(present == 0)
             starts = [max(low, 0) // g * g]
@@ -812,7 +803,7 @@ class _Builder:
                     continue
                 moments = self.moments[i]
                 entry = [
-                    net.arrive(gap, i, m) if ok else None
+                    list(net.arrive(gap, i, m)) if ok else []
                     for m, ok in zip(moments, inside, strict=True)
                 ]
                 exits = [
@@ -825,15 +816,18 @@ class _Builder:
                 into = model.new_bool_var(f"in_{gap}_{i}")
                 arcs.append((gap, node_of[i], into))
                 makers[gap, node_of[i]] = functools.partial(
-                    self._ways, tail=gap, head=aid, act=act, options=[entry], owners=(aid,)
+                    self._ways, tail=gap, head=aid, act=act, options=_options(entry), owners=(aid,)
                 )
                 makers[gap, node_of[i]](into)
                 out = model.new_bool_var(f"out_{i}_{gap}")
                 arcs.append((node_of[i], gap + 1, out))
-                width = max(len(ways) for ways in exits)
-                options = [[w[k] if k < len(w) else None for w in exits] for k in range(width)]
                 makers[node_of[i], gap + 1] = functools.partial(
-                    self._ways, tail=aid, head=gap + 1, act=act, options=options, owners=(aid,)
+                    self._ways,
+                    tail=aid,
+                    head=gap + 1,
+                    act=act,
+                    options=_options(exits),
+                    owners=(aid,),
                 )
                 makers[node_of[i], gap + 1](out)
         starts = [start for start, _ in nodes]
@@ -1310,7 +1304,7 @@ class _Builder:
 
         if isinstance(per_start, Passage):
             if spent := minutes(per_start):
-                self._place(weight * spent * choice)
+                self._place(weight * spent, choice)
             return
         index, passages = per_start
         table = [minutes(p) for p in passages]
@@ -1320,7 +1314,7 @@ class _Builder:
         paid = self.model.new_int_var(0, max(table), f"tolp_{len(self.placing)}")
         self.model.add(paid == used).only_enforce_if(choice)
         self.model.add(paid == 0).only_enforce_if(~choice)
-        self._place(weight * paid)
+        self._place(weight, paid)
 
     # -- warm start ---------------------------------------------------------------------------
     def hint(self, previous: PlanResult) -> None:
@@ -1685,3 +1679,10 @@ def _route(builder: _Builder, solver: cp_model.CpSolver) -> list[tuple[Step, Ste
 
 
 __all__ = ["ClassSlot", "objective_lower_bound", "same_subject", "solve"]
+
+
+def _options(ways: list[list[Passage]]) -> list[list[Passage | None]]:
+    """The ways of an arc by start transposed: option ``k`` is the ``k``-th way at each start
+    (None where there are fewer)."""
+    width = max(len(w) for w in ways)
+    return [[w[k] if k < len(w) else None for w in ways] for k in range(width)]

@@ -173,6 +173,23 @@ def test_louvain_to_mons_across_midnight_without_implicit_return() -> None:
     assert trips(outcome, 9) == [("friend", "campus")]
 
 
+def test_a_journey_after_midnight_is_read_in_the_next_day_timetable() -> None:
+    """A party ending at 23:30, the next train at 00:10: the journey back is that train, not
+    an impossible connection (the timetable of the next day is read too)."""
+    party = Commitment("party", "Soiree", at(8, 21), at(8, 23, 30), CommitmentKind.OTHER, CAMPUS)
+    stay = DeclaredStay(FRIEND, at(8, 18), at(9, 20), ref="weekend")
+    outcome = run_planning(
+        data(commitments=[party], stays=[stay]), Timetable([at(8, 19), at(9, 0, 10)])
+    )
+    check(outcome)
+    (back,) = [b for b in outcome.travel if b.origin == CAMPUS]
+    assert (back.destination, back.status, back.start) == (
+        FRIEND,
+        TravelStatus.ROUTED,
+        at(9, 0, 10),
+    )
+
+
 def test_explicit_planned_location_between_classes_is_an_intermediate_return() -> None:
     """C19: an intermediate return only when the user asks (planned location)."""
     stay = DeclaredStay(HOME, at(8, 11), at(8, 15))
@@ -185,6 +202,26 @@ def test_explicit_planned_location_between_classes_is_an_intermediate_return() -
         ("campus", "home"),
         ("home", "campus"),
     ]
+
+
+def test_leaving_a_class_early_for_a_planned_location_before_an_activity_is_not_free() -> None:
+    """With a class tolerance, the way back to a planned location then to an activity leaves
+    when the class ends: leaving early is not taken when nothing needs it."""
+    stay = DeclaredStay(HOME, at(8, 11), at(8, 15))
+    swim = ActivityRequest("x", "Natation", timedelta(minutes=60), at(8, 15), at(8, 17), place=CLUB)
+    outcome = run_planning(
+        data(
+            commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
+            stays=[stay],
+            activities=[swim],
+            class_tolerance=timedelta(minutes=10),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    (back,) = [b for b in outcome.travel if b.origin == CAMPUS and b.start.day == 8]
+    assert (back.destination, back.start) == (HOME, at(8, 10))
+    assert [(p.activity_id, p.start) for p in outcome.activities] == [("x", at(8, 15))]
 
 
 def test_study_between_classes_happens_where_the_user_is() -> None:
@@ -617,6 +654,41 @@ def test_planned_slot_made_infeasible_by_the_itinerary_is_proposed_not_moved() -
     assert outcome.status is OutcomeStatus.PENDING_APPROVAL
 
 
+def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() -> None:
+    """Review F3: a session reachable only from the planned activity before it (5 minutes
+    away), not from the class (170 minutes): both stay where they are, nothing proposed."""
+    routing = FakeRouting({frozenset({"campus", "friend"}): 170, frozenset({"club", "friend"}): 5})
+    club = ActivityRequest(
+        "a",
+        "Club",
+        timedelta(minutes=60),
+        at(8, 10),
+        at(8, 18),
+        place=CLUB,
+        previous_start=at(8, 11),
+    )
+    friend = ActivityRequest(
+        "b",
+        "Ami",
+        timedelta(minutes=45),
+        at(8, 10),
+        at(8, 18),
+        place=FRIEND,
+        previous_start=at(8, 12, 45),
+    )
+    outcome = run_planning(
+        data(commitments=[lecture(8, 8, 10), lecture(8, 18, 20)], activities=[club, friend]),
+        routing,
+    )
+    check(outcome)
+    assert outcome.pending == []
+    assert [(p.activity_id, p.start) for p in outcome.activities] == [
+        ("a", at(8, 11)),
+        ("b", at(8, 12, 45)),
+    ]
+    assert outcome.status is OutcomeStatus.COMPLETE
+
+
 def test_the_study_avoids_the_journeys_published_for_a_session_waiting_for_approval() -> None:
     """D2 (replay bench, ``perturbation`` s8 and s9 at 30 s): the session planned at the club at
     16:30 can no longer reach the 18:00 class (80 min); its alternative can only come before it
@@ -691,6 +763,28 @@ def test_pinned_block_displaced_by_a_new_class_is_proposed() -> None:
     (move,) = outcome.pending
     assert move.task_id == "a" and move.to_start is not None
     assert outcome.result is not None and outcome.result.blocks == []
+
+
+def test_a_pinned_block_on_the_journey_on_time_is_proposed_even_with_a_class_tolerance() -> None:
+    """Review F4: a block of today ending at 9:25 overlaps the 9:20 train to the 10:00 class;
+    the class tolerance would allow the 9:25 train, but arriving late is not decided for a
+    block: the block is proposed elsewhere and the 9:20 train kept."""
+    block = PlannedBlock("a", "maths", at(7, 8, 30), at(7, 9, 25))
+    outcome = run_planning(
+        data(
+            commitments=[lecture(7, 10, 12)],
+            demands=[StudyDemand("a", "maths", 60, at(10, 23, 59))],
+            pinned_blocks=[block],
+            class_tolerance=timedelta(minutes=10),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    (move,) = outcome.pending
+    assert (move.reason, move.start) == ("same_day", at(7, 8, 30))
+    assert outcome.kept_blocks == []
+    (trip,) = [b for b in outcome.travel if b.destination == CAMPUS]
+    assert (trip.start, trip.end) == (at(7, 9, 20), at(7, 10))
 
 
 def test_residence_changes_after_the_last_class_of_the_change_day() -> None:

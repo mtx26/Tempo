@@ -3,8 +3,10 @@ invariants of the open circuit, with a hand-made network (constant journey durat
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from tempo.scheduler.model import (
     Chain,
@@ -62,11 +64,11 @@ class Network:
         (_, origin), ((begin, _), destination) = self.fixed_nodes[gap], self.fixed_nodes[gap + 1]
         return [self._trip(origin, destination, begin)]
 
-    def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
+    def arrive(self, gap: int, activity: int, start: datetime) -> Sequence[Passage]:
         (_, end), origin = self.fixed_nodes[gap]
         passage = self._trip(origin, self.places[activity], start)
         departure = passage.spans[0].start if passage.spans else start
-        return passage if utc(departure) >= utc(end) else None
+        return [passage] if utc(departure) >= utc(end) else []
 
     def leave(self, activity: int, start: datetime, gap: int) -> Sequence[Passage]:
         if gap + 1 == len(self.fixed_nodes):
@@ -281,3 +283,56 @@ def test_placing_dominates_every_preference_with_a_network() -> None:
     assert [
         a.activity_id for a in solve(with_network, time_limit_seconds=5, workers=1).activities
     ] == ["task"]
+
+
+@pytest.mark.parametrize(("minutes", "placed"), [(47, False), (49, True)])
+def test_placement_dominates_by_the_smallest_difference_of_placement_costs(
+    minutes: int, placed: bool
+) -> None:
+    """Decision T4 (review F2): an activity without deadline, priority 1, placed only with the
+    8 minutes of class tolerance of the late train (8 x 6 x 1 250 = 60 000). Unplaced, 47
+    minutes cost 58 750, 49 cost 61 250: 1 250 apart from the tolerance, whatever the 40 000 of
+    the activity hours (a preference) say."""
+    work = activity("a", minutes, at(7, 15), at(9, 20), priority=1, deadline=False)
+    result = solve(
+        problem(
+            _tolerance_network([work]),
+            [work],
+            busy=[Interval(at(10), at(12))],
+            activity_hours=(time(9, 0), time(22, 0)),
+        ),
+        time_limit_seconds=10,
+        workers=1,
+    )
+    ((_, _, passage), _) = result.passages
+    assert ([a.activity_id for a in result.activities] == ["a"]) is placed
+    assert passage.late == (timedelta(minutes=8) if placed else timedelta(0))
+
+
+def test_no_preference_buys_class_tolerance_for_a_better_slot() -> None:
+    """Review F2: both sessions fit the morning only with the 8 minutes of class tolerance
+    (60 000); without it, ``a`` stays unplaced (58 750) and ``b`` goes to the evening, out of
+    the activity hours (preferences only): 1 250 less in placement, so that plan, whatever the
+    preferences."""
+    first = activity("a", 47, at(7, 15), at(9, 20), priority=1, deadline=False)
+    second = activity(
+        "b",
+        30,
+        at(7, 15),
+        at(22, 45),
+        priority=3,
+        allowed=(Interval(at(7, 15), at(9, 15)), Interval(at(22, 15), at(22, 45))),
+    )
+    result = solve(
+        problem(
+            _tolerance_network([first, second]),
+            [first, second],
+            busy=[Interval(at(10), at(12))],
+            activity_hours=(time(7, 0), time(22, 0)),
+        ),
+        time_limit_seconds=10,
+        workers=1,
+    )
+    ((_, _, passage), _) = result.passages
+    assert {a.activity_id: a.start for a in result.activities} == {"b": at(22, 15)}
+    assert passage.late == timedelta(0)

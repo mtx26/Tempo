@@ -228,9 +228,9 @@ class _Day:
                     best = (key, moved)
         return best
 
-    def latest(self, deadline: datetime) -> Journey | None:
+    def latest(self, deadline: datetime) -> Ranked | None:
         """``TravelProfile.reserve(deadline)``: the latest departure arriving by ``deadline``,
-        within the door-to-door limit."""
+        within the door-to-door limit, with its ranking key."""
         deadline = utc(deadline)
         low = deadline - self.profile.max_journey
         best = self._direct((low, deadline, low, deadline), late=True)
@@ -246,10 +246,10 @@ class _Day:
             if best is None or (missed, *order) < best[0]:
                 best = ((missed, *order), journey)
             break
-        return None if best is None else best[1]
+        return best
 
-    def earliest(self, after: datetime, until: datetime) -> Journey | None:
-        """The earliest arrival by ``until`` leaving from ``after``."""
+    def earliest(self, after: datetime, until: datetime) -> Ranked | None:
+        """The earliest arrival by ``until`` leaving from ``after``, with its ranking key."""
         after, until = utc(after), utc(until)
         best = self._direct((after, until, after, until), late=False)
         for missed, level in self.levels.items():
@@ -264,7 +264,7 @@ class _Day:
             if best is None or (missed, *order) < best[0]:
                 best = ((missed, *order), journey)
             break
-        return None if best is None else best[1]
+        return best
 
 
 class Tables:
@@ -345,11 +345,24 @@ class Tables:
             return utc(self.data.now).astimezone(self.data.timezone).date()
         return utc(instant).astimezone(self.data.timezone).date()
 
+    def _tables(
+        self, origin: Place, destination: Place, first: datetime, last: datetime
+    ) -> list[_Day | None]:
+        """The tables of the departures from ``first`` to ``last``: one day, or two across
+        midnight."""
+        day = self._day_of(origin, first)
+        days = (self._day_of(origin, last) - day).days
+        return [
+            self.day(origin, destination, day + timedelta(days=n)) for n in range(min(days, 1) + 1)
+        ]
+
     def latest(self, origin: Place, destination: Place, deadline: datetime) -> Journey | None:
         key = (origin.id, destination.id, deadline)
         if key not in self.found:
-            table = self.day(origin, destination, self._day_of(origin, deadline - MINUTE))
-            self.found[key] = None if table is None else table.latest(deadline)
+            tables = self._tables(
+                origin, destination, deadline - self.routing.max_journey, deadline - MINUTE
+            )
+            self.found[key] = _best(t.latest(deadline) for t in tables if t is not None)
         return self.found[key]
 
     def earliest(
@@ -357,14 +370,22 @@ class Tables:
     ) -> Journey | None:
         key = (origin.id, destination.id, after, until)
         if key not in self.found:
-            table = self.day(origin, destination, self._day_of(origin, after))
-            self.found[key] = None if table is None else table.earliest(after, until)
+            tables = self._tables(origin, destination, after, until)
+            self.found[key] = _best(t.earliest(after, until) for t in tables if t is not None)
         return self.found[key]
 
-    def unavailable(self, origin: Place, destination: Place, instant: datetime) -> bool:
-        """Whether a lookup at ``instant`` found no table because MOTIS is unavailable."""
-        key = (origin.id, destination.id, self._day_of(origin, instant))
-        return key in self.days and self.days[key] is None
+    def unavailable(
+        self, origin: Place, destination: Place, first: datetime, last: datetime
+    ) -> bool:
+        """Whether a lookup of the departures from ``first`` to ``last`` found no table because
+        MOTIS is unavailable."""
+        return any(t is None for t in self._tables(origin, destination, first, last))
+
+    def stored(self, origin: Place, destination: Place, journey: Journey) -> bool:
+        """Whether ``journey`` comes from a stored profile, not from a search of this
+        calculation."""
+        table = self.days.get((origin.id, destination.id, self._day_of(origin, journey.departure)))
+        return table is None or table.stored
 
     def trips(
         self,
@@ -372,10 +393,9 @@ class Tables:
         destination: Place,
         query: TripQuery,
         rank: Callable[[Journey], Any] | None,
-    ) -> tuple[TripResult, bool] | None:
+    ) -> TripResult | None:
         """The journeys of ``query`` in the tables of the days its departures span (one, or
-        two across midnight), ranked as ``find_trips`` ranks them, and whether they all come
-        from stored profiles. None: a table is missing."""
+        two across midnight), ranked as ``find_trips`` ranks them. None: a table is missing."""
         d1, d2, _, _ = query.bounds(self.routing.max_journey)
         first, last = self._day_of(origin, d1), self._day_of(origin, d2)
         days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
@@ -386,7 +406,13 @@ class Tables:
         profile = TravelProfile(
             origin.coordinates, destination.coordinates, answers, self.routing.max_journey
         )
-        return profile.trips(query, rank=rank), all(t is not None and t.stored for t in tables)
+        return profile.trips(query, rank=rank)
+
+
+def _best(found: Iterable[Ranked | None]) -> Journey | None:
+    """The best-ranked of the journeys found in each table."""
+    ranked = [r for r in found if r is not None]
+    return min(ranked, key=lambda r: r[0])[1] if ranked else None
 
 
 def _key(block: TravelBlock) -> LegKey:
@@ -451,7 +477,9 @@ class _Legs:
         if not_before is not None and utc(not_before) >= utc(deadline):
             return block(not_before, target.start, TravelStatus.IMPOSSIBLE)
         journey = self.tables.latest(origin, place, deadline)
-        if journey is None and self.tables.unavailable(origin, place, deadline - MINUTE):
+        if journey is None and self.tables.unavailable(
+            origin, place, deadline - self.tables.routing.max_journey, deadline - MINUTE
+        ):
             return block(gap_start, target.start, TravelStatus.UNKNOWN)
         if journey is None or (not_before is not None and journey.departure < utc(not_before)):
             return block(gap_start, target.start, TravelStatus.IMPOSSIBLE)
@@ -483,7 +511,7 @@ class _Legs:
             if journey is not None:
                 start, end, status = journey.departure, journey.arrival, TravelStatus.ROUTED
             else:
-                if self.tables.unavailable(origin, where, start):
+                if self.tables.unavailable(origin, where, start, by):
                     status = TravelStatus.UNKNOWN
                 end = min(by, last.end + max_journey, key=utc)
         return TravelBlock(
@@ -641,8 +669,7 @@ class _Legs:
             block.origin, block.destination, avoid=avoid, preferences=preferences, **query
         )
         found = self.tables.trips(block.origin, block.destination, search, rank)
-        stored = found is None or found[1]
-        journeys = [] if found is None else found[0].journeys
+        journeys = [] if found is None else found.journeys
         if tolerant:  # later on the way there, earlier on the way back: in the model's time
             free = next(
                 (
@@ -669,7 +696,7 @@ class _Legs:
             block,
             alternatives=tuple(j for j in journeys if j != journey)[:JOURNEY_ALTERNATIVES],
         )
-        if self.tables.down and stored:
+        if self.tables.down and self.tables.stored(block.origin, block.destination, journey):
             plan.issues.append(
                 Issue(
                     "routing_unavailable",
@@ -844,39 +871,60 @@ class _Network:
             found.append(Passage.of(legs, late=late))
         return found
 
-    def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
+    def arrive(self, gap: int, activity: int, start: datetime) -> Sequence[Passage]:
         event = self._event(activity, start)
         if event is None:
-            return None
+            return []
         gap = self._skip(activity, gap - 1, -1) + 1
         if gap == 0:
             origin, after = first_origin(self.data, start, _base(self.data, start))
             if origin is None:
-                return None
+                return []
             legs = self._reach(activity, origin, event, after)
-            return None if legs is None else Passage.of(legs)
+            return [] if legs is None else [Passage.of(legs)]
         node = self.fixed_nodes[gap - 1]
         if utc(start) < utc(node.official.end):
-            return None
+            return []
         if node.place is None:  # unknown place: no journey, « point de départ inconnu »
-            return Passage()
+            return [Passage()]
         stop = leaving(self.data, node.attended, start)
         if stop is None:
             legs = self._reach(activity, node.place, event, node.attended.end, node.official.ref)
             if legs is None:
-                return None
-            early = (
-                max(timedelta(0), utc(node.official.end) - utc(legs[0].start))
-                if legs
-                else timedelta(0)
-            )
-            return Passage.of(legs, early=early)
-        back = self._back(activity, node.attended, stop)
+                return []
+            return [Passage.of(legs, early=self._early(node, legs))]
         origin = _base(self.data, start)
-        if back is None or origin is None:
-            return None
-        out = self._reach(activity, origin, event, stop[1])
-        return None if out is None else Passage.of(back + out)
+        out = None if origin is None else self._reach(activity, origin, event, stop[1])
+        if out is None:
+            return []
+        return [
+            Passage.of(back + out, early=early)
+            for back, early in self._out_of(activity, node, stop)
+        ]
+
+    @staticmethod
+    def _early(node: _Node, legs: list[TravelBlock]) -> timedelta:
+        """The class tolerance a way leaving ``node`` uses: its departure before the end."""
+        return (
+            max(timedelta(0), utc(node.official.end) - utc(legs[0].start)) if legs else timedelta(0)
+        )
+
+    def _out_of(
+        self, activity: int, node: _Node, stop: tuple[Place | None, datetime | None, str]
+    ) -> list[tuple[list[TravelBlock], timedelta]]:
+        """The ways back from a fixed node to its stop: on time, and early within the class
+        tolerance when that leaves earlier (the tolerance used)."""
+        found: list[tuple[list[TravelBlock], timedelta]] = []
+        early_end = utc(node.attended.end) != utc(node.official.end)
+        for left in [node.official, *([node.attended] if early_end else [])]:
+            back = self._back(activity, left, stop)
+            if back is None:
+                continue
+            early = self._early(node, back)
+            if left is node.attended and not early:
+                continue  # the same journey as on time
+            found.append((back, early))
+        return found
 
     def leave(self, activity: int, start: datetime, gap: int) -> Sequence[Passage]:
         event = self._event(activity, start)
@@ -1036,6 +1084,8 @@ class _Circuit:
     items: list[Commitment]
     """The commitments, and the sessions waiting for approval at their current slot."""
     outings: Outings
+    official: Outings
+    """The same chain on time (without the class tolerance)."""
     network: _Network
     waiting: set[str]
 
@@ -1078,7 +1128,7 @@ def _circuit(
     ] + [*outings.uncertain, *data.reserved]
     ways = _gap_ways(nodes, official, outings)
     network = _Network(data, legs, nodes, requests, ways, avoid)
-    return _Circuit(items, outings, network, waiting)
+    return _Circuit(items, outings, official, network, waiting)
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -1114,9 +1164,10 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         ]
         circuit = _circuit(data, legs, fixed + pending, requests, chain, waiting)
     items, outings, network = circuit.items, circuit.outings, circuit.network
-    journeys = [b for b in outings.travel if utc(b.end) > utc(b.start)]
+    journeys = [b for b in circuit.official.travel if utc(b.end) > utc(b.start)]
     held = outings.uncertain + list(data.reserved)
-    # The same pinned blocks as ``run_planning`` (an unknown way back is not yet decided).
+    # The same pinned blocks as ``run_planning``, against the chain on time (the class
+    # tolerance is the model's decision; an unknown way back is not yet decided).
     kept_blocks, displaced_blocks = _pinned_blocks(
         data,
         [Interval(c.start, c.end) for c in items]
@@ -1285,11 +1336,12 @@ def _excluded(activity: FlexibleActivity, slot: Interval) -> FlexibleActivity:
 
 def _moves(circuit: _Circuit, requests: list[ActivityRequest], displaced: set[str]) -> set[str]:
     """Activities whose planned slot is free but can no longer be reached or left in time, by
-    the travel tables, between its fixed neighbours: proposed (reason ``itinerary``)."""
+    the travel tables, from its fixed neighbours or the planned activities around it in its
+    gap: proposed (reason ``itinerary``)."""
     network = circuit.network
     busy = circuit.busy(network.data)
-    found: set[str] = set()
     nodes = network.fixed_nodes
+    planned: dict[int, tuple[Interval, int]] = {}
     for index, request in enumerate(requests):
         start = request.previous_start
         if (
@@ -1305,9 +1357,21 @@ def _moves(circuit: _Circuit, requests: list[ActivityRequest], displaced: set[st
         gap = sum(1 for n in nodes if utc(n.official.end) <= utc(start))
         if gap < len(nodes) and utc(slot.end) > utc(nodes[gap].official.start):
             continue
-        if network.arrive(gap, index, start) is None or not network.leave(index, start, gap):
-            found.add(request.activity_id)
-    return found
+        planned[index] = (slot, gap)
+
+    def linked(before: int, after: int) -> bool:
+        (left, gap), (slot, other) = planned[before], planned[after]
+        if gap != other or utc(left.end) > utc(slot.start):
+            return False
+        way = network.link(before, after, slot.start)
+        return way is not None and all(utc(s.start) >= utc(left.end) for s in way.spans[:1])
+
+    return {
+        requests[index].activity_id
+        for index, (slot, gap) in planned.items()
+        if not (network.arrive(gap, index, slot.start) or any(linked(j, index) for j in planned))
+        or not (network.leave(index, slot.start, gap) or any(linked(index, j) for j in planned))
+    }
 
 
 def _faulty(
