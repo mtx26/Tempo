@@ -69,19 +69,16 @@ async def test_get_events_mapping(
     assert fetched[0][2]["start"] == "2026-11-23T00:00:00+01:00"
 
 
-async def test_get_events_chunked(
+async def test_get_events_long_range_in_one_request(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
-    """Ranges longer than 62 days are split into backend-sized chunks."""
+    """The backend accepts any range: a long one is one request."""
     aioclient_mock.mock_calls.clear()
     await _get_events(hass, datetime(2026, 9, 1, tzinfo=TZ), datetime(2027, 1, 1, tzinfo=TZ))
     fetched = calls(aioclient_mock, "POST", "/v1/operations/get_schedule")
-    assert len(fetched) == 2
-    first_start = datetime.fromisoformat(fetched[0][2]["start"])
-    first_end = datetime.fromisoformat(fetched[0][2]["end"])
-    second_start = datetime.fromisoformat(fetched[1][2]["start"])
-    assert (first_end - first_start).days == 62
-    assert second_start == first_end
+    assert len(fetched) == 1
+    assert datetime.fromisoformat(fetched[0][2]["start"]) == datetime(2026, 9, 1, tzinfo=TZ)
+    assert datetime.fromisoformat(fetched[0][2]["end"]) == datetime(2027, 1, 1, tzinfo=TZ)
 
 
 async def test_get_events_error(

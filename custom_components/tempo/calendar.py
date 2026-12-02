@@ -139,7 +139,7 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
     ) -> list[CalendarEvent]:
         """Return events in the requested range, fetched from the backend."""
         try:
-            items = await self.coordinator.async_fetch_schedule(start_date, end_date)
+            items = await self.coordinator.client.schedule(start_date, end_date)
         except TempoError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

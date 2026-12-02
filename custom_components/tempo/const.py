@@ -27,8 +27,6 @@ final answer still fit: the user hears the real outcome, never a client timeout.
 # Coordinator schedule window around "now".
 SCHEDULE_PAST: Final = timedelta(days=1)
 SCHEDULE_FUTURE: Final = timedelta(days=14)
-# Backend refuses /v1/schedule ranges longer than this.
-MAX_SCHEDULE_RANGE: Final = timedelta(days=62)
 
 # Position push throttling.
 LOCATION_MIN_INTERVAL: Final = timedelta(seconds=60)

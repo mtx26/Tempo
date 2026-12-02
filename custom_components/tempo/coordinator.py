@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -19,7 +19,6 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
-    MAX_SCHEDULE_RANGE,
     SCHEDULE_FUTURE,
     SCHEDULE_PAST,
 )
@@ -126,18 +125,3 @@ class TempoCoordinator(DataUpdateCoordinator[TempoData]):
             settings=dict(settings or {}),
             places=list(places or []),
         )
-
-    async def async_fetch_schedule(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
-        """Fetch an arbitrary range, split in chunks accepted by the backend."""
-        items: dict[str, dict[str, Any]] = {}
-        order: list[str] = []
-        cursor = start
-        while cursor < end:
-            chunk_end = min(cursor + MAX_SCHEDULE_RANGE, end)
-            for item in await self.client.schedule(cursor, chunk_end):
-                key = str(item.get("id"))
-                if key not in items:
-                    order.append(key)
-                items[key] = item
-            cursor = chunk_end
-        return [items[key] for key in order]
