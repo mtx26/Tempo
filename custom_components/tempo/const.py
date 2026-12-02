@@ -46,7 +46,6 @@ DEPARTURE_STATUSES: Final = [
 PLAN_STATUSES: Final = [
     "complete",
     "partial",
-    "pending_approval",
     "no_solution",
     "invalid",
     "none",
