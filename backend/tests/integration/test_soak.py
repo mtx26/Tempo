@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import tempo.worker.__main__ as worker
 from tempo.assistant.catalog import OpContext, run_operation
+from tempo.const import WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
     AvailabilityRow,
@@ -263,4 +264,5 @@ def test_worker_week_of_autonomous_operation(
     durations.sort()
     p95 = durations[int(len(durations) * 0.95)]
     print(f"\nsoak: {len(durations)} ticks, p95 {p95:.2f}s, max {durations[-1]:.2f}s")
-    assert durations[-1] < 15  # one tick never blocks the worker for long
+    # A tick is bounded by the worker solver budget (a second resolution may use what is left).
+    assert durations[-1] < 2 * WORKER_SOLVER_SECONDS
