@@ -231,9 +231,6 @@ MAX_TOOL_RESULT_CHARS = 30_000
 MAX_NOTES_CHARS = 10_000
 """Notes of an activity or a task (a column without length): longer is refused in the
 conversation and cut in imported content. Other texts are bounded by their column."""
-AUTH_MAX_FAILURES = 10
-AUTH_FAILURE_WINDOW = timedelta(minutes=1)
-AUTH_LOCKOUT = timedelta(minutes=5)
 CALENDAR_PAST = timedelta(days=14)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
 DOCKER_SECRETS_DIR = Path("/run/secrets")

@@ -245,8 +245,7 @@ Toute la configuration passe par des secrets Docker (`/run/secrets/<nom>`) ou de
 |---|---|---|
 | `tempo_api_token` (secret) | api | Jeton de service saisi dans Home Assistant : `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
 | `tempo_calendar_token` (secret) | api | Jeton du flux iCalendar en lecture seule `/calendar/<jeton>.ics` (agenda du téléphone) ; distinct de `tempo_api_token`. Sans lui, pas de flux. |
-| `tempo_api_token_previous` (secret, temporaire) | api | Ancien jeton accepté pendant une rotation. |
-| `tempo_database_url` (secret) | api, worker | `postgresql+psycopg://tempo_app:<mdp>@postgres:5432/tempo`. |
+| `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<rôle>:<mdp>@postgres:5432/tempo`, un seul rôle propriétaire du schéma ; la pile Swarm y monte le secret `tempo_owner_database_url`. |
 | `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (`gemini-3.5-flash-lite` par défaut, remplaçable depuis Home Assistant : réglages de l'intégration), `TEMPO_VERTEX_REGION` (`global` par défaut) | api, worker | LLM facultatif (assistant conversationnel et e-mails du coach) : Gemini sur Google Cloud Vertex AI. Projet Google Cloud (API Vertex AI / Agent Platform activée) et clé JSON d'un compte de service ayant le rôle Vertex AI User ; le modèle doit être accessible au projet. Sans projet ou sans clé : mode déterministe. Chaque appel journalise une ligne `llm usage` (usage, modèle, latence, jetons d'entrée dont servis par le cache implicite, de sortie, de réflexion), jamais le contenu. |
 | `TEMPO_MOTIS_URL` | api, worker | `http://routing:8080`. |
 | `TEMPO_RT_RELAY_URL` | api | URL interne facultative du relais pour les diagnostics, `http://tempo-rt-relay:8090` dans les piles fournies. |
@@ -278,31 +277,35 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
 `deploy/stack.yml` est autonome : images GHCR, aucun fichier du dépôt à monter.
 
 1. **Images** (CI `.github/workflows/ci.yml`) : tests à chaque push et pull request ; si ils
-   passent, publication automatique sur GHCR de `ghcr.io/mtx26/tempo-backend`,
-   `tempo-routing` (MOTIS v2.11.4 + `routing/config/belgium.yml`) et `tempo-postgres`
-   (postgres 16 + rôles et scripts de sauvegarde) : `latest` et `sha-<court>` à chaque push
-   sur `main`, `X.Y.Z` pour une étiquette `vX.Y.Z` (version à figer dans `TEMPO_VERSION`).
-   Images publiques : aucun registre à déclarer dans Portainer.
+   passent, publication automatique sur GHCR de `ghcr.io/mtx26/tempo-backend` et
+   `tempo-routing` (MOTIS v2.11.4 + `routing/config/belgium.yml`) : `latest` et `sha-<court>`
+   à chaque push sur `main`, `X.Y.Z` pour une étiquette `vX.Y.Z` (version à figer dans
+   `TEMPO_VERSION`). PostgreSQL et sa sauvegarde utilisent l'image officielle
+   `postgres:16.16-alpine3.24`, version exacte testée, épinglée aussi par empreinte dans la pile. Images publiques : aucun registre
+   à déclarer dans Portainer.
 2. **Serveur** : MOTIS et la mise à jour des données tournent sur le nœud manager (volume
    local partagé) ; prévoir ~8 Go de RAM libres (MOTIS : 6 Go max).
 3. **Accès de Home Assistant** : Home Assistant tourne en conteneur avec le réseau `host` ;
    `api` publie donc un seul port sur le nœud, `TEMPO_API_PORT` (défaut `18000`, mode `host`).
-   L'intégration utilise `http://<IP du serveur>:18000` ; jeton obligatoire, tentatives
-   limitées. Ne pas ouvrir ce port sur Internet (box/pare-feu).
-4. **Secrets** : `python deploy/make_swarm_secrets.py` écrit les 10 fichiers dans
-   `deploy/secrets/swarm/` (ignoré par git ; mots de passe, URL de base et jetons générés une
+   L'intégration utilise `http://<IP du serveur>:18000` ; jeton obligatoire. Ne pas ouvrir
+   ce port sur Internet (box/pare-feu) : aucune limite d'essais côté Tempo.
+4. **Secrets** : `python deploy/make_swarm_secrets.py` écrit les 8 fichiers dans
+   `deploy/secrets/swarm/` (ignoré par git ; mot de passe, URL de base et jetons générés une
    fois, clés validées recopiées), puis `sh deploy/push_secrets.sh <hôte ssh>` les crée sur le
    serveur par l'entrée standard de SSH (aucune valeur affichée ; secrets existants gardés) :
-   `tempo_owner_db_password`, `tempo_app_db_password`, `tempo_owner_database_url`,
-   `tempo_database_url`, `tempo_api_token`, `tempo_calendar_token`, `tempo_ics_url`,
-   `tempo_bmc_partner_key`, `tempo_gcp_credentials`, `tempo_training_imap_password`.
+   `tempo_owner_db_password`, `tempo_owner_database_url`, `tempo_api_token`,
+   `tempo_calendar_token`, `tempo_ics_url`, `tempo_bmc_partner_key`, `tempo_gcp_credentials`,
+   `tempo_training_imap_password`. Un seul rôle PostgreSQL, `tempo_owner`, propriétaire du
+   schéma : `migrate`, `api` et `worker` reçoivent `tempo_owner_database_url` sous le nom
+   `tempo_database_url`. Ce rôle est superutilisateur dans l'image officielle (choix assumé,
+   décision 13 : usage personnel, base jamais publiée).
 5. **Pile** : *Stacks > Add stack*, nom `tempo`, *Web editor* = contenu de `deploy/stack.yml`,
    *Environment variables* (valeurs dans `deploy/.env`, ignoré par git) : `TEMPO_VERSION`
    (`0.1.0`), `TEMPO_VERTEX_PROJECT_ID`, `TEMPO_TRAINING_IMAP_HOST`, `TEMPO_TRAINING_IMAP_USER`,
    `TEMPO_TRAINING_ALLOWED_SENDER`, `TEMPO_TRAINING_AUTHSERV_ID` ; facultatif
    `TEMPO_REGISTRY` (défaut `ghcr.io/mtx26`), `TEMPO_API_PORT` (défaut `18000`). Une valeur manquante bloque
    le déploiement avec son nom. *Deploy the stack*.
-6. **Premier démarrage** : `migrate` crée le schéma et redonne les droits à `tempo_app` ;
+6. **Premier démarrage** : `migrate` crée le schéma ;
    `routing-update` télécharge les GTFS et OSM (~1 Go), puis `routing` importe le graphe
    (~4 min ; santé « starting » jusque-là). Vérifier : `tempo_api` sain, `tempo_rt-relay`
    `/health` sans `last_error`.
@@ -341,8 +344,22 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `https://<hôte>/calendar/<tempo_calendar_token>.ics` (*Réglages > Calendrier > Comptes >
    Ajouter un compte > Autre > Ajouter un calendrier avec abonnement*). L'URL est le secret :
    la régénérer = nouveau secret et nouvel abonnement.
-10. **Rotation du jeton** : nouveau secret déployé comme `tempo_api_token`, l'ancien en
-   `tempo_api_token_previous`, mettre à jour Home Assistant, retirer l'ancien.
+10. **Changer de jeton d'API** : un seul jeton est accepté. Créer le nouveau secret, le monter
+   comme `tempo_api_token` dans `api` (*Update the stack*), puis le saisir dans Home Assistant
+   (réauthentification) ; l'ancien cesse aussitôt de fonctionner.
+11. **Passage d'une pile à deux rôles** (image `tempo-postgres`, rôle applicatif `tempo_app`) :
+   faire une sauvegarde, puis *Update the stack* avec le nouveau `deploy/stack.yml` et la
+   nouvelle `TEMPO_VERSION`. Rien d'autre n'est requis : le volume `pgdata` est repris tel quel
+   par `postgres:16.16-alpine3.24` (base de l'ancienne image, même PostgreSQL 16 et même bibliothèque
+   C, donc mêmes collations), aucune migration ne touche aux données, et `migrate`, `api` et
+   `worker` se connectent avec le rôle propriétaire par le secret existant
+   `tempo_owner_database_url`. Après vérification (`tempo_api` sain, sauvegarde du jour
+   « backup ok »), les secrets `tempo_app_db_password` et `tempo_database_url` ne servent plus
+   (`docker secret rm tempo_app_db_password tempo_database_url`) ; le rôle `tempo_app` peut
+   rester, inutilisé, ou être supprimé :
+   `docker exec -i <conteneur postgres> psql -U tempo_owner -d tempo -c 'REASSIGN OWNED BY tempo_app TO tempo_owner' -c 'DROP OWNED BY tempo_app' -c 'DROP ROLE tempo_app'`
+   (le rôle ne possède aucun objet : seules ses permissions disparaissent). Tant que ce nettoyage
+   n'est pas fait, l'ancienne pile reste utilisable pour un retour arrière.
 
 Exploitation :
 - Santé du relais GTFS-RT : `GET /health` rapporte par flux son état, la validation
@@ -366,17 +383,17 @@ Exploitation :
 - Santé : health checks `api` et `rt-relay` ; table `job_run` (exposée par `get_sources_status`
   et les capteurs HA).
 - Sauvegarde quotidienne (14 jours) dans le volume `backups` ; la copier hors du nœud.
-  Exercice mensuel : `docker exec <tâche backup> sh /scripts/restore_drill.sh` (restaure le
+  Exercice mensuel, depuis une copie du dépôt sur le nœud de la tâche `backup` :
+  `docker exec -i <conteneur backup> sh -s < deploy/backup/restore_drill.sh` (restaure le
   dernier dump dans une base temporaire, compare les comptes, la supprime).
 - La rétention automatique conserve les notifications lues 90 j, les propositions décidées
   180 j, les plans remplacés et les séances d'étude terminées 30 j (le travail
   enregistré reste) et les conversations 7 j. Les activités ne sont jamais purgées
   (historique). Les brouillons de
-  conversation sont purgés 7 j après expiration. Seul le rôle propriétaire purge `audit_entry`.
+  conversation sont purgés 7 j après expiration. Aucune purge automatique de `audit_entry`.
 - Les purges de rétention et de conversation reprennent indépendamment après un échec.
   Le dernier succès est enregistré avec chaque purge dans `app_setting`.
-- Une seule réplique pour `api` (limiteurs d'échecs en mémoire : API et flux `/calendar/`),
-  `worker` et `rt-relay`.
+- Une seule réplique pour `api`, `worker` et `rt-relay`.
 
 ## Licences des données
 

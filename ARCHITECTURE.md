@@ -170,7 +170,7 @@ supplémentaire.
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle) et exceptions. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -1476,7 +1476,7 @@ flowchart TD
  subgraph SW[Docker Swarm sur serveur Debian]
  API[tempo-api]
  W[tempo-worker]
- DB[(tempo-postgres)]
+ DB[(postgres)]
  M[tempo-routing / MOTIS]
  RT[tempo-rt-relay]
  UP[tempo-routing-update]
@@ -1503,12 +1503,17 @@ flowchart TD
   l'appelle à `http://<IP du serveur>:18000` ; ce port n'est pas ouvert sur Internet. Un tunnel
   Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
   la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
-- Sécurité : jeton de service fort (≥ 16 caractères distincts), rotation avec un jeton précédent,
-  comparaison à temps constant, blocage après 10 échecs/60 s (429) par un limiteur propre à
-  l'API et un autre propre au flux `/calendar/`, `/health` seul public sans jeton,
+- Sécurité : un jeton d'API aléatoire et un jeton distinct pour le flux `/calendar/<jeton>.ics`
+  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`deploy/make_*_secrets.py`)
+  et comparés à temps constant (`hmac.compare_digest`) ; la protection contre les essais repose
+  sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
+  `/health` seul public sans jeton,
   OpenAPI désactivé côté HTTP ; secrets Docker (`/run/secrets`) ; images non root, système de
-  fichiers en lecture seule, dépendances épinglées ; deux rôles PostgreSQL (propriétaire DDL,
-  rôle applicatif DML, audit en ajout seul) ; logs sans jeton ni données personnelles.
+  fichiers en lecture seule, dépendances épinglées ; image officielle `postgres:16.16-alpine3.24` (version exacte testée) pour
+  la base et la sauvegarde, un seul rôle PostgreSQL propriétaire du schéma ; journalisation
+  standard (`logging.basicConfig`, `httpx2` limité aux avertissements car certaines URL sont
+  secrètes, pas de journal d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni
+  données personnelles.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
   sauvegarde ; versions de planning ; sauvegarde quotidienne + exercice de restauration ;
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
@@ -1553,7 +1558,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, rôles, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; `scripts/backup.sh` et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend`, `tempo-routing`, `tempo-postgres` publiées par la CI sur étiquette de version, aucun fichier du dépôt monté ; images construites et image PostgreSQL vérifiée localement : rôle `tempo_app` créé, sauvegarde produite). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation HACS (dépôt privé : installation manuelle). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation HACS (dépôt privé : installation manuelle). |
 
 Recette sur la pile complète (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels,
 worker actif) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
@@ -3079,6 +3084,46 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   911 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; après le retour aux 90 jours des
   préférences temporaires et le retrait de la borne de la fenêtre flexible, Ruff, mypy et
   tests ciblés (bornes, opérations, catalogue, décisions, worker : 154 réussis, 1 ignoré).
+
+### Décisions 12-13 : authentification et PostgreSQL (01/12/2026)
+
+- Décision 12 : un jeton d'API aléatoire et un jeton distinct pour `/calendar/<jeton>.ics`
+  (mauvais jeton : 404), comparés par `hmac.compare_digest` dans `api/app.py` et
+  `api/calendar_feed.py`. Supprimés : la rotation (`api_token_previous`, secret
+  `tempo_api_token_previous`), les contrôles de composition (32 caractères au moins, 16
+  distincts, pas d'espace), les limiteurs d'échecs (`api/auth.py`,
+  `AUTH_*`, réponses 429) et `proxy_headers=False`, qui ne servait qu'à l'adresse cliente des
+  limiteurs. Les essais sont arrêtés par le réseau (port non exposé, tunnel limité à
+  `/calendar/`) et les jetons viennent de `secrets.token_urlsafe(32)` ; un jeton faible saisi à
+  la main n'est plus refusé au démarrage. Une seule vérification reste (demande de
+  l'utilisateur) : jeton du calendrier différent du jeton d'API, car le lien du calendrier est
+  partagé et ne doit jamais ouvrir l'API (`Settings`, refus au démarrage). Intégration Home Assistant 0.7.2 : erreur « trop de
+  tentatives » retirée (un 429 deviendrait une erreur inattendue).
+- Décision 13 : image officielle `postgres:16.16-alpine3.24` (l'empreinte qui servait de base à
+  `tempo-postgres`) pour la base et la sauvegarde, un seul rôle, `tempo_owner`, propriétaire du
+  schéma. Supprimés : `deploy/postgres.Dockerfile`, `deploy/db/init-roles.sh`,
+  `python -m tempo.db grant-runtime`, le rôle `tempo_app` et ses deux secrets, l'audit en ajout
+  seul par privilèges (aucune purge automatique de `audit_entry`, comme avant), l'image
+  `tempo-postgres` de la CI. La boucle de `deploy/backup/backup.sh` est écrite dans la commande
+  du service `backup` : l'image officielle ne contient pas le script et la pile n'en monte
+  aucun (éditeur web de Portainer) ; même contrôle de l'archive, mêmes 14 jours, purge après
+  une sauvegarde réussie seulement. `restore_drill.sh` reste dans le dépôt et passe par l'entrée
+  standard de `docker exec`. `tempo.logs` garde `basicConfig` et le niveau d'avertissement de
+  `httpx2` (URL iCal secrète) ; le second réglage du niveau racine, redondant, est retiré.
+- Variante Alpine plutôt que `postgres:16` (Debian) : le répertoire de données de production a
+  été initialisé avec la bibliothèque C musl ; la glibc de la variante Debian trierait le texte
+  autrement et rendrait ses index incohérents.
+- Production : rien n'est déployé. Passage décrit au README (Déploiement Swarm, point 11) :
+  mise à jour de la pile seule, aucune migration, aucune donnée touchée.
+- Vérifié (`ssh home`, contrat Home Assistant avec l'intégration 0.7.2) : décision 12 seule,
+  895 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; avec la décision 13, 893 réussis (les
+  deux tests du rôle applicatif retirés), mêmes ignorés et échecs attendus ; Ruff, mypy strict
+  et contrats d'import propres ; intégration : 70 réussis, Ruff et mypy strict propres. Pile
+  rendue par `docker stack config`. La commande de sauvegarde rendue a tourné dans
+  `postgres:16.16-alpine3.24` (empreinte épinglée) contre une base jetable : archive écrite et relue,
+  dump de plus de 14 jours supprimé ; base absente : « BACKUP FAILED », archive précédente
+  gardée ; `restore_drill.sh` par `docker exec -i ... sh -s` : 6 tables identiques. Non
+  vérifié : le passage sur la production (non déployé).
 
 ## 13. Décisions techniques conservées
 

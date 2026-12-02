@@ -3,10 +3,8 @@
 The container port is published on the node (``TEMPO_API_PORT``, default 18000, host mode:
 ``deploy/stack.yml``); Home Assistant, on the host network, calls it there and the port is not
 opened to the Internet. An optional Cloudflare tunnel publishes only ``/calendar/`` (README.md).
-``server_header=False``; forwarded headers are not trusted (``proxy_headers=False``), so every
-request through the tunnel has the same client address: the feed has its own limiter of failed
-attempts (``api.calendar_feed``). Authentication: bearer token with rotation and a limiter of
-failed attempts (``api.auth``).
+Authentication: one bearer token (``api.app``); the feed URL carries its own token
+(``api.calendar_feed``). No access log: a feed path contains its token.
 """
 
 import uvicorn
@@ -26,7 +24,6 @@ def main() -> None:  # pragma: no cover - process entry point
         host="0.0.0.0",  # noqa: S104 - container port, published on the node
         port=PORT,
         server_header=False,
-        proxy_headers=False,
         access_log=False,
     )
 

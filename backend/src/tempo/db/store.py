@@ -4,7 +4,7 @@ Small and dependency-free on purpose (database models only), so that synchronisa
 interpretation code never depends on the planning pipeline:
 - settings (``app_setting``): ``get_setting`` / ``set_setting``;
 - the re-plan request and attempt (``replan_state``);
-- audit trail (``audit_entry``, append-only for the runtime role): ``audit``;
+- audit trail (``audit_entry``): ``audit``;
 - notifications, created by ONE function, de-duplicated by key: ``notify``;
 - proposals for protected changes, stamped with their input revision: ``propose``;
 - read helpers: the active schedule version, the place directory.
