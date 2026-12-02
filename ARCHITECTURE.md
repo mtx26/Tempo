@@ -696,9 +696,14 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   implicite » de toute la chaîne. Sinon, aucun point de départ : la chaîne continue depuis le
   dernier événement, jamais en repassant par le lieu prévu après sa fin ;
 - un retour vers la base de fin d'un événement qui y arriverait une fois cette base changée
-  (lieu prévu terminé à l'arrivée ou avant) n'est pas fait (`engine._late`) : la chaîne
-  continue depuis l'événement et le retour du lieu prévu part de la base déclarée, comme tout
-  changement de base hors chaîne ;
+  (lieu prévu terminé à l'arrivée ou avant) va vers la base en vigueur à cette arrivée, par
+  exemple du campus à la maison, jamais par le lieu prévu terminé (`engine._late`, dans la
+  chaîne comme dans le modèle, `_Network._back`). L'arrivée est jugée comme un départ à la fin
+  officielle de l'événement : avec la tolérance, un cours quitté plus tôt peut être publié au
+  départ de sa fin. C'est le retour ordinaire à la base, pas un retour implicite : un
+  événement suivant le même jour garde la chaîne directe. Ce changement de base est un arrêt
+  de la chaîne : aucun trajet ne part du lieu prévu à sa fin, même si la base en vigueur est
+  atteinte avant ;
 - **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
   cette heure) sont des trajets obligatoires qui partent de la base active. Le validateur
@@ -2830,8 +2835,9 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   `_at_end` en déduit où est l'utilisateur et depuis quand, seul calcul aussi pour une
   activité insérée (`_Network.leave`), puis décide du nœud de départ. Un retour vers la base
   de fin d'un événement qui arriverait une fois cette base changée n'est pas fait
-  (`engine._late`) ; une base inconnue à l'arrivée garde le retour, comme avant. La règle vaut
-  dans la chaîne comme dans le modèle (`_Network._back`). Le retour du lieu prévu part alors
+  (`engine._late` ; remplacé par la seconde revue, ci-dessous : retour vers la base en
+  vigueur à l'arrivée) ; une base inconnue à l'arrivée garde le retour, comme avant. La
+  règle vaut dans la chaîne comme dans le modèle (`_Network._back`). Le retour du lieu prévu part alors
   de la base déclarée, comme tout changement de base hors chaîne. `_base_changes` ne relève
   une fin que si l'utilisateur y est (partie précédente : la dernière finie avant elle) et que
   son retour est réalisable (P9 : sinon, comportement d'avant C2, retour hors chaîne).
@@ -2846,7 +2852,8 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Effets observables (sondes de la revue) :
   - P7, P8 et P9 rendent le plan d'avant C2 ;
   - P6 (réunion au campus finie à 17:30 ou 17:45, lieu prévu chez l'ami jusqu'à 18:00) : pas
-    de retour chez l'ami ; le retour du lieu prévu part de la base déclarée à 18:00 ;
+    de retour chez l'ami ; le retour du lieu prévu part de la base déclarée à 18:00 (depuis
+    la seconde revue : retour du campus à la maison) ;
   - P5 (activité au club de 16:45 à 17:45, fenêtre exacte) : non placée, son retour
     n'atteignant pas le lieu prévu avant sa fin ;
   - P5 et P6 avec un retour à temps (fin à 17:15 ou 17:00) sont inchangés ;
@@ -2886,6 +2893,46 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
     16 → 21, `_at_end` 9, `_leaves_from` 3 contre 5 pour `_left`) ;
   - complexité cyclomatique de `_base_changes` 18 → 22, une fonction de plus au-dessus de 20 ;
   - contrats d'import 6/6.
+- Seconde revue (03/12/2026) : la revue de cette correction est refusée. Décision : option A.
+  - Défauts relevés :
+    - plantage `IndexError` de `route_outings` (`plan.blocks[-1]`) sur une partie de chaîne
+      sans trajet dont le retour, impossible sans délai, n'est pas gardé. Exemple : réunion
+      en cours, lieu prévu à la résidence dès sa fin, dîner le soir ;
+    - avec une tolérance de cours plus longue que le trajet, un retour à temps depuis la fin
+      suivie était publié au départ de la fin officielle et arrivait après la fin du lieu
+      prévu : plan invalide ;
+    - le retour non fait laissait partir le retour du lieu prévu de chez l'ami alors que
+      l'utilisateur était au campus. L'activité du soir n'était pas placée.
+  - Règle : le retour qui arriverait après le changement de base va vers la base en vigueur
+    à l'arrivée (§7), dans la chaîne comme dans le modèle. L'arrivée est jugée comme un
+    départ à la fin officielle, soit `max(fin, fin officielle + durée)`. La partie de chaîne
+    couvre cette arrivée : `_base_changes` ne crée plus de retour du lieu prévu, même quand
+    la base en vigueur est atteinte avant sa fin. Ce dernier cas (maison à 10 min du campus,
+    ami à 30) manquait à la proposition du relecteur, qui gardait un trajet « Ami → Maison ».
+  - Code :
+    - `engine._late` rend l'arrivée jugée ;
+    - `route_outings` refait la partie vers la base de cette arrivée et trouve le retour par
+      `returning`, sans index ;
+    - `_Network._back` refait le retour vers cette base, ou n'en fait aucun si c'est le lieu
+      de l'événement.
+  - Tests (chacun échouait avant) :
+    - P6 (`test_no_way_back_to_a_planned_location_that_has_ended_on_arrival`) : trajet campus
+      → maison, plus la variante maison à 10 min ;
+    - `test_the_way_back_after_a_class_is_judged_from_its_official_end` ;
+    - `test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_class` ;
+    - `test_an_impossible_way_back_from_a_commitment_under_way_is_reported` (plantage).
+  - Balayages. « Lieu absent » : trajet qui part, le même jour, d'un lieu où l'utilisateur
+    n'est pas :
+    - 756 cas du relecteur : à cf4dc01, 82 plans invalides, 30 avec un lieu absent et 353
+      activités ; avant ce correctif, 4, 36 et 348 ; après, 0, 0 et 364, sans activité perdue ;
+    - 378 cas, maison à 10 min du campus : à cf4dc01, 46 plans invalides et 17 avec un lieu
+      absent ; avant ce correctif, 0 et 29 ; après, 0 et 0, sans activité perdue ;
+    - 576 cas de l'auteur : 52 plans invalides à cf4dc01, aucun après. Les activités placées
+      restent les mêmes qu'avant ce correctif ; les douze pertes valides de la première
+      correction, relevées plus haut, sont inchangées.
+  - Reste ouvert : le cas du plantage reste invalide, comme à cf4dc01. Le retour impossible
+    sans délai n'est pas gardé dans le plan, et le trajet du dîner part de la maison alors que
+    l'utilisateur est au campus.
 - Reste ouvert (étape G), une ligne chacun :
   - P1 : une activité pendant le lieu prévu, suivie d'une autre après sa fin le même jour,
     repasse par le lieu prévu au lieu d'aller directement de l'une à l'autre ;

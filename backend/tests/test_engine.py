@@ -391,19 +391,25 @@ def test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there() 
 
 def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
     """The way back to the planned location after a commitment elsewhere would arrive when it
-    ends or after it: the user does not go back there, its return is a change of base from
-    there and the class the next day leaves from the residence. An activity whose only slot
-    would keep the user from being back there before its end is not placed: the evening of
-    that day may leave from the planned location (C2)."""
+    ends or after it: the user goes back to the base in force then, the residence, directly
+    from the commitment. That change of base is one of the chain's stops: no journey leaves
+    the planned location after it, even when the residence is reached before its end (10
+    minutes away). The class the next day leaves from the residence. An activity whose only
+    slot would keep the user from being back there before its end is not placed: the evening
+    of that day may leave from the planned location (C2)."""
     stays = [DeclaredStay(FRIEND, at(8, 8), at(8, 18), ref="s")]
-    for end in (at(8, 17, 30), at(8, 17, 45)):
+    for end, routing in (
+        (at(8, 17, 30), FakeRouting()),
+        (at(8, 17, 45), FakeRouting()),
+        (at(8, 17, 40), FakeRouting({frozenset({"campus", "home"}): 10})),
+    ):
         meeting = Commitment("c", "Réunion", at(8, 16), end, CommitmentKind.OTHER, CAMPUS)
         outcome = plan(
             data(commitments=[meeting, lecture(9, 10, 12)], stays=stays, horizon_end=at(9, 23)),
-            FakeRouting(),
+            routing,
         )
         check(outcome)
-        assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("friend", "home")]
+        assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "home")]
         assert trips(outcome, 9) == [("home", "campus")]
     run = ActivityRequest(
         "a", "Club", timedelta(minutes=60), at(8, 16, 45), at(8, 17, 45), place=CLUB
@@ -416,6 +422,62 @@ def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
     )
     check(outcome)
     assert outcome.unplaced_activities == ["a"]
+
+
+def test_the_way_back_after_a_class_is_judged_from_its_official_end() -> None:
+    """With the class tolerance the user may leave before the end (17:30) and be back at the
+    planned location before it ends (18:10), but the published journey may leave at the end of
+    the class (18:00) and arrive after it: the way back goes to the residence."""
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 16, 18), lecture(9, 10, 12)],
+            stays=[DeclaredStay(FRIEND, at(8, 8), at(8, 18, 10), ref="s")],
+            class_tolerance=timedelta(minutes=30),
+            horizon_end=at(9, 23),
+        ),
+        FakeRouting({frozenset({"friend", "campus"}): 20}),
+    )
+    check(outcome)
+    assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "home")]
+
+
+def test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_class() -> None:
+    """The class ends at 18:00, the planned location at 18:20, too soon to be back there: the
+    activity of the evening is placed and reached directly from the campus, no journey leaves
+    the planned location the user is not at."""
+    run = ActivityRequest(
+        "a", "Club", timedelta(minutes=45), at(8, 18, 20), at(8, 19, 35), place=CLUB
+    )
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 16, 18), lecture(9, 10, 12)],
+            activities=[run],
+            stays=[DeclaredStay(FRIEND, at(8, 8), at(8, 18, 20), ref="s")],
+            horizon_end=at(9, 23),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert [a.activity_id for a in outcome.activities] == ["a"]
+    assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "club")]
+
+
+def test_an_impossible_way_back_from_a_commitment_under_way_is_reported() -> None:
+    """A planned location at the residence begins when the meeting under way ends, a dinner
+    later that day: being there by then is impossible, reported as such (no journey published
+    before it)."""
+    meeting = Commitment("m", "Réunion", at(8, 15), at(8, 17), CommitmentKind.OTHER, CAMPUS)
+    dinner = Commitment("d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB)
+    outcome = plan(
+        data(
+            now=at(8, 15, 30),
+            commitments=[meeting, dinner],
+            stays=[DeclaredStay(HOME, at(8, 17), at(8, 19), ref="s")],
+            horizon_end=at(9, 23),
+        ),
+        FakeRouting(),
+    )
+    assert [i.code for i in outcome.issues] == ["no_return"]
 
 
 def test_a_planned_location_without_a_way_back_does_not_block_the_next_days() -> None:

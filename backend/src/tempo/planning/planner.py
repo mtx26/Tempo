@@ -813,9 +813,14 @@ class _Network:
         where, by, anchor = stop
         if where is None or where == last.place:
             return []
-        block = self.legs.back(last, where, by or last.end + MAX_TRAVEL, anchor)
-        if _late(self.data, block, by):
-            return []  # that base has changed by then: no way back (``engine._late``)
+        until = by or last.end + MAX_TRAVEL
+        block = self.legs.back(last, where, until, anchor)
+        if (late := _late(self.data, block, by)) is not None:
+            # That base has changed on arrival: back to the one in force then (``engine._late``).
+            where = _base(self.data, late)
+            if where is None or where == last.place:
+                return []
+            block = self.legs.back(last, where, until, anchor)
         return self._routed(activity, block)
 
     def _into(

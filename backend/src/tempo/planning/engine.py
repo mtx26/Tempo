@@ -421,15 +421,17 @@ def _leaves_from(
     )
 
 
-def _late(data: PlanningInput, block: TravelBlock, by: datetime | None) -> bool:
-    """Whether ``block``, the way back to the base at the end of an event (``leaving``, with no
-    time ``by`` to be there), arrives once that base has changed (a planned location ended):
-    it is not taken, the user does not go back there and the chain goes on from the event."""
-    return (
-        by is None
-        and block.status.feasible
-        and _base(data, block.end) not in (None, block.destination)
-    )
+def _late(data: PlanningInput, block: TravelBlock, by: datetime | None) -> datetime | None:
+    """When ``block``, the way back to the base at the end of an event (``leaving``, with no
+    time ``by`` to be there), arrives once that base has changed (a planned location ended),
+    judged as leaving at the event's official end (the class tolerance may leave earlier). The
+    user goes back to the base in force then (``_base``) instead, never through the ended
+    planned location; that change of base is one of the chain's stops. None: in time."""
+    if by is None and block.status.feasible and block.event_end is not None:
+        arrival = max(block.end, block.event_end + (block.end - block.start), key=utc)
+        if _base(data, arrival) not in (None, block.destination):
+            return arrival
+    return None
 
 
 def leaving(
@@ -439,7 +441,7 @@ def leaving(
     event starting at ``following`` (None: end of the chain). ``(None, None, "")``: nowhere,
     the next journey leaves from the declared base, which changed between two days. None: the
     chain goes on directly to the next event. A way back to the base at its end that arrives
-    once that base has changed is not taken (``_late``)."""
+    once that base has changed goes to the base in force then (``_late``)."""
     tz = data.timezone
     end = last.official_end or last.end
     after = _base(data, end)
@@ -572,15 +574,16 @@ def route_outings(
             anchor=anchor,
         )
         plan = way(end_place=end_place)
-        back = plan.blocks[-1] if end_place not in (None, last.place) else None
-        if back is not None and _late(data, back, return_by):
-            plan, back = way(end_place=None), None
+        late = next((_late(data, b, return_by) for b in plan.blocks if b.returning), None)
+        if late is not None:  # that base has changed on arrival: back to the one in force then
+            plan = way(end_place=_base(data, late))
+        back = next((b for b in plan.blocks if b.returning), None)
         out.travel += plan.blocks
         out.issues += plan.issues
         out.warnings += [w for w in plan.warnings if w not in out.warnings]
-        span = Interval(
+        span = Interval(  # up to that change of base too: one of the chain's stops (``_late``)
             min([first.start, *(b.start for b in plan.blocks)], key=utc),
-            max([return_by or last.end, *(b.end for b in plan.blocks)], key=utc),
+            max([late or return_by or last.end, *(b.end for b in plan.blocks)], key=utc),
         )
         parts.append((span, (last, back)))
 
