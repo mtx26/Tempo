@@ -222,12 +222,16 @@ Contrat (implémenté) :
 - Chaque opération valide ses arguments (Pydantic, `extra="forbid"`) avant exécution et
   s'exécute dans un point de sauvegarde : un échec ne laisse aucune écriture. Erreurs métier
   renvoyées comme résultat d'outil (`is_error`), jamais comme succès.
-- Bornes de saisie : un lieu prévu, un accès temporaire et la durée d'un événement, à la
-  création comme à la modification, couvrent au plus la connaissance du calendrier
-  (`CALENDAR_FUTURE`, 60 jours) ; pour un événement d'une journée entière, le dernier jour est
-  au plus 60 jours après le premier ; des préférences temporaires valent au plus 90 jours
-  (borne inchangée, aucune restriction sans accord) ; la fenêtre d'une activité flexible n'a
-  pas de borne haute (le planificateur ne regarde que son horizon). Un texte
+- Bornes de saisie : aucune durée maximale pour une période datée ou une durée (lieu prévu,
+  accès temporaire, exception de disponibilité, préférences temporaires, événement d'une ou
+  plusieurs journées, durée d'un événement, minutes confirmées, déclarées ou travaillées) :
+  seule une fin avant le début (ou une période temporaire déjà finie) est refusée. Une valeur
+  que la colonne ou la bibliothèque ne peut pas représenter (entier au-delà de 32 bits, date
+  après l'an 9999) fait échouer la requête sans rien écrire (erreur technique, pas de
+  message métier).
+  `CALENDAR_FUTURE` (60 jours) est la fenêtre de synchronisation (iCal, séries, entraînements
+  reçus par e-mail, flux exporté), pas une borne de saisie ; la fenêtre d'une activité
+  flexible n'a pas de borne haute (le planificateur ne regarde que son horizon). Un texte
   enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
   `MAX_NOTES_CHARS` (refusées au-delà dans la conversation, coupées dans un contenu importé).
   L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
@@ -275,9 +279,10 @@ Contrat (implémenté) :
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
   l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
   seulement par son village, sans trajet demandé, peut figurer dans le titre ou les notes.
-- Une seule demande attend par fil : une nouvelle demande ou une révision remplace les
-  autres (signalé), une question entre-temps les laisse en attente. Une question ouverte
-  du planning n'est posée qu'une fois par conversation.
+- Plusieurs demandes peuvent attendre dans un fil : une nouvelle demande n'en remplace
+  aucune, seule la révision d'un aperçu remplace l'aperçu révisé. Chaque demande est
+  décidée seule ; un refus ne concerne que la demande refusée. Une question ouverte du
+  planning n'est posée qu'une fois par conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
@@ -317,6 +322,15 @@ Contrat (implémenté) :
   résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique. Ce
   budget est la seule borne d'un tour : ni nombre d'étapes, ni nombre de changements, ni
   nombre d'activités à conserver n'est plafonné.
+- Limites de la conversation : seules restent celles du modèle, le budget de 60 s, la coupe
+  d'un résultat d'outil à 30 000 caractères (`MAX_TOOL_RESULT_CHARS`), l'historique de
+  12 messages sur 24 h et les longueurs dérivées des colonnes. Ni le message de
+  l'utilisateur, ni un message de l'historique, ni la question d'un brouillon, ni un texte
+  de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, rappels de
+  départ, fenêtres hebdomadaires ou de catégorie), ni la période de `get_schedule`, ni le
+  nombre de notifications ou d'entrées d'historique demandées (`limit`, 20 par défaut), ni le
+  nombre d'éléments d'un e-mail importé n'est plafonné ; la note d'un travail déclaré et
+  la raison d'une exception (colonnes sans longueur) suivent `MAX_NOTES_CHARS`.
 
 | Domaine | Opérations |
 |---|---|
@@ -495,14 +509,19 @@ Règles du modèle :
   est recalculée avant chaque replanification. Tâche déclarée terminée (`update_task
   completed`, ou volume atteint) : toutes ses séances restantes, verrouillées comprises, sont
   annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé. Les activités
-  passées ne sont jamais purgées : seules les données techniques le sont (§10).
+  passées ne sont jamais purgées : seules les données techniques le sont (§10). Les vues
+  courantes commencent au présent : la liste « à confirmer » (résumé, donc statut Home
+  Assistant et Lia) garde les séances jusqu'à 7 jours après leur fenêtre
+  (`TO_CONFIRM_PAST`), et `list_activities` sans date part de maintenant ; l'historique se
+  consulte en donnant une date de début.
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités, tâches,
   disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
   supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
   garantissent en base, et leurs lignes passées partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
-  changement d'heure), matérialisée sur 60 jours glissants ; l'identité d'une occurrence est son
+  changement d'heure), matérialisée sur 60 jours glissants, sans nombre maximal
+  d'occurrences ; l'identité d'une occurrence est son
   heure locale d'origine. Une exception (déplacement, annulation) est conservée lors des
   réexpansions ; « cette occurrence et les suivantes » coupe la série (UNTIL) et en crée une
   nouvelle. Les lignes annulées restent pour l'historique.
@@ -539,7 +558,7 @@ temps est replanifié, et l'utilisateur peut encore la déclarer faite.
 ```mermaid
 flowchart TD
  I[iCal université] --> IP[icalendar + recurring-ical-events]
- M[Messagerie] --> F{Expéditeur exact, DMARC/DKIM, objet}
+ M[Messagerie] --> F{Expéditeur exact et DMARC/DKIM du serveur de réception}
  F -->|Non| IGN[Ignorer]
  F -->|Oui| D[DOCX du programme hebdomadaire]
  D --> DP[Extraction du tableau lundi-dimanche]
@@ -554,19 +573,22 @@ flowchart TD
 ```
 
 - **Université** (`sync/ics.py`, `sync/ics_repository.py`) : identité (UID, RECURRENCE-ID UTC) ;
-  suppression logique avec historique ; flux vide ou plus de 50 % de suppressions (au moins 3)
-  ⇒ sync `suspect`, suppressions retenues ; UID invalides jamais supprimés ; événements journée
+  suppression logique avec historique ; une seule règle contre les suppressions massives :
+  un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
+  vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; événements journée
   entière et repères de durée nulle (congés, échéances) jamais traités comme des engagements,
   signalés seulement s'ils tombent dans la fenêtre synchronisée ; verrou consultatif par
   source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
   première occurrence, avec avertissement ; une série déplacée est appariée par UID et mise à
   jour en place. Une panne ou un import partiel n'est jamais une suppression générale.
-- **Sport** (`sync/coach_plan.py`, `sync/coach_import.py`, `sync/training_mail.py`) : seul
-  l'expéditeur exact configuré est lu (filtre IMAP + revérification), et seulement si le
-  serveur de réception de l'utilisateur (son `authserv-id`, réglage obligatoire) a enregistré
+- **Sport** (`sync/coach_plan.py`, `sync/coach_import.py`, `sync/training_mail.py`) : un
+  e-mail est lu seulement si son expéditeur est exactement l'adresse configurée (recherche IMAP
+  `FROM`, puis comparaison exacte du `From`) et si le serveur de réception de l'utilisateur
+  (son `authserv-id`, réglage obligatoire, sans option pour s'en passer) l'a authentifié :
   DMARC aligné sur `header.from` ou DKIM aligné sur le domaine de l'expéditeur, dans le plus
   récent `Authentication-Results` à son nom (un en-tête écrit par l'expéditeur n'est jamais
-  cru) ; boîte en lecture seule ; plan lu dans le `.docx` au format réel du coach (tableau
+  cru). Les autres bornes de lecture se limitent à la taille d'un message (1 Mo, avant
+  téléchargement) et aux contrôles du `.docx` par son analyseur (illisible : signalé) ; boîte en lecture seule ; plan lu dans le `.docx` au format réel du coach (tableau
   « S3 | 23 au 29/11/2026 », puis lignes « Objectif », « Thème de la séance », « Contenu » suivies
   de 7 colonnes lundi→dimanche sans noms de jours ; ligne fusionnée ignorée ; apostrophes
   typographiques acceptées). Durée totale : celle du thème, sinon la première ligne du contenu
@@ -1412,16 +1434,16 @@ flowchart TD
   déplacement déplace le rappel, une annulation l'annule). Identité = rappel + instant dû :
   pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage
   (jusqu'à 6 h, marqué « en retard » au-delà de 5 min).
-- Seuils de présence et de notification, regroupés dans `const.py` (valeurs inchangées) : une
-  position du téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus ;
-  un instant à moins de 15 min de maintenant est répondu avec la position réelle ; à 150 m de
+- Seuils de présence et de notification, regroupés dans `const.py` : une position du
+  téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus, seuls
+  contrôles de sa fiabilité ; la même fraîcheur de 10 min fait d'un instant proche le
+  « maintenant » répondu avec la position réelle (localisation, départ immédiat) ; à 150 m de
   la destination, l'utilisateur est déjà arrivé ; à 300 m d'un lieu, son point d'accès au
   transport sert ; le prochain départ est contrôlé en direct à partir de 2 h avant ; un départ
   conseillé à moins de 5 min est annoncé « partez maintenant » ; un retard en temps réel est
   signalé à partir de 2 min ; une heure d'embarquement préférée accepte ±15 min ; un
   changement iCal est notifié pour un cours des 7 prochains jours ; un rappel manqué part
-  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min. Ces deux validités de
-  position (10 et 15 min) restent distinctes.
+  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min.
 - Rétention quotidienne (`RETENTION_HOUR`) des seules données techniques : notifications lues
   90 j, propositions décidées 180 j, plans remplacés et séances d'étude terminées 30 j,
   tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
@@ -3124,6 +3146,70 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   dump de plus de 14 jours supprimé ; base absente : « BACKUP FAILED », archive précédente
   gardée ; `restore_drill.sh` par `docker exec -i ... sh -s` : 6 tables identiques. Non
   vérifié : le passage sur la production (non déployé).
+
+### Refonte E, entrées et limites (01/12/2026)
+
+- Décision 10 (limites conversationnelles) : `MAX_ITEMS` (20 éléments par e-mail importé),
+  les plafonds de listes (50 alias, 5 rappels de départ, 200 fenêtres hebdomadaires,
+  100 fenêtres de catégorie), le maximum de 100 de `list_notifications` et `get_history`,
+  la période de 62 jours de `get_schedule` (l'intégration Home Assistant ne découpe plus sa
+  lecture du calendrier en tranches de 62 jours : `MAX_SCHEDULE_RANGE` et
+  `async_fetch_schedule` retirés, branche `refonte-entrees` de `tempo-homeassistant`), les longueurs
+  arbitraires de texte (message de 4 000 caractères, historique coupé à 8 000, question d'un
+  brouillon 500, recherche de titre et d'adresse 200, extrémités d'un trajet 100, clé
+  d'idempotence de l'API 150) sont supprimés. La note d'un travail déclaré (500) et la raison
+  d'une exception (300) suivent `MAX_NOTES_CHARS` ; la clé d'idempotence de `log_work` et
+  l'utilisateur et le fil de la conversation dérivent de leurs colonnes.
+- Décision 9 (en partie) : une nouvelle demande ne rend plus obsolètes les demandes en
+  attente du fil (message « La demande précédente en attente est abandonnée. » supprimé) ;
+  seule la révision d'un aperçu remplace l'aperçu révisé. Lia reçoit chaque demande avec son
+  identifiant et désigne celle que l'utilisateur accepte ou refuse.
+
+- Décision 11 (limites de saisie) : `MAX_SERIES_OCCURRENCES` (400 occurrences par
+  expansion, troncature silencieuse) est supprimée, la fenêtre suffit ; les préférences
+  temporaires n'ont plus de durée maximale (90 jours) ; un lieu prévu, un accès temporaire,
+  un événement d'une journée entière et la durée d'un événement ne sont plus bornés par
+  `CALENDAR_FUTURE`, ni une plage d'exceptions de disponibilité par 31 jours ; les 24 h de
+  `confirm_activity`, `report_activity` et `log_work` (et la correction de −100 000 min) sont
+  retirées : la fenêtre de l'activité, la séance et le journal (jamais sous zéro) bornent déjà
+  ces valeurs. L'heuristique de 6 h du plan du coach est retirée : toute durée explicite
+  compte, une heure de la journée écrite seule dans le thème (« 18h ») serait donc lue comme
+  une durée, et deux candidates rendent la durée ambiguë (à confirmer).
+
+- Décision 14 (données entrantes) : iCal, une seule règle (flux vide alors que des cours sont
+  actifs ⇒ `suspect`, rien retiré) ; `ICS_SUSPECT_MIN_REMOVALS` et `ICS_SUSPECT_REMOVAL_RATIO`
+  supprimées ; les vraies annulations s'appliquent même en fin de semestre (revue I1).
+  Coach : une durée en heures porte l'apostrophe du coach (`1h15'`) ; « Footing 18h » est une
+  heure, pas une durée (durée à confirmer). Valeur hors limites (entier ou date) ⇒ erreur
+  « valeur hors limites » de l'opération au lieu d'une erreur 500. GPS : une position datée de
+  plus de 10 min dans le passé OU le futur n'est pas fraîche ; la tolérance « maintenant » passe
+  de 15 à 10 min (fusion des deux constantes).
+  E-mails du coach : expéditeur exact et verdict du serveur de réception, toujours exigé
+  (option cachée `training_require_authentication` supprimée) ; retirés car redondants : le
+  plafond de 200 messages (la recherche porte sur 14 jours d'un seul expéditeur), celui de
+  3 pièces jointes et leur filtre de taille (l'analyseur du `.docx` contrôle et signale),
+  la double coupe du corps (le message fait au plus 1 Mo) et les coupes de l'identifiant, de
+  l'objet et du nom de fichier (la base coupe à la longueur de ses colonnes). GPS : fraîcheur
+  (10 min) et précision (200 m) seulement ; `LOCATION_NOW_TOLERANCE` (15 min) fusionnée dans
+  `MAX_POSITION_AGE` ; retirés : le refus d'une position datée du futur, la revérification
+  du fuseau et de la précision négative (déjà refusés à l'entrée), le motif `device_tracker.`
+  de l'entité poussée (seul le traceur configuré est lu) et la précision maximale de 100 km.
+
+- Historique (décision de l'utilisateur) : la liste « à confirmer » du résumé ne garde que
+  les séances dont la fenêtre a fini il y a moins de 7 jours (`TO_CONFIRM_PAST`, ou à
+  venir) ; `list_activities` sans date commence maintenant, sans plafond de 100 lignes (la
+  coupe des résultats d'outils couvre la conversation) ; les activités restent en base et se
+  consultent avec une date de début. `planning/views.py` est touché pour ce seul filtre.
+
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant avec la branche
+  `refonte-entrees` de l'intégration) : Ruff, mypy strict, `lint-imports` (6 contrats) ;
+  suite complète 912 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage), 5 échecs
+  attendus (étape 6) ; intégration : Ruff, mypy strict, 71 tests. Nouveaux tests : demandes
+  cumulées et décidées une à une, listes et périodes sans plafond, durées et minutes au-delà
+  de 24 h, série de plus de 400 occurrences, durée du coach au-delà de 6 h, règle unique
+  des suppressions iCal, fraîcheur unique du GPS, historique et liste « à confirmer ». Non
+  vérifié : `test_imap_live.py` (GreenMail absent ; adapté à l'authentification obligatoire)
+  et le vrai Gemini sur plusieurs demandes en attente.
 
 ## 13. Décisions techniques conservées
 

@@ -23,19 +23,18 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement, delete, inspect, or_, select
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from tempo.const import (
     ALTERNATION_SETTING,
-    CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
-    LOCATION_NOW_TOLERANCE,
     MAX_ALTERNATIVE_TASKS,
     MAX_NOTES_CHARS,
-    MAX_SCHEDULE_SPAN,
+    MAX_POSITION_AGE,
     POSTPONE_STEPS_DAYS,
     SEARCH_SPAN,
     SWITCHES_SETTING,
@@ -61,6 +60,7 @@ from tempo.db.models import (
     StudyTaskRow,
     SyncRun,
     TemporaryAccessRow,
+    WorkLogRow,
     column_length,
 )
 from tempo.db.store import (
@@ -269,13 +269,13 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 class RangeIn(Strict):
     start: datetime = Field(description="Range start (local time if no offset)")
-    end: datetime = Field(description="Range end, at most 62 days after start")
+    end: datetime = Field(description="Range end")
 
 
 def _range(ctx: OpContext, body: RangeIn) -> tuple[datetime, datetime]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > MAX_SCHEDULE_SPAN:
-        raise OpError("intervalle invalide (au plus 62 jours)")
+    if end <= start:
+        raise OpError("intervalle invalide")
     return start, end
 
 
@@ -311,10 +311,12 @@ def get_summary(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 
 class ActivitiesIn(Strict):
-    start: datetime | None = None
+    start: datetime | None = Field(
+        default=None, description="Default: now (upcoming activities); earlier for the history"
+    )
     end: datetime | None = None
     kind: Literal["personal", "training", "race", "task"] | None = None
-    text: str | None = Field(default=None, max_length=200, description="Title contains")
+    text: str | None = Field(default=None, description="Title contains")
     include_inactive: bool = Field(
         default=False,
         description="Also cancelled, done or missed activities (to consult, restore or reuse one)",
@@ -361,14 +363,13 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         query = query.where(ActivityRow.status.in_(("active", "to_confirm")))
     if body.kind:
         query = query.where(ActivityRow.kind == body.kind)
-    if body.start:
-        query = query.where(ActivityRow.latest_end_at > _local(body.start, ctx.tz))
+    start = ctx.now if body.start is None else _local(body.start, ctx.tz)
+    query = query.where(ActivityRow.latest_end_at > start)
     if body.end:
         query = query.where(ActivityRow.earliest_start_at < _local(body.end, ctx.tz))
     if body.text:
         query = query.where(ActivityRow.title.ilike(f"%{body.text}%"))
-    rows = list(ctx.session.scalars(query.limit(100)))
-    return {"activities": [activity_out(r) for r in rows]}
+    return {"activities": [activity_out(r) for r in ctx.session.scalars(query)]}
 
 
 class TasksIn(Strict):
@@ -475,7 +476,7 @@ class LocationIn(Strict):
 def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     at = ctx.now if body.at is None else _local(body.at, ctx.tz)
     out: dict[str, Any] = {"at": at.isoformat()}
-    if abs(at - ctx.now) <= LOCATION_NOW_TOLERANCE:
+    if abs(at - ctx.now) <= MAX_POSITION_AGE:
         out["gps"] = get_position(ctx, NoInput())
     if out.get("gps", {}).get("reliable_now"):
         out.update(source="gps", position="real", detail="position réelle du téléphone")
@@ -638,7 +639,7 @@ def list_proposals(ctx: OpContext, body: ProposalsIn) -> dict[str, Any]:
 
 class NotificationsIn(Strict):
     unread_only: bool = True
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1)
 
 
 @operation(
@@ -764,7 +765,7 @@ def get_sources_status(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 
 class HistoryIn(Strict):
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1)
 
 
 @operation(
@@ -802,9 +803,7 @@ class EventIn(Strict):
     )
     start: datetime | None = Field(default=None, description="Fixed start (or all-day first day)")
     end: datetime | None = Field(default=None, description="Fixed end (alternative to duration)")
-    duration_minutes: int | None = Field(
-        default=None, gt=0, le=CALENDAR_FUTURE // timedelta(minutes=1)
-    )
+    duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
     window_end: datetime | None = None
     preferred_start: datetime | None = Field(
@@ -849,7 +848,7 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
             raise OpError("un événement journée entière a besoin d'un jour (start)")
         first = _local(body.start, ctx.tz).astimezone(ctx.tz).date()
         last = body.all_day_last_day or first
-        if last < first or (last - first).days > CALENDAR_FUTURE.days:
+        if last < first:
             raise OpError("dernier jour invalide")
         begin = datetime.combine(first, time(0), tzinfo=ctx.tz)
         finish = datetime.combine(last + timedelta(days=1), time(0), tzinfo=ctx.tz)
@@ -999,9 +998,7 @@ class EventUpdateIn(Strict):
     preferred_start: datetime | None = Field(
         default=None, description="Flexible: a preferred time only (soft)"
     )
-    duration_minutes: int | None = Field(
-        default=None, gt=0, le=CALENDAR_FUTURE // timedelta(minutes=1)
-    )
+    duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
     window_end: datetime | None = None
     scheduling: Literal["fixed", "flexible"] | None = None
@@ -1289,7 +1286,7 @@ def _study_session(ctx: OpContext, target: str) -> PlanItemRow | None:
 class ReportIn(Strict):
     activity_id: str
     outcome: Literal["done", "partial", "missed"]
-    actual_minutes: int | None = Field(default=None, ge=1, le=24 * 60)
+    actual_minutes: int | None = Field(default=None, ge=1)
 
 
 @operation(
@@ -1323,7 +1320,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
 
 class ConfirmIn(Strict):
     activity_id: str
-    duration_minutes: int = Field(gt=0, le=24 * 60)
+    duration_minutes: int = Field(gt=0)
     start: datetime | None = Field(default=None, description="Race start (required for a race)")
 
 
@@ -1498,11 +1495,11 @@ def update_task(ctx: OpContext, body: TaskUpdateIn) -> dict[str, Any]:
 class WorkIn(Strict):
     task_id: str | None = None
     block_id: str | None = Field(default=None, description="Study block done (all or part)")
-    minutes: int | None = Field(
-        default=None, ge=-100_000, le=24 * 60, description="Negative = correction"
+    minutes: int | None = Field(default=None, description="Negative = correction")
+    note: str = Field(default="", max_length=MAX_NOTES_CHARS)
+    idempotency_key: str | None = Field(
+        default=None, max_length=column_length(WorkLogRow.idempotency_key) - len("user:")
     )
-    note: str = Field(default="", max_length=500)
-    idempotency_key: str | None = Field(default=None, max_length=150)
 
 
 @operation(
@@ -1567,7 +1564,6 @@ class PlaceIn(Strict):
     )
     aliases: list[str] | None = Field(
         default=None,
-        max_length=50,
         description="Full alias list (list_places gives the current ones); omitted = keep "
         "them. A location listing several rooms resolves when each room is an alias: give each "
         "room separately",
@@ -1671,9 +1667,7 @@ def _not_a_duplicate(
 
 
 class AddressIn(Strict):
-    text: str = Field(
-        min_length=3, max_length=200, description="Address or place exactly as the user said it"
-    )
+    text: str = Field(min_length=3, description="Address or place exactly as the user said it")
     near_place_id: str | None = Field(
         default=None, description="Known place to favour nearby matches (default: home)"
     )
@@ -1867,7 +1861,7 @@ class SettingsChangeIn(Strict):
         "and leaving this many minutes before the end (default 10)",
     )
     departure_reminder_minutes: list[Annotated[int, Field(ge=0, le=240)]] | None = Field(
-        default=None, max_length=5, description="Minutes before the advised leave time"
+        default=None, description="Minutes before the advised leave time"
     )
     study_preferences: dict[str, int] | None = Field(
         default=None,
@@ -1935,8 +1929,8 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
             raise OpError("heures d'activité : la fin doit suivre le début")
     if period[0] is not None and period[1] is not None:
         start, end = _local(period[0], ctx.tz), _local(period[1], ctx.tz)
-        if end <= start or end <= ctx.now or end - start > timedelta(days=90):
-            raise OpError("période invalide (future, au plus 90 jours)")
+        if end <= start or end <= ctx.now:
+            raise OpError("période invalide (fin future, après le début)")
         if not values or set(values) - set(TEMPORARY_KEYS):
             raise OpError("préférences temporaires autorisées : " + ", ".join(TEMPORARY_KEYS))
         items = temporary_preferences(ctx.session, ctx.now)
@@ -1980,7 +1974,7 @@ class WindowIn(Strict):
 
 
 class WeeklyIn(Strict):
-    windows: list[WindowIn] = Field(max_length=200)
+    windows: list[WindowIn]
 
 
 @operation(
@@ -2015,9 +2009,7 @@ class CategoryWindowsIn(Strict):
     kind: Literal["training", "personal", "task"] = Field(
         description="Category of flexible activities (task = located task session)"
     )
-    windows: list[CategoryWindowIn] = Field(
-        max_length=100, description="Full list; empty = remove the restriction"
-    )
+    windows: list[CategoryWindowIn] = Field(description="Full list; empty = remove the restriction")
 
 
 def _category_windows(session: Session) -> dict[str, list[dict[str, Any]]]:
@@ -2079,7 +2071,7 @@ def _minute(text: str) -> int:
 class ExceptionIn(Strict):
     day: date
     last_day: date | None = Field(
-        default=None, description="Same hours every day from day to last_day (at most 31 days)"
+        default=None, description="Same hours every day from day to last_day"
     )
     start: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
     end: str = Field(default="24:00", pattern=r"^(\d{2}:\d{2}|24:00)$")
@@ -2089,7 +2081,7 @@ class ExceptionIn(Strict):
         description="all = general unavailability (every flexible activity); otherwise only "
         "that category",
     )
-    reason: str = Field(default="", max_length=300)
+    reason: str = Field(default="", max_length=MAX_NOTES_CHARS)
 
 
 @operation(
@@ -2107,8 +2099,8 @@ def add_availability_exception(ctx: OpContext, body: ExceptionIn) -> dict[str, A
     if end <= start:
         raise OpError("fin avant début")
     last = body.last_day or body.day
-    if last < body.day or (last - body.day).days > 31:
-        raise OpError("plage de jours invalide (au plus 31 jours)")
+    if last < body.day:
+        raise OpError("plage de jours invalide")
     rows = [
         AvailabilityExceptionRow(
             id=ctx.new_id(),
@@ -2218,8 +2210,8 @@ class LocationIntentIn(Strict):
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
     _place_exists(ctx, body.place_id)
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > CALENDAR_FUTURE:
-        raise OpError(f"période invalide (au plus {CALENDAR_FUTURE.days} jours)")
+    if end <= start:
+        raise OpError("période invalide")
     _cut_period(ctx, PlannedLocationRow, start, end)
     ctx.session.add(PlannedLocationRow(place_id=body.place_id, start_at=start, end_at=end))
     return {"planned_locations": _planned_locations(ctx)}
@@ -2322,8 +2314,8 @@ def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, A
     if body.place_id == body.access_place_id:
         raise OpError("le point d'accès doit être un autre lieu")
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start or end - start > CALENDAR_FUTURE:
-        raise OpError(f"période invalide (au plus {CALENDAR_FUTURE.days} jours)")
+    if end <= start:
+        raise OpError("période invalide")
     _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
     ctx.session.add(
         TemporaryAccessRow(
@@ -2860,8 +2852,8 @@ ENDPOINT = (
 
 
 class JourneyIn(Strict):
-    origin: str = Field(default="planned", min_length=3, max_length=100, description=ENDPOINT)
-    destination: str = Field(min_length=3, max_length=100, description=ENDPOINT)
+    origin: str = Field(default="planned", min_length=3, description=ENDPOINT)
+    destination: str = Field(min_length=3, description=ENDPOINT)
     depart_after: datetime | None = Field(
         default=None, description="Default: end of the origin activity, if any"
     )
@@ -3020,7 +3012,7 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
             return "planned : lieu inconnu à l'heure de départ, précisez l'origine"
         return _endpoint(ctx, f"place:{where['place_id']}")
     if kind == "gps":
-        if departure is not None and abs(departure - ctx.now) > LOCATION_NOW_TOLERANCE:
+        if departure is not None and abs(departure - ctx.now) > MAX_POSITION_AGE:
             return "gps : indiquez un départ immédiat"
         position = phone_position(ctx.session)
         if position is None or assess_position(position, ctx.now) is not PositionStatus.FRESH:
@@ -3222,6 +3214,8 @@ def run_operation(ctx: OpContext, name: str, arguments: dict[str, Any]) -> dict[
         return {"ok": False, "error": validation_detail(exc)}
     except DomainError as exc:
         return {"ok": False, "error": str(exc)}
+    except (OverflowError, DataError):
+        return {"ok": False, "error": "valeur hors limites"}
     if writes:
         ctx.changed.append(name)
     return {"ok": True, "result": result}

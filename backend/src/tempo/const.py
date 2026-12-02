@@ -60,8 +60,6 @@ BREAK_MINUTES = 15
 """Preferred break between two study sessions (consecutive sessions stay allowed)."""
 SAME_SUBJECT_GAP_MINUTES = 60
 """Same subject again within this gap (or right after its class) is avoided: alternation."""
-MAX_SERIES_OCCURRENCES = 400
-"""Bound of one recurrence expansion: a daily rule may still list several times a day."""
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
@@ -156,9 +154,8 @@ MAX_CLOCK_SKEW = timedelta(minutes=2)
 
 MAX_POSITION_AGE = timedelta(minutes=10)
 MAX_POSITION_ACCURACY_M = 200.0
-"""A phone position is trusted only when this fresh and this precise."""
-LOCATION_NOW_TOLERANCE = timedelta(minutes=15)
-"""An instant this close to now is answered with the real phone position."""
+"""A phone position is trusted only when this fresh and this precise; an instant this close to
+now (location, immediate departure) is answered with it."""
 ARRIVED_RADIUS_M = 150.0
 """A trusted position this close to the destination: already there, no trip needed."""
 ACCESS_SNAP_RADIUS_M = 300.0
@@ -171,6 +168,9 @@ REPORTED_DELAY = timedelta(minutes=2)
 """A real-time delay of a transit leg is reported from this much."""
 PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
 """A preferred boarding time matches departures this close."""
+TO_CONFIRM_PAST = timedelta(days=7)
+"""Sessions still to confirm are listed (status, Lia) until this long after their window; older
+ones stay in the history."""
 NEAR_TERM_CHANGE = timedelta(days=7)
 """An iCal change of a class starting within this is notified."""
 REMINDER_GRACE = timedelta(hours=6)
@@ -182,15 +182,11 @@ LATE_REMINDER = timedelta(minutes=5)
 
 CALENDAR_FUTURE = timedelta(days=60)
 """How far ahead the calendar is known: iCal reconciled, recurrences materialised, trainings
-imported by e-mail and the calendar feed exported. Also the longest dated period stated in the
-conversation (all-day event, planned location, temporary access) and the
-longest event duration."""
+imported by e-mail and the calendar feed exported. Not a bound of what the user states."""
 ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""
 MAX_ICS_BYTES = 10 * 1024 * 1024
-ICS_SUSPECT_MIN_REMOVALS = 3
-ICS_SUSPECT_REMOVAL_RATIO = 0.5
 MAIL_LOOKBACK = timedelta(days=14)
 
 # --- worker and retention -----------------------------------------------------------------------
@@ -233,6 +229,7 @@ MAX_NOTES_CHARS = 10_000
 conversation and cut in imported content. Other texts are bounded by their column."""
 CALENDAR_PAST = timedelta(days=14)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
+"""How far ahead the change moments of the residence alternation are read from the classes."""
 DOCKER_SECRETS_DIR = Path("/run/secrets")
 
 BUFFER = timedelta(minutes=BUFFER_MINUTES)

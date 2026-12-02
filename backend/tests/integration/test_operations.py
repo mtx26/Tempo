@@ -838,7 +838,7 @@ def test_read_operations_answer(session: Session) -> None:
     assert ok(session, "explain_plan")["active_plan"]["status"] == "complete"
     assert ok(session, "get_history")["entries"]
     assert "intervalle" in err(
-        session, "get_schedule", start="2026-12-07T00:00", end="2027-06-01T00:00"
+        session, "get_schedule", start="2026-12-07T00:00", end="2026-12-06T00:00"
     )
     _ = (date, timedelta)
 
@@ -1347,6 +1347,10 @@ def test_gps_origin_is_used_without_exposing_coordinates(session: Session) -> No
     assert (where["source"], where["position"]) == ("gps", "real")
     found = ok(session, "search_journey", origin="gps", destination="place:campus")
     assert (found["status"], found["from"]) == ("ok", "position actuelle")
+    # One freshness (10 min) for the position and for « now » (formerly 15 min for « now »).
+    soon = ok(session, "get_location", at=(NOW + timedelta(minutes=10)).isoformat())
+    later = ok(session, "get_location", at=(NOW + timedelta(minutes=11)).isoformat())
+    assert soon["source"] == "gps" and "gps" not in later
 
 
 def test_journey_from_the_planned_location(session: Session) -> None:
@@ -1455,3 +1459,32 @@ def test_confirmed_stop_id_reaches_the_routing_provider(session: Session) -> Non
     ok(session, "upsert_place", place_id="rail", name="Rue", latitude=50.9, longitude=4.4)
     assert run_operation(ctx, "search_journey", search)["ok"]
     assert calls[-1] == Coordinates(50.9, 4.4)
+
+
+def test_history_stays_in_base_but_lists_start_with_what_is_current(session: Session) -> None:
+    """Activities are never purged: sessions still to confirm are listed for 7 days after
+    their window, and ``list_activities`` without a date starts now; a date reads the past."""
+    seed(session)
+
+    def coach_session(title: str, days_ago: int) -> None:
+        end = NOW - timedelta(days=days_ago)
+        session.add(
+            ActivityRow(
+                kind="training",
+                title=title,
+                scheduling="flexible",
+                status="to_confirm",
+                earliest_start_at=end - timedelta(days=7),
+                latest_end_at=end,
+                source="coach",
+            )
+        )
+
+    coach_session("Récente", 6)
+    coach_session("Ancienne", 8)
+    session.flush()
+    assert [a["title"] for a in ok(session, "get_summary")["to_confirm"]] == ["Récente"]
+    current = {a["title"] for a in ok(session, "list_activities")["activities"]}
+    assert "Récente" not in current and "Ancienne" not in current
+    past = ok(session, "list_activities", start=(NOW - timedelta(days=30)).isoformat())
+    assert {"Récente", "Ancienne"} <= {a["title"] for a in past["activities"]}

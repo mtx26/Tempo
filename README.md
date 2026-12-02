@@ -76,7 +76,9 @@ Pour examiner une demande composée, demandez par exemple « Simule l'annulation
 rendez-vous de sport et le déplacement de ma séance de physique ». Tempo enregistre le lot
 après la simulation et vous demande votre accord : répondez simplement (« oui, vas-y »,
 « non merci ») dans les 15 minutes dans le même fil Assist. Rien n'est appliqué dans la
-réponse qui prépare la demande ; si plusieurs demandes attendent, Tempo demande laquelle.
+réponse qui prépare la demande. Plusieurs demandes peuvent attendre en même temps : une
+nouvelle demande n'abandonne pas les précédentes, un refus ne concerne que la demande refusée,
+et si votre réponse peut viser plusieurs demandes, Tempo demande laquelle.
 Vous pouvez confirmer et demander autre chose dans la même phrase (« oui, et ajoute le dentiste
 demain ») : la confirmation porte sur la demande en attente, la nouvelle demande suit les règles
 habituelles. Si le

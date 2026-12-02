@@ -291,7 +291,6 @@ def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> No
 def test_hardening_limits(api: TestClient) -> None:
     configure(api)
     assert op(api, "list_notifications", limit=-1).status_code == 422
-    assert op(api, "list_notifications", limit=500).status_code == 422
     huge = {
         "study_preferences": {
             "granularity_minutes": 1,
@@ -301,8 +300,6 @@ def test_hardening_limits(api: TestClient) -> None:
         }
     }
     assert op(api, "update_settings", **huge).status_code == 422
-    many = {"name": "x", "latitude": 1, "longitude": 1, "aliases": [f"a{i}" for i in range(51)]}
-    assert op(api, "upsert_place", place_id="x", **many).status_code == 422
 
 
 def test_locking_the_same_block_twice_creates_one_lock(api: TestClient, engine: Engine) -> None:

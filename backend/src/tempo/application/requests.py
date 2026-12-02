@@ -68,7 +68,7 @@ class PreparedChanges(Strict):
 
 
 class ClarifyIn(PreparedChanges):
-    question: str = Field(min_length=1, max_length=500)
+    question: str = Field(min_length=1)
     reason: ClarificationStatus = "clarification"
 
 
@@ -85,7 +85,7 @@ class ResumeIn(PreparedChanges):
         default_factory=list,
         description="Previously kept activity ids the user explicitly no longer needs to keep.",
     )
-    question: str | None = Field(default=None, min_length=1, max_length=500)
+    question: str | None = Field(default=None, min_length=1)
     reason: ClarificationStatus = "clarification"
 
 
@@ -634,25 +634,22 @@ def _rollback(turn: Turn) -> None:
 
 
 def _close(turn: Turn, reply: Reply) -> Reply:
-    """End a turn that kept none of its changes: the request it saved is the only one waiting in
-    the thread (an earlier one never takes over a new one), and the decisions come first."""
+    """End a turn that kept none of its changes, the decisions first. A preview revised into a
+    new request is replaced by it; the other requests of the thread keep waiting."""
     ctx = turn.ctx
     current = reply.draft_id or reply.proposal_id
-    for row in turn.requests.values() if current is not None else ():
-        if str(row.id) == current or row.status != "pending":
-            continue
-        row.status, row.decided_at = "obsolete", ctx.now
+    revised = turn.requests.get(turn.resumed or "")
+    if current is not None and revised is not None and str(revised.id) != current:
+        revised.status, revised.decided_at = "obsolete", ctx.now
         audit(
             ctx.session,
             ctx.actor,
             "proposal_obsolete",
             "proposal",
-            str(row.id),
-            kind=row.kind,
+            str(revised.id),
+            kind=revised.kind,
             superseded_by=current,
         )
-        if str(row.id) != (turn.resumed or current):
-            reply.text = f"{reply.text} La demande précédente en attente est abandonnée."
     told = [op["summary"] for op in turn.operations if op["name"] == "decide_proposal"]
     reply.text = "\n".join([*told, reply.text])
     return reply

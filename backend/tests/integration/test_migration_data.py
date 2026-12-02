@@ -634,8 +634,8 @@ def head_reads(engine: Engine, loaded: Snapshot) -> None:
         assert {t["id"] for t in open_tasks} == {
             str(t["id"]) for t in loaded["study_task"] if not t["archived"]
         }
-        assert len(loaded["activity"]) < 100  # list_activities returns at most 100 rows
-        activities = read(session, "list_activities", include_inactive=True)["activities"]
+        history = {"include_inactive": True, "start": "2000-01-01T00:00+00:00"}  # all of it
+        activities = read(session, "list_activities", **history)["activities"]
         assert {a["id"] for a in activities} == {str(a["id"]) for a in loaded["activity"]}
         for start, end in (
             (first, datetime(2026, 11, 20, tzinfo=TZ)),

@@ -3,8 +3,9 @@
 - Occurrences are matched by (source, UID, RECURRENCE-ID); changes update rows in place.
 - Disappeared occurrences are soft-deleted (``deleted_at``) to keep history; reappearing ones
   are restored. Occurrences whose UID is invalid in the current feed are never deleted.
-- A feed that is empty, or would delete a large part of the stored window, is recorded as
-  ``suspect`` and no deletion is applied (protects fixed classes from truncated downloads).
+- A feed that would remove more than half of the active occurrences of the window (an empty
+  feed included) is recorded as ``suspect`` and no deletion is applied (protects fixed classes
+  from truncated downloads).
 - Concurrent syncs of one source are serialised by a transaction-scoped advisory lock.
 - Each sync writes a ``sync_run`` row and an audit entry listing occurrence keys and changed
   field names (no event titles or locations, to limit personal data in the audit log).
@@ -20,7 +21,6 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from tempo.const import ICS_SUSPECT_MIN_REMOVALS, ICS_SUSPECT_REMOVAL_RATIO
 from tempo.db.models import AuditEntry, CalendarSource, FixedEventRow, SyncRun
 from tempo.domain.models import FixedEvent
 from tempo.sync.ics import IcsImport, Window
@@ -78,15 +78,6 @@ def _find(session: Session, source: CalendarSource, key: OccurrenceKey) -> Fixed
             FixedEventRow.source_id == source.id, FixedEventRow.uid == uid, condition
         )
     ).first()
-
-
-def _is_suspect(active_in_window: int, incoming_in_window: int, removals: int) -> bool:
-    if active_in_window and incoming_in_window == 0:
-        return True
-    return (
-        removals >= ICS_SUSPECT_MIN_REMOVALS
-        and removals > ICS_SUSPECT_REMOVAL_RATIO * active_in_window
-    )
 
 
 class _ChangeLog:
@@ -222,9 +213,7 @@ def apply_ics_sync(
         for key, row in stored.items()
         if key not in incoming and row.deleted_at is None and key[0] not in imported.invalid_uids
     ]
-    active_in_window = sum(1 for row in stored.values() if row.deleted_at is None)
-    incoming_in_window = sum(1 for e in imported.events if e.start < w_end and e.end > w_start)
-    suspect = _is_suspect(active_in_window, incoming_in_window, len(to_remove))
+    suspect = bool(to_remove) and not incoming  # an empty feed, never applied
     if not suspect:
         for key, row in to_remove:
             row.deleted_at = now

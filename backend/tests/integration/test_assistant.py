@@ -1117,9 +1117,12 @@ def test_open_questions_are_asked_one_at_a_time_by_urgency(session: Session) -> 
     assert following.text == "C'est noté.\nEst-ce un examen ?"
 
 
-def test_a_new_request_replaces_the_one_waiting_in_the_thread(session: Session) -> None:
-    """One request waits per conversation: an unrelated question leaves it waiting, a new
-    request replaces it, so it never takes over what follows."""
+def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
+    session: Session,
+) -> None:
+    """Several requests may wait in a thread: a new one replaces none of them, the model
+    receives each with its id and records the user's decision on the one meant; a refusal
+    leaves the others waiting (decisions 9 and 10)."""
     seed(session)
     ctx = OpContext(
         session=session,
@@ -1152,7 +1155,6 @@ def test_a_new_request_replaces_the_one_waiting_in_the_thread(session: Session) 
         response(say("Il fera beau.")),
         response(tool_use("create_event", second)),
         response(say("Prêt.")),
-        response(say("Avec plaisir.")),
     )
     bot = assistant(models)
     draft = bot.reply(ctx, "Ajoute le projet A", [])
@@ -1160,12 +1162,21 @@ def test_a_new_request_replaces_the_one_waiting_in_the_thread(session: Session) 
     bot.reply(ctx, "Quel temps fera-t-il demain ?", [])
     waiting = session.get(ProposalRow, uuid.UUID(draft.draft_id))
     assert waiting is not None and waiting.status == "pending"
-    preview = bot.reply(ctx, "Prépare plutôt le projet B", [])
-    assert preview.proposal_id is not None and waiting.status == "obsolete"
-    assert preview.text.endswith("La demande précédente en attente est abandonnée.")
-    bot.reply(ctx, "merci", [])
-    sent = models.requests[-1]["contents"][-1].parts[0].text
-    assert "Projet B" in sent and "Projet A" not in sent
+    preview = bot.reply(ctx, "Prépare aussi le projet B", [])
+    assert preview.proposal_id is not None and waiting.status == "pending"
+    assert "abandonnée" not in preview.text
+    models.script += decision_turn(draft.draft_id, approve=False)
+    refused = bot.reply(ctx, "Laisse tomber le projet A", [])
+    sent = models.requests[-2]["contents"][-1].parts[0].text
+    assert draft.draft_id in sent and preview.proposal_id in sent
+    assert refused.text.startswith("Demande abandonnée.")
+    pending = session.get(ProposalRow, uuid.UUID(preview.proposal_id))
+    assert waiting.status == "rejected" and pending is not None and pending.status == "pending"
+    models.script += decision_turn(preview.proposal_id)
+    confirmed = bot.reply(ctx, "Oui pour le projet B", [])
+    assert confirmed.status == "completed" and pending.status == "approved"
+    titles = session.scalars(select(ActivityRow.title).where(ActivityRow.status == "active"))
+    assert "Projet B" in set(titles)
 
 
 def test_an_open_question_is_asked_once_per_conversation(session: Session) -> None:

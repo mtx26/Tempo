@@ -256,7 +256,6 @@ def test_older_position_does_not_overwrite_newer(api: TestClient, engine: Engine
         {"longitude": -200},
         {"accuracy_m": -1},
         {"observed_at": "2026-12-01T07:00:00"},
-        {"entity_id": "sensor.not_a_tracker"},
     ],
 )
 def test_invalid_positions_are_rejected(api: TestClient, patch: dict[str, object]) -> None:

@@ -8,7 +8,6 @@ from tempo.timeutil import Interval
 from tempo.transport.location import (
     DeclaredStay,
     LocatedEvent,
-    PhonePosition,
 )
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
@@ -108,5 +107,3 @@ def test_naive_datetimes_are_rejected_in_transport_types() -> None:
         LocatedEvent(naive, naive + timedelta(hours=1), CAMPUS)
     with pytest.raises(ValueError):
         DeclaredStay(HOME, naive, naive + timedelta(hours=1))
-    with pytest.raises(ValueError):
-        PhonePosition(Coordinates(0, 0), 10.0, naive, "tracker")

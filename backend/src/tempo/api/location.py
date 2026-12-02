@@ -13,7 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from tempo.db.models import PhonePositionRow
+from tempo.db.models import PhonePositionRow, column_length
 
 router = APIRouter(prefix="/v1")
 
@@ -39,10 +39,11 @@ SessionDep = Annotated[Session, Depends(get_session, scope="function")]
 class PositionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    entity_id: str = Field(pattern=r"^device_tracker\.[a-z0-9_]{1,200}$")
+    entity_id: str = Field(max_length=column_length(PhonePositionRow.entity_id))
+    """Any tracker: only the configured one (``tracker_entity_id``) is ever read."""
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
-    accuracy_m: float = Field(ge=0, le=100_000)
+    accuracy_m: float = Field(ge=0)
     observed_at: AwareDatetime
 
 

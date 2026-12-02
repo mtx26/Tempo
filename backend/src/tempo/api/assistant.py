@@ -25,13 +25,13 @@ from tempo.api.location import SessionDep
 from tempo.application.conversation import LLMUnavailableError, ToolLoopAssistant
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
 from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION
-from tempo.db.models import ConversationTurnRow
+from tempo.db.models import ConversationTurnRow, ProposalRow, column_length
 from tempo.db.store import get_setting, set_setting
 from tempo.transport.routing import RoutingProvider
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1")
-IdempotencyKey = Annotated[str | None, Header(max_length=150)]
+IdempotencyKey = Annotated[str | None, Header()]
 
 
 def _context(request: Request, session: Any, actor: str) -> OpContext:
@@ -110,9 +110,13 @@ def _remember_response(
 
 class ConversationIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=4000)
-    conversation_id: str = Field(default="default", min_length=1, max_length=100)
-    user_id: str = Field(default="tempo", min_length=1, max_length=100)
+    text: str = Field(min_length=1)
+    conversation_id: str = Field(
+        default="default", min_length=1, max_length=column_length(ProposalRow.conversation_id)
+    )
+    user_id: str = Field(
+        default="tempo", min_length=1, max_length=column_length(ProposalRow.user_id)
+    )
 
 
 def _history(session: Session, scope: str, now: datetime) -> list[dict[str, str]]:
@@ -138,7 +142,7 @@ def _remember(session: Session, scope: str, role: str, content: str) -> None:
         ConversationTurnRow(
             conversation_id=scope,
             role=role,
-            content=content[:8000],
+            content=content,
             created_at=datetime.now(UTC),
         )
     )
