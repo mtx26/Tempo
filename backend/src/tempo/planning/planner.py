@@ -13,7 +13,8 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    fixed nodes, its journeys on time and with the class tolerance; the circuit (``_Network``)
    gives those of a located activity at each start, by the chain rules of ``route_outings``
    (``engine.leaving``, ``engine.first_origin``). The end of a planned location the user is at
-   then is a fixed node where the chain starts again (``_Node.stay``).
+   then in the chain on time is a fixed node where the chain starts again (``_Node.stay``): an
+   activity inserted before it leaves the user there by then (``engine._at_end``).
 3. One CP-SAT resolution (``scheduler.solver``, budget ``PlanningInput.solver_seconds`` from the
    start of the calculation).
 4. Publication from the model's choices: ``route_outings`` on the final events gives the
@@ -55,12 +56,15 @@ from tempo.planning.engine import (
     PlanningInput,
     PlanningOutcome,
     _activity_place,
+    _at_end,
     _base,
     _conclude,
     _current,
     _daylight,
     _events,
     _flexible,
+    _late,
+    _leaves_from,
     _origin,
     _presence,
     _study_windows,
@@ -69,7 +73,6 @@ from tempo.planning.engine import (
     find_conflicts,
     first_origin,
     leaving,
-    resuming,
     route_outings,
 )
 from tempo.planning.profiles import day_query
@@ -810,9 +813,10 @@ class _Network:
         where, by, anchor = stop
         if where is None or where == last.place:
             return []
-        return self._routed(
-            activity, self.legs.back(last, where, by or last.end + MAX_TRAVEL, anchor)
-        )
+        block = self.legs.back(last, where, by or last.end + MAX_TRAVEL, anchor)
+        if _late(self.data, block, by):
+            return []  # that base has changed by then: no way back (``engine._late``)
+        return self._routed(activity, block)
 
     def _into(
         self,
@@ -855,11 +859,12 @@ class _Network:
             return []
         if node.place is None:  # unknown place: no journey, « point de départ inconnu »
             return [Passage()]
-        stop = (
-            leaving(self.data, node.attended, start)
-            if node.stay is None
-            else resuming(self.data, node.stay, start)
-        )
+        if node.stay is None:
+            stop = leaving(self.data, node.attended, start)
+        elif _leaves_from(self.data, start, None, [node.stay]):
+            stop = None  # directly from there, instead of its return
+        else:  # its return (``engine._base_changes``), then from the base
+            stop = (_base(self.data, node.stay.end), None, f"stay-out:{node.stay.ref}")
         if stop is None:
             legs = self._reach(activity, node.place, event, node.attended.end, node.official.ref)
             if legs is None:
@@ -906,12 +911,16 @@ class _Network:
         following = self.fixed_nodes[gap] if gap < len(self.fixed_nodes) else None
         if following is not None and utc(event.end) > utc(following.official.start):
             return []
-        if following is not None and following.stay is not None:
+        stay = None if following is None else following.stay
+        if stay is not None:
             following = None  # the end of a planned location: the chain stops before it
         stop = leaving(self.data, event, None if following is None else following.official.start)
         before = [] if stop is None else self._back(activity, event, stop)
         if before is None:
             return []
+        if stay is not None:  # the user is there when it ends (the node), or not inserted here
+            ended = (event, before[-1] if before else None)
+            return [Passage.of(before)] if _at_end(stay, ended) else []
         if following is None or following.place is None:
             return [Passage.of(before)]
         if stop is None:
@@ -1010,7 +1019,7 @@ def _gap_ways(nodes: list[_Node], official: Outings, tolerated: Outings) -> list
                 b
                 for b in outings.travel
                 if (b.returning and start and b.serves[:1] == (start,))
-                or (stay is not None and _return(stay, b))
+                or (stay is not None and b.anchor == f"stay-out:{stay.ref}")
                 or (end and not b.returning and b.anchor == f"to:{end}")
             ),
             key=lambda b: utc(b.start),
@@ -1042,17 +1051,6 @@ def _gap_ways(nodes: list[_Node], official: Outings, tolerated: Outings) -> list
     return ways
 
 
-def _return(stay: DeclaredStay, block: TravelBlock) -> bool:
-    """Whether ``block`` is the return from a planned location at its end (``_base_changes``)."""
-    return (
-        block.returning
-        and not block.serves
-        and block.origin == stay.place
-        and block.event_end is not None
-        and utc(block.event_end) == utc(stay.end)
-    )
-
-
 def _probe(routing: Routing) -> RoutingUnavailableError | None:
     """The routing service's own probe (``check``), when it has one: why it is unavailable."""
     inner = routing.inner if isinstance(routing, AccessRouting) else routing
@@ -1071,13 +1069,18 @@ class _Circuit:
 
     items: list[Commitment]
     outings: Outings
+    official: Outings
+    """The same chain on time (without the class tolerance): where it starts again
+    (``Outings.starts``, the nodes ``_Node.stay``)."""
     network: _Network
 
     def fixed(self, block: TravelBlock) -> bool:
         """Whether ``block`` is a journey of the circuit's gaps, not a change of base outside
         the chain: it serves an event, or returns from a planned location the chain starts
         again from (``_Node.stay``)."""
-        return bool(block.serves) or any(_return(s, block) for s in self.outings.starts)
+        return bool(block.serves) or any(
+            block.anchor == f"stay-out:{s.ref}" for s in self.official.starts
+        )
 
     def busy(self) -> list[Interval]:
         """The time of the commitments, the uncertain periods and the changes of base outside
@@ -1097,15 +1100,15 @@ def _circuit(
     requests: list[ActivityRequest],
     chain: Callable[..., Outings],
 ) -> _Circuit:
-    outings = chain(items)
-    official = chain(items, tolerance=False, starts=outings.starts)
+    official = chain(items, tolerance=False)
+    outings = chain(items, starts=official.starts)
     on_time = replace(data, class_tolerance=timedelta(0))
     nodes: list[_Node] = []
     for commitment in items:
         attended = _events(data, [commitment])
         if attended:
             nodes.append(_Node(_events(on_time, [commitment])[0], attended[0]))
-    for stay in outings.starts:
+    for stay in official.starts:
         end = LocatedEvent(stay.end - MINUTE, stay.end, stay.place)
         nodes.append(_Node(end, end, stay=stay))
     nodes.sort(key=lambda n: utc(n.official.start))
@@ -1114,7 +1117,7 @@ def _circuit(
     ] + outings.uncertain
     ways = _gap_ways(nodes, official, outings)
     network = _Network(data, legs, nodes, requests, ways, avoid)
-    return _Circuit(items, outings, network)
+    return _Circuit(items, outings, official, network)
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -1190,7 +1193,11 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             Interval(p.start, p.end) for p in placed
         )
         return route_outings(
-            events, data, avoid=avoid, legs=_Legs(data, tables, chosen), starts=outings.starts
+            events,
+            data,
+            avoid=avoid,
+            legs=_Legs(data, tables, chosen),
+            starts=circuit.official.starts,
         )
 
     def conclude(placed: PlanResult, removed: set[str]) -> PlanningOutcome:

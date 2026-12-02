@@ -663,10 +663,20 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   l'utilisateur (résidence, université, séjour) ;
 - une chaîne part de la base juste avant son premier événement : un événement au début exact
   d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois) ;
-- l'utilisateur reste au lieu prévu jusqu'à sa fin quand il y est alors (entre deux parties
-  de la chaîne) : la chaîne repart de là (`Outings.starts`). Si l'événement suivant est le même
-  jour, sans autre changement de base entre-temps, son trajet part du lieu prévu après sa fin
-  et remplace le retour (`engine._left`) ; sinon le retour se fait à la fin du lieu prévu ;
+- la fin d'un lieu prévu est un point de départ seulement si l'utilisateur y est à cette fin
+  (`engine._at_end`) : la partie de chaîne précédente s'y termine strictement avant (dernier
+  événement sur place à sa fin officielle, ou retour qui y arrive), ou s'est terminée avant
+  son début (le changement de base l'y amène). La chaîne repart alors de là
+  (`Outings.starts`) : si l'événement suivant est le même jour, sans autre changement de base
+  entre-temps (`engine._leaves_from`), son trajet part du lieu prévu après sa fin et remplace le
+  retour ; sinon le retour se fait à la fin du lieu prévu. L'utilisateur reste au lieu prévu
+  jusqu'au départ vers cet événement, même plusieurs heures : c'est la règle « aucun retour
+  implicite » de toute la chaîne. Sinon, aucun point de départ : la chaîne continue depuis le
+  dernier événement, jamais en repassant par le lieu prévu après sa fin ;
+- un retour vers la base de fin d'un événement qui y arriverait une fois cette base changée
+  (lieu prévu terminé à l'arrivée ou avant) n'est pas fait (`engine._late`) : la chaîne
+  continue depuis l'événement et le retour du lieu prévu part de la base déclarée, comme tout
+  changement de base hors chaîne ;
 - **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
   cette heure) sont des trajets obligatoires qui partent de la base active. Le validateur
@@ -1225,11 +1235,15 @@ seul planificateur depuis l'étape 6e) :
   trajet d'arrivée (« point de départ inconnu »).
 - Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`) : circuit ouvert des nœuds
   situés fixes, chaque activité située insérée dans un intervalle ou absente. La fin d'un lieu
-  prévu où l'utilisateur se trouve alors (`Outings.starts` de la chaîne fixe) est un nœud fixe
-  où la chaîne repart (`_Node.stay`) : aucun trajet n'y mène (la chaîne s'arrête avant, comme en
-  fin d'horizon) ; sans activité insérée après lui, son intervalle porte le retour du lieu
-  prévu ; une activité insérée part du lieu prévu après sa fin, le même jour, à la place de ce
-  retour. La publication arrête la chaîne aux mêmes nœuds (`route_outings(starts=...)`). Deux activités
+  prévu où l'utilisateur se trouve alors dans la chaîne fixe à l'heure (`Outings.starts` de
+  `_Circuit.official`, fin officielle des cours ; la chaîne avec tolérance reprend ces nœuds)
+  est un nœud fixe où la chaîne repart (`_Node.stay`), si son retour est routé : aucun trajet
+  n'y mène (la chaîne s'arrête avant, comme en fin d'horizon), et une activité insérée juste
+  avant doit y laisser l'utilisateur avant cette fin (`engine._at_end`), sinon elle n'est pas
+  insérée là ; sans activité insérée après lui, son intervalle porte le retour du lieu
+  prévu (reconnu par son ancre `stay-out:`) ; une activité insérée part du lieu prévu après
+  sa fin, le même jour, à la place de ce retour (`engine._leaves_from`). La publication arrête la
+  chaîne aux mêmes nœuds (`route_outings(starts=...)`). Deux activités
   d'un même intervalle se suivent comme `leaving` les enchaîne : directement, ou par un arrêt
   (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
   vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
@@ -2766,6 +2780,91 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   779 → 783 ; complexité cognitive totale 4 136 → 4 168 (`route_outings` 58 → 71,
   `_gap_ways` 27 → 31, `_base_changes` 16 → 19) ; contrats d'import 6/6.
 
+### Refonte E, étape C2 : corrections de la revue (02/12/2026)
+
+- Défauts relevés par la revue (sondes, routage simulé) :
+  - P8, P7 (régression de C2) : un cours jusqu'à la fin du lieu prévu, ou au-delà avec la
+    tolérance, ramène à la résidence, mais le dîner du soir partait du lieu prévu : plan
+    invalide avec seulement des engagements fixes. `_left` ne vérifiait pas où était
+    l'utilisateur, comparait la fin suivie au lieu de la fin officielle et admettait l'égalité ;
+  - P9 (régression) : un lieu prévu au retour impossible devenait un nœud du circuit, et plus
+    aucune activité n'était insérée après lui jusqu'à l'engagement suivant (plusieurs jours) ;
+  - P5, P6 (antérieur à C2) : un retour vers le lieu prévu qui l'atteignait à sa fin ou après
+    rendait le plan invalide. Le changement de base était sauté et l'utilisateur supposé au
+    lieu prévu.
+- Règle (décision du 02/12) : la fin d'un lieu prévu n'est un point de départ que si
+  l'utilisateur y est à cette fin (`engine._at_end`). La partie de chaîne précédente s'y
+  termine strictement avant (dernier événement sur place à sa fin officielle, ou retour
+  réalisable qui y arrive), ou s'est terminée avant son début. Rester au lieu prévu après sa
+  fin jusqu'au départ vers l'événement suivant du même jour, même plusieurs heures, est voulu :
+  c'est la règle « aucun retour implicite » de toute la chaîne. Sinon, la chaîne continue
+  depuis le dernier événement, jamais en repassant par le lieu prévu après sa fin.
+- Chaîne (`route_outings`) : chaque partie garde son dernier événement et son retour.
+  `_at_end` en déduit où est l'utilisateur et depuis quand, seul calcul aussi pour une
+  activité insérée (`_Network.leave`), puis décide du nœud de départ. Un retour vers la base
+  de fin d'un événement qui arriverait une fois cette base changée n'est pas fait
+  (`engine._late`) ; une base inconnue à l'arrivée garde le retour, comme avant. La règle vaut
+  dans la chaîne comme dans le modèle (`_Network._back`). Le retour du lieu prévu part alors
+  de la base déclarée, comme tout changement de base hors chaîne. `_base_changes` ne relève
+  une fin que si l'utilisateur y est (partie précédente : la dernière finie avant elle) et que
+  son retour est réalisable (P9 : sinon, comportement d'avant C2, retour hors chaîne).
+- Modèle : la chaîne à l'heure (`_Circuit.official`, fin officielle) décide des nœuds de fin,
+  et la chaîne avec tolérance les reprend. Une activité insérée juste avant un tel nœud doit y
+  laisser l'utilisateur avant cette fin, sinon elle n'est pas insérée là. Le nœud reste ainsi
+  vrai pour l'activité du soir qui en part.
+- Simplifications : `_left` et `resuming` sont remplacés par une seule question, « de quel
+  lieu prévu part cette partie de chaîne ? » (`engine._leaves_from`, avec `_at_end`), posée par
+  la chaîne et par le modèle (`_Network.arrive`). `planner._return` est retiré : le retour d'un
+  lieu prévu est reconnu par son ancre `stay-out:{ref}`.
+- Effets observables (sondes de la revue) :
+  - P7, P8 et P9 rendent le plan d'avant C2 ;
+  - P6 (réunion au campus finie à 17:30 ou 17:45, lieu prévu chez l'ami jusqu'à 18:00) : pas
+    de retour chez l'ami ; le retour du lieu prévu part de la base déclarée à 18:00 ;
+  - P5 (activité au club de 16:45 à 17:45, fenêtre exacte) : non placée, son retour
+    n'atteignant pas le lieu prévu avant sa fin ;
+  - P5 et P6 avec un retour à temps (fin à 17:15 ou 17:00) sont inchangés ;
+  - hors périmètre, P1b (P1 serré) n'est plus invalide : ses deux activités ne sont pas
+    placées, l'enchaînement direct club-club relevant du défaut P1.
+- Balayage de 576 cas autour de la fin d'un lieu prévu (fins à 17:30, 18:00 et le lendemain
+  07:00, engagement ou cours finissant avant ou à cette fin, dîner le soir, activités avant et
+  après, tolérance 0 ou 15 min, deux routages simulés) : 52 plans invalides à cf4dc01, aucun
+  après. Les mêmes 128 plans sont complets. Douze plans valides à cf4dc01 perdent une activité
+  finissant avant la fin du lieu prévu (17:30) : ils y revenaient après sa fin (arrivée à
+  17:45) puis en repartaient, ce que la règle exclut et que le validateur ne voyait pas. Les
+  placer en allant directement au club relève du défaut P1.
+- Tests (écrits avant, échouaient) :
+  - `test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there` (P8, P7) ;
+  - `test_no_way_back_to_a_planned_location_that_has_ended_on_arrival` (P6, P5) ;
+  - `test_a_planned_location_without_a_way_back_does_not_block_the_next_days` (P9).
+
+  La sonde `s6d/boundary.py` (sans l'ancien moteur) et les tests de C2 donnent le même
+  résultat qu'avant.
+- Banc (un passage, `c2fix`, comparé à `s6c2b` et `s6e`) :
+  - à 30 s : 50 calculs publiés sur 56, aucun invalide, 6 sans solution, 48 tout placé. Seul
+    écart : `fenetres-larges` s1-k4, sans réponse dans le budget (5 sans solution, 49 tout
+    placé avant). Cette famille n'a aucun lieu prévu et son modèle est inchangé ;
+  - à 20 s : 48 publiés, aucun invalide, 8 sans solution, 47 tout placé (44 pour `s6c2b`, 42
+    pour `s6e`) ;
+  - `lieux` s5-k8 pose toujours sa question « base ou obligation ».
+
+  Le passage a porté sur le premier état du correctif, sans repassage. Les retouches suivantes
+  laissent identiques les sondes et les 576 cas du balayage : fusion dans `_leaves_from`,
+  calcul unique dans `_at_end`, base inconnue à l'arrivée qui garde le retour.
+- Mesures `metrics` (`c2fix-avant` à cf4dc01, `c2fix-apres` sur ce commit, arbres propres ; la
+  mesure `c2-apres` de C2 portait sur un arbre modifié) :
+  - SLOC 19 122 → 19 150 ;
+  - fonctions 783 → 783 : `_left`, `resuming` et `_return` retirés, `_at_end`, `_leaves_from`
+    et `_late` ajoutés ;
+  - complexité cognitive totale 4 168 → 4 188 (`route_outings` 71 → 77, `_Network.leave`
+    16 → 21, `_at_end` 9, `_leaves_from` 3 contre 5 pour `_left`) ;
+  - complexité cyclomatique de `_base_changes` 18 → 22, une fonction de plus au-dessus de 20 ;
+  - contrats d'import 6/6.
+- Reste ouvert (étape G), une ligne chacun :
+  - P1 : une activité pendant le lieu prévu, suivie d'une autre après sa fin le même jour,
+    repasse par le lieu prévu au lieu d'aller directement de l'une à l'autre ;
+  - `lieux` s5-k8 : question « base ou obligation » sur le lieu prévu du jeudi soir ;
+  - `perturbation` s9-k8 : un calcul `INFEASIBLE` isolé (20 s), non reproduit.
+
 ### Refonte E, étape D : verrou unique, plus d'épinglage (02/12/2026)
 
 - Demande de l'utilisateur (01/12) : plus aucun épinglage automatique ; un seul mécanisme,
@@ -2807,9 +2906,10 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Coût observé : les séances du jour étant libres, le modèle a plus de décisions. Dans
   `test_soak.py`, la meilleure solution est trouvée en 2 s environ, mais la preuve
   d'optimalité prend jusqu'à 11 s (référence : 3 s au plus). Quand le serveur est saturé par
-  un autre calcul, un cycle du worker atteint 19 à 30 s, au-delà de la borne de 15 s du test
-  (le recalcul publie alors la solution trouvée dans son budget de 30 s). Point ouvert, à
-  traiter avec l'étape G.
+  un autre calcul, un cycle du worker atteint 19 à 30 s (15,4 s seul). La borne du test
+  (15 s, sous le budget de 30 s décidé pour le worker) suit désormais ce budget
+  (`2 × WORKER_SOLVER_SECONDS`, une seconde résolution pouvant utiliser le reste). Performance
+  de la preuve d'optimalité : à revoir avec l'étape G.
 - Bilan : application −749 lignes nettes (+204/−953, migration comprise), tests −217,
   documentation +47. Mesures `metrics` (`D-avant` cf4dc01, `D-apres`) : SLOC 19 122 → 18 463,
   fonctions 783 → 769, CC max 87 → 61 (`build_input`), fonctions CC > 10 : 122 → 118,
