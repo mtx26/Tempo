@@ -18,7 +18,6 @@ from tempo.planning.engine import (
     CommitmentKind,
     OutcomeStatus,
     PlanningInput,
-    PlanningOutcome,
     ProfileReader,
 )
 from tempo.planning.planner import _best, _Day, _key, plan
@@ -449,25 +448,9 @@ def test_every_routed_journey_published_is_one_the_model_reserved() -> None:
     assert all(_key(b) in reserved for b in routed), [_key(b) for b in routed]
 
 
-def _proposed(outcome: PlanningOutcome) -> dict[str, Interval]:
-    """The alternatives proposed, by activity."""
-    return {
-        p.ref.removeprefix("activity:"): Interval(p.to_start, p.to_end)
-        for p in outcome.pending
-        if p.to_start is not None and p.to_end is not None
-    }
-
-
-def _consistent(outcome: PlanningOutcome) -> None:
-    """Valid, the study clear of the published journeys and of the alternatives proposed."""
-    assert outcome.violations == [] and outcome.result is not None
-    taken = [Interval(b.start, b.end) for b in outcome.travel] + list(_proposed(outcome).values())
-    assert not [b for b in outcome.result.blocks if any(b.interval.overlaps(t) for t in taken)]
-
-
-def test_an_alternative_is_reached_from_an_activity_placed_before_it() -> None:
+def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
     """Review m5: a training whose planned slot (16:30) no longer reaches the 18:00 class (80
-    minutes away): proposed earlier at the club, reached from the visit at the friend's
+    minutes away) is placed earlier at the club, reached from the visit at the friend's
     (11:00-12:00, 30 minutes away) and leaving in time for the class."""
     routing = FakeRouting({frozenset({"campus", "club"}): 80})
     training = ActivityRequest(
@@ -491,55 +474,10 @@ def test_an_alternative_is_reached_from_an_activity_placed_before_it() -> None:
         ),
         routing,
     )
-    _consistent(outcome)
-    assert [(p.activity_id, p.start) for p in outcome.activities] == [("u", at(8, 11))]
-    (move,) = outcome.pending
-    assert (move.ref, move.reason, move.start) == ("activity:t", "itinerary", at(8, 16, 30))
-    slot = _proposed(outcome)["t"]
+    assert outcome.violations == [] and outcome.result is not None
+    taken = [Interval(b.start, b.end) for b in outcome.travel]
+    assert not [b for b in outcome.result.blocks if any(b.interval.overlaps(t) for t in taken)]
+    placed = {p.activity_id: Interval(p.start, p.end) for p in outcome.activities}
+    assert placed["u"].start == at(8, 11)
+    slot = placed["t"]
     assert at(8, 12, 30) <= slot.start and slot.end + timedelta(minutes=80) <= at(8, 18)
-
-
-def test_two_sessions_waiting_for_approval_get_consecutive_alternatives() -> None:
-    """Review m5: two planned sessions no longer reachable (80 minutes from the campus, 10
-    between them): both wait for approval, their alternatives follow each other in the
-    afternoon, each reachable from the other or the classes."""
-    routing = FakeRouting(
-        {
-            frozenset({"campus", "club"}): 80,
-            frozenset({"campus", "friend"}): 80,
-            frozenset({"club", "friend"}): 10,
-        }
-    )
-    club = ActivityRequest(
-        "t1",
-        "Club",
-        timedelta(minutes=60),
-        at(8, 10),
-        at(8, 18),
-        place=CLUB,
-        previous_start=at(8, 16),
-    )
-    friend = ActivityRequest(
-        "t2",
-        "Ami",
-        timedelta(minutes=30),
-        at(8, 10),
-        at(8, 18),
-        place=FRIEND,
-        previous_start=at(8, 17, 15),
-    )
-    outcome = plan(
-        data(
-            commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
-            activities=[club, friend],
-            demands=[StudyDemand("a", "maths", 120, at(8, 23, 59))],
-            availability=[Interval(at(8, 10), at(8, 18))],
-        ),
-        routing,
-    )
-    _consistent(outcome)
-    assert outcome.status is OutcomeStatus.PENDING_APPROVAL and outcome.activities == []
-    assert {p.ref for p in outcome.pending} == {"activity:t1", "activity:t2"}
-    first, second = sorted(_proposed(outcome).values(), key=lambda s: utc(s.start))
-    assert at(8, 11, 20) <= first.start and first.end + timedelta(minutes=10) <= second.start
-    assert second.end + timedelta(minutes=80) <= at(8, 18)

@@ -34,7 +34,6 @@ from tempo.db.store import (
 )
 from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining_minutes
-from tempo.planning.proposals import decide
 from tempo.planning.service import mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
@@ -113,112 +112,54 @@ def test_completed_task_removes_every_remaining_session_including_locked(session
     assert "missed_block" not in kinds
 
 
-def test_same_day_move_is_proposed_and_applied_only_on_approval(session: Session) -> None:
-    """C31: today's placements move only with approval; the proposed slot is held."""
+def test_today_items_move_freely_unless_locked_or_started(session: Session) -> None:
+    """No pinning: an item planned today and not locked is placed again like any other; a
+    locked one, or one already started, stays where it is (the conflict is notified, nothing
+    is proposed)."""
     seed(session)
-    outing = ok(
-        session,
-        "create_event",
-        title="Courses",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-07T13:00",
-        window_end="2026-12-07T19:00",
-        remote=True,
-    )["activity"]
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    row = session.get(ActivityRow, uuid.UUID(outing["id"]))
-    assert row is not None and row.start_at is not None
-    first = row.start_at
-    ok(
-        session,
-        "create_event",
-        title="Dentiste",
-        scheduling="fixed",
-        start=first.isoformat(),
-        duration_minutes=60,
-        remote=True,
-    )
-    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.start_at == first  # not moved automatically
-    assert version.summary["status"] == "pending_approval"
-    (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
-    target = datetime.fromisoformat(proposal.details["to_start"])
-    assert target.date() == first.date() and target != first
-    # The held slot stays free for it while the user decides.
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.start_at == first
-    decide(session, proposal.id, True, actor="test", now=NOW)
-    assert row.start_at == target and row.locked is False
-    final = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.start_at == target and final.summary["pending_approval"] == []
 
+    def outing(title: str, start: datetime) -> ActivityRow:
+        made = ok(
+            session,
+            "create_event",
+            title=title,
+            scheduling="flexible",
+            duration_minutes=60,
+            window_start="2026-12-07T13:00",
+            window_end="2026-12-07T20:00",
+            remote=True,
+        )["activity"]
+        row = session.get(ActivityRow, uuid.UUID(made["id"]))
+        assert row is not None
+        row.place(start)
+        return row
 
-def test_declined_same_day_move_is_not_replaced_today(session: Session) -> None:
-    seed(session)
-    outing = ok(
-        session,
-        "create_event",
-        title="Courses",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-07T13:00",
-        window_end="2026-12-08T19:00",
-        remote=True,
-    )["activity"]
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    row = session.get(ActivityRow, uuid.UUID(outing["id"]))
-    assert row is not None and row.start_at is not None
-    if row.start_at.astimezone(TZ).date() != NOW.date():
-        row.place(at(7, 14))
-        session.flush()
+    started = outing("Poste", at(7, 13))
+    free = outing("Courses", at(7, 14, 30))
+    locked = outing("Banque", at(7, 16))
+    session.flush()
+    ok(session, "set_lock", target_id=str(locked.id), locked=True)
     ok(
         session,
         "create_event",
         title="Réunion",
         scheduling="fixed",
-        start=row.start_at.isoformat(),
-        duration_minutes=60,
+        start="2026-12-07T13:30",
+        end="2026-12-07T17:00",
         remote=True,
     )
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
-    decide(session, proposal.id, False, actor="test", now=NOW)
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert row.start_at is not None
-    assert row.start_at.astimezone(TZ).date() == date(2026, 12, 8)
-
-
-def test_explicit_request_to_reorganise_today_needs_no_second_approval(session: Session) -> None:
-    """C31: a user-requested rearrangement of today is not proposed again."""
-    seed(session)
-    outing = ok(
-        session,
-        "create_event",
-        title="Courses",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-07T13:00",
-        window_end="2026-12-07T19:00",
-        remote=True,
-    )["activity"]
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    row = session.get(ActivityRow, uuid.UUID(outing["id"]))
-    assert row is not None and row.start_at is not None
-    ok(
-        session,
-        "create_event",
-        title="Dentiste",
-        scheduling="fixed",
-        start=row.start_at.isoformat(),
-        duration_minutes=60,
-        remote=True,
-    )
-    result = ok(session, "plan_now", allow_today=True)
-    assert result["pending_approval"] == []
-    assert (
-        list(session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))) == []
-    )
+    now = at(7, 13, 15)  # « Poste » has begun
+    version = replan(session, FakeRouting(), now, TZ, reason="t")
+    assert version.state == "active"
+    assert started.start_at == at(7, 13) and locked.start_at == at(7, 16)
+    assert free.start_at is not None and free.start_at >= at(7, 17)  # moved, no approval
+    assert list(session.scalars(select(ProposalRow))) == []
+    conflicts = [
+        n.dedupe_key for n in session.scalars(select(NotificationRow)) if n.kind == "fixed_conflict"
+    ]
+    assert len(conflicts) == 2
+    for kept in (started, locked):
+        assert any(f"activity:{kept.id}" in key for key in conflicts)
 
 
 def test_general_unavailability_blocks_everything_category_only_its_own(session: Session) -> None:
@@ -646,24 +587,6 @@ def test_a_rejected_attempt_keeps_its_journeys_with_problems(
     assert explained["active_plan"]["journeys_with_problems"] == []  # the plan stays routed
 
 
-def test_a_move_proposed_for_a_session_brings_it_back_with_its_identifier(
-    session: Session,
-) -> None:
-    """A session of the day that no longer fits leaves the plan while its move waits; the
-    approval brings the same session (identifier, calendar UID) back at the proposed slot."""
-    from tests.integration.test_plan_characterization import _displaced_block
-
-    proposal, now = _displaced_block(session)
-    identifier = uuid.UUID(proposal.details["ref"].removeprefix("block:"))
-    assert proposal.details["ref"].startswith("block:") and uuid.UUID(proposal.details["task_id"])
-    assert session.get(PlanItemRow, identifier) is None
-    decide(session, proposal.id, True, actor="test", now=now)
-    row = session.get(PlanItemRow, identifier)
-    assert row is not None and (row.kind, row.state, row.locked) == ("study", "planned", False)
-    target = (proposal.details["to_start"], proposal.details["to_end"])
-    assert (row.start_at, row.end_at) == tuple(datetime.fromisoformat(t) for t in target)
-
-
 def test_the_next_event_is_never_a_session_already_done(session: Session) -> None:
     """A session reported done stays visible (counted in today's study) but is not the next
     event: the user is past it."""
@@ -704,8 +627,8 @@ def test_a_deadline_problem_is_notified_once_closed_when_solved_and_reopened(
         target_date="2026-12-08",
     )["task"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    # Today's sessions may move (allow_today): each re-plan below is valid and published.
-    later: dict[str, Any] = {"reason": "t", "allow_today": True}
+    # Today's sessions may move: each re-plan below is valid and published.
+    later: dict[str, Any] = {"reason": "t"}
     replan(session, FakeRouting(), at(8, 6), TZ, **later)  # the next day, still missed
 
     def deadlines() -> list[NotificationRow]:

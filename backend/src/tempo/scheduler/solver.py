@@ -22,8 +22,8 @@ With a ``TravelNetwork`` (``PlanningProblem.travel``) the journeys are in the mo
 circuit (``add_circuit``) through the fixed located nodes, each located activity inserted in
 one gap or absent, every arc taken one way (``Passage``) read at the start of the activity it
 reaches or leaves (``add_element`` on its start index). The journeys of an inserted activity
-avoid every constant (commitments as attended, locked blocks, uncertain periods, held slots);
-the journeys between two fixed nodes avoid only what the model places (a mandatory journey is
+avoid every constant (commitments as attended, locked blocks, uncertain periods); the
+journeys between two fixed nodes avoid only what the model places (a mandatory journey is
 kept). A class tolerance costs ``TOLERANCE_PER_MINUTE`` minutes of the least valued work per
 minute used, so it is used only when it lets something be placed. Placing an activity is
 weighed at least above every preference it can accumulate: the placement weights are scaled
@@ -252,20 +252,7 @@ class _Builder:
         self.own_intervals: list[cp_model.IntervalVar] = []
         """Study blocks and activities: what every journey avoids."""
         self.inserted_travel: list[cp_model.IntervalVar] = []
-        self.owners: list[tuple[str, ...]] = []
-        """The activities each inserted journey goes to or comes from."""
         self.fixed_travel: list[cp_model.IntervalVar] = []
-        self.waiting_travel: dict[str, list[cp_model.IntervalVar]] = {}
-        """The journeys of a session waiting for approval at its current slot."""
-        self.own_of: dict[str, cp_model.IntervalVar] = {}
-        self.waiting: dict[str, tuple[Span, set[int]]] = {}
-        """Per waiting session: its slot and the gaps of its journeys (warm start)."""
-        self.alternatives: set[str] = set()
-        """The activities of the waiting sessions: their alternative is not published."""
-        self.bypass_ways: list[_Way] = []
-        self.bypass_travel: list[cp_model.IntervalVar] = []
-        self.bypass_fixed: list[cp_model.IntervalVar] = []
-        """The published chain around those alternatives (``_bypass``)."""
         last = problem.horizon.end.astimezone(tz).date()
         self.days: list[Span] = []
         day = self.first_day
@@ -366,16 +353,6 @@ class _Builder:
             ]
             model.add_no_overlap(avoid + self.inserted_travel + self.own_intervals)
             model.add_no_overlap(self.fixed_travel + self.own_intervals)
-            if self.alternatives:  # the published chain, without them (``_bypass``)
-                out = [self.own_of[a] for a in self.alternatives]
-                own = [iv for iv in self.own_intervals if all(iv is not x for x in out)]
-                common = [
-                    iv
-                    for iv, owners in zip(self.inserted_travel, self.owners, strict=True)
-                    if self.alternatives.isdisjoint(owners)
-                ]
-                model.add_no_overlap(avoid + common + self.bypass_travel + own)
-                model.add_no_overlap(self.bypass_fixed + own)
         for intervals in self.study_gaps.values():
             model.add_no_overlap(intervals)
         model.add_no_overlap(self.break_intervals)
@@ -648,7 +625,6 @@ class _Builder:
         )
         self.global_intervals.append(session)
         self.own_intervals.append(session)
-        self.own_of[item.activity_id] = session
         days = [self._day_of(s) for s in starts]
         if item.previous_start is not None:
             hint = self.clock.floor(item.previous_start)
@@ -714,37 +690,19 @@ class _Builder:
     def _add_travel(self, net: TravelNetwork) -> None:
         """The open circuit: fixed nodes ``0..n-1`` in order, the end of the horizon ``n`` (no
         journey into or after it, closed back to node 0), the located activities after it,
-        each inserted in one gap or absent (self loop). The alternative of a session waiting for
-        approval is in it, not in the published chain (``_bypass``)."""
+        each inserted in one gap or absent (self loop)."""
         model = self.model
         nodes = [(self.clock.floor(start), self.clock.ceil(end)) for start, end in net.nodes]
         n = len(nodes)
         closing = model.new_bool_var("closing")
         model.add(closing == 1)
         arcs: list[tuple[int, int, cp_model.LiteralT]] = [(n, 0, closing)]
-        makers: dict[tuple[int, int], Callable[[cp_model.IntVar], None]] = {}
-        """How each arc is taken, given its literal: built again around an alternative."""
-        waiting = {
-            node: self.p.activities[owner].activity_id
-            for node in range(n)
-            if (owner := net.owner(node)) is not None
-        }
-        self.alternatives = set(waiting.values())
         for gap in range(n):
             taken = model.new_bool_var(f"gap_{gap}")
             arcs.append((gap, gap + 1, taken))
             self.gaps.append(taken)
-            serving = waiting.get(gap) or waiting.get(gap + 1) or ""
-            makers[gap, gap + 1] = functools.partial(
-                self._ways,
-                tail=gap,
-                head=gap + 1,
-                act=None,
-                options=[[way] for way in net.fixed(gap)],
-                fixed=True,
-                owners=(serving,),
-            )
-            makers[gap, gap + 1](taken)
+            options: list[list[Passage | None]] = [[way] for way in net.fixed(gap)]
+            self._ways(taken, gap, gap + 1, None, options, fixed=True)
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         node_of = {i: n + 1 + j for j, (i, _) in enumerate(located)}
         self.moments = {i: [self._local(s) for s in a.starts] for i, a in located}
@@ -770,33 +728,13 @@ class _Builder:
                 aid = act.item.activity_id
                 into = model.new_bool_var(f"in_{gap}_{i}")
                 arcs.append((gap, node_of[i], into))
-                makers[gap, node_of[i]] = functools.partial(
-                    self._ways,
-                    tail=gap,
-                    head=aid,
-                    act=act,
-                    options=self._options(entry),
-                    owners=(aid,),
-                )
-                makers[gap, node_of[i]](into)
+                self._ways(into, gap, aid, act, self._options(entry))
                 out = model.new_bool_var(f"out_{i}_{gap}")
                 arcs.append((node_of[i], gap + 1, out))
-                makers[node_of[i], gap + 1] = functools.partial(
-                    self._ways,
-                    tail=aid,
-                    head=gap + 1,
-                    act=act,
-                    options=self._options(exits),
-                    owners=(aid,),
-                )
-                makers[node_of[i], gap + 1](out)
+                self._ways(out, aid, gap + 1, act, self._options(exits))
         starts = [start for start, _ in nodes]
         chains = {i: [net.chain(i, m) for m in self.moments[i]] for i, _ in located}
-        # The stops of a kind are shared by the links of an activity: those of the links with
-        # an alternative, and those of the published chain around it, apart.
-        stops: _Stops = {}
-        apart: dict[tuple[str, ...], _Stops] = {}
-        published: _Stops = {}
+        stops: _Stops = {}  # shared by the links of an activity
         for i, before in located:
             for j, after in located:
                 make = None if i == j else self._link(net, (i, before), (j, after), starts, chains)
@@ -804,88 +742,11 @@ class _Builder:
                     continue
                 lit = model.new_bool_var(f"link_{i}_{j}")
                 arcs.append((node_of[i], node_of[j], lit))
-                ids = {before.item.activity_id, after.item.activity_id} & self.alternatives
-                if ids:
-                    make(lit, apart.setdefault(tuple(sorted(ids)), {}), tuple(sorted(ids)))
-                else:
-                    make(lit, stops, ())
-                    makers[node_of[i], node_of[j]] = functools.partial(
-                        make, stops=published, owners=()
-                    )
-        if self.alternatives:
-            alternatives = {
-                node_of[i] for i, a in located if a.item.activity_id in self.alternatives
-            }
-            self._bypass(arcs, makers, alternatives, closing)
-        for pool in (stops, published, *apart.values()):
-            for stop in pool.values():
-                if stop is not None:
-                    model.add(stop.presence == sum(stop.kinds))
+                make(lit, stops)
+        for stop in stops.values():
+            if stop is not None:
+                model.add(stop.presence == sum(stop.kinds))
         model.add_circuit(arcs)
-        for node, aid in waiting.items():
-            # Everything but its own alternative avoids a waiting session and its journeys.
-            start, end = nodes[node]
-            self.waiting[aid] = ((start, end), {node - 1, node})
-            others = [iv for iv in self.own_intervals if iv is not self.own_of.get(aid)]
-            travel = [
-                iv
-                for iv, owners in zip(self.inserted_travel, self.owners, strict=True)
-                if aid not in owners
-            ] + self.bypass_travel
-            slot = model.new_fixed_size_interval_var(start, end - start, f"waiting_{node}")
-            model.add_no_overlap([slot, *others, *travel])
-            model.add_no_overlap(self.waiting_travel.get(aid, []) + others)
-
-    def _bypass(
-        self,
-        arcs: list[tuple[int, int, cp_model.LiteralT]],
-        makers: dict[tuple[int, int], Callable[[cp_model.IntVar], None]],
-        alternatives: set[int],
-        closing: cp_model.LiteralT,
-    ) -> None:
-        """The published chain: the circuit without the alternatives of the waiting sessions
-        (``_conclude`` publishes them as proposals), a second circuit on the same arcs where
-        each of them is absent. Where alternatives sit between two nodes, the arc joining these
-        is taken in the published chain only: its ways are built again (``bypass_*``), present
-        then, and avoid what the published plan keeps, not the alternatives and their
-        journeys."""
-        model = self.model
-        following: dict[int, list[int]] = {}
-        for tail, head, _ in arcs:
-            if tail != head:
-                following.setdefault(tail, []).append(head)
-        around: set[tuple[int, int]] = set()  # (tail, head): alternatives between them
-        for tail, heads in following.items():
-            if tail in alternatives:
-                continue
-            stack = [head for head in heads if head in alternatives]
-            seen = set(stack)
-            while stack:
-                for head in following.get(stack.pop(), []):
-                    if head not in alternatives:
-                        if head != tail:
-                            around.add((tail, head))
-                    elif head not in seen:
-                        seen.add(head)
-                        stack.append(head)
-        ways, inserted, fixed = len(self.ways), len(self.inserted_travel), len(self.fixed_travel)
-        chain = [(node, node, closing) for node in sorted(alternatives)]
-        for tail, head, lit in arcs:
-            if tail in alternatives or head in alternatives:
-                continue
-            if (tail, head) in around:
-                taken = model.new_bool_var(f"pub_{tail}_{head}")
-                bypass = model.new_bool_var(f"bypass_{tail}_{head}")
-                model.add_exactly_one([bypass, lit, ~taken])
-                makers[tail, head](bypass)
-                lit = taken
-            chain.append((tail, head, lit))
-        model.add_circuit(chain)
-        self.bypass_ways = self.ways[ways:]
-        self.bypass_travel = self.inserted_travel[inserted:]
-        self.bypass_fixed = self.fixed_travel[fixed:]
-        del self.ways[ways:], self.inserted_travel[inserted:], self.owners[inserted:]
-        del self.fixed_travel[fixed:]
 
     def _link(
         self,
@@ -902,8 +763,8 @@ class _Builder:
         from the base of ``after``. Only the starts of ``after`` in a gap where ``before`` can
         end are read; the direct way at each of them (after ``before`` ends: ``finish``), so
         that its tables are shared by the activities at the same place ending in the same
-        gaps. Returns how the link is taken, given its literal, the stops it shares and their
-        ``owners`` besides the activity (None: impossible)."""
+        gaps. Returns how the link is taken, given its literal and the stops it shares (None:
+        impossible)."""
         (i, before), (j, after) = first, second
         duration = math.ceil(before.item.duration.total_seconds() / 60)
 
@@ -953,7 +814,6 @@ class _Builder:
         known: list[Chain],
         lit: cp_model.IntVar,
         stops: _Stops,
-        owners: tuple[str, ...],
     ) -> None:
         """The link of ``_link`` taken when ``lit`` holds."""
         model = self.model
@@ -973,7 +833,7 @@ class _Builder:
             way = lit if not any(possible.values()) else model.new_bool_var(f"kd_{i}_{j}")
             kinds.append(way)
             self.ways.append(_Way(aid, bid, way, [(after, direct)]))
-            self._way(way, f"{aid}_{bid}", after, direct, owners=(aid, bid), not_before=finish)
+            self._way(way, f"{aid}_{bid}", after, direct, not_before=finish)
         if not any(possible.values()):
             return
         ours = [known[0] if c is None else c for c in mine]  # never read where None
@@ -1003,11 +863,9 @@ class _Builder:
             if any(c.base for c in known):  # its place: the base at its start
                 start = table("starts_in", lambda: [c.start for c in ours])
                 self._when(kinds[0], start == arrived)
-        resume = self._stop(net, (j, after), "resume", chains[j], stops, owners)
+        resume = self._stop(net, (j, after), "resume", chains[j], stops)
         for name in ("home", "stay", "break"):
-            pause = (
-                None if name == "break" else self._stop(net, first, name, chains[i], stops, owners)
-            )
+            pause = None if name == "break" else self._stop(net, first, name, chains[i], stops)
             if not possible[name] or resume is None or (name != "break" and pause is None):
                 continue
             kind = model.new_bool_var(f"k{name}_{i}_{j}")
@@ -1057,12 +915,11 @@ class _Builder:
         name: str,
         chains: list[Chain | None],
         stops: _Stops,
-        owners: tuple[str, ...],
     ) -> _Stop | None:
         """The way out of the activity to its stop (``home``: the base at its end, ``stay``:
         the planned location beginning after it) or into it from its base (``resume``), shared
-        by its links of a kind in ``stops`` (present when one is taken); ``owners``: theirs
-        besides the activity. None: impossible at every start."""
+        by its links of a kind in ``stops`` (present when one is taken). None: impossible at
+        every start."""
         index, act = activity
         key = (index, name)
         if key in stops:
@@ -1088,7 +945,6 @@ class _Builder:
                 act,
                 passages,
                 point="departure" if name == "resume" else "arrival",
-                owners=(act.item.activity_id, *owners),
             )
             assert point is not None  # noqa: S101 - asked for
             stop = _Stop(presence, passages, point, [])
@@ -1111,18 +967,17 @@ class _Builder:
         options: list[list[Passage | None]],
         *,
         fixed: bool = False,
-        owners: tuple[str, ...] = (),
     ) -> None:
         """The ways of taking ``arc``, exactly one when it is taken."""
         if len(options) == 1:
             self.ways.append(_Way(tail, head, arc, [(act, options[0])]))
-            self._way(arc, f"{tail}_{head}", act, options[0], fixed=fixed, owners=owners)
+            self._way(arc, f"{tail}_{head}", act, options[0], fixed=fixed)
             return
         choices = [self.model.new_bool_var(f"way_{tail}_{head}_{k}") for k in range(len(options))]
         self.model.add(sum(choices) == arc)
         for k, (choice, passages) in enumerate(zip(choices, options, strict=True)):
             self.ways.append(_Way(tail, head, choice, [(act, passages)]))
-            self._way(choice, f"{tail}_{head}_{k}", act, passages, fixed=fixed, owners=owners)
+            self._way(choice, f"{tail}_{head}_{k}", act, passages, fixed=fixed)
 
     def _way(
         self,
@@ -1133,15 +988,13 @@ class _Builder:
         *,
         fixed: bool = False,
         point: str | None = None,
-        owners: tuple[str, ...] = (),
         not_before: cp_model.LinearExpr | None = None,
     ) -> cp_model.LinearExpr | int | None:
         """One way, taken when ``choice`` holds: its passage (constant without ``act``, else
         one per start of ``act``) as optional intervals, its class tolerance as a cost. With
         ``point``: the ``departure`` of its first journey (the activity's start without one) or
-        the ``arrival`` of its last (the activity's end without one). ``owners``: the
-        activities it goes to or comes from (a fixed way: the waiting session it serves).
-        ``not_before``: the earliest departure of its first journey."""
+        the ``arrival`` of its last (the activity's end without one). ``not_before``: the
+        earliest departure of its first journey."""
         model = self.model
         if act is None:
             (passage,) = passages
@@ -1152,13 +1005,7 @@ class _Builder:
                     found = model.new_optional_fixed_size_interval_var(
                         start, end - start, choice, f"t_{tag}_{k}"
                     )
-                    if owners and owners[0]:  # a waiting session's own journey
-                        self.waiting_travel.setdefault(owners[0], []).append(found)
-                    elif fixed:
-                        self.fixed_travel.append(found)
-                    else:
-                        self.inserted_travel.append(found)
-                        self.owners.append(owners)
+                    (self.fixed_travel if fixed else self.inserted_travel).append(found)
             self._tolerance(choice, passage)
             return None
         if not any(passages):
@@ -1204,7 +1051,6 @@ class _Builder:
             self.inserted_travel.append(
                 model.new_optional_interval_var(begin, size, finish, present, f"t_{tag}_{k}")
             )
-            self.owners.append(owners)
             if k == 0 and not_before is not None:
                 # Its first journey leaves then at the earliest (none: the activity's start).
                 model.add(begin >= not_before).only_enforce_if(present)
@@ -1341,7 +1187,6 @@ class _Builder:
         }
         held: list[Span] = list(self._busy())
         used: set[int] = set()
-        kept: set[int] = set()
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         for index, act in sorted(located, key=lambda ia: len(ia[1].starts)):
             item, aid = act.item, act.item.activity_id
@@ -1354,8 +1199,6 @@ class _Builder:
                 range(len(act.starts)),
                 key=lambda k: (act.starts[k] != previous, costs[k] if k < len(costs) else 0),
             )
-            own = self.waiting[aid][1] if aid in self.waiting else set()
-            around = held + [slot for a, (slot, _) in self.waiting.items() if a != aid]
             chosen = None
             for k in order:
                 for gap in range(n):
@@ -1371,9 +1214,7 @@ class _Builder:
                         (start, start + duration),
                         *spans(exits[0].at(k) or Passage()),
                     ]
-                    others = around + [
-                        s for g, d in default.items() if g != gap and g not in own for s in d
-                    ]
+                    others = held + [s for g, d in default.items() if g != gap for s in d]
                     if any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
                         continue
                     chosen = (k, gap, entry[0], exits[0], taken)
@@ -1385,8 +1226,6 @@ class _Builder:
                 continue
             k, gap, arrival, departure, taken = chosen
             used.add(gap)
-            if aid in self.alternatives:
-                kept.add(gap)  # the published chain still takes the gap (``_bypass``)
             held += taken
             model.add_hint(act.present, 1)
             model.add_hint(act.index, k)
@@ -1396,7 +1235,6 @@ class _Builder:
         for gap in range(n):
             if gap not in used:
                 model.add_hint(self.gaps[gap], 1)
-            if gap not in used or gap in kept:
                 held += default.get(gap, [])
         return held
 
@@ -1628,13 +1466,10 @@ def solve(
 
 
 def _route(builder: _Builder, solver: cp_model.CpSolver) -> list[tuple[Step, Step, Passage]]:
-    """The arcs of the published chain taken (``_bypass``: the alternatives of the waiting
-    sessions left out), from node 0 to the end of the horizon."""
+    """The arcs of the circuit taken, from node 0 to the end of the horizon."""
     taken: dict[Step, tuple[Step, Passage]] = {}
-    for way in [*builder.ways, *builder.bypass_ways]:
-        if builder.alternatives.isdisjoint((way.tail, way.head)) and (
-            solver.boolean_value(way.choice) and (passage := way.passage(solver)) is not None
-        ):
+    for way in builder.ways:
+        if solver.boolean_value(way.choice) and (passage := way.passage(solver)) is not None:
             taken[way.tail] = (way.head, passage)
     route: list[tuple[Step, Step, Passage]] = []
     step: Step = 0

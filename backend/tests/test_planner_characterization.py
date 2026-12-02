@@ -342,7 +342,7 @@ def test_a_locked_block_on_a_mandatory_journey_is_accepted_without_any_signal() 
     )
     assert outcome.status is OutcomeStatus.COMPLETE
     assert outcome.conflicts == [] and outcome.issues == [] and outcome.violations == []
-    assert outcome.questions == [] and outcome.pending == []
+    assert outcome.questions == []
     (trip,) = outcome.travel
     assert trip.journey is not None and local(trip.journey.departure) == "09:00"
     assert trip.status is TravelStatus.ROUTED

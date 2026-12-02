@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from tempo.ai.apply import apply_result, result_from_json
 from tempo.const import CONVERSATION_DRAFT_KIND
-from tempo.db.models import ActivityRow, NotificationRow, PlanItemRow, ProposalRow
+from tempo.db.models import ActivityRow, NotificationRow, ProposalRow
 from tempo.db.store import audit, notify, proposal_revision, request_replan
 from tempo.domain.ops import DomainError
 from tempo.sync.coach_import import apply_weekly_plan
@@ -31,19 +31,6 @@ def proposal_out(row: ProposalRow) -> dict[str, Any]:
         "status": row.status,
         "created_at": row.created_at.isoformat(),
     }
-
-
-def _apply_unlock(session: Session, row: ProposalRow) -> None:
-    """The session is no longer protected: the next re-plan may move it, never delete it."""
-    block = session.get(PlanItemRow, uuid.UUID(row.details["block_id"]))
-    if block is not None and block.locked:
-        block.locked = False
-
-
-def _apply_unlock_activity(session: Session, row: ProposalRow) -> None:
-    activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
-    if activity is not None and activity.locked:
-        activity.locked = False  # flexible again: the next re-plan moves it around the class
 
 
 def _apply_training_import(session: Session, row: ProposalRow) -> None:
@@ -99,34 +86,6 @@ def _apply_coach_change(session: Session, row: ProposalRow) -> None:
     activity.locked = False
 
 
-def _apply_move_activity(session: Session, row: ProposalRow) -> None:
-    """Approved move: the activity takes the proposed slot (not locked: C15); without an
-    alternative, it leaves the day."""
-    activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
-    if activity is None or activity.status != "active":
-        return
-    to = row.details.get("to_start")
-    activity.place(None if to is None else datetime.fromisoformat(to))
-
-
-def _apply_move_block(session: Session, row: ProposalRow) -> None:
-    """Approved move: the session left the plan when its move was proposed (a pinned session,
-    ``block:<id>`` of a plain task); it comes back at the proposed slot with its identifier.
-    Without an alternative it stays out, its effort planned again."""
-    if row.details.get("to_start") is None:
-        return
-    session.add(
-        PlanItemRow(
-            id=uuid.UUID(row.details["ref"].removeprefix("block:")),
-            kind="study",
-            task_id=uuid.UUID(row.details["task_id"]),
-            start_at=datetime.fromisoformat(row.details["to_start"]),
-            end_at=datetime.fromisoformat(row.details["to_end"]),
-            state="planned",
-        )
-    )
-
-
 def _apply_coach_plan(session: Session, row: ProposalRow) -> None:
     """A coach plan whose week the document left unclear, dated by the user's answer."""
     if "week_start" not in row.details:
@@ -141,13 +100,9 @@ def _apply_coach_plan(session: Session, row: ProposalRow) -> None:
 
 
 PROPOSAL_HANDLERS: dict[str, Callable[[Session, ProposalRow], None]] = {
-    "unlock_block": _apply_unlock,
-    "unlock_activity": _apply_unlock_activity,
     "training_import": _apply_training_import,
     "coach_plan_change": _apply_coach_change,
     "coach_plan": _apply_coach_plan,
-    "move_activity": _apply_move_activity,
-    "move_block": _apply_move_block,
 }
 """What approving a proposal does, per kind."""
 
@@ -204,14 +159,6 @@ def decide(
         )
         .values(resolved_at=now)
     )
-    if not approve and row.kind in ("move_activity", "move_block"):
-        # Declined same-day move: the planner reads this refusal and does not place the item
-        # again on the user's local day (from tomorrow onward).
-        if row.kind == "move_activity":
-            activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
-            if activity is not None:
-                activity.place(None)
-        request_replan(session, now)
     if approve:
         if compound and apply_plan_changes is not None:
             apply_plan_changes(row.details)

@@ -24,14 +24,10 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    that crosses neither the study nor the placed activities. During an outage the journeys of
    the stored timetable are ``unconfirmed``, each reported ``routing_unavailable``; a journey
    searched in this calculation stays ``routed``.
-5. A session waiting for approval (displaced, or its slot no longer reachable) keeps its
-   journeys at its current slot, with their real status (decision D2): a fixed node of the
-   circuit; its alternative is solved like any activity and stays reserved, out of the
-   published chain (the model's second circuit, ``solver._Builder._bypass``).
-6. The independent validator decides last: when it names placed activities, one more
+5. The independent validator decides last: when it names placed activities, one more
    resolution within the remaining budget, their slots excluded (the solution as a hint);
-   otherwise, or if violations remain, they leave the plan (proposed when already planned). At
-   most two resolutions; a solution found is never lost.
+   otherwise, or if violations remain, they leave the plan (unplaced). At most two
+   resolutions; a solution found is never lost.
 """
 
 import itertools
@@ -54,7 +50,6 @@ from tempo.planning.engine import (
     UNIVERSITY,
     ActivityRequest,
     Commitment,
-    CommitmentKind,
     OutcomeStatus,
     Outings,
     PlanningInput,
@@ -67,10 +62,7 @@ from tempo.planning.engine import (
     _events,
     _flexible,
     _origin,
-    _pinned_blocks,
     _presence,
-    _requests,
-    _settle,
     _study_windows,
     _unknown_places,
     activity_event,
@@ -730,8 +722,6 @@ class _Node:
 
     official: LocatedEvent
     attended: LocatedEvent
-    waiting: str = ""
-    """The activity whose session waiting for approval it is, at its current slot (D2)."""
     stay: DeclaredStay | None = None
     """The planned location whose end it is (``Outings.starts``): no journey into it, the
     chain starts again there."""
@@ -784,20 +774,6 @@ class _Network:
     def located(self, activity: int) -> bool:
         request = self.requests[activity]
         return request.place is not None or request.at_home
-
-    def owner(self, node: int) -> int | None:
-        waiting = self.fixed_nodes[node - 1].waiting if node > 0 else ""
-        return next(
-            (i for i, r in enumerate(self.requests) if waiting and r.activity_id == waiting), None
-        )
-
-    def _skip(self, activity: int, node: int, step: int) -> int:
-        """The first fixed node from ``node`` on (``step``: the direction) that is not the
-        activity's own session waiting for approval: its alternative ignores it."""
-        own = self.requests[activity].activity_id
-        while 0 <= node < len(self.fixed_nodes) and self.fixed_nodes[node].waiting == own:
-            node += step
-        return node
 
     def fixed(self, gap: int) -> Sequence[Passage]:
         return self.ways[gap]
@@ -868,7 +844,6 @@ class _Network:
         event = self._event(activity, start)
         if event is None:
             return []
-        gap = self._skip(activity, gap - 1, -1) + 1
         if gap == 0:
             origin, after = first_origin(self.data, start, _origin(self.data, start))
             if origin is None:
@@ -928,7 +903,6 @@ class _Network:
         event = self._event(activity, start)
         if event is None or event.place is None:
             return []
-        gap = self._skip(activity, gap, 1)
         following = self.fixed_nodes[gap] if gap < len(self.fixed_nodes) else None
         if following is not None and utc(event.end) > utc(following.official.start):
             return []
@@ -1096,12 +1070,8 @@ class _Circuit:
     """The fixed chain of one calculation and its circuit."""
 
     items: list[Commitment]
-    """The commitments, and the sessions waiting for approval at their current slot."""
     outings: Outings
-    official: Outings
-    """The same chain on time (without the class tolerance)."""
     network: _Network
-    waiting: set[str]
 
     def fixed(self, block: TravelBlock) -> bool:
         """Whether ``block`` is a journey of the circuit's gaps, not a change of base outside
@@ -1109,20 +1079,15 @@ class _Circuit:
         again from (``_Node.stay``)."""
         return bool(block.serves) or any(_return(s, block) for s in self.outings.starts)
 
-    def busy(self, data: PlanningInput) -> list[Interval]:
-        """The time of the commitments (a waiting session: ``TravelNetwork.owner``), the
-        uncertain periods, the held slots and the changes of base outside the chain."""
+    def busy(self) -> list[Interval]:
+        """The time of the commitments, the uncertain periods and the changes of base outside
+        the chain."""
         changes = [
             Interval(b.start, b.end)
             for b in self.outings.travel
             if not self.fixed(b) and utc(b.end) > utc(b.start)
         ]
-        return (
-            [Interval(c.start, c.end) for c in self.items if c.ref not in self.waiting]
-            + self.outings.uncertain
-            + list(data.reserved)
-            + changes
-        )
+        return [Interval(c.start, c.end) for c in self.items] + self.outings.uncertain + changes
 
 
 def _circuit(
@@ -1131,7 +1096,6 @@ def _circuit(
     items: list[Commitment],
     requests: list[ActivityRequest],
     chain: Callable[..., Outings],
-    waiting: set[str],
 ) -> _Circuit:
     outings = chain(items)
     official = chain(items, tolerance=False, starts=outings.starts)
@@ -1140,19 +1104,17 @@ def _circuit(
     for commitment in items:
         attended = _events(data, [commitment])
         if attended:
-            own = commitment.ref.removeprefix("activity:") if commitment.ref in waiting else ""
-            nodes.append(_Node(_events(on_time, [commitment])[0], attended[0], own))
+            nodes.append(_Node(_events(on_time, [commitment])[0], attended[0]))
     for stay in outings.starts:
         end = LocatedEvent(stay.end - MINUTE, stay.end, stay.place)
         nodes.append(_Node(end, end, stay=stay))
     nodes.sort(key=lambda n: utc(n.official.start))
     avoid = [
-        Interval(e.start, e.end)
-        for e in (_presence(c, data.class_tolerance) for c in items if c.ref not in waiting)
-    ] + [*outings.uncertain, *data.reserved]
+        Interval(e.start, e.end) for e in (_presence(c, data.class_tolerance) for c in items)
+    ] + outings.uncertain
     ways = _gap_ways(nodes, official, outings)
     network = _Network(data, legs, nodes, requests, ways, avoid)
-    return _Circuit(items, outings, official, network, waiting)
+    return _Circuit(items, outings, network)
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -1173,45 +1135,20 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         events = _events(data if tolerance else on_time, items)
         return route_outings(events, data, legs=legs, starts=starts)
 
-    fixed, displaced, _ = _settle(fixed, chain)
-    requests = _requests(data, fixed, displaced)
-    circuit = _circuit(data, legs, fixed, requests, chain, set())
-    moves = _moves(circuit, requests, {c.ref for c in displaced})
-    # D2: a session waiting for approval keeps its journeys at its current slot.
-    pending = [replace(c, kind=CommitmentKind.OTHER) for c in displaced] + [
-        _waiting(by_id[a]) for a in sorted(moves)
-    ]
-    waiting = {c.ref for c in pending}
-    if pending:
-        requests = [
-            replace(r, previous_start=None) if r.activity_id in moves else r for r in requests
-        ]
-        circuit = _circuit(data, legs, fixed + pending, requests, chain, waiting)
+    requests = [r for r in data.activities if utc(r.latest_end) > now]
+    circuit = _circuit(data, legs, fixed, requests, chain)
     items, outings, network = circuit.items, circuit.outings, circuit.network
-    held = outings.uncertain + list(data.reserved)
-    # The pinned blocks, against the chain on time (the class tolerance is the model's
-    # decision; an unknown way back is not yet decided).
-    kept_blocks, displaced_blocks = _pinned_blocks(
-        data,
-        [Interval(c.start, c.end) for c in items]
-        + [
-            Interval(b.start, b.end)
-            for b in circuit.official.travel
-            if utc(b.end) > utc(b.start) and not (b.returning and b.status is TravelStatus.UNKNOWN)
-        ]
-        + held,
-    )
     problem = PlanningProblem(
         horizon=Interval(now, utc(data.horizon_end)),
         timezone=tz,
         availability=_study_windows(data),
-        busy=circuit.busy(data),
+        busy=circuit.busy(),
         demands=list(data.demands),
         activities=[
             _flexible(r, outings, deadline=r.deadline is not None or r.task_id is None)
             for r in requests
         ],
-        fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now] + kept_blocks,
+        fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now],
         preferences=data.preferences,
         previous_blocks=[b for b in data.previous_blocks if utc(b.start) >= now],
         training=data.training_preferences,
@@ -1241,8 +1178,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         )
 
     def publish(kept: set[str], final: PlanResult) -> Outings:
-        """The journeys of the final plan: those the model reserved for the published chain
-        (D1 aside), the sessions waiting for approval with theirs at their current slot."""
+        """The journeys of the final plan: those the model reserved (D1 aside)."""
         chosen = {_key(b): b for _, _, passage in final.passages for b in passage.blocks}
         placed = [p for p in final.activities if p.activity_id in kept]
         events = _events(data, items) + [
@@ -1257,7 +1193,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             events, data, avoid=avoid, legs=_Legs(data, tables, chosen), starts=outings.starts
         )
 
-    def conclude(placed: PlanResult, removed: set[str], moved: set[str]) -> PlanningOutcome:
+    def conclude(placed: PlanResult, removed: set[str]) -> PlanningOutcome:
         reported = [*issues]
         undetermined = {requests[i].activity_id for i in network.undetermined}
         for activity_id in sorted(undetermined & set(placed.unplaced)):
@@ -1278,11 +1214,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             questions=[*questions],
             due=dict(due),
             conflicts=conflicts,
-            displaced=displaced,
-            moves=moved,
             removed=removed,
-            displaced_blocks=displaced_blocks,
-            kept_blocks=kept_blocks,
             fixed_travel=[
                 Interval(b.start, b.end)
                 for b in outings.travel
@@ -1290,10 +1222,9 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
                 and circuit.fixed(b)
                 and not (b.returning and b.status is TravelStatus.UNKNOWN)
             ],
-            waiting=waiting,
         )
 
-    outcome = conclude(result, set(), moves)
+    outcome = conclude(result, set())
     if not outcome.violations:
         return outcome
     # The validator decides last: the placed activities it names get one more resolution
@@ -1314,34 +1245,11 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             hint=result,
         )
         if again.status is not PlanStatus.NO_SOLUTION:
-            repaired = conclude(again, set(), moves)
+            repaired = conclude(again, set())
             if not repaired.violations:
                 return repaired
             result, faulty = again, _faulty(repaired, again, by_id) or faulty
-    # Faulty activities leave the plan: proposed without alternative when already planned.
-    proposed = {a for a in faulty if by_id[a].previous_start is not None}
-    stripped = replace(
-        result,
-        activities=[p for p in result.activities if p.activity_id not in proposed],
-        unplaced=[*result.unplaced, *sorted(proposed)],
-    )
-    return conclude(stripped, faulty - proposed, moves | proposed)
-
-
-def _waiting(request: ActivityRequest) -> Commitment:
-    """A planned session whose slot can no longer be reached, at that slot (D2)."""
-    start = request.previous_start
-    assert start is not None  # noqa: S101 - a move of a planned session
-    return Commitment(
-        f"activity:{request.activity_id}",
-        request.title,
-        start,
-        start + request.duration,
-        CommitmentKind.OTHER,
-        request.place,
-        pinned=True,
-        at_home=request.at_home,
-    )
+    return conclude(result, faulty)  # the faulty activities leave the plan
 
 
 def _excluded(activity: FlexibleActivity, slot: Interval) -> FlexibleActivity:
@@ -1349,46 +1257,6 @@ def _excluded(activity: FlexibleActivity, slot: Interval) -> FlexibleActivity:
     windows = activity.allowed or (Interval(activity.earliest_start, activity.latest_end),)
     hole = Interval(slot.start, slot.start + timedelta(minutes=GRID_MINUTES))
     return replace(activity, allowed=tuple(p for w in windows for p in subtract(w, [hole])))
-
-
-def _moves(circuit: _Circuit, requests: list[ActivityRequest], displaced: set[str]) -> set[str]:
-    """Activities whose planned slot is free but can no longer be reached or left in time, by
-    the travel tables, from its fixed neighbours or the planned activities around it in its
-    gap: proposed (reason ``itinerary``)."""
-    network = circuit.network
-    busy = circuit.busy(network.data)
-    nodes = network.fixed_nodes
-    planned: dict[int, tuple[Interval, int]] = {}
-    for index, request in enumerate(requests):
-        start = request.previous_start
-        if (
-            start is None
-            or f"activity:{request.activity_id}" in displaced
-            or not network.located(index)
-            or utc(start) < utc(network.data.now)
-        ):
-            continue
-        slot = Interval(start, start + request.duration)
-        if any(slot.overlaps(b) for b in busy):
-            continue  # the slot itself is taken: an ordinary move
-        gap = sum(1 for n in nodes if utc(n.official.end) <= utc(start))
-        if gap < len(nodes) and utc(slot.end) > utc(nodes[gap].official.start):
-            continue
-        planned[index] = (slot, gap)
-
-    def linked(before: int, after: int) -> bool:
-        (left, gap), (slot, other) = planned[before], planned[after]
-        if gap != other or utc(left.end) > utc(slot.start):
-            return False
-        way = network.link(before, after, slot.start)
-        return way is not None and all(utc(s.start) >= utc(left.end) for s in way.spans[:1])
-
-    return {
-        requests[index].activity_id
-        for index, (slot, gap) in planned.items()
-        if not (network.arrive(gap, index, slot.start) or any(linked(j, index) for j in planned))
-        or not (network.leave(index, slot.start, gap) or any(linked(index, j) for j in planned))
-    }
 
 
 def _faulty(

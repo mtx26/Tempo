@@ -16,18 +16,9 @@ from sqlalchemy.orm import Session
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.models import Base, FixedEventRow, PlanItemRow, StudyTaskRow
-from tempo.db.store import replan_request
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
-from tests.integration.test_assistant import (
-    ScriptedModels,
-    assistant,
-    decision,
-    decision_turn,
-    response,
-    say,
-)
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -267,41 +258,6 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
         assert task.completed_minutes == (second.end_at - second.start_at).total_seconds() // 60
     done(api, "set_lock", target_id=f"block:{locked.id}", locked=False)
     assert locked_blocks(engine) == []
-
-
-def test_conflict_proposal_approval_flow(api: TestClient, engine: Engine) -> None:
-    configure(api)
-    seed_events(engine)
-    add_maths(api, 90)
-    with Session(engine) as s:
-        task = s.scalars(select(StudyTaskRow)).one()
-        s.add(
-            PlanItemRow(
-                kind="study",
-                state="planned",
-                task_id=task.id,
-                start_at=at(8, 11),
-                end_at=at(8, 12, 30),
-                locked=True,
-            )
-        )
-        s.commit()
-    run_replan(engine)
-    proposals = done(api, "list_proposals")["proposals"]
-    assert len(proposals) == 1 and proposals[0]["kind"] == "unlock_block"
-    assert done(api, "get_summary")["pending_proposals"] == 1
-    proposal_id = proposals[0]["id"]
-    api.app.state.assistant = assistant(ScriptedModels(*decision_turn(proposal_id)))  # type: ignore[attr-defined]
-    decided = api.post("/v1/conversation", json={"text": "oui"}, headers=AUTH)
-    assert decided.json()["status"] == "completed", decided.text
-    api.app.state.assistant = assistant(  # type: ignore[attr-defined]
-        ScriptedModels(decision(proposal_id, False), response(say("Elle est déjà décidée.")))
-    )
-    again = api.post("/v1/conversation", json={"text": "non finalement"}, headers=AUTH).json()
-    assert not again["changed"] and not again["operations"][0]["ok"]  # already decided
-    assert locked_blocks(engine) == []
-    with Session(engine) as s:
-        assert replan_request(s) is not None
 
 
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:

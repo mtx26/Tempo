@@ -522,6 +522,30 @@ def rest_days_dropped(engine: Engine, loaded: Snapshot) -> None:
         assert migrated[table] == expected[table], table
 
 
+PLANNER_PROPOSALS = ("move_activity", "move_block", "unlock_block", "unlock_activity")
+
+
+def without_planner_proposals(loaded: Snapshot) -> Snapshot:
+    """The loaded state whose pending moves and unlocks of the planner are obsolete, decided at
+    the upgrade (``AnyInstant``)."""
+    return {
+        **loaded,
+        "proposal": [
+            {**p, "status": "obsolete", "decided_at": AnyInstant()}
+            if p["kind"] in PLANNER_PROPOSALS and p["status"] == "pending"
+            else p
+            for p in loaded["proposal"]
+        ],
+    }
+
+
+def planner_proposals_obsolete(engine: Engine, loaded: Snapshot) -> None:
+    """0019: as 0018 from the loaded state whose pending moves and unlocks are obsolete."""
+    expected = without_planner_proposals(loaded)
+    assert expected["proposal"] != loaded["proposal"]  # the fixture holds pending ones
+    rest_days_dropped(engine, expected)
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -529,6 +553,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0016": request_columns,
     "0017": request_steps,
     "0018": rest_days_dropped,
+    "0019": planner_proposals_obsolete,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -669,7 +694,8 @@ def head_reads(engine: Engine, loaded: Snapshot) -> None:
 
 def dated_data_reads(engine: Engine, loaded: Snapshot) -> None:
     """From 0013 the dated data comes from typed rows: the operations return the JSON entries
-    as they were, the planner applies the refusal of the day and sees the waiting request."""
+    as they were and the planner sees the waiting request. From 0019 the refusal of the day is
+    history only: the refused activity is placed again."""
     head_reads(engine, loaded)
     with Session(engine) as session:
         for name in ("get_context", "get_rules"):
@@ -694,7 +720,7 @@ def dated_data_reads(engine: Engine, loaded: Snapshot) -> None:
         window = next(a for a in loaded["activity"] if str(a["id"]) == activity)
         assert window["status"] == "active" and window["latest_end_at"] > NOW  # still placeable
         requested = {a.activity_id for a in build_input(session, NOW, TZ).data.activities}
-        assert activity not in requested  # refused today: not placed again before tomorrow
+        assert activity in requested  # a refusal concerns only its proposal
 
 
 def plan_reads(engine: Engine, loaded: Snapshot) -> None:
@@ -902,7 +928,12 @@ def series_reads(engine: Engine, loaded: Snapshot) -> None:
         assert new.template == {k: v for k, v in series["template"].items() if k != "rest_days"}
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = series_reads
+def planner_proposals_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0019 the pending moves and unlocks of the planner are listed as obsolete."""
+    series_reads(engine, without_planner_proposals(loaded))
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = planner_proposals_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -988,7 +1019,13 @@ def back_without_rest_days(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_rest_days
+def back_without_planner_proposals(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0019 gives back: as from 0018, except that the pending moves and
+    unlocks of the planner stay obsolete."""
+    return back_without_rest_days(without_planner_proposals(loaded), head)
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_planner_proposals
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -1515,3 +1552,41 @@ def test_0018_drops_rest_days_from_the_training_preferences(scratch_url: str) ->
         "training_preferences": {"value": {"daylight": True}},
         "temporary_preferences": {"value": [training, hours]},
     }
+
+
+def test_0019_drops_allow_today_from_the_pending_requests(scratch_url: str) -> None:
+    """0019 with requests the fixture lacks: a pending request keeps its re-plan options
+    without ``allow_today``; a decided one keeps its history. The downgrade gives nothing back."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0018")
+    engine = create_engine(scratch_url)
+    plan = {"allow_today": True, "mode": "global"}
+    details = {"plan_changes": [], "keep_activities": [], "kept_activities": [], "plan": plan}
+    pending, decided = uuid.uuid4(), uuid.uuid4()
+    try:
+        with engine.begin() as conn:
+            for identifier, status in ((pending, "pending"), (decided, "approved")):
+                conn.execute(
+                    text(
+                        "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, "
+                        "created_at, user_id, expires_at) VALUES (:id, 'plan_changes', 'Demande', "
+                        "CAST(:details AS jsonb), :key, :status, :at, 'demo-user', :expiry)"
+                    ),
+                    {
+                        "id": identifier,
+                        "details": json.dumps(details),
+                        "key": f"plan_changes:{identifier}",
+                        "status": status,
+                        "at": NOW,
+                        "expiry": NOW + timedelta(hours=1),
+                    },
+                )
+        command.upgrade(config, "0019")
+        rows = {p["id"]: p for p in snapshot(engine)["proposal"]}
+        assert rows[pending]["details"] == {**details, "plan": {"mode": "global"}}
+        assert rows[pending]["status"] == "pending"
+        assert rows[decided]["details"] == details
+        command.downgrade(config, "0018")
+        assert {p["id"]: p for p in snapshot(engine)["proposal"]} == rows
+    finally:
+        engine.dispose()

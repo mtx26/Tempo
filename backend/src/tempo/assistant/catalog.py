@@ -2644,12 +2644,6 @@ class PlanIn(Strict):
         default="local",
         description="global ONLY when the user explicitly asks to reorganise everything",
     )
-    allow_today: bool = Field(
-        default=False,
-        description="True ONLY when the user explicitly asks to rearrange today: today's "
-        "existing items may then move without a proposal (otherwise moves of today's items "
-        "are proposed for approval)",
-    )
     dry_run: bool = Field(
         default=False, description="Simulate: compute and report, publish nothing"
     )
@@ -2681,7 +2675,6 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             ctx.tz,
             reason="assistant",
             mode=body.mode,
-            allow_today=body.allow_today,
             solver_seconds=CONVERSATION_SOLVER_SECONDS,
         )
         plan = dict(version.summary)
@@ -2697,7 +2690,6 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             "study_effort": plan.get("study_effort"),
             "hard_deadline_misses": plan.get("hard_deadline_misses"),
             "unplaced_activities": plan.get("unplaced_activities"),
-            "pending_approval": plan.get("pending_approval"),
             "questions": plan.get("questions"),
             "unconfirmed_journeys": plan.get("unconfirmed_journeys"),
             "issues": plan.get("issues"),

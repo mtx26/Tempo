@@ -3,7 +3,7 @@
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13): the assertions are
 observable invariants (no overlap, journeys between two different places, nothing after a
-deadline, pinned items kept, plan status), never an exact solver horizon nor an internal
+deadline, locked items kept, plan status), never an exact solver horizon nor an internal
 identifier. Defects known today are written as the EXPECTED behaviour and marked
 ``xfail(strict=True)`` with the step that fixes them: a fix turns them into a failure to be
 removed on purpose.
@@ -37,7 +37,6 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, set_setting
 from tempo.domain.models import EventStatus
-from tempo.planning.proposals import decide
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
@@ -214,7 +213,7 @@ def test_unchanged_recalculation_republishes_the_same_plan_and_raises_nothing(
     assert again.state == "active"
     assert shape(schedule(session, NOW + timedelta(minutes=5))) == before
     after = ok(session, "get_summary", now=NOW + timedelta(minutes=5))
-    for key in ("plan_status", "issues", "unplanned_minutes", "questions", "pending_approval"):
+    for key in ("plan_status", "issues", "unplanned_minutes", "questions"):
         assert after[key] == summary[key], key
     assert {
         (n.id, n.dedupe_key, n.created_at, n.acknowledged_at, n.resolved_at)
@@ -598,21 +597,24 @@ def test_journey_between_two_located_activities_is_direct(session: Session) -> N
     assert all(t["destination"] != "home" and t["origin"] != "home" for t in between)
 
 
-# --- f. a block displaced the same day: proposal, held slot, observable plan after approval ----
+# --- f. a session displaced the same day: placed again, no proposal ----
 
 
-def _displaced_block(session: Session) -> tuple[ProposalRow, datetime]:
+def test_a_session_displaced_today_is_placed_again_without_a_proposal(session: Session) -> None:
+    """No pinning: a class added on today's study session moves it like any other placement;
+    the effort stays whole and nothing waits for the user."""
     seed(session)
     today = NOW + timedelta(days=1)  # Tuesday 8 December, 06:00
     first = replan(session, FakeRouting(), today, TZ, reason="first")
     block = min(study_rows(session, first), key=lambda b: b.start_at)
     assert block.start_at.astimezone(TZ).date() == today.date()
+    start, end = block.start_at, block.end_at
     session.add(  # a new class lands on today's session
         FixedEventRow(
             source_id=get_or_create_source(session, "université").id,
             uid="late-class",
-            start_at=block.start_at,
-            end_at=block.end_at,
+            start_at=start,
+            end_at=end,
             summary="Séminaire",
             location="Auditoire A.1",
             status=EventStatus.CONFIRMED,
@@ -623,56 +625,13 @@ def _displaced_block(session: Session) -> tuple[ProposalRow, datetime]:
     session.flush()
     later = today + timedelta(minutes=5)
     replan(session, FakeRouting(), later, TZ, reason="class added")
-    proposal = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_block")).one()
-    return proposal, later
-
-
-def test_displaced_session_is_proposed_its_slot_is_held_and_applied_on_approval(
-    session: Session,
-) -> None:
-    proposal, now = _displaced_block(session)
-    target = datetime.fromisoformat(proposal.details["to_start"])
-    target_end = datetime.fromisoformat(proposal.details["to_end"])
-    minutes = proposal.details["minutes"]
-    study = [i for i in schedule(session, now, start=at(8, 0), days=6) if i["type"] == "study"]
-    total = sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study)
-    # While the user decides: the displaced session is not in the plan, its alternative slot
-    # is reserved (no other session takes it), the effort is held, not lost.
-    assert all(not (local(i["start"]) < target_end and target < local(i["end"])) for i in study)
-    assert total == 300 - minutes
-    assert ok(session, "get_summary", now=now)["plan_status"] == "pending_approval"
-    replan(session, FakeRouting(), now + timedelta(minutes=1), TZ, reason="meanwhile")
-    meanwhile = [
-        i
-        for i in schedule(session, now + timedelta(minutes=1), start=at(8, 0), days=6)
-        if i["type"] == "study"
-    ]
-    assert all(not (local(i["start"]) < target_end and target < local(i["end"])) for i in meanwhile)
-    decided = decide(session, proposal.id, True, actor="test", now=now)
-    assert decided["status"] == "approved"
-    for moment in (now, now + timedelta(minutes=10)):  # right after, and once recalculated
-        study = [
-            i for i in schedule(session, moment, start=at(8, 0), days=6) if i["type"] == "study"
-        ]
-        assert any(local(i["start"]) == target and local(i["end"]) == target_end for i in study)
-        assert (
-            sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
-        )
-        assert_coherent(schedule(session, moment, start=at(8, 0), days=6))
-        replan(session, FakeRouting(), now + timedelta(minutes=10), TZ, reason="after approval")
-
-
-def test_refused_displacement_does_not_place_the_session_again_today(session: Session) -> None:
-    proposal, now = _displaced_block(session)
-    decide(session, proposal.id, False, actor="test", now=now)
-    replan(session, FakeRouting(), now + timedelta(minutes=1), TZ, reason="refused")
-    study = [
-        i
-        for i in schedule(session, now + timedelta(minutes=1), start=at(8, 0), days=6)
-        if i["type"] == "study"
-    ]
-    assert all(local(i["start"]).date() != at(8, 0).date() for i in study)  # from tomorrow
+    items = schedule(session, later, start=at(8, 0), days=6)
+    assert_coherent(items)
+    study = [i for i in items if i["type"] == "study"]
+    assert all(not (local(i["start"]) < end and start < local(i["end"])) for i in study)
     assert sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
+    assert list(session.scalars(select(ProposalRow))) == []
+    assert ok(session, "get_summary", now=later)["plan_status"] in ("complete", "partial")
 
 
 def test_set_lock_accepts_the_activity_identifier_returned_by_the_schedule(
@@ -695,11 +654,11 @@ def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(
     assert ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)["locked"] is False
 
 
-def test_locked_training_under_a_new_class_is_kept_until_the_user_agrees_to_unlock_it(
+def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     session: Session,
 ) -> None:
-    """A lock is protected: the class does not move it, a proposal asks, the answer frees it
-    and the next plan no longer overlaps."""
+    """A lock is protected: the class does not move it, the conflict is notified (nothing is
+    proposed); once the user unlocks it, the next plan no longer overlaps."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
@@ -721,11 +680,10 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_agrees_to_unlo
     replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="clash")
     kept = next(i for i in schedule(session) if i["type"] == "training")
     assert kept["locked"] is True and kept["start"] == training["start"]  # nothing moved it
-    (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.status == "pending"))
-    assert proposal.kind == "unlock_activity"
-    listed = ok(session, "list_proposals")["proposals"]
-    assert [p["kind"] for p in listed] == ["unlock_activity"]
-    decide(session, proposal.id, True, actor="test", now=NOW)
+    assert ok(session, "list_proposals")["proposals"] == []
+    notes = ok(session, "list_notifications")["notifications"]
+    assert [n["kind"] for n in notes if "TP" in n["message"]] == ["fixed_conflict"]
+    ok(session, "set_lock", target_id=training["activity_id"], locked=False)
     replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="unlocked")
     freed = next(i for i in schedule(session) if i["type"] == "training")
     assert freed["locked"] is False

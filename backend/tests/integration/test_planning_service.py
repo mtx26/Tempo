@@ -147,7 +147,7 @@ def test_second_replan_supersedes_and_keeps_blocks_stable(session: Session) -> N
     assert starts_1 == starts_2
 
 
-def test_locked_block_conflict_creates_a_proposal_and_stays(session: Session) -> None:
+def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> None:
     task = seed(session)
     locked = PlanItemRow(
         kind="study",
@@ -160,14 +160,19 @@ def test_locked_block_conflict_creates_a_proposal_and_stays(session: Session) ->
     session.add(locked)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
-    proposals = list(session.scalars(select(ProposalRow)))
-    assert len(proposals) == 1 and proposals[0].kind == "unlock_block"
-    assert proposals[0].details["block_id"] == str(locked.id)
+
+    def conflicts() -> list[NotificationRow]:
+        query = select(NotificationRow).where(NotificationRow.kind == "fixed_conflict")
+        return list(session.scalars(query))
+
+    (conflict,) = conflicts()
+    assert conflict.dedupe_key.startswith(f"conflict:block:{locked.id}:")
+    assert list(session.scalars(select(ProposalRow))) == []
     session.refresh(locked)
     assert locked.locked and locked.start_at == at(9, 11)
     assert version.state == "active"
     replan(session, FakeRouting(), NOW, TZ, reason="again")
-    assert len(list(session.scalars(select(ProposalRow)))) == 1  # de-duplicated
+    assert len(conflicts()) == 1  # de-duplicated
 
 
 def test_unknown_location_is_notified_once(session: Session) -> None:

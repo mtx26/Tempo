@@ -87,9 +87,6 @@ class Network:
     def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
         return None
 
-    def owner(self, node: int) -> int | None:
-        return None
-
     def resume(self, activity: int, start: datetime) -> Passage | None:
         return None
 

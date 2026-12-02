@@ -3,15 +3,13 @@
 Pure function over plain inputs (no database, no clock), so it can be tested exhaustively and
 re-run by the worker:
 
-1. Fixed commitments (classes, exams, races, fixed, locked, under-way and pinned items) and
-   their journeys: one chronological chain from where the user is, directly from one
-   commitment to the next; only a declared presence (planned location, residence change) adds
-   a stop (``route_outings``). The same chain gives the user's presence.
-2. Pinned items (the current day's existing placements, which only move with the user's
-   approval) that no longer fit are displaced: an alternative is computed and proposed.
-3. ONE CP-SAT model places study blocks, flexible activities and their journeys together
+1. Fixed commitments (classes, exams, races, fixed, locked and under-way items) and their
+   journeys: one chronological chain from where the user is, directly from one commitment to
+   the next; only a declared presence (planned location, residence change) adds a stop
+   (``route_outings``). The same chain gives the user's presence.
+2. ONE CP-SAT model places study blocks, flexible activities and their journeys together
    (``planner.plan``, the single planner).
-4. The independent validator checks the WHOLE final plan; with violations nothing is
+3. The independent validator checks the WHOLE final plan; with violations nothing is
    published (``status = invalid``).
 
 This module holds the input and outcome of a calculation and the rules shared with the
@@ -19,9 +17,8 @@ planner: the chain of journeys (``route_outings``), the conclusion and the valid
 
 Status: ``complete`` only when all work and activities are placed, every mandatory journey is
 confirmed by MOTIS and nothing waits for the user; ``partial`` when something is missing,
-unconfirmed or asked (reported); ``pending_approval`` when only proposals are pending;
-``no_solution`` when the solver gave no answer in its time (inconclusive, the previous plan
-stays); ``invalid`` on violations.
+unconfirmed or asked (reported); ``no_solution`` when the solver gave no answer in its time
+(inconclusive, the previous plan stays); ``invalid`` on violations.
 """
 
 import functools
@@ -46,12 +43,10 @@ from tempo.scheduler.model import (
     PlannedBlock,
     PlanningProblem,
     PlanResult,
-    PlanStatus,
     Preferences,
     StudyDemand,
     TemporaryPreference,
     TrainingPreferences,
-    study_effort,
 )
 from tempo.scheduler.validate import (
     Leg,
@@ -104,7 +99,7 @@ UNIVERSITY = frozenset({CommitmentKind.CLASS, CommitmentKind.EXAM})
 
 @dataclass(frozen=True, slots=True)
 class Commitment:
-    """A fixed commitment (iCal class or exam, race, fixed, locked, under-way or pinned)."""
+    """A fixed commitment (iCal class or exam, race, fixed, locked or under-way item)."""
 
     ref: str
     title: str
@@ -113,15 +108,8 @@ class Commitment:
     kind: CommitmentKind
     place: Place | None = None
     location_text: str | None = None
-    movable: bool = False
-    """A LOCKED flexible activity: it may move again, but only after the user's approval."""
-    underway: bool = False
-    """Already started: never moved, never the subject of a conflict proposal."""
     exact_times: bool = False
     """Times stated by the user for this occurrence (partial attendance): no tolerance."""
-    pinned: bool = False
-    """An existing placement of the current day: kept unless it no longer fits (then a move is
-    proposed, never applied without the user's approval)."""
     at_home: bool = False
     """A training without place: at the residence in force."""
 
@@ -160,22 +148,6 @@ class ActivityRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class PendingMove:
-    """A move waiting for the user's approval (displaced same-day item, or an activity whose
-    real journey no longer fits its planned slot)."""
-
-    ref: str
-    """``activity:<id>`` or ``block:<id>``."""
-    title: str
-    task_id: str | None
-    start: datetime
-    end: datetime
-    to_start: datetime | None
-    to_end: datetime | None
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
 class PlanningInput:
     now: datetime
     horizon_end: datetime
@@ -188,12 +160,8 @@ class PlanningInput:
     demands: list[StudyDemand]
     fixed_blocks: list[PlannedBlock] = field(default_factory=list)
     """Locked and under-way blocks (always kept)."""
-    pinned_blocks: list[PlannedBlock] = field(default_factory=list)
-    """Existing blocks of the current day: kept unless they no longer fit (then proposed)."""
     previous_blocks: list[PlannedBlock] = field(default_factory=list)
     stays: list[DeclaredStay] = field(default_factory=list)
-    reserved: list[Interval] = field(default_factory=list)
-    """Target slots of pending move proposals (held until the user decides)."""
     preferences: Preferences = field(default_factory=Preferences)
     training_preferences: TrainingPreferences = field(default_factory=TrainingPreferences)
     temporary: list[TemporaryPreference] = field(default_factory=list)
@@ -234,18 +202,12 @@ def _daylight(place: Place) -> Callable[[date], tuple[datetime, datetime]]:
     return at
 
 
-class ConflictKind(StrEnum):
-    LOCKED_BLOCK = "locked_block"
-    LOCKED_ACTIVITY = "locked_activity"
-    FIXED = "fixed"
-
-
 @dataclass(frozen=True, slots=True)
 class Conflict:
-    """One overlap between protected items. ``subject`` is what may move after the user's
-    approval (a locked block or activity); for FIXED it is simply the earlier commitment."""
+    """One overlap between items the planner never moves (fixed, locked or under way):
+    notified, nothing moves; the user arbitrates (``set_lock`` frees a locked item). ``subject``
+    is the earlier commitment, or the locked study block (``subject_kind`` None)."""
 
-    kind: ConflictKind
     subject_ref: str
     subject_title: str
     subject_start: datetime
@@ -255,7 +217,7 @@ class Conflict:
     def describe(self) -> str:
         what = "study block" if self.subject_kind is None else self.subject_kind.value
         return (
-            f"{self.kind.value}: {what} '{self.subject_title}' "
+            f"{what} '{self.subject_title}' "
             f"({self.subject_start.isoformat(timespec='minutes')}) overlaps "
             f"{self.other.kind.value} '{self.other.title}' "
             f"({self.other.start.isoformat(timespec='minutes')})"
@@ -265,58 +227,27 @@ class Conflict:
 def find_conflicts(
     commitments: list[Commitment], locked_blocks: list[PlannedBlock], now: datetime
 ) -> list[Conflict]:
-    """Every overlap between protected items (locked or fixed; pinned items are handled by
-    displacement proposals). Detection only: publication is ``planning.service``'s job."""
+    """Every overlap between commitments, and between a locked study block and a commitment.
+    Detection only: publication is ``planning.service``'s job."""
     found: list[Conflict] = []
-    items = sorted(
-        (c for c in commitments if utc(c.end) > utc(now) and not c.pinned),
-        key=lambda c: utc(c.start),
-    )
+    items = sorted((c for c in commitments if utc(c.end) > utc(now)), key=lambda c: utc(c.start))
     for i, first in enumerate(items):
         for second in items[i + 1 :]:
             if utc(second.start) >= utc(first.end):
                 break
-            movable = [c for c in (first, second) if c.movable and not c.underway]
-            for subject in movable:
-                other = second if subject is first else first
-                found.append(
-                    Conflict(
-                        ConflictKind.LOCKED_ACTIVITY,
-                        subject.ref,
-                        subject.title,
-                        subject.start,
-                        subject.kind,
-                        other,
-                    )
-                )
-            if not movable:
-                found.append(
-                    Conflict(
-                        ConflictKind.FIXED, first.ref, first.title, first.start, first.kind, second
-                    )
-                )
+            found.append(Conflict(first.ref, first.title, first.start, first.kind, second))
     for block in locked_blocks:
         if block.ref is None or utc(block.end) <= utc(now):
             continue
         for commitment in items:
             if block.interval.overlaps(Interval(commitment.start, commitment.end)):
-                found.append(
-                    Conflict(
-                        ConflictKind.LOCKED_BLOCK,
-                        block.ref,
-                        block.subject,
-                        block.start,
-                        None,
-                        commitment,
-                    )
-                )
+                found.append(Conflict(block.ref, block.subject, block.start, None, commitment))
     return found
 
 
 class OutcomeStatus(StrEnum):
     COMPLETE = "complete"
     PARTIAL = "partial"
-    PENDING_APPROVAL = "pending_approval"
     NO_SOLUTION = "no_solution"
     INVALID = "invalid"
     """The validator rejected the plan: nothing may be published."""
@@ -343,9 +274,6 @@ class PlanningOutcome:
     questions: list[str] = field(default_factory=list)
     """Missing information to ask the user; only the affected items and periods wait."""
     question_due: dict[str, datetime] = field(default_factory=dict)
-    pending: list[PendingMove] = field(default_factory=list)
-    kept_blocks: list[PlannedBlock] = field(default_factory=list)
-    """Pinned blocks kept as they are (carried into the new version)."""
     unconfirmed_journeys: int = 0
 
 
@@ -817,32 +745,6 @@ def _busy(blocks: list[TravelBlock]) -> list[Interval]:
     return [Interval(b.start, b.end) for b in blocks if utc(b.end) > utc(b.start)]
 
 
-def _displaced(
-    pinned: list[Commitment],
-    others: list[Commitment],
-    outings: Outings,
-) -> list[Commitment]:
-    """Pinned activities that no longer fit: overlap with another commitment, a journey or an
-    uncertain period, or an infeasible journey of their own."""
-    found: list[Commitment] = []
-    for item in pinned:
-        span = Interval(item.start, item.end)
-        own = [b for b in outings.travel if item.ref in b.serves]
-        clash = (
-            any(span.overlaps(Interval(c.start, c.end)) for c in others if c.ref != item.ref)
-            or any(
-                span.overlaps(Interval(b.start, b.end))
-                for b in outings.travel
-                if item.ref not in b.serves and utc(b.end) > utc(b.start)
-            )
-            or any(span.overlaps(u) for u in outings.uncertain)
-            or any(not b.status.feasible for b in own)
-        )
-        if clash:
-            found.append(item)
-    return found
-
-
 def _current(data: PlanningInput) -> list[Commitment]:
     """The commitments of the horizon not yet over."""
     now = utc(data.now)
@@ -887,55 +789,6 @@ def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
             if where is not None:
                 located.append(LocatedEvent(c.start, c.end, where, c.ref, c.title, c.start))
     return located
-
-
-def _settle(
-    fixed: list[Commitment], route: Callable[[list[Commitment]], Outings]
-) -> tuple[list[Commitment], list[Commitment], Outings]:
-    """The fixed outings; pinned items that no longer fit are displaced (approval needed): the
-    commitments kept, the displaced ones, the outings of the kept ones."""
-    outings = route(fixed)
-    pinned = [c for c in fixed if c.pinned]
-    displaced = _displaced(pinned, [c for c in fixed if not c.pinned], outings)
-    if displaced:
-        gone = {c.ref for c in displaced}
-        fixed = [c for c in fixed if c.ref not in gone]
-        outings = route(fixed)
-    return fixed, displaced, outings
-
-
-def _pinned_blocks(
-    data: PlanningInput, busy: list[Interval]
-) -> tuple[list[PlannedBlock], list[PlannedBlock]]:
-    """Today's blocks kept as they are (locked), and those ``busy`` time displaces."""
-    kept: list[PlannedBlock] = []
-    displaced: list[PlannedBlock] = []
-    for block in data.pinned_blocks:
-        if any(block.interval.overlaps(b) for b in busy):
-            displaced.append(block)
-        else:
-            kept.append(replace(block, locked=True))
-    return kept, displaced
-
-
-def _requests(
-    data: PlanningInput, fixed: list[Commitment], displaced: list[Commitment]
-) -> list[ActivityRequest]:
-    """The activities to place: pinned activities are commitments, their request is solved only
-    when displaced (its placement is then the alternative proposed)."""
-    now = utc(data.now)
-    by_id = {r.activity_id: r for r in data.activities}
-    pinned = {c.ref for c in [*fixed, *displaced] if c.pinned}
-    requests = [
-        r
-        for r in data.activities
-        if utc(r.latest_end) > now and f"activity:{r.activity_id}" not in pinned
-    ]
-    for c in displaced:
-        request = by_id.get(c.ref.removeprefix("activity:"))
-        if request is not None:
-            requests.append(replace(request, previous_start=None))
-    return requests
 
 
 def _study_windows(data: PlanningInput) -> list[Interval]:
@@ -995,87 +848,16 @@ def _conclude(
     questions: list[str],
     due: dict[str, datetime],
     conflicts: list[Conflict],
-    displaced: list[Commitment],
-    moves: set[str],
     removed: set[str],
-    displaced_blocks: list[PlannedBlock],
-    kept_blocks: list[PlannedBlock],
     fixed_travel: list[Interval],
-    waiting: set[str],
 ) -> PlanningOutcome:
-    """The outcome of a solved plan: the ``removed`` activities left unplaced, the alternatives
-    of the displaced items and of the ``moves`` (planned slots the itinerary no longer allows)
-    waiting for approval, the journeys of the published plan (``route``: the kept activities,
-    the plan), then the diagnostics, the independent validation of the final plan and the
-    status. ``fixed_travel``: the journeys of the fixed chain, not in the problem's busy time
-    (the capacity of a deadline);
-    ``waiting``: the refs of the sessions waiting for approval published at their current slot,
-    whose journeys keep their status without making the plan partial."""
-    pending: list[PendingMove] = []
-    displaced_ids = {c.ref.removeprefix("activity:") for c in displaced}
+    """The outcome of a solved plan: the ``removed`` activities left unplaced, the journeys of
+    the published plan (``route``: the kept activities, the plan), then the diagnostics, the
+    independent validation of the final plan and the status. ``fixed_travel``: the journeys of
+    the fixed chain, not in the problem's busy time (the capacity of a deadline)."""
     activities = [p for p in result.activities if p.activity_id not in removed]
     unplaced = [*result.unplaced, *removed]
-
-    # Displaced / itinerary-incompatible items: their alternative waits for approval.
-    pending_ids = displaced_ids | (moves - removed)
-    for activity_id in sorted(pending_ids):
-        request = by_id[activity_id]
-        alternative = next((p for p in activities if p.activity_id == activity_id), None)
-        origin = next((c for c in displaced if c.ref == f"activity:{activity_id}"), None)
-        start = origin.start if origin is not None else request.previous_start
-        assert start is not None  # noqa: S101 - pinned or previously placed
-        pending.append(
-            PendingMove(
-                f"activity:{activity_id}",
-                request.title,
-                request.task_id,
-                start,
-                start + request.duration,
-                None if alternative is None else alternative.start,
-                None if alternative is None else alternative.end,
-                "same_day" if origin is not None else "itinerary",
-            )
-        )
-    activities = [p for p in activities if p.activity_id not in pending_ids]
-    unplaced = [a for a in unplaced if a not in pending_ids]
-    blocks = list(result.blocks)
-    for block in displaced_blocks:
-        replacement = next(
-            (
-                b
-                for b in blocks
-                if b.task_id == block.task_id
-                and b not in problem.fixed_blocks
-                and b.duration == block.duration
-                and b not in data.previous_blocks
-            ),
-            None,
-        )
-        if replacement is not None:
-            blocks.remove(replacement)
-        pending.append(
-            PendingMove(
-                block.ref or f"block-at:{block.task_id}:{utc(block.start).isoformat()}",
-                block.subject,
-                block.task_id,
-                block.start,
-                block.end,
-                None if replacement is None else replacement.start,
-                None if replacement is None else replacement.end,
-                "same_day",
-            )
-        )
-    result = replace(
-        result,
-        blocks=blocks,
-        study_effort=study_effort(problem.demands, blocks)
-        if blocks != result.blocks
-        else result.study_effort,
-        activities=activities,
-        unplaced=unplaced,
-        # Work held for a pending proposal is not in the published plan: not complete.
-        status=PlanStatus.PARTIAL if pending else result.status,
-    )
+    result = replace(result, activities=activities, unplaced=unplaced)
     final = route({p.activity_id for p in activities}, result)  # only what is placed
 
     outcome = PlanningOutcome(
@@ -1094,8 +876,6 @@ def _conclude(
         conflicts=conflicts,
         questions=questions + [q for q in final.questions if q not in questions],
         question_due={**due, **final.question_due},
-        pending=pending,
-        kept_blocks=kept_blocks,
     )
     for missing in unplaced:
         request = by_id[missing]
@@ -1114,9 +894,7 @@ def _conclude(
     _study_capacity(problem, outcome)
     outcome.violations = _validate(data, problem, result, fixed, final, by_id)
     outcome.unconfirmed_journeys = sum(
-        1
-        for b in final.travel
-        if b.status is not TravelStatus.ROUTED and waiting.isdisjoint(b.serves)
+        1 for b in final.travel if b.status is not TravelStatus.ROUTED
     )
     if outcome.violations:
         outcome.status = OutcomeStatus.INVALID
@@ -1128,8 +906,6 @@ def _conclude(
         or outcome.questions
     ):
         outcome.status = OutcomeStatus.PARTIAL
-    elif outcome.pending:
-        outcome.status = OutcomeStatus.PENDING_APPROVAL
     return outcome
 
 
@@ -1175,7 +951,7 @@ def _validate(
         )
         for b in journeys
     ]
-    # Blocks the planner placed (locked ones in conflict are proposals, not violations).
+    # Blocks the planner placed (locked ones in conflict are notified, not violations).
     study = [
         Occupied(f"study {b.subject}", b.interval)
         for b in result.blocks
@@ -1233,11 +1009,10 @@ def _validate(
 def _task_sessions(data: PlanningInput, outcome: PlanningOutcome) -> None:
     """Task sessions (non-splittable or located tasks) reported like study tasks."""
     placed = {p.activity_id for p in outcome.activities}
-    pending = {p.ref.removeprefix("activity:") for p in outcome.pending}
     for request in data.activities:
         if request.task_id is None or utc(request.latest_end) <= utc(data.now):
             continue
-        if request.activity_id in placed or request.activity_id in pending:
+        if request.activity_id in placed:
             continue
         minutes = int(request.duration.total_seconds() // 60)
         outcome.unplanned_minutes[request.task_id] = (

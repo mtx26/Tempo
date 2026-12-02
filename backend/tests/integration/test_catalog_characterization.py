@@ -9,7 +9,6 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select, text
@@ -19,7 +18,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
     Base,
     FixedEventRow,
     PlaceRow,
@@ -28,9 +26,7 @@ from tempo.db.models import (
     ReminderRow,
     StudyTaskRow,
 )
-from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
-from tempo.planning.proposals import decide
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
@@ -438,67 +434,6 @@ def test_a_place_used_by_a_temporary_access_is_not_deleted(session: Session, use
     )
     assert "lieu encore utilisé" in err(session, "delete_place", place_id=used)
     assert session.get(PlaceRow, used) is not None
-
-
-@pytest.mark.parametrize("zone", ["Europe/Brussels", "Pacific/Auckland"])
-def test_a_refused_move_is_remembered_for_the_configured_local_day(
-    session: Session, zone: str
-) -> None:
-    """Refusing a same-day move keeps the item off THE USER'S day. In Auckland (UTC+13) it is
-    already 8 December while it is still 7 December in Brussels, the zone the refusal was
-    stored in before step 2 (défaut D6, corrigé : refus dérivé, fuseau configuré)."""
-    auckland = ZoneInfo(zone)
-    now = datetime(2026, 12, 8, 7, 0, tzinfo=auckland)
-    session.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
-    session.flush()
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
-    )
-    set_setting(session, "horizon_days", 3)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
-    session.flush()
-    ctx = OpContext(session, now, auckland, "test", FakeRouting())
-
-    def run(name: str, **args: Any) -> dict[str, Any]:
-        outcome = run_operation(ctx, name, args)
-        assert outcome["ok"], outcome
-        result: dict[str, Any] = outcome["result"]
-        return result
-
-    run(
-        "create_event",
-        title="Courses",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-08T13:00",
-        window_end="2026-12-08T19:00",
-        remote=True,
-    )
-    replan(session, FakeRouting(), now, auckland, reason="first")
-
-    def courses() -> list[dict[str, Any]]:
-        items = run("get_schedule", start=now.replace(hour=0).isoformat(), end="2026-12-10T00:00")[
-            "items"
-        ]
-        return [i for i in items if i["title"] == "Courses"]
-
-    (placed,) = courses()
-    run(
-        "create_event",
-        title="Dentiste",
-        scheduling="fixed",
-        start=datetime.fromisoformat(placed["start"]).astimezone(auckland).isoformat(),
-        duration_minutes=60,
-        remote=True,
-    )
-    replan(session, FakeRouting(), now, auckland, reason="clash")
-    (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
-    decide(session, proposal.id, False, actor="test", now=now)
-    replan(session, FakeRouting(), now, auckland, reason="refused")
-    assert courses() == [], "refused for today (local day of the configured timezone)"
 
 
 # --- e. dated data stated in the conversation (stored as typed rows from step 2) ----------------

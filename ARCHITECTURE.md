@@ -99,9 +99,11 @@ M -- T
   n'est supposé. Les questions du planificateur restent disponibles dans Assist par ordre
   d'urgence. Une demande en cours de clarification garde ses opérations dans le même fil,
   y compris après un redémarrage.
-- **Accord** : les éléments déjà prévus aujourd'hui ne bougent qu'avec l'accord de
-  l'utilisateur (sauf demande explicite de réorganiser la journée), de même qu'une activité dont
-  l'itinéraire réel ne permet plus le créneau prévu, et toute activité ou séance verrouillée.
+- **Accord** : seuls les éléments verrouillés demandent un déverrouillage explicite
+  (`set_lock`) avant de bouger ; les événements fixes et les éléments déjà commencés ne bougent
+  jamais. Tout le reste, y compris ce qui est prévu aujourd'hui, est replacé librement par le
+  modèle (la stabilité reste un coût). Aucun épinglage ni proposition de déplacement
+  automatique.
 - **Confirmation** : en conversation, une modification du planning est présentée en aperçu et
   appliquée seulement après confirmation ; un ensemble cohérent de changements se confirme en
   une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série ni
@@ -111,7 +113,7 @@ M -- T
 - Verrouillage seulement sur demande explicite ; changer l'heure d'une activité ne la
   verrouille pas.
 - Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel ou de résultat
-  inventé. Un plan partiel, en attente d'accord ou en panne est annoncé comme tel.
+  inventé. Un plan partiel ou en panne est annoncé comme tel.
 - L'IA (Gemini) interprète la conversation ; le code déterministe vérifie, OR-Tools planifie,
   MOTIS calcule les trajets. La planification et le worker ne dépendent jamais du LLM ; sans
   Gemini, la conversation annonce la panne et ne modifie rien.
@@ -284,12 +286,12 @@ Contrat (implémenté) :
   règle d'identification par utilisateur.
 - Confirmation en langage naturel (« oui », « vas-y », « non merci »...). Lia reçoit comme
   données, avec leurs identifiants, les demandes en attente de la décision de l'utilisateur :
-  aperçus et brouillons non expirés du fil (`active_requests`) et propositions du planificateur
-  et du coach. Elle estime si le DERNIER message de l'utilisateur exprime son accord ou son
+  aperçus et brouillons non expirés du fil (`active_requests`) et propositions des sources
+  (coach, e-mails). Elle estime si le DERNIER message de l'utilisateur exprime son accord ou son
   refus et l'enregistre par `decide_proposal`, outil de contrôle de la conversation (hors
   catalogue : ni `/v1/operations`, ni autre client) ; si le message est ambigu ou si plusieurs
   demandes peuvent être visées, elle demande laquelle. Garde : seule une demande en attente
-  avant le message de l'utilisateur peut être décidée (une proposition du planificateur créée
+  avant le message de l'utilisateur peut être décidée (une proposition d'une source créée
   entre deux tours l'est, une demande préparée pendant le tour non : Lia ne confirme pas ses
   propres propositions). Un même message peut confirmer une demande et en formuler une
   nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
@@ -464,8 +466,8 @@ Règles du modèle :
 - Catégorie, mode (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre et son horaire
   appartient au plan : son placement est une ligne `plan_item` (une au plus par activité),
-  écrite seulement par `ActivityRow.place` (publication, accord sur un déplacement, heure
-  demandée par `update_event`, création verrouillée).
+  écrite seulement par `ActivityRow.place` (publication, heure demandée par `update_event`,
+  création verrouillée).
 - Plan publié (`plan_item`) : chaque élément garde son identifiant d'un calcul à l'autre (UID
   du calendrier HA et iCal). Une séance d'étude (`study`) garde l'identifiant de sa ligne, ses
   états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
@@ -480,7 +482,7 @@ Règles du modèle :
   propriétaire `user_id`, fil `conversation_id` et échéance `expires_at` en colonnes ; le
   contenu reste dans `details` : étapes `plan_changes` (nom, arguments, identifiants créés
   `ids`), options du recalcul `plan`, activités conservées, question, messages, différence.
-  Une proposition du planificateur ou du coach n'a ni propriétaire ni échéance (NULL). Un fil
+  Une proposition d'une source (coach, e-mail) n'a ni propriétaire ni échéance (NULL). Un fil
   NULL désigne une demande antérieure aux fils : son propriétaire la voit et la décide depuis
   tout fil, mais aucun fil ne la reprend (la reprise exige le même fil).
 - Une tâche n'est pas une séance : le reste dû = estimation − somme du `work_log`
@@ -1039,13 +1041,11 @@ flowchart TD
  TR[Changement, demande ou worker] --> LOCK[Verrou PostgreSQL de replanification]
  LOCK --> IN[Entrées : engagements, présence, règles, plan publié]
  IN --> TAB[Tables de trajets : profils, sinon recherche MOTIS de la journée]
- TAB --> FIX[Chaîne des engagements fixes et épinglés]
- FIX --> DISP{Élément du jour qui ne tient plus ?}
- DISP -->|Oui| ALT[Alternative calculée, proposée]
- DISP --> CP[UN modèle CP-SAT : étude + activités flexibles + leurs trajets]
+ TAB --> FIX[Chaîne des engagements fixes, verrouillés et commencés]
+ FIX --> CP[UN modèle CP-SAT : étude + activités flexibles + leurs trajets]
  CP --> VALID{Validateur indépendant}
  VALID -->|Activités en faute| CP
- VALID -->|Valide| PUB[Publication atomique + questions + propositions]
+ VALID -->|Valide| PUB[Publication atomique + questions + conflits]
  VALID -->|Violations| REJ[Version rejetée, plan précédent conservé]
 ```
 
@@ -1053,12 +1053,12 @@ flowchart TD
 fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son résultat
 (`PlanningInput`, `PlanningOutcome`) et les règles partagées : chaîne des trajets et présence
 (`route_outings`), conclusion, capacités et validation. Engagements fixes (cours, examens,
-compétitions, activités fixes, verrouillées, en cours, et éléments du jour épinglés) → chaîne
-des trajets lus dans les tables → un seul modèle (`scheduler/solver.py`) pour l'étude, toutes
-les activités flexibles et leurs trajets → validateur indépendant (`scheduler/validate.py`) sur
-le plan final. Quand un trajet reste indéterminé, un créneau bloqué par prudence protège le
-planning jusqu'à une nouvelle recherche. Les tables lisent les profils de trajet (§7,
-`TravelProfile.trips`). Domaine d'une lecture de profil :
+compétitions, activités fixes, verrouillées et en cours) → chaîne des trajets lus dans les
+tables → un seul modèle (`scheduler/solver.py`) pour l'étude, toutes les activités flexibles et
+leurs trajets → validateur indépendant (`scheduler/validate.py`) sur le plan final. Quand un
+trajet reste indéterminé, un créneau bloqué par prudence protège le planning jusqu'à une
+nouvelle recherche. Les tables lisent les profils de trajet (§7, `TravelProfile.trips`). Domaine
+d'une lecture de profil :
 - `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
   transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
   pendant la recherche, et le profil a été cherché sans eux.
@@ -1084,7 +1084,7 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   (fenêtres de catégorie, indisponibilités générales ou par catégorie, séjour ailleurs ou période
   incertaine pour un entraînement sans lieu) ;
 - toutes les échéances (souples et strictes) : aucun travail après sans accord ;
-- éléments verrouillés, en cours et épinglés gardés tels quels ;
+- éléments verrouillés et en cours gardés tels quels ;
 - ordre de la semaine du coach entre toutes les séances placées ;
 - trajets faisables (MOTIS, ou itinéraire précédent conservé pendant une panne) ;
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
@@ -1146,7 +1146,8 @@ l'échéance (iCal sur 60 jours). Si le travail cumulé dépasse la capacité av
 un avertissement est notifié.
 
 **Stabilité** : déplacer un élément publié coûte d'autant plus qu'il est proche (nombre
-d'éléments déplacés, amplitude du décalage, temps restant) ; le jour même, il est épinglé.
+d'éléments déplacés, amplitude du décalage, temps restant), le jour même compris : un simple
+coût, jamais un épinglage.
 Mode `global` uniquement sur demande explicite (stabilité ignorée, verrouillé et en cours
 protégés). Les blocs d'étude précédents encore admissibles alimentent les indications de
 démarrage de CP-SAT avec les créneaux gloutons. Chaque bloc ne peut tenir lieu que d'un seul
@@ -1154,16 +1155,14 @@ bloc antérieur dans le coût de stabilité.
 
 **Publication** (`planning/service.py`, `replan`, dans la transaction du calcul) : le plan
 calculé devient les lignes de `plan_item`, chacune gardant son identifiant.
-- Séances d'étude : les séances verrouillées, passées ou en cours et celles du jour gardées
-  (épinglées) restent telles quelles ; une séance du jour dont le déplacement est proposé sort
-  du plan jusqu'à la décision (l'accord la rétablit avec son identifiant au créneau proposé).
+- Séances d'étude : les séances verrouillées, passées ou en cours restent telles quelles.
   Les autres séances prévues sont appariées tâche par tâche aux nouvelles séances : par début
   le plus proche, puis durée la plus proche (puis ancien début, nouveau début), une à une, sans
   limite de distance (un changement de jour est un déplacement). Une séance appariée est
   déplacée (début changé) ou redimensionnée ; les autres sont retirées ou ajoutées. Le même
   appariement vaut en mode `global`.
 - Activités flexibles : un placement par activité, déplacé, créé ou retiré (activité non
-  placée) ; un placement commencé, verrouillé ou en attente d'accord ne bouge pas.
+  placée) ; un placement commencé ou verrouillé ne bouge pas.
 - Trajets : par ancre (`TravelBlock.anchor`, posée par le moteur), réécrits à chaque calcul
   (l'observation du worker repart de zéro), ajoutés ou retirés. Pendant une panne MOTIS,
   l'itinéraire précédent se retrouve parmi les trajets publiés par sa liaison (origine,
@@ -1176,22 +1175,17 @@ Le diff (`summary.diff`) se lit par identifiant : séances ajoutées, retirées,
 activités ajoutées, retirées, déplacées et redimensionnées entre les placements publiés par le
 calcul précédent et ceux de ce calcul (une annulation compte comme retrait) ; trajets changés
 (horaires, statut, lieux, tronçons, quais, avertissements ; jamais l'état temps réel ni
-l'observation du worker). Une heure fixée par `update_event` ou un déplacement accepté est déjà
-dans le plan : le résultat de l'opération rapporte ce déplacement, le calcul suivant seulement
-ce qu'il induit.
+l'observation du worker). Une heure fixée par `update_event` est déjà dans le plan : le résultat
+de l'opération rapporte ce déplacement, le calcul suivant seulement ce qu'il induit.
 
-**Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation à partir du
-lendemain, nouvelles placements dans le temps libre du jour, rafraîchissement des trajets non
-confirmés dès que MOTIS répond, rappels, contrôle de départ.
+**Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation (le jour même
+compris : tout ce qui n'est ni fixe, ni verrouillé, ni commencé est replacé librement),
+rafraîchissement des trajets non confirmés dès que MOTIS répond, rappels, contrôle de départ.
 
-**Opérations soumises à accord** (`proposal`) : déplacer un élément déjà prévu aujourd'hui
-(`move_activity`, `move_block` : le créneau proposé est réservé jusqu'à la décision, la séance
-déplacée attend hors du plan et l'activité garde son placement ; accord ⇒ le même élément prend
-le créneau proposé ; refus ⇒ pas de nouveau placement ce jour-là, jour local du fuseau
-configuré, lu dans les propositions refusées ce jour), déplacer une activité dont l'itinéraire réel ne permet
-plus le créneau prévu, déverrouiller (`unlock_block`, `unlock_activity`), changement du coach
-sur une séance protégée, import d'e-mail interprété par LLM, planifier au-delà d'une échéance
-(via les alternatives simulées puis `update_task`).
+**Opérations soumises à accord** (`proposal`) : changement du coach sur une séance protégée,
+import d'e-mail interprété par LLM, planifier au-delà d'une échéance (via les alternatives
+simulées puis `update_task`). Un élément verrouillé ne bouge qu'une fois déverrouillé par
+l'utilisateur (`set_lock`).
 
 **Diagnostics** : le moteur émet des points typés (`Issue` : code, sujet, texte) ; le résumé
 garde leur texte. Une notification de point à vérifier a pour clé son code et son sujet (le
@@ -1201,13 +1195,12 @@ changent, et un point qui n'est plus soulevé est résolu (un seul cycle de vie 
 points, questions et alertes de charge).
 
 **Situations et statuts** (`summary.status`) : `complete` (tout est placé, tous les trajets
-confirmés par MOTIS, aucune question ni accord en attente) ; `partial` (travail ou activité non
-placé, trajet non confirmé, question ouverte : détail dans le résumé) ; `pending_approval` (seuls
-des déplacements attendent l'accord) ; `no_solution` (solveur sans réponse dans son temps :
-inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est publié). Échéance
-impossible : la partie réalisable est planifiée, `deadline_misses` et `deadline_capacity`
-(minutes nécessaires et libres) l'expliquent, `propose_alternatives` simule reporter (+2, +7,
-+14, +28 j) ou réduire le volume.
+confirmés par MOTIS, aucune question en attente) ; `partial` (travail ou activité non placé,
+trajet non confirmé, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
+réponse dans son temps : inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est
+publié). Échéance impossible : la partie réalisable est planifiée, `deadline_misses` et
+`deadline_capacity` (minutes nécessaires et libres) l'expliquent, `propose_alternatives` simule
+reporter (+2, +7, +14, +28 j) ou réduire le volume.
 
 **Pannes et informations manquantes** : lieu iCal inconnu ⇒ question, temps bloqué autour du
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
@@ -1241,8 +1234,8 @@ seul planificateur depuis l'étape 6e) :
   (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
   vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
   depuis la base de la seconde. Les trajets d'une activité insérée évitent les engagements
-  tels que suivis, les blocs verrouillés et gardés, les périodes incertaines et les créneaux
-  réservés ; ceux entre deux nœuds fixes ne contournent que ce que le modèle place.
+  tels que suivis, les blocs verrouillés et les périodes incertaines ; ceux entre deux nœuds
+  fixes ne contournent que ce que le modèle place.
 - Tolérance de cours (décision D1) : dans le modèle, une minute utilisée coûte
   `TOLERANCE_PER_MINUTE` minutes du travail le moins valorisé, donc seulement pour placer
   quelque chose. À la publication, sur un arc vers ou depuis un cours, la règle 6:1 de
@@ -1255,15 +1248,6 @@ seul planificateur depuis l'étape 6e) :
   commun diviseur de ces poids) plus chère que la somme bornée de toutes les préférences et de
   la stabilité. Plus de plafond de
   séances par tâche et par jour.
-- Séance en attente de proposition (décision D2) : déplacée ou dont le créneau n'est plus
-  atteignable, elle reste un nœud fixe à son créneau actuel, ses trajets publiés avec leur
-  vrai statut ; tout le reste l'évite, son alternative l'ignore (calculée comme si elle était
-  partie) et reste réservée jusqu'à la décision. Ses trajets ne rendent pas le plan `partial`.
-  L'alternative, proposée sans être publiée, est dans le circuit du modèle mais pas dans la
-  chaîne publiée : un second circuit sur les mêmes arcs, sans les alternatives, relie leurs
-  voisins (`_bypass`) ; ce trajet de contournement évite tout ce que le plan publié garde
-  (étude, activités, engagements), sauf l'alternative et ses trajets, et la publication lit
-  cette chaîne.
 - Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; au plus
   deux résolutions.
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
@@ -1271,7 +1255,7 @@ seul planificateur depuis l'étape 6e) :
   tirer problèmes et questions. Le validateur indépendant décide en dernier : s'il nomme des
   activités placées (référence, ou titre et début), une seconde résolution dans le budget
   restant exclut leur créneau (solution précédente en indication) ; sinon, ou si des
-  violations restent, elles sortent du plan (proposées si elles étaient prévues).
+  violations restent, elles sortent du plan (non placées).
 - Panne MOTIS (sonde `check` du service de routage, ou recherche en échec) : plus aucune
   recherche dans le calcul ; les trajets d'un profil sont `unconfirmed` (horaire théorique non
   revalidé, chacun `routing_unavailable`, une notification `routing_outage`), un trajet cherché
@@ -1288,10 +1272,10 @@ Ces valeurs initiales seront ajustées sur mesure.
 ```mermaid
 flowchart TD
  S[Résultat] --> T{Statut}
- T -->|complete / partial / pending_approval| V[Validation finale réussie]
+ T -->|complete / partial| V[Validation finale réussie]
  T -->|no_solution| U[Inconclusif, plan précédent conservé]
  T -->|invalid| ERR[Violations listées, rien publié]
- V --> RES[Placé, reliquat, échéances, activités non placées, trajets non confirmés, questions, accords]
+ V --> RES[Placé, reliquat, échéances, activités non placées, trajets non confirmés, questions, conflits]
  RES --> AI[Explication fidèle : explain_plan]
  AI -->|Accord explicite| NEW[Modifier seulement ce qui est autorisé puis plan_now]
 ```
@@ -1331,28 +1315,25 @@ stateDiagram-v2
  Obsolete --> [*]
 ```
 
-- **Un seul mécanisme d'accord** : la proposition (`move_activity`, `move_block`,
-  `unlock_block`, `unlock_activity`, `coach_plan_change`, `training_import`,
+- **Un seul mécanisme d'accord** : la proposition (`coach_plan_change`, `training_import`,
   `plan_changes`) enregistre l'empreinte de son entrée (`input_revision`). À l'accord,
   une empreinte différente rend la proposition obsolète. Le prochain aperçu d'un lot
   conversationnel doit être demandé dans Assist.
 - Conflits entre engagements de toutes catégories (cours, compétitions, rendez-vous fixes,
-  activités verrouillées), détectés en un seul endroit (`planning/engine.find_conflicts`) et
-  repris dans le résumé de chaque version, même rejetée : une activité flexible verrouillée en conflit produit une
-  proposition de déverrouillage, une séance d'étude verrouillée aussi ; deux engagements fixes
-  produisent une notification de conflit (rien ne bouge). Une activité déjà commencée n'est
-  jamais déplacée ni proposée. Changement iCal (même le jour même) : le cours officiel est
-  enregistré immédiatement ; les éléments du jour qu'il déplace font l'objet d'une proposition
-  `move_*` (créneau proposé réservé jusqu'à la décision, obsolète une fois son heure passée) ;
-  à partir du lendemain, la réoptimisation est automatique. Accepter applique le créneau
-  proposé au même élément (sans verrouiller) ; refuser libère l'élément, qui n'est plus replacé
-  ce jour-là. Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels
-  relatifs suivent le planning publié, jamais une proposition.
+  activités verrouillées ou commencées, séances d'étude verrouillées), détectés en un seul
+  endroit (`planning/engine.find_conflicts`) et repris dans le résumé de chaque version, même
+  rejetée : chacun produit une notification de conflit (`fixed_conflict`, `race_conflict` avec
+  une compétition) ; rien ne bouge, l'utilisateur arbitre (déverrouiller par `set_lock` laisse
+  le calcul suivant replacer l'élément). Une activité déjà commencée n'est jamais déplacée.
+  Changement iCal (même le jour même) : le cours officiel est enregistré immédiatement et la
+  réoptimisation replace ce qu'il déplace, sauf ce qui est verrouillé ou commencé.
+  Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels relatifs suivent
+  le planning publié, jamais une proposition.
 - Accord et refus se font en conversation, en langage naturel (§4). Objectif : éviter les
   modifications involontaires, sans sécurité excessive pour un usage personnel. Garanties :
   aucune opération du catalogue ne décide une proposition ; `decide_proposal` n'existe que dans
   un tour ouvert par un message de l'utilisateur (`POST /v1/conversation`) et seulement sur une
-  demande en attente avant ce message (une proposition du planificateur créée entre deux tours
+  demande en attente avant ce message (une proposition d'une source créée entre deux tours
   est décidable), jamais sur une demande préparée ou révisée pendant le tour, ni après un
   changement préparé dans le tour ; une panne de Gemini annule tout le tour ;
   révision, échéance et rejeu sont vérifiés par `proposals.decide` sous le verrou du
@@ -1552,8 +1533,8 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (priorités seules quand le temps manque, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
-| B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance ; éléments du jour épinglés, déplacement proposé, créneau réservé, accord ou refus appliqués ; réorganisation du jour sur demande explicite sans second accord (`test_scheduler.py`, `test_decisions.py`). |
-| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; statut `pending_approval` ; conflits entre toutes catégories. |
+| B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
+| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
@@ -2784,6 +2765,65 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Mesures `metrics` (`c2-avant` 8cef8da, `c2-apres`) : SLOC 19 057 → 19 122, fonctions
   779 → 783 ; complexité cognitive totale 4 136 → 4 168 (`route_outings` 58 → 71,
   `_gap_ways` 27 → 31, `_base_changes` 16 → 19) ; contrats d'import 6/6.
+
+### Refonte E, étape D : verrou unique, plus d'épinglage (02/12/2026)
+
+- Demande de l'utilisateur (01/12) : plus aucun épinglage automatique ; un seul mécanisme,
+  le verrou posé ou retiré explicitement (`set_lock`, en conversation). Immobiles : événements
+  fixes (iCal, compétitions, rendez-vous fixes), éléments commencés ou passés, éléments
+  verrouillés. Tout le reste, y compris les séances et activités prévues aujourd'hui, est
+  replacé librement par le modèle ; la stabilité reste un simple coût, le jour même compris.
+- Supprimé : l'épinglage du jour (`Commitment.pinned`, `PlanningInput.pinned_blocks`,
+  `engine._settle`, `_displaced`, `_pinned_blocks`, `PlanningOutcome.kept_blocks`), `allow_today`
+  (`plan_now`, `replan`, `build_input`, consigne de Lia) ; les propositions automatiques de
+  déplacement (`PendingMove`, `planner._moves`, `_waiting`, séance en attente D2 avec son nœud
+  fixe et le second circuit `solver._Builder._bypass`, créneaux réservés
+  `PlanningInput.reserved`, `service._publish_moves`, `_expire_moves`, `MOVE_KINDS`, refus « pas
+  de nouveau placement ce jour-là », `move_activity` / `move_block` dans `proposals`,
+  `pending_move` du calendrier) ; les propositions de déverrouillage (`unlock_block`,
+  `unlock_activity`, `ConflictKind`, `Commitment.movable` / `underway`) ; le statut
+  `pending_approval` et la liste `pending_approval` du résumé, de `get_summary` et de `plan_now`.
+  Une activité que le validateur refuse encore après la seconde résolution sort du plan (non
+  placée), sans proposition.
+- Conflits : tout chevauchement entre éléments immobiles (fixes, verrouillés, commencés, séances
+  verrouillées) devient une notification `fixed_conflict` (`race_conflict` avec une
+  compétition), comme deux engagements fixes avant ; rien ne bouge, l'utilisateur déverrouille
+  par `set_lock`. Gardés hors épinglage : `coach_plan_change`, l'import d'e-mail interprété,
+  les alternatives d'échéance. Un refus ne concerne que sa proposition.
+- Migration 0019 : les propositions `move_*` / `unlock_*` encore en attente deviennent
+  obsolètes (historique des décidées gardé) ; `allow_today` quitte les options de recalcul des
+  demandes conversationnelles en attente. Aucune colonne propre à l'épinglage n'existait. La
+  descente ne rend rien (`test_migration_data.py`).
+- Home Assistant 0.7.2 : la ligne « Déplacement proposé » du calendrier est retirée. Le statut
+  `pending_approval` reste connu du capteur d'état (une version active calculée avant la mise à
+  jour le porte jusqu'au calcul suivant).
+- Vérifié : `test_today_items_move_freely_unless_locked_or_started` (une activité du jour
+  replacée sans accord, une verrouillée et une commencée gardées, deux conflits notifiés,
+  aucune proposition) ; `test_a_session_displaced_today_is_placed_again_without_a_proposal` ;
+  verrou gardé jusqu'au déverrouillage
+  (`test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it`).
+  `scripts/live_scenario.py` (étape 4 : conflit d'un bloc verrouillé notifié, puis levé par
+  déverrouillage) n'a pas été rejoué (pile Docker).
+- Coût observé : les séances du jour étant libres, le modèle a plus de décisions. Dans
+  `test_soak.py`, la meilleure solution est trouvée en 2 s environ, mais la preuve
+  d'optimalité prend jusqu'à 11 s (référence : 3 s au plus). Quand le serveur est saturé par
+  un autre calcul, un cycle du worker atteint 19 à 30 s, au-delà de la borne de 15 s du test
+  (le recalcul publie alors la solution trouvée dans son budget de 30 s). Point ouvert, à
+  traiter avec l'étape G.
+- Bilan : application −749 lignes nettes (+204/−953, migration comprise), tests −217,
+  documentation +47. Mesures `metrics` (`D-avant` cf4dc01, `D-apres`) : SLOC 19 122 → 18 463,
+  fonctions 783 → 769, CC max 87 → 61 (`build_input`), fonctions CC > 10 : 122 → 118,
+  complexité cognitive totale 4 168 → 3 970 ; contrats d'import 6/6. Suite complète (home,
+  contrat HA) : 947 réussis, 28 ignorés, `test_soak.py` en échec sous charge (ci-dessus) ;
+  intégration HA : 71 réussis.
+- Banc (un passage, `s6D`, comparé à `s6c2b`) : à 30 s, 50 calculs publiés sur 56 (51 avant),
+  aucun invalide, 6 sans solution (5 : `fenetres-larges` s2-k5 en plus), 49 tout placé comme
+  avant ; à 20 s, 48 publiés, aucun invalide, 8 sans solution, 43 tout placé (44). Écarts par
+  instance à 20 s, dans les deux sens : `perturbation` s3-k6, s9-k8 et `lieux` s5-k8 meilleurs ;
+  `epingles` s5-k8 (60 min non planifiées) et `panne` s5-k8 (3 activités non placées, 390 min)
+  moins bons. `epingles` s0-k3 place désormais les deux éléments déplacés au lieu de les
+  proposer, en 17,8 s au lieu de 3,8 s (modèle plus libre). Un seul passage : la part du bruit
+  d'un rejeu à l'autre n'est pas mesurée.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 

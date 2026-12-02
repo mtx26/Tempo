@@ -160,7 +160,7 @@ class Turn:
     requests: dict[str, ProposalRow]
     """The thread's requests waiting before the message (drafts and previews), by id."""
     decidable: dict[str, ProposalRow]
-    """What the user may decide: these requests and the proposals of the planner and sources."""
+    """What the user may decide: these requests and the proposals of the sources."""
     steps: list[dict[str, Any]] = field(default_factory=list)
     """Changes run in the turn, in order: name, arguments, the identifiers they created and
     their result (not stored)."""
@@ -204,9 +204,8 @@ def active_requests(ctx: OpContext) -> list[ProposalRow]:
 
 
 def waiting_proposals(ctx: OpContext) -> list[ProposalRow]:
-    """Proposals of the planner and the sources (no owner) waiting for the user's decision,
-    oldest first; with the requests of the thread (``active_requests``), what the user may
-    decide."""
+    """Proposals of the sources (no owner) waiting for the user's decision, oldest first; with
+    the requests of the thread (``active_requests``), what the user may decide."""
     return list(
         ctx.session.scalars(
             select(ProposalRow)

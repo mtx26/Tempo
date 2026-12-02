@@ -381,12 +381,12 @@ def _cancellation_setup(sessions: sessionmaker[Session]) -> Menu:
     )
 
 
-def test_a_cancelled_train_observed_by_the_worker_gives_a_proposal_and_moves_nothing(
+def test_a_cancelled_train_observed_by_the_worker_moves_todays_training(
     sessions: sessionmaker[Session],
 ) -> None:
     """Today's training was reached by the 17:00 train, now cancelled; the next one arrives
-    18:30+. After the recalculation the session keeps its hour and a same-day proposal carries
-    the alternative: nothing is moved, the user decides."""
+    18:30+. The recalculation moves the session (not locked, not begun) after that train,
+    without a proposal."""
     menu = _cancellation_setup(sessions)
     today = at(8, 6)
     with sessions() as s:
@@ -415,15 +415,12 @@ def test_a_cancelled_train_observed_by_the_worker_gives_a_proposal_and_moves_not
         version = replan(s, after, at(8, 12, 5), TZ, reason="cancellation")
         s.commit()
         training = s.scalars(select(ActivityRow)).one()
-        assert training.start_at == held  # not moved
-        (proposal,) = s.scalars(select(ProposalRow).where(ProposalRow.status == "pending"))
-        assert proposal.kind == "move_activity" and proposal.details["reason"] == "same_day"
-        assert datetime.fromisoformat(proposal.details["to_start"]) >= at(8, 19)
-        assert version.summary["status"] == "pending_approval"
+        assert training.start_at is not None and training.start_at >= at(8, 19)
+        assert list(s.scalars(select(ProposalRow))) == []
+        assert version.state == "active"
         assert any(t["destination"] == "campus" for t in published_trips(s))
         club = [t for t in published_trips(s) if t["destination"] == "club"]
-        # D2: it keeps its way at its slot, now impossible
-        assert [t["status"] for t in club] == ["impossible"]
+        assert [t["status"] for t in club] == ["routed"]
 
 
 # --- targets of step 6 ----

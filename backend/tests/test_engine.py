@@ -692,7 +692,7 @@ def test_outage_without_profile_leaves_the_journey_unknown_and_the_plan_not_comp
 
 def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() -> None:
     """Review F3: a session reachable only from the planned activity before it (5 minutes
-    away), not from the class (170 minutes): both stay where they are, nothing proposed."""
+    away), not from the class (170 minutes): both stay where they are."""
     routing = FakeRouting({frozenset({"campus", "friend"}): 170, frozenset({"club", "friend"}): 5})
     club = ActivityRequest(
         "a",
@@ -717,7 +717,6 @@ def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() ->
         routing,
     )
     check(outcome)
-    assert outcome.pending == []
     assert [(p.activity_id, p.start) for p in outcome.activities] == [
         ("a", at(8, 11)),
         ("b", at(8, 12, 45)),

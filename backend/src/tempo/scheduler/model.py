@@ -60,10 +60,9 @@ class PlannedBlock:
     start: datetime
     end: datetime
     locked: bool = False
-    """Kept exactly as is by the planner: locked by the user, under way, or pinned (an
-    existing block of the current day: moving it needs the user's approval)."""
+    """Kept exactly as is by the planner: locked by the user, or under way."""
     ref: str | None = None
-    """``block:<id>`` of a stored locked block (conflict proposals); None otherwise."""
+    """``block:<id>`` of a stored locked block (conflict notifications); None otherwise."""
 
     def __post_init__(self) -> None:
         if utc(self.end) <= utc(self.start):
@@ -265,18 +264,12 @@ class TravelNetwork(Protocol):
     @property
     def avoid(self) -> Sequence[Interval]:
         """Constant time the journeys of an inserted activity never overlap (commitments as
-        attended, uncertain periods, held slots); locked and kept blocks are added by the
-        planner. Journeys between fixed nodes do not avoid them (a mandatory journey is kept)."""
+        attended, uncertain periods); locked blocks are added by the planner. Journeys between
+        fixed nodes do not avoid them (a mandatory journey is kept)."""
         ...
 
     def located(self, activity: int) -> bool:
         """Whether the activity (index in ``PlanningProblem.activities``) has journeys."""
-        ...
-
-    def owner(self, node: int) -> int | None:
-        """The activity whose session waiting for approval is fixed node ``node``, at its
-        current slot: every other item avoids it and its journeys, its own alternative ignores
-        them (decision D2). None: a commitment."""
         ...
 
     def fixed(self, gap: int) -> Sequence[Passage]:
@@ -322,11 +315,11 @@ class PlanningProblem:
     availability: list[Interval]
     """Study availability (time only: the user studies wherever they are)."""
     busy: list[Interval]
-    """Everything fixed: commitments, journeys, uncertain periods, reserved proposals."""
+    """Everything fixed: commitments, journeys, uncertain periods."""
     demands: list[StudyDemand] = field(default_factory=list)
     activities: list[FlexibleActivity] = field(default_factory=list)
     fixed_blocks: list[PlannedBlock] = field(default_factory=list)
-    """Locked, under-way and pinned blocks: kept as they are."""
+    """Locked and under-way blocks: kept as they are."""
     preferences: Preferences = field(default_factory=Preferences)
     previous_blocks: list[PlannedBlock] = field(default_factory=list)
     """Movable blocks of the published plan: moving one costs a stability penalty that

@@ -595,8 +595,8 @@ def new_class_and_outing(session: Session, now: datetime) -> str:
 
 
 def class_today(session: Session, now: datetime) -> str:
-    """A class added today on the first placement of the day (study or activity), which is
-    pinned: its move is proposed."""
+    """A class added today on the first placement of the day (study or activity): the item
+    is placed again (the family kept its former name, ``epingles``, for comparison)."""
     today = now.astimezone(TZ).date()
     starts = [
         row.start_at
@@ -614,7 +614,7 @@ def class_today(session: Session, now: datetime) -> str:
         else (hit - timedelta(minutes=30), hit + timedelta(minutes=90))
     )
     add_class(session, "Cours ajouté", low, high, PLACE["ulb"].name)
-    return f"cours {low.astimezone(TZ):%d/%m %H:%M} ({'épinglé' if hit else 'repli'})"
+    return f"cours {low.astimezone(TZ):%d/%m %H:%M} ({'élément du jour' if hit else 'repli'})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -792,7 +792,6 @@ class Bench:
             "unplaced": len(outcome.unplaced_activities),
             "unplaced_titles": sorted(outcome.unplaced_activities),
             "unplanned_minutes": sum(outcome.unplanned_minutes.values()),
-            "pending": [p.reason for p in outcome.pending],
             "questions": len(summary["questions"]),
             "journeys": dict(Counter(b.status.value for b in outcome.travel)),
             "solves": len(solves),

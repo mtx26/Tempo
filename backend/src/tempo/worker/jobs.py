@@ -270,7 +270,7 @@ def ics_sync(
                     "ics_changed",
                     "Horaire universitaire modifié",
                     " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
-                    "les blocs protégés ne bougent qu'après votre accord.",
+                    "les éléments verrouillés ou commencés restent en place.",
                     f"ics_changed:{run.id}",
                 )
             request_replan(session, now)

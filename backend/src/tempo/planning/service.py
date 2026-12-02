@@ -1,20 +1,19 @@
 """Database side of planning: load inputs, run the engine, persist the outcome.
 
 Persistence rules:
-- A valid outcome (``complete``, ``partial``, ``pending_approval``) is published: the computation
+- A valid outcome (``complete``, ``partial``) is published: the computation
   becomes the ``active`` version (the previous one is ``superseded``, the journal of the
   calculations) and the plan becomes the rows of ``plan_item``, each keeping its identifier
   (``_publish_sessions``, ``_publish_placements``, ``_publish_journeys``). ``invalid`` and
   ``no_solution`` never replace the published plan: recorded ``rejected`` (with their journeys
   that are not routed) and notified (a technical failure never destroys the last valid
   schedule).
-- Locked blocks and activities are never moved (``unlock_*`` proposals on conflict). Existing
-  placements of the current day are pinned: when one no longer fits, its move is proposed
-  (``move_block`` / ``move_activity``) and its alternative slot held until the user decides;
-  the same holds for an activity whose real journey no longer fits its planned slot.
-- Questions, issues and proposals are published through the shared notification and proposal
-  services (``db.store``), de-duplicated by their identity (an issue by its kind and subject,
-  never by its wording); a question or issue that disappeared from the latest plan is resolved
+- Locked blocks and activities, and those under way, are never moved: an overlap with another
+  commitment is notified (the user unlocks with ``set_lock``). Everything else, the current
+  day included, is placed again by the model (stability is a cost).
+- Questions, issues and conflicts are published through the shared notification service
+  (``db.store``), de-duplicated by their identity (an issue by its kind and subject, never by
+  its wording); a question or issue that disappeared from the latest plan is resolved
   automatically (acknowledged).
 """
 
@@ -35,7 +34,6 @@ from tempo.db.models import (
     AvailabilityRow,
     CategoryWindowRow,
     PlanItemRow,
-    ProposalRow,
     ScheduleVersion,
     StudyTaskRow,
 )
@@ -51,7 +49,6 @@ from tempo.db.store import (
     notify,
     phone_position,
     place_directory,
-    propose,
     replan_request,
     residence_alternation,
     resolve_absent,
@@ -70,9 +67,7 @@ from tempo.planning.engine import (
     Commitment,
     CommitmentKind,
     Conflict,
-    ConflictKind,
     OutcomeStatus,
-    PendingMove,
     PlanningInput,
     PlanningOutcome,
     free_minutes,
@@ -90,7 +85,7 @@ from tempo.scheduler.model import (
     TemporaryPreference,
     TrainingPreferences,
 )
-from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
+from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import PositionStatus, assess_position, last_change
 from tempo.transport.routing import RoutingProvider
@@ -98,7 +93,6 @@ from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 
 ACTIVITY_KINDS = {"race": CommitmentKind.RACE, "training": CommitmentKind.TRAINING}
 ACTOR = "planner"
-MOVE_KINDS = ("move_activity", "move_block")
 
 
 class PlanningNotConfiguredError(RuntimeError):
@@ -222,9 +216,6 @@ def _study_demands(
     now: datetime,
     horizon_end: datetime,
     tz: ZoneInfo,
-    held_minutes: dict[str, int],
-    declined: set[str],
-    tomorrow: datetime,
 ) -> _StudyDemands:
     # Study demands: the work due within the horizon, each later period of a recurring goal
     # from its start. Work due after the horizon plans its share now: proportional to the
@@ -240,7 +231,7 @@ def _study_demands(
         if needs_session(task):
             continue
         task_ids[str(task.id)] = task.id
-        remaining = max(0, (remaining_minutes(task) or 0) - held_minutes.get(str(task.id), 0))
+        remaining = remaining_minutes(task) or 0
         if remaining:
             due.append(_Due(str(task.id), task, remaining, None, task.target_date))
         for start, last_of in later_periods(task, now, horizon_end, tz):
@@ -298,7 +289,6 @@ def _study_demands(
             target, minutes = horizon_end, spread[item.key]
         if minutes <= 0:
             continue
-        declined_task = f"task:{item.task.id}" in declined
         demands.append(
             StudyDemand(
                 item.key,
@@ -307,7 +297,7 @@ def _study_demands(
                 target,
                 item.task.target_kind,
                 priority=item.task.priority,
-                not_before=item.start or (tomorrow if declined_task else None),
+                not_before=item.start,
                 completed_minutes=0 if item.start else item.task.completed_minutes,
             )
         )
@@ -319,9 +309,7 @@ def _study_demands(
     return _StudyDemands(demands, task_ids, spread, warnings, periods)
 
 
-def build_input(
-    session: Session, now: datetime, tz: ZoneInfo, *, allow_today: bool = False
-) -> LoadedInput:
+def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     directory = place_directory(session)
     alternation = residence_alternation(session, directory, tz, now)
     if alternation is None:
@@ -330,41 +318,7 @@ def build_input(
         )
     horizon_days = int(get_setting(session, "horizon_days"))
     horizon_end = end_of_day((now + timedelta(days=horizon_days)).astimezone(tz).date(), tz)
-    today = now.astimezone(tz).date()
-    tomorrow = datetime.combine(today + timedelta(days=1), time(0), tzinfo=tz)
     rules = load_rules(session, now, horizon_end, tz)
-    declined = {  # same-day moves the user refused today: not placed again before tomorrow
-        p.details["ref"] if p.kind == "move_activity" else f"task:{p.details['task_id']}"
-        for p in session.scalars(
-            select(ProposalRow).where(
-                ProposalRow.status == "rejected",
-                ProposalRow.kind.in_(MOVE_KINDS),
-                ProposalRow.decided_at >= local_midnight(today, tz),
-                ProposalRow.decided_at < tomorrow,
-            )
-        )
-    }
-    pending = list(
-        session.scalars(
-            select(ProposalRow).where(
-                ProposalRow.status == "pending", ProposalRow.kind.in_(MOVE_KINDS)
-            )
-        )
-    )
-    held_refs = {p.details["ref"] for p in pending}
-    reserved = [
-        Interval(
-            datetime.fromisoformat(p.details["to_start"]),
-            datetime.fromisoformat(p.details["to_end"]),
-        )
-        for p in pending
-        if p.details.get("to_start")
-    ]
-    held_minutes: dict[str, int] = {}
-    for p in pending:
-        if p.kind == "move_block" and p.details.get("task_id"):
-            task = p.details["task_id"]
-            held_minutes[task] = held_minutes.get(task, 0) + int(p.details.get("minutes", 0))
 
     commitments: list[Commitment] = []
     answers = get_setting(session, EXAM_SETTING, {}) or {}
@@ -404,8 +358,8 @@ def build_input(
     tasks = {t.id: t for t in session.scalars(select(StudyTaskRow))}
     for act in rows:
         ref = f"activity:{act.id}"
-        if act.duration_minutes is None or ref in held_refs:
-            continue  # duration to confirm, or a move waiting for the user's decision
+        if act.duration_minutes is None:
+            continue  # duration to confirm
         if act.all_day and not act.busy:
             continue  # informative all-day event: shown, blocks nothing
         travels = act.place_id is not None and not (act.remote or act.all_day)
@@ -417,20 +371,11 @@ def build_input(
             and planned is not None
             and planned <= now < planned + duration
         )
-        pinned = (
-            act.scheduling == "flexible"
-            and not act.locked
-            and not underway
-            and not allow_today
-            and planned is not None
-            and planned > now
-            and planned.astimezone(tz).date() == today
-        )
         fixed_start = (
             act.earliest_start_at
             if act.scheduling == "fixed"
             else planned
-            if underway or pinned
+            if underway
             else (planned or act.preferred_start_at)
             if act.locked
             else None
@@ -445,25 +390,16 @@ def build_input(
                     fixed_start + duration,
                     ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER),
                     place,
-                    movable=act.scheduling == "flexible" and act.locked and not underway,
-                    underway=underway,
-                    pinned=pinned,
                     at_home=act.kind == "training" and place is None,
                 )
             )
-            if not pinned:
-                continue  # a pinned item also gets a request: its alternative when displaced
-        earliest = act.earliest_start_at
-        if ref in declined:
-            earliest = max(earliest, tomorrow, key=utc)
-            if utc(earliest) >= utc(act.latest_end_at):
-                continue
+            continue
         requests.append(
             ActivityRequest(
                 str(act.id),
                 act.title,
                 duration,
-                earliest,
+                act.earliest_start_at,
                 act.latest_end_at,
                 place=place,
                 preferred_start=act.preferred_start_at,
@@ -500,7 +436,7 @@ def build_input(
         ):
             expired[str(task.id)] = expired.get(str(task.id), 0) + act.duration_minutes
 
-    study = _study_demands(session, now, horizon_end, tz, held_minutes, declined, tomorrow)
+    study = _study_demands(session, now, horizon_end, tz)
     demands, task_ids, spread, warnings = (
         study.demands,
         study.task_ids,
@@ -548,12 +484,7 @@ def build_input(
     underway_blocks = [
         replace(b, locked=True, ref=None) for b in current if utc(b.start) <= utc(now)
     ]
-    pinned_blocks = [
-        b
-        for b in current
-        if utc(b.start) > utc(now) and b.start.astimezone(tz).date() == today and not allow_today
-    ]
-    previous = [b for b in current if utc(b.start) > utc(now) and b not in pinned_blocks]
+    previous = [b for b in current if utc(b.start) > utc(now)]
 
     study_prefs = {
         k: v
@@ -592,7 +523,6 @@ def build_input(
         availability=rules.study,
         demands=demands,
         fixed_blocks=locked_blocks + underway_blocks,
-        pinned_blocks=pinned_blocks,
         previous_blocks=previous,
         stays=stays,
         initial_place=next(
@@ -614,7 +544,6 @@ def build_input(
         ),
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
         transport_preferences=transport_preferences(session, now, tz),
-        reserved=reserved,
         preferences=Preferences(**study_prefs),
         training_preferences=training,
         temporary=temporary,
@@ -653,105 +582,28 @@ LABELS = {
 }
 
 
-def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo) -> set[str]:
-    """Proposals when approval can resolve a conflict (unlock), else a notification."""
-    keys: set[str] = set()
+def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo) -> None:
+    """One notification per conflict: nothing moves, the user arbitrates (``set_lock`` frees a
+    locked item)."""
     for conflict in conflicts:
         other = conflict.other
-        if conflict.kind is ConflictKind.LOCKED_BLOCK:
-            block_id = conflict.subject_ref.removeprefix("block:")
-            propose(
-                session,
-                "unlock_block",
-                f"'{other.title}' chevauche un bloc d'étude verrouillé",
-                {
-                    "block_id": block_id,
-                    "block_start": conflict.subject_start.isoformat(),
-                    "commitment": other.ref,
-                    "commitment_start": other.start.isoformat(),
-                },
-                f"unlock:{block_id}:{other.ref}:{other.start.isoformat()}",
-            )
-        elif conflict.kind is ConflictKind.LOCKED_ACTIVITY:
-            assert conflict.subject_kind is not None  # noqa: S101 - activities have a kind
-            propose(
-                session,
-                "unlock_activity",
-                f"{LABELS[other.kind].capitalize()} '{other.title}' chevauche "
-                f"{LABELS[conflict.subject_kind]} verrouillé(e) '{conflict.subject_title}'",
-                {
-                    "activity_id": conflict.subject_ref.removeprefix("activity:"),
-                    "commitment": other.ref,
-                    "commitment_start": other.start.isoformat(),
-                },
-                f"unlock_activity:{conflict.subject_ref}:{other.ref}:{other.start.isoformat()}",
-            )
-        else:
-            assert conflict.subject_kind is not None  # noqa: S101 - commitments have a kind
-            race = CommitmentKind.RACE in (conflict.subject_kind, other.kind)
-            when = other.start.astimezone(tz).isoformat(timespec="minutes")
-            key = (
-                f"conflict:{conflict.subject_ref}:{other.ref}:{conflict.subject_start.isoformat()}:"
-                f"{other.start.isoformat()}"
-            )
-            keys.add(key[:300])
-            notify(
-                session,
-                "race_conflict" if race else "fixed_conflict",
-                "Conflit avec une compétition" if race else "Conflit entre engagements fixes",
-                f"{LABELS[conflict.subject_kind].capitalize()} '{conflict.subject_title}' "
-                f"chevauche {LABELS[other.kind]} '{other.title}' ({when}). Rien n'est déplacé "
-                "automatiquement : à arbitrer.",
-                key,
-            )
-    return keys
-
-
-def _publish_moves(session: Session, pending: list[PendingMove], tz: ZoneInfo) -> None:
-    """One proposal per move waiting for approval; its target slot is held meanwhile."""
-    for move in pending:
-        when = move.start.astimezone(tz).strftime("%d/%m %H:%M")
-        target = (
-            "aucun autre créneau trouvé : la retirer de la journée ?"
-            if move.to_start is None
-            else f"proposition : {move.to_start.astimezone(tz).strftime('%d/%m %H:%M')}"
+        race = CommitmentKind.RACE in (conflict.subject_kind, other.kind)
+        subject = (
+            "la séance d'étude verrouillée"
+            if conflict.subject_kind is None
+            else LABELS[conflict.subject_kind]
         )
-        why = (
-            "le trajet réel ne permet plus d'y arriver"
-            if move.reason == "itinerary"
-            else "elle ne tient plus dans la journée"
-        )
-        kind = "move_block" if move.ref.startswith("block") else "move_activity"
-        details: dict[str, Any] = {
-            "ref": move.ref,
-            "task_id": move.task_id,
-            "title": move.title,
-            "from_start": move.start.isoformat(),
-            "from_end": move.end.isoformat(),
-            "to_start": None if move.to_start is None else move.to_start.isoformat(),
-            "to_end": None if move.to_end is None else move.to_end.isoformat(),
-            "minutes": int((utc(move.end) - utc(move.start)).total_seconds() // 60),
-            "reason": move.reason,
-        }
-        if kind == "move_activity":
-            details["activity_id"] = move.ref.removeprefix("activity:")
-        propose(
+        when = other.start.astimezone(tz).isoformat(timespec="minutes")
+        notify(
             session,
-            kind,
-            f"Déplacer « {move.title} » ({when}) : {why} ; {target}",
-            details,
-            f"move:{move.ref}:{move.start.isoformat()}",
+            "race_conflict" if race else "fixed_conflict",
+            "Conflit avec une compétition" if race else "Conflit entre engagements fixes",
+            f"{subject.capitalize()} '{conflict.subject_title}' chevauche "
+            f"{LABELS[other.kind]} '{other.title}' ({when}). Rien n'est déplacé "
+            "automatiquement : à arbitrer.",
+            f"conflict:{conflict.subject_ref}:{other.ref}:{utc(conflict.subject_start).isoformat()}:"
+            f"{utc(other.start).isoformat()}",
         )
-
-
-def _expire_moves(session: Session, now: datetime) -> None:
-    """A move proposal whose slot has passed can no longer be applied."""
-    for row in session.scalars(
-        select(ProposalRow).where(ProposalRow.status == "pending", ProposalRow.kind.in_(MOVE_KINDS))
-    ):
-        moment = row.details.get("to_start") or row.details["from_start"]
-        if datetime.fromisoformat(moment) <= now:
-            row.status, row.decided_at = "obsolete", now
 
 
 def _publish_issues(
@@ -760,12 +612,11 @@ def _publish_issues(
     pace: list[Issue],
     now: datetime,
     tz: ZoneInfo,
-    keep: set[str],
 ) -> None:
     """Questions, issues and load alerts through the shared notification service, keyed by
     their identity; those no longer raised by the latest plan are resolved (acknowledged): one
     unresolved-issue tracking."""
-    raised = set(keep)
+    raised: set[str] = set()
     for question in outcome.questions:
         key = f"question:{digest(question)}"
         raised.add(key)
@@ -965,40 +816,30 @@ def _match_sessions(
 def _publish_sessions(
     session: Session,
     loaded: LoadedInput,
-    outcome: PlanningOutcome,
     result: PlanResult,
     version: ScheduleVersion,
     now: datetime,
 ) -> dict[str, Any]:
-    """Study sessions: locked, past, under-way and pinned ones keep their row; a move of the day
-    waiting for the user's approval leaves the plan (the approval brings it back with its
-    identifier). Every other planned session is matched, task by task, to a new one
-    (``_match_sessions``): a matched row is moved (start changed) or resized, the others are
-    removed or added."""
-    stored = set(loaded.data.fixed_blocks) | set(outcome.kept_blocks)
-    kept = {b.ref for b in outcome.kept_blocks}
-    held = {move.ref for move in outcome.pending}
-    mobile: list[PlanItemRow] = []
-    removed = 0
-    for row in session.scalars(
-        select(PlanItemRow).where(
-            PlanItemRow.kind == "study",
-            PlanItemRow.locked.is_(False),
-            PlanItemRow.state == "planned",
-            PlanItemRow.start_at > now,
+    """Study sessions: locked, past and under-way ones keep their row. Every other planned
+    session is matched, task by task, to a new one (``_match_sessions``): a matched row is moved
+    (start changed) or resized, the others are removed or added."""
+    mobile = list(
+        session.scalars(
+            select(PlanItemRow).where(
+                PlanItemRow.kind == "study",
+                PlanItemRow.locked.is_(False),
+                PlanItemRow.state == "planned",
+                PlanItemRow.start_at > now,
+            )
         )
-    ):
-        if f"block:{row.id}" in held:
-            session.delete(row)
-            removed += 1
-        elif f"block:{row.id}" not in kept:
-            mobile.append(row)
+    )
+    stored = set(loaded.data.fixed_blocks)
     fresh = [b for b in result.blocks if b not in stored]
     matched = _match_sessions(
         [(row.task_id, row.start_at, row.end_at) for row in mobile],
         [(loaded.task_ids[block.task_id], block.start, block.end) for block in fresh],
     )
-    moved = resized = same = shift = 0
+    moved = resized = same = shift = removed = 0
     for i, row in enumerate(mobile):
         if i not in matched:
             session.delete(row)
@@ -1042,7 +883,7 @@ def _publish_sessions(
         "removed_blocks": removed,
         "moved_blocks": moved,
         "resized_blocks": resized,
-        "kept_blocks": same + len(outcome.kept_blocks) + underway,
+        "kept_blocks": same + underway,
         "total_shift_minutes": shift,
     }
 
@@ -1055,7 +896,7 @@ def _publish_placements(
     horizon: Interval,
 ) -> dict[str, Any]:
     """Flexible activities: one placement each, moved, created or removed (unplaced); a
-    placement the planner did not decide (under way, locked, waiting for approval) stays. The
+    placement the planner did not decide (under way, locked) stays. The
     computation stamps every placement of its plan, which gives the next one what it
     published."""
     before = _placements(session, previous, horizon)
@@ -1146,22 +987,19 @@ def replan(
     *,
     reason: str,
     mode: str = "local",
-    allow_today: bool = False,
     solver_seconds: float | None = None,
 ) -> ScheduleVersion:
     """Compute and publish a new plan within ``solver_seconds`` (else
     ``PlanningInput.solver_seconds``, the worker's budget).
 
-    ``mode = "global"`` (explicit request only) drops stability; ``allow_today`` (explicit
-    request to reorganise the current day, implied by global) lets today's placements move
-    without a proposal. Locked and under-way items stay protected in every mode."""
+    ``mode = "global"`` (explicit request only) drops stability. Locked and under-way items stay
+    protected in every mode."""
     lock_replan(session)
     requested = replan_request(session)
     routing_with_access = access_routing(session, routing)
     refresh_task_sessions(session, now, tz)
-    _expire_moves(session, now)
     missed = mark_missed_blocks(session, now)
-    loaded = build_input(session, now, tz, allow_today=allow_today or mode == "global")
+    loaded = build_input(session, now, tz)
     previous = active_version(session)
     previous_summary = {} if previous is None else previous.summary
     horizon = Interval(now, loaded.data.horizon_end)
@@ -1183,10 +1021,7 @@ def replan(
     for question, due in loaded.questions.items():
         outcome.questions.append(question)
         outcome.question_due[question] = due
-    if loaded.questions and outcome.status in (
-        OutcomeStatus.COMPLETE,
-        OutcomeStatus.PENDING_APPROVAL,
-    ):
+    if loaded.questions and outcome.status is OutcomeStatus.COMPLETE:
         outcome.status = OutcomeStatus.PARTIAL  # an open question is never a complete plan
     result = outcome.result
     spread = loaded.spread
@@ -1218,15 +1053,6 @@ def replan(
         "no_journey": outcome.no_journey,
         "conflicts": [c.describe() for c in outcome.conflicts],
         "questions": outcome.questions,
-        "pending_approval": [
-            {
-                "ref": p.ref,
-                "title": p.title,
-                "from": p.start.isoformat(),
-                "to": None if p.to_start is None else p.to_start.isoformat(),
-            }
-            for p in outcome.pending
-        ],
         "unconfirmed_journeys": outcome.unconfirmed_journeys,
         "journeys_to_refresh": sum(
             1
@@ -1234,11 +1060,7 @@ def replan(
             if b.status in (TravelStatus.STALE, TravelStatus.UNCONFIRMED, TravelStatus.UNKNOWN)
         ),
     }
-    usable = outcome.status in (
-        OutcomeStatus.COMPLETE,
-        OutcomeStatus.PARTIAL,
-        OutcomeStatus.PENDING_APPROVAL,
-    )
+    usable = outcome.status in (OutcomeStatus.COMPLETE, OutcomeStatus.PARTIAL)
     version = ScheduleVersion(
         state="active" if usable else "rejected",
         solver_status=(result.solver_status if result else "")[:20],
@@ -1258,11 +1080,10 @@ def replan(
         # The plan becomes the rows of ``plan_item``, each keeping its identifier; the diff
         # says what changed, by identifier.
         diff = {
-            **_publish_sessions(session, loaded, outcome, result, version, now),
+            **_publish_sessions(session, loaded, result, version, now),
             **_publish_placements(session, outcome, version, previous, horizon),
             **_publish_journeys(session, outcome, version),
         }
-        _publish_moves(session, outcome.pending, tz)
         diff.update(
             new_deadline_misses=sorted(
                 set(misses) - set(previous_summary.get("deadline_misses", []))
@@ -1288,8 +1109,8 @@ def replan(
             ],
         )
         version.summary = {**summary, "diff": diff}
-        keep = _publish_conflicts(session, outcome.conflicts, tz)
-        _publish_issues(session, outcome, loaded.warnings, now, tz, keep)
+        _publish_conflicts(session, outcome.conflicts, tz)
+        _publish_issues(session, outcome, loaded.warnings, now, tz)
         subjects = {str(t.id): t.subject for t in session.scalars(select(StudyTaskRow))}
         deadline_keys = {f"deadline:{task}" for task in misses}
         for task in misses:

@@ -240,8 +240,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         n.message for n in session.scalars(select(NotificationRow)) if "conflict" in n.kind
     ]
     assert any("Dentiste" in m and "Cross" in m for m in conflicts)
-    proposals = [p.title for p in session.scalars(select(ProposalRow))]
-    assert any("Brunch" in t and "Réunion" in t for t in proposals)
+    assert any("Brunch" in m and "Réunion" in m for m in conflicts)  # a lock: notified too
+    assert list(session.scalars(select(ProposalRow))) == []
 
 
 def test_activity_hours_are_a_soft_preference(session: Session) -> None:

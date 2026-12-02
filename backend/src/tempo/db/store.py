@@ -39,7 +39,6 @@ from tempo.db.models import (
     PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
-    PlanItemRow,
     PlannedLocationRow,
     ProposalRow,
     ReplanStateRow,
@@ -289,30 +288,22 @@ def open_questions(session: Session) -> list[NotificationRow]:
 
 def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> str | None:
     """Digest of the state a proposal was computed on (the plan for a conversation's preview, its
-    target block / activity otherwise). Approval recomputes it: a different value means the
-    inputs changed and the proposal is obsolete. A draft has none (it is never approved)."""
+    target activity otherwise). Approval recomputes it: a different value means the inputs
+    changed and the proposal is obsolete. A draft has none (it is never approved)."""
     if kind == "plan_changes":
         version = active_version(session)
         request = replan_request(session)
         return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
-    parts: list[str] = []
-    if "block_id" in details:
-        block = session.get(PlanItemRow, uuid.UUID(details["block_id"]))
-        parts.append(
-            "-"
-            if block is None
-            else f"{block.start_at}|{block.end_at}|{block.locked}|{block.state}"
-        )
-    if "activity_id" in details:
-        act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
-        placed = None if act is None or act.placement is None else act.placement.start_at
-        parts.append(
-            "-"
-            if act is None
-            else f"{act.status}|{act.locked}|{act.earliest_start_at}|{act.latest_end_at}|"
-            f"{act.duration_minutes}|{placed if act.locked else ''}"
-        )
-    return digest("#".join(parts)) if parts else None
+    if "activity_id" not in details:
+        return None
+    act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
+    placed = None if act is None or act.placement is None else act.placement.start_at
+    return digest(
+        "-"
+        if act is None
+        else f"{act.status}|{act.locked}|{act.earliest_start_at}|{act.latest_end_at}|"
+        f"{act.duration_minutes}|{placed if act.locked else ''}"
+    )
 
 
 def pending_proposals(now: datetime) -> ColumnElement[bool]:

@@ -619,7 +619,8 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     assert act is not None
     act.locked = True
     session.flush()
-    propose(session, "unlock_activity", "conflit", {"activity_id": str(act.id)}, "k-obsolete")
+    details = {"activity_id": str(act.id), "values": {"title": "Club du coach"}}
+    propose(session, "coach_plan_change", "changement du coach", details, "k-obsolete")
     proposal = session.scalars(select(ProposalRow)).one()
     act.earliest_start_at = at(9, 19)  # inputs change after the proposal was computed
     act.latest_end_at = at(9, 20)
@@ -627,7 +628,7 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     decided = decide(session, proposal.id, True, actor="test", now=NOW)
     assert decided["status"] == "obsolete"
     session.refresh(act)
-    assert act.locked  # nothing applied
+    assert act.locked and act.title == "Club"  # nothing applied
 
 
 def test_relative_reminder_follows_its_target_without_duplicates(session: Session) -> None:

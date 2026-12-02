@@ -44,7 +44,7 @@ normalement. Exemples :
 - « Comment j'arrive au campus pour 8 h ? » ; « Rappelle-moi 30 min avant le médecin » ;
   « Préviens-moi 60 et 15 minutes avant chaque départ ».
 - « Qu'est-ce qui a changé cette nuit ? » ; « Pourquoi la chimie n'est pas planifiée ? » ;
-  « Accepte la proposition » ; « Réorganise ma journée » ; « Réorganise toute ma semaine » ;
+  « Accepte la proposition » ; « Réorganise toute ma semaine » ;
   « J'ai fini mon rapport » (séances restantes retirées) ; « Verrouille mon entraînement ».
 
 Le planning réserve un trajet à partir de l'heure où il faut réellement partir. Pour un bus à
@@ -59,8 +59,11 @@ passées restent affichées avec leur état (faite, partielle, manquée).
 
 La conversation passe par Gemini : s'il est indisponible, Tempo le dit et ne modifie rien.
 Synchronisations, planification, trajets, rappels et contrôle de départ ne dépendent jamais du
-LLM et restent automatiques. Les éléments déjà prévus aujourd'hui ne bougent qu'avec votre
-accord (propositions visibles dans le capteur « Approbations en attente »).
+LLM et restent automatiques. Tout ce qui n'est ni fixe, ni commencé, ni verrouillé peut être
+replacé, aujourd'hui compris ; verrouillez un élément (« Verrouille mon entraînement ») pour
+le garder en place, déverrouillez-le pour le libérer. Un conflit avec un élément verrouillé est
+notifié, rien ne bouge. Les propositions du coach et des e-mails sont visibles dans le capteur
+« Approbations en attente ».
 
 Tempo relie le dernier lieu connu à l'engagement suivant, y compris le lendemain, tant que
 votre résidence ou votre lieu prévu ne change pas ; après un changement, le trajet suivant
@@ -228,8 +231,8 @@ cd backend && uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_api_token 
 ```
 
 Scénario de recette sur la pile complète (`docker compose ... up -d`, MOTIS national) :
-stabilité, déplacement minimal, trajets réels, proposition approuvée en conversation, plan
-partiel expliqué, alternatives, trajet direct entre activités, localisation (15 contrôles ;
+stabilité, déplacement minimal, trajets réels, conflit d'un bloc verrouillé notifié puis levé
+par déverrouillage, plan partiel expliqué, alternatives, trajet direct entre activités, localisation (15 contrôles ;
 données de développement uniquement) :
 `cd backend && uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token`.
 
@@ -322,11 +325,15 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `study_block`, `activity.planned_start_at` et les trajets de la version active, instants des
    trajets en UTC, `flexible_slots` recalculé par l'ancien code, seuls les trajets non routés
    d'une tentative rejetée ; 0015 : propriétaire, fil et échéance des demandes réécrits dans
-   `proposal.details` ; 0017 : `activity.rest_days` rétablie à 0) ; sinon, restaurer la
+   `proposal.details` ; 0017 : `activity.rest_days` rétablie à 0 ; 0018 : rien ne revient,
+   les propositions automatiques rendues obsolètes le restent) ; sinon, restaurer la
    sauvegarde prise avant la mise à jour. La montée vers 0014 change une fois l'identifiant des
    trajets dans les agendas abonnés (`travel:<version>:<rang>` devient l'identifiant stable du
    trajet) ; les propositions en attente restent valables. La montée vers 0018 efface la
-   récupération (`rest_days`) des activités, des préférences d'entraînement et des séries.
+   récupération (`rest_days`) des activités, des préférences d'entraînement et des séries. La
+   montée vers 0019 rend obsolètes les propositions de déplacement et de déverrouillage du
+   planificateur encore en attente (historique gardé) et retire `allow_today` des demandes
+   conversationnelles en attente.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

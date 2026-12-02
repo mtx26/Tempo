@@ -79,10 +79,9 @@ def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[S
         add_class(s, "race-day", at(12, 9), at(12, 12))
         replan(s, FakeRouting(), NOW, TZ, reason="conflicts")
         s.commit()
-        proposals = list(s.scalars(select(ProposalRow)))
-        kinds = sorted(p.kind for p in proposals)
-        assert kinds == ["unlock_activity"]
-        assert any(n.kind == "race_conflict" for n in s.scalars(select(NotificationRow)))
+        assert list(s.scalars(select(ProposalRow))) == []
+        kinds = sorted(n.kind for n in s.scalars(select(NotificationRow)))
+        assert {"fixed_conflict", "race_conflict"} <= set(kinds)
 
 
 def test_coach_change_on_protected_session_becomes_a_proposal(

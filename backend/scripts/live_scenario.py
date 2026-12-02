@@ -1,9 +1,9 @@
 """Live acceptance scenario on the dev stack (real PostgreSQL, real nationwide MOTIS, worker on).
 
-Checks stability, minimal rescheduling, real travel, protected-change proposals approved in
-conversation, partial planning with its explanation and alternatives, global simulation,
-direct journeys between activities and location, through the public API only (operations,
-and the conversation for the user's decision on a proposal).
+Checks stability, minimal rescheduling, real travel, a locked item kept and its conflict
+notified until the user unlocks it, partial planning with its explanation and alternatives,
+global simulation, direct journeys between activities and location, through the public API
+only (operations).
 Development data only (archives every task, creates and cancels test events):
 
     uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token
@@ -140,7 +140,7 @@ overlap = [
 ]
 check("no study during travel", not overlap, overlap)
 
-# 4. Protected commitment conflict -> proposal, approved on an explicit decision.
+# 4. Conflict with a locked block -> notified, nothing moves until the user unlocks it.
 sched = op(
     "get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat() + "T23:59"
 )["items"]
@@ -157,22 +157,29 @@ op(
     remote=True,
 )
 op("plan_now")
-pending = op("list_proposals")["proposals"]
+notes = op("list_notifications", unread_only=False)["notifications"]
 check(
-    "conflict with a locked block becomes a proposal",
-    any(p["kind"] == "unlock_block" for p in pending),
-    [p["title"] for p in pending],
+    "conflict with a locked block is notified, nothing proposed",
+    any(n["kind"] == "fixed_conflict" and "Examen imposé" in n["message"] for n in notes)
+    and not op("list_proposals")["proposals"],
+    [n["title"] for n in notes],
 )
-# The user's explicit answer in conversation decides one identified proposal (no Gemini
-# needed: the decision is read by the code, never through /v1/operations).
-unlock = next(
-    p
-    for p in pending
-    if p["kind"] == "unlock_block" and p["details"]["block_id"] == free_block["block_id"]
+op("set_lock", target_id=free_block["id"], locked=False)
+op("plan_now")
+moved = next(
+    (
+        i
+        for i in op("get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat())[
+            "items"
+        ]
+        if i["id"] == free_block["id"]
+    ),
+    None,
 )
-decided = http.post(f"{API}/v1/conversation", json={"text": f"confirme {unlock['id']}"}, headers=H)
 check(
-    "approved on an explicit decision", decided.json()["status"] == "completed", decided.text[:200]
+    "unlocked by the user, the block leaves the exam",
+    moved is None or datetime.fromisoformat(moved["start"]) != bs,
+    moved and moved["start"],
 )
 
 # 5. Partial planning: impossible strict deadline -> partial, capacity, alternatives.

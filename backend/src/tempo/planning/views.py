@@ -175,15 +175,6 @@ def schedule_items(
             }
         )
     places = {p.id: p.name for p in session.scalars(select(PlaceRow))}
-    waiting = {
-        p.details.get("ref")
-        for p in session.scalars(
-            select(ProposalRow).where(
-                ProposalRow.status == "pending",
-                ProposalRow.kind.in_(("move_activity", "move_block")),
-            )
-        )
-    }
     # Fixed and flexible activities both lie inside their window: filter on it in SQL.
     for act in session.scalars(
         select(ActivityRow).where(
@@ -216,7 +207,6 @@ def schedule_items(
                 "remote": act.remote,
                 "series_id": None if act.series_id is None else str(act.series_id),
                 "task_id": None if act.task_id is None else str(act.task_id),
-                "pending_move": f"activity:{act.id}" in waiting,
             }
         )
     version = active_version(session)
@@ -373,7 +363,6 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         "warnings": plan.get("warnings", []),
         "unplanned_minutes": sum(plan.get("unplanned_minutes", {}).values()),
         "questions": plan.get("questions", []),
-        "pending_approval": plan.get("pending_approval", []),
         "unconfirmed_journeys": plan.get("unconfirmed_journeys", 0),
         "missed_blocks": plan.get("missed_blocks", 0),
         "next_event": next_event,
