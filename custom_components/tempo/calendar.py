@@ -69,8 +69,6 @@ def describe_item(item: dict[str, Any]) -> str:
     lines.append("Horaire fixe" if item.get("fixed") else "Déplaçable par Tempo")
     if item.get("locked"):
         lines.append("Verrouillé")
-    if item.get("pending_move"):
-        lines.append("Déplacement proposé : en attente de votre accord")
     if kind == "study" and item.get("state"):
         state = str(item["state"])
         lines.append(f"État : {STUDY_STATE_LABELS.get(state, state)}")

@@ -109,8 +109,6 @@ def test_item_mapping_helpers() -> None:
     assert "trajet impossible" in text
     stale = describe_item({"type": "travel", "status": "stale", "fixed": False})
     assert "non revalidé" in stale
-    pending = describe_item({"type": "training", "pending_move": True, "fixed": False})
-    assert "en attente de votre accord" in pending
     event = item_to_event(SCHEDULE[0])
     assert event is not None
     assert event.uid == "travel-1"
