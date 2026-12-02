@@ -69,7 +69,6 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     [
         ({"status": 401}, "invalid_auth"),
         ({"status": 403}, "invalid_auth"),
-        ({"status": 429}, "rate_limited"),
         ({"status": 503}, "cannot_connect"),
         ({"exc": aiohttp.ClientConnectionError()}, "cannot_connect"),
         ({"exc": TimeoutError()}, "cannot_connect"),

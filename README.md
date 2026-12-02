@@ -32,7 +32,7 @@ d'intégration.
 
 `hacs.json` déclare le minimum `2026.2.0`. Les tests automatisés simulent le backend ; un test
 de contrat du dépôt backend exécute le vrai client de cette intégration contre le vrai backend.
-L'installation dans une instance HACS reste à vérifier. Pour la version 0.7.1 de
+L'installation dans une instance HACS reste à vérifier. Depuis la version 0.7.1 de
 l'intégration, mettez à jour le backend vers Tempo 0.8.3 avant de mettre à jour Home Assistant.
 La conversation attend jusqu'à 150 s la réponse du backend (budget de 60 s de l'assistant
 plus une replanification).
