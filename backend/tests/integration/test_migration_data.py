@@ -496,20 +496,28 @@ def request_steps(engine: Engine, loaded: Snapshot) -> None:
     }
 
 
-def without_rest_days(loaded: Snapshot) -> Snapshot:
-    """The loaded state without ``activity.rest_days`` and without the ``rest_days`` key of the
-    series templates and occurrence overrides."""
+def without_series_key(loaded: Snapshot, key: str) -> Snapshot:
+    """The series tables of the loaded state without ``key`` in the series templates and the
+    occurrence overrides."""
 
-    def stripped(rows: Rows, column: str) -> Rows:
+    def stripped(table: str, column: str) -> Rows:
         return [
-            {**r, column: {k: v for k, v in r[column].items() if k != "rest_days"}} for r in rows
+            {**r, column: {k: v for k, v in r[column].items() if k != key}} for r in loaded[table]
         ]
 
     return {
+        "recurrence_series": stripped("recurrence_series", "template"),
+        "recurrence_exception": stripped("recurrence_exception", "overrides"),
+    }
+
+
+def without_rest_days(loaded: Snapshot) -> Snapshot:
+    """The loaded state without ``activity.rest_days`` and without the ``rest_days`` key of the
+    series templates and occurrence overrides."""
+    return {
         **loaded,
         "activity": [{k: v for k, v in a.items() if k != "rest_days"} for a in loaded["activity"]],
-        "recurrence_series": stripped(loaded["recurrence_series"], "template"),
-        "recurrence_exception": stripped(loaded["recurrence_exception"], "overrides"),
+        **without_series_key(loaded, "rest_days"),
     }
 
 
@@ -555,12 +563,6 @@ def preferred_length_dropped(engine: Engine, loaded: Snapshot) -> None:
 def without_priority(loaded: Snapshot) -> Snapshot:
     """The loaded state without ``study_task.target_kind``, the ``priority`` columns and the
     ``priority`` key of the series templates and occurrence overrides."""
-
-    def stripped(rows: Rows, column: str) -> Rows:
-        return [
-            {**r, column: {k: v for k, v in r[column].items() if k != "priority"}} for r in rows
-        ]
-
     return {
         **loaded,
         "study_task": [
@@ -568,8 +570,7 @@ def without_priority(loaded: Snapshot) -> Snapshot:
             for t in loaded["study_task"]
         ],
         "activity": [{k: v for k, v in a.items() if k != "priority"} for a in loaded["activity"]],
-        "recurrence_series": stripped(loaded["recurrence_series"], "template"),
-        "recurrence_exception": stripped(loaded["recurrence_exception"], "overrides"),
+        **without_series_key(loaded, "priority"),
     }
 
 

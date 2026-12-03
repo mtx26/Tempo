@@ -1602,8 +1602,10 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
 | B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation HACS (dépôt privé : installation manuelle). |
 
-Recette sur la pile complète (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels,
-worker actif) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
+Recette sur la pile complète du 24/11/2026, rejouée le 26/11 en 0.8.2
+(`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels, worker actif ; ancien
+scénario : il compte 14 contrôles depuis l'étape R2 de la refonte U, sans les alternatives
+simulées, et n'a pas été rejoué depuis) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
 bloc ⇒ un seul bloc déplacé, trajets réels sans étude pendant le trajet, bloc verrouillé en
 conflit ⇒ proposition approuvée en conversation, échéance stricte impossible ⇒ plan partiel,
 capacité chiffrée et alternatives simulées, réorganisation globale simulée sans publication,
@@ -3415,8 +3417,23 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   au total pour `c2fix2`, `R1` et `R2`) ; un banc A/B des instances concernées (onze instances
   à 30 s, deux passages chacune, `R2-ab-R1` et `R2-ab-R2`) donne 7 et 5 optimaux, temps moyen
   27,0 s et 27,3 s, médian et maximal égaux (30,2 s et 30,3 s), placement et tolérance
-  identiques (380 min), chaque instance changeant de statut d'un passage à l'autre dans les
-  deux versions : pas d'écart mesurable du temps de calcul.
+  identiques (380 min). Le statut d'une instance change d'un passage à l'autre pour trois
+  instances avec R1 (`acces` et `tolerance` s0-k3, `perturbation` s1-k4) et une seule avec
+  R2 (`perturbation` s6-k3). Les optimaux prouvés baissent dans les trois comparaisons (9 → 4
+  à 30 s, 3 → 2 à 20 s, 7 → 5 en A/B) et le temps moyen augmente de 0,2 à 0,3 s : écart faible
+  et non concluant. Les instances ne sont pas identiques non plus : la tâche « Histoire » du
+  banc, sans échéance, passe du poids 1 250 à 5 000. Au banc de R3 (même budget), les
+  optimaux remontent (4 à 30 s, 4 à 20 s contre 4 et 2 pour R2) et le temps moyen varie de
+  +0,2 s à 30 s et de −0,2 s à 20 s : la tendance ne se prolonge pas.
+- Retouches de la revue (03/12) : l'agent `scheduler` et la description du skill
+  `tempo-schedule` reprennent la règle d'AGENTS.md (une échéance n'est dépassée qu'avec
+  l'accord de l'utilisateur ; plus de « cibles souples » ni d'alternance des matières) ;
+  `test_migration_data.py` partage un seul utilitaire pour retirer une clé des modèles de
+  séries et des surcharges (`without_series_key`) ; la recette sur la pile complète est datée.
+  La conséquence du poids unique relevée par la revue (une tâche sans échéance pouvait prendre
+  le seul créneau d'une tâche datée, selon l'ordre des données, et C24 avait perdu sa
+  garantie) est réglée par la décision de l'utilisateur du 03/12 (entrée « à créneau égal »
+  ci-dessous) ; le cas « lieu prévu quitté avec la tolérance » est revu à l'étape R3.
 
 ### Refonte U, étape R3 : tolérance hors du modèle, « retard toléré » (03/12/2026)
 
