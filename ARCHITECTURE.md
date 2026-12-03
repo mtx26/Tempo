@@ -4440,6 +4440,30 @@ Comportement observable inchangé (calendrier, alertes, tolérance, présence, t
   deux bancs de D2 (`D2` et `D2rev`, instances communes : 16 sur 27) : la recherche parallèle
   bornée de CP-SAT, pas un écart de modèle.
 
+### Refonte U, étape D3 : retouches de la revue (03/12/2026)
+
+Revue indépendante de D3 (acceptée avec réserves) :
+- Présence à un cours (régression) : passer d'une présence partielle à « absent » plantait
+  (contrainte `ck_class_attendance_shape`) : remplacer la déclaration d'un cours met à jour la
+  même ligne, dont `set_class_attendance` écrit maintenant aussi les heures (vides pour une
+  absence).
+- Décision de l'agent principal (question non bloquante posée à l'utilisateur) : une
+  occurrence de série touchée par l'utilisateur (`user_modified`), même seulement verrouillée
+  puis déverrouillée, ne suit plus les modifications de toute sa série.
+- Calendrier HA : la ligne « État » n'apparaît que pour un état autre que planifié (fait,
+  manqué, fait en partie, à confirmer), pour tout élément, cours compris.
+- `occurrence_ref` et `series_ref` sont dans `db.models`, à côté de `ICAL` (le catalogue ne
+  dépend plus de la synchronisation).
+- Synchronisation iCal simplifiée : une seule vue d'une occurrence (`_view`), lue avant et
+  après l'application de son événement (`_apply` rend les champs changés, noms du journal
+  d'audit inchangés) ; les occurrences stockées que nomme l'import sont lues en une requête
+  (au lieu de deux par occurrence) ; le détail passé au worker pour l'avis de changement
+  utilise les mêmes noms de champs.
+- Tests ajoutés (`test_class_characterization`) : présence partielle, absente, partielle,
+  complète (une seule déclaration par cours, chaque fois dans sa transaction ; celles des
+  cours terminés purgées), occurrence verrouillée puis déverrouillée hors d'une modification
+  de série. Le premier échoue sur 832346d.
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et

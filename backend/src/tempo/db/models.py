@@ -316,6 +316,19 @@ def _default_late_allowed(context: Any) -> bool | None:
 
 ICAL = "ical"
 """The source of the university classes (``activity.source``)."""
+
+
+def occurrence_ref(feed: str, uid: str, recurrence_id: str | None) -> str:
+    """The identity of a class (``activity.source_ref``): the feed's name, the UID and the
+    RECURRENCE-ID (empty for a single event)."""
+    return f"{feed}|{uid}|{recurrence_id or ''}"
+
+
+def series_ref(ref: str) -> str:
+    """The beginning of the identity of every occurrence of the same series (feed, UID)."""
+    return ref.rsplit("|", 1)[0] + "|"
+
+
 SHOWN = ("planned", "done", "partial", "missed")
 """States of a session that is part of the plan (a cancelled one is not)."""
 
@@ -375,7 +388,7 @@ class ActivityRow(Base):
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
     source_ref: Mapped[str | None] = mapped_column(String(700))
     """Its identity in its source: a class, ``<feed>|<UID>|<RECURRENCE-ID>``
-    (``sync.ics_repository.occurrence_ref``)."""
+    (``occurrence_ref``)."""
     location: Mapped[str | None] = mapped_column(Text)
     """Where it takes place as its source writes it (a class: the iCal LOCATION), resolved to
     a place by the aliases when read (``PlaceDirectory.resolve``); else ``place_id``."""

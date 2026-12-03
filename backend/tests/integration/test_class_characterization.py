@@ -15,7 +15,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.db.models import ActivityRow, NotificationRow
+from tempo.db.models import ActivityRow, ClassAttendanceRow, NotificationRow
 from tempo.db.store import place_directory, residence_alternation, set_setting
 from tempo.planning.service import build_input, replan
 from tempo.planning.views import schedule_items
@@ -210,6 +210,47 @@ def test_declared_attendance_shapes_the_class_and_the_residence_change(
         assert ids["Labo"] in class_commitments(s)
 
 
+def test_a_statement_replaces_the_previous_one_and_those_of_classes_over(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Partial, absent, partial again, full: one statement per class at most, the last one
+    (each in its own transaction); the statements of classes already over go with the next
+    one made."""
+    configure(sessions)
+    ics_sync(sessions, feed(ANALYSE, LABO), NOW, TZ)
+    with sessions() as s:
+        ids = {i["title"]: i["activity_id"] for i in classes(s)}
+    partial = {"arrive_at": at(8, 10, 30).isoformat(), "leave_at": at(8, 12).isoformat()}
+    steps: list[tuple[dict[str, Any], dict[str, Any] | None]] = [
+        ({"attendance": "partial", "arrive_at": "2026-12-08T10:30"}, partial),
+        ({"attendance": "absent"}, {"absent": True}),
+        ({"attendance": "partial", "arrive_at": "2026-12-08T10:30"}, partial),
+        ({"attendance": "full"}, None),
+    ]
+    for args, stated in steps:
+        with sessions() as s:
+            op(s, "set_class_attendance", activity_id=f"activity:{ids['Analyse']}", **args)
+            s.commit()
+        with sessions() as s:
+            marks = {i["title"]: i.get("attendance") for i in classes(s)}
+            assert marks["Analyse"] == stated
+            assert len(s.scalars(select(ClassAttendanceRow)).all()) == (stated is not None)
+    with sessions() as s:
+        op(s, "set_class_attendance", activity_id=f"activity:{ids['Analyse']}", attendance="absent")
+        s.commit()
+    with sessions() as s:  # once Analyse is over
+        op(
+            s,
+            "set_class_attendance",
+            now=at(8, 13),
+            activity_id=f"activity:{ids['Labo']}",
+            attendance="absent",
+        )
+        s.commit()
+    with sessions() as s:
+        assert [str(r.activity_id) for r in s.scalars(select(ClassAttendanceRow))] == [ids["Labo"]]
+
+
 def test_the_exam_question_is_asked_once_and_its_answer_covers_the_series(
     sessions: sessionmaker[Session],
 ) -> None:
@@ -394,3 +435,43 @@ def test_the_exceptions_of_a_series_survive_its_expansion(sessions: sessionmaker
             ("Solfège", "active", 45),
         ]
         assert {(r.title, r.duration_minutes) for r in ordered[first:]} == {("Solfège", 45)}
+
+
+def test_an_occurrence_locked_then_unlocked_no_longer_follows_its_series(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Decision of the review of D3: an occurrence the user touched (``user_modified``), even
+    only locked then unlocked, keeps its fields when the whole series changes."""
+    configure(sessions)
+    with sessions() as s:
+        op(
+            s,
+            "create_event",
+            kind="personal",
+            title="Marche",
+            scheduling="flexible",
+            window_start="2026-12-08T14:00",
+            window_end="2026-12-08T18:00",
+            duration_minutes=60,
+            rrule="FREQ=WEEKLY;COUNT=3",
+        )
+        rows = list(
+            s.scalars(
+                select(ActivityRow)
+                .where(ActivityRow.title == "Marche")
+                .order_by(ActivityRow.earliest_start_at)
+            )
+        )
+        rows[1].place(rows[1].earliest_start_at)
+        s.flush()
+        op(s, "set_lock", target_id=f"activity:{rows[1].id}", locked=True)
+        op(s, "set_lock", target_id=f"activity:{rows[1].id}", locked=False)
+        op(s, "update_event", activity_id=str(rows[0].id), scope="series", duration_minutes=45)
+        s.commit()
+    with sessions() as s:
+        found = s.scalars(
+            select(ActivityRow)
+            .where(ActivityRow.title == "Marche")
+            .order_by(ActivityRow.earliest_start_at)
+        ).all()
+        assert [r.duration_minutes for r in found] == [45, 60, 45]

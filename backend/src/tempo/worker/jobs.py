@@ -297,21 +297,21 @@ def ics_sync(
 def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
     """A class change in the coming days, with its old and new values (None: later)."""
     before, after = change.get("before"), change.get("after")
-    starts = [datetime.fromisoformat(s["start"]) for s in (before, after) if s]
+    starts = [datetime.fromisoformat(s["start_at"]) for s in (before, after) if s]
     if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
         return None
 
     def slot(value: dict[str, Any]) -> str:
-        start = datetime.fromisoformat(value["start"]).astimezone(tz)
-        end = datetime.fromisoformat(value["end"]).astimezone(tz)
+        start = datetime.fromisoformat(value["start_at"]).astimezone(tz)
+        end = datetime.fromisoformat(value["end_at"]).astimezone(tz)
         where = f", {value['location']}" if value.get("location") else ""
         return f"{start:%d/%m %H:%M}-{end:%H:%M}{where}"
 
     if before is None:
-        return None if after is None else f"« {after['title']} » ajouté : {slot(after)}"
+        return None if after is None else f"« {after['summary']} » ajouté : {slot(after)}"
     if after is None:
-        return f"« {before['title']} » du {slot(before)} supprimé"
-    return f"« {after['title']} » : {slot(before)} → {slot(after)}"
+        return f"« {before['summary']} » du {slot(before)} supprimé"
+    return f"« {after['summary']} » : {slot(before)} → {slot(after)}"
 
 
 # --- re-planning ---

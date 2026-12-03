@@ -2,7 +2,7 @@
 activity of the source ``ical`` (ARCHITECTURE.md §5, §6).
 
 - Occurrences are matched by (feed, UID, RECURRENCE-ID), their ``source_ref``
-  (``occurrence_ref``); changes update rows in place.
+  (``db.models.occurrence_ref``); changes update rows in place.
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
@@ -25,24 +25,19 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tempo.db.models import ICAL, ActivityRow, AuditEntry, SyncRun, column_length
+from tempo.db.models import (
+    ICAL,
+    ActivityRow,
+    AuditEntry,
+    SyncRun,
+    column_length,
+    occurrence_ref,
+    series_ref,
+)
 from tempo.domain.models import FixedEvent, class_late_allowed
 from tempo.sync.ics import IcsImport, Window
 
 type OccurrenceKey = tuple[str, str | None]
-
-_FIELDS = ("start_at", "end_at", "summary", "location")
-
-
-def occurrence_ref(feed: str, uid: str, recurrence_id: str | None) -> str:
-    """The identity of an occurrence (``activity.source_ref``): the feed's name, the UID and
-    the RECURRENCE-ID (empty for a single event)."""
-    return f"{feed}|{uid}|{recurrence_id or ''}"
-
-
-def series_ref(ref: str) -> str:
-    """The beginning of the identity of every occurrence of the same series (feed, UID)."""
-    return ref.rsplit("|", 1)[0] + "|"
 
 
 def _key(ref: str | None) -> OccurrenceKey:
@@ -50,7 +45,9 @@ def _key(ref: str | None) -> OccurrenceKey:
     return uid, recurrence_id or None
 
 
-def _values(row: ActivityRow) -> dict[str, Any]:
+def _view(row: ActivityRow) -> dict[str, Any]:
+    """An occurrence as the user knows it: what the sync compares before and after applying
+    its event (the audit names the fields changed) and tells (``worker.jobs._ics_change``)."""
     return {
         "start_at": row.earliest_start_at,
         "end_at": row.latest_end_at,
@@ -59,36 +56,15 @@ def _values(row: ActivityRow) -> dict[str, Any]:
     }
 
 
-def _incoming(event: FixedEvent) -> dict[str, Any]:
-    return {
-        "start_at": event.start,
-        "end_at": event.end,
-        "summary": event.summary[: column_length(ActivityRow.title)],
-        "location": event.location,
-    }
-
-
-def _changed_fields(row: ActivityRow, event: FixedEvent) -> list[str]:
-    stored, incoming = _values(row), _incoming(event)
-    return [name for name in _FIELDS if stored[name] != incoming[name]]
-
-
-def _snapshot(values: dict[str, Any]) -> dict[str, Any]:
-    """One occurrence as the user knows it (the sync log describes changes with it)."""
-    return {
-        "title": values["summary"],
-        "start": values["start_at"].isoformat(),
-        "end": values["end_at"].isoformat(),
-        "location": values["location"],
-    }
-
-
-def _apply(row: ActivityRow, event: FixedEvent) -> None:
+def _apply(row: ActivityRow, event: FixedEvent) -> list[str]:
+    """Write ``event`` on its row; the fields of the occurrence it changes."""
+    before = _view(row)
     row.earliest_start_at, row.latest_end_at = event.start, event.end
     row.duration_minutes = ceil(event.duration / timedelta(minutes=1))
     row.title, row.location = event.summary[: column_length(ActivityRow.title)], event.location
     if not row.user_modified:  # else the user's answer about an exam
         row.late_allowed = class_late_allowed(row.title)
+    return [name for name, value in _view(row).items() if before[name] != value]
 
 
 def class_row(feed: str, event: FixedEvent, now: datetime) -> ActivityRow:
@@ -103,14 +79,6 @@ def class_row(feed: str, event: FixedEvent, now: datetime) -> ActivityRow:
     )
     _apply(row, event)
     return row
-
-
-def _find(session: Session, feed: str, key: OccurrenceKey) -> ActivityRow | None:
-    return session.scalars(
-        select(ActivityRow).where(
-            ActivityRow.source == ICAL, ActivityRow.source_ref == occurrence_ref(feed, *key)
-        )
-    ).first()
 
 
 def _answered(session: Session, ref: str) -> ActivityRow | None:
@@ -144,42 +112,45 @@ class _ChangeLog:
         entry: dict[str, Any] = {"change": change, "uid": key[0], "recurrence_id": key[1]}
         if fields is not None:
             entry["fields"] = fields
-        entry.update({k: v for k, v in (("before", before), ("after", after)) if v})
+        for name, view in (("before", before), ("after", after)):
+            if view:
+                entry[name] = {
+                    k: v.isoformat() if isinstance(v, datetime) else v for k, v in view.items()
+                }
         self.changes.append(entry)
 
 
 def _upsert(
     session: Session,
     feed: str,
-    stored: dict[OccurrenceKey, ActivityRow],
+    known: dict[OccurrenceKey, ActivityRow],
     incoming: dict[OccurrenceKey, FixedEvent],
     log: _ChangeLog,
     now: datetime,
 ) -> None:
+    """Add, restore or change every occurrence of the import (``known``: those stored)."""
     for key, event in incoming.items():
-        row = stored.get(key) or _find(session, feed, key)
-        after = _snapshot(_incoming(event))
+        row = known.get(key)
         if row is None:
             row = class_row(feed, event, now)
             if (answered := _answered(session, row.source_ref or "")) is not None:
                 row.user_modified, row.late_allowed = True, answered.late_allowed
             session.add(row)
-            log.record("added", key, after=after)
+            log.record("added", key, after=_view(row))
         elif row.status == "cancelled":
             _apply(row, event)
             row.status = "active"
-            log.record("restored", key, after=after)
-        elif fields := _changed_fields(row, event):
-            before = _snapshot(_values(row))
-            _apply(row, event)
-            log.record("changed", key, fields, before=before, after=after)
+            log.record("restored", key, after=_view(row))
+        else:
+            before = _view(row)
+            if fields := _apply(row, event):
+                log.record("changed", key, fields, before=before, after=_view(row))
 
 
 def _pair_moves(
-    session: Session,
-    feed: str,
     stored: dict[OccurrenceKey, ActivityRow],
     incoming: dict[OccurrenceKey, FixedEvent],
+    known: dict[OccurrenceKey, ActivityRow],
 ) -> list[tuple[ActivityRow, FixedEvent]]:
     """Occurrences whose key changed because the series moved (new RECURRENCE-ID) or a single
     event became recurring: pair vanished and new occurrences of the same UID so they are
@@ -193,7 +164,7 @@ def _pair_moves(
             vanished.setdefault(key[0], []).append(row)
     appeared: dict[str, list[FixedEvent]] = {}
     for key, event in incoming.items():
-        if key not in stored and _find(session, feed, key) is None:
+        if key not in known:
             appeared.setdefault(key[0], []).append(event)
     pairs: list[tuple[ActivityRow, FixedEvent]] = []
     for uid in vanished.keys() & appeared.keys():
@@ -235,22 +206,25 @@ def apply_ics_sync(
     ).all()
     stored: dict[OccurrenceKey, ActivityRow] = {_key(r.source_ref): r for r in rows}
     incoming = {event.key: event for event in imported.events}
+    # Every stored occurrence the import names, in the window or not: one query.
+    known = stored | {
+        _key(r.source_ref): r
+        for r in session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.source == ICAL,
+                ActivityRow.source_ref.in_([occurrence_ref(feed, *k) for k in incoming]),
+            )
+        )
+    }
     log = _ChangeLog()
-    for row, event in _pair_moves(session, feed, stored, incoming):
-        fields = ["recurrence_id", *_changed_fields(row, event)]
+    for row, event in _pair_moves(stored, incoming, known):
         del stored[_key(row.source_ref)]
         row.source_ref = occurrence_ref(feed, *event.key)
-        before = _snapshot(_values(row))
-        _apply(row, event)
-        stored[event.key] = row
-        log.record(
-            "changed",
-            event.key,
-            sorted(set(fields)),
-            before=before,
-            after=_snapshot(_incoming(event)),
-        )
-    _upsert(session, feed, stored, incoming, log, now)
+        before = _view(row)
+        fields = ["recurrence_id", *_apply(row, event)]
+        stored[event.key] = known[event.key] = row
+        log.record("changed", event.key, sorted(fields), before=before, after=_view(row))
+    _upsert(session, feed, known, incoming, log, now)
 
     to_remove = [
         (key, row)
@@ -261,7 +235,7 @@ def apply_ics_sync(
     if not suspect:
         for key, row in to_remove:
             row.status = "cancelled"
-            log.record("removed", key, before=_snapshot(_values(row)))
+            log.record("removed", key, before=_view(row))
 
     run = SyncRun(
         source=feed,

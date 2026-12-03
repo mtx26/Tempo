@@ -61,6 +61,7 @@ from tempo.db.models import (
     TemporaryAccessRow,
     WorkLogRow,
     column_length,
+    series_ref,
 )
 from tempo.db.store import (
     access_routing,
@@ -108,7 +109,6 @@ from tempo.planning.views import (
     summary,
 )
 from tempo.scheduler.model import SESSION_PREFERENCE_KEYS, Preferences
-from tempo.sync.ics_repository import series_ref
 from tempo.timeutil import end_of_day, utc
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
@@ -2163,7 +2163,8 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
     assert end is not None  # noqa: S101 - a class has its end
     row: ClassAttendanceRow | None = None
     if body.attendance == "absent":
-        row = ClassAttendanceRow(absent=True)
+        # Its times written too: replacing a partial statement is an update of the same row.
+        row = ClassAttendanceRow(absent=True, arrive_at=None, leave_at=None)
     elif body.attendance == "partial":
         if body.arrive_at is None and body.leave_at is None:
             raise OpError("présence partielle : donne arrive_at ou leave_at")
