@@ -113,7 +113,7 @@ SCHEDULE: list[dict[str, Any]] = [
         "fixed": False,
         "locked": True,
         "block_id": "block-1",
-        "task_id": "task-1",
+        "activity_id": "task-1",
         "state": "planned",
     },
     {
@@ -131,30 +131,33 @@ SCHEDULE: list[dict[str, Any]] = [
 TASKS: list[dict[str, Any]] = [
     {
         "id": "task-1",
+        "kind": "study",
         "title": "Analyse",
-        "estimated_minutes": 600,
+        "duration_minutes": 600,
         "done_minutes": 90,
         "remaining_minutes": 510,
-        "target_date": "2026-12-05",
-        "archived": False,
+        "window_end": "2026-12-06T00:00:00+01:00",
+        "status": "active",
     },
     {
         "id": "task-2",
+        "kind": "task",
         "title": "Physique",
-        "estimated_minutes": 120,
+        "duration_minutes": 120,
         "done_minutes": 0,
         "remaining_minutes": 120,
-        "target_date": "2026-12-10",
-        "archived": False,
+        "window_end": "2026-12-11T00:00:00+01:00",
+        "status": "active",
     },
     {
-        "id": "task-3",
-        "title": "Archivée",
-        "estimated_minutes": 60,
-        "done_minutes": 60,
-        "remaining_minutes": 0,
-        "target_date": "2026-11-01",
-        "archived": True,
+        "id": "act-1",
+        "kind": "training",
+        "title": "Footing",
+        "duration_minutes": 60,
+        "done_minutes": None,
+        "remaining_minutes": None,
+        "window_end": "2026-11-23T22:00:00+01:00",
+        "status": "active",
     },
 ]
 
@@ -192,7 +195,7 @@ SETTINGS: dict[str, Any] = {
             "end": "2026-12-27T18:00:00+01:00",
         }
     ],
-    "study_preferences": {"preferred_block_minutes": 90},
+    "session_preferences": {"break_minutes": 15},
 }
 
 PLACES: list[dict[str, Any]] = [
@@ -244,7 +247,9 @@ def mock_backend(
     mock_result(
         aioclient_mock, "get_schedule", {"items": SCHEDULE if schedule is None else schedule}
     )
-    mock_result(aioclient_mock, "list_tasks", {"tasks": TASKS if tasks is None else tasks})
+    mock_result(
+        aioclient_mock, "list_activities", {"activities": TASKS if tasks is None else tasks}
+    )
     mock_result(
         aioclient_mock,
         "list_proposals",

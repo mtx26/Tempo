@@ -185,7 +185,7 @@ def _settings_attrs(data: TempoData) -> dict[str, Any]:
             for stay in settings.get("planned_locations") or []
             if isinstance(stay, dict)
         ],
-        "study_preferences": dict(settings.get("study_preferences") or {}),
+        "session_preferences": dict(settings.get("session_preferences") or {}),
         "places": [{"id": place.get("id"), "name": place.get("name")} for place in data.places],
     }
 

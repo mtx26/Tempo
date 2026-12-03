@@ -13,7 +13,7 @@ Licence: to be chosen by the owner.
 | --- | --- |
 | Agent de conversation **Tempo** (Assist, texte ou voix) | **Unique interface de gestion** : créer, déplacer, annuler, verrouiller, déclarer le travail fait, accepter/refuser une proposition, régler lieux, disponibilités et rappels… Le texte part vers `POST /v1/conversation` avec l'identifiant de conversation Assist (les références « déplace-le » gardent leur contexte) ; la réponse prononcée est celle du backend, jamais inventée. |
 | Calendrier `calendar.tempo` | Lecture seule : cours, événements, entraînements, compétitions, séances d'étude, trajets. |
-| Liste `todo.tempo_tasks` | Lecture seule : travail restant (tâches et volumes d'étude). |
+| Liste `todo.tempo_tasks` | Lecture seule : travail restant (activités d'étude et de tâche ouvertes, lues par `list_activities`). |
 | Capteurs | Prochain événement, prochain départ, état du départ, étude du jour, travail restant, état du plan, points à vérifier, propositions en attente, entraînements à confirmer. |
 | Position | Pousse la position GPS réelle du `device_tracker` configuré (throttling 60 s / 100 m). |
 | Notifications | Chaque notification du backend (alertes et rappels de départ compris) devient une notification persistante. Si un service mobile est configuré, l'intégration attend son retour avant d'acquitter la notification. Une remise en échec est retentée au prochain relevé. Les décisions se prennent dans la conversation. |

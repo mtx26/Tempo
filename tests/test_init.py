@@ -19,7 +19,7 @@ async def test_setup_and_unload(
 ) -> None:
     """The entry loads, polls every endpoint with the token and unloads cleanly."""
     assert init_integration.state is ConfigEntryState.LOADED
-    for name in ("get_summary", "get_schedule", "list_tasks", "list_proposals", "get_context"):
+    for name in ("get_summary", "get_schedule", "list_activities", "list_proposals", "get_context"):
         found = calls(aioclient_mock, "POST", f"/v1/operations/{name}")
         assert found, name
         assert found[0][3]["Authorization"] == f"Bearer {TOKEN}"

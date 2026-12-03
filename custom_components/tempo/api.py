@@ -10,7 +10,12 @@ from uuid import uuid4
 import aiohttp
 from yarl import URL
 
-from .const import CONVERSATION_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS, LLM_PROBE_SECONDS
+from .const import (
+    CONVERSATION_TIMEOUT_SECONDS,
+    DEFAULT_TIMEOUT_SECONDS,
+    LLM_PROBE_SECONDS,
+    WORK_KINDS,
+)
 
 
 class TempoError(Exception):
@@ -147,8 +152,9 @@ class TempoApiClient:
         return list(found["items"])
 
     async def tasks(self) -> list[dict[str, Any]]:
-        """Operation list_tasks (non-archived tasks)."""
-        return list((await self.result("list_tasks"))["tasks"])
+        """Operation list_activities: the open work (study and tasks, whatever its deadline)."""
+        found = (await self.result("list_activities"))["activities"]
+        return [a for a in found if a.get("kind") in WORK_KINDS]
 
     async def places(self) -> list[dict[str, Any]]:
         """Operation list_places."""

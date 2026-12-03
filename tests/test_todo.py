@@ -14,7 +14,8 @@ ENTITY = "todo.tempo_tasks"
 
 
 async def test_items(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
-    """Only non-archived tasks are listed, with their deadline and remaining minutes."""
+    """Only the open study and tasks are listed (not the other activities), with the last day of
+    their deadline and their remaining minutes."""
     state = hass.states.get(ENTITY)
     assert state is not None
     assert state.state == "2"
@@ -54,7 +55,7 @@ async def test_list_is_read_only(
 
 
 def test_unknown_duration_and_no_deadline() -> None:
-    assert "Durée inconnue" in task_description({"estimated_minutes": None})
+    assert "Durée inconnue" in task_description({"duration_minutes": None})
     assert "sans échéance" in task_description(
-        {"estimated_minutes": 60, "remaining_minutes": 60, "done_minutes": 0}
+        {"duration_minutes": 60, "remaining_minutes": 60, "done_minutes": 0, "window_end": None}
     )
