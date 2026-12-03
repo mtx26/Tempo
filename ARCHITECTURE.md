@@ -4561,6 +4561,24 @@ remplacent `remote`.
   champs, reprise par une occurrence ajoutée ; `test_validate` : arrivée et retour propres ;
   migration 0029 : contrôle de la fixture 0012 (aller-retour inchangé) et test synthétique
   (activité `remote`, gabarit, proposition en attente, lieu de départ perdu à la descente).
+  Suite backend (98eaf15) : 1098 réussis, 28 ignorés (contrat HA compris) ; intégration HA
+  inchangée par T2.
+- Mesures `metrics` (`T2-base` fdcc139, `T2-apres` 98eaf15) : SLOC 19 657 → 19 905 (+248, dont
+  86 pour la migration 0029), fonctions 834 → 843, CC moyenne 5,77 → 5,80, maximale 50 → 49,
+  au-delà de 20 : 40 → 42, complexité cognitive 4 250 → 4 337 (`route_outings` 74 → 88 : la
+  coupure de chaîne avant une activité à aller propre ou partie d'ailleurs) ; contrats d'import
+  inchangés (6 tenus), aucune arête de paquet en plus.
+- Banc réduit (98eaf15 figé dans un worktree, budget 30 s, graines 0 à 2, 1 passage) contre
+  D3fix (mêmes paramètres) : premier passage (`~/tempo-bench/out/T2.*`) 26 publiés sur 27, un
+  plan invalide (`lieux` s5-k8 : « journey Place Flagey -> Parc du Cinquantenaire ... leaves
+  flagey but the user is at r2 ») jamais reproduit ensuite (4 rejeux de l'instance sur T2 et 4
+  sur D3fix : tous complets) ; second passage (`T2b`) : 27 publiés, 0 invalide, 0 sans
+  solution, tout placé 26/27 comme D3fix, minutes non planifiées moyennes 4,4 (D3fix 4,4),
+  temps CP-SAT moyen 20,0 s (D3fix 17,7 s ; premier passage 19,0 s), 696 s au total (634 s).
+  Pour les données du banc (aucun champ de trajet hors défaut), le modèle et la chaîne sont
+  ceux de D3 (mêmes chemins de code) : écarts d'objectif sur 16 instances sur 27, comme entre
+  deux passages identiques ; le plan invalide isolé relève d'une solution rare de la recherche
+  parallèle, non expliquée ici (rapporté à la revue).
 
 ## 13. Décisions techniques conservées
 
