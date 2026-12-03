@@ -76,8 +76,12 @@ class Criteria(BaseModel):
     arrive_by: str | None = Field(
         default=None, pattern=HOUR_END, description="Arrives by (local HH:MM, the day it leaves)"
     )
-    from_place: str | None = Field(default=None, description="Only journeys from this place (id)")
-    to_place: str | None = Field(default=None, description="Only journeys to this place (id)")
+    from_place: str | None = Field(
+        default=None, description="Only journeys from this place (id, name or alias)"
+    )
+    to_place: str | None = Field(
+        default=None, description="Only journeys to this place (id, name or alias)"
+    )
 
     @model_validator(mode="after")
     def _content(self) -> "Criteria":

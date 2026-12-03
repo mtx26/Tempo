@@ -200,10 +200,19 @@ def test_an_unknown_location_is_asked_once_and_placed_by_the_next_sync_after_its
             aliases=["Salle 12"],
         )
         s.commit()
+    told = changes_told(sessions)
     assert ics_sync(sessions, feed(ANALYSE, *labs), NOW + timedelta(hours=2), TZ)["changed"] == 2
     with sessions() as s:
         assert [i["place_id"] for i in classes(s)] == ["campus", "labo", "labo"]
         assert s.get(NotificationRow, asked.id).resolved_at is not None  # type: ignore[union-attr]
+    assert changes_told(sessions) == told  # its times kept: no change of the timetable told
+
+
+def changes_told(sessions: sessionmaker[Session]) -> int:
+    """The notifications « Horaire universitaire modifié »."""
+    with sessions() as s:
+        found = s.scalars(select(NotificationRow).where(NotificationRow.kind == "ics_changed"))
+        return len(found.all())
 
 
 def test_declared_attendance_shapes_the_class_and_the_residence_change(
@@ -362,8 +371,8 @@ def test_the_exam_question_is_asked_once_and_its_answer_covers_the_series(
 def test_the_journeys_of_a_class_change_alone_or_for_its_series(
     sessions: sessionmaker[Session],
 ) -> None:
-    """Only the journeys of a class change (``update_event``, step T2), on one occurrence or
-    on the following ones of its series (feed and UID); an occurrence the sync adds later
+    """Only the journeys of a class change (``update_event``, step T2), on one occurrence, on
+    the following ones or on all of its series (feed and UID); an occurrence the sync adds later
     takes those of the latest one."""
     configure(sessions)
     weekly = vevent("w@u", "20261208T100000", "20261208T120000", extra=("RRULE:FREQ=WEEKLY",))
@@ -377,20 +386,22 @@ def test_the_journeys_of_a_class_change_alone_or_for_its_series(
         assert not refused["ok"] and "trajets : update_event" in refused["error"]
         op(s, "update_event", activity_id=str(rows[0].id), travel_to=False)
         op(s, "update_event", activity_id=str(rows[1].id), scope="following", depart_from="home")
+        op(s, "update_event", activity_id=str(rows[2].id), scope="series", travel_back=False)
         s.commit()
         first = len(rows)
     with sessions() as s:
         rows = class_rows(s, uid="w@u")
-        assert [(r.travel_to, r.depart_place_id) for r in rows[:3]] == [
-            (False, None),
-            (True, "home"),
-            (True, "home"),
+        assert [(r.travel_to, r.travel_back, r.depart_place_id) for r in rows[:3]] == [
+            (False, False, None),
+            (True, False, "home"),
+            (True, False, "home"),
         ]
     ics_sync(sessions, feed(weekly), NOW + timedelta(days=35), TZ)
     with sessions() as s:
         rows = class_rows(s, uid="w@u")
         assert len(rows) > first
-        assert {(r.travel_to, r.depart_place_id) for r in rows[first:]} == {(True, "home")}
+        added = {(r.travel_to, r.travel_back, r.depart_place_id) for r in rows[first:]}
+        assert added == {(True, False, "home")}
 
 
 def test_a_reminder_follows_its_class(sessions: sessionmaker[Session]) -> None:

@@ -60,7 +60,6 @@ from tempo.db.models import (
     TemporaryAccessRow,
     WorkLogRow,
     column_length,
-    series_ref,
 )
 from tempo.db.store import (
     access_routing,
@@ -1328,10 +1327,11 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
     label="modification de l'activité",
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
-    lesson = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"), with_for_update=True)
-    if lesson is not None and lesson.kind == "class":
-        return _update_class(ctx, lesson, body)
-    row = _activity(ctx, body.activity_id)
+    row = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"), with_for_update=True)
+    if row is None:
+        raise OpError("activité introuvable")
+    if row.kind == "class":
+        return _update_class(ctx, row, body)
     if body.place_id:
         body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
     split = {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}
@@ -1379,10 +1379,7 @@ def _update_class(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> d
     values = _travel(ctx, body)
     rows = [lesson]
     if body.scope != "occurrence":
-        query = select(ActivityRow).where(
-            ActivityRow.kind == "class",
-            ActivityRow.source_ref.startswith(series_ref(lesson.source_ref or ""), autoescape=True),
-        )
+        query = select(ActivityRow).where(ActivityRow.in_series(lesson.source_ref))
         if body.scope == "following":
             query = query.where(ActivityRow.earliest_start_at >= lesson.earliest_start_at)
         rows = list(ctx.session.scalars(query))
@@ -1923,7 +1920,7 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
     titles = list(
         session.scalars(
             select(ActivityRow.title).where(
-                ActivityRow.place_id == place_id,
+                or_(ActivityRow.place_id == place_id, ActivityRow.depart_place_id == place_id),
                 ActivityRow.status.in_(("active", "to_confirm")),
                 or_(ActivityRow.ends_after(now), ActivityRow.kind.in_(WORK_CATEGORIES)),
             )
@@ -2144,9 +2141,14 @@ def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
         if activity is None:
             raise OpError("activité introuvable")
     criteria = body.criteria
-    for place in () if criteria is None else (criteria.from_place, criteria.to_place):
-        if place is not None and ctx.session.get(PlaceRow, place) is None:
-            raise OpError(f"lieu introuvable : {place} (list_places)")
+    if criteria is not None:  # its places translated as every field of place
+        criteria = criteria.model_copy(
+            update={
+                name: _place(ctx, text)
+                for name in ("from_place", "to_place")
+                if (text := getattr(criteria, name))
+            }
+        )
     for item in body.ranges:
         if item.after is not None:
             before = ctx.session.get(ActivityRow, _uuid(item.after, "activity"))
@@ -2648,8 +2650,9 @@ class ExamIn(Strict):
 )
 def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
     lesson = _class(ctx, body.activity_id)
-    series = ActivityRow.source_ref.startswith(series_ref(lesson.source_ref or ""), autoescape=True)
-    for row in ctx.session.scalars(select(ActivityRow).where(ActivityRow.kind == "class", series)):
+    for row in ctx.session.scalars(
+        select(ActivityRow).where(ActivityRow.in_series(lesson.source_ref))
+    ):
         row.late_allowed, row.user_modified = not body.exam, True
     return {"title": lesson.title, "exam": body.exam}
 

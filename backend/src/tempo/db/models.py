@@ -451,6 +451,12 @@ class ActivityRow(Base):
         )
 
     @classmethod
+    def in_series(cls, ref: str | None) -> ColumnElement[bool]:
+        """The occurrences of the class series of ``ref`` (same feed and UID)."""
+        prefix = series_ref(ref or "")
+        return and_(cls.kind == "class", cls.source_ref.startswith(prefix, autoescape=True))
+
+    @classmethod
     def ends_after(cls, instant: datetime) -> ColumnElement[bool]:
         """Its window ends after ``instant`` (or never: no deadline)."""
         return or_(cls.latest_end_at.is_(None), cls.latest_end_at > instant)

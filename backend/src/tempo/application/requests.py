@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field, ValidationError
 from sqlalchemy import select
-from sqlalchemy.orm import SessionTransaction
+from sqlalchemy.orm import Session, SessionTransaction
 
 from tempo.assistant.catalog import (
     CATALOG,
@@ -41,7 +41,7 @@ from tempo.const import (
     PLAN_PROPOSAL_VALIDITY,
     WORK_CATEGORIES,
 )
-from tempo.db.models import ProposalRow
+from tempo.db.models import PlaceRow, ProposalRow
 from tempo.db.store import audit, proposal_revision, propose
 from tempo.domain.ops import DomainError
 from tempo.planning.proposals import decide as decide_proposal
@@ -227,7 +227,7 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     for earlier in turn.operations if outcome["ok"] else ():
         if earlier["name"] == name and not earlier["ok"]:
             earlier.pop("summary", None)
-    turn.operations.append(_operation_fact(name, outcome, turn.ctx.tz))
+    turn.operations.append(_operation_fact(name, outcome, turn.ctx))
     return outcome
 
 
@@ -326,9 +326,7 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
     for name in changed:
         stale = False if name == "plan_now" else stale or CATALOG[name].replan
     if stale:
-        turn.operations.append(
-            _operation_fact("plan_now", run_operation(ctx, "plan_now", {}), ctx.tz)
-        )
+        turn.operations.append(_operation_fact("plan_now", run_operation(ctx, "plan_now", {}), ctx))
     reply = Reply(text, turn.operations)
     if facts := [operation["summary"] for operation in turn.operations if operation.get("summary")]:
         question = text if not changed and text.endswith("?") else ""
@@ -531,7 +529,9 @@ def _propose(
     if kept != kept_activities(ctx, keep):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
     effects = [
-        line for step in turn.steps for line in _effect(step["name"], step["result"], ctx.tz)
+        line
+        for step in turn.steps
+        for line in _effect(step["name"], step["result"], ctx.tz, ctx.session)
     ]
     for activity in kept:
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
@@ -664,9 +664,10 @@ def _nothing(reason: str) -> str:
 # --- the words of the facts --------------------------------------------------------------------
 
 
-def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
+def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[str, Any]:
     """An operation run, with what it did in the user's words (``summary``): a change and its
     failure, a re-plan, a journey. A failed read is the model's to explain."""
+    tz = ctx.tz
     fact = {"name": name, "ok": outcome["ok"], "error": outcome.get("error")}
     operation = CATALOG.get(name)
     if not outcome["ok"]:
@@ -688,7 +689,10 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
             message += f" Attention : {' ; '.join(problems)}."
         return {**fact, "summary": message}
     if operation is not None and operation.mutates:
-        return {**fact, "summary": "Fait : " + ". ".join(_effect(name, result, tz)) + "."}
+        return {
+            **fact,
+            "summary": "Fait : " + ". ".join(_effect(name, result, tz, ctx.session)) + ".",
+        }
     if name == "search_journey":
         if result.get("status") != "ok":
             return {**fact, "summary": result.get("detail", "Recherche sans résultat.")}
@@ -711,8 +715,11 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
     return fact
 
 
-def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
-    """One change in words: what, on which item, with its duration and time."""
+def _effect(
+    name: str, result: dict[str, Any], tz: ZoneInfo, session: Session | None = None
+) -> list[str]:
+    """One change in words: what, on which item, with its duration and time (``session``:
+    to name the place a journey leaves from)."""
     entity: dict[str, Any] = result.get("activity") or result.get("reminder") or {}
     label = entity.get("title") or result.get("title")
     action = CATALOG[name].label
@@ -748,5 +755,7 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
             way = "aller" if own == ["travel_to"] else "retour"
             lines.append(f"Pas de trajet {way} ajouté pour « {label} »")
         if origin := entity.get("depart_from"):
-            lines.append(f"Trajet vers « {label} » au départ de {origin}")
+            place = None if session is None else session.get(PlaceRow, origin)
+            where = origin if place is None else place.name
+            lines.append(f"Trajet vers « {label} » au départ de {where}")
     return lines

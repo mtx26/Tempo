@@ -282,7 +282,8 @@ Contrat (implémenté) :
   le laisse en attente. Une correction explicite dans
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
   l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant.
-- Un champ de lieu (`place_id`, `depart_from`, lieu prévu, résidence, point d'accès) reçoit
+- Un champ de lieu (`place_id`, `depart_from`, lieu prévu, résidence, point d'accès, lieux de
+  départ et d'arrivée d'une condition de trajet) reçoit
   l'identifiant, le nom ou un alias d'un lieu connu, traduit avant toute écriture
   (`PlaceDirectory.resolve`, comme la synchronisation iCal) : la base ne contient que des
   lieux. Inconnu, l'opération répond par une erreur qui fait demander à l'utilisateur où
@@ -639,7 +640,8 @@ flowchart TD
   `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
   la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
   cours et résout la question ; un alias changé met aussi à jour les cours à la
-  synchronisation suivante. Un événement TENTATIVE est un cours comme un autre ; disparition ou
+  synchronisation suivante. L'avis « Horaire universitaire modifié » ne porte que sur un cours
+  ajouté, supprimé ou dont les heures changent (un lieu trouvé ne résout que la question). Un événement TENTATIVE est un cours comme un autre ; disparition ou
   annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
   seule règle contre les suppressions massives :
   un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
@@ -4665,6 +4667,34 @@ Décision de l'utilisateur (03/12) : une vraie catégorie « cours ».
   absents de `list_activities`, `create_event` refuse `class`), migration 0028 (fixture 0012
   et test synthétique : catégorie `class`). Suite backend : 1096 réussis, 28 ignorés (contrat
   HA compris). Pas de banc : le solveur ne change pas.
+
+### Refonte U, étape T2 : retouches de la revue (04/12/2026)
+
+Revue indépendante de T2, du lieu traduit avant l'écriture et de la catégorie `class`
+(acceptée avec réserves ; le défaut de chaîne du planificateur est traité à part) :
+- Le lieu de départ d'une activité est un usage de son lieu : `delete_place` le refuse comme
+  pour `place_id` (il l'effaçait par `SET NULL`).
+- L'avis « Horaire universitaire modifié » ne part que si les heures d'un cours changent (ou
+  s'il est ajouté ou supprimé) : la synchronisation qui suit l'ajout d'un alias place les
+  cours et résout la question sans l'annoncer comme un changement d'horaire (les instants
+  sont comparés, pas leur texte). Un cours qui change seulement de lieu ou de titre n'est
+  plus annoncé (le planning est recalculé).
+- Les lieux de départ et d'arrivée d'une condition de trajet passent par la même traduction
+  `_place` que les autres champs de lieu (identifiant, nom ou alias ; inconnu : erreur qui
+  fait demander).
+- Le compte rendu d'une création donne le nom du lieu de départ (« au départ de Chez Léa »),
+  plus son identifiant.
+- Une seule requête des occurrences d'une série de cours (`ActivityRow.in_series` : même
+  flux, même UID), pour `update_event` d'un cours, `set_exam` et la synchronisation ; celle-ci
+  lit en une requête la dernière occurrence de chaque série des occurrences ajoutées (au lieu
+  de la série entière par occurrence). `update_event` lit la ligne une fois.
+- Décisions de l'agent principal (questions non bloquantes posées à l'utilisateur) : un cours
+  dont l'alias est inconnu ne coupe pas la chaîne (plan et question) ; une nouvelle
+  occurrence iCal prend les champs de trajet de la dernière occurrence de sa série.
+- Tests : `test_travel_fields` (lieu de départ en usage, compte rendu par le nom, lieux d'une
+  condition de trajet traduits ou inconnus), `test_class_characterization` (alias ajouté :
+  aucun avis d'horaire ; portée `series` d'un cours et propagation des trois champs de trajet
+  aux occurrences ajoutées). Suite backend : 1097 réussis, 28 ignorés (contrat HA compris).
 
 ## 13. Décisions techniques conservées
 

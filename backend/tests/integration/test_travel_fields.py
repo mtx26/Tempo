@@ -11,12 +11,14 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
+from tempo.application.requests import _effect
+from tempo.assistant.catalog import run_operation
 from tempo.db.models import PhonePositionRow, PlaceAliasRow, PlaceRow
 from tempo.db.store import get_setting, set_setting
 from tempo.planning.service import replan
 from tempo.worker.jobs import departure_job
 from tests.integration.conftest import add_class, class_rows
-from tests.integration.test_decisions import ok
+from tests.integration.test_decisions import ctx, ok
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
 from tests.test_engine import CLUB, FRIEND, FakeRouting
 
@@ -211,6 +213,31 @@ def test_the_journey_there_leaves_from_its_departure_place(
     slow = FakeRouting({frozenset({"friend", "club"}): 150})
     assert status(session, slow) == "partial"
     assert ("07 11:20", "friend", "pool") not in legs(session)
+
+
+def test_every_field_of_place_names_a_place_and_it_stays_in_use(session: Session) -> None:
+    """The departure place is a use of its place (never deleted silently), told by its name;
+    the places of a condition of the journeys are translated as every field of place."""
+    week(session)
+    made = physio(session, depart_from="Chez Léa")
+    refused = run_operation(ctx(session), "delete_place", {"place_id": "friend"})
+    assert not refused["ok"] and "Kiné" in refused["error"]
+    told = _effect("create_event", {"activity": made}, TZ, session)
+    assert "Trajet vers « Kiné » au départ de Chez Léa" in told
+    condition = ok(
+        session,
+        "set_condition",
+        wanted=False,
+        trips=True,
+        criteria={"mode": "BUS", "from_place": "Chez Léa", "to_place": "auditoire a.1"},
+    )["condition"]
+    assert condition["criteria"] == {"mode": "BUS", "from_place": "friend", "to_place": "campus"}
+    unknown = run_operation(
+        ctx(session),
+        "set_condition",
+        {"wanted": False, "trips": True, "criteria": {"mode": "BUS", "from_place": "Nulle part"}},
+    )
+    assert not unknown["ok"] and "lieu inconnu" in unknown["error"]
 
 
 @pytest.mark.parametrize(("fresh", "origin"), [(True, "gps"), (False, "friend")])

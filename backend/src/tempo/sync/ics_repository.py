@@ -13,7 +13,8 @@ activity of the source ``ical`` (ARCHITECTURE.md §5, §6).
 - The lateness tolerated (« retard toléré ») comes from the title
   (``domain.models.class_late_allowed``) unless the user answered for the series
   (``set_exam``, ``user_modified``): an occurrence added later takes that answer, and the
-  journeys of the latest occurrence of its series (there, back, departure place).
+  journeys of the latest occurrence of its series (there, back, departure place), read for
+  the whole import in one query.
 - Concurrent syncs of one feed are serialised by a transaction-scoped advisory lock.
 - Each sync writes a ``sync_run`` row and an audit entry listing occurrence keys and changed
   field names (no event titles or locations, to limit personal data in the audit log).
@@ -26,7 +27,7 @@ from datetime import datetime, timedelta
 from math import ceil
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from tempo.db.models import (
@@ -90,18 +91,17 @@ def class_row(feed: str, event: FixedEvent, now: datetime, places: PlaceDirector
     return row
 
 
-def _series(session: Session, ref: str) -> list[ActivityRow]:
-    """The stored occurrences of the series of ``ref``, the latest first."""
-    return list(
-        session.scalars(
+def _latest(session: Session, refs: list[str]) -> dict[str, ActivityRow]:
+    """The latest stored occurrence of the series of each of ``refs``, by series: one query."""
+    latest: dict[str, ActivityRow] = {}
+    if refs:
+        for row in session.scalars(
             select(ActivityRow)
-            .where(
-                ActivityRow.source == ICAL,
-                ActivityRow.source_ref.startswith(series_ref(ref), autoescape=True),
-            )
-            .order_by(ActivityRow.earliest_start_at.desc())
-        )
-    )
+            .where(or_(*(ActivityRow.in_series(ref) for ref in refs)))
+            .order_by(ActivityRow.earliest_start_at)
+        ):
+            latest[series_ref(row.source_ref or "")] = row
+    return latest
 
 
 class _ChangeLog:
@@ -143,18 +143,20 @@ def _upsert(
     log: _ChangeLog,
     now: datetime,
 ) -> None:
-    """Add, restore or change every occurrence of the import (``known``: those stored)."""
+    """Add, restore or change every occurrence of the import (``known``: those stored). A new
+    occurrence takes from the latest one of its series the user's answer about an exam (written
+    on every occurrence, ``set_exam``) and its journeys (``update_event``)."""
+    new = [occurrence_ref(feed, *key) for key in incoming if key not in known]
+    latest = _latest(session, new)
     for key, event in incoming.items():
         row = known.get(key)
         if row is None:
             row = class_row(feed, event, now, log.places)
-            series = _series(session, row.source_ref or "")
-            if (answered := next((r for r in series if r.user_modified), None)) is not None:
-                row.user_modified, row.late_allowed = True, answered.late_allowed
-            if series:  # its journeys go on as those of its series (``update_event``)
-                latest = series[0]
-                row.travel_to, row.travel_back = latest.travel_to, latest.travel_back
-                row.depart_place_id = latest.depart_place_id
+            if (last := latest.get(series_ref(row.source_ref or ""))) is not None:
+                if last.user_modified:
+                    row.user_modified, row.late_allowed = True, last.late_allowed
+                row.travel_to, row.travel_back = last.travel_to, last.travel_back
+                row.depart_place_id = last.depart_place_id
             session.add(row)
             log.record("added", key, after=_view(row))
         elif row.status == "cancelled":
