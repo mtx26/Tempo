@@ -16,7 +16,6 @@
       "Read(**/*.key)"
     ],
     "ask": [
-      "Bash(git push *)",
       "Bash(docker service *)",
       "Bash(docker stack *)"
     ]
