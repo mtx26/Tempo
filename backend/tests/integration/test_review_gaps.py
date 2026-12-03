@@ -15,20 +15,17 @@ from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
-    FixedEventRow,
     NotificationRow,
     PhonePositionRow,
     ProposalRow,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.coach_import import apply_weekly_plan
 from tempo.sync.coach_plan import parse_plan_docx
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import departure_job
 from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
-from tests.integration.conftest import reset
+from tests.integration.conftest import add_class, reset
 from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
@@ -50,30 +47,13 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     reset(engine)
 
 
-def add_class(s: Session, uid: str, start: datetime, end: datetime) -> None:
-    source = get_or_create_source(s, "université")
-    s.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid=uid,
-            start_at=start,
-            end_at=end,
-            summary="TP",
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
-
-
 def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[Session]) -> None:
     with sessions() as s:
         seed(s)
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
         training.place(at(8, 18), locked=True)
-        add_class(s, "late-tp", at(8, 17, 30), at(8, 19))
-        add_class(s, "race-day", at(12, 9), at(12, 12))
+        add_class(s, "late-tp", at(8, 17, 30), at(8, 19), "TP")
+        add_class(s, "race-day", at(12, 9), at(12, 12), "TP")
         replan(s, FakeRouting(), NOW, TZ, reason="conflicts")
         s.commit()
         assert list(s.scalars(select(ProposalRow))) == []

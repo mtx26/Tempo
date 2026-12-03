@@ -25,7 +25,6 @@ from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
-    FixedEventRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
@@ -50,7 +49,7 @@ from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
-from tests.integration.conftest import reset, study_task
+from tests.integration.conftest import class_rows, one_class, reset, study_task
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 
@@ -129,7 +128,7 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     counts = ics_sync(sessions, FEED, NOW, TZ)
     assert counts["added"] == 3
     with sessions() as s:
-        assert len(list(s.scalars(select(FixedEventRow)))) == 3
+        assert len(class_rows(s)) == 3
         assert requested_at(s) == NOW
         kinds = [n.kind for n in s.scalars(select(NotificationRow))]
         assert kinds == ["ics_changed"]
@@ -151,7 +150,7 @@ def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Sessio
     ics_sync(sessions, FEED, NOW, TZ)
     ics_sync(sessions, ics(), NOW + timedelta(hours=1), TZ)
     with sessions() as s:
-        assert all(e.deleted_at is None for e in s.scalars(select(FixedEventRow)))
+        assert all(e.status == "active" for e in class_rows(s))
         assert any(n.kind == "ics_suspect" for n in s.scalars(select(NotificationRow)))
 
 
@@ -1071,16 +1070,16 @@ def test_moved_series_is_reported_as_changed_not_removed_and_added(
 ) -> None:
     ics_sync(sessions, series("20261207T100000", "20261207T120000"), NOW, TZ)
     with sessions() as s:
-        ids = sorted(str(e.id) for e in s.scalars(select(FixedEventRow)))
+        ids = sorted(str(e.id) for e in class_rows(s))
     moved = ics_sync(
         sessions, series("20261207T110000", "20261207T130000"), NOW + timedelta(hours=1), TZ
     )
     assert moved == {"added": 0, "removed": 0, "changed": 3, "restored": 0}
     with sessions() as s:
-        rows = list(s.scalars(select(FixedEventRow).order_by(FixedEventRow.start_at)))
+        rows = class_rows(s)
     assert sorted(str(r.id) for r in rows) == ids  # same rows, history kept
-    assert [r.start_at.astimezone(TZ).hour for r in rows] == [11, 11, 11]
-    assert all(r.deleted_at is None for r in rows)
+    assert [r.earliest_start_at.astimezone(TZ).hour for r in rows] == [11, 11, 11]
+    assert all(r.status == "active" for r in rows)
 
 
 def test_single_event_turned_into_a_series_keeps_its_row(sessions: sessionmaker[Session]) -> None:
@@ -1106,9 +1105,9 @@ def test_dst_ambiguous_time_is_stored_as_the_first_instant(sessions: sessionmake
     feed = ics(("fall@u", "20261025T023000", "20261025T033000", "Auditoire A.1"))
     ics_sync(sessions, feed, datetime(2026, 10, 20, tzinfo=TZ), TZ)
     with sessions() as s:
-        event = s.scalars(select(FixedEventRow).where(FixedEventRow.uid == "fall@u")).one()
+        event = one_class(s, "fall@u")
         warnings = [n.message for n in s.scalars(select(NotificationRow))]
-    assert event.start_at.astimezone(UTC) == datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    assert event.earliest_start_at.astimezone(UTC) == datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
     assert any("ambiguous" in m for m in warnings)
 
 

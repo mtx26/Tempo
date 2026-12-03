@@ -28,8 +28,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import EXAM_SETTING, SESSION_SETTING, WORK_CATEGORIES
+from tempo.const import SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
     ConditionRow,
     PlanItemRow,
@@ -40,7 +41,7 @@ from tempo.db.store import (
     access_routing,
     acknowledge_replan,
     active_version,
-    attended_classes,
+    attended,
     audit,
     declared_stays,
     digest,
@@ -53,7 +54,7 @@ from tempo.db.store import (
     resolve_absent,
     trip_conditions,
 )
-from tempo.domain.models import Range, exam_status
+from tempo.domain.models import Range
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -84,6 +85,14 @@ from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 
 ACTIVITY_KINDS = {"race": CommitmentKind.RACE, "training": CommitmentKind.TRAINING}
 ACTOR = "planner"
+
+
+def _kind(act: ActivityRow) -> CommitmentKind:
+    """How a commitment is named: a class (an exam, or maybe one: named so until the user
+    answers), a race, a training, another activity."""
+    if act.source == ICAL:
+        return CommitmentKind.CLASS if act.late_allowed else CommitmentKind.EXAM
+    return ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER)
 
 
 class PlanningNotConfiguredError(RuntimeError):
@@ -247,17 +256,7 @@ def _spread(
         return spread, warnings
     last = max((r.latest_end or horizon_end for r in far), key=utc)
     rules = load_rules(session, now, last, tz)
-    known = [Interval(c.start, c.end) for c in attended_classes(session, now, last)] + [
-        Interval(a.earliest_start_at, a.latest_end_at or last)
-        for a in session.scalars(
-            select(ActivityRow).where(
-                ActivityRow.status == "active",
-                ActivityRow.scheduling == "fixed",
-                ActivityRow.latest_end_at > now,
-                ActivityRow.earliest_start_at < last,
-            )
-        )
-    ]
+    known = [Interval(start, end) for _, start, end in attended(session, now, last)]
     needed, planned_now = 0, 0
     for item in far:
         assert item.latest_end is not None and item.sessions is not None  # noqa: S101 - far
@@ -308,30 +307,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     rules = load_rules(session, now, horizon_end, tz)
 
     commitments: list[Commitment] = []
-    answers = get_setting(session, EXAM_SETTING, {}) or {}
     questions: dict[str, datetime] = {}
-    for ref, title, start, end, location, uid, exact in attended_classes(session, now, horizon_end):
-        # Lateness tolerated only for a class known not to be an exam, at its official times.
-        exam = answers.get(uid, exam_status(title))
-        if exam is None:  # uncertain: asked once per series (the answer covers all of it);
-            # meanwhile no lateness tolerated (safe side). Stable text: never re-notified.
-            question = (
-                f"« {title} » est-il un examen ? (réponse valable pour toutes ses séances ; en "
-                "attendant, je garde toute la marge d'arrivée)"
-            )
-            questions[question] = min(questions.get(question, start), start, key=utc)
-        commitments.append(
-            Commitment(
-                ref,
-                title,
-                start,
-                end,
-                CommitmentKind.CLASS if exam is False else CommitmentKind.EXAM,
-                directory.resolve(location),
-                location,
-                late_allowed=exam is False and not exact,
-            )
-        )
 
     done = dict(
         session.execute(
@@ -360,21 +336,35 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         if act.all_day and not act.busy:
             continue  # informative all-day event: shown, blocks nothing
         assert act.duration_minutes is not None  # noqa: S101 - selected above
-        ref, kind = f"activity:{act.id}", ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER)
-        travels = act.place_id is not None and not (act.remote or act.all_day)
-        place = directory.get(act.place_id) if travels and act.place_id else None
+        ref, kind = f"activity:{act.id}", _kind(act)
+        place = (
+            None
+            if act.remote or act.all_day
+            else directory.get(act.place_id) or directory.resolve(act.location)
+        )
         at_home = act.kind == "training" and place is None
         if act.scheduling == "fixed":
-            assert act.latest_end_at is not None  # noqa: S101 - a fixed activity has its end
+            times = act.attended()
+            if times is None:
+                continue  # a class the user does not attend: no journey, its time free
+            if act.source == ICAL and act.late_allowed is None:
+                # Maybe an exam: asked once per series (the answer covers all of it);
+                # meanwhile no lateness tolerated (safe side). Stable text: never re-notified.
+                question = (
+                    f"« {act.title} » est-il un examen ? (réponse valable pour toutes ses "
+                    "séances ; en attendant, je garde toute la marge d'arrivée)"
+                )
+                questions[question] = min(questions.get(question, times[0]), times[0], key=utc)
             commitments.append(
                 Commitment(
                     ref,
                     act.title,
-                    act.earliest_start_at,
-                    act.latest_end_at,
+                    *times,
                     kind,
                     place,
-                    late_allowed=act.late_allowed,
+                    act.location,
+                    # Not at the times the user stated (attendance): they are his own.
+                    late_allowed=bool(act.late_allowed) and act.attendance is None,
                     at_home=at_home,
                 )
             )
@@ -393,7 +383,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                         item.end_at,
                         kind,
                         place,
-                        late_allowed=act.late_allowed,
+                        late_allowed=bool(act.late_allowed),
                         at_home=at_home,
                     )
                 )

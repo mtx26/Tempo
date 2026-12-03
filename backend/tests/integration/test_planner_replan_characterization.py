@@ -21,7 +21,6 @@ from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
-    FixedEventRow,
     NotificationRow,
     PlaceRow,
     PlanItemRow,
@@ -33,7 +32,7 @@ from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.worker import jobs
 from tempo.worker.jobs import travel_profile_job
-from tests.integration.conftest import reset, study_task
+from tests.integration.conftest import add_class, class_rows, reset, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_plan_characterization import assert_coherent, bare_week, local, schedule
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
@@ -249,19 +248,7 @@ def test_unknown_location_and_unplaced_session_keys(session: Session) -> None:
     """An unknown place is asked as a question (never an ``issue:`` key); a session without
     slot is ``issue:unplaced:<digest(title)>``."""
     bare_week(session)
-    session.add(
-        FixedEventRow(
-            source_id=session.scalars(select(FixedEventRow)).one().source_id,
-            uid="tp",
-            start_at=at(10, 14),
-            end_at=at(10, 16),
-            summary="TP",
-            location="Salle Z.99",
-            status="confirmed",
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    add_class(session, "tp", at(10, 14), at(10, 16), "TP", "Salle Z.99")
     session.add(
         ActivityRow(
             kind="training",
@@ -339,8 +326,8 @@ def _cancellation_setup(sessions: sessionmaker[Session]) -> Menu:
         bare_week(s, class_at=(14, 17))
         s.add(PlaceRow(id="club", name="Club", latitude=50.70, longitude=4.60))
         s.flush()
-        event = s.scalars(select(FixedEventRow)).one()
-        event.start_at, event.end_at = at(8, 14), at(8, 17)
+        (event,) = class_rows(s)
+        event.earliest_start_at, event.latest_end_at = at(8, 14), at(8, 17)
         footing = ActivityRow(
             id=uuid.uuid4(),
             kind="training",
@@ -376,7 +363,7 @@ def test_a_cancelled_train_observed_by_the_worker_moves_todays_training(
     with sessions() as s:
         replan(s, menu, today, TZ, reason="first")
         s.commit()
-        training = s.scalars(select(ActivityRow)).one()
+        training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
         held = training.start_at
         assert held is not None and held >= at(8, 17, 30)
         assert any(t["destination"] == "club" for t in published_trips(s))
@@ -398,7 +385,7 @@ def test_a_cancelled_train_observed_by_the_worker_moves_todays_training(
     with sessions() as s:
         version = replan(s, after, at(8, 12, 5), TZ, reason="cancellation")
         s.commit()
-        training = s.scalars(select(ActivityRow)).one()
+        training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
         assert training.start_at is not None and training.start_at >= at(8, 19)
         assert list(s.scalars(select(ProposalRow))) == []
         assert version.state == "active"

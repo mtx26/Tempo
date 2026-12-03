@@ -82,7 +82,8 @@ M -- T
 
 - Les cours et examens universitaires (iCal) sont fixes ; iCal reste l'autorité sur ses
   événements et ses changements (ajout, annulation, horaire) sont appliqués immédiatement, même
-  le jour même, sans accord.
+  le jour même, sans accord. Un cours est une activité fixe comme les autres (source `ical`),
+  que seuls la synchronisation, la présence déclarée et la réponse « examen » modifient.
 - Une seule sorte de donnée, l'activité (étude, tâche, entraînement, compétition, événement
   personnel) : l'étude, les tâches, les entraînements et les sorties sont flexibles (en un bloc
   ou en séances) ; les compétitions et les rendez-vous fixes ne bougent jamais.
@@ -364,6 +365,8 @@ classDiagram
   allDay
   busy
   remote
+  location
+  lateAllowed
   remainingMinutes()
  }
  class WorkLog {
@@ -376,11 +379,6 @@ classDiagram
   dtstart
   timezone
   template
- }
- class RecurrenceException {
-  occurrenceKey
-  cancelled
-  overrides
  }
  class Place {
   id
@@ -440,7 +438,6 @@ classDiagram
  WorkLog --> "0..1" PlanItem
  Activity --> "0..1" Place
  RecurrenceSeries "1" --> "0..*" Activity : occurrences
- RecurrenceSeries "1" *-- "0..*" RecurrenceException
  PlannedLocation --> Place
  ScheduleVersion "1" --> "0..*" PlanItem : dernière publication
  Condition --> "0..1" Activity : portée une activité
@@ -448,18 +445,19 @@ classDiagram
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0027`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0028`) :
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
 `race`, `personal` ; `scheduling` fixe/flexible ; une compétition est toujours fixe par
-contrainte de base), `work_log`, `recurrence_series`, `recurrence_exception`, `plan_item` (le
-plan publié : séances des activités flexibles et trajets, §8),
-`schedule_version` (journal des calculs : issue, diagnostics et différences de chaque calcul),
-`fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
-prévus), `temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
-occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet), `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
-`sync_run`, `replan_state` (ligne unique : demande de recalcul et dernière tentative du
-worker), `app_setting` (réglages, alternance et heures de changement, réponses « examen »,
-valeurs générales des séances `session_preferences`).
+contrainte de base ; un cours iCal est une activité fixe `personal` de source `ical`),
+`work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
+flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
+différences de chaque calcul), `place`, `place_alias`, `planned_location` (lieux prévus),
+`temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
+occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
+`proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
+`sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
+demande de recalcul et dernière tentative du worker), `app_setting` (réglages, alternance et
+heures de changement, valeurs générales des séances `session_preferences`).
 
 Règles du modèle :
 - **Conditions** (`slot`, une ligne par condition ; un seul mécanisme depuis l'étape D1 de la
@@ -557,10 +555,13 @@ Règles du modèle :
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
   changement d'heure), matérialisée sur 60 jours glissants, sans nombre maximal
-  d'occurrences ; l'identité d'une occurrence est son
-  heure locale d'origine. Une exception (déplacement, annulation) est conservée lors des
-  réexpansions ; « cette occurrence et les suivantes » coupe la série (UNTIL) et en crée une
-  nouvelle. Les lignes annulées restent pour l'historique.
+  d'occurrences ; l'identité d'une occurrence est son heure locale d'origine (une ligne par
+  occurrence, contrainte `series_id` + `occurrence_key`). Une exception est l'état de la ligne
+  de l'occurrence elle-même (annulée : `cancelled` ; modifiée seule : ses champs et
+  `user_modified`) : la réexpansion ne recrée ni n'écrase une occurrence existante, une
+  modification de toute la série ne touche pas une occurrence modifiée seule ; « cette
+  occurrence et les suivantes » coupe la série (UNTIL) et en crée une nouvelle. Les lignes
+  annulées restent pour l'historique.
 
 ### D05 — Cycle de vie d'une activité
 
@@ -609,8 +610,13 @@ flowchart TD
  IMP --> P[Replanification selon protections]
 ```
 
-- **Université** (`sync/ics.py`, `sync/ics_repository.py`) : identité (UID, RECURRENCE-ID UTC) ;
-  suppression logique avec historique ; une seule règle contre les suppressions massives :
+- **Université** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence est une
+  activité fixe `personal` de source `ical` (même identifiant d'une synchronisation à
+  l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
+  SUMMARY (300 caractères au plus), lieu = LOCATION en texte (`activity.location`, résolu par
+  les alias à la lecture) ; un événement TENTATIVE est un cours comme un autre ; disparition ou
+  annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
+  seule règle contre les suppressions massives :
   un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
   vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; événements journée
   entière et repères de durée nulle (congés, échéances) jamais traités comme des engagements,
@@ -658,10 +664,13 @@ flowchart TD
   « partiel », « interrogation »… : `const.EXAM_WORDS`) : retard non toléré. Titre
   ambigu (« test », « évaluation », « contrôle », « épreuve », « QCM », « oral »… :
   `const.EXAM_DOUBT_WORDS`) ⇒ question « est-ce un examen ? » avant le cours, et en attendant
-  retard non toléré (côté sûr). La réponse (`set_exam`) vaut pour toute la série iCal
-  (UID, réglage `exam_answers`) : un cours qui n'est pas un examen tolère le retard. Le
-  planificateur ne lit que `Commitment.late_allowed` (le genre cours ou examen ne sert qu'aux
-  libellés), comme le « retard toléré » des activités (§7).
+  retard non toléré (côté sûr). Le cours porte la réponse dans son « retard toléré »
+  (`activity.late_allowed`, écrit à la synchronisation : non pour un examen, NULL en cas de
+  doute, oui sinon). La réponse (`set_exam`) est écrite sur toutes les occurrences de la
+  série iCal (même flux et même UID, `user_modified`) et reprise par une occurrence ajoutée
+  ensuite : un cours qui n'est pas un examen tolère le retard. Le planificateur ne lit que
+  `Commitment.late_allowed` (le genre cours ou examen ne sert qu'aux libellés), comme le
+  « retard toléré » des activités (§7).
 - **Personnel** : rendez-vous fixes, sorties/activités flexibles dans une fenêtre ; durée
   inconnue ⇒ question, jamais de durée arbitraire.
 - **Disponibilités** (un seul mécanisme, `planning.service.load_rules`) : fenêtres
@@ -952,7 +961,7 @@ runtime Java supplémentaire. [Catalogue belge Transitous](https://github.com/pu
 [Validateur MobilityData](https://github.com/MobilityData/gtfs-validator).
 
 Contrat de recherche (`search_journey`) : origine et destination quelconques (`place:<id>`,
-`activity:<id>`, `event:<id>` pour un cours, `gps` pour un trajet immédiat, ou toute
+`activity:<id>`, un cours compris, `gps` pour un trajet immédiat, ou toute
 adresse, nom de lieu ou coordonnées cherchés comme par `find_address`, sans rien
 enregistrer) ; origine par défaut : la position pertinente au départ (réelle si fraîche et
 immédiate, sinon prévisionnelle, réévaluée à l'heure de départ du trajet trouvé ; une
@@ -1049,7 +1058,7 @@ officielle de début (`event_start`), seule montrée avec l'heure de départ dan
 notifications.
 
 Présence à une séance de cours (`set_class_attendance`, table `class_attendance`, une ligne
-par occurrence, clé étrangère vers `fixed_event`) : « absent » (pas de trajet, le créneau est
+par occurrence, clé étrangère vers son activité) : « absent » (pas de trajet, le créneau est
 libre), « partiel » (heures d'arrivée et/ou de départ dites par l'utilisateur, dans le cours,
 sans tolérance en plus ; ex. partir à 16h pour un train) ou « complet » (retour à la normale,
 ligne retirée). Chaque déclaration retire aussi les présences des cours déjà terminés. Un cours
@@ -4302,6 +4311,62 @@ qu'une forme de demande.
   moyenne des deux côtés, tout placé 5/9 avant et 6/9 après (s0 90/0/0 contre 0/90/0, s2
   120/105/120 contre 165/0/180) : variation connue de la famille (solution réalisable à 30 s),
   pas un écart de D2.
+
+### Refonte U, étape D3 : les cours iCal sont des activités (03/12/2026)
+
+Décision de l'utilisateur du 03/12 (« une seule sorte de donnée ») : un cours iCal est une
+activité ; les tables `fixed_event`, `calendar_source` et `recurrence_exception` disparaissent.
+Comportement observable inchangé (calendrier, alertes, tolérance, présence, trajets, HA).
+- Données (migration 0028, montée et descente détaillées dans son en-tête et le README) : un
+  cours est l'activité fixe `personal` de même identifiant, source `ical`, `source_ref`
+  `<flux>|<UID>|<RECURRENCE-ID>` (colonne élargie à 700), titre = SUMMARY, lieu en texte
+  (nouvelle colonne `activity.location`, résolue par les alias à la lecture), annulé
+  (`cancelled`) quand il disparaît du flux, rétabli (`active`) quand il revient ; son
+  « retard toléré » (`late_allowed`, désormais NULL possible) porte la réponse « examen » :
+  non pour un examen, NULL en cas de doute (question posée une fois par titre, aucun retard
+  toléré en attendant), oui sinon ; `set_exam` l'écrit sur toutes les occurrences du même
+  flux et UID (`user_modified`), reprise par une occurrence ajoutée ensuite ; le réglage
+  `exam_answers` disparaît. `class_attendance.activity_id` (clé étrangère vers l'activité,
+  cascade) ; `sync_run.source` = nom du flux ; rappels (`target_type` `event` retiré), ancres
+  et itinéraires des trajets, résumés de calcul, propositions (dont les arguments `event_id`
+  de `set_exam` et `set_class_attendance`, devenus `activity_id`) et clés de notification
+  (celles qui portent l'empreinte de la référence aussi) passent de `event:<id>` à
+  `activity:<id>`. Une exception d'occurrence de série est l'état de la ligne de
+  l'occurrence (`cancelled`, ses champs, `user_modified`) ; une exception d'une occurrence non
+  matérialisée crée sa ligne.
+- Code : la synchronisation (`sync/ics_repository.py`, `class_row`, `occurrence_ref`,
+  `series_ref`) garde sa sémantique (ajout, modification, déplacement apparié, disparition
+  gardée, rétablissement, compteurs) sur `activity` ; la planification n'a plus qu'un chemin
+  pour les engagements fixes (`build_input`, `store.attended` pour l'anticipation des
+  échéances lointaines et l'heure de changement de résidence ; `ActivityRow.attended` applique
+  la présence déclarée) ; `views.schedule_items` montre un cours par l'élément commun (type
+  `class`, `activity:<id>`, lieu tel qu'écrit, `place_id` résolu, présence) ; le catalogue
+  refuse toute opération de modification sur un cours (`_activity`), `set_class_attendance`
+  et `set_exam` prennent `activity_id`, `create_reminder` et `search_journey` visent
+  `activity:<id>` ; `list_activities` ne liste pas les cours (ils sont dans `get_schedule`).
+  Retirés : `CalendarSource`, `FixedEventRow`, `RecurrenceExceptionRow`, `EventStatus`,
+  `AttendedClass`, `store.classes`, `store.attended_classes`, `get_or_create_source`,
+  `domain.ops.edit_occurrence`, `catalog._overrides` (→ `_template_changes`), `EXAM_SETTING`,
+  `exam_status` (→ `class_late_allowed`), la cible de rappel `event`, l'extrémité `event:`
+  de `search_journey`.
+- Décisions prises seul (option la plus simple compatible avec la cible) :
+  - un cours TENTATIVE est un cours comme un autre (`active`) ; un changement de STATUS seul
+    (TENTATIVE ↔ CONFIRMED) n'est plus signalé comme une modification (il ne changeait rien
+    au planning) ;
+  - identifiant d'un cours partout `activity:<id>` (UID du calendrier HA compris : chaque
+    cours change une fois d'UID à la mise à jour) ; l'historique de conversation et le
+    journal d'audit gardent leurs anciens textes ;
+  - un titre de plus de 300 caractères est tronqué (colonne du titre) ; une durée de cours
+    en minutes entières, arrondie au-dessus (les heures exactes restent dans la fenêtre) ;
+  - la réponse « examen » vaut pour le même flux et le même UID (l'ancien réglage était par
+    UID) ;
+  - `update_series` ne reconstruit plus une occurrence `user_modified` : outre une occurrence
+    modifiée seule (ancienne exception), cela couvre une occurrence déverrouillée ou confirmée
+    à la main ;
+  - une condition peut viser un cours (`set_condition activity_id`) : une condition d'horaire
+    ne s'y applique jamais (heure fixe) ; une condition de trajet s'applique à ses trajets ;
+  - la valeur par défaut de `late_allowed` d'un cours vient de son titre
+    (`db.models._default_late_allowed`), seule façon d'écrire NULL par l'ORM.
 
 ## 13. Décisions techniques conservées
 

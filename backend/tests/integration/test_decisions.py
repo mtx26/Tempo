@@ -16,7 +16,6 @@ from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
-    FixedEventRow,
     NotificationRow,
     PlaceRow,
     PlanItemRow,
@@ -28,11 +27,10 @@ from tempo.db.store import (
     propose,
     set_setting,
 )
-from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining
 from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
-from tempo.sync.ics_repository import get_or_create_source
+from tests.integration.conftest import add_class, one_class
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -58,20 +56,7 @@ def blocks(session: Session, **where: Any) -> list[PlanItemRow]:
 
 
 def lecture(session: Session, uid: str, start: datetime, end: datetime, title: str) -> None:
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid=uid,
-            start_at=start,
-            end_at=end,
-            summary=title,
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    add_class(session, uid, start, end, title, "Auditoire A.1")
     session.flush()
 
 
@@ -490,7 +475,7 @@ def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
     lecture(session, "am", at(10, 10), at(10, 12), "Analyse")
     lecture(session, "pm", at(10, 14), at(10, 16), "Algèbre")
     lecture(session, "where", at(11, 10), at(11, 12), "Chimie")
-    row = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == "where")).one()
+    row = one_class(session, "where")
     row.location = "Salle inconnue"
     call: dict[str, Any] = {
         "title": "Appel",
@@ -798,8 +783,8 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     )
     assert question.due_at == at(10, 9)
     for uid in ("quiz", "quiz-2"):
-        event = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == uid)).one()
-        ok(session, "set_exam", event_id=f"event:{event.id}", exam=False)
+        event = one_class(session, uid)
+        ok(session, "set_exam", activity_id=f"activity:{event.id}", exam=False)
     assert tolerated(session, "Test de chimie") == {True}
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert not any("Test de chimie" in q for q in version.summary["questions"])
@@ -809,8 +794,8 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     session.refresh(question)
     assert question.resolved_at is not None
     for uid in ("quiz", "quiz-2"):
-        event = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == uid)).one()
-        ok(session, "set_exam", event_id=f"event:{event.id}", exam=True)
+        event = one_class(session, uid)
+        ok(session, "set_exam", activity_id=f"activity:{event.id}", exam=True)
     assert tolerated(session, "Test de chimie") == {False}
 
 
@@ -895,7 +880,7 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     nimy = {"place_id": "nimy", "name": "Plaine de Nimy", "latitude": 50.47, "longitude": 3.96}
     assert run_operation(ctx(session), "upsert_place", nimy)["ok"]
     lecture(session, "rooms", at(10, 14), at(10, 16), "Cours")
-    row = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == "rooms")).one()
+    row = one_class(session, "rooms")
     row.location = "NiDeVinci.Vaughan, NiDeVinci.Russel"
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert "nimy" not in [t["destination"] for t in published_trips(session)]
@@ -956,7 +941,7 @@ def test_published_calendar_matches_the_validated_day(session: Session) -> None:
     assert created["ok"], created
     for uid, h in (("m1", 9), ("m2", 14)):
         lecture(session, uid, at(10, h), at(10, h + 2), "Cours")
-        row = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == uid)).one()
+        row = one_class(session, uid)
         row.location = "Mons B12"
     ok(
         session,

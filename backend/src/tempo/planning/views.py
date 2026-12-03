@@ -10,18 +10,17 @@ from sqlalchemy.orm import Session
 
 from tempo.const import TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE, WORK_CATEGORIES
 from tempo.db.models import (
+    ICAL,
     SHOWN,
     ActivityRow,
     ClassAttendanceRow,
     NotificationRow,
-    PlaceRow,
     PlanItemRow,
     ProposalRow,
     WorkLogRow,
 )
 from tempo.db.store import (
     active_version,
-    classes,
     get_setting,
     pending_proposals,
     place_directory,
@@ -125,35 +124,21 @@ def schedule_items(
     tz: ZoneInfo,
     as_of: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Every planned item overlapping ``[start, end)``, sorted by start: the classes, the fixed
-    activities and the sessions of the plan (their state: planned, done, partly done or
-    missed; a cancelled one is not shown), and the journeys."""
+    """Every planned item overlapping ``[start, end)``, sorted by start: the fixed activities
+    (classes included, ``class``), the sessions of the plan (their state: planned, done,
+    partly done or missed; a cancelled one is not shown), and the journeys."""
     items: list[dict[str, Any]] = []
     directory = place_directory(session)
-    for event, stated in classes(session, start, end):
-        place = directory.resolve(event.location)
-        items.append(
-            {
-                "type": "class",
-                "id": f"event:{event.id}",
-                "title": event.summary,
-                "start": event.start_at.isoformat(),
-                "end": event.end_at.isoformat(),
-                "location": event.location,
-                "place_id": None if place is None else place.id,
-                "fixed": True,
-                **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
-            }
-        )
-    places = {p.id: p.name for p in session.scalars(select(PlaceRow))}
 
     def item(act: ActivityRow, begins: datetime, ends: datetime, row: PlanItemRow | None) -> None:
         if utc(ends) <= utc(start) or utc(begins) >= utc(end):
             return
         split = act.split and row is not None
+        where = directory.get(act.place_id) or directory.resolve(act.location)
+        stated = act.attendance
         items.append(
             {
-                "type": act.kind,
+                "type": "class" if act.source == ICAL else act.kind,
                 "id": f"block:{row.id}" if split and row is not None else f"activity:{act.id}",
                 "activity_id": str(act.id),
                 "block_id": None if row is None else str(row.id),
@@ -161,8 +146,8 @@ def schedule_items(
                 "notes": act.notes,
                 "start": begins.isoformat(),
                 "end": ends.isoformat(),
-                "location": places.get(act.place_id or ""),
-                "place_id": act.place_id,
+                "location": act.location or (None if where is None else where.name),
+                "place_id": None if where is None else where.id,
                 "locked": row is not None and row.locked,
                 "state": act.status if row is None else row.state,
                 "fixed": act.scheduling == "fixed" or (row is not None and row.locked),
@@ -171,6 +156,7 @@ def schedule_items(
                 "remote": act.remote,
                 "late_allowed": act.late_allowed,
                 "series_id": None if act.series_id is None else str(act.series_id),
+                **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
             }
         )
 

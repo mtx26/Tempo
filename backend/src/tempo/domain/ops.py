@@ -10,10 +10,11 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 - deleting an activity (``delete_activity``, the only way): the order ranges {after: id} that
   point to it go too;
 - recurrence: RRULE series (python-dateutil) materialised as activity rows on a bounded
-  horizon, wall-clock times in the series' timezone (DST-safe); exceptions keep the original
-  occurrence key; editing one occurrence, the following ones or the whole series (a series
-  replaced from one occurrence keeps the bounds of its rule); a recurring goal is a series
-  whose occurrences last their period (``per``);
+  horizon, wall-clock times in the series' timezone (DST-safe), each occurrence once (its
+  original key): one cancelled or changed alone keeps its own row, never recreated nor
+  rebuilt; editing one occurrence, the following ones or the whole series (a series replaced
+  from one occurrence keeps the bounds of its rule); a recurring goal is a series whose
+  occurrences last their period (``per``);
 - conditions written for an activity by a source (the coach's day and order, the daylight of
   an outdoor training) replace only that source's conditions of the activity.
 """
@@ -38,7 +39,6 @@ from tempo.db.models import (
     ConditionRow,
     PlaceRow,
     PlanItemRow,
-    RecurrenceExceptionRow,
     RecurrenceSeriesRow,
     WorkLogRow,
     column_length,
@@ -288,7 +288,8 @@ def expand_series(
     new_id: Callable[[], uuid.UUID] = uuid.uuid4,
 ) -> int:
     """Materialise missing occurrences up to ``now + CALENDAR_FUTURE``. Existing rows (possibly
-    edited by the user) are never overwritten. Returns the number of rows created."""
+    edited or cancelled by the user) are never recreated nor overwritten. Returns the number of
+    rows created."""
     if series.ended_at is not None:
         return 0
     existing = set(
@@ -296,26 +297,10 @@ def expand_series(
             select(ActivityRow.occurrence_key).where(ActivityRow.series_id == series.id)
         )
     )
-    exceptions = {
-        e.occurrence_key: e
-        for e in session.scalars(
-            select(RecurrenceExceptionRow).where(RecurrenceExceptionRow.series_id == series.id)
-        )
-    }
     created = 0
     for occurrence in occurrences(series, max(series.dtstart, now), now + CALENDAR_FUTURE):
         if occurrence.key in existing:
             continue
-        exception = exceptions.get(occurrence.key)
-        if exception is not None and exception.cancelled:
-            continue
-        template = dict(series.template)
-        start = occurrence.start
-        if exception is not None:
-            overrides = exception.overrides
-            template.update({k: v for k, v in overrides.items() if k in TEMPLATE_FIELDS})
-            if "start" in overrides:
-                start = datetime.fromisoformat(overrides["start"])
         row = ActivityRow(
             id=new_id(),
             series_id=series.id,
@@ -323,7 +308,7 @@ def expand_series(
             source="series",
             status="active",
         )
-        _apply_template(row, template, start)
+        _apply_template(row, series.template, occurrence.start)
         session.add(row)
         daylight(session, row, ZoneInfo(series.timezone))
         created += 1
@@ -380,34 +365,6 @@ def _future_rows(
     return [r for r in rows if from_key is None or (r.occurrence_key or "") >= from_key]
 
 
-def edit_occurrence(
-    session: Session,
-    row: ActivityRow,
-    *,
-    cancel: bool = False,
-    overrides: dict[str, Any] | None = None,
-) -> None:
-    """Change or cancel ONE occurrence; recorded as an exception so re-expansion keeps it."""
-    if row.series_id is None or row.occurrence_key is None:
-        raise DomainError("cette activité ne fait pas partie d'une série")
-    values = dict(overrides or {})
-    statement = insert(RecurrenceExceptionRow).values(
-        id=uuid.uuid4(),
-        series_id=row.series_id,
-        occurrence_key=row.occurrence_key,
-        cancelled=cancel,
-        overrides=values,
-    )
-    session.execute(
-        statement.on_conflict_do_update(
-            constraint="exception_occurrence",
-            set_={"cancelled": cancel, "overrides": values},
-        )
-    )
-    if cancel:
-        row.status = "cancelled"
-
-
 def continuation_rule(series: RecurrenceSeriesRow, from_key: str) -> str:
     """Rule of the series that replaces ``series`` from occurrence ``from_key`` (moved, or
     "this and following"): same bounds, UNTIL unchanged, COUNT reduced by the occurrences
@@ -457,21 +414,15 @@ def cancel_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
 def update_series(
     session: Session, series: RecurrenceSeriesRow, changes: dict[str, Any], now: datetime
 ) -> int:
-    """Change the whole series: future occurrences without their own exception are rebuilt."""
+    """Change the whole series: future occurrences not changed alone (``user_modified``) nor
+    locked are rebuilt."""
     unknown = set(changes) - TEMPLATE_FIELDS
     if unknown:
         raise DomainError(f"champs inconnus : {', '.join(sorted(unknown))}")
     series.template = {**series.template, **changes}
-    excepted = set(
-        session.scalars(
-            select(RecurrenceExceptionRow.occurrence_key).where(
-                RecurrenceExceptionRow.series_id == series.id
-            )
-        )
-    )
     updated = 0
     for row in _future_rows(session, series, None):
-        if row.earliest_start_at < now or row.locked or row.occurrence_key in excepted:
+        if row.earliest_start_at < now or row.locked or row.user_modified:
             continue
         _apply_template(row, series.template, row.earliest_start_at)
         if DAYLIGHT_FIELDS & set(changes):

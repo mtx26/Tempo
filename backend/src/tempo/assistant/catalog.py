@@ -31,7 +31,6 @@ from tempo.const import (
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
-    EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
@@ -44,11 +43,11 @@ from tempo.const import (
     WORK_CATEGORIES,
 )
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
     AuditEntry,
     ClassAttendanceRow,
     ConditionRow,
-    FixedEventRow,
     NotificationRow,
     PlaceAliasRow,
     PlaceRow,
@@ -91,7 +90,6 @@ from tempo.domain.ops import (
     continuation_rule,
     create_series,
     daylight,
-    edit_occurrence,
     end_series_before,
     logged,
     period_start,
@@ -109,6 +107,7 @@ from tempo.planning.views import (
     summary,
 )
 from tempo.scheduler.model import SESSION_PREFERENCE_KEYS, Preferences
+from tempo.sync.ics_repository import series_ref
 from tempo.timeutil import end_of_day, utc
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
@@ -383,7 +382,11 @@ def activity_out(row: ActivityRow) -> dict[str, Any]:
     mutates=False,
 )
 def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
-    query = select(ActivityRow).order_by(ActivityRow.earliest_start_at)
+    query = (  # the classes are in the schedule (get_schedule)
+        select(ActivityRow)
+        .where(ActivityRow.source != ICAL)
+        .order_by(ActivityRow.earliest_start_at)
+    )
     if not body.include_inactive:
         query = query.where(ActivityRow.status.in_(("active", "to_confirm")))
     if body.kind:
@@ -1136,9 +1139,22 @@ class EventUpdateIn(Strict):
 
 
 def _activity(ctx: OpContext, activity_id: str) -> ActivityRow:
+    """An activity the user may change (never a class: iCal is its authority)."""
     row = ctx.session.get(ActivityRow, _uuid(activity_id, "activity"), with_for_update=True)
     if row is None:
         raise OpError("activité introuvable")
+    if row.source == ICAL:
+        raise OpError(
+            "cours universitaire : l'iCal fait autorité (présence : set_class_attendance ; "
+            "examen : set_exam)"
+        )
+    return row
+
+
+def _class(ctx: OpContext, activity_id: str) -> ActivityRow:
+    row = ctx.session.get(ActivityRow, _uuid(activity_id, "activity"), with_for_update=True)
+    if row is None or row.source != ICAL:
+        raise OpError("cours introuvable")
     return row
 
 
@@ -1243,7 +1259,8 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     return changed
 
 
-def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
+def _template_changes(body: EventUpdateIn) -> dict[str, Any]:
+    """The fields of a series template the update gives (its time aside)."""
     values: dict[str, Any] = {}
     for name in (
         "title",
@@ -1259,8 +1276,6 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
         value = getattr(body, name)
         if value is not None:
             values[name] = value
-    if body.start is not None:
-        values["start"] = _local(body.start, tz).isoformat()
     return values
 
 
@@ -1295,9 +1310,8 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
             f"activité {row.status} : non modifiable (seule une activité annulée se restaure)"
         )
     if row.series_id is None or body.scope == "occurrence":
+        # An occurrence changed alone keeps its changes (``user_modified``): never rebuilt.
         changed = _apply_event_changes(ctx, row, body)
-        if row.series_id is not None:  # recorded as an exception (a restore lifts its cancel)
-            edit_occurrence(ctx.session, row, overrides=_overrides(body, ctx.tz))
         return {"activity": activity_out(row), "changed": changed}
     try:
         return _update_series(ctx, row, body)
@@ -1311,15 +1325,11 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     if series is None:
         raise OpError("série introuvable")
     if body.scope == "series" and body.start is None:
-        changes = {k: v for k, v in _overrides(body, ctx.tz).items() if k != "start"}
-        updated = update_series(ctx.session, series, changes, ctx.now)
+        updated = update_series(ctx.session, series, _template_changes(body), ctx.now)
         return {"series_id": str(series.id), "occurrences_updated": updated}
     # Time change of the series, or "this and following": split the series.
     key = row.occurrence_key or ""
-    template = {
-        **series.template,
-        **{k: v for k, v in _overrides(body, ctx.tz).items() if k != "start"},
-    }
+    template = {**series.template, **_template_changes(body)}
     first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
     if body.scope == "series":
         key = min(
@@ -1369,8 +1379,6 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     if row.status not in ("active", "to_confirm"):
         raise OpError(f"activité déjà {row.status}")
     if row.series_id is None or body.scope == "occurrence":
-        if row.series_id is not None:
-            edit_occurrence(ctx.session, row, cancel=True)
         close(ctx.session, row, "cancelled")
         daylight(ctx.session, row, ctx.tz)
         return {"cancelled": 1, "title": row.title}
@@ -2120,7 +2128,7 @@ class IdIn(Strict):
 
 
 class ClassAttendanceIn(Strict):
-    event_id: str = Field(description="event:<id> of the class occurrence (get_schedule)")
+    activity_id: str = Field(description="activity:<id> of the class occurrence (get_schedule)")
     attendance: Literal["full", "partial", "absent"]
     arrive_at: datetime | None = Field(
         default=None, description="partial: when the user arrives (local time; omit = start)"
@@ -2141,33 +2149,34 @@ class ClassAttendanceIn(Strict):
     label="présence au cours",
 )
 def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, Any]:
-    event = ctx.session.get(FixedEventRow, _uuid(body.event_id, "event"))
-    if event is None or event.deleted_at is not None:
+    lesson = _class(ctx, body.activity_id)
+    if lesson.status == "cancelled":
         raise OpError("cours introuvable")
+    start, end = lesson.earliest_start_at, lesson.latest_end_at
+    assert end is not None  # noqa: S101 - a class has its end
     row: ClassAttendanceRow | None = None
     if body.attendance == "absent":
-        row = ClassAttendanceRow(event_id=event.id, absent=True)
+        row = ClassAttendanceRow(absent=True)
     elif body.attendance == "partial":
         if body.arrive_at is None and body.leave_at is None:
             raise OpError("présence partielle : donne arrive_at ou leave_at")
-        arrive = event.start_at if body.arrive_at is None else _local(body.arrive_at, ctx.tz)
-        leave = event.end_at if body.leave_at is None else _local(body.leave_at, ctx.tz)
-        if not event.start_at <= arrive < leave <= event.end_at:
+        arrive = start if body.arrive_at is None else _local(body.arrive_at, ctx.tz)
+        leave = end if body.leave_at is None else _local(body.leave_at, ctx.tz)
+        if not start <= arrive < leave <= end:
             raise OpError(
                 "présence partielle : les heures doivent être dans le cours, arrivée avant départ"
             )
-        row = ClassAttendanceRow(event_id=event.id, absent=False, arrive_at=arrive, leave_at=leave)
-    over = select(FixedEventRow.id).where(FixedEventRow.end_at <= ctx.now)
-    ctx.session.execute(  # this class's previous statement, and those of classes already over
-        delete(ClassAttendanceRow).where(
-            or_(ClassAttendanceRow.event_id == event.id, ClassAttendanceRow.event_id.in_(over))
-        )
+        row = ClassAttendanceRow(absent=False, arrive_at=arrive, leave_at=leave)
+    over = select(ActivityRow.id).where(
+        ActivityRow.source == ICAL, ActivityRow.latest_end_at <= ctx.now
     )
-    if row is not None:
-        ctx.session.add(row)
+    ctx.session.execute(  # the statements of classes already over
+        delete(ClassAttendanceRow).where(ClassAttendanceRow.activity_id.in_(over))
+    )
+    lesson.attendance = row  # this class's previous statement replaced
     return {
-        "class": event.summary,
-        "start": event.start_at.isoformat(),
+        "class": lesson.title,
+        "start": start.isoformat(),
         "attendance": "full" if row is None else attendance_out(row, ctx.tz),
     }
 
@@ -2497,7 +2506,7 @@ def get_residence_schedule(ctx: OpContext, body: ResidenceScheduleIn) -> dict[st
 class ReminderIn(Strict):
     message: str = Field(min_length=1, max_length=column_length(ReminderRow.message))
     at: datetime | None = Field(default=None, description="Absolute time")
-    target_id: str | None = Field(default=None, description="activity:<id> or event:<id> (class)")
+    target_id: str | None = Field(default=None, description="activity:<id> (a class too)")
     offset_minutes: int = Field(
         default=0, ge=0, le=7 * 24 * 60, description="Before the target start"
     )
@@ -2530,15 +2539,10 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
             raise OpError("heure déjà passée")
     else:
         assert body.target_id is not None  # noqa: S101 - checked above
-        kind, _, raw = body.target_id.partition(":")
-        if kind == "event":
-            if ctx.session.get(FixedEventRow, _uuid(raw, "event")) is None:
-                raise OpError("cours introuvable")
-        elif kind == "activity":
-            _activity(ctx, raw)
-        else:
-            raise OpError("cible : activity:<id> ou event:<id>")
-        row.target_type, row.target_id = kind, raw
+        target = ctx.session.get(ActivityRow, _uuid(body.target_id, "activity"))
+        if target is None:
+            raise OpError("activité introuvable")
+        row.target_type, row.target_id = "activity", str(target.id)
     ctx.session.add(row)
     ctx.session.flush()
     return {"reminder": reminder_out(row)}
@@ -2556,7 +2560,7 @@ def cancel_reminder(ctx: OpContext, body: IdIn) -> dict[str, Any]:
 
 
 class ExamIn(Strict):
-    event_id: str = Field(description="event:<id> of one occurrence (get_schedule)")
+    activity_id: str = Field(description="activity:<id> of one class occurrence (get_schedule)")
     exam: bool = Field(description="As stated by the user: an examination or a regular class")
 
 
@@ -2570,13 +2574,11 @@ class ExamIn(Strict):
     label="statut d'examen",
 )
 def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
-    event = ctx.session.get(FixedEventRow, _uuid(body.event_id, "event"))
-    if event is None:
-        raise OpError("événement universitaire introuvable")
-    answers = dict(get_setting(ctx.session, EXAM_SETTING) or {})
-    answers[event.uid] = body.exam
-    set_setting(ctx.session, EXAM_SETTING, answers)
-    return {"title": event.summary, "exam": body.exam}
+    lesson = _class(ctx, body.activity_id)
+    series = ActivityRow.source_ref.startswith(series_ref(lesson.source_ref or ""), autoescape=True)
+    for row in ctx.session.scalars(select(ActivityRow).where(ActivityRow.source == ICAL, series)):
+        row.late_allowed, row.user_modified = not body.exam, True
+    return {"title": lesson.title, "exam": body.exam}
 
 
 def pending_question(session: Session) -> dict[str, Any] | None:
@@ -2708,8 +2710,8 @@ def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
 
 
 ENDPOINT = (
-    "place:<id> (known place), activity:<id> (its place; its times give the default bounds), "
-    "event:<id> (university class), gps (current phone position, immediate trips only), "
+    "place:<id> (known place), activity:<id> (its place, a class too; its times give the "
+    "default bounds), gps (current phone position, immediate trips only), "
     "planned (where the user will be when leaving), or any address, place name or "
     "'lat,lon' as said (known places first, then the local geocoder; never saved)"
 )
@@ -2890,27 +2892,24 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         row = ctx.session.get(ActivityRow, _uuid(key, "activity"))
         if row is None:
             raise OpError("activité introuvable")
-        place = (
-            None if row.place_id is None or row.remote else ctx.session.get(PlaceRow, row.place_id)
+        directory = place_directory(ctx.session)
+        located = (
+            None if row.remote else directory.get(row.place_id) or directory.resolve(row.location)
         )
-        if place is None:
+        if located is None and row.location:
+            return f"lieu de « {row.title} » inconnu : ajoutez un alias"
+        if located is None:
             return f"« {row.title} » n'a pas de lieu : demandez où elle a lieu"
         start = row.start_at
         end = (
-            None
+            row.latest_end_at
+            if row.scheduling == "fixed"
+            else None
             if start is None or row.duration_minutes is None
             else start + timedelta(minutes=row.duration_minutes)
         )
-        return _Endpoint(place.name, place.coordinates, start, end, place.id, f"activity:{row.id}")
-    if kind == "event":
-        event = ctx.session.get(FixedEventRow, _uuid(key, "event"))
-        if event is None:
-            raise OpError("cours introuvable")
-        resolved = place_directory(ctx.session).resolve(event.location)
-        if resolved is None:
-            return f"lieu du cours « {event.summary} » inconnu : ajoutez un alias"
         return _Endpoint(
-            resolved.name, resolved.coordinates, event.start_at, event.end_at, resolved.id
+            located.name, located.coordinates, start, end, located.id, f"activity:{row.id}"
         )
     # A known place by its id, else looked up like find_address (names and aliases first).
     text = key if kind == "place" else ref

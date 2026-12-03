@@ -19,6 +19,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version
 from tempo.domain.ops import delete_activity
 from tempo.planning.service import replan
+from tests.integration.conftest import class_ids
 from tests.integration.test_operations import ctx, err, ok
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
@@ -352,22 +353,21 @@ def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> 
 def test_class_attendance_absent_or_partial(session: Session) -> None:
     """One class occurrence: skipped (no journey, time free) or attended partly (journeys from
     the stated times, lateness not tolerated); 'full' restores it."""
-    from tempo.db.models import FixedEventRow
     from tempo.planning.service import build_input
 
     seed(session)
     session.flush()
-    classes = {e.uid: f"event:{e.id}" for e in session.scalars(select(FixedEventRow))}
+    classes = class_ids(session)
 
     def commitments() -> dict[str, tuple[datetime, datetime]]:
         data = build_input(session, NOW, TZ).data
-        return {c.ref: (c.start, c.end) for c in data.commitments if c.ref.startswith("event:")}
+        return {c.ref: (c.start, c.end) for c in data.commitments if c.ref in classes.values()}
 
-    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="absent")
+    ok(session, "set_class_attendance", activity_id=classes["class-7"], attendance="absent")
     ok(
         session,
         "set_class_attendance",
-        event_id=classes["class-8"],
+        activity_id=classes["class-8"],
         attendance="partial",
         leave_at="2026-12-08T11:00",
     )
@@ -382,17 +382,17 @@ def test_class_attendance_absent_or_partial(session: Session) -> None:
     assert "dans le cours" in err(
         session,
         "set_class_attendance",
-        event_id=classes["class-9"],
+        activity_id=classes["class-9"],
         attendance="partial",
         leave_at="2026-12-09T13:00",
     )
     assert "arrive_at ou leave_at" in err(
-        session, "set_class_attendance", event_id=classes["class-9"], attendance="partial"
+        session, "set_class_attendance", activity_id=classes["class-9"], attendance="partial"
     )
     schedule = ok(session, "get_schedule", start="2026-12-07T00:00", end="2026-12-09T00:00")
     marks = {i["id"]: i.get("attendance") for i in schedule["items"] if i["type"] == "class"}
     assert marks[classes["class-7"]] == {"absent": True}
-    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="full")
+    ok(session, "set_class_attendance", activity_id=classes["class-7"], attendance="full")
     assert classes["class-7"] in commitments()
 
 

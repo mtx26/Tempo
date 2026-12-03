@@ -899,6 +899,72 @@ def one_activity_migrated(engine: Engine, loaded: Snapshot) -> None:
     assert settings["session_preferences"] == setting(loaded, "study_preferences")
 
 
+FEED = "université"
+"""The name of the fixture's iCal feed."""
+
+
+def classes_migrated(engine: Engine, loaded: Snapshot) -> None:
+    """0028: every class is the activity of its id (personal, fixed at its times, its summary
+    the title, its location as text, ``source_ref`` feed|UID|RECURRENCE-ID, cancelled when it
+    disappeared, its lateness tolerated from the user's answer or its title); the attendance,
+    the sync runs, the reminder, the anchors, summaries, proposals and notification keys
+    follow; the exceptions of a series are their occurrences' state."""
+    migrated = snapshot(engine)
+    assert not {"fixed_event", "calendar_source", "recurrence_exception"} & migrated.keys()
+    activities = {a["id"]: a for a in migrated["activity"]}
+    answers = setting(loaded, "exam_answers")["value"]
+    words = {"Examen Analyse": False, "Test de laboratoire": None}
+    for event in loaded["fixed_event"]:
+        row = activities[event["id"]]
+        assert (row["kind"], row["scheduling"], row["source"]) == ("personal", "fixed", "ical")
+        assert (row["title"], row["location"]) == (event["summary"], event["location"])
+        assert (row["earliest_start_at"], row["latest_end_at"]) == (
+            event["start_at"],
+            event["end_at"],
+        )
+        assert row["source_ref"] == f"{FEED}|{event['uid']}|{event['recurrence_id'] or ''}"
+        assert row["status"] == ("active" if event["deleted_at"] is None else "cancelled")
+        assert row["created_at"] == event["first_seen_at"]
+        answered = event["uid"] in answers
+        assert row["user_modified"] == answered
+        late = not answers[event["uid"]] if answered else words.get(event["summary"], True)
+        assert row["late_allowed"] is late, event["summary"]
+    assert "exam_answers" not in {r["key"] for r in migrated["app_setting"]}
+    attendance = setting(loaded, "class_attendance")["value"]
+    assert {f"event:{r['activity_id']}" for r in migrated["class_attendance"]} == set(attendance)
+    assert {r["source"] for r in migrated["sync_run"]} == {FEED}
+    assert [{k: v for k, v in r.items() if k != "source"} for r in migrated["sync_run"]] == [
+        {k: v for k, v in r.items() if k != "source_id"} for r in loaded["sync_run"]
+    ]
+    classes = {str(e["id"]) for e in loaded["fixed_event"]}
+    reminders = [r for r in migrated["reminder"] if r["target_id"] in classes]
+    assert reminders and {r["target_type"] for r in reminders} == {"activity"}
+    anchors = {i["anchor"] for i in migrated["plan_item"] if i["kind"] == "travel"}
+    assert f"to:{ANALYSE.replace('event:', 'activity:')}" in anchors
+    text_of = json.dumps(
+        [
+            migrated["plan_item"],
+            migrated["schedule_version"],
+            migrated["proposal"],
+            migrated["notification"],
+        ],
+        default=str,
+    )
+    assert not re.findall(r"\bevent:([0-9a-f-]{36})", text_of)
+    assert ANALYSE.replace("event:", "activity:") in text_of
+    exceptions = {(e["series_id"], e["occurrence_key"]): e for e in loaded["recurrence_exception"]}
+    for (series, key), exception in exceptions.items():
+        (row,) = [
+            a
+            for a in migrated["activity"]
+            if a["series_id"] == series and a["occurrence_key"] == key
+        ]
+        if exception["cancelled"]:
+            assert row["status"] == "cancelled"
+        else:
+            assert row["user_modified"] and row["status"] == "active"
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -915,6 +981,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0025": conditions_migrated,
     "0026": trip_conditions_migrated,
     "0027": one_activity_migrated,
+    "0028": classes_migrated,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -939,8 +1006,8 @@ def instant(value: datetime | None) -> datetime:
 def expected_schedule_ids(stored: Snapshot, start: datetime, end: datetime) -> set[str]:
     """Items ``get_schedule`` must show in ``[start, end)``, derived from the rows at the head:
     every session but a cancelled one or one of a cancelled activity (past ones included; a
-    split activity's by its row, the others by their activity), classes, the fixed activities
-    and journeys."""
+    split activity's by its row, the others by their activity), the fixed activities (classes
+    included) and journeys."""
     items = stored["plan_item"]
     acts = {a["id"]: a for a in stored["activity"]}
     ids = {
@@ -958,14 +1025,6 @@ def expected_schedule_ids(stored: Snapshot, start: datetime, end: datetime) -> s
         f"travel:{i['id']}"
         for i in items
         if i["kind"] == "travel" and i["end_at"] > max(start, i["start_at"]) and i["start_at"] < end
-    }
-    ids |= {
-        f"event:{e['id']}"
-        for e in stored["fixed_event"]
-        if e["deleted_at"] is None
-        and e["status"] != "cancelled"
-        and e["end_at"] > start
-        and e["start_at"] < end
     }
     for a in stored["activity"]:
         if a["scheduling"] != "fixed" or a["status"] not in ("active", "done", "partial"):
@@ -1387,7 +1446,30 @@ def trip_conditions_reads(engine: Engine, loaded: Snapshot) -> None:
         )
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = trip_conditions_reads
+def with_class_activities(loaded: Snapshot) -> Snapshot:
+    """The loaded state as the head refers to it: from 0028 a class is its activity, every
+    ``event:<id>`` of a class reads ``activity:<id>``."""
+    classes = {str(e["id"]) for e in loaded["fixed_event"]}
+    pattern = re.compile(r"\bevent:([0-9a-f-]{36})")
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return pattern.sub(lambda m: f"activity:{m[1]}" if m[1] in classes else m[0], value)
+        if isinstance(value, dict):
+            return {walk(k): walk(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return value
+
+    return {table: rows if table == "fixed_event" else walk(rows) for table, rows in loaded.items()}
+
+
+def classes_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0028 the classes are activities: the references read ``activity:<id>``."""
+    trip_conditions_reads(engine, with_class_activities(loaded))
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = classes_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1623,7 +1705,56 @@ def back_one_activity(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_one_activity
+def exception_id(series: uuid.UUID, key: str) -> uuid.UUID:
+    """The id 0028's downgrade gives the exception of an occurrence."""
+    return uuid.UUID(hashlib.md5(f"{series}:{key}".encode()).hexdigest())  # noqa: S324
+
+
+def back_classes(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0028 gives back: as from 0027, except that the feed has a new id
+    (made from its name) and a new creation instant, a class its status ``confirmed`` and the
+    instant of the downgrade as ``updated_at`` (and ``deleted_at`` when it had disappeared), an
+    exception an id made from its occurrence (``exception_id``) and only its changed start as
+    ``overrides``; a cancelled or changed occurrence of a series at the head gets one."""
+    expected = back_one_activity(loaded, head)
+    source = uuid.uuid5(uuid.NAMESPACE_URL, f"tempo:calendar_source:{FEED}")
+    expected["calendar_source"] = [
+        {**s, "id": source, "created_at": AnyInstant()} for s in loaded["calendar_source"]
+    ]
+    expected["fixed_event"] = [
+        {
+            **e,
+            "source_id": source,
+            "status": "confirmed",
+            "updated_at": AnyInstant(),
+            "deleted_at": None if e["deleted_at"] is None else AnyInstant(),
+        }
+        for e in loaded["fixed_event"]
+    ]
+    expected["sync_run"] = [{**r, "source_id": source} for r in loaded["sync_run"]]
+    series = {s["id"]: s for s in head["recurrence_series"]}
+    exceptions = []
+    for row in head["activity"]:
+        if row["series_id"] not in series or not (
+            row["user_modified"] or row["status"] == "cancelled"
+        ):
+            continue
+        local = row["earliest_start_at"].astimezone(ZoneInfo(series[row["series_id"]]["timezone"]))
+        moved = local.replace(tzinfo=None).isoformat(timespec="minutes") != row["occurrence_key"]
+        exceptions.append(
+            {
+                "id": exception_id(row["series_id"], row["occurrence_key"]),
+                "series_id": row["series_id"],
+                "occurrence_key": row["occurrence_key"],
+                "cancelled": row["status"] == "cancelled",
+                "overrides": {"start": local.isoformat()} if moved else {},
+            }
+        )
+    expected["recurrence_exception"] = sorted(exceptions, key=lambda e: str(e["id"]))
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_classes
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -2791,5 +2922,248 @@ def test_0027_turns_the_tasks_into_activities_and_back(scratch_url: str) -> None
         studied = {i["id"]: i for i in back["plan_item"] if i["kind"] == "study"}
         assert studied.keys() == {block, locked_block} and studied[locked_block]["locked"]
         assert back["recurrence_series"] == []
+    finally:
+        engine.dispose()
+
+
+def test_0028_turns_the_classes_into_activities_and_back(scratch_url: str) -> None:
+    """0028 only: classes (one with a 500-character UID and a RECURRENCE-ID, one gone from the
+    feed, one with its attendance stated, one answered an exam, one whose title may be an
+    exam), a reminder, a journey, a notification and a pending request on a class; a series
+    with an occurrence cancelled, one moved and one moved but never materialised. Up: one
+    activity per class (same ids) and the references rewritten, the exceptions are rows. Down:
+    the former tables come back (the differences of ``back_classes``)."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0027")
+    engine = create_engine(scratch_url)
+    day = midnight(TODAY + timedelta(days=3))
+    long_uid = "x" * 488 + "@exemple.test"
+    names = ("long", "gone", "stated", "exam", "doubt")
+    ids = {name: uuid.uuid4() for name in names}
+    source, series = uuid.uuid4(), uuid.uuid4()
+    journey, notice, request = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    classes = [  # name, uid, recurrence id, hour, title, deleted
+        ("long", long_uid, "2026-12-01T09:00:00+00:00", 8, "Analyse", False),
+        ("gone", "gone@exemple.test", None, 10, "Chimie", True),
+        ("stated", "stated@exemple.test", None, 12, "Physique", False),
+        ("exam", "exam@exemple.test", None, 14, "Test de labo", False),
+        ("doubt", "doubt@exemple.test", None, 16, "Contrôle", False),
+    ]
+    week = [day + timedelta(days=7 * n, hours=18) for n in range(3)]
+    keys = [w.astimezone(TZ).replace(tzinfo=None).isoformat(timespec="minutes") for w in week]
+    try:
+        with engine.begin() as conn:
+
+            def run(sql: str, **values: Any) -> None:
+                conn.execute(text(sql), values)
+
+            run(
+                "INSERT INTO calendar_source (id, name, created_at) VALUES (:id, 'université', "
+                ":at)",
+                id=source,
+                at=day - timedelta(days=30),
+            )
+            for name, uid, recurrence, hour, title, deleted in classes:
+                start = day + timedelta(hours=hour)
+                run(
+                    "INSERT INTO fixed_event (id, source_id, uid, recurrence_id, start_at, end_at, "
+                    "summary, location, status, first_seen_at, updated_at, deleted_at) VALUES "
+                    "(:id, :source, :uid, :rid, :start, :end, :title, 'Auditoire A.1', "
+                    "'confirmed', :seen, :seen, :deleted)",
+                    id=ids[name],
+                    source=source,
+                    uid=uid,
+                    rid=recurrence,
+                    start=start,
+                    end=start + timedelta(minutes=110, seconds=30),
+                    title=title,
+                    seen=day - timedelta(days=30),
+                    deleted=day - timedelta(days=1) if deleted else None,
+                )
+            run(
+                "INSERT INTO class_attendance (event_id, absent, arrive_at, leave_at) VALUES "
+                "(:id, false, :arrive, :leave)",
+                id=ids["stated"],
+                arrive=day + timedelta(hours=12, minutes=30),
+                leave=day + timedelta(hours=13),
+            )
+            run(
+                "INSERT INTO app_setting (key, value) VALUES ('exam_answers', "
+                "CAST(:value AS jsonb))",
+                value=json.dumps({"value": {"exam@exemple.test": True}}),
+            )
+            run(
+                "INSERT INTO sync_run (id, source_id, started_at, window_start, window_end, "
+                "status, added, removed, changed, restored, skipped) VALUES (:id, :source, "
+                ":at, :at, :at, 'success', 5, 0, 0, 0, '{}'::jsonb)",
+                id=uuid.uuid4(),
+                source=source,
+                at=day - timedelta(days=30),
+            )
+            run(
+                "INSERT INTO reminder (id, message, target_type, target_id, offset_minutes) "
+                "VALUES (:id, 'Calculatrice', 'event', :target, 30)",
+                id=uuid.uuid4(),
+                target=str(ids["long"]),
+            )
+            run(
+                "INSERT INTO plan_item (id, kind, anchor, start_at, end_at, state, journey) "
+                "VALUES (:id, 'travel', :anchor, :start, :start, 'routed', CAST(:journey AS "
+                "jsonb))",
+                id=journey,
+                anchor=f"to:event:{ids['long']}",
+                start=day + timedelta(hours=7),
+                journey=json.dumps({"serves": [f"event:{ids['long']}"], "legs": []}),
+            )
+            run(
+                "INSERT INTO notification (id, kind, title, message, dedupe_key, created_at) "
+                "VALUES (:id, 'plan_issue', 'Tempo', 'lieu inconnu', :key, :at)",
+                id=notice,
+                key=f"issue:unknown_location:{digest(f'event:{ids["doubt"]}')}",
+                at=day - timedelta(days=1),
+            )
+            details = {
+                "user_id": "u",
+                "conversation_id": "c",
+                "steps": [
+                    {
+                        "name": "set_exam",
+                        "arguments": {"event_id": f"event:{ids['doubt']}", "exam": True},
+                        "ids": [],
+                    }
+                ],
+            }
+            run(
+                "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, created_at, "
+                "user_id, conversation_id, expires_at) VALUES (:id, 'plan_changes', 'Examen', "
+                "CAST(:details AS jsonb), 'request', 'pending', :at, 'u', 'c', :expires)",
+                id=request,
+                details=json.dumps(details),
+                at=day - timedelta(days=1),
+                expires=day + timedelta(days=1),
+            )
+            template = {
+                "title": "Chorale",
+                "kind": "personal",
+                "scheduling": "fixed",
+                "duration_minutes": 60,
+                "remote": True,
+            }
+            run(
+                "INSERT INTO recurrence_series (id, rrule, dtstart, timezone, template) VALUES "
+                "(:id, 'FREQ=WEEKLY', :start, 'Europe/Brussels', CAST(:template AS jsonb))",
+                id=series,
+                start=week[0],
+                template=json.dumps(template),
+            )
+            for n, (start, status) in enumerate(((week[0], "cancelled"), (week[1], "active"))):
+                moved = start + timedelta(hours=n)  # the second one moved an hour later
+                run(
+                    "INSERT INTO activity (id, kind, title, duration_minutes, earliest_start_at, "
+                    "latest_end_at, status, source, scheduling, remote, series_id, "
+                    "occurrence_key, user_modified) VALUES (:id, 'personal', 'Chorale', 60, "
+                    ":start, :end, :status, 'series', 'fixed', true, :series, :key, :changed)",
+                    id=uuid.uuid4(),
+                    start=moved,
+                    end=moved + timedelta(hours=1),
+                    status=status,
+                    series=series,
+                    key=keys[n],
+                    changed=n == 1,
+                )
+            exceptions = [  # key, cancelled, overrides
+                (keys[0], True, {}),
+                (keys[1], False, {"start": (week[1] + timedelta(hours=1)).isoformat()}),
+                (keys[2], False, {"start": (week[2] + timedelta(hours=2)).isoformat()}),
+            ]
+            for key, cancelled, overrides in exceptions:
+                run(
+                    "INSERT INTO recurrence_exception (id, series_id, occurrence_key, cancelled, "
+                    "overrides) VALUES (:id, :series, :key, :cancelled, CAST(:overrides AS "
+                    "jsonb))",
+                    id=uuid.uuid4(),
+                    series=series,
+                    key=key,
+                    cancelled=cancelled,
+                    overrides=json.dumps(overrides),
+                )
+        loaded = snapshot(engine)
+        command.upgrade(config, "0028")
+        up = snapshot(engine)
+        acts = {a["id"]: a for a in up["activity"]}
+        long = acts[ids["long"]]
+        assert long["source_ref"] == f"université|{long_uid}|2026-12-01T09:00:00+00:00"
+        assert (long["kind"], long["scheduling"], long["duration_minutes"]) == (
+            "personal",
+            "fixed",
+            111,
+        )
+        assert long["location"] == "Auditoire A.1" and long["late_allowed"] is True
+        assert acts[ids["gone"]]["status"] == "cancelled"
+        assert (acts[ids["exam"]]["late_allowed"], acts[ids["exam"]]["user_modified"]) == (
+            False,
+            True,
+        )
+        assert acts[ids["doubt"]]["late_allowed"] is None
+        assert [r["activity_id"] for r in up["class_attendance"]] == [ids["stated"]]
+        assert "exam_answers" not in {r["key"] for r in up["app_setting"]}
+        assert [r["source"] for r in up["sync_run"]] == ["université"]
+        (reminder,) = up["reminder"]
+        assert (reminder["target_type"], reminder["target_id"]) == ("activity", str(ids["long"]))
+        (item,) = up["plan_item"]
+        assert item["anchor"] == f"to:activity:{ids['long']}"
+        assert item["journey"]["serves"] == [f"activity:{ids['long']}"]
+        (note,) = up["notification"]
+        assert note["dedupe_key"] == f"issue:unknown_location:{digest(f'activity:{ids["doubt"]}')}"
+        (step,) = up["proposal"][0]["details"]["steps"]
+        assert step["arguments"] == {"activity_id": f"activity:{ids['doubt']}", "exam": True}
+        occurrences = sorted(
+            (a for a in up["activity"] if a["series_id"] == series),
+            key=lambda a: a["occurrence_key"],
+        )
+        assert [(a["status"], a["user_modified"]) for a in occurrences] == [
+            ("cancelled", False),
+            ("active", True),
+            ("active", True),
+        ]
+        assert occurrences[2]["earliest_start_at"] == week[2] + timedelta(hours=2)
+        assert occurrences[2]["latest_end_at"] == week[2] + timedelta(hours=3)
+        command.downgrade(config, "0027")
+        back = snapshot(engine)
+        expected = {
+            "calendar_source": [
+                {
+                    "id": uuid.uuid5(uuid.NAMESPACE_URL, "tempo:calendar_source:université"),
+                    "name": "université",
+                    "created_at": AnyInstant(),
+                }
+            ],
+            "fixed_event": [
+                {
+                    **e,
+                    "source_id": uuid.uuid5(uuid.NAMESPACE_URL, "tempo:calendar_source:université"),
+                    "updated_at": AnyInstant(),
+                    "deleted_at": None if e["deleted_at"] is None else AnyInstant(),
+                }
+                for e in loaded["fixed_event"]
+            ],
+        }
+        for table, rows in expected.items():
+            assert back[table] == rows, table
+        for table in ("class_attendance", "reminder", "plan_item", "notification", "proposal"):
+            assert back[table] == loaded[table], table
+        assert {r["key"]: r["value"] for r in back["app_setting"]} == {
+            r["key"]: r["value"] for r in loaded["app_setting"]
+        }
+        assert [r["source_id"] for r in back["sync_run"]] == [
+            uuid.uuid5(uuid.NAMESPACE_URL, "tempo:calendar_source:université")
+        ]
+        assert sorted(
+            (e["occurrence_key"], e["cancelled"], e["overrides"])
+            for e in back["recurrence_exception"]
+        ) == sorted(exceptions)
+        assert {a["id"] for a in back["activity"]} == {
+            a["id"] for a in up["activity"] if a["source"] != "ical"
+        }
     finally:
         engine.dispose()

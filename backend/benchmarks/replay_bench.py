@@ -53,9 +53,9 @@ from sqlalchemy.orm import Session
 from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SEARCH_SPAN, SESSION_MINUTES
 from tempo.db.migrations import upgrade_to_head
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
     ConditionRow,
-    FixedEventRow,
     PhonePositionRow,
     PlaceRow,
     PlanItemRow,
@@ -63,12 +63,12 @@ from tempo.db.models import (
     TemporaryAccessRow,
 )
 from tempo.db.store import access_routing, set_setting
-from tempo.domain.models import EventStatus, Range
+from tempo.domain.models import FixedEvent, Range
 from tempo.domain.ops import daylight, set_conditions
 from tempo.planning import engine, planner, service
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
-from tempo.sync.ics_repository import get_or_create_source
+from tempo.sync.ics_repository import class_row
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
@@ -436,21 +436,9 @@ def seed(session: Session, number: int, tolerance: int) -> None:
 
 
 def add_class(session: Session, title: str, start: datetime, end: datetime, where: str) -> None:
-    """A class of the university calendar (one iCal occurrence)."""
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid=f"class-{uuid.uuid4().hex}",
-            start_at=start,
-            end_at=end,
-            location=where,
-            summary=title,
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    """A class of the university calendar (one iCal occurrence, as the sync writes it)."""
+    event = FixedEvent(f"class-{uuid.uuid4().hex}", start, end, title, where)
+    session.add(class_row("université", event, NOW))
 
 
 def planned_locations(session: Session, now: datetime) -> datetime:
@@ -494,9 +482,11 @@ def transfers(strict: bool) -> Callable[[Session, datetime], datetime]:
 def unknown_place(session: Session, now: datetime) -> datetime:
     """The first class of Tuesday 8/12 in a room no place or alias resolves."""
     first = session.scalars(
-        select(FixedEventRow)
-        .where(FixedEventRow.start_at >= at(date(2026, 12, 8), 0))
-        .order_by(FixedEventRow.start_at)
+        select(ActivityRow)
+        .where(
+            ActivityRow.source == ICAL, ActivityRow.earliest_start_at >= at(date(2026, 12, 8), 0)
+        )
+        .order_by(ActivityRow.earliest_start_at)
     ).first()
     assert first is not None  # noqa: S101 - every seed has classes on Tuesday
     first.location = "Salle polyvalente B"
@@ -507,9 +497,12 @@ def phone_position(session: Session, now: datetime) -> datetime:
     """A fresh phone position 80 m from Place Flagey, 90 minutes before Monday's first class
     (within the departure look-ahead): the first journey leaves from it."""
     first = session.scalars(
-        select(FixedEventRow.start_at)
-        .where(FixedEventRow.start_at < at(MONDAY + timedelta(days=1), 0))
-        .order_by(FixedEventRow.start_at)
+        select(ActivityRow.earliest_start_at)
+        .where(
+            ActivityRow.source == ICAL,
+            ActivityRow.earliest_start_at < at(MONDAY + timedelta(days=1), 0),
+        )
+        .order_by(ActivityRow.earliest_start_at)
     ).first()
     assert first is not None  # noqa: S101 - every seed has classes on Monday
     planned = max(now, first - timedelta(minutes=90))
@@ -545,9 +538,6 @@ def temporary_access(session: Session, now: datetime) -> str:
 
 def _fixed(session: Session) -> list[Interval]:
     return [
-        Interval(row.start_at, row.end_at)
-        for row in session.scalars(select(FixedEventRow).where(FixedEventRow.deleted_at.is_(None)))
-    ] + [
         Interval(row.earliest_start_at, row.latest_end_at or row.earliest_start_at)
         for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling == "fixed"))
     ]

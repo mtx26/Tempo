@@ -400,7 +400,18 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    tâches, les séances d'étude et les activités de séance (avec l'identifiant de leur séance) ;
    les occurrences des objectifs et les conditions des tâches sont perdues. Une demande
    conversationnelle en attente qui contient `create_task`, `update_task` ou `list_tasks`
-   échoue proprement au rejeu (« opération inconnue »).
+   échoue proprement au rejeu (« opération inconnue »). La montée vers 0028 fait de chaque
+   cours iCal (`fixed_event`) l'activité fixe du même identifiant (source `ical`, lieu en
+   texte, annulée s'il avait disparu du flux, « retard toléré » tiré de la réponse
+   `exam_answers` ou du titre) ; la présence déclarée, les synchronisations (nom du flux), les
+   rappels, ancres de trajets, résumés de calcul, propositions et clés de notification
+   suivent (`event:<id>` devient `activity:<id>`, l'argument `event_id` de `set_exam` et
+   `set_class_attendance` devient `activity_id`) ; une exception d'occurrence de série devient
+   l'état de la ligne de l'occurrence (créée si elle n'était pas matérialisée). Les tables
+   `fixed_event`, `calendar_source`, `recurrence_exception` et le réglage `exam_answers`
+   disparaissent. La descente les reconstruit (flux réidentifié par son nom, statut
+   `confirmed`, instants `updated_at` et `deleted_at` de la descente, seule l'heure déplacée
+   d'une occurrence dans ses `overrides`).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

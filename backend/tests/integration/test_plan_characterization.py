@@ -29,18 +29,15 @@ from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
-    FixedEventRow,
     NotificationRow,
     PhonePositionRow,
     PlaceRow,
     ProposalRow,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import reset, study_hours, study_task
+from tests.integration.conftest import add_class, reset, study_hours, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
@@ -152,20 +149,13 @@ def bare_week(
     )
     set_setting(session, "horizon_days", 4)
     study_hours(session)
-    session.add(
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="class",
-            start_at=at(9, class_at[0]),
-            end_at=at(9, class_at[0]) + timedelta(minutes=minutes)
-            if minutes
-            else at(9, class_at[1]),
-            summary="Analyse",
-            location="Campus",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
+    add_class(
+        session,
+        "class",
+        at(9, class_at[0]),
+        at(9, class_at[0]) + timedelta(minutes=minutes) if minutes else at(9, class_at[1]),
+        "Analyse",
+        "Campus",
     )
     session.flush()
 
@@ -275,19 +265,8 @@ def test_a_recalculation_reopens_nothing_and_keeps_identifiers(session: Session)
     reopened) and keeps the identifiers of the items it leaves unchanged (since step 6e the
     former planner is gone: both calculations are the planner's)."""
     seed(session)
-    session.add(  # a class in a room no place resolves: a point raised to keep
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="room",
-            start_at=at(10, 14),
-            end_at=at(10, 15),
-            summary="Labo",
-            location="Salle polyvalente B",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    # a class in a room no place resolves: a point raised to keep
+    add_class(session, "room", at(10, 14), at(10, 15), "Labo", "Salle polyvalente B")
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="former")
     before = {shape([i])[0]: i["id"] for i in schedule(session)}
@@ -321,18 +300,7 @@ def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> 
         deadline="2026-12-27",
     )
     for day in range(14, 28):  # a full timetable after the horizon (all but the night)
-        session.add(
-            FixedEventRow(
-                source_id=get_or_create_source(session, "université").id,
-                uid=f"busy-{day}",
-                start_at=at(day, 6),
-                end_at=at(day, 22),
-                summary="Stage",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
+        add_class(session, f"busy-{day}", at(day, 6), at(day, 22), "Stage", None)
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     alerts = [
@@ -577,19 +545,8 @@ def test_a_session_displaced_today_is_placed_again_without_a_proposal(session: S
     block = min(study_rows(session, first), key=lambda b: b.start_at)
     assert block.start_at.astimezone(TZ).date() == today.date()
     start, end = block.start_at, block.end_at
-    session.add(  # a new class lands on today's session
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="late-class",
-            start_at=start,
-            end_at=end,
-            summary="Séminaire",
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=today,
-            updated_at=today,
-        )
-    )
+    # a new class lands on today's session
+    add_class(session, "late-class", start, end, "Séminaire", "Auditoire A.1")
     session.flush()
     later = today + timedelta(minutes=5)
     replan(session, FakeRouting(), later, TZ, reason="class added")
@@ -632,18 +589,13 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
     ok(session, "set_lock", target_id=training["activity_id"], locked=True)
-    session.add(
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="clash",
-            start_at=local(training["start"]) - timedelta(minutes=15),
-            end_at=local(training["end"]) + timedelta(minutes=15),
-            summary="TP",
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
+    add_class(
+        session,
+        "clash",
+        local(training["start"]) - timedelta(minutes=15),
+        local(training["end"]) + timedelta(minutes=15),
+        "TP",
+        "Auditoire A.1",
     )
     session.flush()
     replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="clash")

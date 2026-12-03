@@ -27,7 +27,6 @@ from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
-    FixedEventRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
@@ -39,7 +38,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version, set_setting
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.worker.jobs import fetch_ics
-from tests.integration.conftest import reset, study_hours
+from tests.integration.conftest import class_rows, one_class, reset, study_hours
 from tests.integration.test_planning_service import TZ
 from tests.test_engine import FakeRouting
 
@@ -245,9 +244,11 @@ def test_worker_week_of_autonomous_operation(
             == 1
         )
 
-        moved = s.scalars(select(FixedEventRow).where(FixedEventRow.uid == "class-4@u")).one()
-        assert moved.start_at.astimezone(TZ).hour == 14
-        classes = [(e.start_at, e.end_at) for e in s.scalars(select(FixedEventRow))]
+        moved = one_class(s, "class-4@u")
+        assert moved.earliest_start_at.astimezone(TZ).hour == 14
+        classes = [
+            (e.earliest_start_at, e.latest_end_at or e.earliest_start_at) for e in class_rows(s)
+        ]
         for block in s.scalars(
             select(PlanItemRow)
             .where(PlanItemRow.kind == "session")

@@ -12,7 +12,6 @@ from sqlalchemy import (
     ColumnElement,
     Date,
     DateTime,
-    Enum,
     ForeignKey,
     Index,
     Integer,
@@ -26,7 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, QueryableAttribute, mapped_column, relationship
 
-from tempo.domain.models import EventStatus
+from tempo.domain.models import class_late_allowed
 from tempo.transport.places import Coordinates
 
 NAMING = {
@@ -45,10 +44,6 @@ class Base(DeclarativeBase):
     type_annotation_map: ClassVar[dict[Any, Any]] = {datetime: Timestamp, dict[str, Any]: JSONB}
 
 
-def _enum(enum_cls: type[EventStatus], name: str) -> Enum:
-    return Enum(enum_cls, name=name, values_callable=lambda e: [m.value for m in e])
-
-
 def column_length(attribute: QueryableAttribute[Any]) -> int:
     """Length of a ``String(n)`` column: the bound of every text written to it."""
     column_type = attribute.type
@@ -57,66 +52,13 @@ def column_length(attribute: QueryableAttribute[Any]) -> int:
     return column_type.length
 
 
-class CalendarSource(Base):
-    """A configured iCal feed. The feed URL is configuration/secret, never stored here."""
-
-    __tablename__ = "calendar_source"
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(100), unique=True)
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-
-
-class FixedEventRow(Base):
-    __tablename__ = "fixed_event"
-    __table_args__ = (
-        UniqueConstraint(
-            "source_id",
-            "uid",
-            "recurrence_id",
-            name="occurrence",
-            postgresql_nulls_not_distinct=True,
-        ),
-        CheckConstraint("end_at > start_at", name="positive_duration"),
-        Index("ix_fixed_event_active_start", "start_at", postgresql_where="deleted_at IS NULL"),
-    )
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("calendar_source.id"))
-    uid: Mapped[str] = mapped_column(String(512))
-    recurrence_id: Mapped[str | None] = mapped_column(String(64))
-    start_at: Mapped[datetime]
-    end_at: Mapped[datetime]
-    summary: Mapped[str] = mapped_column(Text)
-    location: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[EventStatus] = mapped_column(_enum(EventStatus, "event_status"))
-    first_seen_at: Mapped[datetime]
-    updated_at: Mapped[datetime]
-    deleted_at: Mapped[datetime | None]
-    """Set when the occurrence disappears from the source; rows are kept for history."""
-
-    source: Mapped[CalendarSource] = relationship()
-
-
-class ClassAttendanceRow(Base):
-    """Attendance stated for one class occurrence (``set_class_attendance``): absent, or the
-    stated arrival and departure inside the class. No row: the whole class is attended. A row
-    stays while its class is soft-deleted (it may come back) and goes with the class row."""
-
-    __tablename__ = "class_attendance"
-    __table_args__ = (
-        CheckConstraint("absent = (arrive_at IS NULL AND leave_at IS NULL)", name="shape"),
-    )
-    event_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("fixed_event.id", ondelete="CASCADE"), primary_key=True
-    )
-    absent: Mapped[bool]
-    arrive_at: Mapped[datetime | None]
-    leave_at: Mapped[datetime | None]
-
-
 class SyncRun(Base):
+    """One synchronisation of an iCal feed (``sync.ics_repository``) and its counts."""
+
     __tablename__ = "sync_run"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("calendar_source.id"))
+    source: Mapped[str] = mapped_column(String(100))
+    """The name of the feed (``université``); its URL is a secret, never stored."""
     started_at: Mapped[datetime]
     window_start: Mapped[datetime]
     window_end: Mapped[datetime]
@@ -340,21 +282,46 @@ class TravelProfileRow(Base):
     computed_at: Mapped[datetime]
 
 
+class ClassAttendanceRow(Base):
+    """Attendance stated for one class occurrence (``set_class_attendance``): absent, or the
+    stated arrival and departure inside the class. No row: the whole class is attended. A row
+    stays while its class is cancelled (it may come back) and goes with the class."""
+
+    __tablename__ = "class_attendance"
+    __table_args__ = (
+        CheckConstraint("absent = (arrive_at IS NULL AND leave_at IS NULL)", name="shape"),
+    )
+    activity_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("activity.id", ondelete="CASCADE"), primary_key=True
+    )
+    absent: Mapped[bool]
+    arrive_at: Mapped[datetime | None]
+    leave_at: Mapped[datetime | None]
+
+
 def _default_scheduling(context: Any) -> str:
     return "fixed" if context.get_current_parameters().get("kind") == "race" else "flexible"
 
 
-def _default_late_allowed(context: Any) -> bool:
-    return bool(context.get_current_parameters().get("kind") != "race")
+def _default_late_allowed(context: Any) -> bool | None:
+    """Yes, never for a race; a class: from its title (None when it may be an exam: an
+    explicit None is the default too, so this is how a class gets it)."""
+    values = context.get_current_parameters()
+    if values.get("source") == ICAL:
+        return class_late_allowed(values.get("title") or "")
+    return bool(values.get("kind") != "race")
 
 
+ICAL = "ical"
+"""The source of the university classes (``activity.source``)."""
 SHOWN = ("planned", "done", "partial", "missed")
 """States of a session that is part of the plan (a cancelled one is not)."""
 
 
 class ActivityRow(Base):
     """An activity, the one kind of data the planner places (ARCHITECTURE.md §5): study work,
-    a task, a training, a race or a personal event, by category (``kind``).
+    a task, a training, a race or a personal event, by category (``kind``); a university class
+    is a fixed personal one of the source ``ical`` (``ICAL``).
 
     Category, scheduling mode and lock are independent. Fixed activities occupy
     ``earliest_start_at`` .. ``latest_end_at``; flexible ones are placed in that window, in
@@ -404,10 +371,17 @@ class ActivityRow(Base):
     place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
-    source_ref: Mapped[str | None] = mapped_column(String(300))
+    source_ref: Mapped[str | None] = mapped_column(String(700))
+    """Its identity in its source: a class, ``<feed>|<UID>|<RECURRENCE-ID>``
+    (``sync.ics_repository.occurrence_ref``)."""
+    location: Mapped[str | None] = mapped_column(Text)
+    """Where it takes place as its source writes it (a class: the iCal LOCATION), resolved to
+    a place by the aliases when read (``PlaceDirectory.resolve``); else ``place_id``."""
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     user_modified: Mapped[bool] = mapped_column(default=False, server_default="false")
-    """Edited by the user: a re-sent coach plan never overwrites it silently."""
+    """Edited by the user: a re-sent coach plan never overwrites it silently, a change of its
+    whole series leaves it as it is (an occurrence changed alone), a class keeps the user's
+    answer about an exam (``late_allowed``)."""
     scheduling: Mapped[str] = mapped_column(
         String(10), default=_default_scheduling, server_default="flexible"
     )
@@ -425,15 +399,22 @@ class ActivityRow(Base):
     indoor: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Trainings: the daylight conditions are only for outdoor ones (default,
     ``domain.ops.daylight``)."""
-    late_allowed: Mapped[bool] = mapped_column(default=_default_late_allowed, server_default="true")
+    late_allowed: Mapped[bool | None] = mapped_column(
+        default=_default_late_allowed, server_default="true"
+    )
     """Lateness tolerated (« retard toléré »): with a fixed time or locked, its journeys may
     arrive up to ``class_tolerance_minutes`` late or leave that early when that gives a better
-    journey. Yes by default, never by default for a race."""
+    journey. Yes by default, never by default for a race; a class: not for an exam, None while
+    its title leaves a doubt (the user is asked; none tolerated meanwhile)."""
     sessions: Mapped[list[PlanItemRow]] = relationship(
         cascade="all, delete-orphan", lazy="selectin", order_by=PlanItemRow.start_at
     )
     """Where the plan placed it (``plan_item``), written by the publication, ``place`` and
     the reports."""
+    attendance: Mapped[ClassAttendanceRow | None] = relationship(
+        cascade="all, delete-orphan", lazy="selectin"
+    )
+    """The attendance stated for a class (``set_class_attendance``); None: attended as it is."""
 
     @classmethod
     def ends_after(cls, instant: datetime) -> ColumnElement[bool]:
@@ -457,6 +438,18 @@ class ActivityRow(Base):
             return self.earliest_start_at
         shown = self.shown
         return shown[0].start_at if shown else None
+
+    def attended(self) -> tuple[datetime, datetime] | None:
+        """The time of a fixed activity as the user attends it: None when absent, else the
+        stated arrival and departure, or its own times."""
+        stated = self.attendance
+        if stated is not None and stated.absent:
+            return None
+        assert self.latest_end_at is not None  # noqa: S101 - a fixed activity has its end
+        return (
+            (stated.arrive_at if stated else None) or self.earliest_start_at,
+            (stated.leave_at if stated else None) or self.latest_end_at,
+        )
 
     @property
     def locked(self) -> bool:
@@ -484,7 +477,9 @@ class ActivityRow(Base):
 
 
 class RecurrenceSeriesRow(Base):
-    """RRULE series of personal activities; occurrences are materialised on a bounded horizon."""
+    """RRULE series of personal activities; occurrences are materialised on a bounded horizon,
+    each once (``activity.series_id`` and ``occurrence_key``): an occurrence cancelled or
+    changed alone is its own row (``status``, its fields, ``user_modified``)."""
 
     __tablename__ = "recurrence_series"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -497,18 +492,6 @@ class RecurrenceSeriesRow(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     ended_at: Mapped[datetime | None]
     """Set when the whole series is cancelled (rows kept for history)."""
-
-
-class RecurrenceExceptionRow(Base):
-    __tablename__ = "recurrence_exception"
-    __table_args__ = (UniqueConstraint("series_id", "occurrence_key", name="exception_occurrence"),)
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    series_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("recurrence_series.id", ondelete="CASCADE")
-    )
-    occurrence_key: Mapped[str] = mapped_column(String(40))
-    cancelled: Mapped[bool] = mapped_column(default=False, server_default="false")
-    overrides: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
 class ConditionRow(Base):
@@ -554,14 +537,15 @@ class ConditionRow(Base):
 
 
 class ReminderRow(Base):
-    """User reminder: at a fixed time, or ``offset_minutes`` before an activity/event start.
+    """User reminder: at a fixed time, or ``offset_minutes`` before an activity's start (a
+    class too).
 
     Relative reminders follow their target: the due time is recomputed from the target's
     current start at each check, so a moved activity never leaves a stale reminder."""
 
     __tablename__ = "reminder"
     __table_args__ = (
-        CheckConstraint("target_type IN ('time', 'activity', 'event')", name="target_type"),
+        CheckConstraint("target_type IN ('time', 'activity')", name="target_type"),
         CheckConstraint("status IN ('active', 'cancelled', 'done')", name="status"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

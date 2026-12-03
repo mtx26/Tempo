@@ -12,13 +12,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine, insert, text
+from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
 from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES
 from tempo.db.migrations import alembic_config, upgrade_to_head
-from tempo.db.models import ActivityRow, Base, ConditionRow
+from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
+from tempo.domain.models import FixedEvent
+from tempo.sync.ics_repository import class_row
 from tempo.timeutil import end_of_day
 
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
@@ -115,3 +117,43 @@ def study_task(
         status="active" if minutes else "to_confirm",
         **values,
     )
+
+
+def add_class(
+    session: Session,
+    uid: str,
+    start: datetime,
+    end: datetime,
+    title: str = "Analyse",
+    location: str | None = "Auditoire A.1",
+    *,
+    feed: str = "université",
+) -> ActivityRow:
+    """A class of the university calendar as the sync writes it (one iCal occurrence)."""
+    row = class_row(feed, FixedEvent(uid, start, end, title, location), start)
+    session.add(row)
+    return row
+
+
+def class_rows(
+    session: Session, feed: str | None = None, uid: str | None = None
+) -> list[ActivityRow]:
+    """The classes stored (activities of the source ``ical``), of one feed or one UID, by
+    start."""
+    query = select(ActivityRow).where(ActivityRow.source == ICAL)
+    if feed is not None:
+        query = query.where(ActivityRow.source_ref.startswith(f"{feed}|"))
+    if uid is not None:
+        query = query.where(ActivityRow.source_ref.contains(f"|{uid}|"))
+    return list(session.scalars(query.order_by(ActivityRow.earliest_start_at)))
+
+
+def class_ids(session: Session) -> dict[str, str]:
+    """The classes stored, by UID: their reference (``activity:<id>``)."""
+    return {(r.source_ref or "").split("|")[1]: f"activity:{r.id}" for r in class_rows(session)}
+
+
+def one_class(session: Session, uid: str) -> ActivityRow:
+    """The one class stored of this UID."""
+    (row,) = class_rows(session, uid=uid)
+    return row

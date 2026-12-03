@@ -12,6 +12,7 @@ from tempo.db.store import access_routing
 from tempo.planning.service import build_input, replan
 from tempo.transport.itinerary import TripQuery, find_trips
 from tempo.transport.routing import PlanPage, PlanRequest
+from tests.integration.conftest import add_class
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
 
@@ -292,27 +293,19 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
     """C5: the rest is planned and published; only the unknown place waits (asked)."""
     from sqlalchemy import select
 
-    from tempo.db.models import FixedEventRow, NotificationRow
+    from tempo.db.models import NotificationRow
     from tempo.db.store import active_version
-    from tempo.domain.models import EventStatus
-    from tempo.sync.ics_repository import get_or_create_source
 
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert first.state == "active"
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid="mystery",
-            start_at=NOW + timedelta(days=1, hours=8),
-            end_at=NOW + timedelta(days=1, hours=10),
-            summary="Cours mystère",
-            location="NiInconnu.42",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
+    add_class(
+        session,
+        "mystery",
+        NOW + timedelta(days=1, hours=8),
+        NOW + timedelta(days=1, hours=10),
+        "Cours mystère",
+        "NiInconnu.42",
     )
     session.flush()
     second = replan(session, FakeRouting(), NOW, TZ, reason="test")

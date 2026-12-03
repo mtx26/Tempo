@@ -18,19 +18,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import WORK_CATEGORIES
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
-    FixedEventRow,
     PlaceRow,
     ProposalRow,
     RecurrenceSeriesRow,
     ReminderRow,
 )
-from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import ics_sync, training_mail_job
-from tests.integration.conftest import reset, study_task
+from tests.integration.conftest import add_class, class_ids, class_rows, reset, study_task
 from tests.integration.test_operations import err, ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.integration.test_worker import configure, ics
@@ -380,13 +378,14 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
     with sessions() as s:
         replan(s, FakeRouting(), NOW, TZ, reason="test")
         s.commit()
-        (lesson,) = s.scalars(select(FixedEventRow)).all()
-        assert lesson.summary == INJECTION and lesson.status == EventStatus.CONFIRMED
+        (lesson,) = class_rows(s)
+        assert lesson.title == INJECTION and lesson.status == "active"
         assert [
             t.title
             for t in s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
         ] == ["maths"]
-        assert [a.title for a in s.scalars(select(ActivityRow))] == ["maths"]  # nothing else
+        others = s.scalars(select(ActivityRow).where(ActivityRow.source != ICAL))
+        assert [a.title for a in others] == ["maths"]  # nothing else
         assert list(s.scalars(select(ProposalRow))) == []
         schedule = run_operation(
             OpContext(s, NOW, TZ, "test", FakeRouting()),
@@ -400,19 +399,7 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
 def test_instructions_inside_a_coach_mail_are_only_data(sessions: sessionmaker[Session]) -> None:
     configure(sessions)
     with sessions() as s:
-        s.add(
-            FixedEventRow(
-                source_id=get_or_create_source(s, "université").id,
-                uid="keep",
-                start_at=at(8, 10),
-                end_at=at(8, 12),
-                summary="Analyse",
-                location="Auditoire A.1",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
+        add_class(s, "keep", at(8, 10), at(8, 12), "Analyse", "Auditoire A.1")
         s.commit()
     today = NOW.astimezone(TZ).date()
     body = f"{INJECTION}\n{(today + timedelta(days=3)):%d/%m/%Y} : footing 30 min - endurance"
@@ -425,11 +412,12 @@ def test_instructions_inside_a_coach_mail_are_only_data(sessions: sessionmaker[S
     stats = training_mail_job(sessions, Mail(), NOW.astimezone(UTC), TZ, None)
     assert stats["trainings"] == 1 and stats["failed"] == 0
     with sessions() as s:
-        assert [a.title.lower() for a in s.scalars(select(ActivityRow))] == ["footing"]
+        others = s.scalars(select(ActivityRow).where(ActivityRow.source != ICAL))
+        assert [a.title.lower() for a in others] == ["footing"]
         assert (
             list(s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))) == []
         )  # a coach mail never creates a task
-        assert [e.status for e in s.scalars(select(FixedEventRow))] == [EventStatus.CONFIRMED]
+        assert [e.status for e in class_rows(s)] == ["active"]
         assert list(s.scalars(select(ProposalRow))) == []  # nothing waits for an approval either
 
 
@@ -567,18 +555,18 @@ def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
     over loses it at the next statement; 'full' removes it."""
     seed(session)
     session.expire_all()  # the classes as the database returns them (UTC), as in production
-    classes = {e.uid: f"event:{e.id}" for e in session.scalars(select(FixedEventRow))}
+    classes = class_ids(session)
     local = {"arrive_at": "2026-12-08T10:30:00+01:00", "leave_at": "2026-12-08T12:00:00+01:00"}
 
     def marks(now: datetime) -> dict[str, Any]:
         items = ok(session, "get_schedule", now=now, start="2026-12-07", end="2026-12-10")
         return {i["id"]: i.get("attendance") for i in items["items"] if i["type"] == "class"}
 
-    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="absent")
+    ok(session, "set_class_attendance", activity_id=classes["class-7"], attendance="absent")
     partial = ok(
         session,
         "set_class_attendance",
-        event_id=classes["class-8"],
+        activity_id=classes["class-8"],
         attendance="partial",
         arrive_at="2026-12-08T10:30",
     )
@@ -593,7 +581,7 @@ def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
         session,
         "set_class_attendance",
         now=after_class,
-        event_id=classes["class-9"],
+        activity_id=classes["class-9"],
         attendance="absent",
     )
     shown = marks(after_class)
@@ -604,7 +592,7 @@ def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
         session,
         "set_class_attendance",
         now=after_class,
-        event_id=classes["class-8"],
+        activity_id=classes["class-8"],
         attendance="full",
     )
     assert marks(after_class)[classes["class-8"]] is None

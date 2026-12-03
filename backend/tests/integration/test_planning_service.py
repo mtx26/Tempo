@@ -13,7 +13,6 @@ from tempo.const import PREFERRED_WEIGHT, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
-    FixedEventRow,
     NotificationRow,
     PlaceAliasRow,
     PlaceRow,
@@ -22,11 +21,9 @@ from tempo.db.models import (
     ScheduleVersion,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
 from tempo.domain.ops import daylight, logged
 from tempo.planning.service import PlanningNotConfiguredError, replan
-from tempo.sync.ics_repository import get_or_create_source
-from tests.integration.conftest import study_hours, study_task
+from tests.integration.conftest import add_class, class_rows, study_hours, study_task
 from tests.test_engine import FakeRouting
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -74,21 +71,8 @@ def seed(session: Session) -> ActivityRow:
     )
     set_setting(session, "horizon_days", 6)
     study_hours(session)
-    source = get_or_create_source(session, "université")
     for d in (7, 8, 9):
-        session.add(
-            FixedEventRow(
-                source_id=source.id,
-                uid=f"class-{d}",
-                start_at=at(d, 10),
-                end_at=at(d, 12),
-                summary="Analyse",
-                location="Auditoire A.1",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
+        add_class(session, f"class-{d}", at(d, 10), at(d, 12), "Analyse", "Auditoire A.1")
     task = study_task("maths", 300, date(2026, 12, 11))
     session.add(task)
     training = ActivityRow(
@@ -192,20 +176,7 @@ def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> N
 
 def test_unknown_location_is_notified_once(session: Session) -> None:
     seed(session)
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid="tp",
-            start_at=at(10, 14),
-            end_at=at(10, 16),
-            summary="TP",
-            location="Salle inconnue",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    add_class(session, "tp", at(10, 14), at(10, 16), "TP", "Salle inconnue")
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="a")
     replan(session, FakeRouting(), NOW, TZ, reason="b")
@@ -215,8 +186,8 @@ def test_unknown_location_is_notified_once(session: Session) -> None:
 
 def test_cancelled_and_deleted_events_do_not_block(session: Session) -> None:
     seed(session)
-    for event in session.scalars(select(FixedEventRow)):
-        event.status = EventStatus.CANCELLED
+    for event in class_rows(session):
+        event.status = "cancelled"
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert version.state == "active"
@@ -312,20 +283,8 @@ def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Se
     big = study_task("mémoire", 9000, date(2026, 12, 20))
     small = study_task("annexe", 20, date(2026, 12, 27))
     session.add_all([near, big, small])
-    source = get_or_create_source(session, "université")
     for day in range(14, 28):  # no study time after the horizon (all but the night)
-        session.add(
-            FixedEventRow(
-                source_id=source.id,
-                uid=f"busy-{day}",
-                start_at=at(day, 6),
-                end_at=at(day, 22),
-                summary="Stage",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
+        add_class(session, f"busy-{day}", at(day, 6), at(day, 22), "Stage", None)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="short")
     short = {near.id, small.id}

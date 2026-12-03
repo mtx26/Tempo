@@ -26,13 +26,12 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, and_, delete, false, not_, select, tuple_
+from sqlalchemy import Text, and_, delete, false, not_, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.db.models import ActivityRow, TravelProfileRow
 from tempo.db.store import (
-    attended_classes,
     declared_stays,
     digest,
     get_setting,
@@ -118,35 +117,36 @@ def context_hash(routing: AccessRouting, query: TripQuery) -> str:
 
 def useful_places(session: Session, days: list[date], tz: ZoneInfo) -> dict[date, list[Place]]:
     """Places used on each day: residences of the day (both on a change day), planned
-    locations, places of the attended classes and of the activities with a journey whose
-    window meets the day (a flexible one may be placed on any day of its window)."""
+    locations, places of the activities with a journey whose window meets the day (a flexible
+    one may be placed on any day of its window; a class attended, at the times stated)."""
     if not days:
         return {}
     directory = place_directory(session)
     alternation = residence_alternation(session, directory, tz)
     stays = declared_stays(session, directory, tz)
     first, last = local_midnight(days[0], tz), end_of_day(days[-1], tz)
-    lessons = [
-        (lesson.start, lesson.end, place)
-        for lesson in attended_classes(session, first, last)
-        if (place := directory.resolve(lesson.location)) is not None
-    ]
     activities = [
-        (row.earliest_start_at, row.latest_end_at or last, place)
+        (*times, place)
         for row in session.scalars(
             select(ActivityRow).where(
                 ActivityRow.status == "active",
                 ActivityRow.duration_minutes.is_not(None),
-                ActivityRow.place_id.is_not(None),
+                or_(ActivityRow.place_id.is_not(None), ActivityRow.location.is_not(None)),
                 ActivityRow.remote.is_(False),
                 ActivityRow.all_day.is_(False),
                 ActivityRow.ends_after(first),
                 ActivityRow.earliest_start_at < last,
             )
         )
-        if (place := directory.get(row.place_id)) is not None
+        if (place := directory.get(row.place_id) or directory.resolve(row.location)) is not None
+        and (
+            times := row.attended()
+            if row.scheduling == "fixed"
+            else (row.earliest_start_at, row.latest_end_at or last)
+        )
+        is not None
     ]
-    located = [(s.start, s.end, s.place) for s in stays] + lessons + activities
+    located = [(s.start, s.end, s.place) for s in stays] + activities
     found: dict[date, list[Place]] = {}
     for day in days:
         start, end = utc(local_midnight(day, tz)), utc(end_of_day(day, tz))

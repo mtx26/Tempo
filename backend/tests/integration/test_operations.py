@@ -21,7 +21,6 @@ from tempo.db.models import (
     PlaceRow,
     PlanItemRow,
     ProposalRow,
-    RecurrenceExceptionRow,
     ReminderRow,
     ScheduleVersion,
     WorkLogRow,
@@ -330,8 +329,8 @@ def test_series_with_exception_following_and_whole_series(session: Session) -> N
     assert all(r.earliest_start_at.astimezone(TZ).hour == 19 for r in rows)
     ok(session, "update_event", activity_id=str(rows[1].id), start="2026-12-15T20:00")
     ok(session, "cancel_event", activity_id=str(rows[2].id))
-    exceptions = list(session.scalars(select(RecurrenceExceptionRow)))
-    assert len(exceptions) == 2
+    # each its own exception: changed alone, cancelled
+    assert (rows[1].user_modified, rows[2].status) == (True, "cancelled")
     # re-expansion never resurrects the cancelled one nor resets the moved one
     expand_all_series(session, NOW)
     session.refresh(rows[1])

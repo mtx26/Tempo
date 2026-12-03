@@ -14,18 +14,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.db.models import (
-    FixedEventRow,
     PlaceAliasRow,
     PlaceRow,
     PlanItemRow,
     PlannedLocationRow,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.motis import MotisClient
-from tests.integration.conftest import reset, study_hours, study_task
+from tests.integration.conftest import add_class, reset, study_hours, study_task
 from tests.integration.test_planning_service import published_trips
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -62,20 +59,9 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     )
     set_setting(session, "horizon_days", 2)
     study_hours(session)
-    source = get_or_create_source(session, "université")
     start = datetime.combine(day, time(10), tzinfo=TZ)
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid="janson",
-            start_at=start,
-            end_at=start + timedelta(hours=2),
-            summary="Analyse",
-            location="ULB - Auditoire Janson",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=now,
-            updated_at=now,
-        )
+    add_class(
+        session, "janson", start, start + timedelta(hours=2), "Analyse", "ULB - Auditoire Janson"
     )
     task = study_task("maths", 180, day + timedelta(days=1))
     session.add(task)

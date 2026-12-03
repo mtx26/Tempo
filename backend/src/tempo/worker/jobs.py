@@ -66,7 +66,6 @@ from tempo.const import (
 from tempo.db.models import (
     ActivityRow,
     ConversationTurnRow,
-    FixedEventRow,
     JobRunRow,
     NotificationRow,
     PlaceRow,
@@ -94,7 +93,7 @@ from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
-from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
+from tempo.sync.ics_repository import apply_ics_sync
 from tempo.sync.training_mail import MailSource, import_messages
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.itinerary import journey_payload, search
@@ -253,8 +252,7 @@ def ics_sync(
         raise JobError(str(exc)) from None
     with sessions() as session:
         lock_replan(session)
-        source = get_or_create_source(session, source_name)
-        run, changes = apply_ics_sync(session, source, imported, window, now=now)
+        run, changes = apply_ics_sync(session, source_name, imported, window, now=now)
         counts = {
             "added": run.added,
             "removed": run.removed,
@@ -313,8 +311,6 @@ def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | No
         return None if after is None else f"« {after['title']} » ajouté : {slot(after)}"
     if after is None:
         return f"« {before['title']} » du {slot(before)} supprimé"
-    if after.get("status") == "cancelled":
-        return f"« {after['title']} » du {slot(before)} annulé"
     return f"« {after['title']} » : {slot(before)} → {slot(after)}"
 
 
@@ -887,18 +883,13 @@ def _reminder_due(
 
 
 def _reminder_target_start(session: Session, row: ReminderRow) -> datetime | None:
-    """Current start of the target; cancels the reminder when its target is gone."""
-    if row.target_type == "activity":
-        act = session.get(ActivityRow, uuid.UUID(row.target_id))
-        if act is None or act.status in ("cancelled", "done", "missed"):
-            row.status = "cancelled"
-            return None
-        return act.start_at
-    event = session.get(FixedEventRow, uuid.UUID(row.target_id))
-    if event is None or event.deleted_at is not None or event.status == "cancelled":
+    """Current start of the target activity (a class too); cancels the reminder when its
+    target is gone."""
+    act = session.get(ActivityRow, uuid.UUID(row.target_id))
+    if act is None or act.status in ("cancelled", "done", "missed"):
         row.status = "cancelled"
         return None
-    return event.start_at
+    return act.start_at
 
 
 def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:

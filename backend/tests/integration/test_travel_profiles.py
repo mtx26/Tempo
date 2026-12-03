@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.const import PREFERRED_WEIGHT, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
-    FixedEventRow,
     JobRunRow,
     PlaceAliasRow,
     PlaceRow,
@@ -26,16 +25,14 @@ from tempo.db.models import (
     TravelProfileRow,
 )
 from tempo.db.store import access_routing, job_statuses, set_setting
-from tempo.domain.models import EventStatus
 from tempo.planning.profiles import reader
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.motis import MotisClient, ServedTimetable
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.worker import __main__ as worker
 from tempo.worker import jobs
 from tempo.worker.jobs import PROFILES_JOB, run_job, travel_profile_job, travel_profiles_due
-from tests.integration.conftest import reset
+from tests.integration.conftest import add_class, reset
 from tests.test_itinerary import condition, conditions
 from tests.test_travel_profile import Network
 
@@ -86,21 +83,8 @@ def configure(sessions: sessionmaker[Session]) -> None:
         )
         s.flush()
         s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
-        source = get_or_create_source(s, "université")
         for day, start in ((7, 10), (9, 14)):
-            s.add(
-                FixedEventRow(
-                    source_id=source.id,
-                    uid=f"c{day}",
-                    start_at=at(day, start),
-                    end_at=at(day, start + 2),
-                    summary="Analyse",
-                    location="Auditoire A.1",
-                    status=EventStatus.CONFIRMED,
-                    first_seen_at=NOW,
-                    updated_at=NOW,
-                )
-            )
+            add_class(s, f"c{day}", at(day, start), at(day, start + 2), "Analyse", "Auditoire A.1")
         s.add_all(
             [
                 ActivityRow(

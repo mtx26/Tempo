@@ -87,8 +87,6 @@ EXAM_DOUBT_WORDS = frozenset(
     }
 )
 """Words that may mean an examination: the user is asked; meanwhile no lateness tolerated."""
-EXAM_SETTING = "exam_answers"
-"""The user's answers per iCal series (UID): examination or not."""
 
 # --- planner (CP-SAT) ---------------------------------------------------------------------------
 

@@ -8,7 +8,6 @@ All datetimes must be timezone-aware to keep scheduling DST-safe.
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from enum import StrEnum
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
@@ -18,9 +17,10 @@ from tempo.const import EXAM_DOUBT_WORDS, EXAM_WORDS
 from tempo.timeutil import Interval, end_of_day, local_midnight, utc
 
 
-def exam_status(title: str) -> bool | None:
-    """True: an examination; False: not one; None: uncertain (to ask). From the title,
-    accents and case ignored (``EXAM_WORDS``, ``EXAM_DOUBT_WORDS``)."""
+def class_late_allowed(title: str) -> bool | None:
+    """The « retard toléré » of a class from its title, accents and case ignored: never for an
+    examination (``EXAM_WORDS``), unknown when it may be one (``EXAM_DOUBT_WORDS``: None, the
+    user is asked), else yes."""
     import unicodedata
 
     plain = unicodedata.normalize("NFKD", title.casefold())
@@ -28,14 +28,8 @@ def exam_status(title: str) -> bool | None:
         "".join(c if c.isalnum() else " " for c in plain if not unicodedata.combining(c)).split()
     )
     if EXAM_WORDS & words:
-        return True
-    return None if EXAM_DOUBT_WORDS & words else False
-
-
-class EventStatus(StrEnum):
-    CONFIRMED = "confirmed"
-    TENTATIVE = "tentative"
-    CANCELLED = "cancelled"
+        return False
+    return None if EXAM_DOUBT_WORDS & words else True
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +42,6 @@ class FixedEvent:
     summary: str
     location: str | None = None
     recurrence_id: str | None = None
-    status: EventStatus = EventStatus.CONFIRMED
 
     def __post_init__(self) -> None:
         utc(self.start, "start")

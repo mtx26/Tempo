@@ -16,12 +16,10 @@ from sqlalchemy.orm import Session
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.const import WORK_CATEGORIES
-from tempo.db.models import ActivityRow, FixedEventRow, PlanItemRow
-from tempo.domain.models import EventStatus
+from tempo.db.models import ActivityRow, PlanItemRow
 from tempo.domain.ops import logged
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
-from tests.integration.conftest import reset
+from tests.integration.conftest import add_class, reset
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -93,21 +91,8 @@ def add_maths(api: TestClient, minutes: int) -> None:
 
 def seed_events(engine: Engine) -> None:
     with Session(engine) as s:
-        source = get_or_create_source(s, "université")
         for d in (7, 8):
-            s.add(
-                FixedEventRow(
-                    source_id=source.id,
-                    uid=f"c{d}",
-                    start_at=at(d, 10),
-                    end_at=at(d, 12),
-                    summary="Analyse",
-                    location="auditoire  a.1",
-                    status=EventStatus.CONFIRMED,
-                    first_seen_at=NOW,
-                    updated_at=NOW,
-                )
-            )
+            add_class(s, f"c{d}", at(d, 10), at(d, 12), "Analyse", "auditoire  a.1")
         s.commit()
 
 
@@ -267,20 +252,7 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:
     configure(api)
     with Session(engine) as s:
-        source = get_or_create_source(s, "université")
-        s.add(
-            FixedEventRow(
-                source_id=source.id,
-                uid="x",
-                start_at=at(9, 14),
-                end_at=at(9, 16),
-                summary="TP",
-                location="Salle inconnue",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
+        add_class(s, "x", at(9, 14), at(9, 16), "TP", "Salle inconnue")
         s.commit()
     run_replan(engine)
     notes = done(api, "list_notifications")["notifications"]

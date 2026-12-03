@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, NamedTuple
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, and_, case, or_, select, update
@@ -30,11 +30,10 @@ from tempo.const import (
     SWITCHES_SETTING,
 )
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
     AuditEntry,
-    ClassAttendanceRow,
     ConditionRow,
-    FixedEventRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
@@ -48,7 +47,7 @@ from tempo.db.models import (
     TemporaryAccessRow,
     column_length,
 )
-from tempo.domain.models import EventStatus, Range
+from tempo.domain.models import Range
 from tempo.timeutil import utc
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import Criteria, TripCondition, TripConditions
@@ -390,49 +389,21 @@ def declared_stays(session: Session, directory: PlaceDirectory, tz: ZoneInfo) ->
     ]
 
 
-class AttendedClass(NamedTuple):
-    ref: str
-    title: str
-    start: datetime
-    end: datetime
-    location: str | None
-    uid: str
-    exact: bool
-    """Attendance stated: these times are the user's own (no lateness tolerated)."""
-
-
-def classes(
+def attended(
     session: Session, start: datetime, end: datetime
-) -> list[tuple[FixedEventRow, ClassAttendanceRow | None]]:
-    """University events in ``[start, end)``, each with the attendance stated for it."""
-    found = session.execute(
-        select(FixedEventRow, ClassAttendanceRow)
-        .outerjoin(ClassAttendanceRow, ClassAttendanceRow.event_id == FixedEventRow.id)
-        .where(
-            FixedEventRow.deleted_at.is_(None),
-            FixedEventRow.status != EventStatus.CANCELLED,
-            FixedEventRow.end_at > start,
-            FixedEventRow.start_at < end,
+) -> list[tuple[ActivityRow, datetime, datetime]]:
+    """The active fixed activities (classes included) overlapping ``[start, end)``, at the
+    times the user attends them (``ActivityRow.attended``): a class declared absent is left
+    out."""
+    rows = session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.status == "active",
+            ActivityRow.scheduling == "fixed",
+            ActivityRow.latest_end_at > start,
+            ActivityRow.earliest_start_at < end,
         )
     )
-    return [(event, stated) for event, stated in found]
-
-
-def attended_classes(session: Session, start: datetime, end: datetime) -> list[AttendedClass]:
-    """University events in ``[start, end)`` with the declared attendance applied."""
-    return [
-        AttendedClass(
-            f"event:{event.id}",
-            event.summary,
-            (stated and stated.arrive_at) or event.start_at,
-            (stated and stated.leave_at) or event.end_at,
-            event.location,
-            event.uid,
-            stated is not None,
-        )
-        for event, stated in classes(session, start, end)
-        if stated is None or not stated.absent
-    ]
+    return [(row, *times) for row in rows if (times := row.attended()) is not None]
 
 
 def residence_alternation(
@@ -457,10 +428,11 @@ def residence_alternation(
     moment = now or datetime.now(UTC)
     switches: dict[date, datetime] = {}
     if alternation.switch_at is None:  # after the last attended class of each change day
-        for lesson in attended_classes(
+        for lesson, _, end in attended(
             session, moment - timedelta(days=alternation.period_days), moment + MAX_SCHEDULE_SPAN
         ):
-            end = lesson.end
+            if lesson.source != ICAL:
+                continue
             day = end.astimezone(tz).date()
             if (day - alternation.first_day).days % alternation.period_days == 0:
                 switches[day] = max(switches.get(day, end), end, key=lambda x: x.timestamp())
