@@ -2179,14 +2179,115 @@ def test_0024_drops_the_training_preferences(scratch_url: str) -> None:
         engine.dispose()
 
 
+def test_0025_widens_the_conditions_with_the_extra_time_to_come_and_reduces_the_night(
+    scratch_url: str,
+) -> None:
+    """0025 only, dated from today (the fixture's extra time and temporary hours are past): an
+    extra study time to come widens the study condition and reduces the night that day, the
+    temporary activity hours give the night of their days; a past extra time is ignored. The
+    downgrade gives the window and the extra time to come back; the night cut by dated ranges
+    gives no activity hours back (lost, documented)."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0024")
+    engine = create_engine(scratch_url)
+    day = TODAY + timedelta(days=3)
+    past = TODAY - timedelta(days=5)
+    temporary = {
+        "key": "activity_hours",
+        "value": {"start": "08:00", "end": "20:30"},
+        "start": midnight(day + timedelta(days=1)).isoformat(),
+        "end": midnight(day + timedelta(days=3)).isoformat(),
+    }
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO availability_window (id, weekday, start_minute, end_minute) "
+                    "VALUES (:id, :weekday, 540, 720)"
+                ),
+                {"id": uuid.uuid4(), "weekday": day.weekday()},
+            )
+            for when in (day, past):
+                conn.execute(
+                    text(
+                        "INSERT INTO availability_exception (id, day, start_minute, end_minute, "
+                        "available, kind) VALUES (:id, :day, 1260, 1380, true, 'study')"
+                    ),
+                    {"id": uuid.uuid4(), "day": when},
+                )
+            for key, value in (
+                ("activity_hours", {"start": "07:00", "end": "21:30"}),
+                ("temporary_preferences", [temporary]),
+            ):
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"
+                    ),
+                    {"key": key, "value": json.dumps({"value": value})},
+                )
+        command.upgrade(config, "0025")
+        migrated = snapshot(engine)
+        (study,) = [c for c in migrated["slot"] if c["category"] == "study"]
+        dated = {"from": day.isoformat(), "to": day.isoformat()}
+        assert (study["wanted"], study["weight"]) == (True, 15_000)
+        assert study["ranges"] == [
+            {"days": [day.weekday()], "start": "09:00", "end": "12:00"},
+            {**dated, "start": "21:00", "end": "23:00"},
+        ]
+        (night,) = [c for c in migrated["slot"] if c["note"] == "Nuit"]
+        before = {"to": (day - timedelta(days=1)).isoformat()}
+        hours = {
+            "from": (day + timedelta(days=1)).isoformat(),
+            "to": (day + timedelta(days=2)).isoformat(),
+        }
+        after = {"from": (day + timedelta(days=3)).isoformat()}
+        assert (night["wanted"], night["weight"]) == (False, None)
+        assert night["ranges"] == [
+            {"end": "07:00", **before},
+            {"start": "21:30", **before},
+            {"end": "07:00", **dated},
+            {"start": "23:00", **dated},
+            {"end": "08:00", **hours},
+            {"start": "20:30", **hours},
+            {"end": "07:00", **after},
+            {"start": "21:30", **after},
+        ]
+        assert {r["key"]: r["value"] for r in migrated["app_setting"]} == {
+            "temporary_preferences": {"value": []}
+        }
+        command.downgrade(config, "0024")
+        back = snapshot(engine)
+        assert [
+            (w["weekday"], w["start_minute"], w["end_minute"]) for w in back["availability_window"]
+        ] == [(day.weekday(), 540, 720)]
+        assert [
+            (e["day"], e["start_minute"], e["end_minute"], e["available"], e["kind"])
+            for e in back["availability_exception"]
+        ] == [(day, 1260, 1380, True, "study")]
+        assert "activity_hours" not in {r["key"] for r in back["app_setting"]}
+    finally:
+        engine.dispose()
+
+
+LEGACY_WEEK = TODAY + timedelta(days=14 - TODAY.weekday())
+"""The Monday of the week after next: the period of the temporary preference of the tests of
+0026, always to come (0026 ignores a temporary preference entirely past)."""
+BEFORE, DURING = LEGACY_WEEK - timedelta(days=6), LEGACY_WEEK + timedelta(days=1)
+"""A Tuesday before that period, and the Tuesday of it."""
+
+
+def midnight(day: date) -> datetime:
+    return datetime.combine(day, datetime.min.time(), tzinfo=TZ)
+
+
 LEGACY_JOURNEYS = {
-    "bus12": _ride(8, 7, 10, ("BUS", "12", "Kot", "Gare", 30)),
-    "edge_in": _ride(8, 7, 15, ("BUS", "12", "Kot", "Gare", 30)),
-    "edge_out": _ride(8, 7, 16, ("BUS", "12", "Kot", "Gare", 30)),
-    "train": _ride(8, 7, 0, *TRAIN),
-    "late12": _ride(8, 23, 55, ("BUS", "12", "Kot", "Gare", 25)),
-    "bus12_later": _ride(15, 7, 10, ("BUS", "12", "Kot", "Gare", 30)),
-    "train_later": _ride(15, 7, 0, *TRAIN),
+    "bus12": _ride(BEFORE, 7, 10, ("BUS", "12", "Kot", "Gare", 30)),
+    "edge_in": _ride(BEFORE, 7, 15, ("BUS", "12", "Kot", "Gare", 30)),
+    "edge_out": _ride(BEFORE, 7, 16, ("BUS", "12", "Kot", "Gare", 30)),
+    "train": _ride(BEFORE, 7, 0, *TRAIN),
+    "late12": _ride(BEFORE, 23, 55, ("BUS", "12", "Kot", "Gare", 25)),
+    "bus12_later": _ride(DURING, 7, 10, ("BUS", "12", "Kot", "Gare", 30)),
+    "train_later": _ride(DURING, 7, 0, *TRAIN),
 }
 LEGACY_PERMANENT = {
     "bus": {"line": "12", "strict": False},
@@ -2203,10 +2304,17 @@ LEGACY_TEMPORARY = {
         "direct": None,
         "soir": {"mode": "RAIL", "strict": True},
     },
-    "start": "2026-12-14T00:00:00+01:00",
-    "end": "2026-12-21T00:00:00+01:00",
+    "start": midnight(LEGACY_WEEK).isoformat(),
+    "end": midnight(LEGACY_WEEK + timedelta(days=7)).isoformat(),
 }
 """A temporary preference: replaces « bus » by name, disables « direct », adds « soir »."""
+LEGACY_PAST = {
+    "key": "transport_preferences",
+    "value": {"bus": None, "ancien": {"line": "9", "strict": True}},
+    "start": midnight(TODAY - timedelta(days=20)).isoformat(),
+    "end": midnight(TODAY - timedelta(days=13)).isoformat(),
+}
+"""A temporary preference entirely past: ignored by 0026, as the former code ignored it."""
 LEGACY_SCORES = {
     ("kot", "campus"): {
         "bus12": (0, 2),
@@ -2238,8 +2346,10 @@ def test_0026_turns_the_transport_preferences_into_trip_conditions(
 ) -> None:
     """0026 only: permanent and temporary preferences become trip conditions that score every
     journey as the former preferences did (``LEGACY_SCORES``, a soft one missed now costs
-    15 000); a preference whose place no place has, never applied, is dropped and logged. The
-    downgrade gives the former settings back; a condition they cannot hold is lost, logged."""
+    15 000); a preference whose place no place has, never applied, is dropped and logged; a
+    temporary preference entirely past is ignored (it neither cuts nor adds anything). The
+    downgrade gives the former settings back, without the past one; a condition they cannot
+    hold is lost, logged."""
     config = alembic_config(scratch_url)
     command.upgrade(config, "0025")
     engine = create_engine(scratch_url)
@@ -2256,7 +2366,7 @@ def test_0026_turns_the_transport_preferences_into_trip_conditions(
                 )
             for key, value in (
                 ("transport_preferences", {**LEGACY_PERMANENT, "ailleurs": nowhere}),
-                ("temporary_preferences", [LEGACY_TEMPORARY]),
+                ("temporary_preferences", [LEGACY_PAST, LEGACY_TEMPORARY]),
             ):
                 conn.execute(
                     text(
@@ -2274,8 +2384,9 @@ def test_0026_turns_the_transport_preferences_into_trip_conditions(
             for c in migrated["slot"]
             if c["trips"]
         )
-        cut = [{"to": "2026-12-14T00:00"}, {"from": "2026-12-21T00:00"}]
-        week = [{"from": "2026-12-14T00:00", "to": "2026-12-21T00:00"}]
+        first, last = LEGACY_WEEK.isoformat(), (LEGACY_WEEK + timedelta(days=7)).isoformat()
+        cut = [{"to": f"{first}T00:00"}, {"from": f"{last}T00:00"}]
+        week = [{"from": f"{first}T00:00", "to": f"{last}T00:00"}]
         windows = [{"start": "23:50", "end": "24:00"}, {"start": "00:00", "end": "00:20"}]
         assert found == sorted(
             (note, weight, json.dumps(criteria, sort_keys=True), ranges)

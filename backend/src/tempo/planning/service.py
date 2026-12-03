@@ -694,6 +694,7 @@ def _write_journey(row: PlanItemRow, block: TravelBlock, version: ScheduleVersio
         "origin_name": block.origin.name,
         "destination_name": block.destination.name,
         "returning": block.returning,
+        "serves": list(block.serves),
         "event_title": block.event_title,
         "event_start": None if block.event_start is None else block.event_start.isoformat(),
         "event_end": None if block.event_end is None else block.event_end.isoformat(),

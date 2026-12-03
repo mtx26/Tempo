@@ -298,3 +298,20 @@ def test_a_class_made_unreachable_by_a_strict_condition_is_reported_naming_it() 
     assert "condition de trajet stricte « jamais ligne 12 » (never-12)" in issue.text
     plain = day_travel(events, Menu(ride(at(6), 25, "12")), buffer=BUFFER, trips=conditions(never))
     assert "condition" not in plain.issues[0].text  # leaves before the previous event ends
+
+
+def test_a_way_back_made_impossible_by_a_strict_condition_is_reported_naming_it() -> None:
+    """The same for the way back: no return home but the 12, « jamais la ligne 12 » (strict):
+    ``no_return`` names the condition."""
+    never = replace(condition({"line": "12"}, wanted=False, weight=None), id="never-12")
+    plan = day_travel(
+        [located(CAMPUS, at(5), at(6))],
+        Menu(ride(at(6, 30), 25, "12")),
+        buffer=BUFFER,
+        end_place=POOL,
+        return_by=at(9),
+        trips=conditions(never),
+    )
+    (issue,) = plan.issues
+    assert issue.code == "no_return"
+    assert "condition de trajet stricte « jamais ligne 12 » (never-12)" in issue.text

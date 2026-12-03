@@ -124,21 +124,17 @@ class Criteria(BaseModel):
         return leg.is_transit and any(b.start <= local <= b.end for b in self.boarding)
 
     def describe(self) -> str:
-        parts = [
-            *([f"ligne {self.line}"] if self.line else []),
-            *([self.mode] if self.mode else []),
-            *([f"arrêt {self.stop}"] if self.stop else []),
-            *([f"étape {self.via}"] if self.via else []),
-            *(
-                [f"{self.max_transfers} correspondance(s) au plus"]
-                if self.max_transfers is not None
-                else []
-            ),
+        parts = (
+            self.line and f"ligne {self.line}",
+            self.mode,
+            self.stop and f"arrêt {self.stop}",
+            self.via and f"étape {self.via}",
+            self.max_transfers is not None and f"{self.max_transfers} correspondance(s) au plus",
             *(f"embarquement {b.start}-{b.end}" for b in self.boarding or ()),
-            *([f"départ dès {self.leave_after}"] if self.leave_after else []),
-            *([f"arrivée avant {self.arrive_by}"] if self.arrive_by else []),
-        ]
-        return ", ".join(parts)
+            self.leave_after and f"départ dès {self.leave_after}",
+            self.arrive_by and f"arrivée avant {self.arrive_by}",
+        )
+        return ", ".join(p for p in parts if p)
 
 
 type Scorer = Callable[[Journey], tuple[int, int]]
@@ -186,11 +182,16 @@ class TripConditions:
 
     conditions: tuple[TripCondition, ...] = ()
     timezone: ZoneInfo = field(default_factory=lambda: ZoneInfo("UTC"))
+    own: frozenset[str] = field(init=False, default=frozenset())
+    """The refs of the activities whose journeys have conditions of their own."""
+
+    def __post_init__(self) -> None:
+        refs = frozenset(f"activity:{c.activity}" for c in self.conditions if c.activity)
+        object.__setattr__(self, "own", refs)
 
     def scope(self, serves: Iterable[str]) -> tuple[str, ...]:
         """The refs among ``serves`` whose journeys have conditions of their own."""
-        own = {f"activity:{c.activity}" for c in self.conditions if c.activity is not None}
-        return tuple(sorted(own.intersection(serves)))
+        return tuple(sorted(self.own.intersection(serves)))
 
     def of(
         self, origin: str | None, destination: str | None, serves: Iterable[str] = ()

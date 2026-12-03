@@ -377,8 +377,9 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    temporaires, réglages `transport_preferences` et `temporary_preferences`) des conditions
    de trajet de la même table (son nom en note, une heure d'embarquement devenant la fenêtre
    ±15 min, un lieu par son identifiant ; une préférence temporaire qui en remplaçait ou
-   désactivait une autre découpe les plages de celle-ci) ; une préférence dont aucun lieu ne
-   porte le nom, jamais appliquée, est abandonnée et consignée dans le journal. La descente
+   désactivait une autre découpe les plages de celle-ci ; une temporaire entièrement passée
+   est ignorée) ; une préférence dont aucun lieu ne porte le nom, jamais appliquée, est
+   abandonnée et consignée dans le journal. La descente
    rétablit les deux réglages pour les conditions qu'ils peuvent contenir ; les autres
    (évitées, d'une activité, jours de semaine, étape, heures de départ ou d'arrivée) sont
    perdues et consignées. Une demande conversationnelle encore en attente qui contient

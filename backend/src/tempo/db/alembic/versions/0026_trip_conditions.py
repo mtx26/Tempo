@@ -13,8 +13,11 @@ Upgrade (local wall clock, timezone ``TEMPO_TIMEZONE``, Europe/Brussels by defau
   a preference whose place no place has was never applied: dropped, logged;
 - a temporary preference is the same condition over the period ``{from, to}`` (local instants,
   ``to`` excluded); one that replaced a preference of the same name, or disabled it (None),
-  cuts the period out of that preference's ranges (``{to: start}``, ``{from: end}``): what it
-  replaced no longer applies then;
+  cuts the period out of that preference's ranges (``{to: start}``, ``{from: end}``, the same
+  instants: no overlap): what it replaced no longer applies then. Limit case lost: a temporary
+  preference of the same name limited to a place, or to a place no place has, now cuts the
+  permanent one on every route. A temporary preference entirely past (its end before the
+  migration) is ignored, as the former code ignored it;
 - both settings are deleted (``temporary_preferences`` held only transport preferences).
 
 Downgrade (what the former settings can hold; the rest is lost, logged): every wanted trip
@@ -146,9 +149,12 @@ def upgrade() -> None:
     for name, rule in (_setting(conn, "transport_preferences") or {}).items():
         if rule is not None:
             add(name, rule, (None, None))
+    now = datetime.now(tz)
     for item in _setting(conn, "temporary_preferences") or []:
         if item.get("key") != "transport_preferences":
             continue
+        if datetime.fromisoformat(item["end"]) <= now:
+            continue  # entirely past: the former code ignored it
         start, end = _local(item["start"], tz), _local(item["end"], tz)
         for name, rule in item["value"].items():
             for row in named.get(name, []):

@@ -82,10 +82,10 @@ def times(journey: Journey | None) -> tuple[datetime, datetime] | None:
 def test_the_tables_choose_as_the_routing_does(
     preference: object, access: bool, kept: bool
 ) -> None:
-    """Every 5 minutes of the day, the latest departure arriving by then and the earliest
-    arrival leaving from then (within 3 h) are those ``TravelProfile`` reads (``reserve``,
-    ``trips``): same acceptance, same ranking, access regimes and walks included, also from a
-    stored profile (its payload decoded)."""
+    """Every 5 minutes of the day, the latest departure arriving by then (also not before a
+    given departure) and the earliest arrival leaving from then (within 3 h) are those
+    ``TravelProfile`` reads (``reserve``, ``trips``): same acceptance, same ranking, access
+    regimes and walks included, also from a stored profile (its payload decoded)."""
     accesses = (
         [Access(PROFILE_HOME, STOP, timedelta(minutes=10), profile_at(9), profile_at(15))]
         if access
@@ -106,6 +106,20 @@ def test_the_tables_choose_as_the_routing_does(
         reserve = profile.reserve(instant, preference)  # type: ignore[arg-type]
         expected = None if reserve is None else (utc(reserve.departure), utc(reserve.arrival))
         assert times(_best([table.latest(instant)])) == expected, instant
+        # Not before a departure: from the later of it and the journey limit.
+        not_before = instant - timedelta(minutes=50)
+        latest = profile.trips(
+            TripQuery(
+                profile.origin,
+                profile.destination,
+                depart_after=max(not_before, instant - profile.max_journey),
+                arrive_before=instant,
+                objective=Objective.LATEST_DEPARTURE,
+                preference=preference,  # type: ignore[arg-type]
+            )
+        ).best
+        expected = None if latest is None else (utc(latest.departure), utc(latest.arrival))
+        assert times(_best([table.latest(instant, not_before)])) == expected, instant
         until = instant + timedelta(hours=3)
         best = profile.trips(
             TripQuery(
@@ -541,3 +555,20 @@ def test_one_score_of_the_trip_conditions_per_route_for_the_model_and_the_public
     )
     assert outcome.status is OutcomeStatus.COMPLETE and outcome.travel
     assert built and len(built) == len(set(built))
+
+
+def test_a_direct_way_follows_the_trip_conditions_of_the_activity_it_leaves() -> None:
+    """From the club to the friend's: « jamais en bus » for the journeys of « Visite » leaves
+    no way from it (every journey is a bus), while « Natation », at the same place, without
+    conditions of its own, takes the way shared by the activities without any, as its own."""
+    visit = ActivityRequest("v", "Visite", timedelta(minutes=60), at(8, 9), at(8, 18), place=CLUB)
+    swim = ActivityRequest("s", "Natation", timedelta(minutes=60), at(8, 9), at(8, 18), place=CLUB)
+    dinner = ActivityRequest("d", "Dîner", timedelta(minutes=60), at(8, 9), at(8, 20), place=FRIEND)
+    never = condition({"mode": "BUS"}, wanted=False, weight=None, activity="v")
+    inputs = data(activities=[visit, swim, dinner], trips=conditions(never))
+    legs = planner._Legs(inputs, planner.Tables(inputs, FakeRouting()))
+    network = planner._circuit(inputs, legs, [], list(inputs.activities)).network
+    shared = network.link(1, 2, at(8, 15))
+    assert shared is not None and shared.blocks
+    assert {b.serves for b in shared.blocks} == {("activity:s", "activity:d")}
+    assert network.link(0, 2, at(8, 15)) is None

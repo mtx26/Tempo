@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from multiprocessing.synchronize import Event as ProcessEvent
 from threading import Event
 from time import monotonic
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2
@@ -673,6 +674,63 @@ def test_the_departure_check_applies_the_trip_conditions(sessions: sessionmaker[
         s.add(ConditionRow(wanted=False, trips=True, criteria={"mode": "BUS"}, ranges=[]))
         s.commit()
     assert departure_job(sessions, FakeRouting(), now, TZ) == "impossible"
+
+
+@pytest.mark.parametrize("scope", ["reached", "left", "origin", "other"])
+def test_the_departure_check_applies_the_conditions_of_the_planned_journey(
+    sessions: sessionmaker[Session], scope: str
+) -> None:
+    """The check applies to the planned journey (campus -> club, directly from one activity to
+    the next) the conditions the model applied: those of both activities it serves and of its
+    planned origin, whatever the phone position (here at home): « jamais en bus » then leaves
+    no journey. Another activity's condition leaves it unchanged."""
+    configure(sessions)
+    day = datetime(2026, 12, 7, tzinfo=TZ)
+    with sessions() as s:
+        s.add(PlaceRow(id="club", name="Club", latitude=50.70, longitude=4.60))
+        s.flush()
+        rows = [
+            ActivityRow(
+                kind="personal",
+                title=title,
+                scheduling="fixed",
+                duration_minutes=30,
+                earliest_start_at=start,
+                latest_end_at=start + timedelta(minutes=30),
+                place_id=place,
+            )
+            for title, place, start in (
+                ("Réunion", "campus", day.replace(hour=8)),
+                ("Visite", "club", day.replace(hour=10)),
+                ("Plus tard", "club", day.replace(hour=10) + timedelta(days=2)),
+            )
+        ]
+        s.add_all(rows)
+        s.commit()
+        meeting, visit, later = (row.id for row in rows)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = day.replace(hour=9, minute=19)  # campus -> club planned 09:20 -> 09:50
+    owners: dict[str, Any] = {"reached": visit, "left": meeting, "other": later}
+    scoped = (
+        {"criteria": {"mode": "BUS", "from_place": "campus"}}
+        if scope == "origin"
+        else {"activity_id": owners[scope], "criteria": {"mode": "BUS"}}
+    )
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.add(ConditionRow(wanted=False, trips=True, ranges=[], **scoped))
+        s.commit()
+    status = departure_job(sessions, FakeRouting(), now, TZ)
+    assert (status == "impossible") is (scope != "other"), status
 
 
 def test_phone_away_from_the_planned_origin_requests_a_replan(

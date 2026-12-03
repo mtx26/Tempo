@@ -920,8 +920,9 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   (somme) classent les trajets restants avant l'objectif. Un seul score par trajet
   (`TripConditions.scorer`), le même pour le modèle, la publication (`class_trip`), la
   recherche de la conversation (`search_journey` : tous les trajets, et ceux de l'activité
-  d'où il part ou où il arrive) et l'avis de départ (tous les trajets, et ceux de l'activité
-  atteinte, depuis la position : les conditions d'un lieu de départ ne s'y appliquent pas).
+  d'où il part ou où il arrive) et l'avis de départ (celles que le modèle a appliquées au
+  trajet prévu : tous les trajets, les activités qu'il dessert, son lieu de départ prévu,
+  quelle que soit la position du téléphone).
 - MOTIS national (29/11/2026, De Lijn compris) : import 2 min 47 s sous la limite de 6 Go,
   graphe 2,2 Go, serveur 0,95 Go.
 
@@ -4049,8 +4050,9 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   solution, 0 activité non placée ; minutes d'étude non planifiées 120 contre 75
   (`fenetres-larges` s2 120 contre 45, `lieux` s5-k8 0 contre 30) ; temps moyen du
   planificateur 23,3 s contre 22,0 s, optimum prouvé 12 fois contre 13. Le repli du glouton
-  ne joue pas sur ce banc (une seule condition voulue d'étude : `_cheap` n'est pas vide) et le
-  modèle construit est le même ; `fenetres-larges` s2 rejoué trois fois donne 45, 90 et 0 min
+  ne joue pas sur ce banc (une seule condition voulue d'étude : `_cheap` n'est pas vide) ; le
+  modèle construit diffère peu (lever du soleil non arrondi, début de repli sans coût d'une
+  activité sans candidat) ; `fenetres-larges` s2 rejoué trois fois donne 45, 90 et 0 min
   non planifiées avec T1, 0, 0 et 0 avec les retouches, dont un rejeu qui laisse une activité
   non placée (solution non prouvée à 30 s) : variabilité de cette famille, la plus grande.
 
@@ -4095,15 +4097,15 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   datée.
 - Avis de départ (`check_departure`, `preference`) : conditions de tous les trajets et de
   l'événement atteint (ancre `to:`), depuis la position (pas un lieu : une condition limitée à
-  un lieu de départ ne s'y applique pas). Avant : aucune préférence n'y était appliquée.
+  un lieu de départ ne s'y applique pas). Avant : aucune préférence n'y était appliquée
+  (étendu par les retouches de la revue, ci-dessous).
 - Migration 0026 (montée et descente détaillées dans son en-tête et le README) : chaque
   préférence devient une condition voulue (stricte, sinon poids 15 000), son nom en note, une
   heure t la fenêtre [t − 15, t + 15] (deux autour de minuit), un lieu par nom son identifiant
   (un nom porté par plusieurs lieux : une condition par lieu) ; une préférence sans lieu de ce
   nom, jamais appliquée, est abandonnée et consignée (journal) ; une temporaire est datée, et
   celle qui remplaçait ou désactivait une préférence du même nom découpe ses plages
-  (`{to: début}`, `{from: fin}`). Les préférences temporaires expirées sont migrées telles
-  quelles (plages passées, sans effet).
+  (`{to: début}`, `{from: fin}`, instants locaux : sans recouvrement).
 - Tests : la table du comportement d'avant (`LEGACY_SCORES` : stricte qui filtre, souple qui
   classe, temporaire qui remplace par nom, `None` qui désactive, ±15 min autour de minuit,
   portée par lieu), mesurée sur l'ancien code, est reproduite après la migration 0026 par les
@@ -4116,9 +4118,10 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   `test_planner_replan_characterization` (deux cas évités ajoutés), `test_operations`,
   `test_travel_profiles`, `test_input_bounds`, deux caractérisations du catalogue (champs
   `trips`/`criteria`, libellé), le banc de rejeu (`transfers` écrit une condition). Défaut
-  trouvé en relisant : `domain.ops.set_conditions` (heure souhaitée d'`update_event`, lumière
-  du jour, coach) remplaçait aussi les conditions de trajet de l'activité ; il ne touche plus
-  que ses conditions d'horaire (test). Suite backend : 1045 réussis, 28 ignorés.
+  trouvé en relisant : `domain.ops.set_conditions` (lumière du jour, coach) remplaçait aussi
+  les conditions de trajet de l'activité ; il ne touche plus que ses conditions d'horaire
+  (test ; filtre retiré par la revue, ces deux sources n'écrivant jamais de condition de
+  trajet). Suite backend : 1045 réussis, 28 ignorés.
 - Banc réduit (30 s, graines 0-2, 27 calculs) contre D1b : 0 invalide, 0 sans solution, 0
   activité non placée ; minutes d'étude non planifiées 75 contre 75 (`lieux` s5-k8 30 contre
   0, `fenetres-larges` s0 0 contre 30) ; temps moyen du planificateur 22,0 s contre 22,3 s,
@@ -4136,6 +4139,33 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   temporaire, une constante, deux classes et un mécanisme de préférences temporaires en
   moins ; trois classes (`Criteria`, `TripCondition`, `TripConditions`) et une fonction de
   lecture en plus.
+
+### Refonte U, étape T1 : retouches de la revue (03/12/2026)
+
+- Consigne de Lia : pour remplacer une condition pendant une période, ses plages se découpent
+  sans recouvrement (un `to` en date est le dernier jour inclus : `{to: veille du début}`,
+  `{from: lendemain de la fin}` ; avec des instants locaux, ceux de la datée). La migration
+  0026 découpe déjà en instants locaux, sans recouvrement.
+- Migration 0026 (integ non déployée, modifiée) : une préférence temporaire entièrement
+  passée est ignorée, comme 0025 ignore le passé (décision de l'agent principal). Cas limite
+  perdu, documenté dans son en-tête : une temporaire de même nom limitée à un lieu (ou à un
+  lieu introuvable) découpe désormais la permanente sur toutes les routes.
+- Avis de départ (décision de l'agent principal) : il applique au trajet prévu les mêmes
+  conditions que le modèle, celles des événements qu'il dessert (trajet direct entre deux
+  activités : les deux) et celles de son lieu de départ prévu, quelle que soit la position du
+  téléphone (pas de calcul de distance). Le trajet publié garde ce qu'il dessert (`serves`
+  dans `plan_item.journey`). Un trajet direct entre deux activités respecte les conditions des
+  deux (comportement gardé).
+- `domain.ops.set_conditions` n'a plus de filtre `trips` (seules les sources `coach` et
+  `daylight` l'appellent). `TripConditions.own` calcule une fois les activités qui ont des
+  conditions de trajet propres ; ce que dessert un aller se construit à un seul endroit
+  (`planner._toward`) ; `Criteria.describe` simplifiée.
+- Tests : 0025 synthétique daté par rapport au jour courant (temps en plus et heures
+  temporaires à venir, ignorés s'ils sont passés ; montée et descente) ; 0026 daté par
+  rapport au jour courant, temporaire expirée ignorée ; `_Network.link` avec les conditions
+  propres de l'activité quittée ; alerte `no_return` qui nomme la condition ; avis de départ
+  avec les conditions de l'activité atteinte, de l'activité quittée et du lieu de départ ;
+  `not_before` dans l'oracle des tables.
 
 ## 13. Décisions techniques conservées
 

@@ -77,7 +77,9 @@ plages from/to) ; ils expirent seuls sans toucher au permanent.
 - Préférence de transport : une condition comme les autres (set_condition trips=true, \
 criteria), pour tous les trajets ou ceux d'une activité ; ses plages disent quand elle \
 s'applique. Pour la remplacer pendant une période, découpe les plages de la permanente autour \
-de la période ({to: début}, {from: fin}) et crée la condition datée. Une demande \
+de la période sans recouvrement (un `to` en date est le dernier jour inclus : avec des dates, \
+{to: veille du début} et {from: lendemain de la fin} ; avec des instants locaux, {to: début} \
+et {from: fin}, les instants de la datée) et crée la condition datée. Une demande \
 d'itinéraire pour un seul déplacement utilise search_journey.
 - Horaires : une seule sorte de règle, la condition (get_rules, set_condition, \
 delete_condition), voulue ou évitée, stricte ou préférée (poids), pour tout, une catégorie ou \

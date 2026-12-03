@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -494,11 +494,12 @@ def test_door_to_door_limit_counts_a_personal_access_even_if_the_provider_ignore
 
 
 def _ride(
-    day: int, hour: int, minute: int, *legs: tuple[str, str | None, str, str, int]
+    day: int | date, hour: int, minute: int, *legs: tuple[str, str | None, str, str, int]
 ) -> Journey:
-    """A journey on ``day`` of December 2026 leaving at ``hour:minute``: legs (mode, line,
-    from, to, minutes), the RAIL legs passing « Halte »."""
-    cursor = start = datetime(2026, 12, day, hour, minute, tzinfo=TZ)
+    """A journey on ``day`` (of December 2026 for a number) leaving at ``hour:minute``: legs
+    (mode, line, from, to, minutes), the RAIL legs passing « Halte »."""
+    when = date(2026, 12, day) if isinstance(day, int) else day
+    cursor = start = datetime.combine(when, time(hour, minute), tzinfo=TZ)
     built = []
     for mode, line, origin, destination, minutes in legs:
         end = cursor + timedelta(minutes=minutes)

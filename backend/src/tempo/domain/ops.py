@@ -601,15 +601,14 @@ def set_conditions(
     wanted: bool,
     conditions: Sequence[tuple[int | None, list[Range]]],
 ) -> None:
-    """Replace the wanted (or avoided) schedule conditions of ``source`` on this activity by
-    ``conditions`` (weight, None: strict; ranges); the other conditions, those of its journeys
-    included, stay."""
+    """Replace the wanted (or avoided) conditions of ``source`` (the coach, the daylight:
+    never a condition of the journeys) on this activity by ``conditions`` (weight, None:
+    strict; ranges); the other conditions stay."""
     session.execute(
         delete(ConditionRow).where(
             ConditionRow.activity_id == activity_id,
             ConditionRow.source == source,
             ConditionRow.wanted.is_(wanted),
-            ConditionRow.trips.is_(False),
         )
     )
     session.add_all(

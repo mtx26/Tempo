@@ -585,7 +585,7 @@ class _Trip:
     origin: str
     """Place id the journey leaves from (``gps``: the phone position at planning time)."""
     serves: tuple[str, ...]
-    """The event it reaches (``to:<ref>`` anchor): its trip conditions apply."""
+    """The events it leaves and reaches (a direct journey between two activities: both)."""
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
@@ -616,9 +616,7 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             trip.get("event_title") or trip["destination_name"],
             datetime.fromisoformat(trip.get("event_start") or trip["end"]),
             trip["origin"],
-            (row.anchor.removeprefix("to:"),)
-            if row.anchor and row.anchor.startswith("to:")
-            else (),
+            tuple(trip.get("serves", ())),
         )
     return None
 
@@ -653,9 +651,11 @@ def departure_job(
             now=now,
             buffer=buffer,
             planned_departure=trip.departure,
-            # From the phone position (not a place): the conditions of every journey and of the
-            # event it reaches.
-            preference=trip_conditions(session, tz).scorer(None, trip.destination.id, trip.serves),
+            # The conditions the model applied to the planned journey (its planned origin, the
+            # events it serves), whatever the phone position.
+            preference=trip_conditions(session, tz).scorer(
+                trip.origin, trip.destination.id, trip.serves
+            ),
         )
         state = {
             "status": advice.status.value,

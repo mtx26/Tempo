@@ -460,6 +460,11 @@ def _serves(event: LocatedEvent) -> tuple[str, ...]:
     return (event.ref,) if event.ref else ()
 
 
+def _toward(after: str, target: LocatedEvent) -> tuple[str, ...]:
+    """What the journey to ``target`` serves, leaving the event ``after`` (its ref, or "")."""
+    return tuple(r for r in (after, target.ref) if r)
+
+
 def _best(found: Iterable[Ranked | None]) -> Journey | None:
     """The best-ranked of the journeys found in each table."""
     ranked = [r for r in found if r is not None]
@@ -510,7 +515,7 @@ class _Legs:
         buffer = self.data.buffer if buffer is None else buffer
         max_journey = self.data.max_journey if max_journey is None else max_journey
         deadline = target.start - buffer
-        serves = tuple(r for r in (after, target.ref) if r)
+        serves = _toward(after, target)
 
         def block(
             start: datetime, end: datetime, status: TravelStatus, journey: Journey | None = None
@@ -604,7 +609,7 @@ class _Legs:
             assert target.place is not None  # noqa: S101 - filtered above
             after = "" if before is None else before.ref
             not_before = earliest_departure if before is None else before.end
-            serves = tuple(r for r in (after, target.ref) if r)
+            serves = _toward(after, target)
             way = f"to:{target.ref}" if target.ref else anchor
             block = self._taken((False, way, serves, origin.id, target.place.id))
             if block is None:
