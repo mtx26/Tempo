@@ -1039,61 +1039,6 @@ def test_two_activities_of_one_gap_follow_each_other_through_a_planned_location(
     assert trips(outcome, 9) == [("friend", "club"), ("club", "friend"), ("friend", "home")]
 
 
-def test_an_activity_after_a_commitment_of_unknown_place_has_no_journey_to_it() -> None:
-    """After a meeting of unknown place the next activity is placed, reached without a
-    journey (« point de départ inconnu »), once the uncertain period after the meeting is
-    over; the meeting is asked (refonte E step 6, regression P3)."""
-    meeting = Commitment(
-        "meet-9",
-        "Reunion",
-        at(9, 10),
-        at(9, 12),
-        CommitmentKind.OTHER,
-        None,
-        location_text="Salle X",
-        late_allowed=True,
-    )
-    tennis = ActivityRequest(
-        "c",
-        "Tennis",
-        timedelta(minutes=60),
-        at(9, 15),
-        at(9, 18),
-        place=CLUB,
-        allowed=(Interval(at(9, 15), at(9, 18)),),
-    )
-    outcome = plan(
-        data(commitments=[meeting, lecture(10, 10, 12)], activities=[tennis]), FakeRouting()
-    )
-    check(outcome)
-    assert [(p.demand, p.start) for p in placed(outcome)] == [("c", at(9, 15))]
-    assert outcome.no_journey["activity:c"] == "point de départ inconnu"
-    assert [i.code for i in outcome.issues] == ["unknown_location"]
-    assert trips(outcome, 9) == [] and trips(outcome, 10) == [("club", "campus")]
-
-
-def test_unknown_location_blocks_only_around_it_and_asks() -> None:
-    """C5: plan what is safe, block only the uncertain period, ask the question."""
-    odd = Commitment(
-        "x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99", late_allowed=True
-    )
-    outcome = plan(
-        data(
-            commitments=[odd, lecture(8, 10, 12)],
-            demands=[study("a", "a", 360, at(10, 23, 59))],
-        ),
-        FakeRouting(),
-    )
-    check(outcome)
-    assert outcome.status is OutcomeStatus.PARTIAL
-    assert any("Salle Z.99" in q for q in outcome.questions)
-    assert outcome.result is not None
-    spans = [b.interval for b in blocks(outcome)]
-    assert sum(int(b.duration.total_seconds() // 60) for b in blocks(outcome)) == 360
-    assert not any(b.overlaps(Interval(at(9, 14), at(9, 16))) for b in spans)
-    assert trips(outcome, 8) == [("home", "campus")]
-
-
 def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() -> None:
     """Review F3: a session reachable only from the planned activity before it (5 minutes
     away), not from the class (170 minutes): both stay where they are."""

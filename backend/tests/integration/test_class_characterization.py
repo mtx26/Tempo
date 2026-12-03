@@ -110,14 +110,15 @@ def test_a_class_follows_its_feed_and_keeps_its_identity(
     sessions: sessionmaker[Session],
 ) -> None:
     """Added, unchanged, moved in place, removed (out of the schedule), restored with the same
-    identity; its location shown as written, its place resolved by the aliases."""
+    identity; its location translated by the aliases before it is written (its place, shown
+    by name; none for an unknown room)."""
     configure(sessions)
     counts = ics_sync(sessions, feed(ANALYSE, LABO), NOW, TZ)
     assert counts == {"added": 2, "removed": 0, "changed": 0, "restored": 0}
     with sessions() as s:
         assert shown(s) == [
-            ("Analyse", at(8, 10), at(8, 12), "Auditoire A.1", "campus"),
-            ("Labo", at(9, 14), at(9, 16), "Salle 12", None),
+            ("Analyse", at(8, 10), at(8, 12), "Campus", "campus"),
+            ("Labo", at(9, 14), at(9, 16), None, None),
         ]
         first = classes(s)
         assert all(i["fixed"] and "attendance" not in i for i in first)
@@ -127,7 +128,7 @@ def test_a_class_follows_its_feed_and_keeps_its_identity(
     later = vevent("b@u", "20261209T150000", "20261209T170000", summary="Labo", location="Salle 12")
     assert ics_sync(sessions, feed(ANALYSE, later), NOW + timedelta(hours=2), TZ)["changed"] == 1
     with sessions() as s:
-        assert shown(s)[1] == ("Labo", at(9, 15), at(9, 17), "Salle 12", None)
+        assert shown(s)[1] == ("Labo", at(9, 15), at(9, 17), None, None)
         assert {i["title"]: i["id"] for i in classes(s)} == ids
 
     assert ics_sync(sessions, feed(ANALYSE), NOW + timedelta(hours=3), TZ)["removed"] == 1
@@ -155,6 +156,49 @@ def test_a_class_follows_its_feed_and_keeps_its_identity(
     }
     with sessions() as s:
         assert [i["title"] for i in classes(s)] == ["Analyse"]
+
+
+def test_an_unknown_location_is_asked_once_and_placed_by_the_next_sync_after_its_alias(
+    sessions: sessionmaker[Session],
+) -> None:
+    """A location no alias translates: the class has no place (time blocked, no journey, the
+    plan valid), its question is asked once per text, due at its first class; once the user
+    saves the place with that alias, the next sync places the classes and resolves it."""
+    configure(sessions)
+    labs = [
+        LABO,
+        vevent("c@u", "20261210T140000", "20261210T160000", summary="TP", location="Salle 12"),
+    ]
+    ics_sync(sessions, feed(ANALYSE, *labs), NOW, TZ)
+    ics_sync(sessions, feed(ANALYSE, *labs), NOW + timedelta(hours=1), TZ)
+    with sessions() as s:
+        (asked,) = s.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
+        assert "« Labo » (lieu indiqué : « Salle 12 »)" in asked.message
+        assert asked.due_at == at(9, 14) and asked.resolved_at is None
+        version = replan(s, FakeRouting(), NOW, TZ, reason="t")
+        assert version.state == "active"
+        assert [t["destination"] for t in published_trips(s)] == ["campus"]
+        reasons = {
+            i["title"]: i.get("no_journey")
+            for i in op(s, "get_schedule", start=at(8, 0).isoformat(), end=at(11, 0).isoformat())[
+                "items"
+            ]
+        }
+        assert reasons["Labo"] == reasons["TP"] == "sans lieu : pas de trajet"
+        op(
+            s,
+            "upsert_place",
+            place_id="labo",
+            name="Labo",
+            latitude=50.81,
+            longitude=4.38,
+            aliases=["Salle 12"],
+        )
+        s.commit()
+    assert ics_sync(sessions, feed(ANALYSE, *labs), NOW + timedelta(hours=2), TZ)["changed"] == 2
+    with sessions() as s:
+        assert [i["place_id"] for i in classes(s)] == ["campus", "labo", "labo"]
+        assert s.get(NotificationRow, asked.id).resolved_at is not None  # type: ignore[union-attr]
 
 
 def test_declared_attendance_shapes_the_class_and_the_residence_change(

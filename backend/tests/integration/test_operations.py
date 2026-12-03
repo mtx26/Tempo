@@ -1630,3 +1630,35 @@ def test_history_stays_in_base_but_lists_start_with_what_is_current(session: Ses
     assert "Récente" not in current and "Ancienne" not in current
     past = ok(session, "list_activities", start=(NOW - timedelta(days=30)).isoformat())
     assert {"Récente", "Ancienne"} <= {a["title"] for a in past["activities"]}
+
+
+def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Session) -> None:
+    """Every place field takes a place's id, name or alias (rooms of one place included) and
+    stores its id; an unknown text is an error that has Lia ask where it is and save it with
+    that text as an alias, after which the same operation succeeds."""
+    seed(session)
+    event: dict[str, Any] = {"title": "Visite", "scheduling": "fixed", "start": "2026-12-09T15:00"}
+    made = ok(session, "create_event", duration_minutes=60, place_id="Auditoire A.1", **event)
+    assert made["activity"]["place_id"] == "campus"
+    unknown: dict[str, Any] = {**event, "duration_minutes": 30, "place_id": "Chez Léa"}
+    unknown["depart_from"] = "Kot"
+    error = err(session, "create_event", **unknown)
+    assert "lieu inconnu : « Chez Léa »" in error and "upsert_place" in error
+    ok(
+        session,
+        "upsert_place",
+        place_id="lea",
+        name="Léa",
+        latitude=50.6,
+        longitude=4.5,
+        aliases=["Chez Léa"],
+    )
+    again = ok(session, "create_event", **unknown)["activity"]
+    assert (again["place_id"], again["depart_from"]) == ("lea", "home")
+    assert "lieu inconnu" in err(
+        session,
+        "set_planned_location",
+        place_id="Nulle part",
+        start="2026-12-10T08:00",
+        end="2026-12-10T18:00",
+    )

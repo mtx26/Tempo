@@ -100,8 +100,11 @@ regroupe les étapes une fois les réponses obtenues. Pour abandonner le brouill
 simplement. Une autre demande peut être traitée pendant ce temps.
 Un événement qui bloque une journée entière passe par un aperçu. Vous pouvez préciser les
 horaires dans le même fil après l'avoir reçu. Tempo
-édite les étapes préparées et calcule un nouvel aperçu. Un village peut
-figurer dans le titre ou les notes si vous ne demandez aucun trajet.
+édite les étapes préparées et calcule un nouvel aperçu. Un lieu se donne par son nom ou un
+alias ; si Tempo ne le connaît pas, il vous demande où c'est, vous fait confirmer l'adresse
+trouvée et l'enregistre avec ce nom. Le lieu d'un cours est traduit de la même façon à la
+synchronisation : un lieu inconnu est demandé une fois, et le cours est placé à la
+synchronisation suivante (au plus 30 minutes) après l'ajout de l'alias.
 Home Assistant envoie une clé `Idempotency-Key` par tour et réutilise la même clé après une
 coupure de la connexion. Les autres clients HTTP peuvent également fournir cette clé.
 Mettez à jour le backend avant l'intégration Home Assistant pour que l'API accepte le champ
@@ -403,8 +406,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    les occurrences des objectifs et les conditions des tâches sont perdues. Une demande
    conversationnelle en attente qui contient `create_task`, `update_task` ou `list_tasks`
    échoue proprement au rejeu (« opération inconnue »). La montée vers 0028 fait de chaque
-   cours iCal (`fixed_event`) l'activité fixe du même identifiant (source `ical`, lieu en
-   texte, annulée s'il avait disparu du flux, « retard toléré » tiré de la réponse
+   cours iCal (`fixed_event`) l'activité fixe du même identifiant (source `ical`, lieu traduit
+   par les alias existants, sans garder le texte, annulée s'il avait disparu du flux, « retard toléré » tiré de la réponse
    `exam_answers` ou du titre) ; la présence déclarée, les synchronisations (nom du flux), les
    rappels, ancres de trajets, résumés de calcul, propositions et clés de notification
    suivent (`event:<id>` devient `activity:<id>`, l'argument `event_id` de `set_exam` et
@@ -413,7 +416,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `fixed_event`, `calendar_source`, `recurrence_exception` et le réglage `exam_answers`
    disparaissent. La descente les reconstruit (flux réidentifié par son nom, statut
    `confirmed`, instants `updated_at` et `deleted_at` de la descente, seule l'heure déplacée
-   d'une occurrence dans ses `overrides`). La montée vers 0029 remplace `activity.remote` par
+   d'une occurrence dans ses `overrides`, comme lieu d'un cours le nom de son lieu : le texte
+   d'origine est perdu). La montée vers 0029 remplace `activity.remote` par
    `travel_to`, `travel_back` (vrais par défaut) et `depart_place_id` : une activité `remote`
    n'a plus ni aller ni retour (équivalence inexacte, décidée : l'utilisateur est désormais sur
    place pendant l'activité puis à sa base, là où `remote` la laissait hors de la chaîne), y

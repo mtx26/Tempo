@@ -63,7 +63,6 @@ from tempo.planning.engine import (
     _late,
     _leaves_from,
     _origin,
-    _unknown_places,
     activity_event,
     find_conflicts,
     first_origin,
@@ -909,8 +908,6 @@ class _Network:
         node = self.fixed_nodes[gap - 1]
         if utc(start) < utc(node.event.end):
             return None
-        if node.place is None:  # unknown place: no journey, « point de départ inconnu »
-            return Passage()
         if node.stay is None:
             stop = leaving(self.data, node.event, start)
         elif _leaves_from(self.data, start, None, [node.stay]):
@@ -945,7 +942,7 @@ class _Network:
         if stay is not None:  # the user is there when it ends (the node), or not inserted here
             ended = (event, before[-1] if before else None)
             return Passage.of(before) if _at_end(self.data, stay, ended) else None
-        if following is None or following.place is None:
+        if following is None:
             return Passage.of(before)
         if stop is None:
             into = self._into(following.event, event.place, event.end, event.ref)
@@ -1121,7 +1118,6 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     tables = Tables(data, routing)
     legs = _Legs(data, tables)
     fixed = _current(data)
-    issues, questions, due = _unknown_places(fixed)
     kept = [k for k in data.kept if utc(k.end) > now]
     conflicts = find_conflicts(fixed, kept, data.now)
     requests = data.activities
@@ -1143,21 +1139,19 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     )
     result = solve(problem, time_limit_seconds=data.solver_seconds, started=began)
     if result.status is PlanStatus.NO_SOLUTION:
-        issues.append(
-            Issue(
-                "no_answer",
-                "",
-                f"no answer within the solver time limit ({result.solver_status}): "
-                "inconclusive, not a proof of impossibility; the previous plan is kept",
-            )
+        answer = Issue(
+            "no_answer",
+            "",
+            f"no answer within the solver time limit ({result.solver_status}): "
+            "inconclusive, not a proof of impossibility; the previous plan is kept",
         )
         return PlanningOutcome(
             OutcomeStatus.NO_SOLUTION,
             None,
-            issues=issues,
+            issues=[answer],
             conflicts=conflicts,
-            questions=questions + outings.questions,
-            question_due={**due, **outings.question_due},
+            questions=outings.questions,
+            question_due=outings.question_due,
         )
 
     # The journeys of the plan: those the model reserved (the tolerance aside).
@@ -1183,9 +1177,6 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         items,
         by_id,
         final,
-        issues=issues,
-        questions=questions,
-        due=due,
         conflicts=conflicts,
         fixed_travel=[
             Interval(b.start, b.end)

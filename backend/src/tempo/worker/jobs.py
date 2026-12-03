@@ -82,19 +82,23 @@ from tempo.db.store import (
     get_setting,
     notify,
     phone_position,
+    place_directory,
     record_replan_attempt,
     replan_request,
     replan_state,
     request_replan,
+    resolve_absent,
     set_setting,
     trip_conditions,
 )
+from tempo.domain.models import FixedEvent
 from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync
 from tempo.sync.training_mail import MailSource, import_messages
+from tempo.timeutil import utc
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.itinerary import journey_payload, search
 from tempo.transport.location import LocatedEvent
@@ -290,8 +294,34 @@ def ics_sync(
                 warning,
                 f"icsw:{warning}",
             )
+        _ask_locations(session, source_name, imported.events, now)
         session.commit()
         return counts
+
+
+def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: datetime) -> None:
+    """Where a location no alias translates is: asked once per text (the first class to come
+    named, due at its start), until an alias translates it and the next sync places the
+    classes; the question goes once no class of the feed names it."""
+    places = place_directory(session)
+    unknown: dict[str, FixedEvent] = {}
+    for event in sorted(events, key=lambda e: utc(e.start)):
+        if event.location and utc(event.end) > utc(now) and places.resolve(event.location) is None:
+            unknown.setdefault(event.location, event)
+    asked: set[str] = set()
+    for written, event in unknown.items():
+        key = f"location:{feed}:{digest(written)}"
+        asked.add(key)
+        notify(
+            session,
+            "question",
+            "Tempo a besoin d'une précision",
+            f"Où a lieu « {event.summary} » (lieu indiqué : « {written} ») ? Donnez le lieu ou son "
+            "adresse pour que je planifie le trajet.",
+            key,
+            due_at=event.start,
+        )
+    resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
 
 
 def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:

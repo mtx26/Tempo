@@ -27,9 +27,12 @@ from tempo.db.store import (
     propose,
     set_setting,
 )
+from tempo.domain.models import FixedEvent
 from tempo.domain.ops import logged, remaining
 from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
+from tempo.sync.ics import IcsImport
+from tempo.sync.ics_repository import apply_ics_sync
 from tests.integration.conftest import add_class, one_class
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
@@ -55,8 +58,17 @@ def blocks(session: Session, **where: Any) -> list[PlanItemRow]:
     return list(session.scalars(query))
 
 
-def lecture(session: Session, uid: str, start: datetime, end: datetime, title: str) -> None:
-    add_class(session, uid, start, end, title, "Auditoire A.1")
+def lecture(
+    session: Session,
+    uid: str,
+    start: datetime,
+    end: datetime,
+    title: str,
+    location: str = "Auditoire A.1",
+    feed: str = "université",
+) -> None:
+    """A class as the sync writes it: its location translated by the aliases known then."""
+    add_class(session, uid, start, end, title, location, feed=feed)
     session.flush()
 
 
@@ -483,9 +495,7 @@ def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
     evening_at_home(session)
     lecture(session, "am", at(10, 10), at(10, 12), "Analyse")
     lecture(session, "pm", at(10, 14), at(10, 16), "Algèbre")
-    lecture(session, "where", at(11, 10), at(11, 12), "Chimie")
-    row = one_class(session, "where")
-    row.location = "Salle inconnue"
+    lecture(session, "where", at(11, 10), at(11, 12), "Chimie", "Salle inconnue")
     call: dict[str, Any] = {
         "title": "Appel",
         "scheduling": "fixed",
@@ -499,7 +509,7 @@ def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
     why = {i["title"]: i.get("no_journey") for i in schedule["items"] if i["type"] != "travel"}
     assert why["Analyse"] is None  # reached by a journey from home
     assert why["Algèbre"].startswith("déjà sur place : Campus")
-    assert why["Chimie"].startswith("lieu inconnu")
+    assert why["Chimie"].startswith("sans lieu")  # its question: the sync asks it
     assert why["Appel"].startswith("sans lieu")
 
 
@@ -894,12 +904,14 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     seed(session)
     nimy = {"place_id": "nimy", "name": "Plaine de Nimy", "latitude": 50.47, "longitude": 3.96}
     assert run_operation(ctx(session), "upsert_place", nimy)["ok"]
-    lecture(session, "rooms", at(10, 14), at(10, 16), "Cours")
-    row = one_class(session, "rooms")
-    row.location = "NiDeVinci.Vaughan, NiDeVinci.Russel"
+    rooms = "NiDeVinci.Vaughan, NiDeVinci.Russel"
+    lecture(session, "rooms", at(10, 14), at(10, 16), "Cours", rooms, feed="salles")
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert "nimy" not in [t["destination"] for t in published_trips(session)]
     ok(session, "upsert_place", place_id="nimy", aliases=["NiDeVinci.Vaughan", "NiDeVinci.Russel"])
+    # The next sync of the feed translates the location again: the class has its place.
+    imported = IcsImport([FixedEvent("rooms", at(10, 14), at(10, 16), "Cours", rooms)])
+    apply_ics_sync(session, "salles", imported, (NOW, at(14, 0)), now=NOW)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert [t["origin"] for t in published_trips(session) if t["destination"] == "nimy"] == [
         "campus"
@@ -955,9 +967,7 @@ def test_published_calendar_matches_the_validated_day(session: Session) -> None:
     )
     assert created["ok"], created
     for uid, h in (("m1", 9), ("m2", 14)):
-        lecture(session, uid, at(10, h), at(10, h + 2), "Cours")
-        row = one_class(session, uid)
-        row.location = "Mons B12"
+        lecture(session, uid, at(10, h), at(10, h + 2), "Cours", "Mons B12")
     ok(
         session,
         "set_planned_location",

@@ -7,8 +7,9 @@ activity of the source ``ical``; the tables ``fixed_event``, ``calendar_source``
 Upgrade (identifiers kept):
 - a class (``fixed_event``) becomes the activity of the same id: ``personal``, fixed at its
   times (its duration in whole minutes, rounded up), its summary the title (300 characters at
-  most), its location the new text column ``activity.location`` (resolved by the aliases when
-  read), ``source_ref`` ``<feed>|<UID>|<RECURRENCE-ID>`` (the column widened to 700), cancelled
+  most), its place the location translated by the aliases (``place_id``; NULL when none
+  translates it, the text is not kept), ``source_ref`` ``<feed>|<UID>|<RECURRENCE-ID>`` (the
+  column widened to 700), cancelled
   when it disappeared from its feed (``deleted_at``), created when first seen; its lateness
   tolerated (« retard toléré », the column now nullable) is the user's answer for its UID
   (setting ``exam_answers``, dropped; ``user_modified`` set), else from its title: no for an
@@ -27,7 +28,8 @@ Upgrade (identifiers kept):
 
 Downgrade (what the former schema holds; the rest is lost): the classes come back from the
 activities of the source ``ical`` (a feed per name, new ids; status ``confirmed``, ``deleted_at``
-and ``updated_at`` at the downgrade's instant), their attendance, sync runs, references and
+and ``updated_at`` at the downgrade's instant; their location the name of their place, the
+original text being lost), their attendance, sync runs, references and
 reminders with them, the answers about exams from the classes the user answered for; an
 exception for each occurrence of a series cancelled or changed alone (its changed start in
 ``overrides``, the other changes stay on its row).
@@ -120,6 +122,40 @@ def _late_allowed(title: str) -> bool | None:
     if EXAM_WORDS & words:
         return False
     return None if EXAM_DOUBT_WORDS & words else True
+
+
+def _normalise(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _resolver(conn: sa.Connection) -> Callable[[str | None], str | None]:
+    """The place a location text names (``transport.places.PlaceDirectory.resolve`` at this
+    revision): its id, a place's name or alias, or a list of rooms all of one place; None
+    otherwise."""
+    ids: set[str] = set()
+    names: dict[str, set[str]] = {}
+    for row in conn.execute(sa.text("SELECT id, name FROM place")):
+        ids.add(row.id)
+        names.setdefault(_normalise(row.name), set()).add(row.id)
+    for row in conn.execute(sa.text("SELECT alias, place_id FROM place_alias")):
+        names[_normalise(row.alias)] = {row.place_id}
+
+    def resolve(text: str | None) -> str | None:
+        if not text:
+            return None
+        if text in ids:
+            return text
+        found = names.get(_normalise(text))
+        if found is None:
+            rooms = [
+                names.get(_normalise(r), set()) for r in re.split(r"[,;\n]", text) if r.strip()
+            ]
+            if len(rooms) < 2 or not all(len(places) == 1 for places in rooms):
+                return None
+            found = set().union(*rooms)
+        return next(iter(found)) if len(found) == 1 else None
+
+    return resolve
 
 
 def _digest(text: str) -> str:
@@ -258,11 +294,11 @@ def _occurrence(
 
 def upgrade() -> None:
     conn = op.get_bind()
-    op.add_column("activity", sa.Column("location", sa.Text(), nullable=True))
     op.alter_column("activity", "source_ref", type_=sa.String(700), existing_type=sa.String(300))
     op.alter_column("activity", "late_allowed", nullable=True, existing_type=sa.Boolean())
 
     answers = _setting(conn, "exam_answers") or {}
+    resolve = _resolver(conn)
     classes = conn.execute(
         sa.text(
             "SELECT e.id, e.uid, e.recurrence_id, e.start_at, e.end_at, e.summary, e.location, "
@@ -276,9 +312,9 @@ def upgrade() -> None:
         conn.execute(
             sa.text(
                 "INSERT INTO activity (id, kind, title, duration_minutes, earliest_start_at, "
-                "latest_end_at, status, source, source_ref, location, created_at, "
+                "latest_end_at, status, source, source_ref, place_id, created_at, "
                 "user_modified, scheduling, late_allowed) VALUES (:id, 'personal', :title, "
-                ":duration, :start, :end, :status, 'ical', :ref, :location, :created, "
+                ":duration, :start, :end, :status, 'ical', :ref, :place, :created, "
                 ":answered, 'fixed', :late)"
             ),
             {
@@ -291,7 +327,7 @@ def upgrade() -> None:
                 if lesson.deleted_at is not None or lesson.status == "cancelled"
                 else "active",
                 "ref": f"{lesson.feed}|{lesson.uid}|{lesson.recurrence_id or ''}",
-                "location": lesson.location,
+                "place": resolve(lesson.location),
                 "created": lesson.first_seen_at,
                 "answered": answered,
                 "late": not answers[lesson.uid] if answered else _late_allowed(title),
@@ -419,8 +455,9 @@ def downgrade() -> None:
 
     classes = conn.execute(
         sa.text(
-            "SELECT id, source_ref, earliest_start_at, latest_end_at, title, location, status, "
-            "created_at, user_modified, late_allowed FROM activity WHERE source = 'ical'"
+            "SELECT a.id, a.source_ref, a.earliest_start_at, a.latest_end_at, a.title, "
+            "p.name AS location, a.status, a.created_at, a.user_modified, a.late_allowed "
+            "FROM activity a LEFT JOIN place p ON p.id = a.place_id WHERE a.source = 'ical'"
         )
     ).all()
     keys = {}
@@ -536,4 +573,3 @@ def downgrade() -> None:
     op.execute("UPDATE activity SET late_allowed = kind <> 'race' WHERE late_allowed IS NULL")
     op.alter_column("activity", "late_allowed", nullable=False, existing_type=sa.Boolean())
     op.alter_column("activity", "source_ref", type_=sa.String(300), existing_type=sa.String(700))
-    op.drop_column("activity", "location")

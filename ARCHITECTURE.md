@@ -281,8 +281,13 @@ Contrat (implémenté) :
 - Un événement qui bloque une journée entière exige un aperçu. Une question sur un aperçu
   le laisse en attente. Une correction explicite dans
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
-  l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
-  seulement par son village, sans trajet demandé, peut figurer dans le titre ou les notes.
+  l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant.
+- Un champ de lieu (`place_id`, `depart_from`, lieu prévu, résidence, point d'accès) reçoit
+  l'identifiant, le nom ou un alias d'un lieu connu, traduit avant toute écriture
+  (`PlaceDirectory.resolve`, comme la synchronisation iCal) : la base ne contient que des
+  lieux. Inconnu, l'opération répond par une erreur qui fait demander à l'utilisateur où
+  c'est, chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le
+  lieu (`upsert_place`) avec ce texte en alias, puis recommencer.
 - Plusieurs demandes peuvent attendre dans un fil : une nouvelle demande n'en remplace
   aucune, seule la révision d'un aperçu remplace l'aperçu révisé. Chaque demande est
   décidée seule ; un refus ne concerne que la demande refusée. Une question ouverte du
@@ -367,7 +372,6 @@ classDiagram
   travelTo
   travelBack
   departFrom
-  location
   lateAllowed
   remainingMinutes()
  }
@@ -626,8 +630,14 @@ flowchart TD
 - **Université** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence est une
   activité fixe `personal` de source `ical` (même identifiant d'une synchronisation à
   l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
-  SUMMARY (300 caractères au plus), lieu = LOCATION en texte (`activity.location`, résolu par
-  les alias à la lecture) ; un événement TENTATIVE est un cours comme un autre ; disparition ou
+  SUMMARY (300 caractères au plus), lieu = LOCATION traduit par les alias avant l'écriture
+  (`place_id` ; aucun texte n'est gardé). Une LOCATION qu'aucun alias ne traduit laisse le cours
+  sans lieu (temps bloqué, pas de trajet) et la synchronisation demande où il a lieu, une fois
+  par texte (le premier cours qui le porte, échéance à son début, clé
+  `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
+  la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
+  cours et résout la question ; un alias changé met aussi à jour les cours à la
+  synchronisation suivante. Un événement TENTATIVE est un cours comme un autre ; disparition ou
   annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
   seule règle contre les suppressions massives :
   un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
@@ -737,8 +747,10 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   partie. Une activité manquée, annulée ou sur la journée n'en est jamais un ; après une
   activité dont l'utilisateur rentre par ses propres moyens, il est à sa base.
   La résidence habituelle donne un point de départ en l'absence d'une présence
-  plus précise. Un événement de lieu inconnu suspend la continuité et déclenche une
-  question. Une présence déduite de cette chaîne est affichée comme telle ;
+  plus précise. Le planificateur ne voit que des lieux : un cours dont la LOCATION n'est
+  traduite par aucun alias n'a pas de lieu (temps bloqué, sans trajet, hors de la chaîne) et sa
+  question vient de la synchronisation (§6). Une présence déduite de cette chaîne est affichée
+  comme telle ;
 - aller, retour et départ d'une activité (§5, étape T2), valables pour les cours : par défaut
   les trajets sont automatiques et directs selon la continuité de présence. Retour non :
   aucun temps n'est réservé pour rentrer, l'utilisateur est à sa base dès la fin de
@@ -868,7 +880,9 @@ Résidences multiples (générique, rien de personnel dans le code) :
   durée du trajet assemblé avec les accès personnels.
   Toutes les activités situées (cours, rendez-vous, entraînements, compétitions,
 sessions de tâches situées, études hors base) reçoivent leurs trajets. Un texte de lieu iCal inconnu
-bloque le temps sans trajet et est signalé (ajouter un alias). Un texte qui liste plusieurs
+bloque le temps sans trajet et est demandé par la synchronisation (ajouter un alias, §6). Un
+texte ou un champ de lieu est traduit avant l'écriture par une seule fonction
+(`PlaceDirectory.resolve` : identifiant, nom, alias). Un texte qui liste plusieurs
 salles (« A.1, A.2 ») désigne le lieu de ses salles quand chacune est un alias du même lieu.
 `upsert_place` ajoute des alias sans renvoyer les coordonnées ; un nouveau lieu aux mêmes
 coordonnées ou au même arrêt MOTIS qu'un lieu connu est refusé (alias à ajouter). La
@@ -1120,7 +1134,7 @@ production) :
   réel et la position GPS ne sont jamais stockés.
 - **Lieux utilisés un jour donné** : la ou les résidences de l'alternance (les deux un jour de
   changement, quelle que soit l'heure), les lieux prévus qui couvrent une partie du jour, les
-  lieux des cours suivis (alias résolu) et des activités actives avec trajet (lieu connu,
+  lieux des cours suivis (traduits à la synchronisation) et des activités actives avec trajet (lieu connu,
   aller ou retour, pas sur la journée, durée connue) dont la fenêtre rencontre le jour, avec
   leur lieu de départ. Une activité
   fixe a pour fenêtre son occurrence, une activité flexible peut être placée n'importe quel jour
@@ -1401,8 +1415,7 @@ seul planificateur depuis l'étape 6e) :
 - Une seule implémentation d'un trajet (`_Legs`, contrat `engine.Legs`) lit ces tables :
   la chaîne fixe (`route_outings` sur les engagements, toujours à l'heure) et les
   trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
-  `first_origin`). Après un engagement de lieu inconnu, l'activité suivante est placée sans
-  trajet d'arrivée (« point de départ inconnu »). Le trajet d'arrivée d'une activité passe
+  `first_origin`). Le trajet d'arrivée d'une activité passe
   par `_Network._into` : aucun pour un aller propre, depuis son lieu de départ s'il en a un ;
   après une activité dont l'utilisateur rentre par ses propres moyens, l'activité suivante est
   rejointe depuis la base (arc direct partagé de `_Network.link`, parti après sa fin), et
@@ -4579,6 +4592,54 @@ remplacent `remote`.
   ceux de D3 (mêmes chemins de code) : écarts d'objectif sur 16 instances sur 27, comme entre
   deux passages identiques ; le plan invalide isolé relève d'une solution rare de la recherche
   parallèle, non expliquée ici (rapporté à la revue).
+
+### Refonte U : lieu traduit par les alias avant l'écriture (03/12/2026)
+
+Demande de l'utilisateur (03/12) : « MOTIS ne connaît pas les alias, donc la traduction se fait
+avant d'entrer dans la table, pour avoir des données du même type dans toute la table » ;
+« quand on ajoute une activité avec un alias, ou un cours : s'il connaît l'alias, ça met le
+lieu, sinon il demande ».
+- Une seule traduction texte → lieu, `PlaceDirectory.resolve` (identifiant, puis nom ou alias,
+  puis liste de salles d'un même lieu), appliquée avant toute écriture par la synchronisation
+  iCal et par le catalogue (`_place` : `place_id` de `create_event` et `update_event`, séries
+  comprises, `depart_from`, lieu prévu, résidences, points d'accès permanents et temporaires,
+  point d'accès d'une recherche, lieu de référence de `find_address`, extrémité de
+  `search_journey` avant la recherche d'adresse) : les tables ne contiennent que des lieux
+  (coordonnées utilisables par MOTIS). Les alias restent (`place_alias`, `upsert_place`).
+- Lieu inconnu : en conversation, une erreur fait demander à l'utilisateur où c'est, chercher
+  l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le lieu avec ce texte
+  en alias (`upsert_place`), puis recommencer (aucun géocodage sans confirmation) ; à la
+  synchronisation iCal, le cours n'a pas de lieu (temps bloqué, pas de trajet) et la question
+  est posée une fois par texte (clé `location:<flux>:<empreinte>`, échéance au premier cours ;
+  `store.resolve_absent` ne la résout que pour sa synchronisation, `prefix`) ; la
+  synchronisation suivante, au plus 30 min après l'ajout de l'alias, place les cours (la
+  comparaison porte sur le `place_id` traduit : le cours compte comme modifié) et résout la
+  question.
+- Retirés : la colonne `activity.location` (D3), `Commitment.location_text`,
+  `engine._unknown_places` et l'alerte `unknown_location`, la résolution du texte à la lecture
+  (service, vues, profils, catalogue), la branche « lieu inconnu » de `route_outings` et des
+  arcs du modèle (`_Network.arrive`, `leave`) : le planificateur et le routage ne voient que
+  des lieux. La consigne « mettre le lieu dans le titre ou les notes » disparaît.
+- Migration 0028 modifiée (integ non déployé) : à la montée, un cours prend le lieu que
+  traduisent les noms et alias existants ; à la descente, `fixed_event.location` reçoit le nom
+  de son lieu (NULL sans lieu) : le texte d'origine est perdu (consigné au README).
+- Décisions prises seul : un cours sans lieu ne coupe plus la chaîne et n'ouvre plus de période
+  incertaine (il n'est pas situé, comme un cours sans LOCATION) ; la question n'est plus une
+  question du plan : un plan sans autre attente peut être complet pendant qu'elle est ouverte ;
+  la raison « sans lieu : pas de trajet » vaut aussi pour un cours ; la notification d'un
+  changement de cours donne le nom du lieu (plus le texte) ; le nom d'un lieu partagé par
+  deux lieux reste ambigu (pas de traduction).
+- Tests : `test_class_characterization` (lieu traduit, cours sans lieu, question une fois par
+  texte, plan valide sans trajet, alias ajouté puis lieu rempli à la synchronisation
+  suivante, question résolue), `test_operations` (alias connu à la création, inconnu : erreur
+  qui fait demander, puis `upsert_place` avec l'alias : même création réussie, `depart_from`
+  par nom, lieu prévu inconnu), `test_residences` (C5 par la synchronisation),
+  `test_planning_service` (question une fois sur deux synchronisations et deux calculs),
+  `test_decisions` (salles traduites à la synchronisation suivante), migration 0028 (fixture
+  0012 et test synthétique : lieu par alias à la montée, nom du lieu à la descente) ; les
+  tests unitaires du lieu inconnu du planificateur sont retirés avec lui.
+  Suite backend : 1096 réussis, 28 ignorés (contrat HA compris). Pas de banc : le solveur ne
+  change pas (le banc garde sa famille `lieu-inconnu`, désormais un cours sans lieu).
 
 ## 13. Décisions techniques conservées
 

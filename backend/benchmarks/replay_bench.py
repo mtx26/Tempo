@@ -62,7 +62,7 @@ from tempo.db.models import (
     PlannedLocationRow,
     TemporaryAccessRow,
 )
-from tempo.db.store import access_routing, set_setting
+from tempo.db.store import access_routing, place_directory, set_setting
 from tempo.domain.models import FixedEvent, Range
 from tempo.domain.ops import daylight, set_conditions
 from tempo.planning import engine, planner, service
@@ -438,7 +438,7 @@ def seed(session: Session, number: int, tolerance: int) -> None:
 def add_class(session: Session, title: str, start: datetime, end: datetime, where: str) -> None:
     """A class of the university calendar (one iCal occurrence, as the sync writes it)."""
     event = FixedEvent(f"class-{uuid.uuid4().hex}", start, end, title, where)
-    session.add(class_row("université", event, NOW))
+    session.add(class_row("université", event, NOW, place_directory(session)))
 
 
 def planned_locations(session: Session, now: datetime) -> datetime:
@@ -480,7 +480,8 @@ def transfers(strict: bool) -> Callable[[Session, datetime], datetime]:
 
 
 def unknown_place(session: Session, now: datetime) -> datetime:
-    """The first class of Tuesday 8/12 in a room no place or alias resolves."""
+    """The first class of Tuesday 8/12 in a room no place or alias translates: without place
+    (the synchronisation asks where it is)."""
     first = session.scalars(
         select(ActivityRow)
         .where(
@@ -489,7 +490,7 @@ def unknown_place(session: Session, now: datetime) -> datetime:
         .order_by(ActivityRow.earliest_start_at)
     ).first()
     assert first is not None  # noqa: S101 - every seed has classes on Tuesday
-    first.location = "Salle polyvalente B"
+    first.place_id = None
     return now
 
 

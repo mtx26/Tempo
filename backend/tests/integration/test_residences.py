@@ -12,7 +12,6 @@ from tempo.db.store import access_routing
 from tempo.planning.service import build_input, replan
 from tempo.transport.itinerary import TripQuery, find_trips
 from tempo.transport.routing import PlanPage, PlanRequest
-from tests.integration.conftest import add_class
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
 
@@ -290,27 +289,32 @@ def test_temporary_access_serves_planned_journeys_and_keeps_the_default(session:
 
 
 def test_question_blocks_only_the_affected_item(session: Session) -> None:
-    """C5: the rest is planned and published; only the unknown place waits (asked)."""
+    """C5: the rest is planned and published; only the class whose location no alias
+    translates waits, without journey, its time blocked: the synchronisation asks where it
+    is, and the next one places it once an alias says so."""
+    from contextlib import nullcontext
+
     from sqlalchemy import select
 
-    from tempo.db.models import NotificationRow
+    from tempo.db.models import ActivityRow, NotificationRow
     from tempo.db.store import active_version
+    from tempo.worker.jobs import ics_sync
+    from tests.integration.test_class_characterization import feed, vevent
 
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert first.state == "active"
-    add_class(
-        session,
+    mystery = vevent(
         "mystery",
-        NOW + timedelta(days=1, hours=8),
-        NOW + timedelta(days=1, hours=10),
-        "Cours mystère",
-        "NiInconnu.42",
+        "20261208T080000",
+        "20261208T100000",
+        summary="Cours mystère",
+        location="NiInconnu.42",
     )
-    session.flush()
+    sessions = lambda: nullcontext(session)  # noqa: E731
+    ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
     second = replan(session, FakeRouting(), NOW, TZ, reason="test")
-    assert second.state == "active" and second.summary["status"] == "partial"
-    assert second.summary["questions"] and "kept_previous_plan" not in second.summary
+    assert second.state == "active" and "kept_previous_plan" not in second.summary
     current = active_version(session)
     assert current is not None and current.id == second.id
     assert second.summary["unplanned_minutes"] == {}  # everything else is still planned
@@ -320,6 +324,16 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
     assert questions and "NiInconnu.42" in questions[0].message
     kinds = {n.kind for n in session.scalars(select(NotificationRow))}
     assert "plan_rejected" not in kinds
+    run_operation(
+        OpContext(session=session, now=NOW, tz=TZ, actor="t"),
+        "upsert_place",
+        {"place_id": "campus", "aliases": ["Auditoire A.1", "NiInconnu.42"]},
+    )
+    ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
+    lesson = session.scalars(select(ActivityRow).where(ActivityRow.title == "Cours mystère")).one()
+    assert lesson.place_id == "campus"
+    session.refresh(questions[0])
+    assert questions[0].resolved_at is not None
 
 
 def test_planned_journey_from_a_place_with_access_starts_before_the_first_transport(

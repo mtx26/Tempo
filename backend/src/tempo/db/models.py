@@ -384,14 +384,13 @@ class ActivityRow(Base):
     """Races: exactly start + duration. Flexible: the end of the window they may be placed in,
     their deadline (None: no deadline)."""
     place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
+    """Where it takes place; a class: its iCal LOCATION translated by the aliases at the
+    synchronisation (``sync.ics_repository``), NULL when none translates it (asked)."""
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
     source_ref: Mapped[str | None] = mapped_column(String(700))
     """Its identity in its source: a class, ``<feed>|<UID>|<RECURRENCE-ID>``
     (``occurrence_ref``)."""
-    location: Mapped[str | None] = mapped_column(Text)
-    """Where it takes place as its source writes it (a class: the iCal LOCATION), resolved to
-    a place by the aliases when read (``PlaceDirectory.resolve``); else ``place_id``."""
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     user_modified: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Edited by the user: a re-sent coach plan never overwrites it silently, a change of its

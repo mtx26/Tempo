@@ -3,6 +3,9 @@ activity of the source ``ical`` (ARCHITECTURE.md §5, §6).
 
 - Occurrences are matched by (feed, UID, RECURRENCE-ID), their ``source_ref``
   (``db.models.occurrence_ref``); changes update rows in place.
+- The location (iCal LOCATION) is translated by the place aliases when written, never stored
+  as text: ``place_id``, NULL when nothing translates it (``worker.jobs.ics_sync`` asks where
+  it is); an alias added or changed updates the classes at the next sync.
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
@@ -35,8 +38,10 @@ from tempo.db.models import (
     occurrence_ref,
     series_ref,
 )
+from tempo.db.store import place_directory
 from tempo.domain.models import FixedEvent, class_late_allowed
 from tempo.sync.ics import IcsImport, Window
+from tempo.transport.places import PlaceDirectory
 
 type OccurrenceKey = tuple[str, str | None]
 
@@ -53,22 +58,25 @@ def _view(row: ActivityRow) -> dict[str, Any]:
         "start_at": row.earliest_start_at,
         "end_at": row.latest_end_at,
         "summary": row.title,
-        "location": row.location,
+        "place_id": row.place_id,
     }
 
 
-def _apply(row: ActivityRow, event: FixedEvent) -> list[str]:
-    """Write ``event`` on its row; the fields of the occurrence it changes."""
+def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[str]:
+    """Write ``event`` on its row, its location translated by ``places``; the fields of the
+    occurrence it changes."""
     before = _view(row)
     row.earliest_start_at, row.latest_end_at = event.start, event.end
     row.duration_minutes = ceil(event.duration / timedelta(minutes=1))
-    row.title, row.location = event.summary[: column_length(ActivityRow.title)], event.location
+    row.title = event.summary[: column_length(ActivityRow.title)]
+    place = places.resolve(event.location)
+    row.place_id = None if place is None else place.id
     if not row.user_modified:  # else the user's answer about an exam
         row.late_allowed = class_late_allowed(row.title)
     return [name for name, value in _view(row).items() if before[name] != value]
 
 
-def class_row(feed: str, event: FixedEvent, now: datetime) -> ActivityRow:
+def class_row(feed: str, event: FixedEvent, now: datetime, places: PlaceDirectory) -> ActivityRow:
     """A new occurrence of ``feed`` as the sync writes it: a class."""
     row = ActivityRow(
         kind="personal",
@@ -78,7 +86,7 @@ def class_row(feed: str, event: FixedEvent, now: datetime) -> ActivityRow:
         status="active",
         created_at=now,
     )
-    _apply(row, event)
+    _apply(row, event, places)
     return row
 
 
@@ -97,7 +105,8 @@ def _series(session: Session, ref: str) -> list[ActivityRow]:
 
 
 class _ChangeLog:
-    def __init__(self) -> None:
+    def __init__(self, places: PlaceDirectory) -> None:
+        self.places = places
         self.counts = {"added": 0, "removed": 0, "changed": 0, "restored": 0}
         self.changes: list[dict[str, Any]] = []
 
@@ -115,9 +124,13 @@ class _ChangeLog:
         if fields is not None:
             entry["fields"] = fields
         for name, view in (("before", before), ("after", after)):
-            if view:
+            if view:  # as told to the user (``worker.jobs._ics_change``): its place by name
+                place = self.places.get(view["place_id"])
                 entry[name] = {
-                    k: v.isoformat() if isinstance(v, datetime) else v for k, v in view.items()
+                    "start_at": view["start_at"].isoformat(),
+                    "end_at": view["end_at"].isoformat(),
+                    "summary": view["summary"],
+                    "location": None if place is None else place.name,
                 }
         self.changes.append(entry)
 
@@ -134,7 +147,7 @@ def _upsert(
     for key, event in incoming.items():
         row = known.get(key)
         if row is None:
-            row = class_row(feed, event, now)
+            row = class_row(feed, event, now, log.places)
             series = _series(session, row.source_ref or "")
             if (answered := next((r for r in series if r.user_modified), None)) is not None:
                 row.user_modified, row.late_allowed = True, answered.late_allowed
@@ -145,12 +158,12 @@ def _upsert(
             session.add(row)
             log.record("added", key, after=_view(row))
         elif row.status == "cancelled":
-            _apply(row, event)
+            _apply(row, event, log.places)
             row.status = "active"
             log.record("restored", key, after=_view(row))
         else:
             before = _view(row)
-            if fields := _apply(row, event):
+            if fields := _apply(row, event, log.places):
                 log.record("changed", key, fields, before=before, after=_view(row))
 
 
@@ -223,12 +236,12 @@ def apply_ics_sync(
             )
         )
     }
-    log = _ChangeLog()
+    log = _ChangeLog(place_directory(session))
     for row, event in _pair_moves(stored, incoming, known):
         del stored[_key(row.source_ref)]
         row.source_ref = occurrence_ref(feed, *event.key)
         before = _view(row)
-        fields = ["recurrence_id", *_apply(row, event)]
+        fields = ["recurrence_id", *_apply(row, event, log.places)]
         stored[event.key] = known[event.key] = row
         log.record("changed", event.key, sorted(fields), before=before, after=_view(row))
     _upsert(session, feed, known, incoming, log, now)

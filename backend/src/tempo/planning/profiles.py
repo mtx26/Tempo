@@ -131,14 +131,14 @@ def useful_places(session: Session, days: list[date], tz: ZoneInfo) -> dict[date
         select(ActivityRow).where(
             ActivityRow.status == "active",
             ActivityRow.duration_minutes.is_not(None),
-            or_(ActivityRow.place_id.is_not(None), ActivityRow.location.is_not(None)),
+            ActivityRow.place_id.is_not(None),
             or_(ActivityRow.travel_to, ActivityRow.travel_back),
             ActivityRow.all_day.is_(False),
             ActivityRow.ends_after(first),
             ActivityRow.earliest_start_at < last,
         )
     ):
-        place = directory.get(row.place_id) or directory.resolve(row.location)
+        place = directory.get(row.place_id)
         times = (
             row.attended()
             if row.scheduling == "fixed"

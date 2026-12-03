@@ -174,14 +174,30 @@ def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> N
     assert len(conflicts()) == 1  # de-duplicated
 
 
-def test_unknown_location_is_notified_once(session: Session) -> None:
+def test_unknown_location_is_asked_once(session: Session) -> None:
+    """The synchronisation asks where a location no alias translates is, once per text (the
+    first class named, due at its start); the re-plans never ask it again."""
+    from contextlib import nullcontext
+
+    from tempo.worker.jobs import ics_sync
+    from tests.integration.test_class_characterization import feed, vevent
+
     seed(session)
-    add_class(session, "tp", at(10, 14), at(10, 16), "TP", "Salle inconnue")
-    session.flush()
-    replan(session, FakeRouting(), NOW, TZ, reason="a")
-    replan(session, FakeRouting(), NOW, TZ, reason="b")
-    notes = [n for n in session.scalars(select(NotificationRow)) if "Salle inconnue" in n.message]
-    assert len(notes) == 1
+    tp = [
+        vevent(
+            f"tp-{d}",
+            f"202612{d}T140000",
+            f"202612{d}T160000",
+            summary="TP",
+            location="Salle inconnue",
+        )
+        for d in (10, 11)
+    ]
+    for _ in range(2):
+        ics_sync(lambda: nullcontext(session), feed(*tp), NOW, TZ, source_name="tp")  # type: ignore[arg-type]
+        replan(session, FakeRouting(), NOW, TZ, reason="a")
+    (note,) = [n for n in session.scalars(select(NotificationRow)) if "Salle inconnue" in n.message]
+    assert (note.kind, note.due_at, note.resolved_at) == ("question", at(10, 14), None)
 
 
 def test_cancelled_and_deleted_events_do_not_block(session: Session) -> None:

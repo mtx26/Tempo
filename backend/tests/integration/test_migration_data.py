@@ -56,6 +56,7 @@ from tempo.planning.proposals import decide
 from tempo.planning.service import build_input
 from tempo.timeutil import Interval, end_of_day
 from tempo.transport.motis import ServedTimetable
+from tempo.transport.places import Coordinates, Place, PlaceDirectory
 from tempo.worker.jobs import replan_due, travel_profile_job
 from tests.test_itinerary import TRAIN, _ride
 from tests.test_travel_profile import Network
@@ -915,9 +916,22 @@ FEED = "université"
 """The name of the fixture's iCal feed."""
 
 
+def translated(loaded: Snapshot, location: str | None) -> str | None:
+    """The place a location text of the loaded state names, as 0028 translates it
+    (``PlaceDirectory.resolve``: id, name or alias, rooms of one place)."""
+    places = [
+        Place(p["id"], p["name"], Coordinates(p["latitude"], p["longitude"]))
+        for p in loaded["place"]
+    ]
+    aliases = {a["alias"]: a["place_id"] for a in loaded["place_alias"]}
+    found = PlaceDirectory(places, aliases).resolve(location)
+    return None if found is None else found.id
+
+
 def classes_migrated(engine: Engine, loaded: Snapshot) -> None:
     """0028: every class is the activity of its id (personal, fixed at its times, its summary
-    the title, its location as text, ``source_ref`` feed|UID|RECURRENCE-ID, cancelled when it
+    the title, its location translated by the aliases into its place, ``source_ref``
+    feed|UID|RECURRENCE-ID, cancelled when it
     disappeared, its lateness tolerated from the user's answer or its title); the attendance,
     the sync runs, the reminder, the anchors, summaries, proposals and notification keys
     follow; the exceptions of a series are their occurrences' state."""
@@ -929,7 +943,8 @@ def classes_migrated(engine: Engine, loaded: Snapshot) -> None:
     for event in loaded["fixed_event"]:
         row = activities[event["id"]]
         assert (row["kind"], row["scheduling"], row["source"]) == ("personal", "fixed", "ical")
-        assert (row["title"], row["location"]) == (event["summary"], event["location"])
+        assert row["title"] == event["summary"] and "location" not in row
+        assert row["place_id"] == translated(loaded, event["location"])
         assert (row["earliest_start_at"], row["latest_end_at"]) == (
             event["start_at"],
             event["end_at"],
@@ -1736,7 +1751,8 @@ def exception_id(series: uuid.UUID, key: str) -> uuid.UUID:
 
 def back_classes(loaded: Snapshot, head: Snapshot) -> Snapshot:
     """What the downgrade from 0028 gives back: as from 0027, except that the feed has a new id
-    (made from its name) and a new creation instant, a class its status ``confirmed`` and the
+    (made from its name) and a new creation instant, a class the name of its place as location
+    (the text translated at the upgrade is lost), its status ``confirmed`` and the
     instant of the downgrade as ``updated_at`` (and ``deleted_at`` when it had disappeared), an
     exception an id made from its occurrence (``exception_id``) and only its changed start as
     ``overrides``; a cancelled or changed occurrence of a series at the head gets one."""
@@ -1745,9 +1761,11 @@ def back_classes(loaded: Snapshot, head: Snapshot) -> Snapshot:
     expected["calendar_source"] = [
         {**s, "id": source, "created_at": AnyInstant()} for s in loaded["calendar_source"]
     ]
+    names = {p["id"]: p["name"] for p in loaded["place"]}
     expected["fixed_event"] = [
         {
             **e,
+            "location": names.get(translated(loaded, e["location"]) or ""),  # the text is lost
             "source_id": source,
             "status": "confirmed",
             "updated_at": AnyInstant(),
@@ -2987,6 +3005,11 @@ def test_0028_turns_the_classes_into_activities_and_back(scratch_url: str) -> No
                 id=source,
                 at=day - timedelta(days=30),
             )
+            run(
+                "INSERT INTO place (id, name, latitude, longitude) VALUES "
+                "('campus', 'Campus', 50.85, 4.35)"
+            )
+            run("INSERT INTO place_alias (alias, place_id) VALUES ('auditoire a.1', 'campus')")
             for name, uid, recurrence, hour, title, deleted in classes:
                 start = day + timedelta(hours=hour)
                 run(
@@ -3122,7 +3145,8 @@ def test_0028_turns_the_classes_into_activities_and_back(scratch_url: str) -> No
             "fixed",
             111,
         )
-        assert long["location"] == "Auditoire A.1" and long["late_allowed"] is True
+        assert long["place_id"] == "campus" and long["late_allowed"] is True
+        assert "location" not in long  # translated before it is written
         assert acts[ids["gone"]]["status"] == "cancelled"
         assert (acts[ids["exam"]]["late_allowed"], acts[ids["exam"]]["user_modified"]) == (
             False,
@@ -3165,6 +3189,7 @@ def test_0028_turns_the_classes_into_activities_and_back(scratch_url: str) -> No
             "fixed_event": [
                 {
                     **e,
+                    "location": "Campus",  # the name of its place: the text is lost
                     "source_id": uuid.uuid5(uuid.NAMESPACE_URL, "tempo:calendar_source:université"),
                     "updated_at": AnyInstant(),
                     "deleted_at": None if e["deleted_at"] is None else AnyInstant(),

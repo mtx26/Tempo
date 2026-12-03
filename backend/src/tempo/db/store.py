@@ -271,19 +271,22 @@ def notify(
 
 
 def resolve_absent(
-    session: Session, kinds: tuple[str, ...], raised: set[str], now: datetime
+    session: Session, kinds: tuple[str, ...], raised: set[str], now: datetime, prefix: str = ""
 ) -> None:
-    """Points of ``kinds`` the latest computation no longer raises are resolved. Questions
-    asked in the conversation (``ask:``) or waiting for a proposal (``proposal:``) are
-    resolved by the conversation or the decision itself."""
-    for row in session.scalars(
-        select(NotificationRow).where(
-            NotificationRow.resolved_at.is_(None),
-            NotificationRow.kind.in_(kinds),
-            ~NotificationRow.dedupe_key.startswith("ask:"),
-            ~NotificationRow.dedupe_key.startswith("proposal:"),
-        )
-    ):
+    """Points of ``kinds`` the latest computation no longer raises are resolved: those whose
+    key starts with ``prefix`` when given. Otherwise, questions asked in the conversation
+    (``ask:``), waiting for a proposal (``proposal:``) or by a synchronisation (``location:``,
+    the place of a class) are resolved by the conversation, the decision or that
+    synchronisation itself."""
+    query = select(NotificationRow).where(
+        NotificationRow.resolved_at.is_(None), NotificationRow.kind.in_(kinds)
+    )
+    if prefix:
+        query = query.where(NotificationRow.dedupe_key.startswith(prefix, autoescape=True))
+    else:
+        for other in ("ask:", "proposal:", "location:"):
+            query = query.where(~NotificationRow.dedupe_key.startswith(other))
+    for row in session.scalars(query):
         if row.dedupe_key not in raised:
             row.resolved_at = now
             row.acknowledged_at = row.acknowledged_at or now

@@ -73,6 +73,11 @@ class PlaceDirectory:
         return None if place_id is None else self._by_id.get(place_id)
 
     def resolve(self, text: str | None) -> Place | None:
+        """The place ``text`` names, the one translation of a text into a place (an iCal
+        LOCATION, a field of an operation): its id, else its name or an alias, or a list of
+        rooms all of one place. None: unknown or ambiguous (asked, never guessed)."""
+        if text in self._by_id:
+            return self._by_id[text]
         matches = self.matches(text)
         return matches[0] if len(matches) == 1 else None
 

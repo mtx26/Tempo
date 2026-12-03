@@ -98,7 +98,6 @@ class Commitment:
     end: datetime
     kind: CommitmentKind
     place: Place | None = None
-    location_text: str | None = None
     late_allowed: bool = field(kw_only=True)
     """Lateness tolerated (always given: a class that is not an exam, an activity's « retard
     toléré »): the published journey may arrive up to ``PlanningInput.class_tolerance`` late or
@@ -320,7 +319,7 @@ class Outings:
     """Upcoming commitments reached without a journey, by ref: why (to explain it)."""
     """When each answer is needed (urgency order of the questions)."""
     uncertain: list[Interval] = field(default_factory=list)
-    """Periods around a commitment whose place or origin is unknown: nothing is planned."""
+    """Periods before a commitment whose origin is unknown: nothing is planned."""
     unknown_base: list[Interval] = field(default_factory=list)
     """When the base in force is unknown: uncertain periods, change days of the residence
     without known moment. A training at the residence happens at the base in force (a planned
@@ -511,8 +510,8 @@ def route_outings(
     origin until the declared base changes (``last_change``): the next journey then leaves
     from the declared base, and no return is invented. A change of base during an event
     (residence change after the last class) is joined right after it, a planned location for
-    the night after the day's last event. An event of unknown place breaks the chain. Changes
-    of base outside the chain have their own journeys (``_base_changes``).
+    the night after the day's last event. Changes of base outside the chain have their own
+    journeys (``_base_changes``).
 
     A planned location the user is at when it ends (``_at_end``: the part of the chain before
     ended there, strictly before, or before it began) is where the chain starts again
@@ -605,19 +604,9 @@ def route_outings(
             # A planned location of ``starts`` ending in between: the chain stops before it.
             ended = any(utc(last.end) <= utc(s.end) <= utc(event.start) for s in starts or ())
             stop = leaving(data, last, None if ended else event.start)
-            if stop is not None or event.place is None or ended or own:
+            if stop is not None or ended or own:
                 route(chain, start_base, start_known, depart_after, stop)
                 chain, start_known, depart_after = [], True, None if stop is None else stop[1]
-        if event.place is None:  # unknown place: breaks the chain, nothing guessed
-            out.no_journey[event.ref] = "lieu inconnu : question posée, aucun trajet deviné"
-            low = event.start - data.max_journey - data.buffer
-            if last is not None:
-                low = max(low, last.end, key=utc)
-            out.uncertain.append(
-                Interval(min(low, event.start, key=utc), event.end + data.max_journey)
-            )
-            chain, start_known, depart_after = [], False, None
-            continue
         if not chain and start_known:
             # The circuit's ``starts``: the user is there (``_Network.leave``).
             previous = None if starts is not None or not parts else parts[-1][1]
@@ -754,36 +743,12 @@ def _current(data: PlanningInput) -> list[Commitment]:
     ]
 
 
-def _unknown_places(fixed: list[Commitment]) -> tuple[list[Issue], list[str], dict[str, datetime]]:
-    """A commitment whose location text is unknown: reported and asked (when needed)."""
-    issues: list[Issue] = []
-    questions: list[str] = []
-    due: dict[str, datetime] = {}
-    for c in fixed:
-        if c.place is None and c.location_text:
-            issues.append(
-                Issue(
-                    "unknown_location",
-                    c.ref,
-                    f"unknown location '{c.location_text}' for '{c.title}': add a place alias "
-                    "(time blocked, travel not planned)",
-                )
-            )
-            question = (
-                f"Où a lieu « {c.title} » (lieu indiqué : « {c.location_text} ») ? Donnez le "
-                "lieu ou son adresse pour que je planifie le trajet."
-            )
-            questions.append(question)
-            due[question] = c.start
-    return issues, questions, due
-
-
 def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
     """Where the commitments are held (``_presence``); a training without place at the
     residence in force."""
     located: list[LocatedEvent] = []
     for c in items:
-        if c.place is not None or c.location_text:
+        if c.place is not None:
             located.append(_presence(c, data.class_tolerance))
         elif c.at_home:
             where = base_at(c.start, data.stays, data.alternation)
@@ -824,9 +789,6 @@ def _conclude(
     by_id: dict[str, ActivityRequest],
     final: Outings,
     *,
-    issues: list[Issue],
-    questions: list[str],
-    due: dict[str, datetime],
     conflicts: list[Conflict],
     fixed_travel: list[Interval],
 ) -> PlanningOutcome:
@@ -841,14 +803,14 @@ def _conclude(
         result=result,
         unplaced_activities=list(result.unplaced),
         travel=final.travel,
-        issues=issues + final.issues,
+        issues=final.issues,
         warnings=final.warnings,
         no_journey=final.no_journey,
         unplanned_minutes={a: m for a, m in result.unplanned_minutes.items() if a in work},
         deadline_misses=[a for a in result.deadline_misses if a in work],
         conflicts=conflicts,
-        questions=questions + [q for q in final.questions if q not in questions],
-        question_due={**due, **final.question_due},
+        questions=final.questions,
+        question_due=final.question_due,
     )
     for missing in result.unplaced:
         request = by_id[missing]

@@ -128,21 +128,6 @@ def test_a_missing_origin_is_asked_and_the_event_has_no_journey() -> None:
     assert question in outcome.questions and outcome.question_due[question] == at(11, 8)
 
 
-def test_an_unknown_place_has_no_journey_and_its_question_is_due_at_its_start() -> None:
-    odd = Commitment(
-        "x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99", late_allowed=True
-    )
-    outcome = plan(data(commitments=[odd]), FakeRouting())
-    assert outcome.travel == []
-    assert outcome.no_journey == {"x": "lieu inconnu : question posée, aucun trajet deviné"}
-    (question,) = outcome.questions
-    assert question == (
-        "Où a lieu « TP » (lieu indiqué : « Salle Z.99 ») ? Donnez le lieu ou son adresse "
-        "pour que je planifie le trajet."
-    )
-    assert outcome.question_due[question] == at(9, 14)
-
-
 # --- the origin of the first journey ----
 
 
@@ -359,19 +344,6 @@ def test_a_locked_block_on_a_mandatory_journey_is_accepted_without_any_signal() 
 
 def _kept_issues(outcome: PlanningOutcome) -> list[tuple[str, str]]:
     return [(i.code, i.subject) for i in outcome.issues]
-
-
-def test_unknown_location_issue() -> None:
-    odd = Commitment(
-        "x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99", late_allowed=True
-    )
-    outcome = plan(data(commitments=[odd]), FakeRouting())
-    (issue,) = outcome.issues
-    assert (issue.code, issue.subject) == ("unknown_location", "x")
-    assert issue.text == (
-        "unknown location 'Salle Z.99' for 'TP': add a place alias (time blocked, travel not "
-        "planned)"
-    )
 
 
 def test_origin_unknown_issue() -> None:

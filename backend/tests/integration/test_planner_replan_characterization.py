@@ -32,7 +32,7 @@ from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.worker import jobs
 from tempo.worker.jobs import travel_profile_job
-from tests.integration.conftest import add_class, class_rows, reset, study_task
+from tests.integration.conftest import class_rows, reset, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_plan_characterization import assert_coherent, bare_week, local, schedule
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
@@ -244,11 +244,10 @@ def test_issue_keys_are_the_code_and_the_subject_never_the_wording(session: Sess
     assert note.resolved_at is not None  # no longer raised: resolved, not repeated
 
 
-def test_unknown_location_and_unplaced_session_keys(session: Session) -> None:
-    """An unknown place is asked as a question (never an ``issue:`` key); a session without
-    slot is ``issue:unplaced:<digest(title)>``."""
+def test_unplaced_session_key(session: Session) -> None:
+    """A session without slot is ``issue:unplaced:<digest(title)>`` (an unknown place is the
+    synchronisation's question since the location is translated before it is written)."""
     bare_week(session)
-    add_class(session, "tp", at(10, 14), at(10, 16), "TP", "Salle Z.99")
     session.add(
         ActivityRow(
             kind="training",
@@ -262,10 +261,6 @@ def test_unknown_location_and_unplaced_session_keys(session: Session) -> None:
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="keys")
     keys = _keys(session)
-    asked = "Où a lieu « TP » (lieu indiqué : « Salle Z.99 ») ? Donnez le lieu ou son adresse "
-    asked += "pour que je planifie le trajet."
-    assert keys[f"question:{digest(asked)}"] == "question"
-    assert not any(k.startswith("issue:unknown_location") for k in keys)
     assert keys[f"issue:unplaced:{digest('Footing')}"] == "plan_issue"
 
 

@@ -237,9 +237,18 @@ def _uuid(value: str, what: str) -> uuid.UUID:
         raise OpError(f"identifiant {what} invalide : {value}") from exc
 
 
-def _place_exists(ctx: OpContext, place_id: str | None) -> None:
-    if place_id is not None and ctx.session.get(PlaceRow, place_id) is None:
-        raise OpError(f"lieu inconnu : {place_id} (créez-le d'abord avec upsert_place)")
+def _place(ctx: OpContext, text: str) -> str:
+    """The id of the place a field names, translated before anything is written
+    (``PlaceDirectory.resolve``, as the iCal sync does: its id, name or alias, or rooms of one
+    place). Unknown: the user says where it is, then it is saved with this text as an alias."""
+    place = place_directory(ctx.session).resolve(text)
+    if place is None:
+        raise OpError(
+            f"lieu inconnu : « {text} ». Demande à l'utilisateur où c'est (adresse), cherche-le "
+            "avec find_address et fais confirmer le résultat, enregistre-le avec upsert_place en "
+            f"ajoutant « {text} » comme alias, puis recommence"
+        )
+    return place.id
 
 
 def _travel(ctx: OpContext, body: "EventIn | EventUpdateIn") -> dict[str, Any]:
@@ -251,13 +260,7 @@ def _travel(ctx: OpContext, body: "EventIn | EventUpdateIn") -> dict[str, Any]:
         if (value := getattr(body, name)) is not None
     }
     if body.depart_from is not None:
-        directory = place_directory(ctx.session)
-        place = directory.get(body.depart_from) or directory.resolve(body.depart_from)
-        if body.depart_from and place is None:
-            raise OpError(
-                f"lieu de départ inconnu : {body.depart_from} (list_places, upsert_place)"
-            )
-        values["depart_place_id"] = None if place is None else place.id
+        values["depart_place_id"] = _place(ctx, body.depart_from) if body.depart_from else None
     return values
 
 
@@ -852,8 +855,8 @@ class EventIn(Strict):
     busy: bool = Field(default=True, description="All-day events: False = informative only")
     place_id: str | None = Field(
         default=None,
-        description="Exact id from list_places. For a descriptive location without travel, "
-        "put the supplied location in the title or notes and omit this field.",
+        description="Where it takes place: a known place's id, name or alias (list_places); "
+        "unknown, the answer says how to save it",
     )
     travel_to: bool = Field(default=True, description=TRAVEL_TO)
     travel_back: bool = Field(default=True, description=TRAVEL_BACK)
@@ -1036,7 +1039,8 @@ def _simple_event(arguments: dict[str, Any]) -> bool:
     direct=_simple_event,
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
-    _place_exists(ctx, body.place_id)
+    if body.place_id:
+        body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
     if body.title is None:
         if body.kind != "study":
             raise OpError("titre manquant : demandez-le à l'utilisateur")
@@ -1225,7 +1229,6 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         setattr(row, name, value)
         changed.append(name)
     if body.place_id is not None:
-        _place_exists(ctx, body.place_id or None)
         row.place_id = body.place_id or None
         changed.append("place_id")
     row.user_modified = True
@@ -1330,6 +1333,8 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     if lesson is not None and lesson.source == ICAL:
         return _update_class(ctx, lesson, body)
     row = _activity(ctx, body.activity_id)
+    if body.place_id:
+        body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
     split = {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}
     work_only = [
         name
@@ -1747,12 +1752,7 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     row.name = body.name or row.name
     row.latitude, row.longitude = latitude, longitude
     if body.access_place_id is not None:  # "" removes it (then without minutes)
-        if body.access_place_id and ctx.session.get(PlaceRow, body.access_place_id) is None:
-            raise OpError(
-                f"point d'accès inconnu : {body.access_place_id} (créez-le d'abord avec "
-                "upsert_place, avec des coordonnées données par l'utilisateur)"
-            )
-        row.access_place_id = body.access_place_id or None
+        row.access_place_id = _place(ctx, body.access_place_id) if body.access_place_id else None
         row.access_minutes = body.access_minutes
     elif body.access_minutes is not None:
         if row.access_place_id is None:
@@ -1844,7 +1844,7 @@ def find_address(ctx: OpContext, body: AddressIn) -> dict[str, Any]:
                 }
             ],
         }
-    near = directory.get(body.near_place_id) if body.near_place_id else None
+    near = directory.resolve(body.near_place_id) if body.near_place_id else None
     if body.near_place_id is not None and near is None:
         raise OpError("lieu de référence inconnu")
     geocode = getattr(ctx.routing, "geocode", None)
@@ -2268,12 +2268,12 @@ class LocationIntentIn(Strict):
     label="lieu prévu",
 )
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
-    _place_exists(ctx, body.place_id)
+    place = _place(ctx, body.place_id)
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
     if end <= start:
         raise OpError("période invalide")
     _cut_period(ctx, PlannedLocationRow, start, end)
-    ctx.session.add(PlannedLocationRow(place_id=body.place_id, start_at=start, end_at=end))
+    ctx.session.add(PlannedLocationRow(place_id=place, start_at=start, end_at=end))
     return {"planned_locations": _planned_locations(ctx)}
 
 
@@ -2369,8 +2369,12 @@ def _access_periods(ctx: OpContext) -> list[dict[str, Any]]:
     label="accès temporaire",
 )
 def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, Any]:
-    _place_exists(ctx, body.place_id)
-    _place_exists(ctx, body.access_place_id)
+    body = body.model_copy(
+        update={
+            "place_id": _place(ctx, body.place_id),
+            "access_place_id": _place(ctx, body.access_place_id),
+        }
+    )
     if body.place_id == body.access_place_id:
         raise OpError("le point d'accès doit être un autre lieu")
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
@@ -2405,7 +2409,8 @@ class ClearTemporaryAccessIn(Strict):
 )
 def clear_temporary_access(ctx: OpContext, body: ClearTemporaryAccessIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
+    place = _place(ctx, body.place_id)
+    _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == place)
     return {"temporary_access": _access_periods(ctx)}
 
 
@@ -2481,10 +2486,9 @@ def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
     label="alternance de résidence",
 )
 def set_residence_alternation(ctx: OpContext, body: ResidenceAlternationIn) -> dict[str, Any]:
-    if len(set(body.residences)) != len(body.residences):
+    residences = [_place(ctx, place) for place in body.residences]
+    if len(set(residences)) != len(residences):
         raise OpError("une résidence est citée deux fois")
-    for place_id in body.residences:
-        _place_exists(ctx, place_id)
     if body.switch_at is not None:
         try:
             time.fromisoformat(body.switch_at)
@@ -2494,7 +2498,7 @@ def set_residence_alternation(ctx: OpContext, body: ResidenceAlternationIn) -> d
         ctx.session,
         ALTERNATION_SETTING,
         {
-            "residences": body.residences,
+            "residences": residences,
             "first_day": body.from_date.isoformat(),
             "switch_at": body.switch_at,
             "period_days": body.period_days,
@@ -2917,9 +2921,8 @@ def _temporary_access(
         if body.access_minutes is not None:
             raise OpError("durée d'accès donnée sans point d'accès")
         return []
-    point = place_directory(ctx.session).get(body.access_place_id)
-    if point is None:
-        raise OpError(f"point d'accès inconnu : {body.access_place_id} (créez le lieu d'abord)")
+    point = place_directory(ctx.session).get(_place(ctx, body.access_place_id))
+    assert point is not None  # noqa: S101 - just translated
     if body.access_minutes is None:
         raise OpError("durée pour rejoindre ce point d'accès inconnue : demandez-la")
     side = origin if body.access_side == "origin" else destination
@@ -2962,10 +2965,7 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         row = ctx.session.get(ActivityRow, _uuid(key, "activity"))
         if row is None:
             raise OpError("activité introuvable")
-        directory = place_directory(ctx.session)
-        located = directory.get(row.place_id) or directory.resolve(row.location)
-        if located is None and row.location:
-            return f"lieu de « {row.title} » inconnu : ajoutez un alias"
+        located = place_directory(ctx.session).get(row.place_id)
         if located is None:
             return f"« {row.title} » n'a pas de lieu : demandez où elle a lieu"
         start = row.start_at
@@ -2979,9 +2979,9 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         return _Endpoint(
             located.name, located.coordinates, start, end, located.id, f"activity:{row.id}"
         )
-    # A known place by its id, else looked up like find_address (names and aliases first).
+    # A known place (``_place``: id, name, alias), else an address found like find_address.
     text = key if kind == "place" else ref
-    if (place := ctx.session.get(PlaceRow, text)) is not None:
+    if (place := place_directory(ctx.session).resolve(text)) is not None:
         return _Endpoint(place.name, place.coordinates, place_id=place.id)
     found = find_address(ctx, AddressIn(text=text)) if len(text) >= 3 else {}
     if found.get("status") != "ok":

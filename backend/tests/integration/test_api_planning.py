@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
@@ -19,7 +19,9 @@ from tempo.const import WORK_CATEGORIES
 from tempo.db.models import ActivityRow, PlanItemRow
 from tempo.domain.ops import logged
 from tempo.planning.service import replan
+from tempo.worker.jobs import ics_sync
 from tests.integration.conftest import add_class, reset
+from tests.integration.test_class_characterization import feed, vevent
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -254,10 +256,8 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
 
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:
     configure(api)
-    with Session(engine) as s:
-        add_class(s, "x", at(9, 14), at(9, 16), "TP", "Salle inconnue")
-        s.commit()
-    run_replan(engine)
+    tp = vevent("x", "20261209T140000", "20261209T160000", summary="TP", location="Salle inconnue")
+    ics_sync(sessionmaker(engine), feed(tp), NOW, TZ)  # where it is: asked by the sync
     notes = done(api, "list_notifications")["notifications"]
     target = next(n for n in notes if "Salle inconnue" in n["message"])
     done(api, "acknowledge_notification", id=target["id"])

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
+from tempo.db.store import place_directory
 from tempo.domain.models import FixedEvent
 from tempo.sync.ics_repository import class_row
 from tempo.timeutil import end_of_day
@@ -130,7 +131,8 @@ def add_class(
     feed: str = "université",
 ) -> ActivityRow:
     """A class of the university calendar as the sync writes it (one iCal occurrence)."""
-    row = class_row(feed, FixedEvent(uid, start, end, title, location), start)
+    event = FixedEvent(uid, start, end, title, location)
+    row = class_row(feed, event, start, place_directory(session))
     session.add(row)
     return row
 

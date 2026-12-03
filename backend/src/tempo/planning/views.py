@@ -148,7 +148,7 @@ def schedule_items(
     def item(act: ActivityRow, begins: datetime, ends: datetime, row: PlanItemRow | None) -> None:
         if utc(ends) <= utc(start) or utc(begins) >= utc(end):
             return
-        where = directory.get(act.place_id) or directory.resolve(act.location)
+        where = directory.get(act.place_id)
         stated = act.attendance
         items.append(
             {
@@ -160,7 +160,7 @@ def schedule_items(
                 "notes": act.notes,
                 "start": begins.isoformat(),
                 "end": ends.isoformat(),
-                "location": act.location or (None if where is None else where.name),
+                "location": None if where is None else where.name,
                 "place_id": None if where is None else where.id,
                 "locked": row is not None and row.locked,
                 "state": act.status if row is None else row.state,
@@ -279,7 +279,7 @@ def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
         return "absence déclarée"
     if item.get("all_day"):
         return "journée entière : pas de trajet"
-    if item["type"] != "class" and not item.get("place_id"):
+    if not item.get("place_id"):  # a class whose location no alias translates: asked
         return "sans lieu : pas de trajet"
     if item.get("travel_to") is False:
         return "aller par ses propres moyens : pas de trajet"

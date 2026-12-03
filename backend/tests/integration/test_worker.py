@@ -125,6 +125,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
 def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     sessions: sessionmaker[Session],
 ) -> None:
+    configure(sessions)  # « Auditoire A.1 » is an alias of the campus
     counts = ics_sync(sessions, FEED, NOW, TZ)
     assert counts["added"] == 3
     with sessions() as s:
@@ -141,7 +142,7 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     assert ics_sync(sessions, moved, NOW + timedelta(hours=1), TZ)["changed"] == 1
     with sessions() as s:  # the class that moved, its old and new times (no bare counts)
         changes = [n.message for n in s.scalars(select(NotificationRow))]
-        moved_class = "« Analyse » : 08/12 10:00-12:00, Auditoire A.1 → 08/12 13:00-15:00"
+        moved_class = "« Analyse » : 08/12 10:00-12:00, Campus → 08/12 13:00-15:00, Campus"
         assert any(message.startswith(moved_class) for message in changes), changes
         assert not any(" 0 " in message for message in changes)
 

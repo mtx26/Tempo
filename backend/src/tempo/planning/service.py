@@ -331,9 +331,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             continue  # informative all-day event: shown, blocks nothing
         assert act.duration_minutes is not None  # noqa: S101 - selected above
         ref, kind = f"activity:{act.id}", _kind(act)
-        place = (
-            None if act.all_day else directory.get(act.place_id) or directory.resolve(act.location)
-        )
+        place = None if act.all_day else directory.get(act.place_id)
         at_home = act.kind == "training" and place is None
         departure = directory.get(act.depart_place_id)
         if act.scheduling == "fixed":
@@ -355,7 +353,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                     *times,
                     kind,
                     place,
-                    act.location,
                     # Not at the times the user stated (attendance): they are his own.
                     late_allowed=bool(act.late_allowed) and act.attendance is None,
                     at_home=at_home,
@@ -554,8 +551,6 @@ def _publish_issues(
             due_at=outcome.question_due.get(question),
         )
     for issue in outcome.issues:
-        if issue.code == "unknown_location":
-            continue  # asked as a question
         key = f"issue:{issue.code}:{digest(issue.subject)}"
         raised.add(key)
         notify(session, "plan_issue", "Tempo : point à vérifier", issue.text, key)

@@ -265,8 +265,17 @@ def test_a_recalculation_reopens_nothing_and_keeps_identifiers(session: Session)
     reopened) and keeps the identifiers of the items it leaves unchanged (since step 6e the
     former planner is gone: both calculations are the planner's)."""
     seed(session)
-    # a class in a room no place resolves: a point raised to keep
-    add_class(session, "room", at(10, 14), at(10, 15), "Labo", "Salle polyvalente B")
+    # a training no slot holds (during Wednesday's class): a point raised to keep
+    session.add(
+        ActivityRow(
+            kind="training",
+            title="Footing",
+            duration_minutes=120,
+            earliest_start_at=at(9, 10),
+            latest_end_at=at(9, 12),
+            place_id="campus",
+        )
+    )
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="former")
     before = {shape([i])[0]: i["id"] for i in schedule(session)}
