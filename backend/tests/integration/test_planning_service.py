@@ -271,6 +271,23 @@ def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> Non
     assert planned == share  # beyond the work only by its rounding to the grid (none here)
 
 
+def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Session) -> None:
+    """Review of R1 (M1): 40 min due after the horizon are planned now in full (rounded to the
+    grid), not a 30-min share leaving 10 min that would never be planned."""
+    seed(session)  # horizon_days = 6 from 2026-12-07
+    far = StudyTaskRow(subject="lecture", effort_minutes=40, target_date=date(2027, 3, 7))
+    session.add(far)
+    session.flush()
+    version = replan(session, FakeRouting(), NOW, TZ, reason="far")
+    assert version.summary["spread"][str(far.id)] == 40
+    planned = sum(
+        (b.end_at - b.start_at) // timedelta(minutes=1)
+        for b in study_rows(session, version)
+        if b.task_id == far.id
+    )
+    assert planned == 45
+
+
 def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Session) -> None:
     """20 min left on a task due this week, or after the horizon behind a task that already
     lacks time: nothing planned, no unplanned work, no deadline miss, no pace alert for it."""

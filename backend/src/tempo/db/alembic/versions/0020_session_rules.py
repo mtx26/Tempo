@@ -7,6 +7,9 @@ Downgrade: a stored ``max_block_minutes`` comes back as ``preferred_block_minute
 former code requires min <= preferred <= max and reads an absent key as 90, the default
 maximum); a preferred length shorter than the maximum does not come back.
 
+A conversational request still pending whose steps set ``preferred_block_minutes`` fails
+cleanly when replayed ("préférences d'étude inconnues"): accepted.
+
 Revision ID: 0020
 Revises: 0019
 Create Date: 2026-12-03 12:00:00

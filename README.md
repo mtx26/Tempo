@@ -343,7 +343,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    ces mêmes propositions (clé de déduplication unique). La montée vers 0020 retire
    `preferred_block_minutes` des préférences d'étude (la durée préférée d'une séance est sa
    durée maximale) ; la descente le rétablit égal à `max_block_minutes` quand celui-ci est
-   enregistré. La montée vers 0021 supprime le type d'échéance (`target_kind` : une seule sorte
+   enregistré ; une demande conversationnelle encore en attente qui le contient échoue
+   proprement au rejeu (« préférences d'étude inconnues »). La montée vers 0021 supprime le type d'échéance (`target_kind` : une seule sorte
    d'échéance, jamais dépassée sans accord) et les priorités (`priority` des tâches, des
    activités et des modèles de séries) ; la descente les rétablit à leurs valeurs par défaut
    (`soft`, 2), les valeurs d'avant sont perdues. Une demande conversationnelle encore en

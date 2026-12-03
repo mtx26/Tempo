@@ -222,8 +222,9 @@ def _study_demands(
     # from its start. Work due after the horizon plans its share now: proportional to the
     # study capacity of the horizon, and at least what the known capacity after it cannot
     # absorb, taken in order (earliest first, with the classes and fixed events known), never
-    # less than one session (``minimum``). Work shorter than one session is not planned: it
-    # counts for no share and no pace warning.
+    # less than one session (``minimum``), and all of it when the rest would be shorter than one
+    # session. Work shorter than one session is not planned: it counts for no share and no pace
+    # warning.
     task_ids: dict[str, uuid.UUID] = {}
     demands: list[StudyDemand] = []
     spread: dict[str, int] = {}
@@ -282,6 +283,8 @@ def _study_demands(
                 needed - free_minutes(far_rules.study, known, deadline, horizon_end) - planned_now
             )
             share = math.ceil(max(proportional, unabsorbed, minimum) / 15) * 15
+            if item.minutes - share < minimum:  # never leave a remainder too short to plan
+                share = item.minutes
             # A later period with no study time left in the horizon waits for the next one.
             spread[item.key] = 0 if item.start and within <= 0 else min(item.minutes, share)
             planned_now += spread[item.key]

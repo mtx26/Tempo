@@ -16,7 +16,7 @@ le validateur indépendant du plan final.
 
 Vérifie les événements iCal et compétitions fixes, l'étude et les entraînements
 flexibles, aucune échéance dépassée sans accord, la préférence pour des blocs
-d'étude de 90 minutes et l'alternance des matières. Préserve l'absence de
+d'étude de 90 minutes et pas deux séances de la même tâche rapprochées. Préserve l'absence de
 chevauchements, les trajets obligatoires, les accords protégés et la stabilité du
 planning. Compare la faisabilité, la qualité du plan et les temps de résolution
 avant et après sur des scénarios représentatifs pour un changement significatif du modèle.

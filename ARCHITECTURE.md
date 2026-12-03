@@ -610,7 +610,8 @@ flowchart TD
   engagements : la disponibilité n'est jamais demandée. Le résumé du plan donne le temps
   libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
   échéance jamais dépassée sans accord ; une échéance au-delà de
-  l'horizon ne planifie que sa part proportionnelle à la capacité d'étude ; journal de travail
+  l'horizon ne planifie que sa part proportionnelle à la capacité d'étude (tout le reste quand
+  il serait plus court qu'une séance) ; journal de travail
   idempotent, corrections négatives. **Examens** reconnus au titre iCal (« examen »,
   « partiel », « interrogation »… : `const.EXAM_WORDS`) : pas de tolérance de présence. Titre
   ambigu (« test », « évaluation », « contrôle », « épreuve », « QCM », « oral »… :
@@ -3280,8 +3281,17 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Comportement préservé : une échéance lointaine planifie au moins une séance minimale dans
   l'horizon (plancher de la part porté de 15 min à `min_block_minutes`) ; avant, une part de
   15 min devenait une séance de 30 min par le dépassement retiré.
+- Décision de l'utilisateur (revue de R1, 03/12), distincte : silence sur tout manque plus
+  court qu'une séance, y compris un manque de capacité avant une échéance (« on s'en fout de
+  ces cas, ne la place pas ») : ni placé, ni signalé.
+- Retouche de la revue (M1) : la part d'une échéance lointaine prend tout le reste quand
+  celui-ci serait plus court qu'une séance (une tâche lointaine de 40 min est planifiée en
+  entier, et non 30 min plus 10 min jamais placées) : le planificateur ne crée pas lui-même un
+  reliquat perdu (`test_planning_service.py`).
 - Migration 0020 : `preferred_block_minutes` quitte `study_preferences` ; la descente le
   rétablit égal à `max_block_minutes` quand celui-ci est enregistré (`test_migration_data.py`).
+  Une demande conversationnelle encore en attente qui contient `preferred_block_minutes`
+  échoue proprement au rejeu (« préférences d'étude inconnues ») : cas accepté.
 - Hors périmètre (étape D2, modèle à une seule demande) : les séances d'une tâche située
   fractionnable restent découpées d'avance (`domain.ops.session_lengths` : 90 min, la dernière
   d'au moins 30), sans pause ni écart entre elles, et un reste court y garde sa séance.
