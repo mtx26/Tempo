@@ -57,6 +57,7 @@ from tests.test_engine import (
     at,
     data,
     lecture,
+    prefers,
 )
 from tests.test_travel_profile import HOME as PROFILE_HOME
 from tests.test_travel_profile import (
@@ -379,7 +380,7 @@ def test_no_preference_outweighs_placing_something() -> None:
         at(9, 9),
         at(9, 23, 30),
         allowed=(Interval(at(9, 9), at(9, 11)), Interval(at(9, 21), at(9, 23, 30))),
-        preferred_start=at(9, 9),
+        conditions=prefers(at(9, 9), 120),
         previous_start=at(9, 9),
     )
     outcome = plan(
@@ -405,7 +406,7 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
         at(9, 21),
         at(9, 23),
         place=CLUB,
-        preferred_start=at(9, 21, 15),
+        conditions=prefers(at(9, 21, 15), 45),
     )
     extra = ActivityRequest(
         "z",

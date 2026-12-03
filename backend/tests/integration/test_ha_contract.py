@@ -21,14 +21,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import uvicorn
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base
 from tempo.planning.service import replan
+from tests.integration.conftest import reset
 from tests.test_engine import Timetable
 
 HA_REPO = os.environ.get("TEMPO_TEST_HA_REPO")
@@ -70,9 +69,7 @@ def server(database_url: str, engine: Engine) -> Iterator[str]:
     yield f"http://127.0.0.1:{port}"
     instance.should_exit = True
     thread.join(timeout=10)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 ENGINE: list[Engine] = []
@@ -107,12 +104,10 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                 },
             )
             assert {p["id"] for p in await client.places()} == {"home", "club"}
-            await op(
-                "set_weekly_availability",
-                {"windows": [{"weekday": d, "start": "08:00", "end": "20:00"} for d in range(7)]},
-            )
+            study = {"start": "08:00", "end": "20:00"}
+            await op("set_condition", {"wanted": True, "category": "study", "ranges": [study]})
             rules = await op("get_rules", {})
-            assert len(rules["result"]["weekly_windows"]) == 7
+            assert [c["ranges"] for c in rules["result"]["conditions"]][-1] == [study]
             await op(
                 "set_residence_alternation", {"residences": ["home"], "from_date": "2026-01-02"}
             )

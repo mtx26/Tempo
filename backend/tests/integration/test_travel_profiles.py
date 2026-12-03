@@ -10,14 +10,13 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.const import REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
-    Base,
     FixedEventRow,
     JobRunRow,
     PlaceAliasRow,
@@ -37,6 +36,7 @@ from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableErr
 from tempo.worker import __main__ as worker
 from tempo.worker import jobs
 from tempo.worker.jobs import PROFILES_JOB, run_job, travel_profile_job, travel_profiles_due
+from tests.integration.conftest import reset
 from tests.test_travel_profile import Network
 
 pytestmark = pytest.mark.integration
@@ -67,9 +67,7 @@ class Motis(Network):
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def configure(sessions: sessionmaker[Session]) -> None:

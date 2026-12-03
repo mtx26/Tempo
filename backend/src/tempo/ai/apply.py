@@ -2,7 +2,9 @@
 
 Every item is re-validated here exactly like an API request (positive durations, dates not in
 the past, races with a fixed start, known places only). Invalid items are reported, never
-"fixed". Insertions are idempotent through ``activity(source, source_ref)``.
+"fixed". Insertions are idempotent through ``activity(source, source_ref)``. A training's day
+(and time) are the coach's conditions: wanted soft conditions of the session on that weekday
+(and from that time for its duration).
 """
 
 from dataclasses import dataclass, field
@@ -16,8 +18,10 @@ from sqlalchemy.orm import Session
 
 from tempo.ai.llm import Extraction
 from tempo.ai.text_parser import ParsedActivity, ParsedTask, ParseResult
-from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
+from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS, PREFERRED_WEIGHT
 from tempo.db.models import ActivityRow, PlaceRow, column_length
+from tempo.domain.models import Range
+from tempo.domain.ops import daylight, set_conditions
 from tempo.timeutil import local_midnight
 
 
@@ -39,7 +43,7 @@ def activity_values(
 
     A training's day is either the user's own choice (conversation: the session moves within
     that day) or a coach suggestion (e-mail: like the weekly plan, the session may move within
-    its week and the suggested day is a soft preference)."""
+    its week and the suggested day is a soft preference, ``coach_conditions``)."""
     if item.day < today:
         return None, f"{item.title} : date passée ({item.day.isoformat()})"
     if item.day > today + CALENDAR_FUTURE:
@@ -67,11 +71,21 @@ def activity_values(
         "duration_minutes": item.duration_minutes,
         "earliest_start_at": earliest,
         "latest_end_at": latest,
-        "preferred_start_at": start if item.kind == "training" else None,
-        "preferred_day": item.day if suggested_day and item.kind == "training" else None,
         "place_id": place,
     }
     return values, None
+
+
+def coach_conditions(item: ParsedActivity) -> list[tuple[int | None, list[Range]]]:
+    """The coach's wanted conditions of a training: its weekday, and that time for its
+    duration when given."""
+    found: list[tuple[int | None, list[Range]]] = [
+        (PREFERRED_WEIGHT, [Range(days=[item.day.weekday()])])
+    ]
+    if item.start is not None:
+        local = datetime.combine(item.day, item.start)
+        found.append((PREFERRED_WEIGHT, [Range.at(local, item.duration_minutes)]))
+    return found
 
 
 def known_places(session: Session) -> set[str]:
@@ -106,6 +120,11 @@ def apply_result(
         ).first()
         if inserted is None:
             continue  # already imported (same e-mail line)
+        if activity.kind == "training":
+            set_conditions(session, inserted.id, "coach", True, coach_conditions(activity))
+        row = session.get(ActivityRow, inserted.id)
+        if row is not None:
+            daylight(session, row, tz)
         label = "course" if activity.kind == "race" else "entraînement"
         where = " (lieu inconnu)" if activity.place_id and not values["place_id"] else ""
         outcome.created.append(

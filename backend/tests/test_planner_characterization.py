@@ -40,6 +40,7 @@ from tests.test_engine import (
     check,
     data,
     lecture,
+    prefers,
     trips,
 )
 
@@ -254,7 +255,7 @@ def test_a_flexible_activity_is_never_placed_by_reaching_a_class_late() -> None:
         at(8, 9, 20),
         place=CLUB,
         training=True,
-        preferred_start=at(8, 8),
+        conditions=prefers(at(8, 8), 60),
     )
     for tolerance in (TOLERANCE, timedelta(0)):
         outcome = plan(

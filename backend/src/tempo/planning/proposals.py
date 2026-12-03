@@ -14,8 +14,8 @@ from tempo.ai.apply import apply_result, result_from_json
 from tempo.const import CONVERSATION_DRAFT_KIND
 from tempo.db.models import ActivityRow, NotificationRow, ProposalRow
 from tempo.db.store import audit, notify, proposal_revision, request_replan
-from tempo.domain.ops import DomainError
-from tempo.sync.coach_import import apply_weekly_plan
+from tempo.domain.ops import DomainError, daylight
+from tempo.sync.coach_import import apply_weekly_plan, coach_day
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 
 
@@ -33,10 +33,9 @@ def proposal_out(row: ProposalRow) -> dict[str, Any]:
     }
 
 
-def _apply_training_import(session: Session, row: ProposalRow) -> None:
+def _apply_training_import(session: Session, row: ProposalRow, tz: ZoneInfo) -> None:
     """Approved AI-interpreted e-mail content: insert it (still validated, idempotent)."""
     details = row.details
-    tz = ZoneInfo(details["timezone"])
     applied = apply_result(
         session,
         result_from_json(details["result"]),
@@ -56,41 +55,35 @@ def _apply_training_import(session: Session, row: ProposalRow) -> None:
 
 
 COACH_FIELDS = frozenset(
-    {
-        "title",
-        "notes",
-        "duration_minutes",
-        "earliest_start_at",
-        "latest_end_at",
-        "preferred_day",
-        "status",
-    }
+    {"title", "notes", "duration_minutes", "earliest_start_at", "latest_end_at", "status"}
 )
 
 
-def _apply_coach_change(session: Session, row: ProposalRow) -> None:
+def _apply_coach_change(session: Session, row: ProposalRow, tz: ZoneInfo) -> None:
     """Approved coach change on a protected session: take the coach's version (validated keys
-    only); the session then follows the coach again (``user_modified`` cleared)."""
+    only, its suggested day as the coach's condition); the session then follows the coach
+    again (``user_modified`` cleared)."""
     activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
     if activity is None or activity.status == "done":
         return
-    for key, value in row.details["values"].items():
+    values = row.details["values"]
+    for key, value in values.items():
         if key not in COACH_FIELDS:
             continue
-        if key == "preferred_day" and value is not None:
-            value = date.fromisoformat(value)
-        elif key in ("earliest_start_at", "latest_end_at") and value is not None:
+        if key in ("earliest_start_at", "latest_end_at") and value is not None:
             value = datetime.fromisoformat(value)
         setattr(activity, key, value)
+    if values.get("preferred_day") is not None:
+        coach_day(session, activity.id, date.fromisoformat(values["preferred_day"]))
     activity.user_modified = False
     activity.locked = False
+    daylight(session, activity, tz)
 
 
-def _apply_coach_plan(session: Session, row: ProposalRow) -> None:
+def _apply_coach_plan(session: Session, row: ProposalRow, tz: ZoneInfo) -> None:
     """A coach plan whose week the document left unclear, dated by the user's answer."""
     if "week_start" not in row.details:
         raise DomainError("semaine du plan inconnue : donnez un jour de cette semaine (week_start)")
-    tz = ZoneInfo(row.details["timezone"])
     plan = WeeklyPlan(
         date.fromisoformat(row.details["week_start"]),
         [PlanSession(**item) for item in row.details["sessions"]],
@@ -99,7 +92,7 @@ def _apply_coach_plan(session: Session, row: ProposalRow) -> None:
     apply_weekly_plan(session, plan, tz=tz, today=today, origin=row.details["origin"])
 
 
-PROPOSAL_HANDLERS: dict[str, Callable[[Session, ProposalRow], None]] = {
+PROPOSAL_HANDLERS: dict[str, Callable[[Session, ProposalRow, ZoneInfo], None]] = {
     "training_import": _apply_training_import,
     "coach_plan_change": _apply_coach_change,
     "coach_plan": _apply_coach_plan,
@@ -114,6 +107,7 @@ def decide(
     *,
     actor: str,
     now: datetime,
+    tz: ZoneInfo,
     user_id: str | None = None,
     conversation_id: str | None = None,
     apply_plan_changes: Callable[[dict[str, Any]], None] | None = None,
@@ -165,7 +159,7 @@ def decide(
         else:
             handler = PROPOSAL_HANDLERS.get(row.kind)
             if handler is not None:
-                handler(session, row)
+                handler(session, row, tz)
             request_replan(session, now)
     audit(session, actor, "proposal_" + row.status, "proposal", str(row.id), kind=row.kind)
     return proposal_out(row)

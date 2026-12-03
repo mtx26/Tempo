@@ -9,16 +9,17 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base, FixedEventRow, PlanItemRow, StudyTaskRow
+from tempo.db.models import FixedEventRow, PlanItemRow, StudyTaskRow
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
+from tests.integration.conftest import reset
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -36,9 +37,7 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 def api(database_url: str, engine: Engine) -> Iterator[TestClient]:
     with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as client:
         yield client
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def op(api: TestClient, operation: str, /, **arguments: object) -> Response:
@@ -68,8 +67,8 @@ def configure(api: TestClient) -> None:
             longitude=lon,
             aliases=aliases,
         )
-    windows = [{"weekday": d, "start": "08:00", "end": "20:00"} for d in range(7)]
-    done(api, "set_weekly_availability", windows=windows)
+    study = [{"start": "08:00", "end": "20:00"}]
+    done(api, "set_condition", wanted=True, category="study", ranges=study)
     done(api, "set_residence_alternation", residences=["home"], from_date="2026-01-02")
     patch = {
         "horizon_days": 6,
@@ -156,7 +155,8 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     places = done(api, "list_places")["places"]
     assert [p["id"] for p in places] == ["campus", "club", "home"]
     assert places[0]["aliases"] == ["auditoire a.1"]
-    assert len(done(api, "get_rules")["weekly_windows"]) == 7
+    conditions = done(api, "get_rules")["conditions"]
+    assert [c["category"] for c in conditions] == [None, "study"]  # the night, the study
     settings = done(api, "get_context")
     assert settings["residences"] == ["home"] and settings["horizon_days"] == 6
     bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A.1"]}
@@ -165,8 +165,8 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     assert "résidence" in op(api, "delete_place", place_id="home").json()["detail"]
     prefs = {"max_block_minutes": 7}
     assert op(api, "update_settings", study_preferences=prefs).status_code == 422
-    window = [{"weekday": 0, "start": "08:00", "end": "07:00"}]
-    assert op(api, "set_weekly_availability", windows=window).status_code == 422
+    window = [{"days": [0], "start": "08:00", "end": "07:00"}]
+    assert op(api, "set_condition", wanted=True, ranges=window).status_code == 422
 
 
 RACE = {
@@ -193,8 +193,9 @@ def test_activities(api: TestClient) -> None:
         duration_minutes=45,
         window_start=at(7, 0).isoformat(),
         window_end=at(9, 23).isoformat(),
-        preferred_start=at(8, 18).isoformat(),
     )["activity"]
+    wished = {"days": [1], "start": "18:00", "end": "18:45"}
+    done(api, "set_condition", wanted=True, activity_id=training["id"], ranges=[wished])
     assert training["notes"] == "45 min EF"
     listed = done(api, "list_activities")["activities"]
     assert {a["kind"] for a in listed} == {"race", "training"}

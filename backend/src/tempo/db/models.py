@@ -385,44 +385,6 @@ class TravelProfileRow(Base):
     computed_at: Mapped[datetime]
 
 
-class AvailabilityRow(Base):
-    """Weekly window in which study is allowed (local wall-clock time). Time only: the user
-    studies wherever they are (residence, university, a stay elsewhere)."""
-
-    __tablename__ = "availability_window"
-    __table_args__ = (
-        CheckConstraint("weekday BETWEEN 0 AND 6", name="weekday_range"),
-        CheckConstraint("end_minute > start_minute", name="positive_duration"),
-        CheckConstraint("start_minute >= 0 AND end_minute <= 1440", name="minute_range"),
-    )
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    weekday: Mapped[int]
-    """0 = Monday."""
-    start_minute: Mapped[int]
-    end_minute: Mapped[int]
-
-
-class CategoryWindowRow(Base):
-    """Weekly window in which flexible activities of one category may be placed (B07).
-
-    A category with at least one window is restricted to its windows (hard rule); a category
-    without windows is only bounded by the daily activity hours."""
-
-    __tablename__ = "category_window"
-    __table_args__ = (
-        CheckConstraint("kind IN ('training', 'personal', 'task')", name="kind"),
-        CheckConstraint("weekday BETWEEN 0 AND 6", name="weekday_range"),
-        CheckConstraint("end_minute > start_minute", name="positive_duration"),
-        CheckConstraint("start_minute >= 0 AND end_minute <= 1440", name="minute_range"),
-    )
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    kind: Mapped[str] = mapped_column(String(10))
-    weekday: Mapped[int]
-    """0 = Monday."""
-    start_minute: Mapped[int]
-    end_minute: Mapped[int]
-
-
 def _default_scheduling(context: Any) -> str:
     return "fixed" if context.get_current_parameters().get("kind") == "race" else "flexible"
 
@@ -464,7 +426,6 @@ class ActivityRow(Base):
     earliest_start_at: Mapped[datetime]
     latest_end_at: Mapped[datetime]
     """Races: exactly start + duration. Trainings: the window they may move in."""
-    preferred_start_at: Mapped[datetime | None]
     place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
     locked: Mapped[bool] = mapped_column(default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
@@ -473,11 +434,6 @@ class ActivityRow(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     user_modified: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Edited by the user: a re-sent coach plan never overwrites it silently."""
-    sequence_group: Mapped[str | None] = mapped_column(String(100))
-    """Sessions of one coach plan week keep their order (same group)."""
-    sequence_index: Mapped[int | None]
-    preferred_day: Mapped[date | None] = mapped_column(Date)
-    """The coach's suggested day (a soft preference, not a commitment)."""
     scheduling: Mapped[str] = mapped_column(
         String(10), default=_default_scheduling, server_default="flexible"
     )
@@ -496,7 +452,8 @@ class ActivityRow(Base):
         ForeignKey("study_task.id", ondelete="CASCADE")
     )
     indoor: Mapped[bool] = mapped_column(default=False, server_default="false")
-    """Trainings: darkness only matters outdoors (default)."""
+    """Trainings: the daylight conditions are only for outdoor ones (default,
+    ``domain.ops.daylight``)."""
     late_allowed: Mapped[bool] = mapped_column(default=_default_late_allowed, server_default="true")
     """Lateness tolerated (« retard toléré »): with a fixed time or locked, its journeys may
     arrive up to ``class_tolerance_minutes`` late or leave that early when that gives a better
@@ -554,28 +511,44 @@ class RecurrenceExceptionRow(Base):
     overrides: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
-class AvailabilityExceptionRow(Base):
-    """Dated availability exception: blocked time (``available`` false) or extra time.
+class ConditionRow(Base):
+    """A condition of the schedule (ARCHITECTURE.md §5, table ``slot``): wanted or avoided,
+    strict (``weight`` NULL) or soft with a weight, on everything flexible (``category`` and
+    ``activity_id`` NULL), one category or one activity, over ``ranges`` (one of them suffices):
+    ``{days?, from?, to?, start?, end?}`` in local wall-clock time, or ``{after: activity id}``
+    (avoided strict: never before the end of that activity, the order). Its source says who
+    writes it (``user``, ``coach``, ``daylight``): a writer replaces only its own conditions.
+    ``trips`` and ``criteria``: conditions of the journeys, kept for them (not used yet)."""
 
-    ``kind`` NULL applies to every flexible activity (general unavailability); otherwise only
-    to one category (``study``, ``training``, ``personal``, ``task``). Extra time opens study
-    time, or widens the windows of a category that has some."""
-
-    __tablename__ = "availability_exception"
+    __tablename__ = "slot"
     __table_args__ = (
-        CheckConstraint("end_minute > start_minute", name="positive_duration"),
-        CheckConstraint("start_minute >= 0 AND end_minute <= 1440", name="minute_range"),
+        CheckConstraint("category IS NULL OR activity_id IS NULL", name="one_scope"),
         CheckConstraint(
-            "kind IS NULL OR kind IN ('study', 'training', 'personal', 'task')", name="kind"
+            "category IS NULL OR category IN ('study', 'training', 'personal', 'task')",
+            name="category",
         ),
+        CheckConstraint("NOT trips OR category IS NULL", name="trips_scope"),
+        CheckConstraint("(criteria IS NULL) = (NOT trips)", name="criteria"),
+        CheckConstraint("trips OR jsonb_array_length(ranges) > 0", name="ranges"),
+        CheckConstraint("weight IS NULL OR weight >= 0", name="weight"),
+        CheckConstraint("source IN ('user', 'coach', 'daylight')", name="source"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    day: Mapped[date] = mapped_column(Date)
-    start_minute: Mapped[int]
-    end_minute: Mapped[int]
-    available: Mapped[bool]
-    kind: Mapped[str | None] = mapped_column(String(10))
-    reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    wanted: Mapped[bool]
+    """Wanted (in one of its ranges) or avoided (out of them)."""
+    weight: Mapped[int | None]
+    """Soft: what a session pays when the condition is not met (plus a cost per minute);
+    NULL: strict."""
+    category: Mapped[str | None] = mapped_column(String(10))
+    activity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("activity.id", ondelete="CASCADE"), index=True
+    )
+    trips: Mapped[bool] = mapped_column(default=False, server_default="false")
+    criteria: Mapped[dict[str, Any] | None]
+    ranges: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    source: Mapped[str] = mapped_column(String(10), default="user", server_default="user")
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class ReminderRow(Base):

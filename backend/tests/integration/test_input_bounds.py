@@ -54,13 +54,8 @@ def test_dated_periods_and_durations_have_no_upper_bound(session: Session) -> No
     )
     access = {"place_id": "home", "access_place_id": "club", "access_minutes": 10, **period}
     ok(session, "set_temporary_access", **access)
-    ok(
-        session,
-        "add_availability_exception",
-        day="2026-12-14",
-        last_day="2027-02-14",
-        available=False,
-    )
+    away = {"from": "2026-12-14", "to": "2027-02-14"}
+    ok(session, "set_condition", wanted=False, strict=True, ranges=[away])
 
 
 def test_temporary_preferences_have_no_maximum_length(session: Session) -> None:

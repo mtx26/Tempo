@@ -270,7 +270,7 @@ def _import_one(
             )
             continue
         if plan.monday is None:
-            _ask_week(session, message, name, plan, tz)
+            _ask_week(session, message, name, plan)
             stats["proposals"] += 1
             continue
         report = apply_weekly_plan(session, plan, tz=tz, today=today, origin=message.digest)
@@ -299,7 +299,7 @@ def _import_one(
             f"training_rejected:{message.digest}",
         )
     if races.activities:
-        _propose(session, message, races, tz, today, "races")
+        _propose(session, message, races, today, "races")
         stats["proposals"] += 1
     leftover = _meaningful(parsed.unparsed)
     if not leftover:
@@ -313,7 +313,7 @@ def _import_one(
         converted, _ = from_extraction(extraction)
         converted.tasks = []  # coach e-mails never create study tasks
         if converted.activities:
-            _propose(session, message, converted, tz, today, "ai")
+            _propose(session, message, converted, today, "ai")
             stats["proposals"] += 1
             return
     stats["unparsed"] += len(leftover)
@@ -327,9 +327,7 @@ def _import_one(
     )
 
 
-def _ask_week(
-    session: Session, message: MailMessage, name: str, plan: WeeklyPlan, tz: ZoneInfo
-) -> None:
+def _ask_week(session: Session, message: MailMessage, name: str, plan: WeeklyPlan) -> None:
     """A plan whose week is unclear waits as a proposal with its sessions; its question is asked
     at the next exchange, and the answer (a day of that week) imports it without the e-mail
     being sent again."""
@@ -338,7 +336,6 @@ def _ask_week(
         "coach_plan",
         f"Plan d'entraînement « {name} » : semaine à préciser",
         {
-            "timezone": str(tz),
             "origin": message.digest,
             "sessions": [asdict(item) for item in plan.sessions],
         },
@@ -359,7 +356,6 @@ def _propose(
     session: Session,
     message: MailMessage,
     result: ParseResult,
-    tz: ZoneInfo,
     today: date,
     origin: str,
 ) -> None:
@@ -371,7 +367,6 @@ def _propose(
         {
             "result": result_to_json(result),
             "source_ref": f"{message.digest}:{origin}",
-            "timezone": tz.key,
             "today": today.isoformat(),
             "subject": message.subject,
             "origin": origin,

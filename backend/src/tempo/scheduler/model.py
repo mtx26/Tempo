@@ -5,15 +5,14 @@ All datetimes are timezone-aware; time primitives (``utc``, ``Interval``) live i
 ``tempo.timeutil``.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from tempo.const import (
-    ACTIVITY_HOURS,
     BREAK_MINUTES,
     GRID_MINUTES,
     MIN_SESSION_MINUTES,
@@ -116,13 +115,18 @@ STUDY_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
 
 
 @dataclass(frozen=True, slots=True)
-class TemporaryPreference:
-    """Activity hours that hold only in ``[start, end)`` and then expire by themselves, without
-    touching the permanent ones."""
+class SoftCondition:
+    """A soft condition on the sessions it concerns (ARCHITECTURE.md §8, ``solver``): wanted, a
+    session inside one of ``spans`` is free, else it pays ``weight`` plus
+    ``CONDITION_PER_MINUTE`` per minute away from the nearest span (counted across days);
+    avoided, a session overlapping ``spans`` pays ``weight`` plus ``CONDITION_PER_MINUTE`` per
+    minute of overlap. ``days``: a dated condition concerns only the sessions starting on these
+    days; None: every session of its scope."""
 
-    start: datetime
-    end: datetime
-    activity_hours: tuple[time, time]
+    weight: int
+    wanted: bool
+    spans: tuple[Interval, ...]
+    days: tuple[Interval, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,21 +138,16 @@ class FlexibleActivity:
     duration: timedelta
     earliest_start: datetime
     latest_end: datetime
-    preferred_start: datetime | None = None
     previous_start: datetime | None = None
     """Start in the published plan (stability)."""
-    preferred_day: date | None = None
-    """Coach's suggested day: a soft preference, never a constraint."""
-    sequence_group: str | None = None
-    """Sessions of one coach week (or of one task) are placed in ``sequence_index`` order."""
-    sequence_index: int = 0
     allowed: tuple[Interval, ...] | None = None
-    """When set, the session must lie inside one of these intervals (category windows,
-    unavailability, known base for a training at the residence): a hard rule."""
-    training: bool = False
-    """A training session: outdoors, the dark is avoided."""
-    outdoor: bool = True
-    """Trainings only: the dark is avoided for outdoor sessions."""
+    """When set, the session must lie inside one of these intervals (strict conditions, known
+    base for a training at the residence): a hard rule."""
+    conditions: tuple[SoftCondition, ...] = ()
+    """Its soft conditions (each one counts)."""
+    after: tuple[str, ...] = ()
+    """Never before the end of these activities (the order; the others than the flexible ones
+    placed here are ignored)."""
     due: bool = False
     """Work with a deadline (a task session): left unplaced, it weighs
     ``UNPLANNED_DUE_PER_MINUTE``."""
@@ -158,9 +157,8 @@ class FlexibleActivity:
             raise ValueError("activity duration must be positive")
         if utc(self.latest_end) <= utc(self.earliest_start):
             raise ValueError("activity window must not be empty")
-        for value in (self.preferred_start, self.previous_start):
-            if value is not None:
-                utc(value)
+        if self.previous_start is not None:
+            utc(self.previous_start)
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +273,8 @@ class PlanningProblem:
     horizon: Interval
     timezone: ZoneInfo
     availability: list[Interval]
-    """Study availability (time only: the user studies wherever they are)."""
+    """Study availability (time only: the user studies wherever they are): the strict
+    conditions of the study."""
     busy: list[Interval]
     """Everything fixed: commitments, journeys, uncertain periods."""
     demands: list[StudyDemand] = field(default_factory=list)
@@ -286,9 +285,8 @@ class PlanningProblem:
     previous_blocks: list[PlannedBlock] = field(default_factory=list)
     """Movable blocks of the published plan: moving one costs a stability penalty that
     decreases with its distance in time."""
-    temporary: list[TemporaryPreference] = field(default_factory=list)
-    activity_hours: tuple[time, time] = ACTIVITY_HOURS
-    sun: Callable[[date], tuple[datetime, datetime]] | None = None
+    study_conditions: list[SoftCondition] = field(default_factory=list)
+    """The soft conditions of every study session."""
     travel: TravelNetwork | None = None
     """The journeys inside the model (``TravelNetwork``), always on time (start less the
     arrival margin). Then placing dominates the preferences by construction. None: no journey
@@ -298,13 +296,6 @@ class PlanningProblem:
         ids = [d.task_id for d in self.demands]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate task_id in demands")
-
-    def hours_on(self, day: date) -> tuple[time, time]:
-        noon = datetime.combine(day, time(12), tzinfo=self.timezone)
-        for item in reversed(self.temporary):
-            if utc(item.start) <= utc(noon) < utc(item.end):
-                return item.activity_hours
-        return self.activity_hours
 
 
 class PlanStatus(StrEnum):
@@ -361,7 +352,6 @@ class PlanResult:
     activities: list[PlacedActivity] = field(default_factory=list)
     unplaced: list[str] = field(default_factory=list)
     """Activity ids left unplaced (reported, never forced)."""
-    outside_hours: list[str] = field(default_factory=list)
     unplanned_minutes: dict[str, int] = field(default_factory=dict)
     deadline_misses: list[str] = field(default_factory=list)
     """Tasks with a deadline and work left unplanned: the remaining work is never placed after

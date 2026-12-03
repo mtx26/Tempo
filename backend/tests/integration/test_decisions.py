@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
+    ConditionRow,
     FixedEventRow,
     NotificationRow,
     PlaceRow,
@@ -24,7 +24,6 @@ from tempo.db.models import (
     StudyTaskRow,
 )
 from tempo.db.store import (
-    get_setting,
     notify,
     open_questions,
     propose,
@@ -161,13 +160,20 @@ def test_today_items_move_freely_unless_locked_or_started(session: Session) -> N
 def test_general_unavailability_blocks_everything_category_only_its_own(session: Session) -> None:
     """C3: 'not available' covers every flexible activity; 'no training' only trainings."""
     seed(session)
-    ok(session, "add_availability_exception", day="2026-12-10", available=False)
     ok(
         session,
-        "add_availability_exception",
-        day="2026-12-11",
-        available=False,
-        applies_to="training",
+        "set_condition",
+        wanted=False,
+        strict=True,
+        ranges=[{"from": "2026-12-10", "to": "2026-12-10"}],
+    )
+    ok(
+        session,
+        "set_condition",
+        wanted=False,
+        strict=True,
+        category="training",
+        ranges=[{"from": "2026-12-11", "to": "2026-12-11"}],
     )
     created = ok(
         session,
@@ -187,20 +193,17 @@ def test_general_unavailability_blocks_everything_category_only_its_own(session:
     assert row is not None and row.start_at is not None
     assert row.start_at.astimezone(TZ).date() == date(2026, 12, 12)
     rules = ok(session, "get_rules")
-    assert {e["applies_to"] for e in rules["exceptions"]} == {"all", "training"}
+    dated = [c for c in rules["conditions"] if c["strict"] and c["note"] != "Nuit"]
+    assert {c["category"] for c in dated} == {None, "training"}
 
 
-def test_temporary_preference_expires_without_touching_the_permanent_one(session: Session) -> None:
-    """C29: one mechanism for temporary preferences; the permanent value is unchanged."""
+def test_a_dated_condition_holds_on_its_days_then_expires(session: Session) -> None:
+    """C29: a temporary preference is a dated condition: it holds on its days only, and is no
+    longer listed once its days are past; the permanent conditions are unchanged."""
     seed(session)
-    ok(
-        session,
-        "update_settings",
-        activity_hours={"start": "18:00", "end": "21:00"},
-        period_start="2026-12-07T00:00",
-        period_end="2026-12-09T00:00",
-    )
-    assert get_setting(session, "activity_hours") == {"start": "06:00", "end": "22:00"}
+    evenings = {"from": "2026-12-07", "to": "2026-12-08", "start": "18:00", "end": "21:00"}
+    before = {c["id"] for c in ok(session, "get_rules")["conditions"]}
+    made = ok(session, "set_condition", wanted=True, ranges=[evenings])["condition"]
     created = ok(
         session,
         "create_event",
@@ -215,9 +218,8 @@ def test_temporary_preference_expires_without_touching_the_permanent_one(session
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
     assert row is not None and row.start_at is not None
     assert row.start_at.astimezone(TZ).hour >= 18
-    assert ok(session, "get_rules")["temporary_preferences"]
-    later = ok(session, "get_rules", now=at(10, 8))
-    assert later["temporary_preferences"] == []
+    assert {c["id"] for c in ok(session, "get_rules")["conditions"]} == {*before, made["id"]}
+    assert {c["id"] for c in ok(session, "get_rules", now=at(10, 8))["conditions"]} <= before
 
 
 def test_residence_changes_after_the_last_class_and_asks_without_class(session: Session) -> None:
@@ -419,7 +421,7 @@ def test_study_needs_no_availability_and_reports_its_capacity(session: Session) 
     never asked); the plan reports the free time, the planned volume and the weekly average;
     a study may have no subject."""
     seed(session)
-    session.execute(delete(AvailabilityRow))
+    session.execute(delete(ConditionRow).where(ConditionRow.category == "study"))
     task = ok(session, "create_task", estimated_minutes=180, splittable=True)["task"]
     assert task["title"] == "Étude"
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
@@ -431,7 +433,8 @@ def test_study_needs_no_availability_and_reports_its_capacity(session: Session) 
     assert capacity["weekly_free_minutes"] > 0
     assert ok(session, "explain_plan")["active_plan"]["study_capacity"] == capacity
     rules = ok(session, "get_rules")
-    assert (rules["weekly_windows"], rules["study_availability"]) == ([], "activity_hours")
+    general = [c["note"] for c in rules["conditions"] if c["activity_id"] is None]
+    assert general == ["Nuit"]  # the night only
 
 
 def test_weekly_goal_is_spread_over_each_week_and_renewed(session: Session) -> None:
@@ -785,7 +788,7 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
 
 def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -> None:
     """C13/C26: a full timetable after the horizon makes Tempo plan more now, and say so."""
-    seed(session)  # horizon 6 days from 2026-12-07; study windows 08:00-20:00 every day
+    seed(session)  # horizon 6 days from 2026-12-07; the night 22:00-06:00
     target = date(2026, 12, 27)
     ok(
         session,
@@ -796,8 +799,8 @@ def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -
         target_date=target.isoformat(),
     )
     calm = replan(session, FakeRouting(), NOW, TZ, reason="t").summary["spread"]
-    for day in range(14, 28):
-        lecture(session, f"busy-{day}", at(day, 8), at(day, 20), "Stage")
+    for day in range(14, 28):  # all the time the conditions allow
+        lecture(session, f"busy-{day}", at(day, 6), at(day, 22), "Stage")
     busy = replan(session, FakeRouting(), NOW, TZ, reason="t")
     (share_calm,) = calm.values()
     (share_busy,) = busy.summary["spread"].values()
@@ -824,8 +827,9 @@ def test_migrations_0008_0009_round_trip_keeps_user_data(database_url: str) -> N
                 text(
                     "INSERT INTO place (id, name, latitude, longitude) "
                     "VALUES ('home', 'Kot', 50, 4);"
-                    "INSERT INTO availability_window (id, weekday, start_minute, end_minute) "
-                    "VALUES (gen_random_uuid(), 0, 480, 1200);"
+                    "INSERT INTO slot (id, wanted, weight, category, ranges) VALUES "
+                    "(gen_random_uuid(), true, 15000, 'study', "
+                    '\'[{"days": [0], "start": "08:00", "end": "20:00"}]\');'
                     "INSERT INTO app_setting (key, value) VALUES "
                     '(\'residence_alternation\', \'{"value": {"residences": ["home"], '
                     '"first_day": "2026-11-27", "switch_at": null, "period_days": 7}}\'),'

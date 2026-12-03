@@ -21,19 +21,17 @@ Persistence rules:
 import math
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, text, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.orm import Session
 
 from tempo.const import EXAM_SETTING
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityExceptionRow,
-    AvailabilityRow,
-    CategoryWindowRow,
+    ConditionRow,
     PlanItemRow,
     ScheduleVersion,
     StudyTaskRow,
@@ -53,10 +51,9 @@ from tempo.db.store import (
     replan_request,
     residence_alternation,
     resolve_absent,
-    temporary_preferences,
     transport_preferences,
 )
-from tempo.domain.models import exam_status
+from tempo.domain.models import Range, exam_status
 from tempo.domain.ops import (
     later_periods,
     needs_session,
@@ -81,10 +78,10 @@ from tempo.scheduler.model import (
     PlannedBlock,
     PlanResult,
     Preferences,
+    SoftCondition,
     StudyDemand,
-    TemporaryPreference,
 )
-from tempo.timeutil import Interval, end_of_day, subtract, utc
+from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import PositionStatus, assess_position, last_change
 from tempo.transport.routing import RoutingProvider
@@ -98,17 +95,6 @@ class PlanningNotConfiguredError(RuntimeError):
     """A prerequisite (residence) is missing: Tempo asks instead of guessing."""
 
 
-def _wall_clock(day: date, start: int, end: int, tz: ZoneInfo) -> tuple[datetime, datetime]:
-    # Wall-clock minutes (DST-safe): build local times, not midnight + offset.
-    begin = datetime.combine(day, time(start // 60, start % 60), tzinfo=tz)
-    finish = (
-        end_of_day(day, tz)
-        if end == 1440
-        else datetime.combine(day, time(end // 60, end % 60), tzinfo=tz)
-    )
-    return begin, finish
-
-
 def _days(start: datetime, end: datetime, tz: ZoneInfo) -> list[date]:
     day, last = start.astimezone(tz).date(), end.astimezone(tz).date()
     out = []
@@ -118,64 +104,103 @@ def _days(start: datetime, end: datetime, tz: ZoneInfo) -> list[date]:
     return out
 
 
+NEAR = timedelta(days=7)
+"""Ranges read around the horizon: the nearest range of a weekly condition before or after a
+session (its distance counts across days)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Condition:
+    """A stored condition expanded over the days read (``load_rules``)."""
+
+    wanted: bool
+    weight: int | None
+    """None: strict."""
+    category: str | None
+    activity: str | None
+    spans: tuple[Interval, ...]
+    days: tuple[Interval, ...] | None
+    """Dated (every range dated): the days it concerns; None: every session of its scope."""
+    after: tuple[str, ...]
+
+    def concerns(self, category: str, activity: str | None) -> bool:
+        if self.activity is not None:
+            return self.activity == activity
+        return self.category in (None, category)
+
+
 @dataclass(frozen=True, slots=True)
 class Rules:
-    """Availability rules of one horizon, the same mechanism for every category: weekly
-    windows (study availability, category windows) widened by dated extra time and reduced by
-    dated unavailability, general (all flexible activities) or of one category."""
+    """The conditions of one horizon, the same mechanism for the study and every flexible
+    activity (ARCHITECTURE.md §5, §8): strict ones bound where a session may lie, soft ones
+    cost (``SoftCondition``), the {after} ranges give the order."""
 
-    study: list[Interval]
-    windows: dict[str, list[Interval]]
-    blocked: dict[str | None, list[Interval]]
+    conditions: list[Condition]
 
-    def blocked_for(self, kind: str) -> tuple[Interval, ...]:
-        return tuple(self.blocked.get(None, []) + self.blocked.get(kind, []))
+    def allowed(
+        self, window: Interval, category: str, activity: str | None = None
+    ) -> list[Interval]:
+        """``window`` less what the strict conditions forbid: an avoided one its spans, a
+        wanted one everything outside its spans (on the days it concerns)."""
+        allowed = [window]
+        for c in self.conditions:
+            if c.weight is not None or not c.concerns(category, activity):
+                continue
+            if c.wanted:
+                keep = [*c.spans, *([] if c.days is None else subtract(window, c.days))]
+                allowed = [part for w in allowed for part in subtract(w, subtract(w, keep))]
+            else:
+                allowed = [part for w in allowed for part in subtract(w, c.spans)]
+        return allowed
+
+    def soft(self, category: str, activity: str | None = None) -> tuple[SoftCondition, ...]:
+        return tuple(
+            SoftCondition(c.weight, c.wanted, c.spans, c.days)
+            for c in self.conditions
+            if c.weight is not None and c.concerns(category, activity)
+        )
+
+    def after(self, activity: str) -> tuple[str, ...]:
+        return tuple(a for c in self.conditions if c.activity == activity for a in c.after)
 
 
 def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -> Rules:
-    days = _days(start, end, tz)
-    exceptions = list(
-        session.scalars(
-            select(AvailabilityExceptionRow).where(
-                AvailabilityExceptionRow.day >= days[0] - timedelta(days=1),
-                AvailabilityExceptionRow.day <= days[-1],
-            )
+    """Every condition (not those of the journeys; of an activity, only one still to place),
+    its ranges expanded on the local days from ``start`` to ``end`` and ``NEAR`` around."""
+    days = _days(start - NEAR, end + NEAR, tz)
+    placeable = select(ActivityRow.id).where(
+        ActivityRow.status == "active", ActivityRow.latest_end_at > start
+    )
+    rows = session.scalars(
+        select(ConditionRow).where(
+            ConditionRow.trips.is_(False),
+            or_(ConditionRow.activity_id.is_(None), ConditionRow.activity_id.in_(placeable)),
         )
     )
-    weekly = [
-        (row.weekday, row.start_minute, row.end_minute)
-        for row in session.scalars(select(AvailabilityRow))
-    ]
-    if not weekly:  # specific study windows are optional: the active hours of every day
-        opens, closes = _hours(get_setting(session, "activity_hours"))
-        active = (opens.hour * 60 + opens.minute, closes.hour * 60 + closes.minute)
-        weekly = [(weekday, *active) for weekday in range(7)]
-    categories = list(session.scalars(select(CategoryWindowRow)))
-    study: list[Interval] = []
-    windows: dict[str, list[Interval]] = {}
-    blocked: dict[str | None, list[Interval]] = {}
-    for day in days:
-        for weekday, start_minute, end_minute in weekly:
-            if weekday == day.weekday():
-                study.append(Interval(*_wall_clock(day, start_minute, end_minute, tz)))
-        for cat in categories:
-            if cat.weekday == day.weekday():
-                windows.setdefault(cat.kind, []).append(
-                    Interval(*_wall_clock(day, cat.start_minute, cat.end_minute, tz))
+    conditions = []
+    for row in rows:
+        ranges = [Range.model_validate(item) for item in row.ranges]
+        timed = [r for r in ranges if r.after is None]
+        spans = [span for day in days for r in timed if (span := r.on(day, tz)) is not None]
+        dated = bool(timed) and all(r.dated() for r in timed)
+        conditions.append(
+            Condition(
+                row.wanted,
+                row.weight,
+                row.category,
+                None if row.activity_id is None else str(row.activity_id),
+                tuple(sorted(spans, key=lambda i: utc(i.start))),
+                tuple(
+                    Interval(local_midnight(day, tz), end_of_day(day, tz))
+                    for day in days
+                    if any(r.concerns(day, tz) for r in timed)
                 )
-        for exc in (e for e in exceptions if e.day == day):
-            span = Interval(*_wall_clock(day, exc.start_minute, exc.end_minute, tz))
-            if not exc.available:
-                blocked.setdefault(exc.kind, []).append(span)
-                continue
-            if exc.kind in (None, "study"):
-                study.append(span)
-            for kind in windows if exc.kind is None else [exc.kind]:
-                if kind in windows:
-                    windows[kind].append(span)
-    study_blocked = blocked.get(None, []) + blocked.get("study", [])
-    study = [p for w in study for p in subtract(w, study_blocked)]
-    return Rules(study, windows, blocked)
+                if dated
+                else None,
+                tuple(r.after for r in ranges if r.after is not None),
+            )
+        )
+    return Rules(conditions)
 
 
 class _Due(NamedTuple):
@@ -247,7 +272,7 @@ def _study_demands(
     )
     if far:
         last = end_of_day(max(d.last or last_day for d in far), tz)
-        far_rules = load_rules(session, now, last, tz)
+        study_time = load_rules(session, now, last, tz).allowed(Interval(now, last), "study")
         known = [Interval(c.start, c.end) for c in attended_classes(session, now, last)] + [
             Interval(a.earliest_start_at, a.latest_end_at)
             for a in session.scalars(
@@ -263,8 +288,8 @@ def _study_demands(
         for item in far:
             since = item.start or now
             deadline = end_of_day(item.last or last_day, tz)
-            within = free_minutes(far_rules.study, known, horizon_end, since)
-            total = free_minutes(far_rules.study, known, deadline, since)
+            within = free_minutes(study_time, known, horizon_end, since)
+            total = free_minutes(study_time, known, deadline, since)
             needed += item.minutes
             if needed > total:
                 until = (item.last or last_day).isoformat()
@@ -279,7 +304,7 @@ def _study_demands(
                 )
             proportional = item.minutes if total <= 0 else item.minutes * within / total
             unabsorbed = (
-                needed - free_minutes(far_rules.study, known, deadline, horizon_end) - planned_now
+                needed - free_minutes(study_time, known, deadline, horizon_end) - planned_now
             )
             share = math.ceil(max(proportional, unabsorbed, minimum) / 15) * 15
             if item.minutes - share < minimum:  # never leave a remainder too short to plan
@@ -379,9 +404,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             act.earliest_start_at
             if act.scheduling == "fixed"
             else planned
-            if underway
-            else (planned or act.preferred_start_at)
-            if act.locked
+            if underway or act.locked  # a locked activity is always placed (``set_lock``)
             else None
         )
         task = tasks.get(act.task_id) if act.task_id is not None else None
@@ -399,6 +422,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 )
             )
             continue
+        window = Interval(act.earliest_start_at, act.latest_end_at)
         requests.append(
             ActivityRequest(
                 str(act.id),
@@ -407,19 +431,15 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 act.earliest_start_at,
                 act.latest_end_at,
                 place=place,
-                preferred_start=act.preferred_start_at,
                 previous_start=planned,
-                preferred_day=act.preferred_day,
-                sequence_group=act.sequence_group,
-                sequence_index=act.sequence_index or 0,
-                allowed=None if act.kind not in rules.windows else tuple(rules.windows[act.kind]),
-                blocked=rules.blocked_for(act.kind),
+                allowed=tuple(rules.allowed(window, act.kind, str(act.id))),
+                conditions=rules.soft(act.kind, str(act.id)),
+                after=rules.after(str(act.id)),
                 task_id=None if task is None else str(task.id),
                 deadline=None
                 if task is None or task.target_date is None
                 else end_of_day(task.target_date, tz),
                 training=act.kind == "training",
-                outdoor=not act.indoor,
             )
         )
     expired: dict[str, int] = {}
@@ -491,15 +511,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     ]
     previous = [b for b in current if utc(b.start) > utc(now)]
 
-    temporary = [
-        TemporaryPreference(
-            datetime.fromisoformat(item["start"]),
-            datetime.fromisoformat(item["end"]),
-            _hours(item["value"]),
-        )
-        for item in temporary_preferences(session, now)
-        if item["key"] == "activity_hours"
-    ]
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)
     compromised = {  # journeys found compromised in real time: their pairs routed directly
@@ -515,7 +526,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         alternation=alternation,
         commitments=commitments,
         activities=requests,
-        availability=rules.study,
+        availability=rules.allowed(Interval(now, horizon_end), "study"),
         demands=demands,
         fixed_blocks=locked_blocks + underway_blocks,
         previous_blocks=previous,
@@ -540,8 +551,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
         transport_preferences=transport_preferences(session, now, tz),
         preferences=preferences,
-        temporary=temporary,
-        activity_hours=_hours(get_setting(session, "activity_hours")),
+        study_conditions=list(rules.soft("study")),
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),
         class_tolerance=timedelta(minutes=int(get_setting(session, "class_tolerance_minutes"))),
         max_journey=timedelta(minutes=int(get_setting(session, "max_journey_minutes"))),
@@ -557,10 +567,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         expired_tasks=expired,
     )
     return LoadedInput(data, task_ids, spread, warnings, questions)
-
-
-def _hours(value: dict[str, str]) -> tuple[time, time]:
-    return time.fromisoformat(value["start"]), time.fromisoformat(value["end"])
 
 
 LABELS = {
@@ -1026,7 +1032,6 @@ def replan(
         if result is None
         else {task: asdict(effort) for task, effort in result.study_effort.items()},
         "behind_regular_pace": behind,
-        "outside_hours": outcome.outside_hours,
         "deadline_capacity": {k: v for k, v in outcome.deadline_capacity.items() if k in misses},
         "study_capacity": outcome.study_capacity,
         "no_journey": outcome.no_journey,

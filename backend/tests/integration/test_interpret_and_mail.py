@@ -7,16 +7,17 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.ai.llm import ExtractedItem, Extraction
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import ActivityRow, Base, NotificationRow, PlaceRow, ProposalRow, StudyTaskRow
+from tempo.db.models import ActivityRow, NotificationRow, PlaceRow, ProposalRow, StudyTaskRow
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import training_mail_job
+from tests.integration.conftest import reset
 from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 
 pytestmark = pytest.mark.integration
@@ -56,9 +57,7 @@ class FakeMail:
 @pytest.fixture
 def clean(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 @pytest.fixture

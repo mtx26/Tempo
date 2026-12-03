@@ -9,13 +9,11 @@ from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.db.models import (
-    AvailabilityRow,
-    Base,
     FixedEventRow,
     PlaceAliasRow,
     PlaceRow,
@@ -28,6 +26,7 @@ from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.motis import MotisClient
+from tests.integration.conftest import reset, study_hours
 from tests.integration.test_planning_service import published_trips
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -42,9 +41,7 @@ TZ = ZoneInfo("Europe/Brussels")
 def session(engine: Engine) -> Iterator[Session]:
     with Session(engine) as s:
         yield s
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def test_week_planned_with_real_public_transport(session: Session) -> None:
@@ -65,8 +62,7 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
         {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
     )
     set_setting(session, "horizon_days", 2)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=480, end_minute=1200))
+    study_hours(session)
     source = get_or_create_source(session, "université")
     start = datetime.combine(day, time(10), tzinfo=TZ)
     session.add(

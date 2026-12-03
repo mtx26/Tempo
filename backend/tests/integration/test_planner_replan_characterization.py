@@ -5,6 +5,7 @@ runs the new planner since step 6d).
 
 Complements ``tests/test_planner_characterization.py`` (same rules, without a database)."""
 
+import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -12,13 +13,14 @@ from typing import Any
 
 import pytest
 from ortools.sat.python import cp_model
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
-    Base,
+    ConditionRow,
     FixedEventRow,
     NotificationRow,
     PlaceRow,
@@ -32,6 +34,7 @@ from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.worker import jobs
 from tempo.worker.jobs import travel_profile_job
+from tests.integration.conftest import reset
 from tests.integration.test_operations import ok
 from tests.integration.test_plan_characterization import assert_coherent, bare_week, local, schedule
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
@@ -44,9 +47,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def ride(
@@ -328,15 +329,22 @@ def _cancellation_setup(sessions: sessionmaker[Session]) -> Menu:
         s.flush()
         event = s.scalars(select(FixedEventRow)).one()
         event.start_at, event.end_at = at(8, 14), at(8, 17)
-        s.add(
-            ActivityRow(
-                kind="training",
-                title="Footing",
-                duration_minutes=60,
-                earliest_start_at=at(8, 17),
-                latest_end_at=at(8, 21),
-                preferred_start_at=at(8, 17, 30),
-                place_id="club",
+        footing = ActivityRow(
+            id=uuid.uuid4(),
+            kind="training",
+            title="Footing",
+            duration_minutes=60,
+            earliest_start_at=at(8, 17),
+            latest_end_at=at(8, 21),
+            place_id="club",
+        )
+        s.add(footing)
+        s.add(  # wished on Tuesday at 17:30
+            ConditionRow(
+                wanted=True,
+                weight=PREFERRED_WEIGHT,
+                activity_id=footing.id,
+                ranges=[{"days": [1], "start": "17:30", "end": "18:30"}],
             )
         )
         s.commit()

@@ -24,13 +24,12 @@ included) or asked (reported); ``no_solution`` when the solver gave no answer in
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from tempo.const import (
-    ACTIVITY_HOURS,
     ARRIVED_RADIUS_M,
     BUFFER,
     DEPARTURE_LOOKAHEAD,
@@ -44,8 +43,8 @@ from tempo.scheduler.model import (
     PlanningProblem,
     PlanResult,
     Preferences,
+    SoftCondition,
     StudyDemand,
-    TemporaryPreference,
 )
 from tempo.scheduler.validate import (
     Leg,
@@ -122,20 +121,18 @@ class ActivityRequest:
     earliest_start: datetime
     latest_end: datetime
     place: Place | None = None
-    preferred_start: datetime | None = None
     previous_start: datetime | None = None
-    preferred_day: date | None = None
-    sequence_group: str | None = None
-    sequence_index: int = 0
     allowed: tuple[Interval, ...] | None = None
-    """Category windows: the session must lie inside one of them."""
-    blocked: tuple[Interval, ...] = ()
-    """Unavailability (general or of this category)."""
+    """Its window less what its strict conditions forbid: the session lies inside one of them
+    (None: its whole window)."""
+    conditions: tuple[SoftCondition, ...] = ()
+    """Its soft conditions."""
+    after: tuple[str, ...] = ()
+    """Never before the end of these activities (ids, the order)."""
     task_id: str | None = None
     deadline: datetime | None = None
     """End of the task's deadline day (never exceeded without approval)."""
     training: bool = False
-    outdoor: bool = True
 
     @property
     def at_home(self) -> bool:
@@ -152,15 +149,15 @@ class PlanningInput:
     commitments: list[Commitment]
     activities: list[ActivityRequest]
     availability: list[Interval]
-    """Study availability (time only), unavailability already removed."""
+    """Study availability (time only): what the strict conditions of the study allow."""
     demands: list[StudyDemand]
     fixed_blocks: list[PlannedBlock] = field(default_factory=list)
     """Locked and under-way blocks (always kept)."""
     previous_blocks: list[PlannedBlock] = field(default_factory=list)
     stays: list[DeclaredStay] = field(default_factory=list)
     preferences: Preferences = field(default_factory=Preferences)
-    temporary: list[TemporaryPreference] = field(default_factory=list)
-    activity_hours: tuple[time, time] = ACTIVITY_HOURS
+    study_conditions: list[SoftCondition] = field(default_factory=list)
+    """The soft conditions of the study."""
     buffer: timedelta = BUFFER
     class_tolerance: timedelta = timedelta(0)
     """How late the user may arrive at a commitment whose lateness is tolerated
@@ -182,21 +179,6 @@ class PlanningInput:
 type ProfileReader = Callable[[AccessRouting, Place, Place, date], TravelProfile | None]
 """The travel profile of a pair of places and a date in the current context, or None (absent:
 the pair is routed directly). The routing gives the access points and the journey limit."""
-
-
-def _daylight(place: Place) -> Callable[[date], tuple[datetime, datetime]]:
-    """Sunrise and sunset at the reference residence (both residences are close)."""
-    from astral import Observer
-    from astral.sun import sun
-
-    observer = Observer(place.coordinates.lat, place.coordinates.lon)
-
-    @functools.cache
-    def at(day: date) -> tuple[datetime, datetime]:
-        times = sun(observer, date=day, tzinfo=UTC)
-        return times["sunrise"], times["sunset"]
-
-    return at
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,7 +247,6 @@ class PlanningOutcome:
     no_journey: dict[str, str] = field(default_factory=dict)
     unplanned_minutes: dict[str, int] = field(default_factory=dict)
     deadline_misses: list[str] = field(default_factory=list)
-    outside_hours: list[str] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     """Missing information to ask the user; only the affected items and periods wait."""
@@ -778,12 +759,12 @@ def _study_windows(data: PlanningInput) -> list[Interval]:
 
 
 def _flexible(request: ActivityRequest, outings: Outings) -> FlexibleActivity:
-    """The activity as the solver places it: its windows less the unavailability and the
+    """The activity as the solver places it: what its strict conditions allow less the
     uncertain periods (for a training at the residence, every period whose base is unknown);
     never after its deadline."""
-    blocked = list(request.blocked)
-    windows = list(request.allowed or (Interval(request.earliest_start, request.latest_end),))
-    removed = blocked + (outings.unknown_base if request.at_home else outings.uncertain)
+    window = Interval(request.earliest_start, request.latest_end)
+    windows = [window] if request.allowed is None else list(request.allowed)
+    removed = outings.unknown_base if request.at_home else outings.uncertain
     allowed = tuple(p for w in windows for p in subtract(w, removed))
     latest = request.latest_end
     if request.deadline is not None:
@@ -794,14 +775,10 @@ def _flexible(request: ActivityRequest, outings: Outings) -> FlexibleActivity:
         duration=request.duration,
         earliest_start=request.earliest_start,
         latest_end=latest if utc(latest) > utc(request.earliest_start) else request.latest_end,
-        preferred_start=request.preferred_start,
         previous_start=request.previous_start,
-        preferred_day=request.preferred_day,
-        sequence_group=request.sequence_group,
-        sequence_index=request.sequence_index,
         allowed=allowed,
-        training=request.training,
-        outdoor=request.outdoor,
+        conditions=request.conditions,
+        after=request.after,
         due=request.deadline is not None,
     )
 
@@ -835,7 +812,6 @@ def _conclude(
         no_journey=final.no_journey,
         unplanned_minutes=dict(result.unplanned_minutes),
         deadline_misses=list(result.deadline_misses),
-        outside_hours=result.outside_hours,
         conflicts=conflicts,
         questions=questions + [q for q in final.questions if q not in questions],
         question_due={**due, **final.question_due},
@@ -886,12 +862,9 @@ def _validate(
             end=p.end,
             earliest_start=request.earliest_start,
             latest_end=request.latest_end,
-            allowed=None
-            if request.allowed is None
-            else tuple(part for w in request.allowed for part in subtract(w, request.blocked)),
+            allowed=request.allowed,
             deadline=request.deadline,
-            sequence_group=request.sequence_group,
-            sequence_index=request.sequence_index,
+            after=tuple(f"activity:{a}" for a in request.after),
         )
 
     sessions = [placed(p) for p in result.activities]

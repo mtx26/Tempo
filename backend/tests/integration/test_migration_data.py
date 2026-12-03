@@ -19,6 +19,7 @@ After downgrading to 0012, every table equals that expectation, row by row (JSON
 objects).
 """
 
+import hashlib
 import json
 import re
 import uuid
@@ -631,6 +632,162 @@ def training_preferences_dropped(engine: Engine, loaded: Snapshot) -> None:
     outage_statuses_replaced(engine, loaded)
 
 
+WINDOW_TABLES = {"availability_window", "category_window", "availability_exception"}
+CONDITION_COLUMNS = ("preferred_start_at", "sequence_group", "sequence_index", "preferred_day")
+NIGHT_0025 = [
+    {"to": "2026-10-30", "end": "06:30"},
+    {"to": "2026-10-30", "start": "21:30"},
+    {"from": "2026-11-02", "to": "2026-12-03", "end": "06:30"},
+    {"from": "2026-11-02", "to": "2026-12-03", "start": "21:30"},
+    {"from": "2026-12-04", "to": "2026-12-19", "end": "06:30"},
+    {"from": "2026-12-04", "to": "2026-12-19", "start": "21:00"},
+    {"from": "2026-12-20", "end": "06:30"},
+    {"from": "2026-12-20", "start": "21:30"},
+]
+"""The night of the fixture: outside the activity hours 07:00-21:30, less the training windows
+(06:30-21:00 every day); none on 31/10 and 1/11 (extra study time all day); 08:00-20:30 from
+4/12 to 19/12 (the temporary activity hours, the noon of 20/12 after their end), less the
+training windows."""
+
+
+def _hm(minutes: int) -> str:
+    return "24:00" if minutes == 1440 else f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _hours(start: int, end: int) -> dict[str, str]:
+    return {**({"start": _hm(start)} if start else {}), **({"end": _hm(end)} if end < 1440 else {})}
+
+
+def without_conditions(loaded: Snapshot) -> Snapshot:
+    """The loaded state without what 0025 turns into conditions: the window and exception
+    tables, the activity columns, the activity hours and the temporary activity hours."""
+    temporary = [
+        i for i in setting(loaded, "temporary_preferences")["value"] if i["key"] != "activity_hours"
+    ]
+    settings = [
+        {**row, "value": {"value": temporary}} if row["key"] == "temporary_preferences" else row
+        for row in loaded["app_setting"]
+        if row["key"] != "activity_hours"
+    ]
+    return {
+        **{table: rows for table, rows in loaded.items() if table not in WINDOW_TABLES},
+        "activity": [
+            {k: v for k, v in a.items() if k not in CONDITION_COLUMNS} for a in loaded["activity"]
+        ],
+        "app_setting": settings,
+    }
+
+
+def window_ranges(loaded: Snapshot, kind: str) -> list[dict[str, Any]]:
+    """The ranges 0025 gives the windows of ``kind``, then the extra time that widens them."""
+    table = "availability_window" if kind == "study" else "category_window"
+    windows = sorted(
+        (w["weekday"], w["start_minute"], w["end_minute"])
+        for w in loaded[table]
+        if kind == "study" or w["kind"] == kind
+    )
+    extra = sorted(
+        (e["day"], e["start_minute"], str(e["id"]), e["end_minute"])
+        for e in loaded["availability_exception"]
+        if e["available"] and e["kind"] in (None, kind)
+    )
+    return [{"days": [w], **_hours(s, e)} for w, s, e in windows] + [
+        {"from": d.isoformat(), "to": d.isoformat(), **_hours(s, e)} for d, s, _, e in extra
+    ]
+
+
+def conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
+    """0025: as 0024 from the loaded state without what becomes conditions
+    (``without_conditions``); the windows, exceptions, activity hours, the coach's day, the
+    preferred starts and the order are conditions, and every active flexible outdoor training
+    has its daylight conditions, one per local day of its window."""
+    outage_statuses_replaced(engine, without_conditions(loaded))
+    migrated = snapshot(engine)
+    assert not WINDOW_TABLES & set(migrated)
+    general = {(c["category"], c["note"]): c for c in migrated["slot"] if c["activity_id"] is None}
+    for kind in ("study", "training"):
+        found = general.pop((kind, ""))
+        assert (found["wanted"], found["weight"], found["source"]) == (True, 15_000, "user")
+        assert found["ranges"] == window_ranges(loaded, kind) and found["ranges"], kind
+    night = general.pop((None, "Nuit"))
+    assert (night["wanted"], night["weight"], night["ranges"]) == (False, None, NIGHT_0025)
+    unavailable = [e for e in loaded["availability_exception"] if not e["available"]]
+    assert {(c["id"], c["note"]) for c in general.values()} == {
+        (e["id"], e["reason"]) for e in unavailable
+    }
+    for e in unavailable:
+        (found,) = [c for c in general.values() if c["id"] == e["id"]]
+        day = {"from": e["day"].isoformat(), "to": e["day"].isoformat()}
+        assert (found["wanted"], found["weight"], found["category"]) == (False, None, e["kind"])
+        assert found["ranges"] == [{**day, **_hours(e["start_minute"], e["end_minute"])}]
+    by_activity = [c for c in migrated["slot"] if c["activity_id"] is not None]
+    assert all(not c["trips"] and c["criteria"] is None for c in migrated["slot"])
+    wished = {
+        (c["activity_id"], c["source"], json.dumps(c["ranges"], sort_keys=True))
+        for c in by_activity
+        if c["wanted"] and c["source"] != "daylight"
+    }
+    expected = set()
+    for a in loaded["activity"]:
+        ranges: list[dict[str, Any]]
+        if a["preferred_day"] is not None:
+            ranges = [{"days": [a["preferred_day"].weekday()]}]
+            expected.add((a["id"], "coach", json.dumps(ranges, sort_keys=True)))
+        if a["preferred_start_at"] is not None:
+            local = a["preferred_start_at"].astimezone(TZ)
+            begins = local.hour * 60 + local.minute
+            ranges = [
+                {
+                    "days": [local.weekday()],
+                    "start": _hm(begins),
+                    "end": _hm(begins + a["duration_minutes"]),
+                }
+            ]
+            source = "coach" if a["source"] in ("coach_plan", "email", "email_llm") else "user"
+            expected.add((a["id"], source, json.dumps(ranges, sort_keys=True)))
+    assert wished == expected and {s for _, s, _ in expected} == {"coach", "user"}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for a in sorted(loaded["activity"], key=lambda a: (a["sequence_index"] or 0, a["created_at"])):
+        if a["sequence_group"] and not a["sequence_group"].startswith("task:"):
+            groups.setdefault(a["sequence_group"], []).append(a)
+    order = {
+        (c["activity_id"], tuple(r["after"] for r in c["ranges"]))
+        for c in by_activity
+        if not c["wanted"]
+    }
+    assert order == {
+        (member["id"], tuple(str(m["id"]) for m in members[:k]))
+        for members in groups.values()
+        for k, member in enumerate(members)
+        if k
+    }
+    assert len(order) == 4  # two weeks of three sessions of the coach
+    assert all(
+        c["source"] == "coach" and c["weight"] is None for c in by_activity if not c["wanted"]
+    )
+    daylight: dict[uuid.UUID, set[str]] = {}
+    for c in by_activity:
+        if c["source"] == "daylight":
+            ((item,),) = [c["ranges"]]
+            assert c["weight"] == 30_000 and item["from"] == item["to"]
+            assert "07:00" < item["start"] < "09:00" and "16:00" < item["end"] < "17:30"
+            daylight.setdefault(c["activity_id"], set()).add(item["from"])
+    outdoor = [
+        a
+        for a in loaded["activity"]
+        if (a["kind"], a["scheduling"], a["status"], a["indoor"])
+        == ("training", "flexible", "active", False)
+    ]
+    assert daylight.keys() == {a["id"] for a in outdoor} and len(outdoor) > 3
+    for a in outdoor:
+        first = a["earliest_start_at"].astimezone(TZ).date()
+        days = set()
+        while datetime.combine(first, datetime.min.time(), tzinfo=TZ) < a["latest_end_at"]:
+            days.add(first.isoformat())
+            first += timedelta(days=1)
+        assert daylight[a["id"]] == days, a["title"]
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -644,6 +801,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0022": late_allowed_added,
     "0023": outage_statuses_replaced,
     "0024": training_preferences_dropped,
+    "0025": conditions_migrated,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1041,7 +1199,33 @@ def outage_statuses_reads(engine: Engine, loaded: Snapshot) -> None:
     late_allowed_reads(engine, without_outage_statuses(loaded))
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = outage_statuses_reads
+def conditions_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0025 the conditions are read by ``get_rules`` (those in force or to come) and the
+    planner: the order of the coach's week as explicit pairs, the night and the study
+    preferences."""
+    outage_statuses_reads(engine, loaded)
+    stored = snapshot(engine)["slot"]
+    with Session(engine) as session:
+        listed = {c["id"] for c in read(session, "get_rules")["conditions"]}
+        general = {str(c["id"]) for c in stored if c["activity_id"] is None}
+        past = {str(e["id"]) for e in loaded["availability_exception"] if not e["available"]}
+        assert listed & general == general - past and past
+        loaded_input = build_input(session, NOW, TZ)
+        requests = {a.activity_id: a for a in loaded_input.data.activities}
+        last = next(  # the last session of a coach's week, still to place
+            a for a in loaded["activity"] if a["sequence_index"] == 2 and str(a["id"]) in requests
+        )
+        before = sorted(
+            str(a["id"])
+            for a in loaded["activity"]
+            if a["sequence_group"] == last["sequence_group"] and a["sequence_index"] < 2
+        )
+        assert sorted(requests[str(last["id"])].after) == before
+        assert requests[str(last["id"])].conditions  # its day and its daylight
+        assert loaded_input.data.study_conditions
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = conditions_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1152,7 +1336,66 @@ def back_without_outage_statuses(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return back_without_priority(without_outage_statuses(loaded), head)
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_outage_statuses
+def downgraded_id(condition: uuid.UUID, rank: int) -> uuid.UUID:
+    """The id 0025's downgrade gives the ``rank``-th row a condition gives back."""
+    return uuid.UUID(hashlib.md5(f"{condition}:{rank}".encode()).hexdigest())  # noqa: S324
+
+
+def back_without_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0025 gives back: as from 0023, except that
+    - the windows come back with ids made from their condition's (``downgraded_id``), and so
+      does the extra time, without its reason (ranges carry no reason);
+    - the unavailability, the coach's days, the preferred starts and the coach's order come
+      back as they were (the order's group named after the coach's week); the sessions of a
+      task lose their ``sequence_index`` (their order is not a condition);
+    - the activity hours do not come back (the night was reduced by the training windows and
+      the temporary hours), nor do the temporary activity hours."""
+    expected = back_without_outage_statuses(loaded, head)
+    conditions = {(c["category"], c["note"]): c for c in head["slot"] if c["activity_id"] is None}
+    for kind, table in (("study", "availability_window"), ("training", "category_window")):
+        cid = conditions[(kind, "")]["id"]
+        rows = [{k: v for k, v in w.items() if k != "id"} for w in loaded[table]]
+        ranked = sorted(rows, key=lambda w: (w["weekday"], w["start_minute"], w["end_minute"]))
+        expected[table] = sorted(
+            (
+                {**w, "id": downgraded_id(cid, rank * 7 + w["weekday"])}
+                for rank, w in enumerate(ranked)
+            ),
+            key=lambda w: str(w["id"]),
+        )
+    study = conditions[("study", "")]
+    extra = sorted(
+        (e for e in loaded["availability_exception"] if e["available"]),
+        key=lambda e: (e["day"], e["start_minute"], str(e["id"])),
+    )
+    windows = len(loaded["availability_window"])
+    assert all(e["kind"] == "study" for e in extra)
+    expected["availability_exception"] = sorted(
+        [e for e in loaded["availability_exception"] if not e["available"]]
+        + [
+            {**e, "id": downgraded_id(study["id"], (windows + n) * 1000), "reason": ""}
+            for n, e in enumerate(extra)
+        ],
+        key=lambda e: str(e["id"]),
+    )
+    expected["activity"] = [
+        {**a, "sequence_index": None}
+        if a["sequence_group"] is None and a["sequence_index"] is not None
+        else a
+        for a in expected["activity"]
+    ]
+    temporary = [
+        i for i in setting(loaded, "temporary_preferences")["value"] if i["key"] != "activity_hours"
+    ]
+    expected["app_setting"] = [
+        {**row, "value": {"value": temporary}} if row["key"] == "temporary_preferences" else row
+        for row in expected["app_setting"]
+        if row["key"] != "activity_hours"
+    ]
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_conditions
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -1546,6 +1789,7 @@ def test_0016_a_request_without_thread_stays_open_to_its_owner_in_any_thread(
                         False,
                         actor="test",
                         now=NOW,
+                        tz=TZ,
                         user_id=user,
                         conversation_id="autre fil",
                         apply_plan_changes=lambda _: None,

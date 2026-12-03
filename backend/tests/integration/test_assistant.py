@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from google.auth import exceptions as auth_exceptions
 from google.genai import types
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -31,7 +31,6 @@ from tempo.assistant.catalog import CATALOG, OpContext, OpError, run_operation
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
-    Base,
     ConversationTurnRow,
     NotificationRow,
     ProposalRow,
@@ -39,6 +38,7 @@ from tempo.db.models import (
     StudyTaskRow,
 )
 from tempo.db.store import active_version, replan_request
+from tests.integration.conftest import reset
 from tests.integration.test_planning_service import NOW, TZ, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -582,9 +582,7 @@ def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def test_conversation_route_keeps_context_and_reports_outages(
@@ -922,10 +920,8 @@ TRANSACTIONAL = {
     "delete_place",
     "update_settings",
     "set_class_attendance",
-    "set_weekly_availability",
-    "set_category_windows",
-    "add_availability_exception",
-    "delete_availability_exception",
+    "set_condition",
+    "delete_condition",
     "set_planned_location",
     "clear_planned_location",
     "set_temporary_access",

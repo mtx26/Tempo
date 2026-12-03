@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,7 +15,6 @@ from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
-    Base,
     FixedEventRow,
     NotificationRow,
     PhonePositionRow,
@@ -29,6 +28,7 @@ from tempo.sync.coach_plan import parse_plan_docx
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import departure_job
 from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
+from tests.integration.conftest import reset
 from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
@@ -47,9 +47,7 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def add_class(s: Session, uid: str, start: datetime, end: datetime) -> None:

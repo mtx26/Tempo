@@ -431,7 +431,14 @@ def test_lock_and_unlock_activity(session: Session) -> None:
     moved = ok(session, "update_event", activity_id=outing["id"], start="2026-12-09T15:00")
     assert moved["activity"]["locked"] is False
     row = session.get(ActivityRow, __import__("uuid").UUID(outing["id"]))
-    assert row is not None and row.preferred_start_at == row.start_at
+    assert row is not None and row.start_at == at(9, 15)  # placed there and wished there
+    (wished,) = [
+        c for c in ok(session, "get_rules")["conditions"] if c["activity_id"] == outing["id"]
+    ]
+    assert (wished["source"], wished["ranges"]) == (
+        "user",
+        [{"days": [2], "start": "15:00", "end": "16:00"}],
+    )
     assert "fenêtre" in err(
         session, "update_event", activity_id=outing["id"], start="2026-12-10T15:00"
     )
@@ -561,8 +568,8 @@ def test_non_splittable_located_task_is_one_session(session: Session) -> None:
     assert row is not None and row.archived and row.completed_minutes == 60
 
 
-def test_dated_exception_blocks_a_day(session: Session) -> None:
-    """B07: a dated exception removes availability that day only."""
+def test_an_avoided_dated_condition_blocks_a_day(session: Session) -> None:
+    """B07: an avoided strict condition dated one day removes that day only, its note kept."""
     seed(session)
     ok(
         session,
@@ -572,18 +579,26 @@ def test_dated_exception_blocks_a_day(session: Session) -> None:
         splittable=True,
         target_date="2026-12-12",
     )
-    ok(
+    family = {"from": "2026-12-08", "to": "2026-12-08"}
+    made = ok(
         session,
-        "add_availability_exception",
-        day="2026-12-08",
-        available=False,
-        reason="journée famille",
-    )
+        "set_condition",
+        wanted=False,
+        strict=True,
+        ranges=[family],
+        note="journée famille",
+    )["condition"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     days = {b.start_at.astimezone(TZ).day for b in study_rows(session, version)}
     assert 8 not in days and days & {9, 10}
-    rules = ok(session, "get_rules")
-    assert rules["exceptions"][0]["reason"] == "journée famille"
+    (listed,) = [c for c in ok(session, "get_rules")["conditions"] if c["id"] == made["id"]]
+    assert (listed["note"], listed["strict"], listed["ranges"]) == (
+        "journée famille",
+        True,
+        [family],
+    )
+    ok(session, "delete_condition", id=made["id"])
+    assert made["id"] not in {c["id"] for c in ok(session, "get_rules")["conditions"]}
 
 
 def test_planned_location_does_not_touch_gps(session: Session) -> None:
@@ -621,7 +636,7 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     act.earliest_start_at = at(9, 19)  # inputs change after the proposal was computed
     act.latest_end_at = at(9, 20)
     session.flush()
-    decided = decide(session, proposal.id, True, actor="test", now=NOW)
+    decided = decide(session, proposal.id, True, actor="test", now=NOW, tz=TZ)
     assert decided["status"] == "obsolete"
     session.refresh(act)
     assert act.locked and act.title == "Club"  # nothing applied
@@ -988,13 +1003,19 @@ def test_strict_transport_preference_filters_and_a_soft_one_only_ranks(session: 
     assert excluded["status"] == "no_candidate"  # strict: every journey fails the rule
 
 
-def test_category_windows_restrict_trainings_through_the_conversation(session: Session) -> None:
-    """B07: 'my trainings only in the morning, 7-9' constrains placement; removable."""
+def test_a_category_condition_restricts_trainings_through_the_conversation(
+    session: Session,
+) -> None:
+    """B07: 'my trainings only in the morning, 7-9' (wanted strict) constrains placement;
+    removable."""
     seed(session)
-    windows = [{"weekday": d, "start": "07:00", "end": "09:00"} for d in (1, 2)]
-    ok(session, "set_category_windows", kind="training", windows=windows)
+    windows = [{"days": [1, 2], "start": "07:00", "end": "09:00"}]
+    made = ok(
+        session, "set_condition", wanted=True, strict=True, category="training", ranges=windows
+    )["condition"]
     rules = ok(session, "get_rules")
-    assert rules["category_windows"]["training"] == windows
+    (listed,) = [c for c in rules["conditions"] if c["id"] == made["id"]]
+    assert (listed["category"], listed["ranges"], listed["weight"]) == ("training", windows, None)
     ok(session, "plan_now")
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
     start = training.start_at.astimezone(TZ)  # type: ignore[union-attr]
@@ -1003,8 +1024,8 @@ def test_category_windows_restrict_trainings_through_the_conversation(session: S
         and start.hour >= 7
         and start + timedelta(hours=1) <= (start.replace(hour=9, minute=0))
     )
-    ok(session, "set_category_windows", kind="training", windows=[])
-    assert "training" not in ok(session, "get_rules")["category_windows"]
+    ok(session, "delete_condition", id=made["id"])
+    assert made["id"] not in {c["id"] for c in ok(session, "get_rules")["conditions"]}
     ok(session, "plan_now")  # local mode: stability keeps the morning slot (B11)
     session.refresh(training)
     assert training.start_at is not None
@@ -1013,14 +1034,22 @@ def test_category_windows_restrict_trainings_through_the_conversation(session: S
     assert training.start_at == at(8, 14)
 
 
-def test_category_windows_reject_unknown_category_and_bad_hours(session: Session) -> None:
-    assert "arguments invalides" in err(session, "set_category_windows", kind="race", windows=[])
-    assert "fin avant début" in err(
-        session,
-        "set_category_windows",
-        kind="training",
-        windows=[{"weekday": 0, "start": "10:00", "end": "09:00"}],
+def test_a_condition_rejects_an_unknown_category_and_bad_ranges(session: Session) -> None:
+    seed(session)
+    every = {"wanted": True, "ranges": [{"start": "07:00"}]}
+    assert "arguments invalides" in err(session, "set_condition", **every, category="race")
+    assert "la fin doit suivre le début" in err(
+        session, "set_condition", wanted=True, ranges=[{"start": "10:00", "end": "09:00"}]
     )
+    assert "finit avant de commencer" in err(
+        session, "set_condition", wanted=True, ranges=[{"from": "2026-12-09", "to": "2026-12-08"}]
+    )
+    assert "pas de poids" in err(session, "set_condition", **every, strict=True, weight=10)
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    order = {"wanted": False, "strict": True, "ranges": [{"after": str(training.id)}]}
+    assert "after" in err(session, "set_condition", **order)  # an activity's condition only
+    assert "introuvable" in err(session, "set_condition", **order, activity_id=str(training.id))
+    assert "condition introuvable" in err(session, "delete_condition", id=str(training.id))
 
 
 def test_trainings_and_races_are_created_through_the_conversation(session: Session) -> None:
@@ -1045,13 +1074,15 @@ def test_trainings_and_races_are_created_through_the_conversation(session: Sessi
         scheduling="flexible",
         window_start="2026-12-10T00:00",
         window_end="2026-12-11T23:59",
-        preferred_start="2026-12-10T17:00",
         duration_minutes=40,
         notes="40 min EF",
     )["activity"]
     assert training["kind"] == "training"
-    row = session.get(ActivityRow, __import__("uuid").UUID(training["id"]))
-    assert row is not None and row.preferred_start_at == at(10, 17)
+    wished = {"days": [3], "start": "17:00", "end": "17:40"}
+    made = ok(session, "set_condition", wanted=True, activity_id=training["id"], ranges=[wished])[
+        "condition"
+    ]
+    assert (made["weight"], made["source"], made["activity_id"]) == (15_000, "user", training["id"])
     assert "fixe" in err(
         session,
         "create_event",
@@ -1062,7 +1093,7 @@ def test_trainings_and_races_are_created_through_the_conversation(session: Sessi
         window_end="2026-12-12T23:00",
         duration_minutes=60,
     )
-    assert "fenêtre" in err(
+    assert "arguments invalides" in err(  # one way to wish a time: a condition
         session,
         "create_event",
         kind="training",
@@ -1070,7 +1101,7 @@ def test_trainings_and_races_are_created_through_the_conversation(session: Sessi
         scheduling="flexible",
         window_start="2026-12-10T00:00",
         window_end="2026-12-10T12:00",
-        preferred_start="2026-12-11T17:00",
+        preferred_start="2026-12-10T10:00",
         duration_minutes=40,
     )
 

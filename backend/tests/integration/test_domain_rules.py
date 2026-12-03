@@ -9,7 +9,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import run_operation
-from tempo.db.models import ActivityRow, AuditEntry, PlaceAliasRow, PlanItemRow, StudyTaskRow
+from tempo.db.models import (
+    ActivityRow,
+    AuditEntry,
+    ConditionRow,
+    PlaceAliasRow,
+    PlanItemRow,
+    StudyTaskRow,
+)
 from tempo.db.store import active_version
 from tempo.planning.service import replan
 from tests.integration.test_operations import ctx, err, ok
@@ -226,12 +233,32 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
     assert list(session.scalars(select(ProposalRow))) == []
 
 
-def test_activity_hours_are_a_soft_preference(session: Session) -> None:
+def test_the_night_is_strict_and_a_wanted_condition_a_preference(session: Session) -> None:
+    """The night (the former activity hours, approved change) is an avoided strict condition
+    for everything: a session that fits only at night is not placed; preferred hours (wanted
+    soft) are followed when possible."""
     seed(session)
-    assert "fin" in err(
-        session, "update_settings", activity_hours={"start": "20:00", "end": "08:00"}
+    assert "arguments invalides" in err(
+        session, "update_settings", activity_hours={"start": "08:00", "end": "20:00"}
     )
-    ok(session, "update_settings", activity_hours={"start": "18:00", "end": "21:00"})
+    (night,) = [c for c in ok(session, "get_rules")["conditions"] if c["note"] == "Nuit"]
+    assert (night["wanted"], night["strict"], night["category"], night["ranges"]) == (
+        False,
+        True,
+        None,
+        [{"end": "06:00"}, {"start": "22:00"}],
+    )
+    late = ok(
+        session,
+        "create_event",
+        title="Veille",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-09T22:00",
+        window_end="2026-12-10T01:00",
+        remote=True,
+    )["activity"]
+    ok(session, "set_condition", wanted=True, ranges=[{"start": "18:00", "end": "21:00"}])
     created = ok(
         session,
         "create_event",
@@ -242,10 +269,11 @@ def test_activity_hours_are_a_soft_preference(session: Session) -> None:
         window_end="2026-12-09T23:00",
         remote=True,
     )["activity"]
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
     assert row is not None and row.start_at is not None
     assert 18 <= row.start_at.astimezone(TZ).hour < 21
+    assert late["id"] in version.summary["unplaced_activities"]
 
 
 def test_coach_mail_day_is_a_suggestion_within_its_week(session: Session) -> None:
@@ -264,7 +292,15 @@ def test_coach_mail_day_is_a_suggestion_within_its_week(session: Session) -> Non
     )
     assert applied.created
     row = session.scalars(select(ActivityRow).where(ActivityRow.source == "email")).one()
-    assert row.preferred_day == wednesday
+    coach = session.scalars(
+        select(ConditionRow).where(
+            ConditionRow.activity_id == row.id, ConditionRow.source == "coach"
+        )
+    )
+    assert sorted((c.ranges for c in coach), key=lambda r: len(r[0])) == [
+        [{"days": [2]}],
+        [{"days": [2], "start": "18:00", "end": "19:00"}],
+    ]
     assert row.earliest_start_at == datetime(2026, 12, 7, tzinfo=TZ)  # Monday of that week
     assert row.latest_end_at == datetime(2026, 12, 14, tzinfo=TZ)
 

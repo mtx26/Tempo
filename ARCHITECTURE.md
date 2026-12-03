@@ -327,17 +327,17 @@ Contrat (implémenté) :
   12 messages sur 24 h et les longueurs dérivées des colonnes. Ni le message de
   l'utilisateur, ni un message de l'historique, ni la question d'un brouillon, ni un texte
   de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, rappels de
-  départ, fenêtres hebdomadaires ou de catégorie), ni la période de `get_schedule`, ni le
+  départ, plages d'une condition), ni la période de `get_schedule`, ni le
   nombre de notifications ou d'entrées d'historique demandées (`limit`, 20 par défaut), ni le
   nombre d'éléments d'un e-mail importé n'est plafonné ; la note d'un travail déclaré et
-  la raison d'une exception (colonnes sans longueur) suivent `MAX_NOTES_CHARS`.
+  celle d'une condition (colonnes sans longueur) suivent `MAX_NOTES_CHARS`.
 
 | Domaine | Opérations |
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities`, `list_tasks`, `list_places`, `get_position`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Événements | `create_event` (fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel), `update_event` (portée occurrence / suivantes / série), `cancel_event`, `set_lock`, `report_activity`, `confirm_activity` |
 | Tâches et études | `create_task`, `update_task`, `log_work` (séance entière ou partielle, minutes, correction négative) |
-| Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_weekly_availability`, `set_category_windows`, `add_availability_exception`, `delete_availability_exception`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
+| Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
@@ -401,17 +401,13 @@ classDiagram
   start
   end
  }
- class Availability {
-  weekday
-  start
-  end
- }
- class AvailabilityException {
-  day
-  start
-  end
-  available
-  kind
+ class Condition {
+  wanted
+  weight
+  category
+  ranges
+  source
+  note
  }
  class ScheduleVersion {
   state
@@ -454,12 +450,12 @@ classDiagram
  RecurrenceSeries "1" *-- "0..*" RecurrenceException
  PlannedLocation --> Place
  ScheduleVersion "1" --> "0..*" PlanItem : dernière publication
- ScheduleVersion ..> Availability
- ScheduleVersion ..> AvailabilityException
+ Condition --> "0..1" Activity : portée une activité
+ ScheduleVersion ..> Condition
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0018`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0025`) :
 `activity` (catégories `personal`, `training`, `race`, `task` ; `scheduling` fixe/flexible ;
 une compétition est toujours fixe par contrainte de base), `study_task` (tâches d'étude et
 personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `plan_item` (le plan
@@ -467,13 +463,37 @@ publié : séances d'étude, placements des activités flexibles et trajets, §8
 `schedule_version` (journal des calculs : issue, diagnostics et différences de chaque calcul),
 `fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
 prévus), `temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
-occurrence de cours), `phone_position`, `availability_window`, `availability_exception`,
-`proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
+occurrence de cours), `phone_position`, `slot` (les conditions d'horaire), `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
 `sync_run`, `replan_state` (ligne unique : demande de recalcul et dernière tentative du
 worker), `app_setting` (réglages, alternance et heures de changement, réponses « examen »,
 préférences).
 
 Règles du modèle :
+- **Conditions** (`slot`, une ligne par condition ; un seul mécanisme depuis l'étape D1 de la
+  refonte U) : une condition est voulue ou évitée, stricte (`weight` NULL) ou souple avec un
+  poids (`PREFERRED_WEIGHT`, 15 000 par défaut, modifiable), et porte sur tout ce qui est
+  flexible (étude et activités), une catégorie (`study`, `training`, `personal`, `task`) ou
+  une activité. Ses plages (`ranges`, JSON validé par `domain.models.Range`, une suffit) ont
+  chacune des jours de semaine, une période datée (`from`/`to` : dates incluses ou instants
+  locaux, `to` exclu) et des heures (`start`/`end`), chacun facultatif, en heure locale ;
+  ou bien `{after: activité}` (évitée stricte d'une activité : jamais avant la fin de cette
+  activité, l'ordre). Évitée stricte : aucun placement flexible concerné ne chevauche une
+  plage ; voulue stricte : entièrement dans une plage ; voulue souple : gratuit dans une plage,
+  sinon poids + 10 par minute d'écart à la plage la plus proche (entre jours aussi) ; évitée
+  souple : poids + 10 par minute de chevauchement. Une condition dont toutes les plages sont
+  datées ne concerne que les séances de ces jours-là ; plusieurs conditions comptent chacune.
+  Jamais appliquées aux heures fixes, éléments verrouillés ou commencés, ni aux trajets. La
+  nuit (« Nuit », évitée stricte pour tout, 22:00-06:00 par défaut) en est une. `source` dit
+  qui l'écrit (`user`, `coach` : jour conseillé et ordre de la semaine, `daylight` : lumière
+  du jour d'un entraînement dehors) ; chaque écrivain ne remplace que ses conditions, une
+  condition modifiée à la main garde sa source. `trips` et `criteria` sont réservés aux
+  conditions de trajet (étape T1, pas encore utilisées).
+- Lumière du jour : un entraînement flexible actif dehors (`indoor` faux) reçoit une condition
+  voulue par jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon la
+  première résidence ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000), source `daylight`, écrites
+  par `domain.ops.daylight` à sa création et quand sa fenêtre, son lieu, `indoor`, sa catégorie,
+  son mode ou son statut change (catalogue, séries, import du coach, e-mails, propositions),
+  jamais à chaque calcul ; supprimées s'il n'est plus un entraînement dehors actif.
 - Catégorie, mode (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre et son horaire
   appartient au plan : son placement est une ligne `plan_item` (une au plus par activité),
@@ -589,9 +609,11 @@ flowchart TD
   « S3 | 23 au 29/11/2026 », puis lignes « Objectif », « Thème de la séance », « Contenu » suivies
   de 7 colonnes lundi→dimanche sans noms de jours ; ligne fusionnée ignorée ; apostrophes
   typographiques acceptées). Durée totale : celle du thème, sinon la première ligne du contenu
-  si elle n'est qu'une durée (`1h15'`) ; `RAC : 10'`, `r 30''`, `3x80m` restent des parties. Jour suggéré (plan ou texte de l'e-mail) = préférence
-  souple dans la semaine ; contenu conservé ; durée absente ⇒
-  `to_confirm` (jamais devinée) ; ordre de la semaine conservé ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
+  si elle n'est qu'une durée (`1h15'`) ; `RAC : 10'`, `r 30''`, `3x80m` restent des parties. Jour suggéré (plan ou texte de l'e-mail) = condition
+  voulue souple du coach sur ce jour de semaine (avec l'heure donnée par l'e-mail : une
+  seconde condition, ces heures) ; contenu conservé ; durée absente ⇒
+  `to_confirm` (jamais devinée) ; ordre de la semaine conservé (condition évitée stricte du
+  coach, jamais avant la fin des séances précédentes de la semaine) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
   l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
   approbation. Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
   soit le mois ou l'année où la semaine commence ; sans année, la date de fin est la
@@ -606,8 +628,8 @@ flowchart TD
   chacune à partir de son début ; la période courante ne compte que son travail, l'objectif
   n'est jamais terminé et se renouvelle avant chaque calcul. Une période qui déborde de
   l'horizon y place sa part proportionnelle, comme une échéance lointaine.
-  Sans plage hebdomadaire, l'étude se place dans les heures d'activité autour des
-  engagements : la disponibilité n'est jamais demandée. Le résumé du plan donne le temps
+  Sans condition propre à l'étude, elle se place hors de la nuit autour des engagements : la
+  disponibilité n'est jamais demandée. Le résumé du plan donne le temps
   libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
   échéance jamais dépassée sans accord ; une échéance au-delà de
   l'horizon ne planifie que sa part proportionnelle à la capacité d'étude (tout le reste quand
@@ -762,10 +784,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
   l'assistant demande s'il faut planifier l'aller et le retour (`create_event.remote`).
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
-  Seul le noir reste fortement évité pour une séance extérieure (`indoor` sinon ; lever et
-  coucher du soleil à la résidence de référence, la première de l'alternance, les résidences
-  étant proches ; bibliothèque `astral`), sans réglage : préférence, jamais interdiction (§8).
-  Les lieux autorisés, l'ordre du coach et la semaine restent des contraintes dures.
+  Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
+  visibles et modifiables : préférence forte, jamais interdiction (§8). Le jour conseillé et
+  l'ordre de la semaine du coach sont ses conditions (source `coach`) ; la semaine reste la
+  fenêtre de la séance.
 - **Heures transmises au modèle** : les horodatages des résultats d'outils sont convertis
   dans le fuseau configuré avant d'être donnés à Gemini (constaté en production : le modèle
   lisait des heures UTC comme locales, cours de l'après-midi et bus annoncés une heure trop
@@ -1128,13 +1150,17 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
 
 **Contraintes dures** (solveur et validateur, jamais relâchées) :
 - aucun chevauchement entre engagements, trajets, périodes incertaines, séances et activités ;
-- chaque séance d'étude tient dans une plage de disponibilité continue. Les fenêtres et plages
-  autorisées des activités restent obligatoires
-  (fenêtres de catégorie, indisponibilités générales ou par catégorie, base inconnue pour un
-  entraînement sans lieu : période incertaine, jour de changement sans heure connue) ;
+- les conditions strictes (§5) : chaque séance d'étude tient dans une plage continue de ce que
+  les conditions strictes de l'étude permettent (`availability` : l'horizon moins les
+  évitées, dans les voulues, la nuit comprise) ; une activité flexible dans sa fenêtre moins
+  ses évitées strictes, dans ses voulues strictes, moins la base inconnue pour un entraînement
+  sans lieu (période incertaine, jour de changement sans heure connue) (`allowed`). Jamais sur
+  un engagement fixe, un élément verrouillé ou commencé, ni sur un trajet ;
 - échéances (une seule sorte) : aucun travail après sans l'accord de l'utilisateur ;
 - éléments verrouillés et en cours gardés tels quels ;
-- ordre de la semaine du coach entre toutes les séances placées ;
+- l'ordre (`{after}`) : une activité jamais avant la fin de chacune des activités qu'elle suit,
+  en paires explicites, quand les deux sont placées (une séance absente ne rompt pas l'ordre
+  des autres ; un prédécesseur verrouillé, commencé ou fixe n'est pas ordonné) ;
 - trajets faisables (trouvés par MOTIS) ;
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
   trajets en même temps ; chaque trajet part de là où est l'utilisateur (activité ou arrivée
@@ -1148,9 +1174,9 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   court qu'une séance minimale n'est pas placé et ne donne aucune alerte (ni travail non
   planifié, ni échéance non couverte, ni alerte de rythme).
 
-**Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : heures
-d'activité ; obscurité pour un entraînement extérieur ; heure préférée d'une activité ; jour
-suggéré du coach ; stabilité ; répartition régulière jusqu'à l'échéance ; règles de séance
+**Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : les
+conditions souples (§5 ; lumière du jour, jour conseillé et heure souhaitée compris) ;
+stabilité ; répartition régulière jusqu'à l'échéance ; règles de séance
 de chaque demande découpée (une tâche, jamais une matière devinée par les titres) : pas deux
 séances de la même tâche à moins de 60 min, pause de 15 min après chaque séance, séances de la
 durée maximale (90 min).
@@ -1173,23 +1199,34 @@ minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 
 | Coût | Valeur | Rôle |
 |---|---|---|
-| Hors heures d'activité | 40 000 | fortement évité |
-| Noir, entraînement extérieur | 30 000 | fortement évité, jamais interdit |
-| Écart à l'heure préférée d'une activité | 15 000 + 10/min | gardée sauf dans le noir |
-| Jour suggéré du coach | 500 par jour d'écart | |
+| Condition voulue souple non tenue | poids (15 000 par défaut) + 10 par minute d'écart à la plage la plus proche, entre jours aussi | `PREFERRED_WEIGHT`, `CONDITION_PER_MINUTE` |
+| Lumière du jour, entraînement dehors | 30 000 + 10 par minute d'écart (condition voulue du jour) | `DAYLIGHT_WEIGHT` ; plus forte que l'heure souhaitée |
+| Condition évitée souple touchée | poids + 10 par minute de chevauchement | « plutôt pas » |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
 | Au-delà de la part quotidienne régulière | 5 par minute | répartition jusqu'à l'échéance |
 | Même tâche rapprochée / pause manquée / séance plus courte que le maximum | 400 / 150 / 100 | par séance |
 
-La somme des préférences qu'un élément peut cumuler reste inférieure au coût de le laisser
-non planifié (test). La part quotidienne régulière vaut le travail restant divisé par les jours
-utiles avant l'échéance, au moins une séance de la durée maximale (90 min).
+La somme des préférences et de la stabilité reste inférieure au coût de laisser une minute
+de plus non planifiée, quels que soient les poids des conditions : le poids du placement est
+multiplié par le plus petit facteur qui la domine (`solver._Builder._dominance`, avec ou sans
+trajets ; un poids énorme peut dépasser les entiers de 64 bits de CP-SAT, aucune borne
+ajoutée). Une activité lit le coût de chaque condition à chaque début candidat
+(`solver.condition_cost`, la seule implémentation) ; une séance d'étude, de début et de durée
+variables, en suit la forme linéaire (voulue : une plage candidate parmi celles du jour, la
+dernière avant et la première après, avec l'avance et le retard à y rentrer ; évitée : le
+chevauchement exact de chaque plage du jour, par un minimum), vérifiée égale à
+`condition_cost` par un test paramétré. Le démarrage glouton place d'abord l'étude là où
+aucune condition souple ne coûte, et ses indications couvrent les variables de ces formes
+linéaires (`_Builder.hinters`) : le départ est une solution complète.
+
+La part quotidienne régulière vaut le travail restant divisé par les jours utiles avant
+l'échéance, au moins une séance de la durée maximale (90 min).
 
 **Valeurs par défaut configurables** (`const.py`, `SETTING_DEFAULTS`, modifiables en
 conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 min (examens
 compris), tolérance 10 min (seulement si le retard est toléré : jamais pour un examen ni, par
 défaut, une compétition ; au choix du trajet publié), rappels de départ 60 et 15 min,
-trajet maximal 180 min, heures d'activité 06:00–22:00, séances de 30 à 90 min (la plus
+trajet maximal 180 min, séances de 30 à 90 min (la plus
 longue préférée), pause 15 min, écart de 60 min entre deux séances d'une même tâche
 (`min_gap_same_subject_minutes`).
 
@@ -1199,8 +1236,9 @@ maintenant la plus grande de deux parts : sa part proportionnelle à la capacit�
 l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber, jamais moins
 d'une séance minimale (un travail plus court n'est pas planifié). Les échéances
 sont prises dans l'ordre (la plus proche d'abord, avec le travail des précédentes) et la
-capacité tient compte des disponibilités, exceptions, cours et événements fixes connus jusqu'à
-l'échéance (iCal sur 60 jours). Si le travail cumulé dépasse la capacité avant une échéance,
+capacité tient compte du temps que les conditions strictes de l'étude permettent (la nuit
+comprise ; les conditions souples n'en retirent rien), des cours et des événements fixes
+connus jusqu'à l'échéance (iCal sur 60 jours). Si le travail cumulé dépasse la capacité avant une échéance,
 un avertissement est notifié.
 
 **Stabilité** : déplacer un élément publié coûte d'autant plus qu'il est proche (nombre
@@ -1603,7 +1641,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
 | B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même tâche rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
-| B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
+| B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
@@ -3811,6 +3849,116 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   contrôle de départ refusé (unitaire et worker : rappel gardé, aucun recalcul), des profils
   (page refusée non enregistrée, construite au tour suivant), du géocodage et du
   rafraîchissement refusés, du refus limité aux jours lus. Coquille du §7 corrigée.
+
+### Refonte U, étape D1 : conditions d'horaire (03/12/2026)
+
+- Un seul mécanisme, la condition (table `slot`, §5), remplace les fenêtres d'étude
+  (`availability_window`), les fenêtres de catégorie (`category_window`), les exceptions datées
+  (`availability_exception`), le réglage `activity_hours` et ses valeurs temporaires
+  (`TemporaryPreference`, `hours_on`, `OUTSIDE_HOURS_COST`), le noir calculé par le
+  planificateur (`engine._daylight`, `PlanningProblem.sun`, `DARK_COST`), le jour conseillé
+  (`activity.preferred_day`, `COACH_DAY_COST`), l'heure préférée (`activity.preferred_start_at`,
+  `PREFERRED_START_*`) et l'ordre du coach (`activity.sequence_group`/`sequence_index`). Plus de
+  `outside_hours` dans le résumé du plan.
+- Sémantique (consigne D1) : évitée stricte, voulue stricte, voulue souple (poids + 10 par
+  minute d'écart à la plage la plus proche, entre jours aussi), évitée souple (poids + 10 par
+  minute de chevauchement) ; plages d'une condition = OU, conditions distinctes comptent
+  chacune ; une condition entièrement datée ne concerne que les séances de ses jours. Jamais
+  sur les heures fixes, éléments verrouillés ou commencés, ni sur les trajets.
+- Chargeur (`service.load_rules`, `Rules`) : chaque condition est développée sur les jours de
+  l'horizon et 7 jours autour (`domain.models.Range.on`, heure murale sûre au changement
+  d'heure) ; seules celles des activités encore à placer sont lues. Les strictes deviennent
+  `availability` de l'étude et `allowed` de chaque activité ; les souples des
+  `SoftCondition` ; les plages `{after}` des paires d'ordre explicites
+  (`FlexibleActivity.after`, `PlacedSession.after`).
+- Solveur : une seule fonction de coût (`solver.condition_cost`) lue par début candidat d'une
+  activité, sa forme linéaire sur une séance d'étude (`_Builder._condition` ; voulue : une
+  plage candidate parmi celles du jour, la dernière avant et la première après ; évitée :
+  chevauchement exact par un minimum) ; ordre en paires (`_add_order`) ; glouton d'étude
+  d'abord là où aucune condition souple ne coûte (`_cheap`), ses indications complétées pour
+  les variables des conditions (`hinters`). Le facteur de domination du
+  placement (`_dominance`) s'applique désormais avec ou sans réseau de trajets (avant : avec
+  réseau seulement ; le planificateur en a toujours un) : un poids de condition, modifiable,
+  ne fait jamais rien laisser non placé.
+- Validateur : l'ordre se vérifie sur les paires explicites ; disponibilité et plages
+  autorisées inchangées (elles viennent des conditions strictes).
+- Lumière du jour : `domain.ops.daylight` écrit les conditions `daylight` d'un entraînement
+  flexible actif dehors (une par jour local de sa fenêtre, lever → coucher à son lieu, sinon la
+  première résidence, poids 30 000), appelée à la création et quand fenêtre, lieu, `indoor`,
+  catégorie, mode ou statut changent : catalogue (`create_event`, `update_event`,
+  `cancel_event`, `report_activity`, `confirm_activity`), séries (`expand_series`,
+  `update_series`, `cancel_series`, `end_series_before`), import du coach, import d'e-mail,
+  application d'une proposition du coach. Jamais à chaque calcul : une condition `daylight`
+  modifiée à la main (elle garde sa source) tient jusqu'au recalcul suivant de cet
+  entraînement.
+- Coach : `apply_weekly_plan` écrit pour chaque séance non protégée une condition voulue souple
+  sur son jour de semaine et une condition évitée stricte `{after}` vers toutes les séances
+  précédentes de la semaine (source `coach`, remplaçant ses conditions coach) ; l'import
+  d'e-mail écrit le jour et, avec une heure, une seconde condition sur ces heures ; une
+  proposition `coach_plan_change` approuvée écrit le jour (`preferred_day` reste dans ses
+  valeurs, anciennes propositions comprises). `proposals.decide` reçoit le fuseau de la
+  conversation (les propositions n'enregistrent plus `timezone`).
+- Catalogue : `set_condition` (crée, ou remplace par id en gardant la source) et
+  `delete_condition` remplacent `set_weekly_availability`, `set_category_windows`,
+  `add_availability_exception`, `delete_availability_exception` ; `get_rules` liste les
+  conditions en vigueur ou à venir (celles des activités à faire, et les autres sauf celles
+  dont toutes les plages datées sont passées) ; `update_settings` perd `activity_hours`
+  (période : transport seulement) ; `create_event` perd `preferred_start` (une activité
+  flexible verrouillée prend son heure dans `start`) ; `update_event` perd `preferred_start`,
+  et `start` sur une activité flexible la place à cette heure et en fait son heure souhaitée
+  (condition voulue de l'activité, source `user`, qui remplace ses précédentes heures
+  souhaitées : comportement de l'ancien `preferred_start_at`). Le repli mort
+  `preferred_start_at` de l'heure de verrouillage (`service.build_input`) est retiré : une
+  activité verrouillée est toujours placée. Consigne de Lia mise à jour.
+- Home Assistant : `to_confirm` (résumé, capteur « entraînements à confirmer ») n'a plus de
+  `preferred_day` (le plus simple : retiré ; le jour conseillé est une condition).
+- Migration 0025 (montée et descente détaillées dans son en-tête et le README) : fenêtres →
+  conditions voulues souples (approuvé : elles étaient strictes), indisponibilités → évitées
+  strictes (même id, `reason` en note), temps en plus → plages datées des conditions qu'il
+  élargit, `activity_hours` → nuit évitée stricte réduite là où une fenêtre ou un temps en plus
+  la dépassait, préférences temporaires d'heures → plages datées de la nuit, jour conseillé,
+  heure préférée, ordre et lumière du jour des entraînements dehors (calcul `astral` dans la
+  migration, fuseau `TEMPO_TIMEZONE`). Pertes documentées à la descente : lumière du jour,
+  nuit réduite ou temporaire, raison d'un temps en plus, rang d'une séance de tâche.
+- Conséquences acceptées (consigne) : capacité d'étude, `deadline_capacity` et alertes de rythme
+  calculées sur le temps que les conditions strictes autorisent (la nuit exclue), plus large
+  que les anciennes fenêtres ; les fenêtres devenues préférences changent les plans ; une
+  activité qui ne tient que la nuit n'est plus placée (avant : coût de 40 000) ; pas de portée
+  « une activité » sur une tâche d'étude avant D2 ; un poids énorme peut dépasser les entiers
+  de 64 bits de CP-SAT (aucune borne ajoutée).
+- Tests (un par forme, au point d'entrée habituel, `test_conditions.py`) : évitée stricte pour
+  tout, une catégorie, une activité, datée, la nuit, sans effet sur une heure fixe, un verrou ou
+  un trajet ; voulue souple sur des jours, des heures, une période, une catégorie, une activité,
+  plusieurs plages, deux conditions, datée (ses jours seulement), poids modifié, écart entre
+  jours ; évitée souple ; ordre qui survit à une séance absente et ignore un prédécesseur
+  verrouillé ; lumière du jour (création, fenêtre, lieu, intérieur, modification à la main
+  gardée jusqu'au recalcul). Test paramétré : le coût linéaire d'une séance d'étude égale
+  `condition_cost` (300 cas aléatoires, voulue/évitée, datée ou non). Migration montée/descente
+  sur la fixture (fenêtres, catégories, exceptions avec raison, temps en plus, heures
+  d'activité personnalisées, préférence temporaire, jour conseillé, heure préférée, deux
+  semaines du coach de trois séances dont une à confirmer, entraînements dehors). Adaptés :
+  ceux des fenêtres, exceptions, heures d'activité, `preferred_*`, séquences et des scénarios
+  « semaines chargées » (journées occupées 06:00-22:00, le temps désormais autorisé). Suite
+  backend : 975 réussis, 28 ignorés (940 après les retouches de R5).
+- Banc réduit (30 s, graines 0-2, 27 calculs) contre les mêmes instances de R5 : 0 sans
+  solution, 0 activité non placée, temps moyen du planificateur 20,2 s contre 21,0 s,
+  optimum prouvé 14 fois contre 12. Écarts : `lieux` s5-k8 invalide une fois (défaut antérieur
+  de la chaîne des trajets, rendu visible par des placements plus complets : rejoué 8 fois
+  avec D1, 7 complets et 1 invalide ; 10 fois avec R5, 4 complets et 6 partiels ; corrigé au
+  commit suivant) ; minutes d'étude non planifiées 435 contre 180 : `epingles` s5 210 (bruit :
+  0 dans les six rejeux de D1, 0 dans les trois de R5) et `fenetres-larges` s0 60 (constant
+  sans indications complètes : 30, 90 et 60 en trois rejeux ; 0, 0 et 0 avec les indications
+  des variables des conditions ajoutées ensuite, comme R5), `fenetres-larges` s2 165 contre
+  180.
+- Bilan et mesures `metrics` (`D1-avant` 0319ec1 ; `D1-apres` sur le code de ce commit, mesuré
+  avant l'ajout de ces chiffres) : SLOC 17 835 → 18 490, dont 547 pour la migration 0025 (hors
+  migrations +108 : catalogue −67, modèles −31, moteur et service −31 ; plages `Range` +85,
+  conditions et lumière du jour dans `domain.ops` +68, forme linéaire et indications du
+  solveur +77) ; fonctions 753 → 783 ; CC moyenne 5,70 → 5,77, CC maximale 57 → 52
+  (`build_input`), fonctions au-delà de 20 : 37 → 39 (`_warm_study` 39 → 41) ; complexité
+  cognitive totale 3 747 → 3 958 ; contrats d'import inchangés (6 tenus). Quatre opérations,
+  trois tables, quatre colonnes, un réglage, six constantes de coût et le calcul du soleil au
+  planificateur en moins ; une table, deux opérations et trois constantes en plus.
 
 ## 13. Décisions techniques conservées
 

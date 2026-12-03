@@ -464,6 +464,7 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
                 body.approve,
                 actor=ctx.actor,
                 now=ctx.now,
+                tz=ctx.tz,
                 user_id=ctx.user_id,
                 conversation_id=ctx.conversation_id,
                 apply_plan_changes=(

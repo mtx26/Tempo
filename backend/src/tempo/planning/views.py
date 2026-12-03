@@ -348,7 +348,6 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             "id": str(a.id),
             "kind": a.kind,
             "title": a.title,
-            "preferred_day": None if a.preferred_day is None else a.preferred_day.isoformat(),
         }
         for a in session.scalars(
             select(ActivityRow)

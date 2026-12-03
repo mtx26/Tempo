@@ -3,25 +3,22 @@
 Each test names the validated decision it checks (ARCHITECTURE.md §8)."""
 
 import itertools
+import random
 import time as clock
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from ortools.sat.python import cp_model
 
 from tempo.const import (
-    COACH_DAY_COST,
-    DARK_COST,
-    DISTRIBUTION_PER_MINUTE,
-    MISSING_BREAK_COST,
-    OUTSIDE_HOURS_COST,
-    PREFERRED_START_COST,
-    SAME_SUBJECT_COST,
+    CONDITION_PER_MINUTE,
+    DAYLIGHT_WEIGHT,
+    PREFERRED_WEIGHT,
     SHORT_BLOCK_COST,
     STABILITY_COST,
-    UNPLANNED_PER_MINUTE,
 )
 from tempo.scheduler.model import (
     FlexibleActivity,
@@ -29,10 +26,18 @@ from tempo.scheduler.model import (
     PlanningProblem,
     PlanResult,
     PlanStatus,
+    SoftCondition,
     StudyDemand,
-    TemporaryPreference,
 )
-from tempo.scheduler.solver import objective_lower_bound, solve, stability_weight
+from tempo.scheduler.solver import (
+    _Block,
+    _Builder,
+    _Soft,
+    condition_cost,
+    objective_lower_bound,
+    solve,
+    stability_weight,
+)
 from tempo.scheduler.validate import validate_plan
 from tempo.timeutil import Interval, utc
 
@@ -76,7 +81,6 @@ def training(activity_id: str = "t", **kw: Any) -> FlexibleActivity:
         "duration": timedelta(minutes=60),
         "earliest_start": at(8, 0),
         "latest_end": at(8, 23, 59),
-        "training": True,
     }
     values.update(kw)
     return FlexibleActivity(**values)
@@ -314,15 +318,22 @@ def test_moving_is_cheaper_further_in_time() -> None:
 # --- flexible activities ---
 
 
+def wanted(*spans: tuple[datetime, datetime], **kw: Any) -> SoftCondition:
+    """A wanted soft condition over these spans (weight ``PREFERRED_WEIGHT`` by default)."""
+    return SoftCondition(
+        kw.pop("weight", PREFERRED_WEIGHT), True, tuple(Interval(*s) for s in spans), **kw
+    )
+
+
 def test_activity_uses_its_preferred_time() -> None:
-    item = training(preferred_start=at(8, 18), training=False)
+    item = training(conditions=(wanted((at(8, 18), at(8, 19))),))
     result = run(problem(activities=[item]))
     (placed,) = result.activities
     assert (placed.start, placed.end) == (at(8, 18), at(8, 18) + item.duration)
 
 
 def test_activity_without_room_is_unplaced_not_forced() -> None:
-    item = training(earliest_start=at(8, 10), latest_end=at(8, 11), training=False)
+    item = training(earliest_start=at(8, 10), latest_end=at(8, 11))
     result = run(problem(activities=[item], busy=[Interval(at(8, 10), at(8, 10, 30))]))
     assert result.unplaced == ["t"] and result.status is PlanStatus.PARTIAL
 
@@ -334,49 +345,153 @@ def test_allowed_intervals_are_hard() -> None:
 
 
 def test_coach_order() -> None:
-    """C28: the coach's order."""
-    first = training(
-        "a", earliest_start=at(7, 6), latest_end=at(13, 22), sequence_group="w", sequence_index=0
-    )
-    second = training(
-        "b", earliest_start=at(7, 6), latest_end=at(13, 22), sequence_group="w", sequence_index=1
-    )
+    """C28: the coach's order: never before the end of the activity it follows."""
+    first = training("a", earliest_start=at(7, 6), latest_end=at(13, 22))
+    second = training("b", earliest_start=at(7, 6), latest_end=at(13, 22), after=("a",))
     result = run(problem(activities=[second, first]))
     placed = {p.activity_id: p for p in result.activities}
     assert utc(placed["a"].end) <= utc(placed["b"].start)
 
 
 def test_coach_order_survives_absent_middle_session() -> None:
+    """The order holds between the sessions placed when one in the middle is absent: every
+    pair, not only the adjacent ones."""
     items = [
-        training("a", earliest_start=at(8, 11), latest_end=at(8, 12), sequence_index=0),
-        training("b", allowed=(), sequence_index=1),
-        training("c", earliest_start=at(8, 9), latest_end=at(8, 10), sequence_index=2),
+        training("a", earliest_start=at(8, 11), latest_end=at(8, 12)),
+        training("b", allowed=(), after=("a",)),
+        training("c", earliest_start=at(8, 9), latest_end=at(8, 10), after=("a", "b")),
     ]
-    result = run(problem(activities=[replace(item, sequence_group="week") for item in items]))
+    result = run(problem(activities=items))
     assert "b" in result.unplaced
     assert len(result.activities) == 1
 
 
+def test_an_order_on_an_activity_not_placed_here_is_ignored() -> None:
+    """A predecessor locked, fixed or done is not a flexible activity of the problem."""
+    item = training("b", earliest_start=at(8, 9), latest_end=at(8, 10), after=("locked",))
+    assert run(problem(activities=[item])).unplaced == []
+
+
 def test_training_avoids_the_dark_but_is_not_forbidden_there() -> None:
-    sun = lambda _day: (at(8, 8, 30), at(8, 16, 40))  # noqa: E731 - test double
-    day = run(problem(activities=[training()], sun=sun))
+    """The daylight condition of one day (wanted, ``DAYLIGHT_WEIGHT``): kept in daylight when
+    possible, placed in the dark otherwise; it concerns only the sessions of its day."""
+    light = wanted(
+        (at(8, 8, 30), at(8, 16, 40)), weight=DAYLIGHT_WEIGHT, days=(Interval(at(8, 0), at(9, 0)),)
+    )
+    day = run(problem(activities=[training(conditions=(light,))]))
     start = day.activities[0].start
     assert at(8, 8, 30) <= start and utc(day.activities[0].end) <= utc(at(8, 16, 40))
-    night = training(earliest_start=at(8, 18), latest_end=at(8, 21))
-    dark = run(problem(activities=[night], sun=sun))
-    assert dark.unplaced == []
-    indoor = run(problem(activities=[replace(night, outdoor=False)], sun=sun))
-    assert indoor.unplaced == []
+    night = training(earliest_start=at(8, 18), latest_end=at(8, 21), conditions=(light,))
+    assert run(problem(activities=[night])).unplaced == []
+    other_day = training(
+        earliest_start=at(9, 18),
+        latest_end=at(9, 21),
+        conditions=(light,),
+        previous_start=at(9, 18),
+    )
+    assert run(problem(activities=[other_day])).activities[0].start == at(9, 18)
 
 
-def test_temporary_preference_holds_then_expires() -> None:
-    """C29: a temporary preference overrides the permanent one only in its period."""
-    late = TemporaryPreference(at(8, 0), at(9, 0), activity_hours=(time(18), time(22)))
-    p = problem(activities=[training()], temporary=[late])
-    assert run(p).activities[0].start.astimezone(TZ).hour >= 18
-    later = replace(training(), earliest_start=at(9, 0), latest_end=at(9, 23, 59))
-    assert p.hours_on(date(2026, 12, 9)) == (time(6), time(22))
-    assert run(replace(p, activities=[later])).outside_hours == []
+def test_a_dated_condition_concerns_only_its_days() -> None:
+    """A wanted condition dated Tuesday does not pull a Wednesday session (no cost there)."""
+    tuesday = wanted((at(8, 9), at(8, 10)), days=(Interval(at(8, 0), at(9, 0)),))
+    item = training(earliest_start=at(9, 17), latest_end=at(9, 19), conditions=(tuesday,))
+    assert condition_cost(_soft(tuesday), *minutes_of(at(9, 17), at(9, 18))) == 0
+    assert run(problem(activities=[item])).activities[0].start.date() == date(2026, 12, 9)
+
+
+def test_two_conditions_each_count_and_ranges_are_alternatives() -> None:
+    """The ranges of one condition: one of them suffices; two conditions: each counts."""
+    either = wanted((at(8, 9), at(8, 10)), (at(8, 15), at(8, 16)))
+    afternoon = wanted((at(8, 14), at(8, 17)))
+    result = run(problem(activities=[training(conditions=(either, afternoon))]))
+    assert result.activities[0].start == at(8, 15)
+
+
+def test_an_avoided_soft_condition_costs_its_overlap() -> None:
+    avoided = SoftCondition(PREFERRED_WEIGHT, False, (Interval(at(8, 0), at(8, 21)),))
+    item = training(earliest_start=at(8, 20), latest_end=at(8, 22), conditions=(avoided,))
+    assert run(problem(activities=[item])).activities[0].start == at(8, 21)
+    soft = _soft(avoided)
+    assert condition_cost(soft, *minutes_of(at(8, 20, 30), at(8, 21, 30))) == (
+        PREFERRED_WEIGHT + 30 * CONDITION_PER_MINUTE
+    )
+
+
+def test_the_distance_to_a_wanted_condition_counts_across_days() -> None:
+    """Outside its ranges, a session pays the weight and 10 per minute it must move to fit in
+    the nearest one, the day before or after included."""
+    monday = wanted((at(7, 9), at(7, 10)))
+    soft = _soft(monday)
+    assert condition_cost(soft, *minutes_of(at(7, 9), at(7, 10))) == 0
+    tuesday = condition_cost(soft, *minutes_of(at(8, 9), at(8, 10)))
+    assert tuesday == PREFERRED_WEIGHT + CONDITION_PER_MINUTE * 24 * 60
+    heavier = replace(monday, weight=60_000)
+    assert condition_cost(_soft(heavier), *minutes_of(at(8, 9), at(8, 10))) == tuesday + 45_000
+
+
+def _soft(condition: SoftCondition) -> _Soft:
+    return _Builder(problem())._soft(condition)
+
+
+def minutes_of(start: datetime, end: datetime) -> tuple[int, int]:
+    clock_ = _Builder(problem()).clock
+    return clock_.floor(start), clock_.floor(end)
+
+
+def test_a_session_of_study_follows_the_soft_conditions() -> None:
+    """Preferably in the morning (wanted) and not on Tuesday afternoon (avoided): the study
+    lies there when it fits."""
+    morning = SoftCondition(
+        PREFERRED_WEIGHT, True, tuple(Interval(at(d, 8), at(d, 12)) for d in range(1, 21))
+    )
+    afternoon = SoftCondition(PREFERRED_WEIGHT, False, (Interval(at(8, 12), at(8, 20)),))
+    p = problem(
+        horizon=Interval(at(8, 0), at(8, 23)),
+        demands=[StudyDemand("s", "maths", 180, at(8, 23))],
+        study_conditions=[morning, afternoon],
+    )
+    result = run(p)
+    assert minutes(result, "s") == 180
+    assert all(at(8, 8) <= b.start and utc(b.end) <= utc(at(8, 12)) for b in result.blocks)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_the_linear_cost_of_a_study_session_is_the_cost_of_a_condition(seed: int) -> None:
+    """The linear form of a soft condition on a study session of variable start and length
+    (``_Builder._condition``) costs exactly ``condition_cost`` (design-D ``check_linear.py``):
+    random ranges around the day, wanted or avoided, dated or not, the session forced to a
+    random start and length."""
+    rnd = random.Random(seed)  # noqa: S311 - reproducible cases, not security
+    for _ in range(30):
+        day = rnd.randrange(8, 12)
+        spans = []
+        for _ in range(rnd.randint(1, 3)):
+            begins = at(rnd.randrange(day - 1, day + 2), rnd.randrange(0, 22))
+            spans.append(Interval(begins, begins + timedelta(minutes=rnd.randrange(15, 600, 15))))
+        dated = rnd.random() < 0.3
+        other = day + rnd.choice((0, 1))  # its day, or the next one (not concerned)
+        days = (Interval(at(other, 0), at(other + 1, 0)),) if dated else None
+        condition = SoftCondition(
+            rnd.choice((1, PREFERRED_WEIGHT)), rnd.random() < 0.5, tuple(spans), days
+        )
+        builder = _Builder(problem())
+        soft, model = builder._soft(condition), builder.model
+        begin = builder.clock.floor(at(day, rnd.randrange(6, 20), rnd.choice((0, 15, 30, 45))))
+        length = rnd.randrange(30, 91, 15)
+        start = model.new_int_var(begin, begin, "start")
+        end = model.new_int_var(begin + length, begin + length, "end")
+        present = model.new_bool_var("present")
+        model.add(present == 1)
+        demand = StudyDemand("s", "maths", length, None)
+        block = _Block(demand, day - 7, present, start, end, end, start, start)
+        builder._condition(soft, block, "t")
+        model.minimize(cp_model.LinearExpr.sum(builder.penalties))
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        assert solver.solve(model) == cp_model.OPTIMAL
+        found = round(solver.objective_value)
+        assert found == condition_cost(soft, begin, begin + length), (condition, begin, length)
 
 
 def test_no_category_is_planned_before_another() -> None:
@@ -399,19 +514,12 @@ def test_no_category_is_planned_before_another() -> None:
 
 
 def test_preferences_never_outweigh_placing_work() -> None:
-    """Every soft cost one item can accumulate stays below leaving it unplanned (C9, C24)."""
-    assert PREFERRED_START_COST < DARK_COST  # an explicit time is kept unless dark
-    activity_worst = (
-        PREFERRED_START_COST
-        + OUTSIDE_HOURS_COST
-        + DARK_COST
-        + COACH_DAY_COST * 6
-        + 2 * STABILITY_COST
-    )
-    assert activity_worst < UNPLANNED_PER_MINUTE * 30  # shortest activity
-    block_worst = SHORT_BLOCK_COST + MISSING_BREAK_COST + 2 * SAME_SUBJECT_COST + 2 * STABILITY_COST
-    block_worst += DISTRIBUTION_PER_MINUTE * 90
-    assert block_worst < UNPLANNED_PER_MINUTE * 30
+    """Placing dominates every preference and stability cost together, whatever the weights
+    (C9, C24): a 15-minute session placed against a huge wanted condition far away."""
+    far = wanted((at(13, 9), at(13, 10)), weight=10**9)
+    item = training(earliest_start=at(8, 9), latest_end=at(8, 10), duration=timedelta(minutes=15))
+    result = run(problem(activities=[item, replace(item, activity_id="u", conditions=(far,))]))
+    assert result.unplaced == [] and len(result.activities) == 2
 
 
 def test_lower_bound() -> None:

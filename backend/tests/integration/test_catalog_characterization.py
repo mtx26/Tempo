@@ -11,14 +11,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import (
     ActivityRow,
-    Base,
     FixedEventRow,
     PlaceRow,
     ProposalRow,
@@ -31,6 +30,7 @@ from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import ics_sync, training_mail_job
+from tests.integration.conftest import reset
 from tests.integration.test_operations import err, ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.integration.test_worker import configure, ics
@@ -42,9 +42,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def _series(session: Session, count: int = 4) -> list[ActivityRow]:
@@ -233,26 +231,40 @@ def test_reminder_failures_keep_their_messages(session: Session) -> None:
     )
 
 
-def test_availability_exception_is_added_then_deleted(session: Session) -> None:
+def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
     seed(session)
+    exam = {"from": "2026-12-09", "to": "2026-12-09"}
     added = ok(
         session,
-        "add_availability_exception",
-        day="2026-12-09",
-        available=False,
-        applies_to="study",
-        reason="partiel",
-    )
-    (identifier,) = added["exception_ids"]
-    rules = ok(session, "get_rules")
-    assert [e["reason"] for e in rules["exceptions"]] == ["partiel"]
-    deleted = ok(session, "delete_availability_exception", id=identifier)
+        "set_condition",
+        wanted=False,
+        strict=True,
+        category="study",
+        ranges=[exam],
+        note="partiel",
+    )["condition"]
+    identifier = added["id"]
+    assert added == {
+        "id": identifier,
+        "wanted": False,
+        "strict": True,
+        "weight": None,
+        "category": "study",
+        "activity_id": None,
+        "ranges": [exam],
+        "source": "user",
+        "note": "partiel",
+    }
+    assert added in ok(session, "get_rules")["conditions"]
+    softer = ok(
+        session, "set_condition", id=identifier, wanted=False, category="study", ranges=[exam]
+    )["condition"]
+    assert (softer["id"], softer["strict"], softer["weight"]) == (identifier, False, 15_000)
+    deleted = ok(session, "delete_condition", id=identifier)
     assert deleted == {"deleted": identifier}
-    assert ok(session, "get_rules")["exceptions"] == []
-    assert err(session, "delete_availability_exception", id=identifier) == "exception introuvable"
-    assert "identifiant exception invalide" in err(
-        session, "delete_availability_exception", id="bientôt"
-    )
+    assert identifier not in {c["id"] for c in ok(session, "get_rules")["conditions"]}
+    assert err(session, "delete_condition", id=identifier) == "condition introuvable"
+    assert "identifiant condition invalide" in err(session, "delete_condition", id="bientôt")
 
 
 def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
@@ -265,7 +277,6 @@ def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
         status="to_confirm",
         earliest_start_at=at(10, 0),
         latest_end_at=at(10, 23, 59),
-        preferred_day=date(2026, 12, 10),
     )
     race = ActivityRow(
         kind="race",
@@ -273,7 +284,6 @@ def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
         status="to_confirm",
         earliest_start_at=at(13, 0),
         latest_end_at=at(13, 23, 59),
-        preferred_day=date(2026, 12, 13),
     )
     session.add_all([pending, race])
     session.flush()
@@ -319,13 +329,13 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
     series = ok(session, "create_event", **event, rrule="FREQ=WEEKLY;COUNT=2")["series_id"]
     task = ok(session, "create_task", title="Chimie", estimated_minutes=60, splittable=True)
     reminder = ok(session, "create_reminder", message="Appeler", at="2026-12-09T09:00")
-    (exception,) = ok(session, "add_availability_exception", day="2026-12-09", available=False)[
-        "exception_ids"
-    ]
+    condition = ok(
+        session, "set_condition", wanted=False, ranges=[{"from": "2026-12-09", "to": "2026-12-09"}]
+    )["condition"]["id"]
     ok(session, "upsert_place", place_id="gare", name="Gare", latitude=50.1, longitude=4.1)
     ok(session, "cancel_event", activity_id=activity)
     ok(session, "delete_place", place_id="gare")
-    ok(session, "delete_availability_exception", id=exception)
+    ok(session, "delete_condition", id=condition)
     ok(session, "list_tasks")
     ok(session, "plan_now", dry_run=True)
     entries = ok(session, "get_history", limit=100)["entries"]
@@ -335,11 +345,11 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
             ("test", "op:create_event", "series", series),
             ("test", "op:create_task", "task", task["task"]["id"]),
             ("test", "op:create_reminder", "reminder", reminder["reminder"]["id"]),
-            ("test", "op:add_availability_exception", "operation", "-"),
+            ("test", "op:set_condition", "condition", condition),
             ("test", "op:upsert_place", "place", "gare"),
             ("test", "op:cancel_event", "operation", "-"),
             ("test", "op:delete_place", "deleted", "gare"),
-            ("test", "op:delete_availability_exception", "deleted", exception),
+            ("test", "op:delete_condition", "deleted", condition),
         ]
     )
 

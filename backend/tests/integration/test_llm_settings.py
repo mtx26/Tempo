@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -16,8 +15,8 @@ from tempo.ai.llm import selectable_models
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.const import LLM_MODEL_SETTING
-from tempo.db.models import Base
 from tempo.db.store import get_setting
+from tests.integration.conftest import reset
 
 pytestmark = pytest.mark.integration
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
@@ -53,9 +52,7 @@ class FakeModels:
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def api(database_url: str, models: FakeModels | None) -> TestClient:

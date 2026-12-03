@@ -23,7 +23,6 @@ from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
-    Base,
     FixedEventRow,
     JobRunRow,
     NotificationRow,
@@ -49,6 +48,7 @@ from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
+from tests.integration.conftest import reset
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 
@@ -93,9 +93,7 @@ FEED = ics(
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def configure(sessions: sessionmaker[Session]) -> None:

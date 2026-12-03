@@ -7,14 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 from icalendar import Calendar
 from pydantic import SecretStr
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base
 from tempo.planning.service import replan
+from tests.integration.conftest import reset
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
 
@@ -26,9 +25,7 @@ FEED_TOKEN = "Zp4Rk8Wn2Qx6Tb1Mv5Jc9Hd3Ls7Gf0YaEu"
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def client(database_url: str, calendar_token: str | None = None) -> TestClient:

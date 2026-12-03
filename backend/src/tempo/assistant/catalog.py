@@ -28,12 +28,14 @@ from sqlalchemy.orm import Session
 
 from tempo.const import (
     ALTERNATION_SETTING,
+    CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
+    PREFERRED_WEIGHT,
     SEARCH_SPAN,
     SWITCHES_SETTING,
     TEMPORARY_SETTING,
@@ -41,10 +43,8 @@ from tempo.const import (
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
-    AvailabilityExceptionRow,
-    AvailabilityRow,
-    CategoryWindowRow,
     ClassAttendanceRow,
+    ConditionRow,
     FixedEventRow,
     NotificationRow,
     PlaceAliasRow,
@@ -80,6 +80,7 @@ from tempo.db.store import (
     temporary_preferences,
     transport_preferences,
 )
+from tempo.domain.models import Range
 from tempo.domain.ops import (
     DomainError,
     cancel_series,
@@ -87,11 +88,13 @@ from tempo.domain.ops import (
     complete_block,
     continuation_rule,
     create_series,
+    daylight,
     edit_occurrence,
     end_series_before,
     record_work,
     remaining_minutes,
     renew_period,
+    set_conditions,
     sync_task_session,
     update_series,
 )
@@ -342,8 +345,6 @@ def activity_out(row: ActivityRow) -> dict[str, Any]:
         "window_start": _iso(row.earliest_start_at),
         "window_end": _iso(row.latest_end_at),
         "planned_start": _iso(row.start_at),
-        "preferred_start": _iso(row.preferred_start_at),
-        "preferred_day": None if row.preferred_day is None else row.preferred_day.isoformat(),
         "place_id": row.place_id,
         "series_id": None if row.series_id is None else str(row.series_id),
         "occurrence_key": row.occurrence_key,
@@ -531,52 +532,17 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     return out
 
 
-def _minutes_text(value: int) -> str:
-    return f"{value // 60:02d}:{value % 60:02d}"
-
-
 @operation(
     "get_rules",
-    "Availability rules (weekly study windows, else the activity hours: study_availability), "
-    "category windows of flexible activities, "
-    "dated exceptions (general or per category), planned locations (where the user will be), "
+    "The conditions of the schedule (wanted or avoided, strict or with a weight, scope, "
+    "ranges, source, note; the night is one), planned locations (where the user will be), "
     "residence change times, permanent and temporary preferences, reminder settings.",
     NoInput,
     mutates=False,
 )
 def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
-    windows = ctx.session.scalars(
-        select(AvailabilityRow).order_by(AvailabilityRow.weekday, AvailabilityRow.start_minute)
-    )
-    exceptions = ctx.session.scalars(
-        select(AvailabilityExceptionRow)
-        .where(AvailabilityExceptionRow.day >= ctx.now.astimezone(ctx.tz).date())
-        .order_by(AvailabilityExceptionRow.day)
-    )
-    weekly = [
-        {
-            "weekday": w.weekday,
-            "start": _minutes_text(w.start_minute),
-            "end": _minutes_text(w.end_minute),
-        }
-        for w in windows
-    ]
     return {
-        "weekly_windows": weekly,
-        "study_availability": "weekly_windows" if weekly else "activity_hours",
-        "exceptions": [
-            {
-                "id": str(e.id),
-                "day": e.day.isoformat(),
-                "start": _minutes_text(e.start_minute),
-                "end": _minutes_text(e.end_minute),
-                "available": e.available,
-                "applies_to": e.kind or "all",
-                "reason": e.reason,
-            }
-            for e in exceptions
-        ],
-        "category_windows": _category_windows(ctx.session),
+        "conditions": _conditions(ctx),
         "planned_locations": _planned_locations(ctx),
         "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
         "residence_change_times": get_setting(ctx.session, SWITCHES_SETTING) or {},
@@ -585,7 +551,6 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             **asdict(Preferences()),
             **(get_setting(ctx.session, "study_preferences") or {}),
         },
-        "activity_hours": get_setting(ctx.session, "activity_hours"),
         "temporary_preferences": temporary_preferences(ctx.session, ctx.now),
         "transport_preferences": get_setting(ctx.session, "transport_preferences"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
@@ -801,14 +766,14 @@ class EventIn(Strict):
         description="fixed = imposed time (appointment); flexible = Tempo chooses the time "
         "inside [window_start, window_end]"
     )
-    start: datetime | None = Field(default=None, description="Fixed start (or all-day first day)")
+    start: datetime | None = Field(
+        default=None,
+        description="Fixed start (or all-day first day); flexible and locked: the locked time",
+    )
     end: datetime | None = Field(default=None, description="Fixed end (alternative to duration)")
     duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
     window_end: datetime | None = None
-    preferred_start: datetime | None = Field(
-        default=None, description="Flexible only: preferred start inside the window (soft)"
-    )
     all_day: bool = False
     all_day_last_day: date | None = Field(default=None, description="Multi-day all-day event")
     busy: bool = Field(default=True, description="All-day events: False = informative only")
@@ -825,8 +790,8 @@ class EventIn(Strict):
     )
     locked: bool = Field(
         default=False,
-        description="Only when the user explicitly asks to lock it. Flexible: needs "
-        "preferred_start (the locked time). A fixed event never moves anyway.",
+        description="Only when the user explicitly asks to lock it. Flexible: needs start "
+        "(the locked time). A fixed event never moves anyway.",
     )
     indoor: bool = Field(default=False, description="Training indoors (darkness then irrelevant)")
     late_allowed: bool | None = Field(default=None, description=LATE_ALLOWED)
@@ -904,16 +869,14 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if finish <= ctx.now:
         raise OpError("l'événement est déjà passé")
     scheduling = "fixed" if body.all_day else body.scheduling
-    preferred = None
-    if body.preferred_start is not None:
-        if scheduling != "flexible":
-            raise OpError("heure préférée seulement pour un événement flexible")
-        preferred = _local(body.preferred_start, ctx.tz)
-        if not begin <= preferred <= finish - timedelta(minutes=duration):
-            raise OpError("heure préférée hors de la fenêtre")
-    if body.locked and scheduling == "flexible" and preferred is None:
-        raise OpError("verrouiller une activité flexible : à quelle heure ? (preferred_start)")
     locked = body.locked and scheduling == "flexible"
+    at = None
+    if locked:
+        if body.start is None:
+            raise OpError("verrouiller une activité flexible : à quelle heure ? (start)")
+        at = _local(body.start, ctx.tz)
+        if not begin <= at <= finish - timedelta(minutes=duration):
+            raise OpError("heure de verrouillage hors de la fenêtre")
     # Not given: the default of its kind (``ActivityRow.late_allowed``).
     tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
     template = {
@@ -964,7 +927,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         duration_minutes=duration,
         earliest_start_at=begin,
         latest_end_at=finish,
-        preferred_start_at=preferred,
         place_id=body.place_id,
         all_day=body.all_day,
         busy=body.busy,
@@ -976,7 +938,8 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     )
     ctx.session.add(row)
     if locked:
-        row.place(preferred)  # locked at the asked time: placed there right away
+        row.place(at)  # locked at the asked time: placed there right away
+    daylight(ctx.session, row, ctx.tz)
     ctx.session.flush()
     return {"activity": activity_out(row)}
 
@@ -989,11 +952,9 @@ class EventUpdateIn(Strict):
     title: str | None = Field(default=None, max_length=column_length(ActivityRow.title))
     start: datetime | None = Field(
         default=None,
-        description="Fixed: new start. Flexible: the time the user asks for (planned there "
-        "and kept as preferred time; NOT locked: set_lock only on explicit request)",
-    )
-    preferred_start: datetime | None = Field(
-        default=None, description="Flexible: a preferred time only (soft)"
+        description="Fixed: new start. Flexible: the time the user asks for, planned there and "
+        "wished there (its wanted condition, replacing its earlier wished times; NOT locked: "
+        "set_lock only on explicit request)",
     )
     duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
@@ -1067,18 +1028,15 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         if row.scheduling == "fixed":
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
         else:
-            # A requested time: planned there and preferred there, never implicitly locked.
+            # A requested time: planned there and wished there (its own wanted condition,
+            # replacing its earlier ones), never implicitly locked.
             if not (row.earliest_start_at <= begin and begin + duration <= row.latest_end_at):
                 raise OpError("heure hors de la fenêtre de l'activité : élargissez la fenêtre")
             row.place(begin)
-            row.preferred_start_at = begin
+            wished = Range.at(begin.astimezone(ctx.tz), row.duration_minutes or 0)
+            set_conditions(ctx.session, row.id, "user", True, [(PREFERRED_WEIGHT, [wished])])
         changed.append("start")
-    if body.preferred_start is not None:
-        if row.scheduling != "flexible":
-            raise OpError("heure préférée seulement pour une activité flexible")
-        row.preferred_start_at = _local(body.preferred_start, ctx.tz)
-        changed.append("preferred_start")
-    elif "duration_minutes" in changed and row.scheduling == "fixed":
+    if "duration_minutes" in changed and row.scheduling == "fixed":
         row.latest_end_at = row.earliest_start_at + duration
     if body.window_start is not None or body.window_end is not None:
         begin = _local(body.window_start or row.earliest_start_at, ctx.tz)
@@ -1092,6 +1050,8 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
     if row.latest_end_at <= ctx.now:
         raise OpError("horaire déjà passé : donnez un jour ou une fenêtre à venir")
     row.user_modified = True
+    if body.restore or {"place_id", "indoor", "scheduling", "window"} & set(changed):
+        daylight(ctx.session, row, ctx.tz)
     return changed
 
 
@@ -1212,6 +1172,7 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
         if row.series_id is not None:
             edit_occurrence(ctx.session, row, cancel=True)
         row.status = "cancelled"
+        daylight(ctx.session, row, ctx.tz)
         return {"cancelled": 1, "title": row.title}
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
@@ -1305,6 +1266,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     if row.task_id is not None and body.outcome == "partial" and body.actual_minutes is None:
         raise OpError("travail partiel : combien de minutes ? (jamais deviné)")
     row.status = body.outcome
+    daylight(ctx.session, row, ctx.tz)
     if row.task_id is not None and body.outcome != "missed":
         task = ctx.session.get(StudyTaskRow, row.task_id)
         minutes = body.actual_minutes or row.duration_minutes
@@ -1348,6 +1310,7 @@ def confirm_activity(ctx: OpContext, body: ConfirmIn) -> dict[str, Any]:
     row.duration_minutes = body.duration_minutes
     row.status = "active"
     row.user_modified = True
+    daylight(ctx.session, row, ctx.tz)
     return {"activity": activity_out(row)}
 
 
@@ -1810,11 +1773,6 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
     return uses
 
 
-class ActivityHoursIn(Strict):
-    start: str = Field(pattern=r"^\d{2}:\d{2}$")
-    end: str = Field(pattern=r"^\d{2}:\d{2}$")
-
-
 class SettingsChangeIn(Strict):
     tracker_entity_id: str | None = Field(
         default=None, pattern=r"^device_tracker\.[a-z0-9_]{1,200}$"
@@ -1847,35 +1805,30 @@ class SettingsChangeIn(Strict):
         "between two sessions of the same task); all soft except the min/max block length. "
         "Work left shorter than min_block_minutes is not planned",
     )
-    activity_hours: ActivityHoursIn | None = Field(
-        default=None,
-        description="Preferred hours of flexible activities (soft; default 06:00-22:00)",
-    )
     transport_preferences: dict[str, TransportPreference | None] | None = Field(
         default=None,
         description="Named transport preferences: add or replace by name; null removes a name",
     )
     period_start: datetime | None = Field(
         default=None,
-        description="With period_end: transport preferences and activity hours "
-        "hold ONLY for this period, then expire (the permanent ones are unchanged). Omit both "
-        "for a permanent change; ask when the intended duration is unclear",
+        description="With period_end: transport preferences hold ONLY for this period, then "
+        "expire (the permanent ones are unchanged). Omit both for a permanent change; ask when "
+        "the intended duration is unclear",
     )
     period_end: datetime | None = None
 
 
-TEMPORARY_KEYS = ("activity_hours", "transport_preferences")
+TEMPORARY_KEYS = ("transport_preferences",)
 
 
 @operation(
     "update_settings",
-    "Preferences, permanent or for a period (period_start/period_end: transport preferences "
-    "and activity hours): phone tracker, planning horizon, safety margin before "
-    "appointments, tolerance to arrive late / leave early where lateness is tolerated "
-    "(late_allowed), departure reminders "
-    "(minutes before leaving, several allowed), study "
-    "preferences (90-minute blocks...), preferred hours of flexible activities, "
-    "transport preferences by name (line, mode, stop, boarding time, transfers).",
+    "Preferences, permanent or for a period (period_start/period_end: transport "
+    "preferences): phone tracker, planning horizon, safety margin before appointments, "
+    "tolerance to arrive late / leave early where lateness is tolerated (late_allowed), "
+    "departure reminders (minutes before leaving, several allowed), study preferences "
+    "(90-minute blocks...), transport preferences by name (line, mode, stop, boarding time, "
+    "transfers). Hours and days: set_condition.",
     SettingsChangeIn,
     mutates=True,
     replan=True,
@@ -1893,14 +1846,6 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
         raise OpError("période : donnez le début et la fin, ou aucun des deux (permanent)")
     if "departure_reminder_minutes" in values:
         values["reminder_minutes"] = values.pop("departure_reminder_minutes")
-    if "activity_hours" in values:
-        hours = values["activity_hours"]
-        try:
-            opens, closes = time.fromisoformat(hours["start"]), time.fromisoformat(hours["end"])
-        except ValueError as exc:
-            raise OpError(f"heures d'activité invalides : {exc}") from exc
-        if closes <= opens:
-            raise OpError("heures d'activité : la fin doit suivre le début")
     if period[0] is not None and period[1] is not None:
         start, end = _local(period[0], ctx.tz), _local(period[1], ctx.tz)
         if end <= start or end <= ctx.now:
@@ -1938,175 +1883,153 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
     return {"updated": sorted(values)}
 
 
-class WindowIn(Strict):
-    weekday: int = Field(ge=0, le=6, description="0 = Monday")
-    start: str = Field(pattern=r"^\d{2}:\d{2}$")
-    end: str = Field(pattern=r"^(\d{2}:\d{2}|24:00)$")
-
-
-class WeeklyIn(Strict):
-    windows: list[WindowIn]
-
-
-@operation(
-    "set_weekly_availability",
-    "Replace the permanent weekly study availability (times only: the user studies wherever "
-    "they are). Optional: without windows, study fits in the activity hours around the "
-    "commitments. Read get_rules first and resend the full list.",
-    WeeklyIn,
-    mutates=True,
-    replan=True,
-    label="remplacement des disponibilités hebdomadaires",
-)
-def set_weekly_availability(ctx: OpContext, body: WeeklyIn) -> dict[str, Any]:
-    rows = []
-    for window in body.windows:
-        start, end = _minute(window.start), _minute(window.end)
-        if end <= start:
-            raise OpError("fin avant début")
-        rows.append(AvailabilityRow(weekday=window.weekday, start_minute=start, end_minute=end))
-    ctx.session.execute(delete(AvailabilityRow))
-    ctx.session.add_all(rows)
-    return {"windows": len(rows)}
-
-
-class CategoryWindowIn(Strict):
-    weekday: int = Field(ge=0, le=6, description="0 = Monday")
-    start: str = Field(pattern=r"^\d{2}:\d{2}$")
-    end: str = Field(pattern=r"^(\d{2}:\d{2}|24:00)$")
-
-
-class CategoryWindowsIn(Strict):
-    kind: Literal["training", "personal", "task"] = Field(
-        description="Category of flexible activities (task = located task session)"
+class ConditionIn(Strict):
+    id: str | None = Field(
+        default=None, description="Replace this condition (id from get_rules); omitted: a new one"
     )
-    windows: list[CategoryWindowIn] = Field(description="Full list; empty = remove the restriction")
-
-
-def _category_windows(session: Session) -> dict[str, list[dict[str, Any]]]:
-    rows = session.scalars(
-        select(CategoryWindowRow).order_by(
-            CategoryWindowRow.kind, CategoryWindowRow.weekday, CategoryWindowRow.start_minute
-        )
+    wanted: bool = Field(
+        description="True: wanted (« plutôt le matin », or « seulement le matin » when strict); "
+        "False: avoided (« pas le mercredi soir », « jamais avant la fin de X » with after)"
     )
-    out: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        out.setdefault(row.kind, []).append(
-            {
-                "weekday": row.weekday,
-                "start": _minutes_text(row.start_minute),
-                "end": _minutes_text(row.end_minute),
-            }
-        )
-    return out
+    strict: bool = Field(
+        default=False,
+        description="Hard rule: avoided = never placed there, wanted = only there; otherwise a "
+        "preference with a weight",
+    )
+    weight: int | None = Field(
+        default=None,
+        ge=0,
+        description=f"Preferences only: what a session pays when the condition is not met, plus "
+        f"{CONDITION_PER_MINUTE} per minute (default {PREFERRED_WEIGHT})",
+    )
+    category: Literal["study", "training", "personal", "task"] | None = Field(
+        default=None,
+        description="Only this category of flexible work (task = located task session); "
+        "omitted with activity_id omitted: everything flexible (study, activities)",
+    )
+    activity_id: str | None = Field(default=None, description="Only this flexible activity")
+    ranges: list[Range] = Field(
+        min_length=1,
+        description="Ranges, one of them suffices (OR); several conditions all count. "
+        "A condition whose ranges are all dated concerns only the sessions of those days",
+    )
+    note: str = Field(default="", max_length=MAX_NOTES_CHARS)
 
-
-@operation(
-    "set_category_windows",
-    "Replace the weekly windows in which flexible activities of one category may be placed "
-    "(e.g. trainings only 07:00-09:00 on weekdays). Hard rule: a session that does not fit "
-    "stays unplaced and is reported. Empty list = no restriction. Read get_rules first.",
-    CategoryWindowsIn,
-    mutates=True,
-    replan=True,
-    label="remplacement des créneaux de la catégorie",
-)
-def set_category_windows(ctx: OpContext, body: CategoryWindowsIn) -> dict[str, Any]:
-    rows = []
-    for window in body.windows:
-        start, end = _minute(window.start), _minute(window.end)
-        if end <= start:
-            raise OpError("fin avant début")
-        rows.append(
-            CategoryWindowRow(
-                kind=body.kind, weekday=window.weekday, start_minute=start, end_minute=end
+    @model_validator(mode="after")
+    def _consistent(self) -> "ConditionIn":
+        if self.category is not None and self.activity_id is not None:
+            raise ValueError("une catégorie ou une activité, pas les deux")
+        if self.strict and self.weight is not None:
+            raise ValueError("une condition stricte n'a pas de poids")
+        ordering = [r.after is not None for r in self.ranges]
+        if any(ordering) and not (
+            all(ordering) and not self.wanted and self.strict and self.activity_id
+        ):
+            raise ValueError(
+                "after : seulement dans une condition évitée stricte d'une activité, sans "
+                "autre plage"
             )
+        return self
+
+
+def condition_out(row: ConditionRow) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "wanted": row.wanted,
+        "strict": row.weight is None,
+        "weight": row.weight,
+        "category": row.category,
+        "activity_id": None if row.activity_id is None else str(row.activity_id),
+        "ranges": row.ranges,
+        "source": row.source,
+        "note": row.note,
+    }
+
+
+def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
+    """The conditions in force or to come: those of an activity still to be done, and the
+    others unless all their ranges are dated and past."""
+    today = ctx.now.astimezone(ctx.tz).date().isoformat()
+    upcoming = select(ActivityRow.id).where(
+        ActivityRow.status.in_(("active", "to_confirm")), ActivityRow.latest_end_at > ctx.now
+    )
+    rows = ctx.session.scalars(
+        select(ConditionRow)
+        .where(
+            ConditionRow.trips.is_(False),
+            or_(ConditionRow.activity_id.is_(None), ConditionRow.activity_id.in_(upcoming)),
         )
-    for old in ctx.session.scalars(
-        select(CategoryWindowRow).where(CategoryWindowRow.kind == body.kind)
-    ):
-        ctx.session.delete(old)
-    ctx.session.flush()
-    ctx.session.add_all(rows)
-    return {"kind": body.kind, "windows": len(rows)}
-
-
-def _minute(text: str) -> int:
-    hours, minutes = text.split(":")
-    value = int(hours) * 60 + int(minutes)
-    if not 0 <= value <= 1440:
-        raise OpError(f"heure invalide : {text}")
-    return value
-
-
-class ExceptionIn(Strict):
-    day: date
-    last_day: date | None = Field(
-        default=None, description="Same hours every day from day to last_day"
+        .order_by(ConditionRow.created_at, ConditionRow.id)
     )
-    start: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
-    end: str = Field(default="24:00", pattern=r"^(\d{2}:\d{2}|24:00)$")
-    available: bool = Field(description="True = extra free time; False = unavailable")
-    applies_to: Literal["all", "study", "training", "personal", "task"] = Field(
-        default="all",
-        description="all = general unavailability (every flexible activity); otherwise only "
-        "that category",
-    )
-    reason: str = Field(default="", max_length=MAX_NOTES_CHARS)
+    return [
+        condition_out(row)
+        for row in rows
+        if not all("to" in r and str(r["to"])[:10] < today for r in row.ranges)
+    ]
 
 
 @operation(
-    "add_availability_exception",
-    "Dated exception, for every flexible activity or one category: unavailable time, or "
-    "extra time (study, or a category that has windows). One day or a range of days. Does not "
-    "override fixed commitments.",
-    ExceptionIn,
+    "set_condition",
+    "Create or replace (id) a condition of the schedule: wanted or avoided, strict or a "
+    "preference with a weight, on everything flexible, one category or one activity, over "
+    "ranges (weekdays, dated period, hours of each day; or after an activity: the order). "
+    "Unavailable = avoided strict; extra or preferred time = wanted; the night is one. Never on "
+    "fixed times, locked items or journeys. Read get_rules first.",
+    ConditionIn,
     mutates=True,
     replan=True,
-    label="ajout d'une exception de disponibilité",
+    label="condition d'horaire",
 )
-def add_availability_exception(ctx: OpContext, body: ExceptionIn) -> dict[str, Any]:
-    start, end = _minute(body.start), _minute(body.end)
-    if end <= start:
-        raise OpError("fin avant début")
-    last = body.last_day or body.day
-    if last < body.day:
-        raise OpError("plage de jours invalide")
-    rows = [
-        AvailabilityExceptionRow(
-            id=ctx.new_id(),
-            day=body.day + timedelta(days=offset),
-            start_minute=start,
-            end_minute=end,
-            available=body.available,
-            kind=None if body.applies_to == "all" else body.applies_to,
-            reason=body.reason,
-        )
-        for offset in range((last - body.day).days + 1)
-    ]
-    ctx.session.add_all(rows)
+def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
+    activity = None
+    if body.activity_id is not None:
+        activity = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"))
+        if activity is None:
+            raise OpError("activité introuvable")
+    for item in body.ranges:
+        if item.after is not None:
+            before = ctx.session.get(ActivityRow, _uuid(item.after, "activity"))
+            if before is None or activity is None or before.id == activity.id:
+                raise OpError(f"après : activité introuvable ({item.after})")
+            item.after = str(before.id)
+    row = None if body.id is None else ctx.session.get(ConditionRow, _uuid(body.id, "condition"))
+    if body.id is not None and (row is None or row.trips):
+        raise OpError("condition introuvable")
+    if row is None:
+        row = ConditionRow(id=ctx.new_id(), source="user")
+        ctx.session.add(row)
+    row.wanted = body.wanted
+    row.weight = None if body.strict else PREFERRED_WEIGHT if body.weight is None else body.weight
+    row.category = body.category
+    row.activity_id = None if activity is None else activity.id
+    row.ranges = [r.payload() for r in body.ranges]
+    row.note = body.note
     ctx.session.flush()
-    return {"exception_ids": [str(r.id) for r in rows]}
+    return {"condition": condition_out(row)}
+
+
+class ConditionIdIn(Strict):
+    id: str = Field(description="Condition id from get_rules")
+
+
+@operation(
+    "delete_condition",
+    "Remove a condition of the schedule.",
+    ConditionIdIn,
+    mutates=True,
+    replan=True,
+    label="retrait de la condition",
+)
+def delete_condition(ctx: OpContext, body: ConditionIdIn) -> dict[str, Any]:
+    row = ctx.session.get(ConditionRow, _uuid(body.id, "condition"))
+    if row is None or row.trips:
+        raise OpError("condition introuvable")
+    ctx.session.delete(row)
+    return {"deleted": str(row.id)}
 
 
 class IdIn(Strict):
     id: str
-
-
-@operation(
-    "delete_availability_exception",
-    "Remove a dated availability exception.",
-    IdIn,
-    mutates=True,
-    replan=True,
-    label="retrait d'une exception de disponibilité",
-)
-def delete_availability_exception(ctx: OpContext, body: IdIn) -> dict[str, Any]:
-    row = ctx.session.get(AvailabilityExceptionRow, _uuid(body.id, "exception"))
-    if row is None:
-        raise OpError("exception introuvable")
-    ctx.session.delete(row)
-    return {"deleted": body.id}
 
 
 class ClassAttendanceIn(Strict):
@@ -3010,7 +2933,7 @@ AUDIT_KEYS = (
     ("series_id", None),
     ("block_id", None),
     ("place_id", None),
-    ("exception_id", None),
+    ("condition", "id"),
     ("deleted", None),
     ("acknowledged", None),
 )

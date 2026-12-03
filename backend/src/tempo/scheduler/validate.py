@@ -2,17 +2,17 @@
 
 Kept separate from the solver on purpose: it runs on every planning output, on the FINAL plan
 (the journeys actually routed by MOTIS after placement, not the estimates the solver used), and
-a plan with violations is never published. Soft preferences (activity hours, darkness, days,
-breaks, alternation, distribution, stability) are never violations: they are penalised by the
-solver and reported.
+a plan with violations is never published. Soft preferences (soft conditions, breaks,
+distribution, stability) are never violations: they are penalised by the solver.
 
-Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study availability,
-no overlap with busy time or activities, deadlines (never exceeded without the user's
-approval), kept fixed blocks, volume (``Preferences.to_plan``). Everything else
-(``validate_schedule``): flexible activities inside their window and allowed intervals, before
-their deadline, not at the residence while its base is unknown, coach order, no
-overlap with commitments, journeys, other activities or study; every journey to or from a
-flexible activity is routed and does not overlap a commitment.
+Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study availability
+(the strict conditions of the study), no overlap with busy time or activities, deadlines (never
+exceeded without the user's approval), kept fixed blocks, volume (``Preferences.to_plan``).
+Everything else (``validate_schedule``): flexible activities inside their window and allowed
+intervals (strict conditions), before their deadline, not at the residence while its base is
+unknown, the order (never before the end of an activity it follows), no overlap with
+commitments, journeys, other activities or study; every journey to or from a flexible activity
+is routed and does not overlap a commitment.
 """
 
 import itertools
@@ -126,8 +126,8 @@ class PlacedSession:
     latest_end: datetime
     allowed: tuple[Interval, ...] | None = None
     deadline: datetime | None = None
-    sequence_group: str | None = None
-    sequence_index: int = 0
+    after: tuple[str, ...] = ()
+    """Refs of the activities it never starts before the end of (when they are placed)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,15 +187,11 @@ def validate_schedule(
             if utc(second.start) >= utc(first.end):
                 break
             found.append(f"activities overlap: {first.title} / {second.title}")
-    groups: defaultdict[str, list[PlacedSession]] = defaultdict(list)
+    placed = {s.ref: s for s in sessions}
     for s in sessions:
-        if s.sequence_group is not None:
-            groups[s.sequence_group].append(s)
-    for members in groups.values():
-        members.sort(key=lambda x: x.sequence_index)
-        for before, after in itertools.pairwise(members):
-            if utc(after.start) < utc(before.end):
-                found.append(f"order broken: {after.title} before {before.title}")
+        for before in (placed[ref] for ref in s.after if ref in placed):
+            if utc(s.start) < utc(before.end):
+                found.append(f"order broken: {s.title} before {before.title}")
     for trip in trips:
         for block in study:
             if _overlap(trip.interval, block.interval):

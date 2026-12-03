@@ -64,8 +64,10 @@ for place in (
 op("set_residence_alternation", residences=["home"], from_date="2026-01-02")
 op("update_settings", horizon_days=7)
 op(
-    "set_weekly_availability",
-    windows=[{"weekday": w, "start": "08:00", "end": "20:00"} for w in range(7)],
+    "set_condition",
+    wanted=True,
+    category="study",
+    ranges=[{"start": "08:00", "end": "20:00"}],
 )
 for t in op("list_tasks")["tasks"]:
     op("update_task", task_id=t["id"], completed=True)  # clean slate for this scenario

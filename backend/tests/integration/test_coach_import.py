@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -18,8 +18,7 @@ from tempo.assistant.catalog import OpContext, pending_question
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
-    Base,
+    ConditionRow,
     NotificationRow,
     PlaceRow,
     ProposalRow,
@@ -31,6 +30,7 @@ from tempo.sync.coach_plan import parse_plan_docx
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import training_mail_job
 from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
+from tests.integration.conftest import reset, study_hours
 from tests.integration.test_assistant import (
     ScriptedModels,
     assistant,
@@ -50,9 +50,7 @@ TODAY = date(2026, 11, 20)  # Friday before the plan's week (23..29/11/2026)
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def import_plan(
@@ -67,8 +65,25 @@ def import_plan(
 
 
 def rows(sessions: sessionmaker[Session]) -> list[ActivityRow]:
+    """The sessions of the coach, by their day (``source_ref`` = ``<monday>:<weekday>``)."""
     with sessions() as s:
-        return list(s.scalars(select(ActivityRow).order_by(ActivityRow.preferred_day)))
+        return list(s.scalars(select(ActivityRow).order_by(ActivityRow.source_ref)))
+
+
+def day_of(row: ActivityRow) -> date:
+    monday, weekday = str(row.source_ref).split(":")
+    return date.fromisoformat(monday) + timedelta(days=int(weekday))
+
+
+def coach(sessions: sessionmaker[Session], row: ActivityRow) -> list[tuple[bool, Any]]:
+    """The coach's conditions of a session: (wanted, ranges)."""
+    with sessions() as s:
+        found = s.scalars(
+            select(ConditionRow).where(
+                ConditionRow.activity_id == row.id, ConditionRow.source == "coach"
+            )
+        )
+        return sorted(((c.wanted, c.ranges) for c in found), key=lambda c: c[0])
 
 
 def test_import_then_resend_unchanged_modified_and_shortened(
@@ -81,8 +96,15 @@ def test_import_then_resend_unchanged_modified_and_shortened(
         ("Endurance Fondamentale", "active", 75),
         ("Sortie Longue", "active", 85),
     ]
-    assert {r.sequence_group for r in first} == {"coach_plan:2026-11-23"}
-    assert [r.sequence_index for r in first] == [0, 1, 2]
+    # The suggested day (wanted soft) and the order (never before the end of the earlier
+    # sessions of the week) are the coach's conditions.
+    vma, ef, long = first
+    assert coach(sessions, vma) == [(True, [{"days": [2]}])]
+    assert coach(sessions, ef) == [(False, [{"after": str(vma.id)}]), (True, [{"days": [4]}])]
+    assert coach(sessions, long) == [
+        (False, [{"after": str(vma.id)}, {"after": str(ef.id)}]),
+        (True, [{"days": [6]}]),
+    ]
 
     import_plan(sessions, plan_docx(), "m2")  # identical re-send: nothing duplicated
     assert [r.id for r in rows(sessions)] == [r.id for r in first]
@@ -110,7 +132,7 @@ def test_user_edits_are_never_overwritten(sessions: sessionmaker[Session]) -> No
     week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
     week[THEME][4] = "Endurance fondamentale 1h05'"
     import_plan(sessions, plan_docx(week=week), "m2")
-    edited = next(r for r in rows(sessions) if r.preferred_day == date(2026, 11, 27))
+    edited = next(r for r in rows(sessions) if day_of(r) == date(2026, 11, 27))
     assert edited.notes == "ma version" and edited.duration_minutes == 75
     with sessions() as s:
         assert any(n.kind == "coach_plan_conflict" for n in s.scalars(select(NotificationRow)))
@@ -118,7 +140,7 @@ def test_user_edits_are_never_overwritten(sessions: sessionmaker[Session]) -> No
 
 def test_past_days_are_skipped(sessions: sessionmaker[Session]) -> None:
     import_plan(sessions, plan_docx(), "m1", today=date(2026, 11, 28))
-    assert [r.preferred_day for r in rows(sessions)] == [date(2026, 11, 29)]
+    assert [day_of(r) for r in rows(sessions)] == [date(2026, 11, 29)]
 
 
 def test_confirm_api_and_planning_respects_order(
@@ -128,8 +150,7 @@ def test_confirm_api_and_planning_respects_order(
     with sessions() as s:
         s.add(PlaceRow(id="home", name="Kot", latitude=50.67, longitude=4.61))
         s.flush()
-        for weekday in range(7):
-            s.add(AvailabilityRow(weekday=weekday, start_minute=480, end_minute=1200))
+        study_hours(s)
         set_setting(
             s,
             "residence_alternation",
@@ -155,7 +176,9 @@ def test_confirm_api_and_planning_respects_order(
             ]["activities"]
             if a["status"] == "to_confirm"
         )
-        assert vma["preferred_day"] == "2026-11-25"
+        rules = api.post("/v1/operations/get_rules", json={}, headers=AUTH).json()["result"]
+        suggested = [c for c in rules["conditions"] if c["activity_id"] == vma["id"]]
+        assert [(c["source"], c["ranges"]) for c in suggested] == [("coach", [{"days": [2]}])]
 
         def confirm(minutes: int) -> Any:
             return api.post(
@@ -173,9 +196,9 @@ def test_confirm_api_and_planning_respects_order(
         version = replan(s, FakeRouting(), now, TZ, reason="coach plan")
         s.commit()
         assert version.state == "active", version.summary["issues"]
-    placed = sorted((r.sequence_index, r.start_at) for r in rows(sessions) if r.start_at)
-    assert [i for i, _ in placed] == [0, 1, 2]
-    days = [start.astimezone(TZ).date() for _, start in placed]
+    placed = sorted((r.start_at, day_of(r)) for r in rows(sessions) if r.start_at)
+    assert [day for _, day in placed] == sorted(day for _, day in placed)  # the coach's order
+    days = [start.astimezone(TZ).date() for start, _ in placed]
     assert days == [date(2026, 11, 25), date(2026, 11, 27), date(2026, 11, 29)]
     assert all((b - a) >= timedelta(days=2) for a, b in itertools.pairwise(days))
 
@@ -230,7 +253,7 @@ def test_plan_with_an_unclear_week_waits_for_the_users_answer(
         assert answered.status == "completed", answered
         s.commit()
         assert pending_question(s) is None
-    days = sorted(r.preferred_day for r in rows(sessions) if r.preferred_day)
+    days = [day_of(r) for r in rows(sessions)]
     assert days == [date(2026, 11, 25), date(2026, 11, 27), date(2026, 11, 29)]
 
 

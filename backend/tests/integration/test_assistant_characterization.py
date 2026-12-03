@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -43,7 +43,6 @@ from tempo.const import (
 )
 from tempo.db.models import (
     ActivityRow,
-    Base,
     FixedEventRow,
     NotificationRow,
     ProposalRow,
@@ -56,6 +55,7 @@ from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import conversation_retention_job, retention_job, training_mail_job
 from tests.docx_fixtures import plan_docx
+from tests.integration.conftest import reset
 from tests.integration.test_assistant import (
     AUTH,
     TOKEN,
@@ -78,9 +78,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def lia_context(session: Session, user: str = "student", thread: str = "phone") -> OpContext:
@@ -357,10 +355,8 @@ LABELS = {
     "delete_place": "Suppression du lieu",
     "update_settings": "Modification des réglages",
     "set_class_attendance": "Présence au cours",
-    "set_weekly_availability": "Remplacement des disponibilités hebdomadaires",
-    "set_category_windows": "Remplacement des créneaux de la catégorie",
-    "add_availability_exception": "Ajout d'une exception de disponibilité",
-    "delete_availability_exception": "Retrait d'une exception de disponibilité",
+    "set_condition": "Condition d'horaire",
+    "delete_condition": "Retrait de la condition",
     "set_planned_location": "Lieu prévu",
     "clear_planned_location": "Retrait du lieu prévu",
     "set_temporary_access": "Accès temporaire",

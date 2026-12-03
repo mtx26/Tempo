@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from tempo.const import PREFERRED_WEIGHT
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -17,7 +18,7 @@ from tempo.planning.engine import (
     PlanningOutcome,
 )
 from tempo.planning.planner import plan
-from tempo.scheduler.model import StudyDemand
+from tempo.scheduler.model import SoftCondition, StudyDemand
 from tempo.timeutil import Interval, utc
 from tempo.transport.location import Alternation, DeclaredStay
 from tempo.transport.places import Coordinates, Place
@@ -78,6 +79,12 @@ class FakeRouting:
 
 # Monday 7 December 2026; residences change every Friday (11, 18...) after the last class.
 ALTERNATION = Alternation((HOME, DAD), date(2026, 12, 4), 7, TZ, switches={})
+
+
+def prefers(start: datetime, minutes: int) -> tuple[SoftCondition, ...]:
+    """The wanted soft condition of an activity starting at ``start`` (a time given for it)."""
+    span = Interval(start, start + timedelta(minutes=minutes))
+    return (SoftCondition(PREFERRED_WEIGHT, True, (span,)),)
 
 
 def lecture(day: int, start: int, end: int, title: str = "Analyse", **kw: Any) -> Commitment:
@@ -971,7 +978,7 @@ def test_real_itinerary_conflict_is_corrected_without_invalid_plan() -> None:
         at(7, 17),
         at(7, 20),
         place=CLUB,
-        preferred_start=at(7, 17, 30),
+        conditions=prefers(at(7, 17, 30), 60),
     )
     outcome = plan(
         data(commitments=[lecture(7, 14, 17)], activities=[request], horizon_end=at(7, 23, 59)),

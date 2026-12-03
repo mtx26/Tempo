@@ -1,5 +1,6 @@
 """Planning service on a REAL PostgreSQL: inputs, versions, proposals, notifications."""
 
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -8,9 +9,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
+    ConditionRow,
     FixedEventRow,
     NotificationRow,
     PlaceAliasRow,
@@ -22,8 +24,10 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
+from tempo.domain.ops import daylight
 from tempo.planning.service import PlanningNotConfiguredError, replan
 from tempo.sync.ics_repository import get_or_create_source
+from tests.integration.conftest import study_hours
 from tests.test_engine import FakeRouting
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -66,8 +70,7 @@ def seed(session: Session) -> StudyTaskRow:
         {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
     )
     set_setting(session, "horizon_days", 6)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
+    study_hours(session)
     source = get_or_create_source(session, "université")
     for d in (7, 8, 9):
         session.add(
@@ -85,16 +88,23 @@ def seed(session: Session) -> StudyTaskRow:
         )
     task = StudyTaskRow(subject="maths", effort_minutes=300, target_date=date(2026, 12, 11))
     session.add(task)
-    session.add(
-        ActivityRow(
-            kind="training",
-            title="Fractionné",
-            notes="6 x 800 m",
-            duration_minutes=60,
-            earliest_start_at=at(8, 0),
-            latest_end_at=at(9, 23),
-            preferred_start_at=at(8, 14),
-            place_id="club",
+    training = ActivityRow(
+        id=uuid.uuid4(),
+        kind="training",
+        title="Fractionné",
+        notes="6 x 800 m",
+        duration_minutes=60,
+        earliest_start_at=at(8, 0),
+        latest_end_at=at(9, 23),
+        place_id="club",
+    )
+    session.add(training)
+    session.add(  # its time given on Tuesday (migration 0025)
+        ConditionRow(
+            wanted=True,
+            weight=PREFERRED_WEIGHT,
+            activity_id=training.id,
+            ranges=[{"days": [1], "start": "14:00", "end": "15:00"}],
         )
     )
     session.add(
@@ -107,6 +117,8 @@ def seed(session: Session) -> StudyTaskRow:
             place_id="club",
         )
     )
+    session.flush()
+    daylight(session, training, TZ)  # outdoor: its daylight conditions
     session.flush()
     return task
 
@@ -293,17 +305,18 @@ def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Se
     lacks time: nothing planned, no unplanned work, no deadline miss, no pace alert for it."""
     seed(session)  # horizon_days = 6 from 2026-12-07
     near = StudyTaskRow(subject="relecture", effort_minutes=20, target_date=date(2026, 12, 9))
-    big = StudyTaskRow(subject="mémoire", effort_minutes=6000, target_date=date(2026, 12, 20))
+    # More than the free time of the horizon (7 days of 06:00-22:00, the night aside).
+    big = StudyTaskRow(subject="mémoire", effort_minutes=9000, target_date=date(2026, 12, 20))
     small = StudyTaskRow(subject="annexe", effort_minutes=20, target_date=date(2026, 12, 27))
     session.add_all([near, big, small])
     source = get_or_create_source(session, "université")
-    for day in range(14, 28):  # no study time after the horizon
+    for day in range(14, 28):  # no study time after the horizon (all but the night)
         session.add(
             FixedEventRow(
                 source_id=source.id,
                 uid=f"busy-{day}",
-                start_at=at(day, 8),
-                end_at=at(day, 20),
+                start_at=at(day, 6),
+                end_at=at(day, 22),
                 summary="Stage",
                 status=EventStatus.CONFIRMED,
                 first_seen_at=NOW,

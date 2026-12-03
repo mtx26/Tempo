@@ -25,8 +25,6 @@ minutes of travel and waiting: 10 tolerance minutes are used only to save more t
 Never in the model, which always plans on time."""
 MAX_JOURNEY_MINUTES = 180
 """Longest acceptable door-to-door journey (setting ``max_journey_minutes``)."""
-ACTIVITY_HOURS = (time(6, 0), time(22, 0))
-"""Preferred hours of flexible activities (soft; setting ``activity_hours``)."""
 
 SETTING_DEFAULTS: dict[str, object] = {
     "horizon_days": 14,  # rolling detailed planning horizon (1-42)
@@ -38,10 +36,6 @@ SETTING_DEFAULTS: dict[str, object] = {
     "reminder_minutes": [60, 15],  # departure reminders before the advised leave time
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
     "transport_preferences": {},
-    "activity_hours": {
-        "start": ACTIVITY_HOURS[0].isoformat("minutes"),
-        "end": ACTIVITY_HOURS[1].isoformat("minutes"),
-    },
 }
 
 # Setting keys (stored in ``app_setting``).
@@ -105,15 +99,15 @@ UNPLANNED_DUE_PER_MINUTE = UNPLANNED_PER_MINUTE + 1
 """Per minute of work with a deadline left unplanned (decision of the user, 03/12): with one
 slot for two, the work due takes it, whatever the order of the data. A tie-break only: it never
 leaves more minutes unplanned overall (``solver._Builder._dominance``)."""
-OUTSIDE_HOURS_COST = 40_000
-DARK_COST = 30_000
-"""Outdoor training before sunrise or after sunset: strongly avoided, never forbidden."""
-COACH_DAY_COST = 500
-"""Per day away from the coach's suggested day."""
-PREFERRED_START_COST = 15_000
-"""Away from a time the user (or coach) gave for THIS activity: below the dark (an explicit
-time is kept unless dark)."""
-PREFERRED_START_PER_MINUTE = 10
+PREFERRED_WEIGHT = 15_000
+"""Default weight of a soft condition (``slot.weight``, modifiable per condition): a session
+it concerns pays it when outside the condition (wanted) or inside it (avoided)."""
+DAYLIGHT_WEIGHT = 30_000
+"""Weight of the daylight conditions of an outdoor training (sunrise to sunset, one per day of
+its window, ``domain.ops.daylight``)."""
+CONDITION_PER_MINUTE = 10
+"""Added to the weight of a soft condition per minute away from its nearest range (wanted, also
+across days) or inside its ranges (avoided)."""
 STABILITY_COST = 4_000
 """Moving an item of the published plan costs this / (days ahead + 1) (tomorrow 2 000, in a
 week ~500), plus a shift cost reaching the same amount after 4 hours."""

@@ -13,6 +13,7 @@ from tempo.scheduler.model import (
     PlannedBlock,
     PlanningProblem,
     PlanResult,
+    SoftCondition,
     StudyDemand,
 )
 from tempo.scheduler.solver import solve
@@ -214,20 +215,21 @@ def test_an_inserted_journey_avoids_what_is_held() -> None:
     assert utc(placed.start) >= utc(at(13, 30))
 
 
-def test_placing_dominates_every_preference_with_a_network() -> None:
-    """A 10-minute task session possible only before the activity hours in the dark: placed
-    (its placement weight is scaled above the 40 000 of the hours and the 30 000 of the dark).
-    Without a network the unscaled weight (10 x 5 000) drops it."""
-    early = activity("task", 10, at(5), at(6), training=True, outdoor=True)
-    sun = lambda day: (at(8, 30), at(16, 40))  # noqa: E731
-    base = problem(None, [early], horizon=Interval(at(0), at(23)), busy=[], sun=sun)
-    assert solve(base, time_limit_seconds=5, workers=1).unplaced == ["task"]
+def test_placing_dominates_every_preference_with_or_without_a_network() -> None:
+    """A 10-minute task session possible only at 5:00, in the dark and against a heavy wanted
+    condition elsewhere: placed, its placement weight scaled above every preference together
+    (``_dominance``), with or without a network."""
+    away = SoftCondition(10**8, True, (Interval(at(14), at(15)),))
+    early = activity("task", 10, at(5), at(6), conditions=(away,))
+    base = problem(None, [early], horizon=Interval(at(0), at(23)), busy=[])
+    assert [a.activity_id for a in solve(base, time_limit_seconds=5, workers=1).activities] == [
+        "task"
+    ]
     with_network = problem(
         Network([((at(0), at(0)), "home")], {}, {0: early.duration}),
         [early],
         horizon=Interval(at(0), at(23)),
         busy=[],
-        sun=sun,
     )
     assert [
         a.activity_id for a in solve(with_network, time_limit_seconds=5, workers=1).activities

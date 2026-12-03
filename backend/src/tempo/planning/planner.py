@@ -58,7 +58,6 @@ from tempo.planning.engine import (
     _base,
     _conclude,
     _current,
-    _daylight,
     _events,
     _flexible,
     _late,
@@ -1011,9 +1010,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now],
         preferences=data.preferences,
         previous_blocks=[b for b in data.previous_blocks if utc(b.start) >= now],
-        temporary=data.temporary,
-        activity_hours=data.activity_hours,
-        sun=_daylight(data.alternation.residences[0]),
+        study_conditions=data.study_conditions,
         travel=network,
     )
     result = solve(problem, time_limit_seconds=data.solver_seconds, started=began)

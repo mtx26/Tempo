@@ -10,11 +10,16 @@ from collections.abc import Iterator
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, insert, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
+from tempo.const import PREFERRED_WEIGHT
 from tempo.db.migrations import alembic_config, upgrade_to_head
+from tempo.db.models import Base, ConditionRow
+
+NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
+"""The night migration 0025 writes in an empty database (the former default activity hours)."""
 
 BASE_URL = os.environ.get("TEMPO_TEST_DATABASE_URL")
 
@@ -60,3 +65,26 @@ def session(engine: Engine) -> Iterator[Session]:
         with Session(bind=conn, join_transaction_mode="create_savepoint") as s:
             yield s
         trans.rollback()
+
+
+def reset(engine: Engine) -> None:
+    """Every table emptied, as the migrations leave a new database: only the night stays."""
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+    with engine.begin() as conn:
+        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+        conn.execute(
+            insert(ConditionRow).values(id=uuid.uuid4(), wanted=False, ranges=NIGHT, note="Nuit")
+        )
+
+
+def study_hours(session: Session, start: str = "08:00", end: str = "20:00") -> None:
+    """The study preferably between these hours every day (study windows of the former
+    schema, as migration 0025 converts them)."""
+    session.add(
+        ConditionRow(
+            wanted=True,
+            weight=PREFERRED_WEIGHT,
+            category="study",
+            ranges=[{"start": start, "end": end}],
+        )
+    )

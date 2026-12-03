@@ -261,7 +261,7 @@ Toute la configuration passe par des secrets Docker (`/run/secrets/<nom>`) ou de
 
 Côté Home Assistant (intégration) : URL interne du backend, jeton, `device_tracker` du
 téléphone, service `notify` facultatif, modèle d'IA, adresse publique de l'agenda. Le reste
-(lieux, résidences, disponibilités, préférences, rappels) se dit à l'assistant ; les
+(lieux, résidences, conditions d'horaire, préférences, rappels) se dit à l'assistant ; les
 coordonnées d'un lieu sont fournies par l'utilisateur, jamais devinées.
 
 ### Observabilité
@@ -356,7 +356,19 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    préférences temporaires de transport et d'heures d'activité restent. La descente ne les
    rétablit pas (l'ancien code lit les valeurs par défaut). Une demande conversationnelle
    encore en attente qui contient `training_preferences` échoue proprement au rejeu
-   (« arguments invalides »).
+   (« arguments invalides »). La montée vers 0025 remplace les fenêtres d'étude et de
+   catégorie (qui deviennent des préférences), les exceptions de disponibilité, le réglage
+   `activity_hours` (la nuit, condition évitée stricte ; réduite là où une fenêtre ou un temps
+   en plus la dépassait) et ses valeurs temporaires, le jour conseillé, l'heure préférée et
+   l'ordre du coach par la table des conditions `slot` (ARCHITECTURE.md §5), et crée les
+   conditions de lumière du jour des entraînements dehors (fuseau `TEMPO_TIMEZONE`,
+   Europe/Brussels par défaut). La descente rétablit fenêtres, exceptions (sans la
+   raison d'un temps en plus), jours conseillés, heures préférées, ordre du coach et heures
+   d'activité quand la nuit a gardé sa forme simple ; le reste (lumière du jour, nuit réduite
+   ou temporaire, autres formes) est perdu. Une demande conversationnelle encore en attente
+   qui contient une ancienne opération de disponibilité, `activity_hours` ou
+   `preferred_start` échoue proprement au rejeu (« opération inconnue » ou « arguments
+   invalides »).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

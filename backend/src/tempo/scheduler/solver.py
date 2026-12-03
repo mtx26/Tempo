@@ -9,17 +9,18 @@ arithmetic: DST days last 23 h / 25 h). Fixed intervals are rounded conservative
 widened, availability narrowed).
 
 Hard rules (never relaxed): busy time (commitments, journeys, uncertain periods), fixed blocks,
-study availability, activity windows and allowed intervals (category windows, unavailability,
-known base for a training at the residence), deadlines (no work after a deadline without the
-user's approval), the coach's order, block length bounds and the 15-min grid, no more work than
-the remaining work rounded up to the grid (``Preferences.to_plan``: a remainder shorter than one
-session is not planned).
+study availability, activity windows and allowed intervals (the strict conditions, known base
+for a training at the residence), deadlines (no work after a deadline without the user's
+approval), the order (``FlexibleActivity.after``), block length bounds and the 15-min grid, no
+more work than the remaining work rounded up to the grid (``Preferences.to_plan``: a remainder
+shorter than one session is not planned).
 
-Soft preferences (objective, weights below): placing work beats every preference; then
-activity hours, darkness for outdoor trainings, a time given for the activity, the coach's
-suggested day, stability (decreasing with the distance in time), regular distribution until the
-deadline, and the session rules of each demand: no second session of the same demand within a
-gap, a break after each session, sessions of the maximum length.
+Soft preferences (objective, weights below): placing work beats every preference; then the
+soft conditions (``condition_cost``: a cost per candidate start of an activity, its linear form
+on a study session of variable start and length), stability (decreasing with the distance in
+time), regular distribution until the deadline, and the session rules of each demand: no second
+session of the same demand within a gap, a break after each session, sessions of the maximum
+length.
 
 With a ``TravelNetwork`` (``PlanningProblem.travel``) the journeys are in the model: an open
 circuit (``add_circuit``) through the fixed located nodes, each located activity inserted in
@@ -27,9 +28,9 @@ one gap or absent, every arc taken its one way (``Passage``, on time: the tolera
 chooses the published journey) read at the start of the activity it reaches or leaves
 (``add_element`` on its start index). The journeys of an inserted activity avoid every constant
 (commitments, locked blocks, uncertain periods); the journeys between two fixed nodes avoid
-only what the model places (a mandatory journey is kept). Placing an activity is weighed at
-least above every preference it can accumulate: the placement weight is scaled by one global
-factor, and the dominance is asserted. Without a network the model is unchanged.
+only what the model places (a mandatory journey is kept). Placing is weighed above every
+preference and stability cost together: the placement weight is scaled by one global factor
+(``_Builder._dominance``), with or without a network.
 """
 
 import bisect
@@ -45,14 +46,10 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 from tempo.const import (
-    COACH_DAY_COST,
-    DARK_COST,
+    CONDITION_PER_MINUTE,
     DISTRIBUTION_PER_MINUTE,
     GRID_MINUTES,
     MISSING_BREAK_COST,
-    OUTSIDE_HOURS_COST,
-    PREFERRED_START_COST,
-    PREFERRED_START_PER_MINUTE,
     SAME_SUBJECT_COST,
     SHORT_BLOCK_COST,
     STABILITY_COST,
@@ -68,12 +65,13 @@ from tempo.scheduler.model import (
     PlanningProblem,
     PlanResult,
     PlanStatus,
+    SoftCondition,
     Step,
     StudyDemand,
     TravelNetwork,
     study_effort,
 )
-from tempo.timeutil import utc
+from tempo.timeutil import Interval, utc
 
 # --- objective weights ---------------------------------------------------------------------
 # Leaving work unplanned dominates every preference an item can accumulate (checked in
@@ -84,6 +82,35 @@ type Span = tuple[int, int]
 
 def stability_weight(days_ahead: int) -> int:
     return STABILITY_COST // (max(days_ahead, 0) + 1)
+
+
+@dataclass(frozen=True, slots=True)
+class _Soft:
+    """A ``SoftCondition`` in minutes of the model: its spans merged, its days (dated)."""
+
+    weight: int
+    wanted: bool
+    spans: list[Span]
+    days: list[Span] | None
+
+    def concerns(self, start: int) -> bool:
+        return self.days is None or any(d0 <= start < d1 for d0, d1 in self.days)
+
+
+def condition_cost(soft: _Soft, start: int, end: int) -> int:
+    """What a session ``[start, end)`` pays for a soft condition (ARCHITECTURE.md §8): nothing
+    when the condition does not concern it (dated, another day) or is met; wanted and inside no
+    span, ``weight`` plus ``CONDITION_PER_MINUTE`` per minute it must move to fit in the nearest
+    one (across days too); avoided and overlapping, ``weight`` plus ``CONDITION_PER_MINUTE`` per
+    minute of overlap. The one implementation: activities read it per start, study sessions
+    follow its linear form (``_Builder._condition``)."""
+    if not soft.concerns(start):
+        return 0
+    if soft.wanted:
+        gap = min((max(0, a - start) + max(0, end - b) for a, b in soft.spans), default=0)
+    else:
+        gap = sum(max(0, min(end, b) - max(start, a)) for a, b in soft.spans)
+    return 0 if gap == 0 else soft.weight + CONDITION_PER_MINUTE * gap
 
 
 @dataclass(slots=True)
@@ -212,9 +239,14 @@ class _Builder:
         """Each session of a demand with the gap after it (``_add_family``), by demand."""
         self.travel: TravelNetwork | None = problem.travel
         self.scale = 1
-        """Factor of the placement weight (``_dominance``); 1 without a network."""
+        """Factor of the placement weight (``_dominance``)."""
         self.placing: list[cp_model.LinearExprT] = []
-        """With a network: the placement costs, scaled once all are known."""
+        """The placement costs, scaled once all are known."""
+        self.softs: dict[int, _Soft] = {}
+        """The soft conditions in minutes, by the identity of their ``SoftCondition``."""
+        self.hinters: dict[int, list[Callable[[Span | None], None]]] = {}
+        """By study block: what hints the variables of its soft conditions given its span
+        (None: absent), so that a greedy hint is a whole solution (``_condition``)."""
         self.bound = 0
         """The most the other costs (preferences, stability) can add up to."""
         self.due = 0
@@ -311,7 +343,7 @@ class _Builder:
         self._add_fixed_block_zones()
         for index, item in enumerate(self.p.activities):
             self._add_activity(index, item)
-        self._add_sequences()
+        self._add_order()
         self._add_stability()
         model = self.model
         model.add_no_overlap(self.global_intervals)
@@ -339,13 +371,10 @@ class _Builder:
         model.add_no_overlap(self.break_intervals)
         for intervals in self.same_demand.values():
             model.add_no_overlap(intervals)
-        if self.travel is None:
-            model.minimize(sum(self.penalties))
-        else:
-            self.scale = self._dominance()
-            preferences = cp_model.LinearExpr.sum(self.penalties)
-            placing = cp_model.LinearExpr.sum(self.placing)
-            model.minimize(preferences + self.scale * placing)
+        self.scale = self._dominance()
+        preferences = cp_model.LinearExpr.sum(self.penalties)
+        placing = cp_model.LinearExpr.sum(self.placing)
+        model.minimize(preferences + self.scale * placing)
 
     def _prefer(self, cost: cp_model.LinearExprT, most: int) -> None:
         """A preference or stability cost, at most ``most``."""
@@ -354,11 +383,108 @@ class _Builder:
 
     def _place(self, minutes: cp_model.LinearExprT, most: int, due: bool) -> None:
         """Minutes of work left unplaced (at most ``most``), each at ``UNPLANNED_PER_MINUTE``,
-        ``UNPLANNED_DUE_PER_MINUTE`` with a deadline (``due``): scaled with a network
-        (``_dominance``)."""
+        ``UNPLANNED_DUE_PER_MINUTE`` with a deadline (``due``): scaled (``_dominance``)."""
         cost = (UNPLANNED_DUE_PER_MINUTE if due else UNPLANNED_PER_MINUTE) * minutes
         self.due += most if due else 0
-        (self.penalties if self.travel is None else self.placing).append(cost)
+        self.placing.append(cost)
+
+    def _soft(self, condition: SoftCondition) -> _Soft:
+        found = self.softs.get(id(condition))
+        if found is None:
+
+            def minutes(intervals: tuple[Interval, ...]) -> list[Span]:
+                return _merge(
+                    [(self.clock.floor(i.start), self.clock.ceil(i.end)) for i in intervals]
+                )
+
+            days = None if condition.days is None else minutes(condition.days)
+            found = _Soft(condition.weight, condition.wanted, minutes(condition.spans), days)
+            self.softs[id(condition)] = found
+        return found
+
+    def _condition(self, soft: _Soft, block: _Block, tag: str) -> None:
+        """A soft condition on a study session of variable start and length, the linear form
+        of ``condition_cost``. Wanted: the session picks one candidate span (those of its day,
+        the last before and the first after it), ``early`` and ``late`` cover what it sticks
+        out of it. Avoided: its overlap with each span of the day (exact, by a minimum). Either
+        way ``missed`` is that, and ``outside`` pays the weight as soon as it is not zero."""
+        d0, d1 = self.days[block.day]
+        if soft.days is not None and not any(a < d1 and d0 < b for a, b in soft.days):
+            return
+        model, present = self.model, block.present
+        if soft.wanted:
+            near = (
+                [s for s in soft.spans if s[1] <= d0][-1:]
+                + [s for s in soft.spans if s[0] < d1 and s[1] > d0]
+                + [s for s in soft.spans if s[0] >= d1][:1]
+            )
+            # The most a session of the day sticks out of its nearest span.
+            most = min((max(0, a - d0) + max(0, d1 - b) for a, b in near), default=0)
+            if most == 0:
+                return
+            early = model.new_int_var(0, most, f"early_{tag}")
+            late = model.new_int_var(0, most, f"late_{tag}")
+            picks = [present] if len(near) == 1 else []
+            if len(near) > 1:
+                picks = [model.new_bool_var(f"pick_{tag}_{k}") for k in range(len(near))]
+                model.add(sum(picks) == present)
+            for pick, (a, b) in zip(picks, near, strict=True):
+                model.add(early >= a - block.start).only_enforce_if(pick)
+                model.add(late >= block.end - b).only_enforce_if(pick)
+            missed = early + late
+
+            def hint(span: Span | None) -> tuple[list[tuple[cp_model.IntVar, int]], int]:
+                """The values of its variables for a session over ``span``, and what it misses."""
+                if span is None:
+                    return [(early, 0), (late, 0)] + [(p, 0) for p in picks if p is not present], 0
+                s, e = span
+                gaps = [(max(0, a - s), max(0, e - b)) for a, b in near]
+                best = min(range(len(near)), key=lambda k: sum(gaps[k]))
+                chosen = [(p, int(k == best)) for k, p in enumerate(picks) if p is not present]
+                return [(early, gaps[best][0]), (late, gaps[best][1]), *chosen], sum(gaps[best])
+
+        else:
+            here = [(max(a, d0), min(b, d1)) for a, b in soft.spans if a < d1 and b > d0]
+            most = min(sum(b - a for a, b in here), self.prefs.max_block_minutes)
+            if most == 0:
+                return
+            overlaps: list[tuple[cp_model.IntVar, cp_model.IntVar, int, int]] = []
+            for k, (a, b) in enumerate(here):
+                inside = model.new_int_var(d0 - d1, b - a, f"in_{tag}_{k}")
+                start, end = block.start, block.end
+                model.add_min_equality(inside, [end - start, end - a, b - start, b - a])
+                overlap = model.new_int_var(0, b - a, f"over_{tag}_{k}")
+                model.add(overlap >= inside).only_enforce_if(present)
+                overlaps.append((inside, overlap, a, b))
+            missed = cp_model.LinearExpr.sum([overlap for _, overlap, _, _ in overlaps])
+
+            def hint(span: Span | None) -> tuple[list[tuple[cp_model.IntVar, int]], int]:
+                """The values of its variables for a session over ``span``, and what it misses."""
+                if span is None:
+                    return [(overlap, 0) for _, overlap, _, _ in overlaps], 0
+                s, e = span
+                inside = [min(e - s, e - a, b - s, b - a) for _, _, a, b in overlaps]
+                values = [(var, v) for (var, _, _, _), v in zip(overlaps, inside, strict=True)]
+                values += [
+                    (overlap, max(0, v))
+                    for (_, overlap, _, _), v in zip(overlaps, inside, strict=True)
+                ]
+                return values, sum(max(0, v) for v in inside)
+
+        outside = model.new_bool_var(f"miss_{tag}")
+        model.add(missed <= most * outside)
+
+        def hints(span: Span | None) -> None:
+            values, missing = hint(span)
+            for var, value in values:
+                model.add_hint(var, value)
+            model.add_hint(outside, int(missing > 0))
+
+        self.hinters.setdefault(id(block), []).append(hints)
+        self._prefer(
+            soft.weight * outside + CONDITION_PER_MINUTE * missed,
+            soft.weight + CONDITION_PER_MINUTE * most,
+        )
 
     def _add_demand(self, demand: StudyDemand) -> None:
         prefs, g, model = self.prefs, self.prefs.granularity_minutes, self.model
@@ -458,6 +584,8 @@ class _Builder:
                 model.add_implication(present, family[-1].present)
                 model.add(start >= family[-1].end).only_enforce_if(present)
             block = _Block(demand, day, present, start, end, effective, slot, size)
+            for c, condition in enumerate(self.p.study_conditions):
+                self._condition(self._soft(condition), block, f"{tag}_{c}")
             family.append(block)
             self.blocks.append(block)
         return family
@@ -478,25 +606,8 @@ class _Builder:
 
     # -- activities ---------------------------------------------------------------------------
     def _slot_cost(self, item: FlexibleActivity, start: int, duration: int) -> int:
-        p, tz = self.p, self.p.timezone
-        begins, ends = self._local(start), self._local(start + duration)
-        day = begins.date()
-        cost = 0
-        opens, closes = p.hours_on(day)
-        if begins < datetime.combine(day, opens, tzinfo=tz) or ends > datetime.combine(
-            day, closes, tzinfo=tz
-        ):
-            cost += OUTSIDE_HOURS_COST
-        if item.training and item.outdoor and p.sun is not None:
-            sunrise, sunset = p.sun(day)
-            if utc(begins) < utc(sunrise) or utc(ends) > utc(sunset):
-                cost += DARK_COST
-        if item.preferred_day is not None:
-            cost += COACH_DAY_COST * abs((day - item.preferred_day).days)
-        if item.preferred_start is not None:
-            wanted = self.clock.floor(item.preferred_start)
-            if start != wanted:
-                cost += PREFERRED_START_COST + PREFERRED_START_PER_MINUTE * abs(start - wanted)
+        tz = self.p.timezone
+        cost = sum(condition_cost(self._soft(c), start, start + duration) for c in item.conditions)
         if item.previous_start is not None:
             previous = self.clock.floor(item.previous_start)
             if start != previous:
@@ -587,23 +698,15 @@ class _Builder:
                 model.add_hint(present, 1)
         self.activities.append(_Activity(item, present, position, start_var, starts, days))
 
-    def _add_sequences(self) -> None:
-        model = self.model
-
-        def ends(i: int) -> cp_model.LinearExprT:
-            act = self.activities[i]
-            return act.start + math.ceil(act.item.duration.total_seconds() / 60)
-
-        groups: dict[str, list[int]] = {}
-        for i, act in enumerate(self.activities):
-            if act.item.sequence_group is not None:
-                groups.setdefault(act.item.sequence_group, []).append(i)
-        for members in groups.values():
-            members.sort(key=lambda i: self.activities[i].item.sequence_index)
-            # Adjacent pairs alone lose the precedence when a middle session is absent.
-            for a, b in itertools.combinations(members, 2):
-                both = [self.activities[a].present, self.activities[b].present]
-                model.add(self.activities[b].start >= ends(a)).only_enforce_if(both)
+    def _add_order(self) -> None:
+        """Each activity after the end of the ones it follows (``FlexibleActivity.after``),
+        when both are placed; one not placed here is ignored."""
+        index = {act.item.activity_id: act for act in self.activities}
+        for act in self.activities:
+            for before in (index[ref] for ref in act.item.after if ref in index):
+                ends = before.start + math.ceil(before.item.duration.total_seconds() / 60)
+                both = [before.present, act.present]
+                self.model.add(act.start >= ends).only_enforce_if(both)
 
     def _add_stability(self) -> None:
         """Previous blocks: kept, shifted (cost grows with the shift) or dropped (full cost),
@@ -1143,9 +1246,26 @@ class _Builder:
                 held += default.get(gap, [])
         return held
 
+    def _cheap(self) -> list[Span]:
+        """The study time where no soft condition costs (inside every wanted one on the days
+        it concerns, outside every avoided one): where the greedy places new sessions."""
+        free = self.study_free
+        everything = [(-(10**9), 10**9)]
+        for condition in self.p.study_conditions:
+            soft = self._soft(condition)
+            if soft.wanted:
+                others = [] if soft.days is None else _subtract(everything, soft.days)
+                outside = _subtract(everything, _merge(soft.spans + others))
+            else:
+                outside = soft.spans
+            free = _subtract(free, outside)
+        return free
+
     def _warm_study(self) -> None:
-        """Greedy hints: day by day, most urgent tasks first, regular daily shares."""
+        """Greedy hints: day by day, most urgent tasks first, regular daily shares; new
+        sessions where no soft condition costs (``_cheap``)."""
         prefs, g = self.prefs, self.prefs.granularity_minutes
+        cheap = self._cheap()
         remaining = dict(self.to_plan)
         placed: list[Span] = []
         families: dict[tuple[str, int], list[_Block]] = {}
@@ -1209,7 +1329,7 @@ class _Builder:
                     if length < shortest:
                         break
                     d_start, d_end = self.days[day]
-                    free = _subtract(self.study_free, [(-(10**9), d_start), (d_end, 10**9)])
+                    free = _subtract(cheap, [(-(10**9), d_start), (d_end, 10**9)])
                     if demand.not_before is not None:
                         free = _subtract(free, [(-(10**9), self.clock.ceil(demand.not_before))])
                     spot = _first_fit(free, placed, length, g)
@@ -1231,6 +1351,8 @@ class _Builder:
             if hint:
                 self.model.add_hint(block.slot, hint[0])
                 self.model.add_hint(block.size, hint[1])
+            for hinter in self.hinters.get(id(block), []):
+                hinter(None if hint is None else (hint[0] * g, (hint[0] + hint[1]) * g))
 
 
 def _first_fit(free: list[Span], placed: list[Span], length: int, g: int) -> int | None:
@@ -1318,20 +1440,13 @@ def solve(
     ]
     placed: list[PlacedActivity] = []
     unplaced: list[str] = []
-    outside: list[str] = []
     for act in builder.activities:
         item = act.item
         if not solver.boolean_value(act.present):
             unplaced.append(item.activity_id)
             continue
         begins = clock.to_datetime(solver.value(act.start))
-        ends = begins + item.duration
-        placed.append(PlacedActivity(item.activity_id, begins, ends))
-        opens, closes = problem.hours_on(begins.date())
-        if begins < datetime.combine(begins.date(), opens, tzinfo=problem.timezone) or ends > (
-            datetime.combine(begins.date(), closes, tzinfo=problem.timezone)
-        ):
-            outside.append(item.activity_id)
+        placed.append(PlacedActivity(item.activity_id, begins, begins + item.duration))
     blocks = sorted([*problem.fixed_blocks, *planned], key=lambda b: utc(b.start))
     effort = study_effort(problem.demands, blocks, prefs.min_block_minutes)
     unplanned = {task: e.unplanned_minutes for task, e in effort.items() if e.unplanned_minutes}
@@ -1346,7 +1461,6 @@ def solve(
         blocks=blocks,
         activities=placed,
         unplaced=unplaced,
-        outside_hours=outside,
         unplanned_minutes=unplanned,
         deadline_misses=misses,
         solver_status=status_name,

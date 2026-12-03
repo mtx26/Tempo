@@ -50,11 +50,11 @@ from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from tempo.const import SEARCH_SPAN
+from tempo.const import PREFERRED_WEIGHT, SEARCH_SPAN
 from tempo.db.migrations import upgrade_to_head
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
+    ConditionRow,
     FixedEventRow,
     PhonePositionRow,
     PlaceRow,
@@ -64,7 +64,8 @@ from tempo.db.models import (
     TemporaryAccessRow,
 )
 from tempo.db.store import access_routing, set_setting
-from tempo.domain.models import EventStatus
+from tempo.domain.models import EventStatus, Range
+from tempo.domain.ops import daylight, set_conditions
 from tempo.planning import engine, planner, service
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
@@ -346,8 +347,13 @@ def seed(session: Session, number: int, tolerance: int) -> None:
     )
     set_setting(session, "horizon_days", HORIZON_DAYS)
     set_setting(session, "class_tolerance_minutes", tolerance)
-    session.add_all(
-        AvailabilityRow(weekday=d, start_minute=8 * 60, end_minute=21 * 60) for d in range(7)
+    session.add(  # the study preferably 08:00-21:00 every day
+        ConditionRow(
+            wanted=True,
+            weight=PREFERRED_WEIGHT,
+            category="study",
+            ranges=[Range(start="08:00", end="21:00").payload()],
+        )
     )
     for offset in range(14):
         day = MONDAY + timedelta(days=offset)
@@ -381,24 +387,26 @@ def seed(session: Session, number: int, tolerance: int) -> None:
         ]
     )
     for week in range(2):
+        rows: dict[str, ActivityRow] = {}
         for tid, title, minutes, place, training, outdoor, (first, span), (h1, h2) in rnd.sample(
             TEMPLATES, LOCATED[number]
         ):
             begin = MONDAY + timedelta(days=7 * week + first)
-            grouped = training and tid in ("club", "club2")
-            session.add(
-                ActivityRow(
-                    kind="training" if training else "personal",
-                    title=title,
-                    duration_minutes=minutes,
-                    place_id=place,
-                    indoor=not outdoor,
-                    earliest_start_at=at(begin, h1),
-                    latest_end_at=at(begin + timedelta(days=span - 1), h2),
-                    sequence_group=f"coach-w{week}" if grouped else None,
-                    sequence_index=(0 if tid == "club" else 1) if grouped else None,
-                )
+            row = ActivityRow(
+                id=uuid.uuid4(),
+                kind="training" if training else "personal",
+                title=title,
+                duration_minutes=minutes,
+                place_id=place,
+                indoor=not outdoor,
+                earliest_start_at=at(begin, h1),
+                latest_end_at=at(begin + timedelta(days=span - 1), h2),
             )
+            session.add(row)
+            rows[tid] = row
+        if "club" in rows and "club2" in rows:  # the coach's order of the week
+            order = [(None, [Range(after=str(rows["club"].id))])]
+            set_conditions(session, rows["club2"].id, "coach", False, order)
         home = MONDAY + timedelta(days=7 * week)  # a training at the residence, Monday-Thursday
         session.add(
             ActivityRow(
@@ -414,6 +422,9 @@ def seed(session: Session, number: int, tolerance: int) -> None:
         StudyTaskRow(subject=subject, effort_minutes=minutes, target_date=deadline)
         for subject, minutes, deadline in TASKS
     )
+    session.flush()
+    for row in session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")):
+        daylight(session, row, TZ)
     session.flush()
 
 
@@ -618,6 +629,7 @@ def wide_windows(session: Session, now: datetime) -> datetime:
     for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling != "fixed")):
         if row.kind != "race":
             row.earliest_start_at, row.latest_end_at = now, end
+            daylight(session, row, TZ)
     session.flush()
     return now
 

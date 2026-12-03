@@ -9,6 +9,7 @@ identifier. Defects known today are written as the EXPECTED behaviour and marked
 removed on purpose.
 """
 
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
@@ -18,16 +19,16 @@ import pytest
 from fastapi.testclient import TestClient
 from icalendar import Calendar
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
+from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
-    Base,
+    ConditionRow,
     FixedEventRow,
     NotificationRow,
     PhonePositionRow,
@@ -40,6 +41,7 @@ from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
+from tests.integration.conftest import reset, study_hours
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
@@ -54,9 +56,7 @@ WEEK = {"start": at(7, 0).isoformat(), "end": at(14, 0).isoformat()}
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def local(value: str) -> datetime:
@@ -152,8 +152,7 @@ def bare_week(
         {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
     )
     set_setting(session, "horizon_days", 4)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
+    study_hours(session)
     session.add(
         FixedEventRow(
             source_id=get_or_create_source(session, "université").id,
@@ -317,17 +316,17 @@ def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> 
         session,
         "create_task",
         title="Mémoire",
-        estimated_minutes=6000,
+        estimated_minutes=9000,  # more than the 7 free days of 06:00-22:00 before the busy ones
         splittable=True,
         target_date="2026-12-27",
     )
-    for day in range(14, 28):  # a full timetable after the horizon
+    for day in range(14, 28):  # a full timetable after the horizon (all but the night)
         session.add(
             FixedEventRow(
                 source_id=get_or_create_source(session, "université").id,
                 uid=f"busy-{day}",
-                start_at=at(day, 8),
-                end_at=at(day, 20),
+                start_at=at(day, 6),
+                end_at=at(day, 22),
                 summary="Stage",
                 status=EventStatus.CONFIRMED,
                 first_seen_at=NOW,
@@ -368,21 +367,27 @@ def test_class_and_sessions_keep_their_local_time_on_a_clock_change_day(
     stamp = f"{day:%Y%m%d}"
     feed_ics = ics(("dst@u", f"{stamp}T100000", f"{stamp}T120000", "Auditoire A.1"))
     with sessions() as s:
-        s.add(
-            ActivityRow(
-                kind="training",
-                title="Fractionné",
-                duration_minutes=60,
-                earliest_start_at=datetime(day.year, day.month, day.day, tzinfo=TZ),
-                latest_end_at=datetime(day.year, day.month, day.day, 23, 59, tzinfo=TZ),
-                preferred_start_at=datetime(day.year, day.month, day.day, 14, tzinfo=TZ),
+        wished = ActivityRow(
+            id=uuid.uuid4(),
+            kind="training",
+            title="Fractionné",
+            duration_minutes=60,
+            earliest_start_at=datetime(day.year, day.month, day.day, tzinfo=TZ),
+            latest_end_at=datetime(day.year, day.month, day.day, 23, 59, tzinfo=TZ),
+        )
+        s.add(wished)
+        s.add(  # wished at 14:00 that day
+            ConditionRow(
+                wanted=True,
+                weight=PREFERRED_WEIGHT,
+                activity_id=wished.id,
+                ranges=[{"days": [day.weekday()], "start": "14:00", "end": "15:00"}],
             )
         )
         s.add(
             StudyTaskRow(subject="maths", effort_minutes=300, target_date=day + timedelta(days=3))
         )
-        for weekday in range(7):
-            s.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
+        study_hours(s)
         s.commit()
     assert ics_sync(sessions, feed_ics, now, TZ)["added"] == 1
     with sessions() as s:
@@ -662,10 +667,11 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
 # --- an activity possible only outside the activity hours ----
 
 
-def test_an_outing_possible_only_outside_activity_hours_is_placed(session: Session) -> None:
-    """Activity hours are a preference, not a wall: the outing is placed outside them."""
+def test_an_outing_possible_only_outside_its_preferred_hours_is_placed(session: Session) -> None:
+    """Preferred hours (a wanted soft condition) are a preference, not a wall: the outing is
+    placed outside them."""
     seed(session)
-    ok(session, "update_settings", activity_hours={"start": "18:00", "end": "21:00"})
+    ok(session, "set_condition", wanted=True, ranges=[{"start": "18:00", "end": "21:00"}])
     ok(
         session,
         "create_event",

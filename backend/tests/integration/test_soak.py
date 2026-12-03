@@ -18,7 +18,7 @@ from typing import Any
 import httpx2
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -27,8 +27,6 @@ from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
-    Base,
     FixedEventRow,
     JobRunRow,
     NotificationRow,
@@ -41,6 +39,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version, set_setting
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.worker.jobs import fetch_ics
+from tests.integration.conftest import reset, study_hours
 from tests.integration.test_planning_service import TZ
 from tests.test_engine import FakeRouting
 
@@ -89,9 +88,7 @@ class FlakyRouting(FakeRouting):
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def op(session: Session, name: str, **arguments: Any) -> dict[str, Any]:
@@ -113,9 +110,7 @@ def setup(sessions: sessionmaker[Session]) -> str:
         )
         s.flush()
         s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
-        s.add_all(
-            AvailabilityRow(weekday=d, start_minute=8 * 60, end_minute=20 * 60) for d in range(7)
-        )
+        study_hours(s)
         set_setting(
             s,
             "residence_alternation",
@@ -145,7 +140,6 @@ def setup(sessions: sessionmaker[Session]) -> str:
             duration_minutes=60,
             window_start="2026-12-08T00:00",
             window_end="2026-12-10T23:00",
-            preferred_start="2026-12-08T18:00",
             place_id="club",
         )
         race = op(

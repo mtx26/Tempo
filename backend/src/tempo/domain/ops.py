@@ -12,11 +12,13 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 - recurrence: RRULE series (python-dateutil) materialised as activity rows on a bounded
   horizon, wall-clock times in the series' timezone (DST-safe); exceptions keep the original
   occurrence key; editing one occurrence, the following ones or the whole series (a series
-  replaced from one occurrence keeps the bounds of its rule).
+  replaced from one occurrence keeps the bounds of its rule);
+- conditions written for an activity by a source (the coach's day and order, the daylight of
+  an outdoor training) replace only that source's conditions of the activity.
 """
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -24,18 +26,21 @@ from zoneinfo import ZoneInfo
 
 from dateutil.parser import parse
 from dateutil.rrule import rrule, rrulestr
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.const import (
     CALENDAR_FUTURE,
+    DAYLIGHT_WEIGHT,
     GRID_MINUTES,
     MIN_SESSION_MINUTES,
     SESSION_MINUTES,
 )
 from tempo.db.models import (
     ActivityRow,
+    ConditionRow,
+    PlaceRow,
     PlanItemRow,
     RecurrenceExceptionRow,
     RecurrenceSeriesRow,
@@ -43,8 +48,9 @@ from tempo.db.models import (
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import get_setting
-from tempo.timeutil import end_of_day, local_midnight
+from tempo.db.store import get_setting, reference_residence
+from tempo.domain.models import Range
+from tempo.timeutil import end_of_day, local_midnight, utc
 
 ACTIVE_STATES = ("active", "to_confirm")
 
@@ -217,11 +223,11 @@ def sync_task_session(
     horizon (no artificial deadline). A non-splittable task is one session; a splittable
     located one is several, created for the work due within that horizon (regular
     distribution, never everything at once)."""
-    current = list(
+    current = list(  # the longest first, as the lengths are (each row keeps its length)
         session.scalars(
             select(ActivityRow)
             .where(ActivityRow.task_id == task.id, ActivityRow.status.in_(ACTIVE_STATES))
-            .order_by(ActivityRow.sequence_index, ActivityRow.created_at)
+            .order_by(ActivityRow.duration_minutes.desc(), ActivityRow.created_at, ActivityRow.id)
         )
     )
     remaining = remaining_minutes(task)
@@ -261,8 +267,6 @@ def sync_task_session(
         row.earliest_start_at = min(start, end - timedelta(minutes=minutes))
         row.latest_end_at = max(end, row.earliest_start_at + timedelta(minutes=minutes))
         row.place_id = task.place_id
-        row.sequence_group = f"task:{task.id}" if len(lengths) > 1 else None
-        row.sequence_index = index
         rows.append(row)
     for row in current[len(lengths) :]:
         row.status = "cancelled"
@@ -297,6 +301,12 @@ TEMPLATE_FIELDS = frozenset(
         "late_allowed",
     }
 )
+
+
+DAYLIGHT_FIELDS = frozenset(
+    {"kind", "scheduling", "duration_minutes", "window_minutes", "place_id", "indoor"}
+)
+"""The template fields a daylight condition depends on (``daylight``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,6 +437,7 @@ def expand_series(
         )
         _apply_template(row, template, start)
         session.add(row)
+        daylight(session, row, ZoneInfo(series.timezone))
         created += 1
     session.flush()
     return created
@@ -541,6 +552,7 @@ def end_series_before(
     for row in _future_rows(session, series, from_key):
         if row.status != "done":
             row.status = "cancelled"
+            daylight(session, row, tz)
     if cut <= now:
         series.ended_at = now
 
@@ -549,6 +561,7 @@ def cancel_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
     rows = [r for r in _future_rows(session, series, None) if r.earliest_start_at >= now]
     for row in rows:
         row.status = "cancelled"
+        daylight(session, row, ZoneInfo(series.timezone))
     series.ended_at = now
     return len(rows)
 
@@ -573,6 +586,82 @@ def update_series(
         if row.earliest_start_at < now or row.locked or row.occurrence_key in excepted:
             continue
         _apply_template(row, series.template, row.earliest_start_at)
+        if DAYLIGHT_FIELDS & set(changes):
+            daylight(session, row, ZoneInfo(series.timezone))
         updated += 1
     session.flush()
     return updated
+
+
+# --- conditions ----------------------------------------------------------------------------------
+
+
+def set_conditions(
+    session: Session,
+    activity_id: uuid.UUID,
+    source: str,
+    wanted: bool,
+    conditions: Sequence[tuple[int | None, list[Range]]],
+) -> None:
+    """Replace the wanted (or avoided) conditions of ``source`` on this activity by
+    ``conditions`` (weight, None: strict; ranges); the other conditions stay."""
+    session.execute(
+        delete(ConditionRow).where(
+            ConditionRow.activity_id == activity_id,
+            ConditionRow.source == source,
+            ConditionRow.wanted.is_(wanted),
+        )
+    )
+    session.add_all(
+        ConditionRow(
+            wanted=wanted,
+            weight=weight,
+            activity_id=activity_id,
+            source=source,
+            ranges=[r.payload() for r in ranges],
+        )
+        for weight, ranges in conditions
+    )
+
+
+def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
+    """The daylight conditions of an activity (ARCHITECTURE.md §8): for an active flexible
+    outdoor training, one wanted condition per local day of its window, sunrise to sunset at
+    its place (else the first residence), weight ``DAYLIGHT_WEIGHT``; none otherwise. Called
+    when such a training is created or its window, place, indoor, kind, scheduling or status
+    changes, never at each calculation: a daylight condition changed by hand holds until then.
+    Only its daylight conditions are replaced."""
+    from astral import Observer
+    from astral.sun import sun
+
+    session.flush()  # a new row gets its id and defaults (status)
+    conditions: list[tuple[int | None, list[Range]]] = []
+    outdoor = row.kind == "training" and row.scheduling == "flexible" and not row.indoor
+    where = None
+    if outdoor and row.status == "active":
+        place = None if row.place_id is None else session.get(PlaceRow, row.place_id)
+        if place is not None:
+            where = place.coordinates
+        elif (residence := reference_residence(session)) is not None:
+            where = residence.coordinates
+    if where is not None:
+        observer = Observer(where.lat, where.lon)
+        day = row.earliest_start_at.astimezone(tz).date()
+        while utc(local_midnight(day, tz)) < utc(row.latest_end_at):
+            try:
+                times = sun(observer, date=day, tzinfo=tz)
+            except ValueError:  # no sunrise or sunset that day
+                times = None
+            if times is not None:
+                rise, sets = times["sunrise"], times["sunset"]
+                opens = rise.hour * 60 + rise.minute + bool(rise.second or rise.microsecond)
+                text = day.isoformat()
+                light = Range(
+                    from_=text,
+                    to=text,
+                    start=f"{opens // 60:02d}:{opens % 60:02d}",
+                    end=sets.strftime("%H:%M"),
+                )
+                conditions.append((DAYLIGHT_WEIGHT, [light]))
+            day += timedelta(days=1)
+    set_conditions(session, row.id, "daylight", True, conditions)
