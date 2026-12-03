@@ -1,6 +1,6 @@
 """The planner with the journeys inside the model (``planning.planner``, refonte E step 6),
 without a database: its travel tables choose as the routing does, profiles spare every request,
-an outage keeps the stored timetable unconfirmed, the journeys published are those the model
+an outage stops the calculation, the journeys published are those the model
 reserved on time (the tolerance chosen by the 6:1 rule at publication only), placing dominates
 every preference, and the validator's refusal gets one more resolution."""
 
@@ -47,7 +47,6 @@ from tempo.transport.travel import TravelStatus
 from tests.test_engine import (
     CAMPUS,
     CLUB,
-    DAD,
     FRIEND,
     HOME,
     TZ,
@@ -96,7 +95,7 @@ def test_the_tables_choose_as_the_routing_does(
             tuple(answer_from_payload(raw) for raw in payload),
             profile.max_journey,
         )
-    table = _Day(profile, True, preference)  # type: ignore[arg-type]
+    table = _Day(profile, preference)  # type: ignore[arg-type]
     for minutes in range(0, 24 * 60, 5):
         instant = profile_at(0) + timedelta(minutes=minutes)
         reserve = profile.reserve(instant, preference)  # type: ignore[arg-type]
@@ -190,79 +189,28 @@ def test_profiles_spare_every_request_and_a_missing_pair_is_searched_once_a_day(
     assert len(searched) == len(set(searched))
 
 
-def test_an_outage_keeps_the_stored_timetable_unconfirmed_and_never_invents_the_rest() -> None:
-    """MOTIS down (its probe): the journeys of the profiles are published ``unconfirmed`` and
-    reported ``routing_unavailable`` (one outage notice), the plan is partial; without a
-    profile the journey is ``unknown`` and its time blocked."""
-    down = Counting(FakeRouting(fail=True), up=False)
-    outcome = plan(replace(week(activities=[]), profiles=stored(FakeRouting())), down)
-    assert down.calls == []
-    assert {b.status for b in outcome.travel} == {TravelStatus.UNCONFIRMED}
-    assert outcome.status is OutcomeStatus.PARTIAL and outcome.violations == []
-    assert {i.code for i in outcome.issues} == {"routing_unavailable"}
-    unanswered = Counting(FakeRouting(fail=True), up=False)
-    blind = plan(week(activities=[]), unanswered)
-    assert {b.status for b in blind.travel} == {TravelStatus.UNKNOWN}
-    assert unanswered.calls == []  # the probe failed: no search in the calculation
-
-
 class Failing:
     """MOTIS answering its probe, then failing from its first request towards ``place``."""
 
     def __init__(self, place: Place) -> None:
         self.inner = FakeRouting()
         self.place = place
-        self.failed = False
 
     def plan(self, request: PlanRequest) -> PlanPage:
-        if self.failed or request.destination == self.place.coordinates:
-            self.failed = True
+        if request.destination == self.place.coordinates:
             raise RoutingUnavailableError("MOTIS down")
         return self.inner.plan(request)
 
 
-def test_during_an_outage_a_journey_searched_in_the_calculation_stays_routed() -> None:
-    """MOTIS fails during the calculation (towards the club): the journey of the stored
-    timetable is ``unconfirmed`` (Wednesday), the one searched successfully before the failure
-    stays ``routed`` (Tuesday)."""
-    profiles = stored(FakeRouting())
-
-    def campus_only(
-        routing: AccessRouting, origin: Place, destination: Place, day: date
-    ) -> TravelProfile | None:
-        return profiles(routing, origin, destination, day) if day == date(2026, 12, 9) else None
-
-    visit = Commitment("dad-9", "Visite", at(9, 10), at(9, 12), CommitmentKind.OTHER, DAD)
-    problem = week(commitments=[lecture(8, 10, 12), visit], demands=[])
-    outcome = plan(replace(problem, profiles=campus_only), Failing(CLUB))
-    status = {b.start.astimezone(TZ).day: b.status for b in outcome.travel if not b.returning}
-    assert status == {8: TravelStatus.ROUTED, 9: TravelStatus.UNCONFIRMED}
-
-
-class FailingFrom:
-    """MOTIS answering its probe and the searches before ``day``, failing from then."""
-
-    def __init__(self, day: date) -> None:
-        self.inner = FakeRouting()
-        self.day = day
-
-    def plan(self, request: PlanRequest) -> PlanPage:
-        if request.time.astimezone(TZ).date() >= self.day:
-            raise RoutingUnavailableError("MOTIS down")
-        return self.inner.plan(request)
-
-
-def test_a_journey_searched_in_the_calculation_stays_routed_when_the_next_day_fails() -> None:
-    """Review m3: the way back from a party ending at 23:30 is searched in Tuesday's timetable;
-    Wednesday's search fails. The journey found stays ``routed`` (it is not from a stored
-    profile), Wednesday's way is ``unknown``."""
-    party = Commitment("party", "Soiree", at(8, 21), at(8, 23, 30), CommitmentKind.OTHER, CAMPUS)
-    stay = DeclaredStay(FRIEND, at(8, 18), at(9, 20), ref="weekend")
-    outcome = plan(data(commitments=[party], stays=[stay]), FailingFrom(date(2026, 12, 9)))
-    (back,) = [b for b in outcome.travel if b.origin == CAMPUS]
-    assert (back.status, back.start) == (TravelStatus.ROUTED, at(8, 23, 30))
-    (home,) = [b for b in outcome.travel if utc(b.start) >= at(9, 0)]
-    assert (home.origin, home.status) == (FRIEND, TravelStatus.UNKNOWN)
+def test_an_outage_stops_the_calculation() -> None:
+    """Refonte U, R4: MOTIS unavailable, by its probe (the stored timetable aside: no search)
+    or by a search failing during the calculation: no plan at all."""
+    down = Counting(FakeRouting(fail=True), up=False)
+    with pytest.raises(RoutingUnavailableError):
+        plan(replace(week(), profiles=stored(FakeRouting())), down)
+    assert down.calls == []
+    with pytest.raises(RoutingUnavailableError):
+        plan(week(), Failing(CLUB))
 
 
 def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free() -> None:

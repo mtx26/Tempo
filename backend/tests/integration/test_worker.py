@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import MAX_ICS_BYTES
+from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     Base,
@@ -436,6 +436,52 @@ def test_unknown_replan_does_not_acknowledge_request(
     with sessions() as session:
         assert requested_at(session) == NOW
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=1), TZ) is None
+
+
+def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Refonte U, R4: MOTIS down when the requested re-plan runs: no new plan, the published one
+    stays as it is, the outage is notified (« ancien planning gardé ») and the request tried
+    again after ``REPLAN_RETRY_AFTER``; MOTIS back, the plan is published and the notice
+    resolved."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    assert replan_job(sessions, FakeRouting(), NOW, TZ) is not None
+
+    def published(s: Session) -> list[tuple[object, ...]]:
+        rows = s.scalars(select(PlanItemRow).order_by(PlanItemRow.id))
+        return [
+            (r.id, r.kind, r.start_at, r.end_at, r.state, r.journey, r.version_id) for r in rows
+        ]
+
+    with sessions() as s:
+        version = active_version(s)
+        assert version is not None
+        plan_before = published(s)
+        assert any(row[1] == "travel" for row in plan_before)
+        request_replan(s, NOW + timedelta(minutes=1))
+        s.commit()
+    down = NOW + timedelta(minutes=2)
+    assert replan_job(sessions, FakeRouting(fail=True), down, TZ) == "requested"
+    with sessions() as s:
+        assert published(s) == plan_before
+        assert [v.id for v in s.scalars(select(ScheduleVersion))] == [version.id]
+        assert replan_request(s) is not None
+        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
+        assert "ancien planning gardé" in notice.message and notice.resolved_at is None
+        run = s.get(JobRunRow, "replan")
+        assert run is not None and (run.last_error or "").startswith("RoutingUnavailableError")
+    assert replan_job(sessions, FakeRouting(), down + timedelta(minutes=1), TZ) is None
+    assert replan_job(sessions, FakeRouting(), down + REPLAN_RETRY_AFTER, TZ) == "requested"
+    with sessions() as s:
+        again = active_version(s)
+        assert again is not None and again.id != version.id
+        assert replan_request(s) is None
+        notice = s.scalars(
+            select(NotificationRow).where(NotificationRow.kind == "routing_outage")
+        ).one()
+        assert notice.resolved_at is not None
 
 
 @pytest.mark.parametrize("from_assistant", [False, True])

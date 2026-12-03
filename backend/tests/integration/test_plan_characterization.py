@@ -35,12 +35,11 @@ from tempo.db.models import (
     ProposalRow,
     StudyTaskRow,
 )
-from tempo.db.store import active_version, set_setting
+from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import cache_profiles
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
@@ -435,40 +434,6 @@ def test_recurring_event_keeps_its_wall_clock_time_across_the_clock_change(
     assert starts[0].astimezone(UTC).hour == 17 and starts[1].astimezone(UTC).hour == 18
 
 
-# --- g. MOTIS outage during a recalculation ----
-
-
-def test_routing_outage_keeps_the_previous_journeys_marked_then_refreshes(
-    session: Session,
-) -> None:
-    """Step 6: the journeys kept are those of the stored timetable (travel profiles), marked
-    ``unconfirmed``, no longer the published itineraries marked ``stale``."""
-    seed(session)
-    cache_profiles(session, FakeRouting(), NOW, TZ)
-    replan(session, FakeRouting(), NOW, TZ, reason="first")
-    routed = [i for i in schedule(session) if i["type"] == "travel"]
-    assert routed and {i["status"] for i in routed} == {"routed"}
-    later = NOW + timedelta(minutes=1)
-    down = replan(session, FakeRouting(fail=True), later, TZ, reason="outage")
-    assert down.state == "active"
-    kept = [i for i in schedule(session, later) if i["type"] == "travel"]
-    assert {i["status"] for i in kept} == {"unconfirmed"}  # the itinerary kept, marked
-    assert sorted((i["origin"], i["destination"], i["start"]) for i in kept) == sorted(
-        (i["origin"], i["destination"], i["start"]) for i in routed
-    )
-    summary = ok(session, "get_summary", now=later)
-    assert summary["plan_status"] == "partial" and summary["unconfirmed_journeys"] > 0
-    assert any(n.kind == "routing_outage" for n in session.scalars(select(NotificationRow)))
-    study = [i for i in schedule(session, later) if i["type"] == "study"]
-    assert sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
-    back = replan(session, FakeRouting(), NOW + timedelta(minutes=20), TZ, reason="refresh")
-    assert back.state == "active"
-    refreshed = [i for i in schedule(session, NOW + timedelta(minutes=20)) if i["type"] == "travel"]
-    assert {i["status"] for i in refreshed} == {"routed"}
-    assert ok(session, "get_summary", now=NOW + timedelta(minutes=20))["plan_status"] == "complete"
-    assert active_version(session) == back
-
-
 # --- h. a fresh GPS position starts the immediate journey ----
 
 
@@ -730,7 +695,7 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
 ) -> None:
     """Current observable outcome when routing answers but nothing arrives before the class:
     the journey is published ``impossible`` (no legs, no invented itinerary) and the plan is
-    ``partial`` with the connection named in its issues. Not an outage: nothing is ``stale``."""
+    ``partial`` with the connection named in its issues."""
     bare_week(session)
     version = replan(
         session, Timetable([at(9, h, m) for h, m in departures]), NOW, TZ, reason="late"
@@ -745,4 +710,3 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
     summary = ok(session, "get_summary")
     assert summary["plan_status"] == "partial"
     assert any(i.startswith("impossible connection Kot -> Campus") for i in summary["issues"])
-    assert summary["unconfirmed_journeys"] == 1

@@ -319,8 +319,8 @@ def plan_published(engine: Engine, loaded: Snapshot) -> None:
     - The work log references every session it referenced.
     - Each flexible activity with a planned start and a duration has its placement; the column is
       gone, every other field unchanged.
-    - The journeys of the active version (the 'stale' one included) with every field and an
-      anchor derived from what they serve; the summaries keep every other key.
+    - The journeys of the active version with every field and an anchor derived from what they
+      serve; the summaries keep every other key.
     - Open issues are keyed by their identity (kind and digest of the subject)."""
     migrated = snapshot(engine)
     assert "study_block" not in migrated
@@ -382,7 +382,6 @@ def plan_published(engine: Engine, loaded: Snapshot) -> None:
     rows = sorted(
         (i for i in items if i["kind"] == "travel"), key=lambda i: (i["start_at"], i["end_at"])
     )
-    assert [t["status"] for t in trips].count("stale") == 1
     for row, trip in zip(rows, trips, strict=True):
         assert (row["start_at"], row["end_at"]) == (parsed(trip["start"]), parsed(trip["end"]))
         assert [row["origin_id"], row["destination_id"], row["state"]] == [
@@ -595,6 +594,34 @@ def late_allowed_added(engine: Engine, loaded: Snapshot) -> None:
     priority_dropped(engine, with_late_allowed(loaded))
 
 
+OUTAGE_STATUSES = {"stale": "routed", "unconfirmed": "routed", "unknown": "impossible"}
+"""The status 0023 gives a published journey of an outage."""
+
+
+def without_outage_statuses(loaded: Snapshot) -> Snapshot:
+    """The loaded state whose published journeys (the active version's) of an outage have the
+    status 0023 gives them (``OUTAGE_STATUSES``)."""
+
+    def status(trip: dict[str, Any]) -> dict[str, Any]:
+        return {**trip, "status": OUTAGE_STATUSES.get(trip["status"], trip["status"])}
+
+    versions = [
+        {**v, "summary": {**v["summary"], "travel": [status(t) for t in v["summary"]["travel"]]}}
+        if v["state"] == "active"
+        else v
+        for v in loaded["schedule_version"]
+    ]
+    return {**loaded, "schedule_version": versions}
+
+
+def outage_statuses_replaced(engine: Engine, loaded: Snapshot) -> None:
+    """0023: as 0022 from the loaded state whose journey kept 'stale' is 'routed'
+    (``without_outage_statuses``)."""
+    statuses = [t["status"] for t in active_version_of(loaded)["summary"]["travel"]]
+    assert statuses.count("stale") == 1
+    late_allowed_added(engine, without_outage_statuses(loaded))
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -606,6 +633,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0020": preferred_length_dropped,
     "0021": priority_dropped,
     "0022": late_allowed_added,
+    "0023": outage_statuses_replaced,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -800,7 +828,10 @@ def plan_reads(engine: Engine, loaded: Snapshot) -> None:
             revision = proposal_revision(session, proposal["kind"], details)
             assert revision == revision_at_0012(loaded, details)
         trips = read(session, "explain_plan")["active_plan"]["journeys_with_problems"]
-        assert sorted(t["status"] for t in trips) == ["impossible", "stale"]
+        published = active_version_of(loaded)["summary"]["travel"]
+        assert sorted(t["status"] for t in trips) == sorted(
+            t["status"] for t in published if t["status"] != "routed"
+        )
         data = build_input(session, NOW, TZ).data
         locked = {b.ref for b in data.fixed_blocks if b.ref}
         assert locked == {
@@ -995,7 +1026,12 @@ def late_allowed_reads(engine: Engine, loaded: Snapshot) -> None:
     priority_reads(engine, with_late_allowed(loaded))
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = late_allowed_reads
+def outage_statuses_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0023 the journey kept 'stale' is read 'routed'."""
+    late_allowed_reads(engine, without_outage_statuses(loaded))
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = outage_statuses_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1100,7 +1136,13 @@ def back_without_priority(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_priority
+def back_without_outage_statuses(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0023 gives back: as from 0021, except that the journey kept
+    'stale' comes back 'routed' (the former statuses do not come back)."""
+    return back_without_priority(without_outage_statuses(loaded), head)
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_outage_statuses
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -1286,7 +1328,9 @@ def test_0014_keys_open_notifications_by_identity_and_keeps_observations(
             (typed, f"issue:{digest(anywhere)}")
         )
         (observed,) = [
-            i["observed"] for i in snapshot(engine)["plan_item"] if i["state"] == "routed"
+            i["observed"]
+            for i in snapshot(engine)["plan_item"]
+            if i["kind"] == "travel" and i["observed"] is not None
         ]
         assert observed == observation
         command.downgrade(config, BASE_REVISION)
@@ -1301,7 +1345,7 @@ def test_0014_keys_open_notifications_by_identity_and_keeps_observations(
             for v in restored["schedule_version"]
             if v["state"] == "active"
             for t in v["summary"]["travel"]
-            if t["status"] == "routed"
+            if "refresh_status" in t
         ]
         assert {k: trip[k] for k in observation} == observation
     finally:
@@ -1738,5 +1782,33 @@ def test_0022_the_downgrade_drops_the_key_from_the_series(scratch_url: str) -> N
         after = snapshot(engine)
         for table in ("recurrence_series", "recurrence_exception"):
             assert before[table] and after[table] == before[table], table
+    finally:
+        engine.dispose()
+
+
+def test_0023_every_journey_of_an_outage_takes_a_remaining_status(scratch_url: str) -> None:
+    """0023: a journey read from the stored timetable (``unconfirmed``) becomes ``routed``, one
+    without itinerary (``unknown``) ``impossible``; the downgrade keeps them as they are."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    try:
+        load_fixture(engine)
+        command.upgrade(config, "0022")
+        with engine.begin() as conn:
+            for status in ("unconfirmed", "unknown"):
+                conn.execute(
+                    text(
+                        "INSERT INTO plan_item (id, kind, anchor, start_at, end_at, state, "
+                        "locked) VALUES (:id, 'travel', :anchor, '2026-12-09T08:00:00+00:00', "
+                        "'2026-12-09T09:00:00+00:00', :state, false)"
+                    ),
+                    {"id": uuid.uuid4(), "anchor": f"home:{status}", "state": status},
+                )
+        command.upgrade(config, "0023")
+        states = {i["anchor"]: i["state"] for i in snapshot(engine)["plan_item"]}
+        assert (states["home:unconfirmed"], states["home:unknown"]) == ("routed", "impossible")
+        command.downgrade(config, "0022")
+        assert {i["anchor"]: i["state"] for i in snapshot(engine)["plan_item"]} == states
     finally:
         engine.dispose()

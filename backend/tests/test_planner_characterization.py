@@ -93,7 +93,7 @@ def test_every_commitment_elsewhere_is_reached_directly_by_a_journey_ready_befor
         assert block.journey.arrival <= target.start - BUFFER
         assert block.start >= previous_end
         previous_end = target.end
-    assert outcome.status is OutcomeStatus.COMPLETE and outcome.unconfirmed_journeys == 0
+    assert outcome.status is OutcomeStatus.COMPLETE
 
 
 def test_two_commitments_at_the_same_place_have_no_journey_between_them() -> None:
@@ -131,17 +131,6 @@ def test_an_unknown_place_has_no_journey_and_its_question_is_due_at_its_start() 
         "pour que je planifie le trajet."
     )
     assert outcome.question_due[question] == at(9, 14)
-
-
-def test_without_routing_the_journey_is_never_invented_and_the_gap_is_blocked() -> None:
-    """MOTIS down and nothing kept: ``unknown``, no itinerary, the time up to the longest
-    acceptable journey (180 min) before the arrival deadline is blocked; the plan is partial."""
-    outcome = plan(data(commitments=[lecture(9, 10, 12)]), FakeRouting(fail=True))
-    (block,) = outcome.travel
-    assert block.status is TravelStatus.UNKNOWN and block.journey is None
-    assert (local(block.start), local(block.end)) == ("06:50", "10:00")
-    assert outcome.status is OutcomeStatus.PARTIAL and outcome.unconfirmed_journeys == 1
-    assert outcome.violations == []
 
 
 # --- the origin of the first journey ----
@@ -382,14 +371,6 @@ def test_impossible_connection_issue_is_identified_by_the_places_and_the_arrival
         assert outcome.status is OutcomeStatus.PARTIAL
 
 
-def test_routing_unavailable_issue_is_identified_like_the_connection_it_concerns() -> None:
-    label = "Maman -> Campus (2026-12-09T08:50:00+00:00)"
-    outcome = plan(data(commitments=[lecture(9, 10, 12)]), FakeRouting(fail=True))
-    (issue,) = outcome.issues
-    assert (issue.code, issue.subject) == ("routing_unavailable", label)
-    assert issue.text == f"routing unavailable for {label}: MOTIS down"
-
-
 def test_no_return_issue() -> None:
     """A declared presence at home 15:00-18:00 and no train after the class: the way back is
     reported (``no_return``), the gap is blocked and the presence is asked."""
@@ -415,19 +396,6 @@ def test_unplaced_issue_names_the_session() -> None:
     (issue,) = outcome.issues
     assert (issue.code, issue.subject) == ("unplaced", "Gainage")
     assert issue.text.startswith("« Gainage » : aucun créneau libre à la résidence dans sa période")
-
-
-def test_travel_clash_issue_names_the_session_and_comes_with_unplaced() -> None:
-    """MOTIS down: the journey of a located session is unknown, so the session is not placed
-    (``travel_clash``: « routage indéterminé ») and reported unplaced too. No
-    ``routing_unavailable`` is published then: the unplaced session has no journey left."""
-    request = ActivityRequest(
-        "t", "Footing", timedelta(minutes=45), at(8, 8), at(8, 22), place=CLUB, training=True
-    )
-    outcome = plan(data(activities=[request]), FakeRouting(fail=True))
-    assert _kept_issues(outcome) == [("travel_clash", "Footing"), ("unplaced", "Footing")]
-    assert outcome.issues[0].text == "« Footing » : routage indéterminé ; séance non placée"
-    assert outcome.unplaced_activities == ["t"] and outcome.travel == []
 
 
 def test_deadline_passed_issue_names_the_task() -> None:

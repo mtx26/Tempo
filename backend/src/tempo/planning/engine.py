@@ -15,9 +15,9 @@ re-run by the worker:
 This module holds the input and outcome of a calculation and the rules shared with the
 planner: the chain of journeys (``route_outings``), the conclusion and the validation.
 
-Status: ``complete`` only when all work and activities are placed, every mandatory journey is
-confirmed by MOTIS and nothing waits for the user; ``partial`` when something is missing,
-unconfirmed or asked (reported); ``no_solution`` when the solver gave no answer in its time
+Status: ``complete`` only when all work and activities are placed, every journey is routed and
+nothing waits for the user; ``partial`` when something is missing (an impossible journey
+included) or asked (reported); ``no_solution`` when the solver gave no answer in its time
 (inconclusive, the previous plan stays); ``invalid`` on violations.
 """
 
@@ -274,7 +274,6 @@ class PlanningOutcome:
     questions: list[str] = field(default_factory=list)
     """Missing information to ask the user; only the affected items and periods wait."""
     question_due: dict[str, datetime] = field(default_factory=dict)
-    unconfirmed_journeys: int = 0
 
 
 def free_minutes(
@@ -380,7 +379,8 @@ def _at_end(stay: DeclaredStay, ended: tuple[LocatedEvent, TravelBlock | None] |
         return True
     last, back = ended
     when = last.end if back is None else back.end
-    where = last.place if back is None else back.destination if back.status.feasible else None
+    routed = back is not None and back.status is TravelStatus.ROUTED
+    where = last.place if back is None else back.destination if routed else None
     return utc(when) < utc(stay.end) and (
         where == stay.place or (where is not None and utc(when) < utc(stay.start))
     )
@@ -422,7 +422,7 @@ def _late(data: PlanningInput, block: TravelBlock, by: datetime | None) -> datet
     the tolerance (``planner._Legs._publish``), and then decides as the model did. The user
     goes back to the base in force then (``_base``) instead, never through the ended planned
     location; that change of base is one of the chain's stops. None: in time."""
-    if by is None and block.status.feasible and block.event_end is not None:
+    if by is None and block.status is TravelStatus.ROUTED and block.event_end is not None:
         arrival = max(block.end, block.event_end + (block.end - block.start), key=utc)
         if _base(data, arrival) not in (None, block.destination):
             return arrival
@@ -757,7 +757,7 @@ def _base_changes(
         if (
             stay is not None
             and stay.place == before
-            and plan.blocks[-1].status.feasible
+            and plan.blocks[-1].status is TravelStatus.ROUTED
             and _at_end(stay, ended)
         ):
             out.starts.append(stay)
@@ -919,16 +919,13 @@ def _conclude(
     _deadline_capacity(data, problem, outcome, fixed_travel)
     _study_capacity(problem, outcome)
     outcome.violations = _validate(data, problem, result, fixed, final, by_id)
-    outcome.unconfirmed_journeys = sum(
-        1 for b in final.travel if b.status is not TravelStatus.ROUTED
-    )
     if outcome.violations:
         outcome.status = OutcomeStatus.INVALID
     elif (
         outcome.unplanned_minutes
         or outcome.deadline_misses
         or outcome.unplaced_activities
-        or outcome.unconfirmed_journeys
+        or any(b.status is not TravelStatus.ROUTED for b in final.travel)
         or outcome.questions
     ):
         outcome.status = OutcomeStatus.PARTIAL
@@ -974,7 +971,7 @@ def _validate(
         Trip(
             f"{b.origin.name} -> {b.destination.name}",
             Interval(b.start, b.end),
-            b.status.feasible,
+            b.status is TravelStatus.ROUTED,
             next((r for r in b.serves if r in placed_refs), None),
         )
         for b in journeys
@@ -1009,7 +1006,7 @@ def _validate(
             b.origin.id,
             b.destination.id,
             Interval(b.start, b.end),
-            b.status.feasible,
+            b.status is TravelStatus.ROUTED,
             from_base=not b.serves,
         )
         for b, t in zip(journeys, trips, strict=True)

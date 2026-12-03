@@ -203,8 +203,8 @@ DEPARTURE_INTERVAL_MINUTES = 2
 NIGHTLY_REPLAN = time(3, 0)
 STALE_PLAN_AFTER = timedelta(hours=6)
 REPLAN_RETRY_AFTER = timedelta(minutes=15)
-"""Minimum delay between automatic attempts; also the refresh pace while journeys are not
-confirmed by MOTIS (outage) and the wait after a failed round of travel profiles."""
+"""Minimum delay between automatic attempts (a MOTIS outage included: the published plan
+stays until MOTIS answers again); also the wait after a failed round of travel profiles."""
 WORKER_HEARTBEAT_MAX_AGE = timedelta(minutes=5)
 # Retention purges technical data only: activities are history and are never purged
 # (ARCHITECTURE.md §5).

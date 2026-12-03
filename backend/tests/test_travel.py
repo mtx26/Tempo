@@ -8,11 +8,11 @@ from zoneinfo import ZoneInfo
 
 from tempo.const import JOURNEY_ALTERNATIVES
 from tempo.planning.engine import PlanningInput
-from tempo.planning.planner import Tables, _Legs, _probe
+from tempo.planning.planner import Tables, _Legs
 from tempo.timeutil import Interval
 from tempo.transport.location import Alternation, LocatedEvent
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.transport.travel import TravelPlan, TravelStatus
 
 HOME = Place("home", "Kot", Coordinates(50.668, 4.612))
@@ -30,8 +30,8 @@ def day_travel(events: list[LocatedEvent], routing: Any, **options: Any) -> Trav
     ``max_journey``, ``avoid``) as the planner publishes them, the model having kept the
     routing's own choice: its single implementation of a journey (``planner._Legs``) on the
     travel tables of ``routing`` read in one calculation. It relies on the planner's private
-    ``_Legs`` and ``_probe``; ``max_journey`` only bounds the block (the time an impossible or
-    unknown journey keeps), not the search of the tables."""
+    ``_Legs``; ``max_journey`` only bounds the block (the time an impossible journey keeps), not
+    the search of the tables."""
     tz = ZoneInfo("Europe/Brussels")
     data = PlanningInput(
         now=datetime(2026, 11, 30, tzinfo=UTC),
@@ -45,7 +45,7 @@ def day_travel(events: list[LocatedEvent], routing: Any, **options: Any) -> Trav
         availability=[],
         demands=[],
     )
-    return _Legs(data, Tables(data, routing, failure=_probe(routing)), {})(events, **options)
+    return _Legs(data, Tables(data, routing), {})(events, **options)
 
 
 @dataclass
@@ -54,7 +54,6 @@ class FakeRouting:
     (every one of the window asked)."""
 
     minutes: dict[tuple[str, str], int]
-    fail: bool = False
     calls: list[tuple[Coordinates, Coordinates, datetime, bool]] = field(default_factory=list)
 
     def _id(self, coords: Coordinates) -> str:
@@ -66,8 +65,6 @@ class FakeRouting:
         time = request.time
         arrive_by = request.arrive_by
         self.calls.append((origin, destination, time, arrive_by))
-        if self.fail:
-            raise RoutingUnavailableError("down")
         duration = timedelta(minutes=self.minutes[(self._id(origin), self._id(destination))])
         window = request.window or timedelta(0)
         first = (time - window if arrive_by else time).replace(second=0, microsecond=0)
@@ -129,16 +126,6 @@ def test_impossible_connection_is_reported_and_gap_blocked() -> None:
     assert any("impossible" in issue.text for issue in plan.issues)
 
 
-def test_routing_outage_is_reported_never_invented() -> None:
-    events = [located(CAMPUS, at(8), at(10)), located(POOL, at(12), at(13))]
-    plan = day_travel(events, FakeRouting(TIMES, fail=True), buffer=BUFFER)
-    (block,) = plan.blocks
-    assert block.status is TravelStatus.UNKNOWN
-    assert block.journey is None
-    assert (block.start, block.end) == (at(10), at(12))
-    assert any("unavailable" in issue.text for issue in plan.issues)
-
-
 def test_return_journey_to_end_place_is_planned() -> None:
     events = [located(POOL, at(18), at(19))]
     plan = day_travel(events, FakeRouting(TIMES), buffer=BUFFER, end_place=HOME)
@@ -172,20 +159,6 @@ def test_events_are_processed_in_chronological_order() -> None:
     assert [b.destination for b in plan.blocks] == [POOL]
 
 
-def test_outage_without_previous_itinerary_blocks_up_to_the_longest_journey() -> None:
-    events = [located(CAMPUS, at(12), at(13))]
-    plan = day_travel(
-        events,
-        FakeRouting(TIMES, fail=True),
-        buffer=BUFFER,
-        start_place=HOME,
-        max_journey=timedelta(minutes=60),
-    )
-    (block,) = plan.blocks
-    assert block.status is TravelStatus.UNKNOWN and not block.status.feasible
-    assert (block.start, block.end) == (at(10, 50), at(12))
-
-
 def test_way_back_has_a_deadline_and_is_reported_when_it_cannot_be_kept() -> None:
     """The return trip is not unbounded: it must reach the base before ``return_by``."""
     routing = FakeRouting(TIMES)
@@ -216,7 +189,7 @@ def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns
     for provider in (Empty(), TooLate()):
         plan = day_travel(events, provider, buffer=BUFFER)
         (block,) = plan.blocks
-        assert block.status is TravelStatus.IMPOSSIBLE and not block.status.feasible
+        assert block.status is TravelStatus.IMPOSSIBLE
         assert block.journey is None and (block.start, block.end) == (at(10), at(12))
         assert any("impossible" in issue.text for issue in plan.issues)
 

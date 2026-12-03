@@ -892,15 +892,6 @@ def test_unknown_location_blocks_only_around_it_and_asks() -> None:
     assert trips(outcome, 8) == [("home", "campus")]
 
 
-def test_outage_without_profile_leaves_the_journey_unknown_and_the_plan_not_complete() -> None:
-    """C6: MOTIS unavailable and no stored profile (the stored timetable, ``unconfirmed``, is in
-    ``test_planner``): the journey stays unknown, never invented; never reported complete."""
-    down = plan(data(commitments=[lecture(8, 10, 12)]), FakeRouting(fail=True))
-    check(down)
-    assert {b.status for b in down.travel} == {TravelStatus.UNKNOWN}
-    assert down.status is OutcomeStatus.PARTIAL and down.unconfirmed_journeys == 1
-
-
 def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() -> None:
     """Review F3: a session reachable only from the planned activity before it (5 minutes
     away), not from the class (170 minutes): both stay where they are."""

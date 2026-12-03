@@ -24,12 +24,10 @@ from tempo.db.models import (
     StudyTaskRow,
 )
 from tempo.db.store import (
-    active_version,
     get_setting,
     notify,
     open_questions,
     propose,
-    record_replan_attempt,
     set_setting,
 )
 from tempo.domain.models import EventStatus
@@ -37,8 +35,6 @@ from tempo.domain.ops import remaining_minutes
 from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
-from tempo.worker.jobs import replan_due
-from tests.integration.conftest import cache_profiles
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -681,24 +677,6 @@ def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Sess
     assert classes and datetime.fromisoformat(classes[0]["event_start"]).minute == 0
     # Soft tolerance: journeys at any time, nothing to save, the official start is kept.
     assert datetime.fromisoformat(classes[0]["end"]).minute == 0
-
-
-def test_unconfirmed_journeys_are_refreshed_automatically(session: Session) -> None:
-    """C6: during an outage the plan keeps previous itineraries, then refreshes them. Step 6:
-    those of the stored timetable (travel profiles), ``unconfirmed``."""
-    seed(session)
-    cache_profiles(session, FakeRouting(), NOW, TZ)
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    down = replan(session, FakeRouting(fail=True), NOW + timedelta(minutes=1), TZ, reason="t")
-    assert down.state == "active" and down.summary["status"] == "partial"
-    assert {t["status"] for t in published_trips(session)} == {"unconfirmed"}
-    assert down.summary["journeys_to_refresh"] > 0
-    record_replan_attempt(session, NOW + timedelta(minutes=1), None)
-    assert replan_due(session, NOW + timedelta(minutes=5), TZ) is None
-    assert replan_due(session, NOW + timedelta(minutes=20), TZ) == "journeys to confirm"
-    back = replan(session, FakeRouting(), NOW + timedelta(minutes=20), TZ, reason="t")
-    assert {t["status"] for t in published_trips(session)} == {"routed"}
-    assert active_version(session) == back
 
 
 def test_located_splittable_task_gets_several_sessions(session: Session) -> None:

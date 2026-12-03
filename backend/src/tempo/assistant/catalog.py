@@ -2665,7 +2665,6 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             "study_effort": plan.get("study_effort"),
             "unplaced_activities": plan.get("unplaced_activities"),
             "questions": plan.get("questions"),
-            "unconfirmed_journeys": plan.get("unconfirmed_journeys"),
             "issues": plan.get("issues"),
             "violations": plan.get("violations"),
             "conflicts": plan.get("conflicts"),
@@ -2679,7 +2678,8 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
     except RoutingUnavailableError as exc:
         savepoint.rollback()
         raise OpError(
-            f"routage indisponible : {exc} (ce n'est pas une preuve d'impossibilité)"
+            f"routage indisponible ({exc}) : ancien planning gardé jusqu'au retour du calcul "
+            "d'itinéraire"
         ) from exc
     if body.dry_run:
         savepoint.rollback()

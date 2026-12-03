@@ -1,6 +1,6 @@
 """Characterisation of the planner through ``replan``, the catalogue and the worker, before
 step 6 of the refonte (ARCHITECTURE.md §13): transport preferences, published anchors and
-``Issue`` keys, outages, the observed cancellation, and the targets of step 6 (``replan``
+``Issue`` keys, the observed cancellation, and the targets of step 6 (``replan``
 runs the new planner since step 6d).
 
 Complements ``tests/test_planner_characterization.py`` (same rules, without a database)."""
@@ -32,7 +32,6 @@ from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.worker import jobs
 from tempo.worker.jobs import travel_profile_job
-from tests.integration.conftest import cache_profiles
 from tests.integration.test_operations import ok
 from tests.integration.test_plan_characterization import assert_coherent, bare_week, local, schedule
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
@@ -270,42 +269,7 @@ def test_unknown_location_and_unplaced_session_keys(session: Session) -> None:
     assert keys[f"issue:unplaced:{digest('Footing')}"] == "plan_issue"
 
 
-# --- MOTIS outage ----
-
-
-def test_outage_without_previous_plan_publishes_unknown_journeys_and_one_outage_notice(
-    session: Session,
-) -> None:
-    bare_week(session)
-    version = replan(session, FakeRouting(fail=True), NOW, TZ, reason="outage")
-    assert version.state == "active"
-    trip = class_trip(session)
-    assert trip["status"] == "unknown" and trip["legs"] == []
-    # The model plans on time whatever the class tolerance (refonte U, R3): the blocked gap
-    # ends at the official start (10:00), the longest journey (180 min) before the margin.
-    assert (local(trip["start"]).strftime("%H:%M"), local(trip["end"]).strftime("%H:%M")) == (
-        "06:50",
-        "10:00",
-    )
-    summary = ok(session, "get_summary")
-    assert summary["plan_status"] == "partial" and summary["unconfirmed_journeys"] == 1
-    keys = _keys(session)
-    assert keys == {"routing_outage:2026-12-07": "routing_outage"}  # nothing else is raised
-    assert version.summary["journeys_to_refresh"] == 1
-
-
-def test_outage_keeps_the_previous_itinerary_only_when_it_still_reaches_the_class_in_time(
-    session: Session,
-) -> None:
-    bare_week(session)
-    replan(session, FakeRouting(), NOW, TZ, reason="first")
-    assert class_trip(session)["status"] == "routed"
-    event = session.scalars(select(FixedEventRow)).one()
-    event.start_at, event.end_at = at(9, 9), at(9, 11)  # an hour earlier: the kept train is late
-    session.flush()
-    replan(session, FakeRouting(fail=True), NOW + timedelta(minutes=1), TZ, reason="outage")
-    trip = class_trip(session, NOW + timedelta(minutes=1))
-    assert trip["status"] == "unknown" and trip["legs"] == []
+# --- no answer from the solver ----
 
 
 def test_no_answer_from_the_solver_rejects_the_attempt_and_keeps_the_previous_plan(
@@ -424,17 +388,6 @@ def test_a_cancelled_train_observed_by_the_worker_moves_todays_training(
 
 
 # --- targets of step 6 ----
-
-
-def test_a_journey_kept_from_the_cache_during_an_outage_is_unconfirmed(session: Session) -> None:
-    """The cache is the stored timetable: the travel profiles the worker built."""
-    bare_week(session)
-    cache_profiles(session, FakeRouting(), NOW, TZ)
-    replan(session, FakeRouting(), NOW, TZ, reason="first")
-    later = NOW + timedelta(minutes=1)
-    replan(session, FakeRouting(fail=True), later, TZ, reason="outage")
-    assert class_trip(session, later)["status"] == "unconfirmed"
-    assert ok(session, "get_summary", now=later)["plan_status"] == "partial"
 
 
 def _profiled_week(sessions: sessionmaker[Session]) -> None:

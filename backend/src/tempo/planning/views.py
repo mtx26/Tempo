@@ -101,7 +101,7 @@ def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
         if utc(end) > utc(at) or (item.get("attendance") or {}).get("absent"):
             continue
         if item["type"] == "travel":
-            if item["status"] in ("routed", "stale", "unconfirmed"):
+            if item["status"] == "routed":
                 candidates.append((utc(end), item["destination"]))
         elif item.get("place_id") and not (item.get("remote") or item.get("all_day")):
             candidates.append((utc(end), item["place_id"]))
@@ -235,7 +235,7 @@ def schedule_items(
         expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
         legs = current.get("legs", [])
         realtime_snapshot = any(leg.get("realtime_reported", leg.get("realtime")) for leg in legs)
-        stale_snapshot = (expired and realtime_snapshot) or trip["status"] == "stale"
+        stale_snapshot = expired and realtime_snapshot
         if realtime_snapshot:
             legs = [
                 {
@@ -367,7 +367,6 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         "warnings": plan.get("warnings", []),
         "unplanned_minutes": sum(plan.get("unplanned_minutes", {}).values()),
         "questions": plan.get("questions", []),
-        "unconfirmed_journeys": plan.get("unconfirmed_journeys", 0),
         "missed_blocks": plan.get("missed_blocks", 0),
         "next_event": next_event,
         "next_departure": next_departure,

@@ -73,13 +73,8 @@ from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import (
-    Journey,
-    Leg,
-    PlanPage,
-    PlanRequest,
-    RoutingUnavailableError,
-)
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
+from tempo.transport.travel import TravelStatus
 
 TZ = ZoneInfo("Europe/Brussels")
 PLACES = (  # public stand-ins (stations, campuses, parks): never personal coordinates
@@ -199,8 +194,7 @@ class ReplayRouting:
     """A ``RoutingProvider`` answering from the ``Timetable`` like one whole-window MOTIS search
     (``first`` is ignored: the whole window is answered, ``reached`` stays None), the walk as
     an undated direct route at the anchor. Requests are counted by motive (``MOTIVES``); the
-    date of a pair is the local date of the request time. ``down``: MOTIS unavailable (each
-    request is still counted)."""
+    date of a pair is the local date of the request time."""
 
     def __init__(self, timetable: Timetable) -> None:
         self.timetable = timetable
@@ -209,13 +203,7 @@ class ReplayRouting:
         self.compromised: set[Key] = set()
         self.access_points: dict[str, str] = {}
         """Access point -> the place it serves (requests leave from or reach the point)."""
-        self.down = False
         self.requests: Counter[str] = Counter()
-
-    def check(self) -> None:
-        """The health probe of the routing service."""
-        if self.down:
-            raise RoutingUnavailableError("MOTIS unavailable (replay)")
 
     def place_of(self, point: Coordinates) -> tuple[str, bool]:
         """The place answering for ``point``, and whether it is only near it (phone)."""
@@ -243,8 +231,6 @@ class ReplayRouting:
 
     def plan(self, request: PlanRequest) -> PlanPage:
         self.requests[self.motive(request)] += 1
-        if self.down:
-            raise RoutingUnavailableError("MOTIS unavailable (replay)")
         origin, _ = self.place_of(request.origin)
         destination, _ = self.place_of(request.destination)
         anchor = utc(request.time)
@@ -623,7 +609,6 @@ class Family:
     """The user's change after the profiles were built, described."""
     previous: bool = False
     """The plan of ``tolerance`` is published first, then ``late`` applies."""
-    outage: bool = False
 
 
 def wide_windows(session: Session, now: datetime) -> datetime:
@@ -666,7 +651,6 @@ FAMILIES = {
         Family("epingles", previous=True, late=class_today),
         Family("lieu-inconnu", early=unknown_place),
         Family("gps", early=phone_position),
-        Family("panne", previous=True, outage=True),
         Family("fenetres-larges", feature=False, early=wide_windows),
     )
 }
@@ -708,16 +692,13 @@ class Bench:
     workers: int
     reference: bool = False
 
-    def plan(
-        self, session: Session, profiles: ReplayProfiles, now: datetime, outage: bool
-    ) -> dict[str, Any]:
+    def plan(self, session: Session, profiles: ReplayProfiles, now: datetime) -> dict[str, Any]:
         """One production planning (``replan``) with the replay, the budget and the workers."""
         routing = ReplayRouting(self.timetable)
         needs = needed(session, routing, now)
         routing.covered = profiles.covered(needs)
         routing.compromised = compromised(session)
         routing.access_points = access_points(session)
-        routing.down = outage
         solves: list[dict[str, Any]] = []
         captured: dict[str, Any] = {}
 
@@ -806,7 +787,7 @@ class Bench:
                     ),
                 )
                 for b in outcome.travel
-                if b.status.feasible
+                if b.status is TravelStatus.ROUTED
                 for c in captured["data"].commitments
             ),
             "seconds": round(seconds, 2),
@@ -827,12 +808,12 @@ class Bench:
             profiles = ReplayProfiles(access_routing(session, ReplayRouting(self.timetable)), built)
             profiles.build()
             change = family.late(session, now) if family.late else None
-            yield {**self.plan(session, profiles, now, family.outage), "change": change}
+            yield {**self.plan(session, profiles, now), "change": change}
             for follower in followers:
                 nested = session.begin_nested()
                 try:
                     change = follower.late(session, now) if follower.late else None
-                    row = self.plan(session, profiles, now, follower.outage)
+                    row = self.plan(session, profiles, now)
                     yield {**row, "family": follower.name, "change": change}
                 finally:
                     nested.rollback()

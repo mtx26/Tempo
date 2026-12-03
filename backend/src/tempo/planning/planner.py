@@ -5,8 +5,9 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
 1. Travel tables (``Tables``): for each pair of places and local date the calculation reads,
    the stored travel profile (``PlanningInput.profiles``), else one direct search of that day
    (realtime, through the access points); from the phone position, one direct search up to
-   the departure look-ahead. Each is read or searched once. MOTIS unavailable (its probe, or
-   a failed search): no further search in the calculation.
+   the departure look-ahead. Each is read or searched once. MOTIS unavailable (its probe at
+   the start, or a failed search): ``RoutingUnavailableError``, no plan (the published plan
+   stays, ``planning.service.replan``).
 2. One implementation of a journey (``_Legs``): the routing's choice read in the tables, the
    latest departure arriving ``buffer`` before an event, the earliest arrival at a stop, always
    on time (official times). The fixed chain (``engine.route_outings`` on the commitments)
@@ -24,9 +25,7 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    ``travel.class_trip`` (a tolerance minute against ``TOLERANCE_PER_MINUTE`` minutes of travel
    and waiting), for one arriving up to the tolerance late or leaving that early, in the time
    the model kept for it and the commitment, crossing neither the study nor the placed
-   activities; an arc impossible on time may so become feasible (``_Legs._publish``). During an
-   outage the journeys of the stored timetable are ``unconfirmed``, each reported
-   ``routing_unavailable``; a journey searched in this calculation stays ``routed``.
+   activities; an arc impossible on time may so become feasible (``_Legs._publish``).
 5. The independent validator decides last: when it names placed activities, one more
    resolution within the remaining budget, their slots excluded (the solution as a hint);
    otherwise, or if violations remain, they leave the plan (unplaced). At most two
@@ -100,7 +99,7 @@ from tempo.transport.itinerary import (
 )
 from tempo.transport.location import DeclaredStay, LocatedEvent, last_change
 from tempo.transport.places import Place
-from tempo.transport.routing import Journey, RoutingUnavailableError
+from tempo.transport.routing import Journey
 from tempo.transport.travel import (
     Issue,
     TravelBlock,
@@ -145,14 +144,9 @@ class _Day:
     filter."""
 
     def __init__(
-        self,
-        profile: TravelProfile,
-        stored: bool,
-        preference: Callable[[Journey], tuple[int, int]] | None,
+        self, profile: TravelProfile, preference: Callable[[Journey], tuple[int, int]] | None
     ) -> None:
         self.profile = profile
-        self.stored = stored
-        """Read from a stored profile (unconfirmed during an outage), not searched now."""
         self.preference = preference
         found: dict[int, list[Journey]] = {}
         self.directs: list[tuple[Answer, Journey]] = []
@@ -269,24 +263,16 @@ class _Day:
 class Tables:
     """The journeys one calculation reads, per pair of places and local date (``_Day``)."""
 
-    def __init__(
-        self, data: PlanningInput, routing: Routing, *, failure: RoutingUnavailableError | None
-    ) -> None:
+    def __init__(self, data: PlanningInput, routing: Routing) -> None:
         self.data = data
         self.routing = (
             routing
             if isinstance(routing, AccessRouting)
             else AccessRouting(routing, [], data.max_journey)
         )
-        self.failure = failure
-        """Why MOTIS is unavailable (its probe, or a failed search): no further search."""
-        self.days: dict[Key, _Day | None] = {}
+        self.days: dict[Key, _Day] = {}
         self.found: dict[tuple[Any, ...], Journey | None] = {}
         """The answers of ``latest`` and ``earliest``, read once."""
-
-    @property
-    def down(self) -> bool:
-        return self.failure is not None
 
     def _preference(
         self, origin: Place, destination: Place
@@ -294,21 +280,18 @@ class Tables:
         prefs = self.data.transport_preferences
         return None if prefs is None else prefs.for_route(origin.name, destination.name)
 
-    def day(self, origin: Place, destination: Place, day: date) -> _Day | None:
-        """The journeys of ``day`` (None: MOTIS unavailable and no profile)."""
+    def day(self, origin: Place, destination: Place, day: date) -> _Day:
+        """The journeys of ``day``: its profile, else one search (``RoutingUnavailableError``
+        when it fails)."""
         key = (origin.id, destination.id, day)
         if key in self.days:
             return self.days[key]
-        found: _Day | None = None
         stored = (
             self.data.profiles(self.routing, origin, destination, day)
             if self.data.profiles is not None and origin.id != GPS
             else None
         )
-        preference = self._preference(origin, destination)
-        if stored is not None:
-            found = _Day(stored, True, preference)
-        elif self.failure is None:
+        if stored is None:
             if origin.id == GPS:
                 now = utc(self.data.now)
                 query = TripQuery(
@@ -321,23 +304,14 @@ class Tables:
                 query = replace(
                     day_query(origin, destination, day, self.data.timezone), realtime=True
                 )
-            try:
-                answers = tuple(search(self.routing, query))
-            except RoutingUnavailableError as exc:
-                self.failure = exc
-            else:
-                found = _Day(
-                    TravelProfile(
-                        origin.coordinates,
-                        destination.coordinates,
-                        answers,
-                        self.routing.max_journey,
-                    ),
-                    False,
-                    preference,
-                )
-        self.days[key] = found
-        return found
+            stored = TravelProfile(
+                origin.coordinates,
+                destination.coordinates,
+                tuple(search(self.routing, query)),
+                self.routing.max_journey,
+            )
+        self.days[key] = _Day(stored, self._preference(origin, destination))
+        return self.days[key]
 
     def _day_of(self, origin: Place, instant: datetime) -> date:
         if origin.id == GPS:
@@ -346,7 +320,7 @@ class Tables:
 
     def _tables(
         self, origin: Place, destination: Place, first: datetime, last: datetime
-    ) -> list[_Day | None]:
+    ) -> list[_Day]:
         """The tables of the departures from ``first`` to ``last``: one day, or two across
         midnight (a window never reaches 24 h: the journey limit, or a stop the same day)."""
         day = self._day_of(origin, first)
@@ -359,7 +333,7 @@ class Tables:
             tables = self._tables(
                 origin, destination, deadline - self.routing.max_journey, deadline - MINUTE
             )
-            self.found[key] = _best(t.latest(deadline) for t in tables if t is not None)
+            self.found[key] = _best(t.latest(deadline) for t in tables)
         return self.found[key]
 
     def earliest(
@@ -368,21 +342,8 @@ class Tables:
         key = (origin.id, destination.id, after, until)
         if key not in self.found:
             tables = self._tables(origin, destination, after, until)
-            self.found[key] = _best(t.earliest(after, until) for t in tables if t is not None)
+            self.found[key] = _best(t.earliest(after, until) for t in tables)
         return self.found[key]
-
-    def unavailable(
-        self, origin: Place, destination: Place, first: datetime, last: datetime
-    ) -> bool:
-        """Whether a lookup of the departures from ``first`` to ``last`` found no table because
-        MOTIS is unavailable."""
-        return any(t is None for t in self._tables(origin, destination, first, last))
-
-    def stored(self, origin: Place, destination: Place, journey: Journey) -> bool:
-        """Whether ``journey`` comes from a stored profile, not from a search of this
-        calculation."""
-        table = self.days.get((origin.id, destination.id, self._day_of(origin, journey.departure)))
-        return table is None or table.stored
 
     def trips(
         self,
@@ -390,14 +351,12 @@ class Tables:
         destination: Place,
         query: TripQuery,
         rank: Callable[[Journey], Any] | None,
-    ) -> TripResult | None:
+    ) -> TripResult:
         """The journeys of ``query`` in the tables of the days its departures span (one, or
-        two across midnight), ranked as ``find_trips`` ranks them. None: a table is missing."""
+        two across midnight), ranked as ``find_trips`` ranks them."""
         d1, d2, _, _ = query.bounds(self.routing.max_journey)
         tables = self._tables(origin, destination, d1, d2)
-        if any(t is None for t in tables):
-            return None
-        answers = tuple(a for t in tables if t is not None for a in t.profile.answers)
+        answers = tuple(a for t in tables for a in t.profile.answers)
         profile = TravelProfile(
             origin.coordinates, destination.coordinates, answers, self.routing.max_journey
         )
@@ -447,8 +406,8 @@ class _Legs:
         anchor: str = "",
     ) -> TravelBlock:
         """To ``target`` (``after``: the ref of the event it leaves): the latest departure
-        arriving ``buffer`` before its start, not before ``not_before``. Impossible or unknown
-        (MOTIS unavailable), the block keeps the time it may take."""
+        arriving ``buffer`` before its start, not before ``not_before``. Impossible, the block
+        keeps the time it may take."""
         place = target.place
         assert place is not None  # noqa: S101 - unknown places are never routed
         buffer = self.data.buffer if buffer is None else buffer
@@ -476,10 +435,6 @@ class _Legs:
         if not_before is not None and utc(not_before) >= utc(deadline):
             return block(not_before, target.start, TravelStatus.IMPOSSIBLE)
         journey = self.tables.latest(origin, place, deadline)
-        if journey is None and self.tables.unavailable(
-            origin, place, deadline - self.tables.routing.max_journey, deadline - MINUTE
-        ):
-            return block(gap_start, target.start, TravelStatus.UNKNOWN)
         if journey is None or (not_before is not None and journey.departure < utc(not_before)):
             return block(gap_start, target.start, TravelStatus.IMPOSSIBLE)
         return block(
@@ -499,8 +454,7 @@ class _Legs:
         max_journey: timedelta | None = None,
     ) -> TravelBlock:
         """From ``last`` to its stop ``where``: the earliest arrival by ``by`` leaving after its
-        end. Impossible or unknown, the block keeps the time it may take (none: no time
-        left)."""
+        end. Impossible, the block keeps the time it may take (none: no time left)."""
         origin = last.place
         assert origin is not None  # noqa: S101 - unknown places are never routed
         max_journey = self.data.max_journey if max_journey is None else max_journey
@@ -513,8 +467,6 @@ class _Legs:
             if journey is not None:
                 start, end, status = journey.departure, journey.arrival, TravelStatus.ROUTED
             else:
-                if self.tables.unavailable(origin, where, start, by):
-                    status = TravelStatus.UNKNOWN
                 end = min(by, last.end + max_journey, key=utc)
         return TravelBlock(
             start,
@@ -595,10 +547,6 @@ class _Legs:
                 plan.issues.append(
                     Issue("impossible_connection", label, f"impossible connection {label}")
                 )
-            elif block.status is TravelStatus.UNKNOWN:
-                failure = self.tables.failure
-                text = f"routing unavailable for {label}: {failure}"
-                plan.issues.append(Issue("routing_unavailable", label, text))
 
         first = ordered[0]
         if start_place is not None and start_place != first.place:
@@ -633,12 +581,10 @@ class _Legs:
                 avoid=avoid,
                 preferences=preferences,
             )
-        if block.status is TravelStatus.UNKNOWN:
-            text = f"routing unavailable for return {label}: {self.tables.failure}"
-            plan.issues.append(Issue("routing_unavailable", label, text))
-        elif not block.status.feasible:
+        routed = block.status is TravelStatus.ROUTED
+        if not routed:
             plan.issues.append(Issue("no_return", label, f"no return journey found {label}"))
-        if utc(block.end) > utc(block.start) or block.status.feasible:
+        if utc(block.end) > utc(block.start) or routed:
             plan.blocks.append(block)
         return plan
 
@@ -663,8 +609,7 @@ class _Legs:
         leaving no earlier (there; from the start of the tolerance of the event it leaves when
         the model's journey leaves at its end) or arriving no later (back) than the model's,
         crossing neither ``avoid`` (the study and the placed activities). Then its
-        alternatives; ``unconfirmed`` during an outage when it comes from a stored profile; its
-        live notices. Still impossible: unchanged."""
+        alternatives and its live notices. Still impossible: unchanged."""
         usable = block.status is TravelStatus.ROUTED or (
             tolerant and block.status is TravelStatus.IMPOSSIBLE
         )
@@ -678,8 +623,7 @@ class _Legs:
             preferences=preferences,
             **query,
         )
-        found = self.tables.trips(block.origin, block.destination, search, rank)
-        journeys = [] if found is None else found.journeys
+        journeys = self.tables.trips(block.origin, block.destination, search, rank).journeys
         if tolerant:
             left = query["official_end"]
             lower = (
@@ -712,21 +656,11 @@ class _Legs:
         journey = block.journey
         if journey is None:
             return block
-        block = replace(
+        journey_warnings(plan, journey, label)
+        return replace(
             block,
             alternatives=tuple(j for j in journeys if j != journey)[:JOURNEY_ALTERNATIVES],
         )
-        if self.tables.down and self.tables.stored(block.origin, block.destination, journey):
-            plan.issues.append(
-                Issue(
-                    "routing_unavailable",
-                    label,
-                    f"routing unavailable for {label}: stored timetable kept, not confirmed",
-                )
-            )
-            return replace(block, status=TravelStatus.UNCONFIRMED)
-        journey_warnings(plan, journey, label)
-        return block
 
 
 def _crosses(
@@ -773,8 +707,6 @@ class _Network:
         self.requests = requests
         self.ways = ways
         self._avoid = avoid
-        self.undetermined: set[int] = set()
-        """Activities a journey of which could not be read (MOTIS unavailable)."""
         self._segments: dict[datetime, int] = {}
         self._chains: dict[tuple[int, datetime], Chain | None] = {}
         self._events: dict[tuple[int, datetime], LocatedEvent | None] = {}
@@ -803,28 +735,15 @@ class _Network:
             self._events[key] = activity_event(self.data, self.requests[activity], start)
         return self._events[key]
 
-    def _routed(self, activity: int, block: TravelBlock) -> list[TravelBlock] | None:
-        """The journey when it is routed; None otherwise (impossible, or unknown: noted)."""
-        if block.status is TravelStatus.ROUTED:
-            return [block]
-        if block.status is TravelStatus.UNKNOWN:
-            self.undetermined.add(activity)
-        return None
-
     def _reach(
-        self,
-        activity: int,
-        origin: Place,
-        target: LocatedEvent,
-        not_before: datetime | None,
-        after: str = "",
+        self, origin: Place, target: LocatedEvent, not_before: datetime | None, after: str = ""
     ) -> list[TravelBlock] | None:
         if origin == target.place:
             return []
-        return self._routed(activity, self.legs.outbound(origin, target, not_before, after=after))
+        return _routed(self.legs.outbound(origin, target, not_before, after=after))
 
     def _back(
-        self, activity: int, last: LocatedEvent, stop: tuple[Place | None, datetime | None, str]
+        self, last: LocatedEvent, stop: tuple[Place | None, datetime | None, str]
     ) -> list[TravelBlock] | None:
         where, by, anchor = stop
         if where is None or where == last.place:
@@ -837,7 +756,7 @@ class _Network:
             if where is None or where == last.place:
                 return []
             block = self.legs.back(last, where, until, anchor)
-        return self._routed(activity, block)
+        return _routed(block)
 
     def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
         event = self._event(activity, start)
@@ -847,7 +766,7 @@ class _Network:
             origin, after = first_origin(self.data, start, _origin(self.data, start))
             if origin is None:
                 return None
-            legs = self._reach(activity, origin, event, after)
+            legs = self._reach(origin, event, after)
             return None if legs is None else Passage.of(legs)
         node = self.fixed_nodes[gap - 1]
         if utc(start) < utc(node.event.end):
@@ -861,13 +780,13 @@ class _Network:
         else:  # its return (``engine._base_changes``), then from the base
             stop = (_base(self.data, node.stay.end), None, f"stay-out:{node.stay.ref}")
         if stop is None:
-            legs = self._reach(activity, node.place, event, node.event.end, node.event.ref)
+            legs = self._reach(node.place, event, node.event.end, node.event.ref)
             return None if legs is None else Passage.of(legs)
         origin = _origin(self.data, start)
-        back = None if origin is None else self._back(activity, node.event, stop)
+        back = None if origin is None else self._back(node.event, stop)
         if origin is None or back is None:
             return None
-        out = self._reach(activity, origin, event, _after(stop[1], back))
+        out = self._reach(origin, event, _after(stop[1], back))
         return None if out is None else Passage.of(back + out)
 
     def leave(self, activity: int, start: datetime, gap: int) -> Passage | None:
@@ -881,7 +800,7 @@ class _Network:
         if stay is not None:
             following = None  # the end of a planned location: the chain stops before it
         stop = leaving(self.data, event, None if following is None else following.event.start)
-        before = [] if stop is None else self._back(activity, event, stop)
+        before = [] if stop is None else self._back(event, stop)
         if before is None:
             return None
         if stay is not None:  # the user is there when it ends (the node), or not inserted here
@@ -898,7 +817,7 @@ class _Network:
         if origin is None:
             return None
         after = event.ref if stop is None else ""
-        into = self._reach(activity, origin, following.event, not_before, after)
+        into = self._reach(origin, following.event, not_before, after)
         return None if into is None else Passage.of(before + into)
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
@@ -908,7 +827,7 @@ class _Network:
         key = (origin.id, after, start)
         if key not in self._links:  # the same way from every activity at that place
             event = self._event(after, start)
-            legs = None if event is None else self._reach(after, origin, event, None)
+            legs = None if event is None else self._reach(origin, event, None)
             self._links[key] = None if legs is None else Passage.of(legs)
         way = self._links[key]
         if way is None:
@@ -924,14 +843,14 @@ class _Network:
         stop = leaving(self.data, event, following)
         if stop is None or stop[0] is None or stay != stop[2].startswith("stay-in:"):
             return None
-        legs = self._back(activity, event, stop)
+        legs = self._back(event, stop)
         return None if legs is None else Passage.of(legs)
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
         event, origin = self._event(activity, start), _origin(self.data, start)
         if event is None or origin is None:
             return None
-        legs = self._reach(activity, origin, event, None)
+        legs = self._reach(origin, event, None)
         return None if legs is None else Passage.of(legs)
 
     def chain(self, activity: int, start: datetime) -> Chain | None:
@@ -967,9 +886,14 @@ class _Network:
         )
 
 
+def _routed(block: TravelBlock) -> list[TravelBlock] | None:
+    """The journey when it is routed; None otherwise (impossible)."""
+    return [block] if block.status is TravelStatus.ROUTED else None
+
+
 def _gap_ways(nodes: list[_Node], outings: Outings) -> list[Passage]:
     """The way along each gap when nothing is inserted: the journeys of the fixed chain. An
-    impossible or unknown journey keeps the time it blocks."""
+    impossible journey keeps the time it blocks."""
     refs = ["", *(n.event.ref for n in nodes)]
 
     def legs(gap: int) -> list[TravelBlock]:
@@ -989,16 +913,13 @@ def _gap_ways(nodes: list[_Node], outings: Outings) -> list[Passage]:
     return [Passage.of(legs(gap)) for gap in range(len(refs))]
 
 
-def _probe(routing: Routing) -> RoutingUnavailableError | None:
-    """The routing service's own probe (``check``), when it has one: why it is unavailable."""
+def _probe(routing: Routing) -> None:
+    """The routing service's own probe (``check``), when it has one:
+    ``RoutingUnavailableError`` when it is unavailable."""
     inner = routing.inner if isinstance(routing, AccessRouting) else routing
     check = getattr(inner, "check", None)
-    try:
-        if callable(check):
-            check()
-    except RoutingUnavailableError as exc:
-        return exc
-    return None
+    if callable(check):
+        check()
 
 
 @dataclass(slots=True)
@@ -1045,10 +966,12 @@ def _circuit(
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
-    """Plan with the journeys inside the model (module docstring)."""
+    """Plan with the journeys inside the model (module docstring). MOTIS unavailable:
+    ``RoutingUnavailableError``."""
     began = clock.perf_counter()
     tz, now = data.timezone, utc(data.now)
-    tables = Tables(data, routing, failure=_probe(routing))
+    _probe(routing)
+    tables = Tables(data, routing)
     legs = _Legs(data, tables)
     fixed = _current(data)
     issues, questions, due = _unknown_places(fixed)
@@ -1114,15 +1037,6 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         )
 
     def conclude(placed: PlanResult, removed: set[str]) -> PlanningOutcome:
-        reported = [*issues]
-        undetermined = {requests[i].activity_id for i in network.undetermined}
-        for activity_id in sorted(undetermined & set(placed.unplaced)):
-            title = by_id[activity_id].title
-            reported.append(
-                Issue(
-                    "travel_clash", title, f"« {title} » : routage indéterminé ; séance non placée"
-                )
-            )
         return _conclude(
             data,
             problem,
@@ -1130,7 +1044,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             items,
             by_id,
             publish,
-            issues=reported,
+            issues=[*issues],
             questions=[*questions],
             due=dict(due),
             conflicts=conflicts,
@@ -1138,9 +1052,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             fixed_travel=[
                 Interval(b.start, b.end)
                 for b in outings.travel
-                if utc(b.end) > utc(b.start)
-                and circuit.fixed(b)
-                and not (b.returning and b.status is TravelStatus.UNKNOWN)
+                if utc(b.end) > utc(b.start) and circuit.fixed(b)
             ],
         )
 

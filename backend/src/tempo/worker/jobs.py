@@ -7,6 +7,8 @@ be tested against a real PostgreSQL without the scheduling loop.
 - ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
   round, ``planning.profiles``).
 - ``replan``: run the planning pipeline when requested, nightly, or when the plan is stale.
+  MOTIS unavailable: the published plan stays, the outage is notified and the re-plan tried
+  again after ``REPLAN_RETRY_AFTER``.
 - ``departure_check``: re-check the next outbound trip from the phone's CURRENT position with live
   routing and notify the user when they must leave now / earlier, are at risk or late.
 A failing job records its error in ``job_run`` in a separate transaction (security review item:
@@ -334,8 +336,6 @@ def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:
         return "nightly"
     if now - last >= STALE_PLAN_AFTER:
         return "stale"
-    if version is not None and version.summary.get("journeys_to_refresh"):
-        return "journeys to confirm"  # refreshed as soon as MOTIS answers again (C6)
     return None
 
 
@@ -359,6 +359,17 @@ def replan_job(
             version = replan(session, routing, now, tz, reason=reason)
             if version.state != "active":
                 error = f"PlanRejected: {version.solver_status}"
+        except RoutingUnavailableError as exc:
+            error = f"RoutingUnavailableError: {exc}"
+            retry = REPLAN_RETRY_AFTER // timedelta(minutes=1)
+            notify(
+                session,
+                "routing_outage",
+                "Routage indisponible",
+                "Le calcul d'itinéraire est indisponible : ancien planning gardé jusqu'au retour "
+                f"du calcul d'itinéraire. Nouvel essai automatique toutes les {retry} min.",
+                f"routing_outage:{now.astimezone(tz).date().isoformat()}",
+            )
         except PlanningNotConfiguredError as exc:
             error = "PlanningNotConfiguredError: missing planning inputs"
             notify(

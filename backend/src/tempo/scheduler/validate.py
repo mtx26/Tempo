@@ -12,8 +12,7 @@ approval), kept fixed blocks, volume (``Preferences.to_plan``). Everything else
 (``validate_schedule``): flexible activities inside their window and allowed intervals, before
 their deadline, not where the user cannot be (stay elsewhere, unknown location), coach order, no
 overlap with commitments, journeys, other activities or study; every journey to or from a
-flexible activity is feasible (routed, or a previous itinerary kept during an outage) and
-does not overlap a commitment.
+flexible activity is routed and does not overlap a commitment.
 """
 
 import itertools
@@ -146,7 +145,7 @@ class Trip:
     label: str
     interval: Interval
     feasible: bool
-    """Routed, or a previous itinerary kept during an outage."""
+    """Routed (not impossible)."""
     serves: str | None = None
     """``activity:<id>`` reached or left by this journey (None: fixed commitments only)."""
 
@@ -237,8 +236,8 @@ class Leg:
     destination: str
     interval: Interval
     feasible: bool = True
-    """False: impossible or unknown (a reserved gap, reported elsewhere): not a journey to
-    check, and where the user is afterwards is unknown."""
+    """False: impossible (a reserved gap, reported elsewhere): not a journey to check, and
+    where the user is afterwards is unknown."""
     from_base: bool = False
     """A change of base: it leaves from the declared base (residence, planned location), not
     necessarily where the previous journey ended (no return is invented between days)."""
@@ -250,7 +249,7 @@ def validate_journeys(
     """The journeys of the final plan are physically possible: no two at once, each leaves
     from where the user is (previous stop or arrival) and leads to the next stop, and a
     journey overlaps a stop only within its tolerance (never its attended part, between the
-    tolerance after its start and before its end). An uncertain period, an unconfirmed journey
+    tolerance after its start and before its end). An uncertain period, an impossible journey
     or two commitments at once make the user's place unknown."""
     found: list[str] = []
     ordered = sorted((g for g in legs if g.feasible), key=lambda leg: utc(leg.interval.start))

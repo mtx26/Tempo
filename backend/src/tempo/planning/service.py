@@ -7,7 +7,8 @@ Persistence rules:
   (``_publish_sessions``, ``_publish_placements``, ``_publish_journeys``). ``invalid`` and
   ``no_solution`` never replace the published plan: recorded ``rejected`` (with their journeys
   that are not routed) and notified (a technical failure never destroys the last valid
-  schedule).
+  schedule). MOTIS unavailable: no outcome at all, the published plan stays
+  (``RoutingUnavailableError``, notified and tried again by the worker).
 - Locked blocks and activities, and those under way, are never moved: an overlap with another
   commitment is notified (the user unlocks with ``set_lock``). Everything else, the current
   day included, is placed again by the model (stability is a cost).
@@ -614,15 +615,12 @@ def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo
 
 
 def _publish_issues(
-    session: Session,
-    outcome: PlanningOutcome,
-    pace: list[Issue],
-    now: datetime,
-    tz: ZoneInfo,
+    session: Session, outcome: PlanningOutcome, pace: list[Issue], now: datetime
 ) -> None:
     """Questions, issues and load alerts through the shared notification service, keyed by
     their identity; those no longer raised by the latest plan are resolved (acknowledged): one
-    unresolved-issue tracking."""
+    unresolved-issue tracking. A published plan also ends the routing outage notice
+    (``worker.jobs.replan_job``)."""
     raised: set[str] = set()
     for question in outcome.questions:
         key = f"question:{digest(question)}"
@@ -635,23 +633,9 @@ def _publish_issues(
             key,
             due_at=outcome.question_due.get(question),
         )
-    outage = [i for i in outcome.issues if i.code == "routing_unavailable"]
-    if outage:
-        key = f"routing_outage:{now.astimezone(tz).date().isoformat()}"
-        raised.add(key)
-        notify(
-            session,
-            "routing_outage",
-            "Routage indisponible",
-            f"Le calcul d'itinéraire est indisponible ({len(outage)} trajet(s) non revalidé(s)) : "
-            "les itinéraires déjà calculés sont gardés, le reste du temps autour des engagements "
-            "est bloqué, rien n'est inventé. Ce n'est pas une impossibilité ; recalcul "
-            "automatique dès le retour du service.",
-            key,
-        )
     for issue in outcome.issues:
-        if issue.code in ("routing_unavailable", "unknown_location"):
-            continue  # grouped above / asked as a question
+        if issue.code == "unknown_location":
+            continue  # asked as a question
         key = f"issue:{issue.code}:{digest(issue.subject)}"
         raised.add(key)
         notify(session, "plan_issue", "Tempo : point à vérifier", issue.text, key)
@@ -718,7 +702,7 @@ def _write_journey(row: PlanItemRow, block: TravelBlock, version: ScheduleVersio
         "event_title": block.event_title,
         "event_start": None if block.event_start is None else block.event_start.isoformat(),
         "event_end": None if block.event_end is None else block.event_end.isoformat(),
-        **journey_payload(journey, operator_key="agency", stale=block.status is TravelStatus.STALE),
+        **journey_payload(journey, operator_key="agency"),
         # MOTIS refreshes its own itineraries; a GPS origin is not a native one.
         "itinerary_id": None
         if journey is None or block.origin.id == "gps"
@@ -1000,7 +984,8 @@ def replan(
     ``PlanningInput.solver_seconds``, the worker's budget).
 
     ``mode = "global"`` (explicit request only) drops stability. Locked and under-way items stay
-    protected in every mode."""
+    protected in every mode. MOTIS unavailable: ``RoutingUnavailableError``, nothing computed
+    nor published (the published plan stays until MOTIS answers again)."""
     lock_replan(session)
     requested = replan_request(session)
     routing_with_access = access_routing(session, routing)
@@ -1059,12 +1044,6 @@ def replan(
         "no_journey": outcome.no_journey,
         "conflicts": [c.describe() for c in outcome.conflicts],
         "questions": outcome.questions,
-        "unconfirmed_journeys": outcome.unconfirmed_journeys,
-        "journeys_to_refresh": sum(
-            1
-            for b in outcome.travel
-            if b.status in (TravelStatus.STALE, TravelStatus.UNCONFIRMED, TravelStatus.UNKNOWN)
-        ),
     }
     usable = outcome.status in (OutcomeStatus.COMPLETE, OutcomeStatus.PARTIAL)
     version = ScheduleVersion(
@@ -1117,7 +1096,7 @@ def replan(
         version.summary = {**summary, "diff": diff}
         conflicts = _publish_conflicts(session, outcome.conflicts, tz)
         resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
-        _publish_issues(session, outcome, loaded.warnings, now, tz)
+        _publish_issues(session, outcome, loaded.warnings, now)
         subjects = {str(t.id): t.subject for t in session.scalars(select(StudyTaskRow))}
         deadline_keys = {f"deadline:{task}" for task in misses}
         for task in misses:

@@ -753,9 +753,8 @@ Résidences multiples (générique, rien de personnel dans le code) :
   La disponibilité s'évalue à l'heure de départ pour l'accès initial et à l'heure d'arrivée
   pour l'accès final. Seuls les régimes compatibles avec la fenêtre du trajet sont cherchés,
   chacun par sa propre recherche (une ou deux requêtes). Une panne sur l'un d'eux rend tout le
-  trajet indisponible, sans meilleur trajet partiel. Le planning reprend alors l'horaire
-  théorique du profil de trajet (`unconfirmed`) ou laisse le trajet `unknown`. La conversation
-  répond `error`.
+  trajet indisponible, sans meilleur trajet partiel. Le calcul du planning s'arrête alors et le
+  plan publié reste (§8). La conversation répond `error`.
   Les durées d'accès réduisent le budget natif et décalent les bornes transmises à MOTIS.
   Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel.
 - **Résidences** : uniquement l'alternance, toutes à égalité ; plus de réglage
@@ -1016,11 +1015,10 @@ retiré du flux garde sa présence s'il revient. Le cours iCal lui-même n'est j
 
 Le nombre de correspondances sert au départage. Les trois alternatives suivantes
 (`JOURNEY_ALTERNATIVES`, aussi le nombre par défaut de la conversation) sont conservées sur
-chaque trajet publié. Une réponse de MOTIS sans trajet donne `impossible`. Si
-la requête échoue, l'horaire théorique du profil de trajet est repris (`unconfirmed`, non
-revalidé, rafraîchi automatiquement). Sans profil, le statut reste `unknown` et le
-temps est bloqué au plus pour la durée de trajet maximale. Aucune durée de trajet n'est
-inventée. Un trajet non confirmé empêche le statut `complete`. Une exécution de planification
+chaque trajet publié. Un trajet publié est `routed` (avec son itinéraire) ou `impossible` :
+une réponse de MOTIS sans trajet donne `impossible`, le temps restant bloqué. Si la requête
+échoue, aucun plan n'est calculé et le plan publié reste (§8, panne MOTIS). Aucune durée de
+trajet n'est inventée. Un trajet impossible empêche le statut `complete`. Une exécution de planification
 partage un cache : une requête identique n'atteint MOTIS qu'une fois.
 
 **Profils de trajet** (table `travel_profile`, `planning/profiles.py`, construits par le worker ;
@@ -1079,9 +1077,9 @@ production) :
 - **Versions.** Seule la version servie est gardée. Quand MOTIS répond à `/metrics`, chaque
   tour du job supprime d'abord les lignes de toute autre version, puis complète la version
   servie. Après un nouvel import, les paires pas encore reconstruites sont absentes, donc
-  routées en direct. Quand MOTIS ne répond pas, rien n'est supprimé et les profils restent
-  lisibles : c'est l'horaire théorique en cache de la décision E (trajets non confirmés). La
-  lecture n'interroge jamais MOTIS, et la table ne garde jamais deux versions.
+  routées en direct. Quand MOTIS ne répond pas, rien n'est supprimé ; aucun plan n'est alors
+  calculé (§8, panne MOTIS), les profils ne remplacent jamais MOTIS en panne. La lecture
+  n'interroge jamais MOTIS, et la table ne garde jamais deux versions.
 
 ## 8. Planification
 
@@ -1092,6 +1090,7 @@ flowchart TD
  TR[Changement, demande ou worker] --> LOCK[Verrou PostgreSQL de replanification]
  LOCK --> IN[Entrées : engagements, présence, règles, plan publié]
  IN --> TAB[Tables de trajets : profils, sinon recherche MOTIS de la journée]
+ TAB -->|MOTIS indisponible| OUT[Aucun calcul : plan publié inchangé, panne notifiée, nouvel essai]
  TAB --> FIX[Chaîne des engagements fixes, verrouillés et commencés]
  FIX --> CP[UN modèle CP-SAT : étude + activités flexibles + leurs trajets]
  CP --> VALID{Validateur indépendant}
@@ -1106,9 +1105,10 @@ fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son
 (`route_outings`), conclusion, capacités et validation. Engagements fixes (cours, examens,
 compétitions, activités fixes, verrouillées et en cours) → chaîne des trajets lus dans les
 tables → un seul modèle (`scheduler/solver.py`) pour l'étude, toutes les activités flexibles et
-leurs trajets → validateur indépendant (`scheduler/validate.py`) sur le plan final. Quand un
-trajet reste indéterminé, un créneau bloqué par prudence protège le planning jusqu'à une
-nouvelle recherche. Les tables lisent les profils de trajet (§7, `TravelProfile.trips`). Domaine
+leurs trajets → validateur indépendant (`scheduler/validate.py`) sur le plan final. MOTIS
+indisponible (sa sonde au début du calcul, ou une recherche en échec) : aucun plan n'est
+calculé, le plan publié reste tel quel (« Pannes » plus bas). Les tables lisent les profils de
+trajet (§7, `TravelProfile.trips`). Domaine
 d'une lecture de profil :
 - `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
   transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
@@ -1137,7 +1137,7 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
 - échéances (une seule sorte) : aucun travail après sans l'accord de l'utilisateur ;
 - éléments verrouillés et en cours gardés tels quels ;
 - ordre de la semaine du coach entre toutes les séances placées ;
-- trajets faisables (MOTIS, ou itinéraire précédent conservé pendant une panne) ;
+- trajets faisables (trouvés par MOTIS) ;
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
   trajets en même temps ; chaque trajet part de là où est l'utilisateur (activité ou arrivée
   précédente du jour) et l'engagement suivant est à sa destination ; un trajet ne recouvre un
@@ -1229,9 +1229,7 @@ calculé devient les lignes de `plan_item`, chacune gardant son identifiant.
 - Activités flexibles : un placement par activité, déplacé, créé ou retiré (activité non
   placée) ; un placement commencé ou verrouillé ne bouge pas.
 - Trajets : par ancre (`TravelBlock.anchor`, posée par le moteur), réécrits à chaque calcul
-  (l'observation du worker repart de zéro), ajoutés ou retirés. Pendant une panne MOTIS,
-  l'itinéraire précédent se retrouve parmi les trajets publiés par sa liaison (origine,
-  destination, heure officielle, sens), comme avant l'étape 5 de la refonte.
+  (l'observation du worker repart de zéro), ajoutés ou retirés.
 - Une tentative rejetée n'est pas publiée ; son résumé garde ses trajets non `routed`
   (`journeys_with_problems`, lus par `explain_plan`).
 
@@ -1245,7 +1243,7 @@ de l'opération rapporte ce déplacement, le calcul suivant seulement ce qu'il i
 
 **Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation (le jour même
 compris : tout ce qui n'est ni fixe, ni verrouillé, ni commencé est replacé librement),
-rafraîchissement des trajets non confirmés dès que MOTIS répond, rappels, contrôle de départ.
+nouvel essai après une panne MOTIS, rappels, contrôle de départ.
 
 **Opérations soumises à accord** (`proposal`) : changement du coach sur une séance protégée,
 import d'e-mail interprété par LLM, planifier au-delà d'une échéance (nouvelle échéance
@@ -1260,8 +1258,8 @@ changent, et un point qui n'est plus soulevé est résolu (un seul cycle de vie 
 points, questions et alertes de charge).
 
 **Situations et statuts** (`summary.status`) : `complete` (tout est placé, tous les trajets
-confirmés par MOTIS, aucune question en attente) ; `partial` (travail ou activité non placé,
-trajet non confirmé, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
+trouvés par MOTIS, aucune question en attente) ; `partial` (travail ou activité non placé,
+trajet impossible, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
 réponse dans son temps : inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est
 publié). Échéance impossible : la partie réalisable est planifiée, `deadline_misses` et
 `deadline_capacity` (minutes nécessaires et libres) l'expliquent ; Lia propose une nouvelle
@@ -1271,10 +1269,13 @@ avec du travail restant (séance de tâche comprise) est signalée (`deadline_pa
 **Pannes et informations manquantes** : lieu iCal inconnu ⇒ question, temps bloqué autour du
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
 cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence ;
-panne MOTIS ⇒ horaire théorique du profil de trajet (`unconfirmed`, non revalidé), sinon temps
-bloqué prudemment (au plus le trajet maximal), plan `partial`, recalcul automatique toutes les
-15 min ; solveur sans réponse ou violation ⇒ l'ancien plan reste actif. Une panne technique ne
-détruit jamais le dernier plan valide.
+panne MOTIS (sonde au début du calcul, ou première recherche en échec) ⇒ aucun nouveau plan :
+le plan publié reste inchangé (aucune version enregistrée, demande de recalcul non acquittée),
+la notification `routing_outage` l'annonce (« ancien planning gardé jusqu'au retour du calcul
+d'itinéraire », une par jour, résolue au prochain plan publié) et le worker réessaie après
+`REPLAN_RETRY_AFTER` (15 min) ; en conversation, `plan_now` répond que le routage est
+indisponible et que l'ancien planning est gardé ; solveur sans réponse ou violation ⇒ l'ancien
+plan reste actif. Une panne technique ne détruit jamais le dernier plan valide.
 
 **Planificateur à trajets intégrés** (`planning/planner.py`, `plan`, étape 6 de la refonte E,
 seul planificateur depuis l'étape 6e) :
@@ -1325,11 +1326,9 @@ seul planificateur depuis l'étape 6e) :
   activités placées (référence, ou titre et début), une seconde résolution dans le budget
   restant exclut leur créneau (solution précédente en indication) ; sinon, ou si des
   violations restent, elles sortent du plan (non placées).
-- Panne MOTIS (sonde `check` du service de routage, ou recherche en échec) : plus aucune
-  recherche dans le calcul ; les trajets d'un profil sont `unconfirmed` (horaire théorique non
-  revalidé, chacun `routing_unavailable`, une notification `routing_outage`), un trajet cherché
-  avec succès dans ce calcul reste `routed`, un trajet sans table `unknown`, son temps bloqué ;
-  le plan est `partial`.
+- Panne MOTIS (sonde `check` du service de routage au début du calcul, ou recherche en
+  échec, publication comprise) : `RoutingUnavailableError`, le calcul s'arrête sans résultat ;
+  aucun trajet n'est lu d'un profil à la place de MOTIS.
 
 **Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
 20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
@@ -1344,7 +1343,7 @@ flowchart TD
  T -->|complete / partial| V[Validation finale réussie]
  T -->|no_solution| U[Inconclusif, plan précédent conservé]
  T -->|invalid| ERR[Violations listées, rien publié]
- V --> RES[Placé, reliquat, échéances, activités non placées, trajets non confirmés, questions, conflits]
+ V --> RES[Placé, reliquat, échéances, activités non placées, trajets impossibles, questions, conflits]
  RES --> AI[Explication fidèle : explain_plan]
  AI -->|Accord explicite| NEW[Modifier seulement ce qui est autorisé puis plan_now]
 ```
@@ -1443,7 +1442,7 @@ flowchart TD
  W[Worker, tick 30 s] --> J[job_run : état et erreur de chaque job]
  J --> SYNC[iCal toutes les 30 min, e-mails du coach]
  J --> SER[Expansion des séries]
- J --> RP[Replanification : demandée, nocturne 03:00, périmée, trajets à confirmer]
+ J --> RP[Replanification : demandée, nocturne 03:00, périmée ; nouvel essai après une panne MOTIS]
  J --> CHECK[Contrôle de départ toutes les 2 min]
  J --> REM[Rappels arrivés à échéance]
  J --> RET[Rétention quotidienne]
@@ -1489,7 +1488,7 @@ flowchart TD
   ferment quand le calcul ne les pose plus (clé : identité du point, jamais son texte, §8) ;
   une séance manquée est notifiée une fois (`missed:<séance>`) ; une question liée à une proposition se ferme avec sa décision.
   Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
-  panne de routage : une notification par jour). Home Assistant crée la notification persistante,
+  panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
   au prochain relevé. La proposition se décide dans la conversation.
 - Profils de trajet (`travel_profiles`, §7), quand MOTIS est configuré : dernier job de chaque
@@ -1604,7 +1603,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
-| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
+| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
@@ -3611,6 +3610,60 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   les place toutes avec le départage (180 et 180 min, puis 150 et 90 min laissées) et en laisse
   une dans un passage sans lui (150 et 180, puis 150 et 150 min) : variation d'un calcul
   arrêté par le budget. Le harnais de l'étude D tournait aussi pendant le passage complet.
+
+### Refonte U, étape R4 : panne MOTIS = ancien planning gardé (03/12/2026)
+
+- Décision 8 (approuvée) : MOTIS indisponible (sonde `check` au début du calcul, ou première
+  recherche en échec, publication comprise) ⇒ aucun nouveau plan. `planner.plan` laisse passer
+  `RoutingUnavailableError` ; `replan` ne calcule ni ne publie rien (aucune version
+  enregistrée). Le worker (`replan_job`) émet la notification `routing_outage` existante, au
+  texte adapté (« ancien planning gardé jusqu'au retour du calcul d'itinéraire », une par
+  jour), enregistre l'erreur du job et laisse la demande non acquittée : nouvel essai après
+  `REPLAN_RETRY_AFTER` (15 min), mécanisme existant ; le plan publié ensuite clôt la
+  notification (`_publish_issues`). En conversation, `plan_now` (simulation comprise) répond
+  « routage indisponible (…) : ancien planning gardé… » ; `search_journey` répondait déjà
+  `error` (inchangé). Les profils de trajet ne remplacent plus jamais MOTIS en panne.
+- Supprimé : les statuts de trajet `stale`, `unconfirmed` et `unknown` (`TravelStatus` =
+  `routed` | `impossible`, propriété `feasible` retirée) ; le temps bloqué par prudence pour un
+  trajet indéterminé (le lieu inconnu garde le sien, `Outings.uncertain`) ; dans le
+  planificateur, `Tables.failure`, `down`, `unavailable` et `stored`, `_Day.stored`,
+  `_Network.undetermined` et le paramètre `activity` qui ne servait qu'à lui ; les points
+  `routing_unavailable` (par trajet) et `travel_clash` ; la notification groupée de
+  `_publish_issues` ; `unconfirmed_journeys` et `journeys_to_refresh` du résumé (et de
+  `get_summary`, `plan_now`) ; la raison « journeys to confirm » du worker ; le paramètre
+  `stale` de `journey_payload` et `leg_payload` ; les textes « Itinéraire précédent conservé,
+  non revalidé » et « Trajet non calculé » (backend et `calendar.py` de l'intégration HA) ;
+  l'attribut `unconfirmed_journeys` du capteur d'état du plan (HA) ; la famille `panne` du
+  banc de rejeu et son routage en panne ; l'aide de test `cache_profiles`. Un plan reste
+  `partial` quand un trajet est impossible (même règle, sans le compteur).
+- Migration 0023 : trajets publiés `stale` et `unconfirmed` → `routed` (ils portent leur
+  itinéraire), `unknown` → `impossible`. Écart avec la consigne, qui disait `routed` pour
+  tous : un trajet `unknown` n'a pas d'itinéraire, un `routed` sans itinéraire serait compté
+  comme lieu atteint (`last_planned_place`) et décrit « aucun trajet possible ». Le plan publié
+  suivant réécrit tous les trajets. Aucune contrainte n'énumérait les statuts de trajet
+  (`ck_plan_item_state` vérifie seulement qu'un placement n'en a pas) : aucune n'est ajoutée.
+  Descente : rien à faire, l'ancien code lit `routed` et `impossible` ; les anciens statuts ne
+  reviennent pas (listé dans `test_migration_data.py`).
+- Tests : `test_worker.py::test_a_motis_outage_keeps_the_published_plan_and_tries_again`
+  (plan et version inchangés, notification, demande gardée, attente puis nouvel essai,
+  notification close) ; `test_planner.py::test_an_outage_stops_the_calculation` (sonde en
+  échec, profils présents, sans recherche ; recherche en échec) ; migration (le trajet `stale`
+  de la fixture lu `routed`, test 0023 pour `unconfirmed` et `unknown`). Retirés : douze tests
+  du calcul en panne (planificateur, trajets, caractérisations, C6). Suite backend : 929
+  réussis, 28 ignorés (941 avant) ; intégration HA : 69.
+- Pas de banc (étape sans effet sur le modèle, décision du 03/12). Sonde ciblée aux points
+  d'entrée (`probe_outage.py`, base jetable) : plan de 7 lignes (3 trajets, 3 séances d'étude,
+  1 placement) ; panne par la sonde (sans puis avec 18 profils construits), puis par la
+  première recherche, au worker et par `plan_now` (et sa simulation) : `plan_item` et
+  `schedule_version` identiques, demande gardée, une notification, nouvel essai refusé avant
+  15 min ; MOTIS revenu, nouveau plan publié et notification close.
+- Conséquence acceptée : pendant une panne, aucun premier plan ni aucune modification n'est
+  publiée (le plan publié reste tel quel, même si les entrées ont changé) ; le contrôle de
+  départ et la construction des profils sont inchangés.
+- Bilan : application +159/−240 (migration 0023 comprise), tests +156/−294, banc +7/−26.
+  Mesures `metrics` (`R4-avant` 4cd79c3, `R4-apres` 7f1afb2, arbres propres) : SLOC 18 030 →
+  17 933, fonctions 754 → 752, CC moyenne 5,79 → 5,76, fonctions au-delà de 20 : 39 → 38,
+  complexité cognitive totale 3 828 → 3 798 ; contrats d'import inchangés (6 tenus).
 
 ## 13. Décisions techniques conservées
 

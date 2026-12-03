@@ -10,7 +10,7 @@ from tempo.transport.location import (
     LocatedEvent,
 )
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.transport.travel import TravelStatus
 from tests.test_travel import day_travel
 
@@ -29,15 +29,12 @@ def leg(start: datetime, end: datetime, mode: str = "BUS", realtime: bool = Fals
 
 
 class Scripted:
-    """Provider returning a fixed list (or raising) regardless of the query."""
+    """Provider returning a fixed list regardless of the query."""
 
-    def __init__(self, journeys: list[Journey] | None = None, fail: bool = False) -> None:
+    def __init__(self, journeys: list[Journey] | None = None) -> None:
         self.journeys = journeys or []
-        self.fail = fail
 
     def plan(self, request: PlanRequest) -> PlanPage:
-        if self.fail:
-            raise RoutingUnavailableError("down")
         return PlanPage(tuple(self.journeys))
 
 
@@ -78,14 +75,6 @@ def test_missing_return_journey_blocks_time_after_last_event() -> None:
     assert block.status is TravelStatus.IMPOSSIBLE
     assert block.start == at(22)
     assert block.end > at(22)
-
-
-def test_return_routing_outage_blocks_time_after_last_event() -> None:
-    events = [LocatedEvent(at(19), at(22), CAMPUS)]
-    plan = day_travel(events, Scripted(fail=True), end_place=HOME)
-    (block,) = plan.blocks
-    assert block.status is TravelStatus.UNKNOWN
-    assert block.start == at(22)
 
 
 # 7. first event without origin is reported ------------------------------------------------

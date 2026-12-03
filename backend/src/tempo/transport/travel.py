@@ -11,9 +11,9 @@ single implementation of a journey (``planner._Legs``):
   earliest arrival.
 - The first ``JOURNEY_ALTERNATIVES`` alternatives are kept on each block. Live delays and
   consultative notices are reported as ``warnings``.
-- A routing answer without a journey ⇒ IMPOSSIBLE (reported, gap blocked); routing
-  unavailable ⇒ UNKNOWN, the gap conservatively blocked up to the longest acceptable journey
-  (``max_journey``). No journey is ever fabricated.
+- A routing answer without a journey ⇒ IMPOSSIBLE (reported, gap blocked). No journey is
+  ever fabricated; routing unavailable stops the calculation (``planner.plan``: the published
+  plan is kept).
 - Each journey carries its anchor, its identity in the published plan: ``to:<ref>`` for the
   way to an event, else the anchor given by the caller (the way to the stop, or to a change of
   base, which has no event of its own).
@@ -53,17 +53,7 @@ class Issue:
 
 class TravelStatus(StrEnum):
     ROUTED = "routed"
-    STALE = "stale"
-    """Routing unavailable: the itinerary of the published plan is kept, not revalidated."""
-    UNCONFIRMED = "unconfirmed"
-    """Routing unavailable: the itinerary of the stored timetable (travel profile), not
-    confirmed in real time."""
     IMPOSSIBLE = "impossible"
-    UNKNOWN = "unknown"
-
-    @property
-    def feasible(self) -> bool:
-        return self in (TravelStatus.ROUTED, TravelStatus.STALE, TravelStatus.UNCONFIRMED)
 
 
 @dataclass(frozen=True, slots=True)

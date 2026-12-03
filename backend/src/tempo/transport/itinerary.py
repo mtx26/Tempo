@@ -520,12 +520,10 @@ TIMESTAMP_STATUS = {
 }
 
 
-def leg_payload(leg: Leg, *, operator_key: str, stale: bool = False) -> dict[str, Any]:
+def leg_payload(leg: Leg, *, operator_key: str) -> dict[str, Any]:
     """Common itinerary fields, preserving the two public names for the operator."""
 
     def time_status(reason: str | None) -> str:
-        if stale:
-            return "stale"
         return TIMESTAMP_STATUS.get(reason or "", "unknown" if leg.realtime else "scheduled")
 
     return {
@@ -544,7 +542,7 @@ def leg_payload(leg: Leg, *, operator_key: str, stale: bool = False) -> dict[str
         # entity publication timestamp. The relay filters by age before ingest.
         "realtime": False,
         "realtime_reported": leg.realtime,
-        "prediction_freshness": "stale" if stale else "unverified" if leg.realtime else "scheduled",
+        "prediction_freshness": "unverified" if leg.realtime else "scheduled",
         "cancelled": leg.cancelled,
         "scheduled_start": leg.scheduled_start.isoformat(),
         "scheduled_end": leg.scheduled_end.isoformat(),
@@ -581,7 +579,6 @@ def journey_payload(
     journey: Journey | None,
     *,
     operator_key: str,
-    stale: bool = False,
     planning_snapshot: bool = True,
     complete: bool = False,
 ) -> dict[str, Any]:
@@ -612,7 +609,7 @@ def journey_payload(
     return {
         "departure": journey.departure.isoformat(),
         "arrival": journey.arrival.isoformat(),
-        "legs": [leg_payload(leg, operator_key=operator_key, stale=stale) for leg in journey.legs],
+        "legs": [leg_payload(leg, operator_key=operator_key) for leg in journey.legs],
         "connections": connection_margins(journey),
         "warnings": list(journey_notes(journey, planning_snapshot=planning_snapshot).specific),
     }
@@ -717,14 +714,8 @@ def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
     """Shared passenger information for iCal and Home Assistant."""
     legs = item.get("legs") or []
     if not legs:
-        return (
-            "Aucun trajet possible à temps."
-            if item.get("status") == "impossible"
-            else "Trajet non calculé."
-        )
+        return "Aucun trajet possible à temps."
     lines = []
-    if item.get("status") == "stale":
-        lines.append("Itinéraire précédent conservé, non revalidé (routage indisponible).")
     if item.get("refresh_status") == "unavailable":
         lines.append("Actualisation indisponible.")
     elif item.get("refresh_status") == "disrupted":
