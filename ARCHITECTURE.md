@@ -4347,6 +4347,16 @@ Revue indépendante de D2 (acceptée avec réserves), retouches faites après D3
 - Mineurs : tests d'API sur `session_preferences`, `scripts/live_scenario.py` lit
   `activity_id`, §13 cite `list_activities` ; HA : le calendrier affiche l'état de tout élément
   qui en a un (libellés « Tâche » et « fait en partie »).
+- Tests ajoutés (`test_review_d2`) : liste, reste du résumé et suppression du lieu d'un
+  objectif, séances d'une activité d'un seul bloc (manquée et nouvelle), mise à jour avec
+  `completed` et découpage, annulation d'une série, départage du travail daté ; migration
+  0027 : objectif à date cible dépassée et objectif créé après la montée. Suite backend :
+  1072 réussis, 28 ignorés ; HA : 70 réussis.
+- Banc réduit après les retouches (502cdf3, mêmes paramètres, `~/tempo-bench/out/D3fix.*`) :
+  27 publiés, 0 invalide, 0 sans solution, tout placé 26/27, minutes non planifiées moyennes
+  4,4 (D2rev : 7,2), temps CP-SAT moyen 17,7 s (18,9 s), 634 s au total ; objectifs
+  différents de D2rev sur 16 des 27 instances (bruit de la recherche parallèle, comme
+  ci-dessous).
 
 ### Refonte U, étape D3 : les cours iCal sont des activités (03/12/2026)
 
