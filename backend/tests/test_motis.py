@@ -126,12 +126,12 @@ def test_a_native_search_reports_how_far_it_went(
 
 
 @pytest.mark.parametrize("cursor", ["EARLIER|1796144400", "LATER|soon"])
-def test_a_malformed_native_cursor_is_a_routing_error(cursor: str) -> None:
+def test_a_malformed_native_cursor_refuses_the_request(cursor: str) -> None:
     answer = {**AVAILABLE, "nextPageCursor": cursor}
     motis = client(lambda _: httpx2.Response(200, json=answer))
     native = PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, window=timedelta(hours=24), first=4)
-    with pytest.raises(RoutingUnavailableError, match="malformed"):
-        motis.plan(native)
+    page = motis.plan(native)
+    assert page.journeys == () and "malformed" in (page.refused or "")
 
 
 def test_access_point_stops_are_sent_as_offsets_without_duration() -> None:
@@ -163,8 +163,9 @@ def test_unknown_access_stop_is_reported_like_an_unknown_stop() -> None:
         return httpx2.Response(404, json={"error": 'unknown feed id "nofeed"'})
 
     station = Coordinates(50.7, 4.6, "nofeed_X")
-    with pytest.raises(RoutingUnavailableError, match="arrêt MOTIS introuvable"):
-        client(handler).plan(PlanRequest(station, DESTINATION, ARRIVE_BY, origin_access=True))
+    page = client(handler).plan(PlanRequest(station, DESTINATION, ARRIVE_BY, origin_access=True))
+    assert page.journeys == ()
+    assert page.refused == "arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt"
 
 
 def test_reported_platform_change_and_missing_arrival_track() -> None:
@@ -198,20 +199,29 @@ def test_direct_walking_route_is_kept_as_a_valid_option() -> None:
     assert walk.uses_realtime is False
 
 
-def test_cancelled_leg_in_a_realtime_plan_is_a_routing_error() -> None:
-    with pytest.raises(RoutingUnavailableError, match="cancelled leg"):
-        client(lambda _: httpx2.Response(200, json=FIXTURE)).plan(
-            PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
-        )
+def test_cancelled_leg_in_a_realtime_plan_refuses_the_request() -> None:
+    page = client(lambda _: httpx2.Response(200, json=FIXTURE)).plan(
+        PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    )
+    assert page.journeys == () and "cancelled leg" in (page.refused or "")
 
 
-@pytest.mark.parametrize("status", [400, 404, 500, 503])
-def test_http_errors_raise_routing_unavailable(status: int) -> None:
+@pytest.mark.parametrize("status", [500, 503])
+def test_server_errors_raise_routing_unavailable(status: int) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(status, json={"error": "boom"})
 
     with pytest.raises(RoutingUnavailableError):
         client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+
+
+@pytest.mark.parametrize("status", [400, 404])
+def test_a_client_error_refuses_only_that_request(status: int) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status, json={"error": "boom"})
+
+    page = client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    assert page.journeys == () and page.refused == f"MOTIS returned HTTP {status}: boom"
 
 
 def test_timeout_raises_routing_unavailable() -> None:
@@ -226,12 +236,12 @@ def test_timeout_raises_routing_unavailable() -> None:
     "body",
     [b"not json", b'{"itineraries": "nope"}', b'{"itineraries": [{"legs": []}]}'],
 )
-def test_malformed_response_raises_instead_of_partial_data(body: bytes) -> None:
+def test_a_malformed_response_refuses_the_request_without_partial_data(body: bytes) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, content=body)
 
-    with pytest.raises(RoutingUnavailableError):
-        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    page = client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    assert page.journeys == () and "malformed" in (page.refused or "")
 
 
 def test_naive_query_time_is_rejected() -> None:
@@ -268,14 +278,14 @@ def test_recorded_real_response_parses_into_consistent_journeys() -> None:
     assert all(not leg.realtime for leg in stib_legs)  # STIB publishes no realtime feed
 
 
-def test_server_error_message_is_kept_in_the_exception() -> None:
+def test_server_error_message_is_kept_as_the_cause() -> None:
     message = "query time 2027-01-22 09:56 is outside of loaded timetable window"
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(400, json={"error": message})
 
-    with pytest.raises(RoutingUnavailableError, match="outside of loaded timetable window"):
-        client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    page = client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    assert page.refused == f"MOTIS returned HTTP 400: {message}"
 
 
 def test_max_travel_is_sent_as_motis_max_travel_time() -> None:

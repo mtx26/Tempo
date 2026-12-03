@@ -6,8 +6,9 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    the stored travel profile (``PlanningInput.profiles``), else one direct search of that day
    (realtime, through the access points); from the phone position, one direct search up to
    the departure look-ahead. Each is read or searched once. MOTIS unavailable (its probe at
-   the start, or a failed search): ``RoutingUnavailableError``, no plan (the published plan
-   stays, ``planning.service.replan``).
+   the start, or a search without answer): ``RoutingUnavailableError``, no plan (the published
+   plan stays, ``planning.service.replan``). A request MOTIS refuses (``Answer.refused``) has
+   no journey: impossible, its cause in the issue (``Tables.issue``).
 2. One implementation of a journey (``_Legs``): the routing's choice read in the tables, the
    latest departure arriving ``buffer`` before an event, the earliest arrival at a stop, always
    on time (official times). The fixed chain (``engine.route_outings`` on the commitments)
@@ -275,7 +276,7 @@ class Tables:
 
     def day(self, origin: Place, destination: Place, day: date) -> _Day:
         """The journeys of ``day``: its profile, else one search (``RoutingUnavailableError``
-        when it fails)."""
+        when MOTIS is unavailable)."""
         key = (origin.id, destination.id, day)
         if key in self.days:
             return self.days[key]
@@ -337,6 +338,21 @@ class Tables:
             tables = self._tables(origin, destination, after, until)
             self.found[key] = _best(t.earliest(after, until) for t in tables)
         return self.found[key]
+
+    def issue(self, code: str, label: str, origin: Place, destination: Place, what: str) -> Issue:
+        """An impossible journey of this pair, with why the routing refused one of its
+        searches if it did (``Answer.refused``: no journey, not an outage)."""
+        refused = next(
+            (
+                a.refused
+                for (o, d, _), day in self.days.items()
+                if (o, d) == (origin.id, destination.id)
+                for a in day.profile.answers
+                if a.refused
+            ),
+            None,
+        )
+        return Issue(code, label, f"{what} {label}" + ("" if refused is None else f" ({refused})"))
 
     def trips(
         self,
@@ -520,21 +536,16 @@ class _Legs:
                 worst = target.start - buffer - max_journey
                 lowest = worst if not_before is None else max(not_before - early, worst, key=utc)
                 latest = target.start - buffer + target.tolerance
-                found = (
-                    class_trip(
-                        origin,
-                        target.place,
-                        depart_after=lowest,
-                        arrive_before=latest,
-                        occupied_window=Interval(lowest, latest),
-                        official_end=None if before is None else before.end,
-                        official_start=target.start,
-                        buffer=buffer,
-                        avoid=avoid,
-                        preferences=preferences,
-                    )
-                    if utc(lowest) < utc(latest)
-                    else None
+                found = class_trip(
+                    origin,
+                    target.place,
+                    depart_after=lowest,
+                    arrive_before=latest,
+                    official_end=None if before is None else before.end,
+                    official_start=target.start,
+                    buffer=buffer,
+                    avoid=avoid,
+                    preferences=preferences,
                 )
                 # No earlier than the model's departure, or the tolerance of ``before`` when
                 # the model leaves it at its end.
@@ -553,7 +564,13 @@ class _Legs:
             plan.blocks.append(block)
             if block.status is TravelStatus.IMPOSSIBLE:
                 plan.issues.append(
-                    Issue("impossible_connection", label, f"impossible connection {label}")
+                    self.tables.issue(
+                        "impossible_connection",
+                        label,
+                        origin,
+                        target.place,
+                        "impossible connection",
+                    )
                 )
 
         first = ordered[0]
@@ -576,21 +593,16 @@ class _Legs:
         if self.chosen is not None:
             # With the tolerance: leaving ``last`` that early, arriving no later than the model.
             lowest = utc(last.end - last.tolerance)
-            found = (
-                class_trip(
-                    last.place,
-                    end_place,
-                    depart_after=lowest,
-                    arrive_before=until,
-                    occupied_window=Interval(lowest, until),
-                    official_end=utc(last.end),
-                    official_start=None,
-                    buffer=buffer,
-                    avoid=avoid,
-                    preferences=preferences,
-                )
-                if lowest < utc(until)
-                else None
+            found = class_trip(
+                last.place,
+                end_place,
+                depart_after=lowest,
+                arrive_before=until,
+                official_end=utc(last.end),
+                official_start=None,
+                buffer=buffer,
+                avoid=avoid,
+                preferences=preferences,
             )
             block = self._publish(
                 plan,
@@ -603,7 +615,11 @@ class _Legs:
             )
         routed = block.status is TravelStatus.ROUTED
         if not routed:
-            plan.issues.append(Issue("no_return", label, f"no return journey found {label}"))
+            plan.issues.append(
+                self.tables.issue(
+                    "no_return", label, last.place, end_place, "no return journey found"
+                )
+            )
         if utc(block.end) > utc(block.start) or routed:
             plan.blocks.append(block)
         return plan
@@ -905,15 +921,6 @@ def _gap_ways(nodes: list[_Node], outings: Outings) -> list[Passage]:
     return [Passage.of(legs(gap)) for gap in range(len(refs))]
 
 
-def _probe(routing: Routing) -> None:
-    """The routing service's own probe (``check``), when it has one:
-    ``RoutingUnavailableError`` when it is unavailable."""
-    inner = routing.inner if isinstance(routing, AccessRouting) else routing
-    check = getattr(inner, "check", None)
-    if callable(check):
-        check()
-
-
 @dataclass(slots=True)
 class _Circuit:
     """The fixed chain of one calculation and its circuit."""
@@ -962,7 +969,10 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     ``RoutingUnavailableError``."""
     began = clock.perf_counter()
     tz, now = data.timezone, utc(data.now)
-    _probe(routing)
+    # The routing service's own probe, when it has one: ``RoutingUnavailableError``.
+    check = getattr(routing.inner if isinstance(routing, AccessRouting) else routing, "check", None)
+    if callable(check):
+        check()
     tables = Tables(data, routing)
     legs = _Legs(data, tables)
     fixed = _current(data)

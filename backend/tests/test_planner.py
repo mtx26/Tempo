@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import httpx2
 import pytest
 
 from tempo.planning import engine, planner
@@ -34,6 +35,7 @@ from tempo.transport.itinerary import (
     search,
 )
 from tempo.transport.location import DeclaredStay
+from tempo.transport.motis import MotisClient
 from tempo.transport.places import Place
 from tempo.transport.routing import (
     Journey,
@@ -210,6 +212,37 @@ def test_an_outage_stops_the_calculation() -> None:
     assert down.calls == []
     with pytest.raises(RoutingUnavailableError):
         plan(week(), Failing(CLUB))
+
+
+def motis(status: int) -> MotisClient:
+    """The real MOTIS client: its probe answers, every journey request gets ``status``."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx2.Response(200)
+        return httpx2.Response(status, json={"error": "outside of loaded timetable window"})
+
+    return MotisClient(
+        "http://routing", http_client=httpx2.Client(transport=httpx2.MockTransport(handler))
+    )
+
+
+def test_a_request_motis_refuses_is_an_impossible_journey_not_an_outage() -> None:
+    """Review of R4: HTTP 4xx (or a malformed answer) refuses that request only: the journey is
+    impossible with its cause, the plan is published (partial), never invalid."""
+    outcome = plan(data(commitments=[lecture(8, 10, 12)]), motis(400))
+    (trip,) = outcome.travel
+    assert trip.status is TravelStatus.IMPOSSIBLE
+    (issue,) = outcome.issues
+    assert issue.code == "impossible_connection"
+    assert issue.text.endswith("(MOTIS returned HTTP 400: outside of loaded timetable window)")
+    assert outcome.status is OutcomeStatus.PARTIAL and outcome.violations == []
+
+
+def test_a_server_error_of_motis_is_an_outage() -> None:
+    """Review of R4: HTTP 5xx is an outage, as a failed probe or connection: no plan at all."""
+    with pytest.raises(RoutingUnavailableError, match="HTTP 503"):
+        plan(data(commitments=[lecture(8, 10, 12)]), motis(503))
 
 
 def test_a_long_journey_keeps_the_departure_the_model_reserved() -> None:

@@ -1,6 +1,7 @@
 """Routing abstraction: journeys, legs and the provider protocol.
 
-Providers must raise ``RoutingUnavailableError`` rather than return partial or invented journeys.
+Providers must raise ``RoutingUnavailableError`` when the service is unavailable rather than return
+partial or invented journeys; a request they refuse is an empty ``PlanPage`` with its cause.
 """
 
 from dataclasses import dataclass
@@ -12,7 +13,8 @@ from tempo.transport.places import Coordinates
 
 
 class RoutingUnavailableError(RuntimeError):
-    """No trustworthy routing answer (service down, timeout, malformed response...)."""
+    """The routing service is unavailable (failed probe, connection error, timeout, HTTP 5xx):
+    an outage. A request it refuses is not one (``PlanPage.refused``)."""
 
 
 STREET_MODES = frozenset(
@@ -182,6 +184,9 @@ class PlanPage:
     reached: datetime | None = None
     """For ``PlanRequest.first``: how far the search went from ``time`` in the request direction
     (MOTIS reports it in its page cursor). None: the whole window was searched."""
+    refused: str | None = None
+    """Why the service refused this request or garbled its answer (HTTP 4xx, malformed body):
+    no journey for this request only, never an outage."""
 
     @property
     def journeys(self) -> tuple[Journey, ...]:

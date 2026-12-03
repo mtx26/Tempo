@@ -945,7 +945,9 @@ critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`ma
 Les bornes sont vérifiées aux deux extrémités. Un trajet direct conserve sa durée MOTIS et
 peut être placé à l'heure compatible avec l'objectif. Le statut `ok` donne le meilleur trajet
 et ses alternatives. Le statut `no_candidate` signale une réponse de MOTIS sans trajet utile
-dans la plage. Une requête en échec donne `error` (routage indisponible). Le statut
+dans la plage, avec la cause quand MOTIS a refusé la requête (HTTP 4xx, réponse mal formée).
+Le service indisponible (connexion, délai, HTTP 5xx) donne `error` (routage indisponible). Le
+statut
 `unavailable` indique que le moteur est absent. Les statuts `place_unknown` et
 `origin_unknown` signalent une donnée manquante.
 Toute sélection d'itinéraire passe par `itinerary.find_trips` (MOTIS calcule, Tempo choisit
@@ -1101,8 +1103,10 @@ fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son
 compétitions, activités fixes, verrouillées et en cours) → chaîne des trajets lus dans les
 tables → un seul modèle (`scheduler/solver.py`) pour l'étude, toutes les activités flexibles et
 leurs trajets → validateur indépendant (`scheduler/validate.py`) sur le plan final. MOTIS
-indisponible (sa sonde au début du calcul, ou une recherche en échec) : aucun plan n'est
-calculé, le plan publié reste tel quel (« Pannes » plus bas). Les tables lisent les profils de
+indisponible (sa sonde au début du calcul, ou une recherche sans réponse : connexion, délai,
+HTTP 5xx) : aucun plan n'est calculé, le plan publié reste tel quel (« Pannes » plus bas). Une
+requête que MOTIS refuse (HTTP 4xx, réponse mal formée) n'est pas une panne : aucun trajet pour
+elle, le trajet est impossible avec cette cause et le plan est publié. Les tables lisent les profils de
 trajet (§7, `TravelProfile.trips`). Domaine
 d'une lecture de profil :
 - `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
@@ -1260,9 +1264,11 @@ avec du travail restant (séance de tâche comprise) est signalée (`deadline_pa
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
 cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence
 (base inconnue) ;
-panne MOTIS (sonde au début du calcul, ou première recherche en échec) ⇒ aucun nouveau plan :
-le plan publié reste inchangé (aucune version enregistrée, demande de recalcul non acquittée),
-la notification `routing_outage` l'annonce (« ancien planning gardé jusqu'au retour du calcul
+panne MOTIS (sonde au début du calcul, ou première recherche sans réponse : connexion, délai,
+HTTP 5xx) ⇒ aucun nouveau plan : rien du calcul interrompu n'est gardé (séances manquées
+comprises, retrouvées au calcul suivant), le plan publié reste inchangé (aucune version
+enregistrée, demande de recalcul non acquittée), la notification `routing_outage` l'annonce
+avec sa cause (« indisponible (cause) : ancien planning gardé jusqu'au retour du calcul
 d'itinéraire », une par jour, résolue au prochain plan publié) et le worker réessaie après
 `REPLAN_RETRY_AFTER` (15 min) ; en conversation, `plan_now` répond que le routage est
 indisponible et que l'ancien planning est gardé ; solveur sans réponse ou violation ⇒ l'ancien
@@ -1317,9 +1323,12 @@ seul planificateur depuis l'étape 6e) :
   refuse est `invalid`, rien n'est publié et le plan publié reste (notification
   `plan_rejected`, mécanisme commun à toute violation ; plus de seconde résolution ni de
   retrait des activités en faute depuis l'étape R5).
-- Panne MOTIS (sonde `check` du service de routage au début du calcul, ou recherche en
-  échec, publication comprise) : `RoutingUnavailableError`, le calcul s'arrête sans résultat ;
-  aucun trajet n'est lu d'un profil à la place de MOTIS.
+- Panne MOTIS (sonde `check` du service de routage au début du calcul, ou recherche sans
+  réponse, publication comprise) : `RoutingUnavailableError`, le calcul s'arrête sans
+  résultat ; aucun trajet n'est lu d'un profil à la place de MOTIS. Une seule classification,
+  dans `MotisClient.plan` : connexion, délai et HTTP 5xx sont une panne ; HTTP 4xx et réponse
+  mal formée refusent la seule requête (`PlanPage.refused`, porté par `Answer.refused`, profils
+  compris) : trajet impossible, cause ajoutée au texte de `impossible_connection` ou `no_return`.
 
 **Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
 20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
@@ -1491,8 +1500,9 @@ flowchart TD
   commence au plus une recherche et une pause plus tard, et la construction s'y poursuit.
   Chaque profil est validé seul et MOTIS est interrogé hors transaction. Un lieu supprimé
   pendant le tour (clé étrangère violée, seule erreur d'intégrité interceptée) fait seulement
-  abandonner sa paire pour le tour. Une recherche en échec écarte sa
-  paire pour le tour, les autres continuent. Le job est alors en erreur
+  abandonner sa paire pour le tour. Une recherche sans réponse (panne) écarte sa
+  paire pour le tour, les autres continuent ; une requête refusée (HTTP 4xx, réponse mal
+  formée) est gardée dans le profil comme réponse vide avec sa cause. Le job est alors en erreur
   (`RoutingUnavailableError`, sans nom de lieu) et le tour suivant attend
   `REPLAN_RETRY_AFTER`, compté depuis l'heure du tour, comme une replanification automatique.
   Une panne ne supprime rien.
@@ -3653,9 +3663,13 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   publiée (le plan publié reste tel quel, même si les entrées ont changé) ; le contrôle de
   départ et la construction des profils sont inchangés.
 - Bilan : application +159/−240 (migration 0023 comprise), tests +156/−294, banc +7/−26.
-  Mesures `metrics` (`R4-avant` 4cd79c3, `R4-apres` 7f1afb2, arbres propres) : SLOC 18 030 →
-  17 933, fonctions 754 → 752, CC moyenne 5,79 → 5,76, fonctions au-delà de 20 : 39 → 38,
-  complexité cognitive totale 3 828 → 3 798 ; contrats d'import inchangés (6 tenus).
+  Mesures `metrics` (`R4-avant` 4cd79c3 ; `R4-apres` sur l'arbre de a85e952, même code
+  applicatif, mesuré sur un commit intermédiaire réécrit ensuite ; arbres propres) : SLOC
+  18 030 → 17 933, fonctions 754 → 752, CC moyenne 5,79 → 5,76, fonctions au-delà de 20 :
+  39 → 38, complexité cognitive totale 3 828 → 3 798 ; contrats d'import inchangés (6 tenus).
+  Après les retouches de R3 (9e6b1a5), mesurées par le relecteur par rapport à `R4-avant` :
+  SLOC 18 030 → 17 933, fonctions 754 → 751, complexité cognitive 3 828 → 3 804, 6 contrats
+  tenus.
 
 ### Refonte U, étape R3 : retouches de la revue (03/12/2026)
 
@@ -3733,6 +3747,38 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   ces chiffres) : SLOC 17 933 → 17 769, fonctions 751 → 748, CC moyenne 5,76 → 5,71, CC
   maximale 60 → 57 (`build_input`), fonctions au-delà de 20 : 39 → 37, complexité cognitive
   totale 3 804 → 3 745 ; contrats d'import inchangés (6 tenus).
+
+### Refonte U, étape R4 : retouches de la revue (03/12/2026)
+
+- Décision de l'agent principal : une erreur propre à UNE requête n'est pas une panne. Une
+  seule classification, dans `MotisClient.plan` : connexion, délai et HTTP 5xx restent une
+  panne (`RoutingUnavailableError`, ancien planning gardé), comme la sonde en échec ; HTTP 4xx
+  (dont 400 « hors de la fenêtre horaire chargée » et 404 « arrêt introuvable ») et réponse
+  mal formée (corps illisible, curseur natif invalide, étape annulée dans un plan temps réel)
+  donnent une page vide avec sa cause (`PlanPage.refused`), portée par `Answer.refused`
+  (profils de trajet compris, clé `refused` du JSON, absente des anciens profils) et
+  `TripResult.refused`. Le trajet est alors impossible par le chemin existant : la cause est
+  ajoutée au texte de `impossible_connection` ou `no_return` (`Tables.issue`, identité du point
+  inchangée), le plan est publié, jamais invalide. `search_journey` répond `no_candidate` avec
+  la cause, l'avis de départ la donne comme raison. Avant, une seule de ces erreurs, sur
+  n'importe quel trajet de l'horizon, figeait tout le planning alors que la sonde répondait.
+- La notification de panne du worker donne sa cause (« … indisponible (cause) : ancien
+  planning gardé… »), comme `plan_now`.
+- m1 : `replan_job` calcule dans un point de sauvegarde annulé si le calcul s'arrête (panne,
+  planification non configurée), comme `plan_now` : une séance passée pendant une panne n'est
+  plus marquée `missed` avec un message « son temps est replanifié » faux, ni perdue du
+  compteur ; le plan suivant la trouve, la notifie et la compte.
+- m2 : `travel.class_trip` reçoit les deux bornes et rend None quand elles sont vides (plus de
+  paramètre `occupied_window`, déduit des bornes) : `_Legs.__call__` l'appelle une fois dans
+  chaque sens sans condition (complexité cognitive 53 → 47) ; fenêtre passée à `_publish`,
+  filtre `avoid` et alternatives inchangés. La sonde (`planner._probe`) est intégrée à `plan`.
+- m3 : mesures de R4 précisées (arbre de a85e952) et mesures après les retouches de R3.
+- Tests : planificateur avec le vrai client MOTIS sur un transport simulé (HTTP 400 : trajet
+  impossible avec sa cause, plan `partial` publié ; HTTP 503 : panne) ; client MOTIS (4xx,
+  réponse mal formée, curseur invalide, étape annulée : page refusée avec sa cause ; 5xx et
+  délai : panne) ; worker (séance passée pendant une panne gardée `planned` sans notification,
+  puis `missed`, notifiée une fois et comptée par le plan suivant ; cause dans la notification).
+  Suite backend : 929 réussis, 28 ignorés (926 après R5).
 
 ## 13. Décisions techniques conservées
 

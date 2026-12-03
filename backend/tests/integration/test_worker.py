@@ -484,6 +484,48 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
         assert notice.resolved_at is not None
 
 
+def test_a_session_missed_during_an_outage_is_counted_by_the_next_plan(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Review of R4 (m1): a calculation stopped by an outage keeps nothing, as ``plan_now``: a
+    study session over by then stays planned, without notice; the next plan finds it missed,
+    notifies it once and counts it."""
+    from tempo.db.models import StudyTaskRow
+
+    configure(sessions)
+    with sessions() as s:
+        task = StudyTaskRow(subject="maths", effort_minutes=600)
+        s.add(task)
+        s.flush()
+        past = PlanItemRow(
+            kind="study",
+            task_id=task.id,
+            start_at=NOW + timedelta(hours=1),
+            end_at=NOW + timedelta(hours=2),
+            state="planned",
+        )
+        s.add(past)
+        request_replan(s, NOW)
+        s.commit()
+        past_id = past.id
+    down = NOW + timedelta(hours=3)
+    assert replan_job(sessions, FakeRouting(fail=True), down, TZ) == "requested"
+    with sessions() as s:
+        row = s.get(PlanItemRow, past_id)
+        assert row is not None and row.state == "planned"
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
+        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
+        assert "indisponible (MOTIS down)" in notice.message
+    assert replan_job(sessions, FakeRouting(), down + REPLAN_RETRY_AFTER, TZ) == "requested"
+    with sessions() as s:
+        row = s.get(PlanItemRow, past_id)
+        assert row is not None and row.state == "missed"
+        notes = [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
+        assert len(notes) == 1
+        version = active_version(s)
+        assert version is not None and version.summary["missed_blocks"] == 1
+
+
 @pytest.mark.parametrize("from_assistant", [False, True])
 @pytest.mark.parametrize("writer_commits_before_publication", [False, True])
 def test_replan_preserves_another_transactions_new_revision(

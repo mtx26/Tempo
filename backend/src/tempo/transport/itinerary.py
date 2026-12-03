@@ -1,6 +1,6 @@
 """Search MOTIS without paging and select journeys under Tempo's time bounds."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from enum import StrEnum
@@ -199,6 +199,8 @@ RANKING: dict[Objective, Callable[[Journey], Any]] = {
 class TripResult:
     journeys: list[Journey] = field(default_factory=list)
     """Acceptable journeys, best first."""
+    refused: str | None = None
+    """Why the service refused one of its requests (``Answer.refused``), if it did."""
 
     @property
     def best(self) -> Journey | None:
@@ -246,6 +248,8 @@ class Answer:
     """Undated routes without transit, placed within the bounds when chosen."""
     max_travel: timedelta | None = None
     """Door-to-door limit Tempo checks itself (personal access legs were added), else None."""
+    refused: str | None = None
+    """Why the service refused the request (``PlanPage.refused``): no journey, not an outage."""
 
     def acceptable(
         self,
@@ -350,6 +354,7 @@ def _search(
             tuple(AccessRouting.door_to_door(j, start, end) for j in page.itineraries),
             tuple(AccessRouting.door_to_door(j, start, end) for j in page.direct),
             max_travel if out or back else None,
+            page.refused,
         )
 
     page = provider.plan(request)
@@ -418,7 +423,7 @@ def search(
 
 
 def _choose(
-    answers: Iterable[Answer],
+    answers: Sequence[Answer],
     query: TripQuery,
     rank: Callable[[Journey], Any] | None,
     within: Bounds | None = None,
@@ -427,7 +432,8 @@ def _choose(
     # The access regimes partition the actual departure and arrival times, and one MOTIS
     # answer is a Pareto set: no journey is found twice.
     journeys = [j for answer in answers for j in answer.acceptable(query, ordering, within)]
-    return TripResult(sorted(journeys, key=ordering))
+    refused = next((a.refused for a in answers if a.refused), None)
+    return TripResult(sorted(journeys, key=ordering), refused)
 
 
 def find_trips(
@@ -696,6 +702,7 @@ def answer_payload(answer: Answer) -> dict[str, Any]:
         else int(answer.max_travel.total_seconds()),
         "itineraries": journeys(answer.itineraries),
         "direct": journeys(answer.direct),
+        "refused": answer.refused,
     }
 
 
@@ -707,6 +714,7 @@ def answer_from_payload(raw: dict[str, Any]) -> Answer:
         tuple(journey_from_payload(j) for j in raw["itineraries"]),
         tuple(journey_from_payload(j) for j in raw["direct"]),
         None if seconds is None else timedelta(seconds=seconds),
+        raw.get("refused"),
     )
 
 

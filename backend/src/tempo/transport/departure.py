@@ -122,7 +122,9 @@ def check_departure(
 
     earliest = fallback.best
     if earliest is None:
-        return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")
+        return DepartureAdvice(
+            DepartureStatus.IMPOSSIBLE, reason=fallback.refused or "no journey found from here"
+        )
     arrival = utc(earliest.arrival)
     if arrival <= start:
         return DepartureAdvice(

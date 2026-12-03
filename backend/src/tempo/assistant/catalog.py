@@ -2970,6 +2970,8 @@ def _search(
             if constrained
             else "aucun itinéraire entre ces points dans la plage demandée"
         )
+        if found.refused is not None:
+            reason = f"{reason} (requête refusée : {found.refused})"
         return {"status": "no_candidate", "detail": reason}
     return {
         "status": "ok",

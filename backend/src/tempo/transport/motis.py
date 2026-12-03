@@ -1,8 +1,10 @@
 """HTTP client for a private MOTIS instance (``POST /api/v6/plan``).
 
 Built from the MOTIS OpenAPI contract read on 2026-11-23 (ARCHITECTURE.md §3) and verified
-against a REAL MOTIS v2.11.4 (Brussels and nationwide data, recorded fixtures, live tests). Any
-transport or format problem raises ``RoutingUnavailableError`` — never partial data.
+against a REAL MOTIS v2.11.4 (Brussels and nationwide data, recorded fixtures, live tests). The
+service unavailable (connection, timeout, HTTP 5xx, failed probe) raises
+``RoutingUnavailableError``; a journey request it refuses (HTTP 4xx, malformed answer) is an
+empty page with its cause (``PlanPage.refused``) — never partial data.
 """
 
 import hashlib
@@ -293,12 +295,19 @@ class MotisClient:
                 params["maxDirectTime"] = str(min(seconds, int(direct_limit)))
             elif seconds < MOTIS_DIRECT_SECONDS:
                 params["maxDirectTime"] = str(seconds)
+        # The one classification of a failure: the service unavailable (connection, timeout,
+        # 5xx: ``RoutingUnavailableError``, an outage) or this request refused (4xx, malformed
+        # answer: no journey for it, ``PlanPage.refused``).
         response = self._call(PLAN_PATH, params, offsets)
-        if response.status_code == 404 and (request.origin.stop_id or request.destination.stop_id):
-            raise RoutingUnavailableError("arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt")
-        if response.status_code != 200:
+        if response.status_code >= 500:
             raise RoutingUnavailableError(
                 f"MOTIS returned HTTP {response.status_code}: {_error_text(response)}"
+            )
+        if response.status_code == 404 and (request.origin.stop_id or request.destination.stop_id):
+            return PlanPage(refused="arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt")
+        if response.status_code != 200:
+            return PlanPage(
+                refused=f"MOTIS returned HTTP {response.status_code}: {_error_text(response)}"
             )
         try:
             body = response.json()
@@ -312,7 +321,7 @@ class MotisClient:
             if any(leg.cancelled for j in page.journeys for leg in j.legs):
                 raise ValueError("cancelled leg in a REALTIME plan")
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
-            raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
+            return PlanPage(refused=f"malformed MOTIS response: {exc}")
         return page
 
     def check(self) -> None:

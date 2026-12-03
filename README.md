@@ -168,8 +168,10 @@ MSYS_NO_PATHCONV=1 docker run -d --name tempo-motis-brussels --memory 4g \
 
 Les données expirent (le GTFS STIB du 23/11/2026 est valable jusqu'au 20/12/2026) : relancer
 `gtfs_update` (le même outil que la mise à jour nocturne de production : ETag, validation,
-remplacement atomique) puis l'import ; hors fenêtre, MOTIS répond 400 et Tempo signale « routage
-indisponible ». Pour le national, `config/belgium.yml` lit le temps réel via le relais
+remplacement atomique) puis l'import ; hors fenêtre, MOTIS répond 400 : les trajets concernés
+sont impossibles, avec cette cause, et le plan est publié (une erreur propre à une requête, 4xx ou
+réponse mal formée, n'est pas une panne ; seuls la sonde, une connexion ou un délai en échec et
+une réponse 5xx arrêtent le calcul et gardent l'ancien planning). Pour le national, `config/belgium.yml` lit le temps réel via le relais
 (`python -m tempo.transport.rt_relay`, port 8090, à ne jamais publier : il consomme le quota du
 portail).
 

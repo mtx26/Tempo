@@ -356,7 +356,10 @@ def replan_job(
             record_replan_attempt(attempt, now, request)
         error = None
         try:
-            version = replan(session, routing, now, tz, reason=reason)
+            # Nothing of a calculation that stops is kept (missed sessions included): they are
+            # found again by the next one, as with ``plan_now``.
+            with session.begin_nested():
+                version = replan(session, routing, now, tz, reason=reason)
             if version.state != "active":
                 error = f"PlanRejected: {version.solver_status}"
         except RoutingUnavailableError as exc:
@@ -366,8 +369,9 @@ def replan_job(
                 session,
                 "routing_outage",
                 "Routage indisponible",
-                "Le calcul d'itinéraire est indisponible : ancien planning gardé jusqu'au retour "
-                f"du calcul d'itinéraire. Nouvel essai automatique toutes les {retry} min.",
+                f"Le calcul d'itinéraire est indisponible ({exc}) : ancien planning gardé "
+                "jusqu'au retour du calcul d'itinéraire. Nouvel essai automatique toutes les "
+                f"{retry} min.",
                 f"routing_outage:{now.astimezone(tz).date().isoformat()}",
             )
         except PlanningNotConfiguredError as exc:

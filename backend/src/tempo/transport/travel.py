@@ -91,20 +91,22 @@ def class_trip(
     origin: Place,
     destination: Place,
     *,
-    depart_after: datetime | None,
+    depart_after: datetime,
     arrive_before: datetime,
-    occupied_window: Interval,
     official_end: datetime | None,
     official_start: datetime | None,
     buffer: timedelta,
     avoid: tuple[Interval, ...] = (),
     preferences: TransportPreferences | None = None,
-) -> tuple[TripQuery, Callable[[Journey], Any] | None]:
-    """The search of one leg and how its journeys rank: the tolerance used at the commitments
-    it leaves (``official_end``) or reaches (``official_start``) when their lateness is
-    tolerated (a tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of travel and
-    waiting), the time to avoid (``avoid``) and the transport preferences. None: the plain
-    order of the objective."""
+) -> tuple[TripQuery, Callable[[Journey], Any] | None] | None:
+    """The search of one leg between two bounds and how its journeys rank: the tolerance used
+    at the commitments it leaves (``official_end``) or reaches (``official_start``) when their
+    lateness is tolerated (a tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of travel
+    and waiting), the time to avoid (``avoid``) and the transport preferences; the ranking None:
+    the plain order of the objective. None: the bounds are empty."""
+    if utc(depart_after) >= utc(arrive_before):
+        return None
+    occupied_window = Interval(depart_after, arrive_before)
     official_deadline = official_start - buffer if official_start is not None else None
     tolerance = (official_end is not None and depart_after != official_end) or (
         official_deadline is not None and arrive_before != official_deadline
