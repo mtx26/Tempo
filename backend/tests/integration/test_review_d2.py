@@ -147,7 +147,8 @@ def test_a_series_is_cancelled_as_an_occurrence_is(session: Session) -> None:
         window_start="2026-12-08T14:00",
         window_end="2026-12-08T18:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule="FREQ=DAILY;COUNT=3",
     )
     replan(session, FakeRouting(), NOW, TZ, reason="t")

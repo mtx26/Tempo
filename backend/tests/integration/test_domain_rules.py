@@ -120,7 +120,8 @@ def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
         duration_minutes=120,
         window_start="2026-12-10T18:00",
         window_end="2026-12-10T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     assert "heure" in err(session, "update_event", activity_id=created["id"], scheduling="fixed")
     moved = ok(
@@ -163,7 +164,8 @@ def test_flexible_activity_under_way_is_never_moved(session: Session) -> None:
         duration_minutes=60,
         window_start="2026-12-07T07:00",
         window_end="2026-12-07T22:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
@@ -185,7 +187,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         scheduling="fixed",
         start="2026-12-12T09:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     ok(
         session,
@@ -195,7 +198,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         scheduling="fixed",
         start="2026-12-12T09:30",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     outing = ok(
         session,
@@ -205,7 +209,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         duration_minutes=60,
         window_start="2026-12-12T11:00",
         window_end="2026-12-12T13:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     ok(session, "set_lock", target_id=outing["id"], locked=True)
@@ -216,7 +221,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         scheduling="fixed",
         start="2026-12-12T11:00",
         duration_minutes=120,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     conflicts = [
@@ -250,7 +256,8 @@ def test_the_night_is_strict_and_a_wanted_condition_a_preference(session: Sessio
         duration_minutes=60,
         window_start="2026-12-09T22:00",
         window_end="2026-12-10T01:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     ok(session, "set_condition", wanted=True, ranges=[{"start": "18:00", "end": "21:00"}])
     created = ok(
@@ -261,7 +268,8 @@ def test_the_night_is_strict_and_a_wanted_condition_a_preference(session: Sessio
         duration_minutes=60,
         window_start="2026-12-09T08:00",
         window_end="2026-12-09T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
@@ -310,7 +318,8 @@ def test_an_outdoor_training_avoids_the_dark(session: Session) -> None:
         duration_minutes=60,
         window_start="2026-12-10T06:00",
         window_end="2026-12-10T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
@@ -320,7 +329,11 @@ def test_an_outdoor_training_avoids_the_dark(session: Session) -> None:
     assert start + timedelta(minutes=60) <= start.replace(hour=16, minute=40)  # before sunset
 
 
-def test_the_assistant_asks_before_routing_a_personal_event(session: Session) -> None:
+def test_a_personal_event_with_a_place_has_its_journeys_without_a_question(
+    session: Session,
+) -> None:
+    """Step T2: journeys are automatic for any activity with a place (no forced question);
+    the user's own means are said with travel_to, travel_back."""
     from tempo.assistant.catalog import OpContext
 
     seed(session)
@@ -334,9 +347,10 @@ def test_the_assistant_asks_before_routing_a_personal_event(session: Session) ->
         "place_id": "friend",
     }
     assistant = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    asked = run_operation(assistant, "create_event", event)
-    assert not asked["ok"] and "aller et le retour" in asked["error"]
-    assert run_operation(assistant, "create_event", {**event, "remote": True})["ok"]
+    made = run_operation(assistant, "create_event", event)
+    assert made["ok"] and not {"travel_to", "travel_back"} & made["result"]["activity"].keys()
+    own = run_operation(assistant, "create_event", {**event, "travel_back": False})
+    assert own["ok"] and own["result"]["activity"]["travel_back"] is False
 
 
 def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> None:

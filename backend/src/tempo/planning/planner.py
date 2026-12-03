@@ -862,6 +862,22 @@ class _Network:
             return []
         return _routed(self.legs.outbound(origin, target, not_before, after=after))
 
+    def _into(
+        self,
+        target: LocatedEvent,
+        origin: Place | None,
+        not_before: datetime | None,
+        after: str = "",
+    ) -> list[TravelBlock] | None:
+        """The way into ``target`` from ``origin`` (``after``: the event it leaves), its own
+        way first (``route_outings``): none when the user goes there by their own means, from
+        its departure place when it has one. None: impossible."""
+        if not target.travel_to:
+            return []
+        if target.depart_from is not None:
+            origin, after = target.depart_from, ""
+        return None if origin is None else self._reach(origin, target, not_before, after)
+
     def _back(
         self, last: LocatedEvent, stop: tuple[Place | None, datetime | None, str]
     ) -> list[TravelBlock] | None:
@@ -883,10 +899,12 @@ class _Network:
         if event is None:
             return None
         if gap == 0:
-            origin, after = first_origin(self.data, start, _origin(self.data, start))
-            if origin is None:
-                return None
-            legs = self._reach(origin, event, after)
+            if not event.travel_to:
+                return Passage()
+            origin, after = first_origin(
+                self.data, start, _origin(self.data, start), event.depart_from
+            )
+            legs = None if origin is None else self._reach(origin, event, after)
             return None if legs is None else Passage.of(legs)
         node = self.fixed_nodes[gap - 1]
         if utc(start) < utc(node.event.end):
@@ -900,14 +918,15 @@ class _Network:
         else:  # its return (``engine._base_changes``), then from the base
             stop = (_base(self.data, node.stay.end), None, f"stay-out:{node.stay.ref}")
         if stop is None:
-            legs = self._reach(node.place, event, node.event.end, node.event.ref)
+            legs = self._into(event, node.place, node.event.end, node.event.ref)
             return None if legs is None else Passage.of(legs)
-        origin = _origin(self.data, start)
-        back = None if origin is None else self._back(node.event, stop)
-        if origin is None or back is None:
-            return None
-        out = self._reach(origin, event, _after(stop[1], back))
-        return None if out is None else Passage.of(back + out)
+        back = self._back(node.event, stop)
+        out = (
+            None
+            if back is None
+            else self._into(event, _origin(self.data, start), _after(stop[1], back))
+        )
+        return None if back is None or out is None else Passage.of(back + out)
 
     def leave(self, activity: int, start: datetime, gap: int) -> Passage | None:
         event = self._event(activity, start)
@@ -925,32 +944,35 @@ class _Network:
             return None
         if stay is not None:  # the user is there when it ends (the node), or not inserted here
             ended = (event, before[-1] if before else None)
-            return Passage.of(before) if _at_end(stay, ended) else None
+            return Passage.of(before) if _at_end(self.data, stay, ended) else None
         if following is None or following.place is None:
             return Passage.of(before)
         if stop is None:
-            origin: Place | None = event.place
-            not_before: datetime | None = event.end
+            into = self._into(following.event, event.place, event.end, event.ref)
         else:
             origin = _origin(self.data, following.event.start)
-            not_before = _after(stop[1], before)
-        if origin is None:
-            return None
-        after = event.ref if stop is None else ""
-        into = self._reach(origin, following.event, not_before, after)
+            into = self._into(following.event, origin, _after(stop[1], before))
         return None if into is None else Passage.of(before + into)
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
         request, piece = self.items[before]
         origin = _activity_place(self.data, request, start)
-        if origin is None:
+        event = self._event(after, start)
+        if origin is None or event is None:
             return None
+        if not (request.travel_back and event.travel_to and event.depart_from is None):
+            # Not from ``before``: from its base once it ends (back by the user's own means),
+            # none, or from the departure place of ``after``: the same way from every activity.
+            common: tuple[str, int, datetime, tuple[str, ...]] = ("", after, start, ())
+            if common not in self._links:
+                legs = self._into(event, _origin(self.data, start), None)
+                self._links[common] = None if legs is None else Passage.of(legs)
+            return self._links[common]
         ref = piece.ref
         own = self.data.trips.scope((ref,))  # its own trip conditions: its way only
         key = (origin.id, after, start, own)
         if key not in self._links:  # else the same way from every activity at that place
-            event = self._event(after, start)
-            legs = None if event is None else self._reach(origin, event, None, ref)
+            legs = self._reach(origin, event, None, ref)
             self._links[key] = None if legs is None else Passage.of(legs)
         way = self._links[key]
         if way is None or own:
@@ -972,10 +994,8 @@ class _Network:
         return None if legs is None else Passage.of(legs)
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
-        event, origin = self._event(activity, start), _origin(self.data, start)
-        if event is None or origin is None:
-            return None
-        legs = self._reach(origin, event, None)
+        event = self._event(activity, start)
+        legs = None if event is None else self._into(event, _origin(self.data, start), None)
         return None if legs is None else Passage.of(legs)
 
     def chain(self, activity: int, start: datetime) -> Chain | None:
@@ -997,16 +1017,19 @@ class _Network:
             return self._segments.setdefault(utc(moment), len(self._segments))
 
         day_end = end_of_day(end.astimezone(tz).date(), tz)
+        back = request.travel_back  # else nothing after it but its base (``engine.leaving``)
         return Chain(
             segment(start),
             segment(end),
-            after != base,
-            any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays),
+            back and after != base,
+            back and any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays),
             min(
                 (s.start for s in data.stays if utc(end) <= utc(s.start) < utc(day_end)),
                 key=utc,
                 default=None,
-            ),
+            )
+            if back
+            else None,
             request.at_home,
         )
 

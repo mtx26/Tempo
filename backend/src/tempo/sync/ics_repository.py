@@ -9,7 +9,8 @@ activity of the source ``ical`` (ARCHITECTURE.md §5, §6).
   (protects the classes from truncated downloads); real cancellations, even many, apply.
 - The lateness tolerated (« retard toléré ») comes from the title
   (``domain.models.class_late_allowed``) unless the user answered for the series
-  (``set_exam``, ``user_modified``): an occurrence added later takes that answer.
+  (``set_exam``, ``user_modified``): an occurrence added later takes that answer, and the
+  journeys of the latest occurrence of its series (there, back, departure place).
 - Concurrent syncs of one feed are serialised by a transaction-scoped advisory lock.
 - Each sync writes a ``sync_run`` row and an audit entry listing occurrence keys and changed
   field names (no event titles or locations, to limit personal data in the audit log).
@@ -81,17 +82,18 @@ def class_row(feed: str, event: FixedEvent, now: datetime) -> ActivityRow:
     return row
 
 
-def _answered(session: Session, ref: str) -> ActivityRow | None:
-    """An occurrence of the same series the user said is an exam or not (``set_exam``)."""
-    return session.scalars(
-        select(ActivityRow)
-        .where(
-            ActivityRow.source == ICAL,
-            ActivityRow.user_modified,
-            ActivityRow.source_ref.startswith(series_ref(ref), autoescape=True),
+def _series(session: Session, ref: str) -> list[ActivityRow]:
+    """The stored occurrences of the series of ``ref``, the latest first."""
+    return list(
+        session.scalars(
+            select(ActivityRow)
+            .where(
+                ActivityRow.source == ICAL,
+                ActivityRow.source_ref.startswith(series_ref(ref), autoescape=True),
+            )
+            .order_by(ActivityRow.earliest_start_at.desc())
         )
-        .limit(1)
-    ).first()
+    )
 
 
 class _ChangeLog:
@@ -133,8 +135,13 @@ def _upsert(
         row = known.get(key)
         if row is None:
             row = class_row(feed, event, now)
-            if (answered := _answered(session, row.source_ref or "")) is not None:
+            series = _series(session, row.source_ref or "")
+            if (answered := next((r for r in series if r.user_modified), None)) is not None:
                 row.user_modified, row.late_allowed = True, answered.late_allowed
+            if series:  # its journeys go on as those of its series (``update_event``)
+                latest = series[0]
+                row.travel_to, row.travel_back = latest.travel_to, latest.travel_back
+                row.depart_place_id = latest.depart_place_id
             session.add(row)
             log.record("added", key, after=_view(row))
         elif row.status == "cancelled":

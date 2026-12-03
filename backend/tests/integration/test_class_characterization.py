@@ -20,7 +20,7 @@ from tempo.db.store import place_directory, residence_alternation, set_setting
 from tempo.planning.service import build_input, replan
 from tempo.planning.views import schedule_items
 from tempo.worker.jobs import ics_sync, reminders_job, series_job
-from tests.integration.conftest import reset
+from tests.integration.conftest import class_rows, reset
 from tests.integration.test_planning_service import published_trips
 from tests.integration.test_worker import configure
 from tests.test_engine import FakeRouting
@@ -310,6 +310,40 @@ def test_the_exam_question_is_asked_once_and_its_answer_covers_the_series(
         assert build_input(s, NOW, TZ).questions == {}
 
 
+def test_the_journeys_of_a_class_change_alone_or_for_its_series(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Only the journeys of a class change (``update_event``, step T2), on one occurrence or
+    on the following ones of its series (feed and UID); an occurrence the sync adds later
+    takes those of the latest one."""
+    configure(sessions)
+    weekly = vevent("w@u", "20261208T100000", "20261208T120000", extra=("RRULE:FREQ=WEEKLY",))
+    ics_sync(sessions, feed(weekly), NOW, TZ)
+    with sessions() as s:
+        rows = class_rows(s, uid="w@u")
+        context = OpContext(session=s, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
+        refused = run_operation(
+            context, "update_event", {"activity_id": str(rows[0].id), "title": "Autre"}
+        )
+        assert not refused["ok"] and "trajets : update_event" in refused["error"]
+        op(s, "update_event", activity_id=str(rows[0].id), travel_to=False)
+        op(s, "update_event", activity_id=str(rows[1].id), scope="following", depart_from="home")
+        s.commit()
+        first = len(rows)
+    with sessions() as s:
+        rows = class_rows(s, uid="w@u")
+        assert [(r.travel_to, r.depart_place_id) for r in rows[:3]] == [
+            (False, None),
+            (True, "home"),
+            (True, "home"),
+        ]
+    ics_sync(sessions, feed(weekly), NOW + timedelta(days=35), TZ)
+    with sessions() as s:
+        rows = class_rows(s, uid="w@u")
+        assert len(rows) > first
+        assert {(r.travel_to, r.depart_place_id) for r in rows[first:]} == {(True, "home")}
+
+
 def test_a_reminder_follows_its_class(sessions: sessionmaker[Session]) -> None:
     """A reminder before a class fires before its current start and goes with the class."""
     configure(sessions)
@@ -360,7 +394,8 @@ def test_a_conflict_names_the_class_or_the_exam(sessions: sessionmaker[Session])
             scheduling="fixed",
             start="2026-12-08T10:30",
             duration_minutes=30,
-            remote=True,
+            travel_to=False,
+            travel_back=False,
         )
         s.commit()
     doubt = vevent("d@u", "20261209T100000", "20261209T120000", summary="Test de chimie")
@@ -374,7 +409,8 @@ def test_a_conflict_names_the_class_or_the_exam(sessions: sessionmaker[Session])
             scheduling="fixed",
             start="2026-12-09T11:00",
             duration_minutes=30,
-            remote=True,
+            travel_to=False,
+            travel_back=False,
         )
         replan(s, FakeRouting(), NOW, TZ, reason="t")
         s.commit()
@@ -403,7 +439,8 @@ def test_the_exceptions_of_a_series_survive_its_expansion(sessions: sessionmaker
             scheduling="fixed",
             start="2026-12-08T18:00",
             duration_minutes=60,
-            remote=True,
+            travel_to=False,
+            travel_back=False,
             rrule="FREQ=WEEKLY",
         )
         rows = list(

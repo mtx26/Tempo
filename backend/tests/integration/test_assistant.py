@@ -123,7 +123,8 @@ def test_solre_workday_survives_clarification(
         "start": "2026-11-28T00:00",
         "all_day": True,
         "place_id": "florne",
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     with sessions.begin() as session:
         seed(session)
@@ -135,7 +136,8 @@ def test_solre_workday_survives_clarification(
             {
                 "title": "Souper chez ma copine",
                 "scheduling": "fixed",
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
                 "start": "2026-11-28T18:00",
                 "duration_minutes": 360,
             },
@@ -246,7 +248,8 @@ def test_solre_workday_survives_clarification(
         assert not duplicate["changed"]
     with sessions() as session:
         added = session.scalars(select(ActivityRow).where(ActivityRow.title == work["title"])).one()
-        assert added.remote and added.all_day and added.place_id == "florne"
+        assert not added.travel_to and not added.travel_back
+        assert added.all_day and added.place_id == "florne"
         cancelled = session.get(ActivityRow, uuid.UUID(training))
         saved = session.get(ActivityRow, uuid.UUID(dinner))
         assert cancelled is not None and cancelled.status == "cancelled"
@@ -273,7 +276,8 @@ def test_revise_workday_preview_after_question_about_hours(
         "scheduling": "fixed",
         "all_day": True,
         "start": "2026-11-28T00:00",
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     changes: list[dict[str, Any]] = []
     if with_saved_place:
@@ -366,7 +370,7 @@ def test_revise_workday_preview_after_question_about_hours(
     approval = assistant(ScriptedModels(*decision_turn(new_id))).reply(ctx, "oui", [])
     assert approval.status == "completed", approval
     activity = session.scalars(select(ActivityRow).where(ActivityRow.title == title)).one()
-    assert activity.remote and not activity.all_day
+    assert not (activity.travel_to or activity.travel_back or activity.all_day)
     assert activity.earliest_start_at == datetime(2026, 11, 28, 8, tzinfo=TZ)
     assert activity.latest_end_at == datetime(2026, 11, 28, 17, tzinfo=TZ)
     assert activity.place_id == ("solre_sur_sambre" if with_saved_place else None)
@@ -395,7 +399,8 @@ def test_compound_request_previews_real_results_before_applying(session: Session
                     "scheduling": "fixed",
                     "start": "2026-12-10T21:00",
                     "duration_minutes": 30,
-                    "remote": True,
+                    "travel_to": False,
+                    "travel_back": False,
                 },
             ),
         ),
@@ -538,7 +543,8 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
         "scheduling": "fixed",
         "start": "2026-12-10T21:00",
         "duration_minutes": 30,
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     llm = ScriptedModels(
         response(tool_use("create_event", event)),
@@ -990,7 +996,8 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
                 "scheduling": "fixed",
                 "start": "2026-12-11T21:00",
                 "duration_minutes": 30,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         },
     ]
@@ -1177,7 +1184,8 @@ def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
         "scheduling": "fixed",
         "start": "2026-12-10T21:00",
         "duration_minutes": 30,
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
         "rrule": "FREQ=WEEKLY;COUNT=3",
     }
     models = ScriptedModels(
@@ -1289,7 +1297,8 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
     event = {
         "title": "Rendez-vous",
         "scheduling": "fixed",
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
         "start": "2026-12-10T21:00",
         "duration_minutes": 30,
     }
@@ -1349,7 +1358,8 @@ def test_independent_request_and_idempotent_clarification(
         "scheduling": "fixed",
         "start": "2026-12-10T21:00",
         "duration_minutes": 45,
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
         "rrule": "FREQ=WEEKLY;COUNT=2",
     }
     llm = ScriptedModels(

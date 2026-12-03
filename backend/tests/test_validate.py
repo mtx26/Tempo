@@ -233,3 +233,32 @@ def test_two_fixed_commitments_at_once_are_not_a_journey_error() -> None:
         Leg("Campus -> Kot", "campus", "home", Interval(at(12), at(12, 30))),
     ]
     assert validate_journeys(legs, stops) == []
+
+
+def test_an_activity_reached_or_left_by_the_users_own_means() -> None:
+    """« Aller » no: no journey is expected before it; « retour » no: once it ends the user is
+    at their base, where the next journey leaves from (refonte U, step T2)."""
+    from tempo.scheduler.validate import Leg, Stop, validate_journeys
+
+    morning = Stop("Cours", "mons", Interval(at(9), at(11)))
+    pool = Interval(at(14), at(15))
+    there = Leg("LLN -> Mons", "lln", "mons", Interval(at(16), at(17)))
+    # The user was at Mons: the pool is reached by their own means, from wherever they were.
+    reached = Stop("Kiné", "pool", pool)
+    found = validate_journeys([], [morning, reached])
+    assert any("Kiné at pool but the user is at mons" in v for v in found)
+    assert validate_journeys([], [morning, Stop("Kiné", "pool", pool, travel_to=False)]) == []
+    # Back by their own means: at their base (LLN) afterwards, unknown when it is.
+    home = Stop("Kiné", "pool", pool, travel_back=False, base="lln")
+    assert validate_journeys([there], [home]) == []
+    assert any(
+        "leaves lln but the user is at pool" in v
+        for v in validate_journeys([there], [Stop("Kiné", "pool", pool)])
+    )
+    elsewhere = Stop("Visite", "mons", Interval(at(18), at(19)))
+    assert any(
+        "Visite at mons but the user is at lln" in v
+        for v in validate_journeys([], [home, elsewhere])
+    )
+    unknown = Stop("Kiné", "pool", pool, travel_back=False)
+    assert validate_journeys([], [unknown, elsewhere]) == []

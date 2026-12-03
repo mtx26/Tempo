@@ -168,7 +168,9 @@ TEMPLATE_FIELDS = frozenset(
         "notes",
         "all_day",
         "busy",
-        "remote",
+        "travel_to",
+        "travel_back",
+        "depart_place_id",
         "indoor",
         "late_allowed",
     }
@@ -277,7 +279,9 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.place_id = template.get("place_id")
     row.all_day = bool(template.get("all_day", False))
     row.busy = bool(template.get("busy", True))
-    row.remote = bool(template.get("remote", False))
+    row.travel_to = bool(template.get("travel_to", True))
+    row.travel_back = bool(template.get("travel_back", True))
+    row.depart_place_id = template.get("depart_place_id")
     # Absent from templates stored before this field was part of them: keep the row's value.
     row.indoor = bool(template.get("indoor", row.indoor))
     if "late_allowed" in template:  # else the row's value, or the default of its kind

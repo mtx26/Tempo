@@ -387,7 +387,8 @@ def test_recurring_event_keeps_its_wall_clock_time_across_the_clock_change(
         scheduling="fixed",
         start="2026-10-18T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule="FREQ=WEEKLY;BYDAY=SU;COUNT=4",
         now=datetime(2026, 10, 12, 8, tzinfo=TZ),
     )
@@ -634,7 +635,8 @@ def test_an_outing_possible_only_outside_its_preferred_hours_is_placed(session: 
         duration_minutes=30,
         window_start="2026-12-09T08:00",
         window_end="2026-12-09T09:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     replan(session, FakeRouting(), NOW, TZ, reason="outing")
     placed = [i for i in schedule(session) if i["title"] == "Sortie"]

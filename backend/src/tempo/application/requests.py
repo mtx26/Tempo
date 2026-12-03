@@ -740,6 +740,13 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"
     lines = [action[0].upper() + action[1:]]
-    if name == "create_event" and entity.get("remote"):
-        lines.append(f"Aucun trajet ajouté pour « {label} »")
+    if name == "create_event":  # its journeys, when they are not the default ones
+        own = [w for w in ("travel_to", "travel_back") if entity.get(w) is False]
+        if len(own) == 2:
+            lines.append(f"Aucun trajet ajouté pour « {label} »")
+        elif own:
+            way = "aller" if own == ["travel_to"] else "retour"
+            lines.append(f"Pas de trajet {way} ajouté pour « {label} »")
+        if origin := entity.get("depart_from"):
+            lines.append(f"Trajet vers « {label} » au départ de {origin}")
     return lines

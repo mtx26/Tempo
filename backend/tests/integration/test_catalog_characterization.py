@@ -51,7 +51,8 @@ def _series(session: Session, count: int = 4) -> list[ActivityRow]:
         scheduling="fixed",
         start="2026-12-08T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule=f"FREQ=WEEKLY;BYDAY=TU;COUNT={count}",
     )
     return list(
@@ -159,7 +160,8 @@ def test_moving_a_whole_series_keeps_its_bounds(session: Session) -> None:
         scheduling="fixed",
         start="2026-12-10T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule=until,
     )
     moved = ok(
@@ -323,7 +325,8 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
         "scheduling": "fixed",
         "start": "2026-12-10T21:00",
         "duration_minutes": 30,
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     activity = ok(session, "create_event", **event)["activity"]["id"]
     series = ok(session, "create_event", **event, rrule="FREQ=WEEKLY;COUNT=2")["series_id"]

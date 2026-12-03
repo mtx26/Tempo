@@ -404,8 +404,15 @@ class ActivityRow(Base):
     all_day: Mapped[bool] = mapped_column(default=False, server_default="false")
     busy: Mapped[bool] = mapped_column(default=True, server_default="true")
     """All-day events: busy ones block their days, informative ones block nothing."""
-    remote: Mapped[bool] = mapped_column(default=False, server_default="false")
-    """Remote / no-travel activity: never gets a journey."""
+    travel_to: Mapped[bool] = mapped_column(default=True, server_default="true")
+    """« Aller »: a journey takes the user there; False: they go by their own means
+    (``transport.location.LocatedEvent``)."""
+    travel_back: Mapped[bool] = mapped_column(default=True, server_default="true")
+    """« Retour »: the chain of journeys goes on from there; False: the user goes back by their
+    own means and is at their base after it."""
+    depart_place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
+    """« Départ depuis »: the place the journey there leaves from, after the previous event;
+    NULL: from where the chain is."""
     series_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("recurrence_series.id", ondelete="SET NULL")
     )

@@ -51,6 +51,15 @@ class LocatedEvent:
     tolerance: timedelta = timedelta(0)
     """Lateness tolerated: how late the user may arrive and how early they may leave, used
     only to choose the published journey (``planner._Legs._publish``)."""
+    travel_to: bool = True
+    """« Aller »: a journey takes the user there. False: they go by their own means; the chain
+    breaks before it, as before an unknown start."""
+    travel_back: bool = True
+    """« Retour »: the chain goes on from there. False: they go back by their own means and
+    are at their base once it ends (``engine.leaving``)."""
+    depart_from: Place | None = None
+    """« Départ depuis »: the journey there leaves from this place, after the previous event,
+    with no journey to that place before (a fresh phone position still comes first)."""
 
     def __post_init__(self) -> None:
         if utc(self.end, "end") <= utc(self.start, "start"):

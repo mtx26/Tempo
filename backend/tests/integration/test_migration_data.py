@@ -489,6 +489,18 @@ def steps_at_0017(kind: str, details: dict[str, Any]) -> dict[str, Any]:
     return {**rest, "plan_changes": [{**step, "ids": []} for step in steps], "plan": {}}
 
 
+def travel_at_0029(value: Any) -> Any:
+    """``value`` with every ``remote`` as 0029 writes it: neither there nor back, or both."""
+    if isinstance(value, list):
+        return [travel_at_0029(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {k: travel_at_0029(v) for k, v in value.items() if k != "remote"}
+    if "remote" in value:
+        out["travel_to"] = out["travel_back"] = not value["remote"]
+    return out
+
+
 def request_steps(engine: Engine, loaded: Snapshot) -> None:
     """0017: a draft's steps join those of a preview under ``plan_changes``, with the
     identifiers to replay and the re-plan apart; nothing else changes."""
@@ -965,6 +977,18 @@ def classes_migrated(engine: Engine, loaded: Snapshot) -> None:
             assert row["user_modified"] and row["status"] == "active"
 
 
+def travel_fields_migrated(engine: Engine, loaded: Snapshot) -> None:
+    """0029: a remote activity goes neither there nor back by a journey, the others both ways,
+    none from a departure place; no ``remote`` is left in the templates and proposals."""
+    migrated = snapshot(engine)
+    rows = migrated["activity"]
+    assert all(a["travel_to"] == a["travel_back"] and a["depart_place_id"] is None for a in rows)
+    remote = {a["id"] for a in loaded["activity"] if a["remote"]}
+    assert remote and remote <= {a["id"] for a in rows if not a["travel_to"]}
+    stored = json.dumps([migrated["recurrence_series"], migrated["proposal"]], default=str)
+    assert '"remote"' not in stored
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -982,6 +1006,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0026": trip_conditions_migrated,
     "0027": one_activity_migrated,
     "0028": classes_migrated,
+    "0029": travel_fields_migrated,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1298,8 +1323,8 @@ def listed_at_0015(
 def request_reads(engine: Engine, loaded: Snapshot) -> None:
     """From 0016 the owner, thread and expiry are read from their columns: the assistant of an
     owner, in its thread or another, and of another user lists what revision 0015 listed, with
-    the same details (the expiry as stored), before and after the expiry of the pending
-    compound change."""
+    the same details (the expiry as stored; ``remote`` as 0029 writes it), before and after the
+    expiry of the pending compound change."""
     profiles_reads(engine, loaded)
     owner = next(p["details"] for p in loaded["proposal"] if p["kind"] == "plan_changes")
     user, thread = owner["user_id"], owner["conversation_id"]
@@ -1325,7 +1350,7 @@ def request_reads(engine: Engine, loaded: Snapshot) -> None:
                     assert outcome["ok"], outcome
                     found = {p["id"]: p["details"] for p in outcome["result"]["proposals"]}
                     expected = {
-                        identifier: steps_at_0017(kinds[identifier], details)
+                        identifier: travel_at_0029(steps_at_0017(kinds[identifier], details))
                         for identifier, details in listed_at_0015(
                             loaded, status, who, where, now
                         ).items()
@@ -1339,7 +1364,7 @@ def steps_reads(engine: Engine, loaded: Snapshot) -> None:
     request_reads(engine, loaded)
     owner = next(p for p in loaded["proposal"] if p["kind"] == "plan_changes")["details"]
     waiting = {
-        str(identifier): steps_at_0017(p["kind"], p["details"])
+        str(identifier): travel_at_0029(steps_at_0017(p["kind"], p["details"]))
         for identifier, p in proposals_at_0016(loaded).items()
         if p["kind"] == "conversation_draft" and p["status"] == "pending" and p["expires_at"] > NOW
     }
@@ -1379,7 +1404,9 @@ def series_reads(engine: Engine, loaded: Snapshot) -> None:
         )
         new = session.get(RecurrenceSeriesRow, uuid.UUID(moved["series_id"]))
         assert new is not None
-        assert new.template == {k: v for k, v in series["template"].items() if k != "rest_days"}
+        assert new.template == travel_at_0029(
+            {k: v for k, v in series["template"].items() if k != "rest_days"}
+        )
 
 
 def planner_proposals_reads(engine: Engine, loaded: Snapshot) -> None:
@@ -1495,7 +1522,7 @@ def without_dead_copies(loaded: Snapshot, head: Snapshot) -> Snapshot:
         return (
             owner["kind"] in ("study", "task")
             and owner["session_min"] is not None
-            and (owner["place_id"] is None or owner["remote"])
+            and (owner["place_id"] is None or not (owner["travel_to"] or owner["travel_back"]))
         )
 
     sessions = [i for i in head["plan_item"] if i["kind"] == "session"]
@@ -3237,5 +3264,104 @@ def test_0027_a_goal_keeps_its_period_under_way_both_ways(scratch_url: str) -> N
         targets = {t["id"]: t["target_date"] for t in snapshot(engine)["study_task"]}
         sunday = monday + timedelta(days=6)
         assert targets == {stale: sunday, later: sunday}
+    finally:
+        engine.dispose()
+
+
+def test_0029_a_remote_activity_goes_there_and_back_by_own_means_and_back(
+    scratch_url: str,
+) -> None:
+    """0029: a remote activity goes there and back by the user's own means (an inexact
+    equivalence, decided), on its row, in the series templates and in the proposals (the
+    arguments and results of their steps); down, ``remote`` = neither there nor back, the
+    departure place lost."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0028")
+    engine = create_engine(scratch_url)
+    remote, near, series, draft = (uuid.uuid4() for _ in range(4))
+    start = datetime(2026, 12, 8, 14, tzinfo=ZoneInfo("Europe/Brussels"))
+    template = {"title": "Chorale", "kind": "personal", "duration_minutes": 60, "remote": True}
+    step = {
+        "name": "create_event",
+        "arguments": {"title": "Visio", "remote": True},
+        "ids": [],
+        "result": {"activity": {"title": "Visio", "remote": False}},
+    }
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO place (id, name, latitude, longitude) VALUES "
+                    "('pool', 'Piscine', 50.67, 4.62), ('friend', 'Chez Léa', 50.5, 4.5)"
+                )
+            )
+            for row, flag in ((remote, True), (near, False)):
+                conn.execute(
+                    text(
+                        "INSERT INTO activity (id, kind, title, duration_minutes, "
+                        "earliest_start_at, latest_end_at, place_id, scheduling, remote) VALUES "
+                        "(:id, 'personal', 'Kiné', 60, :start, :end, 'pool', 'fixed', :remote)"
+                    ),
+                    {"id": row, "start": start, "end": start + timedelta(hours=1), "remote": flag},
+                )
+            conn.execute(
+                text(
+                    "INSERT INTO recurrence_series (id, rrule, dtstart, timezone, template) VALUES "
+                    "(:id, 'FREQ=WEEKLY', :start, 'Europe/Brussels', CAST(:template AS jsonb))"
+                ),
+                {"id": series, "start": start, "template": json.dumps(template)},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, "
+                    "created_at) VALUES (:id, 'plan_changes', 'Visio', CAST(:details AS jsonb), "
+                    "'visio', 'pending', :start)"
+                ),
+                {"id": draft, "start": start, "details": json.dumps({"plan_changes": [step]})},
+            )
+        command.upgrade(config, "0029")
+        up = snapshot(engine)
+        rows = {a["id"]: a for a in up["activity"]}
+        assert {k: rows[remote][k] for k in ("travel_to", "travel_back", "depart_place_id")} == {
+            "travel_to": False,
+            "travel_back": False,
+            "depart_place_id": None,
+        }
+        assert (rows[near]["travel_to"], rows[near]["travel_back"]) == (True, True)
+        assert "remote" not in rows[remote]
+        (stored,) = up["recurrence_series"]
+        assert stored["template"] == {
+            "title": "Chorale",
+            "kind": "personal",
+            "duration_minutes": 60,
+            "travel_to": False,
+            "travel_back": False,
+        }
+        (changes,) = (p["details"]["plan_changes"] for p in up["proposal"])
+        assert changes[0]["arguments"] == {
+            "title": "Visio",
+            "travel_to": False,
+            "travel_back": False,
+        }
+        assert changes[0]["result"]["activity"] == {
+            "title": "Visio",
+            "travel_to": True,
+            "travel_back": True,
+        }
+        with engine.begin() as conn:  # what only the new schema says
+            conn.execute(
+                text("UPDATE activity SET depart_place_id = 'friend' WHERE id = :id"),
+                {"id": remote},
+            )
+            conn.execute(
+                text("UPDATE activity SET travel_back = false WHERE id = :id"), {"id": near}
+            )
+        command.downgrade(config, "0028")
+        down = snapshot(engine)
+        rows = {a["id"]: a for a in down["activity"]}
+        assert (rows[remote]["remote"], rows[near]["remote"]) == (True, False)
+        assert not {"travel_to", "travel_back", "depart_place_id"} & rows[remote].keys()
+        assert down["recurrence_series"][0]["template"] == template
+        assert down["proposal"][0]["details"] == {"plan_changes": [step]}
     finally:
         engine.dispose()

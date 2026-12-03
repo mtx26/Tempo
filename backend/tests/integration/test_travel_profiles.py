@@ -103,7 +103,8 @@ def configure(sessions: sessionmaker[Session]) -> None:
                     latest_end_at=at(10, 10),
                     place_id="campus",
                     scheduling="fixed",
-                    remote=True,
+                    travel_to=False,
+                    travel_back=False,
                 ),
                 ActivityRow(
                     kind="personal",

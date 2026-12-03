@@ -118,34 +118,36 @@ def context_hash(routing: AccessRouting, query: TripQuery) -> str:
 def useful_places(session: Session, days: list[date], tz: ZoneInfo) -> dict[date, list[Place]]:
     """Places used on each day: residences of the day (both on a change day), planned
     locations, places of the activities with a journey whose window meets the day (a flexible
-    one may be placed on any day of its window; a class attended, at the times stated)."""
+    one may be placed on any day of its window; a class attended, at the times stated), and
+    the place the journey there leaves from."""
     if not days:
         return {}
     directory = place_directory(session)
     alternation = residence_alternation(session, directory, tz)
     stays = declared_stays(session, directory, tz)
     first, last = local_midnight(days[0], tz), end_of_day(days[-1], tz)
-    activities = [
-        (*times, place)
-        for row in session.scalars(
-            select(ActivityRow).where(
-                ActivityRow.status == "active",
-                ActivityRow.duration_minutes.is_not(None),
-                or_(ActivityRow.place_id.is_not(None), ActivityRow.location.is_not(None)),
-                ActivityRow.remote.is_(False),
-                ActivityRow.all_day.is_(False),
-                ActivityRow.ends_after(first),
-                ActivityRow.earliest_start_at < last,
-            )
+    activities: list[tuple[datetime, datetime, Place]] = []
+    for row in session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.status == "active",
+            ActivityRow.duration_minutes.is_not(None),
+            or_(ActivityRow.place_id.is_not(None), ActivityRow.location.is_not(None)),
+            or_(ActivityRow.travel_to, ActivityRow.travel_back),
+            ActivityRow.all_day.is_(False),
+            ActivityRow.ends_after(first),
+            ActivityRow.earliest_start_at < last,
         )
-        if (place := directory.get(row.place_id) or directory.resolve(row.location)) is not None
-        and (
-            times := row.attended()
+    ):
+        place = directory.get(row.place_id) or directory.resolve(row.location)
+        times = (
+            row.attended()
             if row.scheduling == "fixed"
             else (row.earliest_start_at, row.latest_end_at or last)
         )
-        is not None
-    ]
+        if place is None or times is None:
+            continue
+        departure = directory.get(row.depart_place_id) if row.travel_to else None
+        activities += [(*times, p) for p in (place, departure) if p is not None]
     located = [(s.start, s.end, s.place) for s in stays] + activities
     found: dict[date, list[Place]] = {}
     for day in days:

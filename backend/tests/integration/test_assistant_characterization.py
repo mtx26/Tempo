@@ -115,7 +115,8 @@ SIMPLE_EVENT = {
     "scheduling": "fixed",
     "start": "2026-12-10T21:00",
     "duration_minutes": 30,
-    "remote": True,
+    "travel_to": False,
+    "travel_back": False,
 }
 
 
@@ -163,7 +164,8 @@ DIRECT: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
                 "start": "2026-12-12T00:00",
                 "all_day": True,
                 "busy": False,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         )
     ],
@@ -182,7 +184,8 @@ PREVIEWED: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
                 "scheduling": "fixed",
                 "start": "2026-12-12T00:00",
                 "all_day": True,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         )
     ],
@@ -570,7 +573,8 @@ def test_an_operation_error_corrected_in_the_same_turn_does_not_abort_the_batch(
                     "scheduling": "flexible",
                     "window_start": "2026-12-11T18:00",
                     "window_end": "2026-12-11T23:00",
-                    "remote": True,
+                    "travel_to": False,
+                    "travel_back": False,
                 },
             )
         ),
@@ -583,7 +587,8 @@ def test_an_operation_error_corrected_in_the_same_turn_does_not_abort_the_batch(
                     "duration_minutes": 60,
                     "window_start": "2026-12-11T18:00",
                     "window_end": "2026-12-11T23:00",
-                    "remote": True,
+                    "travel_to": False,
+                    "travel_back": False,
                 },
             )
         ),

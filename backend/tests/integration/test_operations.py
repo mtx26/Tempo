@@ -82,7 +82,8 @@ def test_fixed_appointment_in_a_free_slot_moves_nothing(session: Session) -> Non
         scheduling="fixed",
         start="2026-12-10T21:00",
         duration_minutes=30,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     result = ok(session, "plan_now")
     assert result["published"] and result["diff"]["moved_sessions"] == []
@@ -103,7 +104,8 @@ def test_fixed_appointment_over_study_is_respected_with_few_changes(session: Ses
         scheduling="fixed",
         start=start.isoformat(),
         end=end.isoformat(),
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     result = ok(session, "plan_now")
     assert result["published"]
@@ -138,7 +140,13 @@ def test_compound_preview_uses_real_plan_and_rolls_back_all_steps(session: Sessi
     turn = open_turn(replace(ctx(session), user_id="student"), "économie et dentiste")
     task = {"title": "Économie", "kind": "study", "duration_minutes": 90, "splittable": True}
     assert stage(turn, "create_event", task)["ok"]
-    event = {"title": "Dentiste", "duration_minutes": 30, "scheduling": "fixed", "remote": True}
+    event = {
+        "title": "Dentiste",
+        "duration_minutes": 30,
+        "scheduling": "fixed",
+        "travel_to": False,
+        "travel_back": False,
+    }
     assert not stage(turn, "create_event", {**event, "start": "2026-11-01T21:00"})["ok"]  # past
     assert stage(turn, "create_event", {**event, "start": "2026-12-10T21:00"})["ok"]
     preview = finish(turn, "Prêt.")
@@ -161,7 +169,8 @@ def test_flexible_activity_diff_distinguishes_resize_and_cancellation(session: S
         window_start="2026-12-09T17:00",
         window_end="2026-12-09T22:00",
         duration_minutes=45,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     identifier = activity["id"]
     first = ok(session, "plan_now")
@@ -314,7 +323,8 @@ def test_series_with_exception_following_and_whole_series(session: Session) -> N
         scheduling="fixed",
         start="2026-12-08T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=6",
     )
     assert made["occurrences_created"] == 6
@@ -376,7 +386,8 @@ def test_recurring_training_keeps_indoor(session: Session) -> None:
         window_start="2026-12-08T17:00",
         window_end="2026-12-08T21:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         indoor=True,
         rrule="FREQ=WEEKLY;BYDAY=TU",
     )
@@ -421,7 +432,8 @@ def test_lock_and_unlock_activity(session: Session) -> None:
         scheduling="fixed",
         start="2026-12-09T17:00",
         duration_minutes=45,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     assert "fixe" in err(session, "set_lock", target_id=fixed["id"], locked=True)
     outing = ok(
@@ -432,7 +444,8 @@ def test_lock_and_unlock_activity(session: Session) -> None:
         duration_minutes=60,
         window_start="2026-12-09T08:00",
         window_end="2026-12-09T20:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     assert "placée" in err(session, "set_lock", target_id=outing["id"], locked=True)
     moved = ok(session, "update_event", activity_id=outing["id"], start="2026-12-09T15:00")
@@ -455,7 +468,8 @@ def test_lock_and_unlock_activity(session: Session) -> None:
         duration_minutes=60,
         window_start="2026-12-10T08:00",
         window_end="2026-12-10T20:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         locked=True,
     )
 
@@ -635,7 +649,8 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
         scheduling="fixed",
         start="2026-12-09T18:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     act = session.get(ActivityRow, __import__("uuid").UUID(made["activity"]["id"]))
     assert act is not None
@@ -666,7 +681,8 @@ def test_relative_reminder_follows_its_target_without_duplicates(session: Sessio
         scheduling="fixed",
         start="2026-12-08T15:00",
         duration_minutes=30,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     activity_id = made["activity"]["id"]
     ok(
@@ -1184,7 +1200,12 @@ def test_lateness_tolerated_is_set_and_changed_through_the_conversation(session:
     creation, changed by ``update_event`` (one occurrence or a whole series), shown in the
     schedule and read by the planner (``Commitment.late_allowed``)."""
     seed(session)
-    fixed: dict[str, Any] = {"scheduling": "fixed", "duration_minutes": 60, "remote": True}
+    fixed: dict[str, Any] = {
+        "scheduling": "fixed",
+        "duration_minutes": 60,
+        "travel_to": False,
+        "travel_back": False,
+    }
     race = ok(
         session, "create_event", kind="race", title="Cross", start="2026-12-12T10:00", **fixed
     )
@@ -1376,19 +1397,20 @@ def test_direct_journey_between_two_activities_without_going_home(session: Sessi
     assert found["status"] == "ok" and (found["from"], found["to"]) == ("Campus", "Club")
     assert datetime.fromisoformat(found["best"]["departure"]) >= at(8, 15)
     assert datetime.fromisoformat(found["best"]["arrival"]) <= at(8, 17)
-    remote = ok(
+    online = ok(
         session,
         "create_event",
         title="Visio",
         scheduling="fixed",
         start="2026-12-08T19:00",
         duration_minutes=30,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     nowhere = ok(
         session,
         "search_journey",
-        origin=f"activity:{remote['id']}",
+        origin=f"activity:{online['id']}",
         destination="place:home",
         depart_after="2026-12-08T19:30",
     )

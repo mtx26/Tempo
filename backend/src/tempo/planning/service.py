@@ -332,11 +332,10 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         assert act.duration_minutes is not None  # noqa: S101 - selected above
         ref, kind = f"activity:{act.id}", _kind(act)
         place = (
-            None
-            if act.remote or act.all_day
-            else directory.get(act.place_id) or directory.resolve(act.location)
+            None if act.all_day else directory.get(act.place_id) or directory.resolve(act.location)
         )
         at_home = act.kind == "training" and place is None
+        departure = directory.get(act.depart_place_id)
         if act.scheduling == "fixed":
             times = act.attended()
             if times is None:
@@ -360,6 +359,9 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                     # Not at the times the user stated (attendance): they are his own.
                     late_allowed=bool(act.late_allowed) and act.attendance is None,
                     at_home=at_home,
+                    travel_to=act.travel_to,
+                    travel_back=act.travel_back,
+                    depart_from=departure,
                 )
             )
             continue
@@ -379,6 +381,9 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                         place,
                         late_allowed=bool(act.late_allowed),
                         at_home=at_home,
+                        travel_to=act.travel_to,
+                        travel_back=act.travel_back,
+                        depart_from=departure,
                     )
                 )
             else:
@@ -417,6 +422,9 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 after=rules.after(key),
                 training=act.kind == "training",
                 work=act.kind in WORK_CATEGORIES,
+                travel_to=act.travel_to,
+                travel_back=act.travel_back,
+                depart_from=departure,
             )
         )
     spread, warnings = _spread(session, requests, kinds, now, horizon_end, tz)

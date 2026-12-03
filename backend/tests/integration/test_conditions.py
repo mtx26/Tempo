@@ -35,7 +35,8 @@ def outing(session: Session, first: datetime, last: datetime, **extra: Any) -> s
         duration_minutes=60,
         window_start=first.isoformat(),
         window_end=last.isoformat(),
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         **extra,
     )
     return str(created["activity"]["id"])
@@ -107,7 +108,8 @@ def test_an_avoided_strict_condition_never_moves_a_fixed_time_a_lock_or_a_journe
         scheduling="fixed",
         start=at(9, 7).isoformat(),
         duration_minutes=30,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]["id"]
     locked = outing(session, at(9, 6), at(9, 13), locked=True, start=at(9, 12).isoformat())
     wednesday = {"from": "2026-12-09", "to": "2026-12-09", "start": "06:00", "end": "13:00"}
@@ -276,7 +278,8 @@ def test_the_daylight_of_an_outdoor_training_follows_its_writes(session: Session
         duration_minutes=45,
         window_start=at(10, 6).isoformat(),
         window_end=at(11, 22).isoformat(),
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]["id"]
     two = daylight_of(session, created)
     assert [c.ranges[0]["from"] for c in two] == ["2026-12-10", "2026-12-11"]

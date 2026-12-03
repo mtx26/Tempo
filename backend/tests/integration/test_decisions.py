@@ -108,7 +108,8 @@ def test_today_items_move_freely_unless_locked_or_started(session: Session) -> N
             duration_minutes=60,
             window_start="2026-12-07T13:00",
             window_end="2026-12-07T20:00",
-            remote=True,
+            travel_to=False,
+            travel_back=False,
         )["activity"]
         row = session.get(ActivityRow, uuid.UUID(made["id"]))
         assert row is not None
@@ -127,7 +128,8 @@ def test_today_items_move_freely_unless_locked_or_started(session: Session) -> N
         scheduling="fixed",
         start="2026-12-07T13:30",
         end="2026-12-07T17:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     now = at(7, 13, 15)  # « Poste » has begun
     version = replan(session, FakeRouting(), now, TZ, reason="t")
@@ -170,7 +172,8 @@ def test_general_unavailability_blocks_everything_category_only_its_own(session:
         duration_minutes=45,
         window_start="2026-12-10T06:00",
         window_end="2026-12-12T22:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     days = {b.start_at.astimezone(TZ).date() for b in blocks(session, version_id=version.id)}
@@ -198,7 +201,8 @@ def test_a_dated_condition_holds_on_its_days_then_expires(session: Session) -> N
         duration_minutes=60,
         window_start="2026-12-08T06:00",
         window_end="2026-12-08T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
@@ -286,22 +290,22 @@ def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> Non
 
 
 @pytest.mark.parametrize(
-    ("outcome", "remote", "origin"),
+    ("outcome", "own", "origin"),
     [
         (None, False, "pool"),
         ("done", False, "pool"),
         ("partial", False, "pool"),
         ("missed", False, "campus"),
         ("cancel", False, "campus"),
-        ("done", True, "campus"),
+        ("done", True, "home"),
     ],
 )
 def test_attended_activity_is_the_last_place_reached(
-    session: Session, outcome: str | None, remote: bool, origin: str
+    session: Session, outcome: str | None, own: bool, origin: str
 ) -> None:
     """An activity attended in person (as planned, or reported done even partly) is a place
-    reached once over; a missed, cancelled or remote one never is. A re-plan days later leaves
-    from it."""
+    reached once over; a missed or cancelled one never is; after one reached and left by the
+    user's own means (step T2), they are at their base. A re-plan days later leaves from it."""
     seed(session)
     session.add(PlaceRow(id="pool", name="Piscine", latitude=50.67, longitude=4.62))
     session.flush()
@@ -313,7 +317,8 @@ def test_attended_activity_is_the_last_place_reached(
         start=at(10, 14).isoformat(),
         duration_minutes=60,
         place_id="pool",
-        remote=remote,
+        travel_to=not own,
+        travel_back=not own,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     after = at(10, 16)
@@ -326,7 +331,7 @@ def test_attended_activity_is_the_last_place_reached(
     replan(session, FakeRouting(), friday, TZ, reason="t")
     assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == [origin]
     where = ok(session, "get_location", now=friday)
-    assert (where["place_id"], where["position"]) == (origin, "planned")
+    assert (where["place_id"], where["position"]) == (origin, "residence" if own else "planned")
 
 
 def test_cancelled_training_is_restored_with_its_content(session: Session) -> None:
@@ -387,7 +392,8 @@ def test_an_activity_starting_now_is_recorded_and_the_past_is_never_planned(
         "title": "Course",
         "kind": "training",
         "scheduling": "fixed",
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     now = ok(session, "create_event", start=NOW.isoformat(), duration_minutes=45, **run)
     assert now["activity"]["status"] == "active"
@@ -484,7 +490,8 @@ def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
         "title": "Appel",
         "scheduling": "fixed",
         "duration_minutes": 30,
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     ok(session, "create_event", start=at(10, 18).isoformat(), **call)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
@@ -493,7 +500,7 @@ def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
     assert why["Analyse"] is None  # reached by a journey from home
     assert why["Algèbre"].startswith("déjà sur place : Campus")
     assert why["Chimie"].startswith("lieu inconnu")
-    assert why["Appel"].startswith("à distance")
+    assert why["Appel"].startswith("sans lieu")
 
 
 @pytest.mark.parametrize("asked", [False, True], ids=["moved by the re-plan", "time asked"])
@@ -505,7 +512,12 @@ def test_a_change_reports_its_concrete_effects_and_only_new_problems(
     at once and reported by that operation's own result: the re-plan that follows reports only
     what it induces."""
     seed(session)
-    blocked: dict[str, Any] = {"title": "Bloquée", "scheduling": "flexible", "remote": True}
+    blocked: dict[str, Any] = {
+        "title": "Bloquée",
+        "scheduling": "flexible",
+        "travel_to": False,
+        "travel_back": False,
+    }
     ok(
         session,
         "create_event",

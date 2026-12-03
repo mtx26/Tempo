@@ -107,6 +107,7 @@ from tempo.planning.views import (
     no_journey,
     schedule_items,
     summary,
+    travel_out,
 )
 from tempo.scheduler.model import SESSION_PREFERENCE_KEYS, Preferences
 from tempo.timeutil import end_of_day, utc
@@ -241,6 +242,25 @@ def _place_exists(ctx: OpContext, place_id: str | None) -> None:
         raise OpError(f"lieu inconnu : {place_id} (créez-le d'abord avec upsert_place)")
 
 
+def _travel(ctx: OpContext, body: "EventIn | EventUpdateIn") -> dict[str, Any]:
+    """The journey fields ``body`` gives, as stored: ``travel_to``, ``travel_back``, and
+    ``depart_from`` (an id or a name; '' clears it) as ``depart_place_id``."""
+    values = {
+        name: value
+        for name in ("travel_to", "travel_back")
+        if (value := getattr(body, name)) is not None
+    }
+    if body.depart_from is not None:
+        directory = place_directory(ctx.session)
+        place = directory.get(body.depart_from) or directory.resolve(body.depart_from)
+        if body.depart_from and place is None:
+            raise OpError(
+                f"lieu de départ inconnu : {body.depart_from} (list_places, upsert_place)"
+            )
+        values["depart_place_id"] = None if place is None else place.id
+    return values
+
+
 # --- reading ---
 
 
@@ -349,7 +369,7 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
         "locked": row.locked,
         "all_day": row.all_day,
         "busy": row.busy,
-        "remote": row.remote,
+        **travel_out(row),
         "late_allowed": row.late_allowed,
         "duration_minutes": row.duration_minutes,
         "done_minutes": done.get(row.id, 0) if work and done is not None else None,
@@ -750,6 +770,20 @@ LATE_ALLOWED = (
 )
 
 
+TRAVEL_TO = (
+    "False: the user goes there by their own means (« j'y vais par mes propres moyens »): no "
+    "journey there"
+)
+TRAVEL_BACK = (
+    "False: the user goes back by their own means (« je rentre par mes propres moyens »): no "
+    "journey back, they are at their base after it and the next journey leaves from there"
+)
+DEPART_FROM = (
+    "The place (id or name, list_places) the journey there leaves from, after the previous "
+    "activity, instead of where the user is (« je pars de chez X »)"
+)
+
+
 SPLITTABLE = (
     "Study or task: can the work be done in several sessions? Decide from its nature and the "
     "user's words (a study volume: yes; one appointment-like errand: no), never from its place; "
@@ -821,12 +855,9 @@ class EventIn(Strict):
         description="Exact id from list_places. For a descriptive location without travel, "
         "put the supplied location in the title or notes and omit this field.",
     )
-    remote: bool | None = Field(
-        default=None,
-        description="True: Tempo plans no journey for it (online, at home, or the user does not "
-        "want one). Journeys are automatic only for classes: for an event with a place, ask the "
-        "user whether Tempo should plan the round trip, then set it",
-    )
+    travel_to: bool = Field(default=True, description=TRAVEL_TO)
+    travel_back: bool = Field(default=True, description=TRAVEL_BACK)
+    depart_from: str | None = Field(default=None, description=DEPART_FROM)
     locked: bool = Field(
         default=False,
         description="Only when the user explicitly asks to lock it. Flexible: needs start "
@@ -942,7 +973,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             "per": body.per,
             "place_id": body.place_id,
             "notes": body.notes,
-            "remote": bool(body.remote),
+            **_travel(ctx, body),
         }
         series, rows = _series(ctx, RULES[body.per], start, template, now=start)  # this period
         return {
@@ -971,7 +1002,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         earliest_start_at=begin,
         latest_end_at=end,
         place_id=body.place_id,
-        remote=bool(body.remote),
+        **_travel(ctx, body),
         status="active" if body.duration_minutes is not None else "to_confirm",
         source="assistant",
     )
@@ -1016,12 +1047,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         raise OpError("per, deadline, splittable : pour l'étude et les tâches seulement")
     if body.scheduling is None:
         raise OpError("fixe ou flexible ? (scheduling)")
-    if body.remote is None and body.place_id and ctx.actor == "assistant":
-        raise OpError(
-            "trajet : demande à l'utilisateur si Tempo doit planifier l'aller et le retour pour "
-            "cet événement (remote)"
-        )
-    remote = bool(body.remote)
+    travel = _travel(ctx, body)
     if body.kind == "race" and (body.scheduling != "fixed" or body.all_day):
         raise OpError("une compétition est toujours fixe : demandez son heure de départ")
     begin, finish, duration = _event_times(ctx, body)
@@ -1048,7 +1074,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         "notes": body.notes,
         "all_day": body.all_day,
         "busy": body.busy,
-        "remote": remote,
+        **travel,
         "indoor": body.indoor,
         **tolerated,
     }
@@ -1071,7 +1097,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         place_id=body.place_id,
         all_day=body.all_day,
         busy=body.busy,
-        remote=remote,
+        **travel,
         indoor=body.indoor,
         source="assistant",
         **tolerated,
@@ -1115,7 +1141,9 @@ class EventUpdateIn(Strict):
     )
     scheduling: Literal["fixed", "flexible"] | None = None
     place_id: str | None = None
-    remote: bool | None = None
+    travel_to: bool | None = Field(default=None, description=TRAVEL_TO)
+    travel_back: bool | None = Field(default=None, description=TRAVEL_BACK)
+    depart_from: str | None = Field(default=None, description=f"{DEPART_FROM}; '' = none")
     busy: bool | None = None
     indoor: bool | None = None
     late_allowed: bool | None = Field(default=None, description=LATE_ALLOWED)
@@ -1134,16 +1162,19 @@ class EventUpdateIn(Strict):
     notes: str | None = Field(default=None, max_length=MAX_NOTES_CHARS)
 
 
+CLASS_CHANGES = (
+    "cours universitaire : l'iCal fait autorité (présence : set_class_attendance ; examen : "
+    "set_exam ; trajets : update_event travel_to, travel_back, depart_from)"
+)
+
+
 def _activity(ctx: OpContext, activity_id: str) -> ActivityRow:
     """An activity the user may change (never a class: iCal is its authority)."""
     row = ctx.session.get(ActivityRow, _uuid(activity_id, "activity"), with_for_update=True)
     if row is None:
         raise OpError("activité introuvable")
     if row.source == ICAL:
-        raise OpError(
-            "cours universitaire : l'iCal fait autorité (présence : set_class_attendance ; "
-            "examen : set_exam)"
-        )
+        raise OpError(CLASS_CHANGES)
     return row
 
 
@@ -1186,10 +1217,13 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
 
 def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
     changed: list[str] = []
-    for name in ("title", "notes", "remote", "busy", "indoor", "late_allowed", "duration_minutes"):
+    for name in ("title", "notes", "busy", "indoor", "late_allowed", "duration_minutes"):
         if (value := getattr(body, name)) is not None:
             setattr(row, name, value)
             changed.append(name)
+    for name, value in _travel(ctx, body).items():
+        setattr(row, name, value)
+        changed.append(name)
     if body.place_id is not None:
         _place_exists(ctx, body.place_id or None)
         row.place_id = body.place_id or None
@@ -1253,17 +1287,16 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     return changed
 
 
-def _template_changes(body: EventUpdateIn, row: ActivityRow) -> dict[str, Any]:
+def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> dict[str, Any]:
     """The fields of a series template the update gives (its time aside), the session bounds
     of its work too."""
-    values: dict[str, Any] = {}
+    values: dict[str, Any] = _travel(ctx, body)
     if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
         values["session_min"], values["session_max"] = _bounds(body, row)
     for name in (
         "title",
         "duration_minutes",
         "place_id",
-        "remote",
         "busy",
         "indoor",
         "late_allowed",
@@ -1285,13 +1318,17 @@ def _template_changes(body: EventUpdateIn, row: ActivityRow) -> dict[str, Any]:
     "(log_work for progress). A cancelled activity is restored (restore) rather than "
     "recreated, so its content is kept. A time (start) given to a flexible activity of one "
     "block places and locks it there (its conditions stay, not applied while it is locked; "
-    "set_lock frees it).",
+    "set_lock frees it). A university class: only its journeys (travel_to, travel_back, "
+    "depart_from), for this occurrence or its series.",
     EventUpdateIn,
     mutates=True,
     replan=True,
     label="modification de l'activité",
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
+    lesson = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"), with_for_update=True)
+    if lesson is not None and lesson.source == ICAL:
+        return _update_class(ctx, lesson, body)
     row = _activity(ctx, body.activity_id)
     split = {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}
     work_only = [
@@ -1326,17 +1363,42 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         raise OpError(str(exc)) from exc
 
 
+def _update_class(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
+    """A class: only its journeys change, on this occurrence, or on the following ones or all
+    of its series (its feed and UID); an occurrence the sync adds later takes those of the
+    latest one (``sync.ics_repository``)."""
+    given = set(body.model_dump(exclude_defaults=True)) - {"activity_id", "scope"}
+    if lesson.status == "cancelled":
+        raise OpError("cours introuvable")
+    if not given or given - {"travel_to", "travel_back", "depart_from"}:
+        raise OpError(CLASS_CHANGES)
+    values = _travel(ctx, body)
+    rows = [lesson]
+    if body.scope != "occurrence":
+        query = select(ActivityRow).where(
+            ActivityRow.source == ICAL,
+            ActivityRow.source_ref.startswith(series_ref(lesson.source_ref or ""), autoescape=True),
+        )
+        if body.scope == "following":
+            query = query.where(ActivityRow.earliest_start_at >= lesson.earliest_start_at)
+        rows = list(ctx.session.scalars(query))
+    for row in rows:
+        for name, value in values.items():
+            setattr(row, name, value)
+    return {"activity": activity_out(lesson), "changed": list(values), "occurrences": len(rows)}
+
+
 def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
     """A change to a whole series, or to this and the following occurrences."""
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
         raise OpError("série introuvable")
     if body.scope == "series" and body.start is None:
-        updated = update_series(ctx.session, series, _template_changes(body, row), ctx.now)
+        updated = update_series(ctx.session, series, _template_changes(ctx, body, row), ctx.now)
         return {"series_id": str(series.id), "occurrences_updated": updated}
     # Time change of the series, or "this and following": split the series.
     key = row.occurrence_key or ""
-    template = {**series.template, **_template_changes(body, row)}
+    template = {**series.template, **_template_changes(ctx, body, row)}
     first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
     if body.scope == "series":
         key = min(
@@ -2901,9 +2963,7 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         if row is None:
             raise OpError("activité introuvable")
         directory = place_directory(ctx.session)
-        located = (
-            None if row.remote else directory.get(row.place_id) or directory.resolve(row.location)
-        )
+        located = directory.get(row.place_id) or directory.resolve(row.location)
         if located is None and row.location:
             return f"lieu de « {row.title} » inconnu : ajoutez un alias"
         if located is None:

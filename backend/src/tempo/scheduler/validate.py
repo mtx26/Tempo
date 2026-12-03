@@ -159,6 +159,12 @@ class Stop:
     tolerance: timedelta = timedelta(0)
     """A commitment whose lateness is tolerated: how much a journey may overlap its start or
     its end (0 otherwise)."""
+    travel_to: bool = True
+    """False: the user goes there by their own means, from wherever they were."""
+    travel_back: bool = True
+    """False: the user goes back by their own means: once it ends they are at ``base``."""
+    base: str | None = None
+    """Their base when it ends (None: unknown)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,8 +179,10 @@ class Leg:
     """False: impossible (a reserved gap, reported elsewhere): not a journey to check, and
     where the user is afterwards is unknown."""
     from_base: bool = False
-    """A change of base: it leaves from the declared base (residence, planned location), not
-    necessarily where the previous journey ended (no return is invented between days)."""
+    """A change of base, or the journey from an activity's departure place: it leaves from the
+    declared base (residence, planned location) or that place, not necessarily where the
+    previous journey ended (no return is invented between days, nor to the departure
+    place)."""
 
 
 def validate_journeys(
@@ -184,7 +192,9 @@ def validate_journeys(
     from where the user is (previous stop or arrival) and leads to the next stop, and a
     journey overlaps a stop only within its tolerance (never its attended part, between the
     tolerance after its start and before its end). An uncertain period, an impossible journey
-    or two commitments at once make the user's place unknown."""
+    or two commitments at once make the user's place unknown. A stop the user goes to by
+    their own means follows whatever was before; after one they go back from by their own
+    means, they are at their base."""
     found: list[str] = []
     ordered = sorted((g for g in legs if g.feasible), key=lambda leg: utc(leg.interval.start))
     for first, second in itertools.pairwise(ordered):
@@ -205,27 +215,44 @@ def validate_journeys(
         for b in stops
         if a is not b and a.place != b.place and _overlap(a.interval, b.interval)
     }
-    # (start, place or origin, destination of a journey, label, place unknown?, from the base?)
-    items: list[tuple[datetime, str, str | None, str, bool, bool]] = [
-        (s.interval.start, s.place, None, s.label, id(s) in conflicted, False) for s in stops
+    # (start, place or origin, destination of a journey, label, place unknown?, from anywhere?,
+    # where the user is after it)
+    items: list[tuple[datetime, str, str | None, str, bool, bool, str | None]] = [
+        (
+            s.interval.start,
+            s.place,
+            None,
+            s.label,
+            id(s) in conflicted,
+            not s.travel_to,
+            s.place if s.travel_back else s.base,
+        )
+        for s in stops
     ]
     items.extend(
-        (g.interval.start, g.origin, g.destination, g.label, not g.feasible, g.from_base)
+        (
+            g.interval.start,
+            g.origin,
+            g.destination,
+            g.label,
+            not g.feasible,
+            g.from_base,
+            g.destination,
+        )
         for g in legs
     )
-    items.extend((span.start, "", None, "", True, False) for span in uncertain)
+    items.extend((span.start, "", None, "", True, False, None) for span in uncertain)
     items.sort(key=lambda item: (utc(item[0]), item[2] is None))
     where: str | None = None
-    for _, place, destination, label, unknown, from_base in items:
+    for _, place, destination, label, unknown, anywhere, then in items:
         if unknown:
             where = None
             continue
-        if destination is None:  # a stop
-            if where is not None and where != place:
-                found.append(f"{label} at {place} but the user is at {where}")
-            where = place
-        else:  # a journey
-            if where is not None and where != place and not from_base:
-                found.append(f"journey {label} leaves {place} but the user is at {where}")
-            where = destination
+        if where is not None and where != place and not anywhere:
+            found.append(
+                f"{label} at {place} but the user is at {where}"
+                if destination is None
+                else f"journey {label} leaves {place} but the user is at {where}"
+            )
+        where = then
     return found

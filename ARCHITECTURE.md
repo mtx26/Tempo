@@ -364,7 +364,9 @@ classDiagram
   latestEnd
   allDay
   busy
-  remote
+  travelTo
+  travelBack
+  departFrom
   location
   lateAllowed
   remainingMinutes()
@@ -536,7 +538,13 @@ Règles du modèle :
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
-  Une activité `remote` n'a pas de trajet.
+- Trajets d'une activité, cours compris (étape T2, décision de l'utilisateur du 03/12 : un
+  trajet appartient toujours à son activité) : `travel_to` (aller ; faux : l'utilisateur s'y
+  rend par ses propres moyens), `travel_back` (retour ; faux : il rentre par ses propres
+  moyens et se trouve à sa base après elle) et `depart_place_id` (départ depuis ce lieu, après
+  l'événement précédent ; `ON DELETE SET NULL`). Par défaut : aller et retour, sans lieu de
+  départ. Les gabarits de série portent les mêmes clés ; une occurrence de cours ajoutée par
+  la synchronisation reprend ceux de la dernière occurrence de sa série (§7).
 - Demande conversationnelle (`proposal` de type `conversation_draft` ou `plan_changes`) :
   propriétaire `user_id`, fil `conversation_id` et échéance `expires_at` en colonnes ; le
   contenu reste dans `details` : étapes `plan_changes` (nom, arguments, identifiants créés
@@ -726,10 +734,23 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   déclaré (`last_change`), quel que soit le nombre de jours écoulés, sauf position réelle
   plus fiable. Ce lieu est la destination d'un trajet terminé du plan, ou le lieu d'un cours
   ou d'une activité suivie en personne, une fois finie : prévue, déclarée faite ou faite en
-  partie. Une activité manquée, annulée, à distance ou sur la journée n'en est jamais un.
+  partie. Une activité manquée, annulée ou sur la journée n'en est jamais un ; après une
+  activité dont l'utilisateur rentre par ses propres moyens, il est à sa base.
   La résidence habituelle donne un point de départ en l'absence d'une présence
   plus précise. Un événement de lieu inconnu suspend la continuité et déclenche une
   question. Une présence déduite de cette chaîne est affichée comme telle ;
+- aller, retour et départ d'une activité (§5, étape T2), valables pour les cours : par défaut
+  les trajets sont automatiques et directs selon la continuité de présence. Retour non :
+  aucun temps n'est réservé pour rentrer, l'utilisateur est à sa base dès la fin de
+  l'activité (`engine.leaving` rend `(None, fin, "")`) ; le trajet suivant part de la base
+  après cette fin, et la fin d'un lieu prévu le juge à sa base (`_at_end`). Aller non : la
+  chaîne est coupée avant l'activité comme devant un début inconnu, sans question ni trajet ;
+  le validateur n'exige aucune continuité avant elle. Départ depuis un lieu : la chaîne est
+  coupée avant l'activité, son trajet part de ce lieu une fois finis les événements précédents
+  et leur retour, sans trajet vers ce lieu (« depuis la base » pour le validateur) ; une
+  position GPS fraîche prime pour le premier trajet du plan (`first_origin`). Les conditions
+  de trajet s'appliquent aux trajets qui restent ; l'avis de départ vérifie le trajet publié
+  (aucun pour un aller propre, celui du lieu de départ sinon) ;
 - un lieu prévu est toujours une base, jamais une obligation : Tempo ne pose aucune question
   « base ou obligation » ; une obligation se déclare par une activité à heure fixe ;
 - un entraînement sans lieu (« à la résidence ») a lieu à la base en vigueur, lieu prévu
@@ -814,8 +835,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
 - **Résidences** : uniquement l'alternance, toutes à égalité ; plus de réglage
   `home_place_id` ni d'option HA « zone domicile ». Sans résidence, la planification demande où
   l'utilisateur habite.
-- **Trajets** : automatiques pour les cours et examens ; pour un autre événement avec un lieu,
-  l'assistant demande s'il faut planifier l'aller et le retour (`create_event.remote`).
+- **Trajets** : automatiques pour toute activité qui a un lieu, cours compris ; l'utilisateur
+  dit qu'il s'y rend ou en rentre par ses propres moyens, ou d'où il part (`travel_to`,
+  `travel_back`, `depart_from` de `create_event` et `update_event` ; pour un cours, seuls
+  ces champs se modifient, pour l'occurrence, les suivantes ou toute sa série).
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
   Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
@@ -1097,8 +1120,9 @@ production) :
   réel et la position GPS ne sont jamais stockés.
 - **Lieux utilisés un jour donné** : la ou les résidences de l'alternance (les deux un jour de
   changement, quelle que soit l'heure), les lieux prévus qui couvrent une partie du jour, les
-  lieux des cours suivis (alias résolu) et des activités actives avec trajet (lieu connu, ni
-  à distance ni sur la journée, durée connue) dont la fenêtre rencontre le jour. Une activité
+  lieux des cours suivis (alias résolu) et des activités actives avec trajet (lieu connu,
+  aller ou retour, pas sur la journée, durée connue) dont la fenêtre rencontre le jour, avec
+  leur lieu de départ. Une activité
   fixe a pour fenêtre son occurrence, une activité flexible peut être placée n'importe quel jour
   de sa fenêtre. Une paire d'un jour part aussi d'un lieu utilisé la veille et, hors
   résidences, des lieux du dernier jour antérieur qui en utilisait (un week-end sans
@@ -1378,7 +1402,11 @@ seul planificateur depuis l'étape 6e) :
   la chaîne fixe (`route_outings` sur les engagements, toujours à l'heure) et les
   trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
   `first_origin`). Après un engagement de lieu inconnu, l'activité suivante est placée sans
-  trajet d'arrivée (« point de départ inconnu »).
+  trajet d'arrivée (« point de départ inconnu »). Le trajet d'arrivée d'une activité passe
+  par `_Network._into` : aucun pour un aller propre, depuis son lieu de départ s'il en a un ;
+  après une activité dont l'utilisateur rentre par ses propres moyens, l'activité suivante est
+  rejointe depuis la base (arc direct partagé de `_Network.link`, parti après sa fin), et
+  cette activité n'a ni retour ni arrêt (`Chain` neutre).
 - Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`) : circuit ouvert des nœuds
   situés fixes, chaque activité située insérée dans un intervalle ou absente, chaque arc pris
   de sa seule façon (`Passage`, à l'heure). La fin d'un lieu prévu où l'utilisateur se trouve
@@ -1699,7 +1727,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
@@ -4463,6 +4491,76 @@ Revue indépendante de D3 (acceptée avec réserves) :
   complète (une seule déclaration par cours, chaque fois dans sa transaction ; celles des
   cours terminés purgées), occurrence verrouillée puis déverrouillée hors d'une modification
   de série. Le premier échoue sur 832346d.
+
+### Refonte U, étape T2 : aller, retour et départ sur l'activité (03/12/2026)
+
+Changement approuvé par l'utilisateur (03/12, remplace ses demandes antérieures sur les
+trajets) : un trajet appartient toujours à son activité. Sur l'activité, cours compris :
+aller oui/non, retour oui/non, départ depuis un autre lieu (facultatif) ; ces trois champs
+remplacent `remote`.
+- Données (migration 0029, détail dans son en-tête et le README) : `activity.travel_to`,
+  `activity.travel_back` (vrais par défaut) et `activity.depart_place_id` (lieu, NULL,
+  `ON DELETE SET NULL`) ; `remote` disparaît. Une activité `remote` n'a plus ni aller ni
+  retour : équivalence inexacte, décidée (l'utilisateur est désormais sur place pendant
+  l'activité puis à sa base, là où `remote` la laissait hors de la chaîne : le cours du
+  lendemain part alors de la résidence et non plus du dernier lieu atteint). Gabarits de série
+  et propositions (arguments et résultats des étapes) réécrits de même ; la descente rétablit
+  `remote` = ni aller ni retour, le lieu de départ est perdu.
+- Planification (§7, §8) : `LocatedEvent` porte les trois champs (depuis `Commitment` et
+  `ActivityRequest`, remplis par `build_input`). Retour non : `engine.leaving` rend
+  `(None, fin, "")` (le trajet suivant part de la base après la fin, rien n'est réservé pour
+  rentrer), `_at_end` juge l'utilisateur à sa base, `views.last_planned_place` aussi ; dans le
+  modèle, la `Chain` de l'activité est neutre (ni retour ni arrêt) et l'arc direct vers
+  l'activité suivante part de la base (`_Network.link`, partagé par toutes les activités
+  quittées ainsi). Aller non et départ ailleurs : la chaîne est coupée avant l'activité
+  (`route_outings`), sans trajet entrant (début inconnu, sans question) ou avec un trajet
+  depuis le lieu de départ, une fois finis les événements précédents et leur retour ; la
+  position GPS fraîche prime pour le premier trajet du plan (`first_origin`, paramètre
+  `departure`). Le modèle applique la même règle par une seule méthode (`_Network._into`,
+  utilisée par `arrive`, `leave`, `link` et `resume`). La fin d'un lieu prévu suivie le même
+  jour d'une telle activité n'a pas de retour (la chaîne et le modèle s'accordent). Les
+  conditions de trajet (T1) s'appliquent aux trajets qui restent ; l'avis de départ vérifie le
+  trajet publié (aucun pour un aller propre, celui du lieu de départ sinon).
+- Validateur (`validate_journeys`) : un arrêt à aller propre n'exige aucune continuité avant
+  lui ; après un arrêt à retour propre, l'utilisateur est à sa base (`Stop.base`) ; le trajet
+  depuis un lieu de départ part « de la base » (`Leg.from_base`).
+- Catalogue et conversation : `create_event` (activités, travail, séries) accepte
+  `travel_to`, `travel_back` et `depart_from` (id ou nom d'un lieu) ; `update_event` aussi
+  (`depart_from` vide : aucun) ; la question imposée sur `remote` disparaît ; `activity_out`
+  et `get_schedule` ne montrent ces champs que s'ils diffèrent du défaut (`views.travel_out`) ;
+  la raison « aller par ses propres moyens : pas de trajet » remplace « à distance » (après
+  « journée entière » et « sans lieu », plus précises) ; le
+  résumé d'une création dit « Aucun trajet ajouté » (ni aller ni retour), « Pas de trajet
+  aller/retour ajouté » ou le lieu de départ ; consigne de Lia réécrite. `get_context` ne
+  contient aucune activité : inchangé. Intégration HA : aucun usage de `remote`, inchangée.
+- Retirés : `ActivityRow.remote`, la clé `remote` des gabarits (`TEMPLATE_FIELDS`), le champ
+  `remote` de `create_event` et `update_event`, la question imposée, les lectures de `remote`
+  (service, vues, profils, catalogue, `search_journey`, résumé des étapes, consigne).
+- Décisions prises seul (option la plus simple compatible avec la cible) :
+  - les trajets d'un cours restent modifiables (`update_event` sur un cours n'accepte que ces
+    trois champs) : sur l'occurrence, les suivantes ou toute la série (même flux et UID) ; une
+    occurrence ajoutée plus tard par la synchronisation reprend ceux de la dernière occurrence
+    de sa série (une modification d'une seule occurrence, si c'est la dernière, est donc
+    reprise) ; `user_modified` n'est pas touché (la détection d'examen par le titre continue) ;
+  - « après la fin de l'événement précédent » = une fois finis tous les événements qui
+    commencent avant et le retour de la partie de chaîne précédente ;
+  - champs montrés seulement quand ils diffèrent du défaut ;
+  - le lieu de départ est un lieu connu (id ou nom/alias) ; inconnu : erreur.
+- Tests : caractérisation de `remote` écrite et passée sur 832346d (aucun trajet ni présence :
+  le cours du lendemain sans trajet, raison « à distance »), devenue
+  `test_neither_there_nor_back_is_on_site_then_at_the_base` ; `test_travel_fields` (chaque
+  cas en fixe et en flexible, c'est-à-dire chaîne fixe et modèle CP-SAT) : défaut, retour non,
+  aller non, les deux, départ ailleurs (origine, heure après l'événement précédent, GPS frais
+  prioritaire), lieu prévu quitté par ses propres moyens, deux activités flexibles liées
+  directement (retour non, départ ailleurs, aller non), cours (retour non sur une
+  occurrence), condition de trajet sur le trajet qui reste, avis de départ ; tests adaptés :
+  `remote` remplacé par ni aller ni retour, le dernier lieu atteint après une telle activité
+  est la résidence (`test_decisions`), la raison d'un appel sans lieu est « sans lieu », la
+  question imposée laisse place aux trajets par défaut (`test_domain_rules`) ;
+  `test_class_characterization` : trajets d'un cours seul ou de sa série, refus des autres
+  champs, reprise par une occurrence ajoutée ; `test_validate` : arrivée et retour propres ;
+  migration 0029 : contrôle de la fixture 0012 (aller-retour inchangé) et test synthétique
+  (activité `remote`, gabarit, proposition en attente, lieu de départ perdu à la descente).
 
 ## 13. Décisions techniques conservées
 

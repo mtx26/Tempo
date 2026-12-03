@@ -281,7 +281,8 @@ def test_worker_and_api_wait_in_the_same_lock_order(
                 "scheduling": "fixed",
                 "start": "2026-12-07T22:00",
                 "duration_minutes": 30,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         )
         activity_id = outcome["result"]["activity"]["id"]
@@ -1228,7 +1229,8 @@ def test_relative_reminder_ends_after_its_target(sessions: sessionmaker[Session]
                 "scheduling": "fixed",
                 "start": "2026-12-08T09:00",
                 "duration_minutes": 30,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         )["result"]["activity"]
         run_operation(

@@ -85,10 +85,24 @@ def describe_changes(
     return changes, problems + list(diff.get("new_conflicts", []))
 
 
+def travel_out(act: ActivityRow) -> dict[str, Any]:
+    """The journeys of an activity as shown, when they are not the default ones (there and
+    back): ``travel_to`` or ``travel_back`` false, ``depart_from`` (a place id)."""
+    shown: dict[str, Any] = {}
+    if not act.travel_to:
+        shown["travel_to"] = False
+    if not act.travel_back:
+        shown["travel_back"] = False
+    if act.depart_place_id is not None:
+        shown["depart_from"] = act.depart_place_id
+    return shown
+
+
 def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
     """Most recent place reached by ``at``: a completed plan leg, or a class or activity attended
-    in person (never remote, all day, absent or missed). Observed forecasts are display only."""
-    candidates: list[tuple[datetime, str]] = []
+    in person (never all day, absent or missed; after one the user goes back from by their own
+    means, their base: None). Observed forecasts are display only."""
+    candidates: list[tuple[datetime, str | None]] = []
     for item in items:
         end = datetime.fromisoformat(item["end"])
         if (
@@ -100,11 +114,12 @@ def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
         if item["type"] == "travel":
             if item["status"] == "routed":
                 candidates.append((utc(end), item["destination"]))
-        elif item.get("place_id") and not (item.get("remote") or item.get("all_day")):
-            candidates.append((utc(end), item["place_id"]))
+        elif item.get("place_id") and not item.get("all_day"):
+            back = item.get("travel_back", True)
+            candidates.append((utc(end), item["place_id"] if back else None))
     if not candidates:
         return None
-    return max(candidates)[1]
+    return max(candidates, key=lambda c: (c[0], c[1] or ""))[1]
 
 
 def attendance_out(stated: ClassAttendanceRow, tz: ZoneInfo) -> dict[str, Any]:
@@ -152,7 +167,7 @@ def schedule_items(
                 "fixed": act.scheduling == "fixed" or (row is not None and row.locked),
                 "all_day": act.all_day,
                 "busy": act.busy,
-                "remote": act.remote,
+                **travel_out(act),
                 "late_allowed": act.late_allowed,
                 "series_id": None if act.series_id is None else str(act.series_id),
                 **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
@@ -262,12 +277,12 @@ def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
     an activity of one block kept as it is, by its activity)."""
     if (item.get("attendance") or {}).get("absent"):
         return "absence déclarée"
-    if item.get("remote"):
-        return "à distance : pas de trajet"
     if item.get("all_day"):
         return "journée entière : pas de trajet"
     if item["type"] != "class" and not item.get("place_id"):
         return "sans lieu : pas de trajet"
+    if item.get("travel_to") is False:
+        return "aller par ses propres moyens : pas de trajet"
     kept = f"activity:{item.get('activity_id')}" if item.get("state") == "planned" else None
     return reasons.get(item["id"]) or reasons.get(kept or "")
 

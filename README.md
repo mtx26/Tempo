@@ -73,7 +73,9 @@ notifié, rien ne bouge. Les propositions du coach et des e-mails sont visibles 
 Tempo relie le dernier lieu connu à l'engagement suivant, y compris le lendemain, tant que
 votre résidence ou votre lieu prévu ne change pas ; après un changement, le trajet suivant
 part de la nouvelle base, sans retour inventé. Pour prévoir un retour ou un séjour, indiquez
-le lieu et la période. Vous pouvez dire
+le lieu et la période. Pour une activité, cours compris, dites « je rentre par mes propres
+moyens » (aucun retour réservé, vous êtes ensuite chez vous), « j'y vais par mes propres
+moyens » ou « je pars de chez Léa » (le trajet part de là). Vous pouvez dire
 « Privilégie toujours le bus E110 de 7 h 14 », « Jamais le bus 12 pour aller à
 l'entraînement », « Cette semaine, plutôt le train », demander vos préférences ou en supprimer
 une. Une préférence souple reste enregistrée si un autre départ est nécessaire ; une stricte
@@ -411,7 +413,12 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `fixed_event`, `calendar_source`, `recurrence_exception` et le réglage `exam_answers`
    disparaissent. La descente les reconstruit (flux réidentifié par son nom, statut
    `confirmed`, instants `updated_at` et `deleted_at` de la descente, seule l'heure déplacée
-   d'une occurrence dans ses `overrides`).
+   d'une occurrence dans ses `overrides`). La montée vers 0029 remplace `activity.remote` par
+   `travel_to`, `travel_back` (vrais par défaut) et `depart_place_id` : une activité `remote`
+   n'a plus ni aller ni retour (équivalence inexacte, décidée : l'utilisateur est désormais sur
+   place pendant l'activité puis à sa base, là où `remote` la laissait hors de la chaîne), y
+   compris dans les gabarits de série et les propositions (arguments et résultats des étapes).
+   La descente rétablit `remote` (ni aller ni retour) ; le lieu de départ est perdu.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur
