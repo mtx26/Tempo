@@ -784,8 +784,8 @@ def get_history(ctx: OpContext, body: HistoryIn) -> dict[str, Any]:
 
 LATE_ALLOWED = (
     "Lateness tolerated (default: yes, except races): with a fixed or locked time, Tempo may "
-    "plan a journey arriving up to the class tolerance late or leaving that early when that "
-    "gives a better journey. False: always on time"
+    "plan a journey arriving up to the tolerance (class_tolerance_minutes) late or leaving "
+    "that early when that gives a better journey. False: always on time"
 )
 
 
@@ -1839,8 +1839,10 @@ class SettingsChangeIn(Strict):
         default=None,
         ge=0,
         le=30,
-        description="Classes only: the user accepts arriving this many minutes after the start "
-        "and leaving this many minutes before the end (default 10)",
+        description="Commitments at a fixed time, locked or under way whose lateness is tolerated "
+        "(late_allowed: classes other than exams, appointments, locked activities; not races "
+        "by default): the user accepts arriving this many minutes after the start and leaving "
+        "this many minutes before the end, used only for a better journey (default 10)",
     )
     departure_reminder_minutes: list[Annotated[int, Field(ge=0, le=240)]] | None = Field(
         default=None, description="Minutes before the advised leave time"
@@ -1880,7 +1882,8 @@ TEMPORARY_KEYS = ("training_preferences", "activity_hours", "transport_preferenc
     "update_settings",
     "Preferences, permanent or for a period (period_start/period_end: training, transport "
     "preferences and activity hours): phone tracker, planning horizon, safety margin before "
-    "appointments, tolerance to arrive late / leave early at classes, departure reminders "
+    "appointments, tolerance to arrive late / leave early where lateness is tolerated "
+    "(late_allowed), departure reminders "
     "(minutes before leaving, several allowed), study "
     "preferences (90-minute blocks...), preferred hours of flexible activities, "
     "training preferences (days without classes, time of day, avoid the dark), "

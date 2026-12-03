@@ -108,9 +108,10 @@ class Commitment:
     kind: CommitmentKind
     place: Place | None = None
     location_text: str | None = None
-    late_allowed: bool = False
-    """Lateness tolerated: the published journey may arrive up to
-    ``PlanningInput.class_tolerance`` late or leave that early (``_presence``)."""
+    late_allowed: bool = field(kw_only=True)
+    """Lateness tolerated (always given: a class that is not an exam, an activity's « retard
+    toléré »): the published journey may arrive up to ``PlanningInput.class_tolerance`` late or
+    leave that early (``_presence``)."""
     at_home: bool = False
     """A training without place: at the residence in force."""
 

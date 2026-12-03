@@ -986,16 +986,17 @@ explicite (« j'arrive à 10 h ») remplace les heures et ne tolère pas de reta
 obligatoire : aucun retard sur un engagement dont le retard n'est pas toléré.
 
 Tolérance (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en conversation) :
-pour un engagement à heure fixe ou verrouillé dont le retard est toléré, l'utilisateur accepte
-au plus d'arriver ce nombre de minutes après le début et de partir autant avant la fin. Elle ne
-sert qu'au **choix du trajet publié** (`planner._Legs._publish`) : le modèle CP-SAT réserve
-toujours le trajet à l'heure (début moins la marge), et le trajet publié peut être échangé, sur
-le même arc, contre un trajet qui utilise la tolérance, dans le temps que le modèle lui a gardé
-et celui de l'engagement, sans croiser l'étude ni les activités placées. Tempo cherche dans une
-seule fenêtre couvrant les bornes tolérées ; le classement (`travel.class_trip`) ajoute
-`TOLERANCE_PER_MINUTE` (6, `tempo/const.py`) minutes au coût d'attente ou de trajet par minute
-d'écart à la fin officielle ou au début officiel marge comprise : la tolérance n'est utilisée
-que pour un meilleur trajet (dix minutes contre plus d'une heure). Les horaires officiels
+pour un engagement à heure fixe, verrouillé ou commencé dont le retard est toléré,
+l'utilisateur accepte au plus d'arriver ce nombre de minutes après le début et de partir autant
+avant la fin. Elle ne sert qu'au **choix du trajet publié** (`planner._Legs._publish`) : le
+modèle CP-SAT réserve toujours le trajet à l'heure (début moins la marge), et le trajet publié
+peut être échangé, sur le même arc, contre un trajet qui utilise la tolérance, dans le temps que
+le modèle lui a gardé et celui de l'engagement, sans croiser l'étude ni les activités placées.
+Tempo cherche dans une seule fenêtre couvrant les bornes tolérées ; le classement
+(`travel.class_trip`) ajoute `TOLERANCE_PER_MINUTE` (6, `tempo/const.py`) minutes au coût
+d'attente ou de trajet par minute d'écart à la fin officielle ou au début officiel marge
+comprise : la tolérance n'est utilisée que pour un meilleur trajet (dix minutes contre plus
+d'une heure). Les horaires officiels
 priment à coût égal. Un arc fixe impossible à l'heure mais faisable avec la tolérance est publié
 avec le trajet toléré (le modèle a gardé le temps du trajet impossible). Le trajet publié se
 termine au début officiel, ou après lui seulement de ce qui est réellement consommé. Le
@@ -3484,8 +3485,9 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   `max(fin, fin officielle + durée)` reste utile. Dans le modèle, le retour part toujours à la
   fin officielle ou après (le maximum vaut la fin) ; à la publication, un retour échangé qui
   part plus tôt avec la tolérance doit décider de la même base que le modèle
-  (`test_the_way_back_after_a_class_is_judged_from_its_official_end`). Seule sa docstring
-  change.
+  (`test_a_way_back_left_early_goes_where_the_model_sent_it`, ajouté par la revue de R3 :
+  `test_the_way_back_after_a_class_is_judged_from_its_official_end` ne dépend pas de la
+  formule). Seule sa docstring change.
 - Effets observables :
   - défaut antérieur corrigé à la source (sonde `tolby.py` : cours de 16 h à 18 h, lieu prévu
     chez l'ami dès 18:10, 20 min de trajet) : à fe16ce6, tolérance 30 min, plan invalide
@@ -3664,6 +3666,32 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   Mesures `metrics` (`R4-avant` 4cd79c3, `R4-apres` 7f1afb2, arbres propres) : SLOC 18 030 →
   17 933, fonctions 754 → 752, CC moyenne 5,79 → 5,76, fonctions au-delà de 20 : 39 → 38,
   complexité cognitive totale 3 828 → 3 798 ; contrats d'import inchangés (6 tenus).
+
+### Refonte U, étape R3 : retouches de la revue (03/12/2026)
+
+- Catalogue lu par Gemini : `class_tolerance_minutes`, `update_settings` et « retard toléré »
+  décrivent la tolérance des engagements à heure fixe, verrouillés ou commencés dont le retard
+  est toléré (cours hors examen, rendez-vous, activités verrouillées), plus « des cours ». La
+  consigne de Lia n'en parlait pas.
+- Publication d'un trajet toléré (`_Legs.__call__`, `_publish`) : la recherche part de l'arrivée
+  à l'heure moins le trajet maximal, jamais de l'arrivée tolérée ; avec un trajet de 172 à
+  175 min (au plus 180), le départ réservé par le modèle (06:55) restait hors de la recherche
+  et la publication prenait celui de 07:00, en retard de 5 min
+  (`test_a_long_journey_keeps_the_departure_the_model_reserved`). L'appelant construit la
+  recherche (`travel.class_trip`) et passe à `_publish` deux bornes, partir au plus tôt et
+  arriver au plus tard, et la fin d'un bloc pour un trajet : un seul filtre dans les deux sens
+  (plus de dictionnaire `query`, de `left`, `lower` ni de branche sur `returning`). La sortie
+  anticipée (bornes vides) ne vaut que pour un arc impossible à l'heure.
+- `engine._late` : sa formule est désormais couverte
+  (`test_a_way_back_left_early_goes_where_the_model_sent_it` : lieu prévu chez l'ami jusqu'à
+  18:25, trains à 17:52 et 19:00, tolérance de 10 min ; sans la formule, le plan publie
+  campus → ami puis ami → maison à 19:00 au lieu de campus → maison à 17:52, comme le modèle).
+- `Commitment.late_allowed` n'a plus de valeur par défaut : chaque constructeur la donne, tests
+  compris (rendez-vous et cours : oui ; examens et compétitions : non), comme en production.
+- §7 : la tolérance vaut aussi pour les éléments commencés (déjà le cas dans le code).
+- Hors périmètre (étape G) : la sonde `stayin.py` de la revue donne un plan invalide, déjà
+  présent avant R3 (lieu prévu chez l'ami jusqu'au lendemain 7:00, un seul train le matin : le
+  retour du lieu prévu et le trajet vers le cours prennent tous deux le train de 9:00).
 
 ## 13. Décisions techniques conservées
 

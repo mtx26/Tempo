@@ -213,6 +213,24 @@ def test_an_outage_stops_the_calculation() -> None:
         plan(week(), Failing(CLUB))
 
 
+def test_a_long_journey_keeps_the_departure_the_model_reserved() -> None:
+    """Review of R3: 175 minutes door to door (at most 180) to a class tolerating lateness
+    (10 min). The published search starts from the arrival on time less the longest journey,
+    never from the tolerated one: the journey the model reserved (06:55, arriving 09:50) stays
+    a candidate and is published, not the 07:00 arriving 5 minutes late."""
+    outcome = plan(
+        data(commitments=[lecture(8, 10, 12)], class_tolerance=timedelta(minutes=10)),
+        FakeRouting({frozenset({"home", "campus"}): 175}),
+    )
+    (trip,) = outcome.travel
+    assert trip.journey is not None
+    assert (trip.journey.departure, trip.journey.arrival, trip.end) == (
+        at(8, 6, 55),
+        at(8, 9, 50),
+        at(8, 10),
+    )
+
+
 def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free() -> None:
     """Trains at 7:05 and 9:28 (30 min): alone, the 9:28 is published, 8 minutes late, rather
     than 2 h 25 of waiting (the 6:1 rule of ``travel.class_trip``). The model always plans on
@@ -288,7 +306,9 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
     21:15. Leaving 7 minutes early (the 20:33) would meet the preference; the model never uses
     the tolerance and the publication keeps its journey, whatever else is in the plan: the
     20:45, the outing at 21:30."""
-    lesson = Commitment("eve", "Analyse", at(9, 18), at(9, 20, 40), CommitmentKind.CLASS, CAMPUS)
+    lesson = Commitment(
+        "eve", "Analyse", at(9, 18), at(9, 20, 40), CommitmentKind.CLASS, CAMPUS, late_allowed=True
+    )
     outing = ActivityRequest(
         "t",
         "Sortie",

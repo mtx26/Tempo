@@ -79,8 +79,12 @@ def test_every_commitment_elsewhere_is_reached_directly_by_a_journey_ready_befor
     """A journey is mandatory for each commitment held elsewhere than where the user is: from
     the previous commitment (never via the residence), leaving after it ends, arriving a buffer
     before the commitment starts; the block runs up to the official start."""
-    race = Commitment("race", "10 km", at(8, 14), at(8, 15), CommitmentKind.RACE, CLUB)
-    visit = Commitment("visit", "Visite", at(8, 18), at(8, 19), CommitmentKind.OTHER, FRIEND)
+    race = Commitment(
+        "race", "10 km", at(8, 14), at(8, 15), CommitmentKind.RACE, CLUB, late_allowed=False
+    )
+    visit = Commitment(
+        "visit", "Visite", at(8, 18), at(8, 19), CommitmentKind.OTHER, FRIEND, late_allowed=True
+    )
     commitments = [lecture(8, 8, 10), race, visit]
     outcome = plan(data(commitments=commitments), FakeRouting())
     check(outcome)
@@ -121,7 +125,9 @@ def test_a_missing_origin_is_asked_and_the_event_has_no_journey() -> None:
 
 
 def test_an_unknown_place_has_no_journey_and_its_question_is_due_at_its_start() -> None:
-    odd = Commitment("x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99")
+    odd = Commitment(
+        "x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99", late_allowed=True
+    )
     outcome = plan(data(commitments=[odd]), FakeRouting())
     assert outcome.travel == []
     assert outcome.no_journey == {"x": "lieu inconnu : question posée, aucun trajet deviné"}
@@ -338,7 +344,9 @@ def _kept_issues(outcome: PlanningOutcome) -> list[tuple[str, str]]:
 
 
 def test_unknown_location_issue() -> None:
-    odd = Commitment("x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99")
+    odd = Commitment(
+        "x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99", late_allowed=True
+    )
     outcome = plan(data(commitments=[odd]), FakeRouting())
     (issue,) = outcome.issues
     assert (issue.code, issue.subject) == ("unknown_location", "x")

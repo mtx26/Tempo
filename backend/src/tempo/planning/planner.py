@@ -524,23 +524,38 @@ class _Legs:
             if self.chosen is not None:
                 # With the tolerance: leaving ``before`` that early, arriving that late.
                 early = timedelta(0) if before is None else before.tolerance
-                deadline = target.start - buffer + target.tolerance
-                worst = deadline - max_journey
+                worst = target.start - buffer - max_journey
                 lowest = worst if not_before is None else max(not_before - early, worst, key=utc)
+                latest = target.start - buffer + target.tolerance
+                found = (
+                    class_trip(
+                        origin,
+                        target.place,
+                        depart_after=lowest,
+                        arrive_before=latest,
+                        occupied_window=Interval(lowest, latest),
+                        official_end=None if before is None else before.end,
+                        official_start=target.start,
+                        buffer=buffer,
+                        avoid=avoid,
+                        preferences=preferences,
+                    )
+                    if utc(lowest) < utc(latest)
+                    else None
+                )
+                # No earlier than the model's departure, or the tolerance of ``before`` when
+                # the model leaves it at its end.
+                leaves = before is not None and utc(block.start) <= utc(before.end)
                 block = self._publish(
                     plan,
                     block,
                     label,
-                    query=dict(
-                        depart_after=lowest,
-                        arrive_before=deadline,
-                        official_end=None if before is None else before.end,
-                        official_start=target.start,
-                        buffer=buffer,
-                    ),
-                    tolerant=bool(early or target.tolerance),
+                    found,
+                    window=(lowest if leaves else block.start, latest)
+                    if early or target.tolerance
+                    else None,
+                    ends=lambda j: arrival_end(j, target.start, buffer),
                     avoid=avoid,
-                    preferences=preferences,
                 )
             plan.blocks.append(block)
             if block.status is TravelStatus.IMPOSSIBLE:
@@ -566,20 +581,32 @@ class _Legs:
         )
         label = journey_label(last.place, end_place, last.end)
         if self.chosen is not None:
+            # With the tolerance: leaving ``last`` that early, arriving no later than the model.
+            lowest = utc(last.end - last.tolerance)
+            found = (
+                class_trip(
+                    last.place,
+                    end_place,
+                    depart_after=lowest,
+                    arrive_before=until,
+                    occupied_window=Interval(lowest, until),
+                    official_end=utc(last.end),
+                    official_start=None,
+                    buffer=buffer,
+                    avoid=avoid,
+                    preferences=preferences,
+                )
+                if lowest < utc(until)
+                else None
+            )
             block = self._publish(
                 plan,
                 block,
                 label,
-                query=dict(
-                    depart_after=utc(last.end - last.tolerance),
-                    arrive_before=until,
-                    official_end=utc(last.end),
-                    official_start=None,
-                    buffer=buffer,
-                ),
-                tolerant=bool(last.tolerance),
+                found,
+                window=(lowest, block.end) if last.tolerance else None,
+                ends=lambda j: j.arrival,
                 avoid=avoid,
-                preferences=preferences,
             )
         routed = block.status is TravelStatus.ROUTED
         if not routed:
@@ -596,62 +623,45 @@ class _Legs:
         plan: TravelPlan,
         block: TravelBlock,
         label: str,
+        found: tuple[TripQuery, Callable[[Journey], Any] | None] | None,
         *,
-        query: dict[str, Any],
-        tolerant: bool,
+        window: tuple[datetime, datetime] | None,
+        ends: Callable[[Journey], datetime],
         avoid: tuple[Interval, ...],
-        preferences: TransportPreferences | None,
     ) -> TravelBlock:
-        """The journey the model reserved (``block``, routed, or impossible on time on an arc
-        that may use the tolerance) as published. On an arc to or from a commitment whose
-        lateness is tolerated (``tolerant``; ``query``: its bounds with the tolerance), the best
-        by ``travel.class_trip`` within the time the model kept for it and that commitment:
-        leaving no earlier (there; from the start of the tolerance of the event it leaves when
-        the model's journey leaves at its end) or arriving no later (back) than the model's,
-        crossing neither ``avoid`` (the study and the placed activities). Then its
-        alternatives and its live notices. Still impossible: unchanged."""
-        usable = block.status is TravelStatus.ROUTED or (
-            tolerant and block.status is TravelStatus.IMPOSSIBLE
-        )
-        if not usable or utc(query["arrive_before"]) <= utc(query["depart_after"]):
-            return block
-        search, rank = class_trip(
-            block.origin,
-            block.destination,
-            occupied_window=Interval(query["depart_after"], query["arrive_before"]),
-            avoid=avoid,
-            preferences=preferences,
-            **query,
-        )
-        journeys = self.tables.trips(block.origin, block.destination, search, rank).journeys
-        if tolerant:
-            left = query["official_end"]
-            lower = (
-                query["depart_after"]
-                if left is not None and utc(block.start) <= utc(left)
-                else block.start
-            )
+        """The journey the model reserved (``block``) as published, with its alternatives
+        (``found``: the search of the arc within its tolerated bounds and its ranking,
+        ``travel.class_trip``; None: those bounds are empty) and its live notices. On an arc to
+        or from a commitment whose lateness is tolerated, ``window``: the time the model kept for
+        it and that commitment (leaving no earlier than the model, or the tolerance of the event
+        it leaves at its end; arriving no later than the model, or the tolerance of the event it
+        reaches). The best journey leaving and arriving within it whose block (``ends``: when it
+        ends) crosses nothing of ``avoid`` (the study and the placed activities) replaces it; an
+        arc impossible on time may so become feasible. Still impossible: unchanged."""
+        if found is None or (block.status is TravelStatus.IMPOSSIBLE and window is None):
+            return block  # impossible on time, and nothing tolerated (empty bounds: only then)
+        journeys = self.tables.trips(block.origin, block.destination, *found).journeys
+        if window is not None:
+            first, last = window
             free = next(
                 (
                     j
                     for j in journeys
-                    if (
-                        utc(j.arrival) <= utc(block.end)
-                        if block.returning
-                        else utc(j.departure) >= utc(lower)
+                    if utc(first) <= utc(j.departure)
+                    and utc(j.arrival) <= utc(last)
+                    and not any(
+                        utc(j.departure) < utc(w.end) and utc(w.start) < utc(ends(j)) for w in avoid
                     )
-                    and not _crosses(j, block, avoid, query)
                 ),
                 None,
             )
             if free is not None and free != block.journey:
-                end = (
-                    free.arrival
-                    if block.returning
-                    else arrival_end(free, query["official_start"], query["buffer"])
-                )
                 block = replace(
-                    block, start=free.departure, end=end, journey=free, status=TravelStatus.ROUTED
+                    block,
+                    start=free.departure,
+                    end=ends(free),
+                    journey=free,
+                    status=TravelStatus.ROUTED,
                 )
         journey = block.journey
         if journey is None:
@@ -661,17 +671,6 @@ class _Legs:
             block,
             alternatives=tuple(j for j in journeys if j != journey)[:JOURNEY_ALTERNATIVES],
         )
-
-
-def _crosses(
-    journey: Journey, block: TravelBlock, avoid: tuple[Interval, ...], query: dict[str, Any]
-) -> bool:
-    end = (
-        journey.arrival
-        if block.returning
-        else arrival_end(journey, query["official_start"], query["buffer"])
-    )
-    return any(utc(journey.departure) < utc(w.end) and utc(w.start) < utc(end) for w in avoid)
 
 
 @dataclass(frozen=True, slots=True)

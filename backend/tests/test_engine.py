@@ -143,6 +143,7 @@ def test_louvain_to_mons_across_midnight_without_implicit_return() -> None:
         at(9, 0),
         CommitmentKind.OTHER,
         FRIEND,
+        late_allowed=True,
     )
     lesson = lecture(9, 8, 10, "Cours ? Mons")
     outcome = plan(data(commitments=[proclamation, lesson]), FakeRouting())
@@ -154,7 +155,9 @@ def test_louvain_to_mons_across_midnight_without_implicit_return() -> None:
 def test_a_journey_after_midnight_is_read_in_the_next_day_timetable() -> None:
     """A party ending at 23:30, the next train at 00:10: the journey back is that train, not
     an impossible connection (the timetable of the next day is read too)."""
-    party = Commitment("party", "Soiree", at(8, 21), at(8, 23, 30), CommitmentKind.OTHER, CAMPUS)
+    party = Commitment(
+        "party", "Soiree", at(8, 21), at(8, 23, 30), CommitmentKind.OTHER, CAMPUS, late_allowed=True
+    )
     stay = DeclaredStay(FRIEND, at(8, 18), at(9, 20), ref="weekend")
     outcome = plan(data(commitments=[party], stays=[stay]), Timetable([at(8, 19), at(9, 0, 10)]))
     check(outcome)
@@ -294,7 +297,9 @@ def test_a_commitment_at_the_start_of_a_planned_location_is_reached_from_the_res
     """One presence at a time (``engine._origin``): a dinner at the friend's at 20:00, when the
     planned location there begins, is reached from the residence, where the user is before."""
     stays = [DeclaredStay(FRIEND, at(8, 20), at(9, 12), ref="s")]
-    dinner = Commitment("dinner", "Dîner", at(8, 20), at(8, 22), CommitmentKind.OTHER, FRIEND)
+    dinner = Commitment(
+        "dinner", "Dîner", at(8, 20), at(8, 22), CommitmentKind.OTHER, FRIEND, late_allowed=True
+    )
     outcome = plan(
         data(commitments=[dinner], stays=stays, horizon_end=at(9, 23)),
         FakeRouting({frozenset({"friend", "home"}): 10}),
@@ -364,7 +369,9 @@ def test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there() 
     its end (whatever the class tolerance: the chain is judged at its official end), or beyond
     it, returns to the residence and the evening dinner, or an activity before it, is reached
     from there."""
-    dinner = Commitment("d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB)
+    dinner = Commitment(
+        "d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB, late_allowed=True
+    )
     swim = ActivityRequest("a", "Club", timedelta(minutes=45), at(8, 18), at(8, 20), place=CLUB)
     for end, tolerance, activities in (
         (at(8, 18), 0, []),
@@ -407,7 +414,9 @@ def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
         (at(8, 17, 45), FakeRouting()),
         (at(8, 17, 40), FakeRouting({frozenset({"campus", "home"}): 10})),
     ):
-        meeting = Commitment("c", "Réunion", at(8, 16), end, CommitmentKind.OTHER, CAMPUS)
+        meeting = Commitment(
+            "c", "Réunion", at(8, 16), end, CommitmentKind.OTHER, CAMPUS, late_allowed=True
+        )
         outcome = plan(
             data(commitments=[meeting, lecture(9, 10, 12)], stays=stays, horizon_end=at(9, 23)),
             routing,
@@ -446,6 +455,29 @@ def test_the_way_back_after_a_class_is_judged_from_its_official_end() -> None:
     assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "home")]
     (back,) = [b for b in outcome.travel if b.origin == CAMPUS and b.start.day == 8]
     assert back.start == at(8, 18)
+
+
+def test_a_way_back_left_early_goes_where_the_model_sent_it() -> None:
+    """Review of R3 (``engine._late``): a planned location at the friend's until 18:25, trains
+    at 17:52 and 19:00, a tolerance of 10 min. The model leaves the class at its end (18:00):
+    the 19:00 train arrives once that location has ended, so the user goes home. The
+    publication takes the 17:52 with the tolerance and, judged from the class's end, still
+    goes home, as the model did: never campus → friend, then friend → home at 19:00."""
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 16, 18), lecture(9, 10, 12)],
+            stays=[DeclaredStay(FRIEND, at(8, 8), at(8, 18, 25), ref="s")],
+            class_tolerance=timedelta(minutes=10),
+            horizon_end=at(9, 23),
+        ),
+        Timetable([at(8, 15), at(8, 17, 52), at(8, 19), at(9, 9)]),
+    )
+    evening = [
+        (b.origin.id, b.destination.id, b.start)
+        for b in sorted(outcome.travel, key=lambda b: utc(b.start))
+        if at(8, 17) <= b.start < at(9, 0)
+    ]
+    assert evening == [("campus", "home", at(8, 17, 52))]
 
 
 def test_a_planned_location_reached_in_time_only_with_the_class_tolerance() -> None:
@@ -531,8 +563,12 @@ def test_an_impossible_way_back_from_a_commitment_under_way_is_reported() -> Non
     """A planned location at the residence begins when the meeting under way ends, a dinner
     later that day: being there by then is impossible, reported as such (no journey published
     before it)."""
-    meeting = Commitment("m", "Réunion", at(8, 15), at(8, 17), CommitmentKind.OTHER, CAMPUS)
-    dinner = Commitment("d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB)
+    meeting = Commitment(
+        "m", "Réunion", at(8, 15), at(8, 17), CommitmentKind.OTHER, CAMPUS, late_allowed=True
+    )
+    dinner = Commitment(
+        "d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB, late_allowed=True
+    )
     outcome = plan(
         data(
             now=at(8, 15, 30),
@@ -586,7 +622,15 @@ def test_temporary_stay_has_its_journeys_there_and_back() -> None:
 def test_exam_keeps_the_full_arrival_margin_classes_get_the_tolerance() -> None:
     """C4: lateness tolerated for a class, never for an exam (``late_allowed``); C18: official
     start shown."""
-    exam = Commitment("exam", "Examen d'analyse", at(8, 9), at(8, 12), CommitmentKind.EXAM, CAMPUS)
+    exam = Commitment(
+        "exam",
+        "Examen d'analyse",
+        at(8, 9),
+        at(8, 12),
+        CommitmentKind.EXAM,
+        CAMPUS,
+        late_allowed=False,
+    )
     lesson = lecture(9, 9, 12)
     outcome = plan(
         data(
@@ -791,7 +835,9 @@ def test_temporary_base_never_implies_returns_between_classes() -> None:
     mons = Place("mons", "Mons", Coordinates(50.45, 3.95))
     PLACES[lln.coordinates], PLACES[mons.coordinates] = "lln", "mons"
     classes = [
-        Commitment(f"c{h}", "Cours", at(4, h), at(4, h + 2), CommitmentKind.CLASS, mons)
+        Commitment(
+            f"c{h}", "Cours", at(4, h), at(4, h + 2), CommitmentKind.CLASS, mons, late_allowed=True
+        )
         for h in (9, 14)
     ]
     stay = DeclaredStay(lln, at(3, 18), at(5, 18))
@@ -860,6 +906,7 @@ def test_an_activity_after_a_commitment_of_unknown_place_has_no_journey_to_it() 
         CommitmentKind.OTHER,
         None,
         location_text="Salle X",
+        late_allowed=True,
     )
     tennis = ActivityRequest("c", "Tennis", timedelta(minutes=60), at(9, 15), at(9, 18), place=CLUB)
     outcome = plan(
@@ -874,7 +921,9 @@ def test_an_activity_after_a_commitment_of_unknown_place_has_no_journey_to_it() 
 
 def test_unknown_location_blocks_only_around_it_and_asks() -> None:
     """C5: plan what is safe, block only the uncertain period, ask the question."""
-    odd = Commitment("x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99")
+    odd = Commitment(
+        "x", "TP", at(9, 14), at(9, 16), CommitmentKind.CLASS, None, "Salle Z.99", late_allowed=True
+    )
     outcome = plan(
         data(
             commitments=[odd, lecture(8, 10, 12)],
@@ -973,7 +1022,9 @@ def test_declared_presences_hold_when_the_chain_continues() -> None:
     """A residence change after the last class, or a planned location for the night, sends the
     user there even when another commitment follows later in the horizon."""
     switches = {date(2026, 12, 11): at(11, 16)}
-    race = Commitment("race", "10 km", at(12, 10), at(12, 11), CommitmentKind.RACE, CLUB)
+    race = Commitment(
+        "race", "10 km", at(12, 10), at(12, 11), CommitmentKind.RACE, CLUB, late_allowed=False
+    )
     outcome = plan(
         data(
             alternation=replace(ALTERNATION, switches=switches),
@@ -986,7 +1037,9 @@ def test_declared_presences_hold_when_the_chain_continues() -> None:
     check(outcome)
     assert trips(outcome, 11) == [("home", "campus"), ("campus", "dad")]
     assert trips(outcome, 12) == [("dad", "club")]
-    practical = Commitment("tp", "TP", at(10, 10), at(10, 12), CommitmentKind.OTHER, CLUB)
+    practical = Commitment(
+        "tp", "TP", at(10, 10), at(10, 12), CommitmentKind.OTHER, CLUB, late_allowed=True
+    )
     outcome = plan(
         data(
             commitments=[lecture(8, 9, 11), lecture(8, 14, 16), practical],
@@ -1004,7 +1057,9 @@ def test_residence_is_the_reference_between_days_only_after_a_change() -> None:
     """Between two days the last place stays the origin until the declared base changes; a
     change at a stated time leaves from the active residence and no return is invented."""
     switches = {date(2026, 12, 11): at(11, 16), date(2026, 12, 18): at(18, 17)}
-    race = Commitment("race", "10 km", at(12, 10), at(12, 11), CommitmentKind.RACE, CLUB)
+    race = Commitment(
+        "race", "10 km", at(12, 10), at(12, 11), CommitmentKind.RACE, CLUB, late_allowed=False
+    )
     outcome = plan(
         data(
             alternation=replace(ALTERNATION, switches=switches),
@@ -1117,11 +1172,37 @@ def test_a_repeated_anchor_only_comes_with_a_plan_the_validator_refuses() -> Non
     returns to the new residence): the user cannot be at both, the plan is invalid and nothing
     is published, so a published plan never repeats an anchor."""
     alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 10)})
-    lesson = Commitment("event:a", "Cours", at(11, 8), at(11, 11), CommitmentKind.CLASS, CAMPUS)
+    lesson = Commitment(
+        "event:a", "Cours", at(11, 8), at(11, 11), CommitmentKind.CLASS, CAMPUS, late_allowed=True
+    )
     for other in (
-        Commitment("event:b", "TP", at(11, 9), at(11, 10, 30), CommitmentKind.CLASS, CAMPUS),
-        Commitment("activity:b", "RDV", at(11, 9), at(11, 10, 30), CommitmentKind.OTHER, CLUB),
-        Commitment("activity:b", "Visio", at(11, 9), at(11, 10, 30), CommitmentKind.OTHER, HOME),
+        Commitment(
+            "event:b",
+            "TP",
+            at(11, 9),
+            at(11, 10, 30),
+            CommitmentKind.CLASS,
+            CAMPUS,
+            late_allowed=True,
+        ),
+        Commitment(
+            "activity:b",
+            "RDV",
+            at(11, 9),
+            at(11, 10, 30),
+            CommitmentKind.OTHER,
+            CLUB,
+            late_allowed=True,
+        ),
+        Commitment(
+            "activity:b",
+            "Visio",
+            at(11, 9),
+            at(11, 10, 30),
+            CommitmentKind.OTHER,
+            HOME,
+            late_allowed=True,
+        ),
     ):
         outcome = plan(
             data(
