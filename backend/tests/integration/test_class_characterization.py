@@ -122,6 +122,11 @@ def test_a_class_follows_its_feed_and_keeps_its_identity(
         ]
         first = classes(s)
         assert all(i["fixed"] and "attendance" not in i for i in first)
+        assert {r.kind for r in class_rows(s)} == {"class"}  # its category; ``ical``: its source
+        assert not op(s, "list_activities")["activities"]
+        context = OpContext(session=s, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
+        made = run_operation(context, "create_event", {"kind": "class", "title": "Cours"})
+        assert not made["ok"]  # only the synchronisation writes classes
         ids = {i["title"]: i["id"] for i in first}
     assert sum(ics_sync(sessions, feed(ANALYSE, LABO), NOW + timedelta(hours=1), TZ).values()) == 0
 

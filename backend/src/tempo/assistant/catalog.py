@@ -43,7 +43,6 @@ from tempo.const import (
     WORK_CATEGORIES,
 )
 from tempo.db.models import (
-    ICAL,
     ActivityRow,
     AuditEntry,
     ClassAttendanceRow,
@@ -409,7 +408,7 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
 def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
     query = (  # the classes are in the schedule (get_schedule)
         select(ActivityRow)
-        .where(ActivityRow.source != ICAL)
+        .where(ActivityRow.kind != "class")
         .order_by(ActivityRow.earliest_start_at)
     )
     if not body.include_inactive:
@@ -1177,14 +1176,14 @@ def _activity(ctx: OpContext, activity_id: str) -> ActivityRow:
     row = ctx.session.get(ActivityRow, _uuid(activity_id, "activity"), with_for_update=True)
     if row is None:
         raise OpError("activité introuvable")
-    if row.source == ICAL:
+    if row.kind == "class":
         raise OpError(CLASS_CHANGES)
     return row
 
 
 def _class(ctx: OpContext, activity_id: str) -> ActivityRow:
     row = ctx.session.get(ActivityRow, _uuid(activity_id, "activity"), with_for_update=True)
-    if row is None or row.source != ICAL:
+    if row is None or row.kind != "class":
         raise OpError("cours introuvable")
     return row
 
@@ -1330,7 +1329,7 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     lesson = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"), with_for_update=True)
-    if lesson is not None and lesson.source == ICAL:
+    if lesson is not None and lesson.kind == "class":
         return _update_class(ctx, lesson, body)
     row = _activity(ctx, body.activity_id)
     if body.place_id:
@@ -1381,7 +1380,7 @@ def _update_class(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> d
     rows = [lesson]
     if body.scope != "occurrence":
         query = select(ActivityRow).where(
-            ActivityRow.source == ICAL,
+            ActivityRow.kind == "class",
             ActivityRow.source_ref.startswith(series_ref(lesson.source_ref or ""), autoescape=True),
         )
         if body.scope == "following":
@@ -2238,7 +2237,7 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
             )
         row = ClassAttendanceRow(absent=False, arrive_at=arrive, leave_at=leave)
     over = select(ActivityRow.id).where(
-        ActivityRow.source == ICAL, ActivityRow.latest_end_at <= ctx.now
+        ActivityRow.kind == "class", ActivityRow.latest_end_at <= ctx.now
     )
     ctx.session.execute(  # the statements of classes already over
         delete(ClassAttendanceRow).where(ClassAttendanceRow.activity_id.in_(over))
@@ -2650,7 +2649,7 @@ class ExamIn(Strict):
 def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
     lesson = _class(ctx, body.activity_id)
     series = ActivityRow.source_ref.startswith(series_ref(lesson.source_ref or ""), autoescape=True)
-    for row in ctx.session.scalars(select(ActivityRow).where(ActivityRow.source == ICAL, series)):
+    for row in ctx.session.scalars(select(ActivityRow).where(ActivityRow.kind == "class", series)):
         row.late_allowed, row.user_modified = not body.exam, True
     return {"title": lesson.title, "exam": body.exam}
 

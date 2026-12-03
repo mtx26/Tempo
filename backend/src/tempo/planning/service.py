@@ -30,7 +30,6 @@ from sqlalchemy.orm import Session
 
 from tempo.const import SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
-    ICAL,
     ActivityRow,
     ConditionRow,
     PlanItemRow,
@@ -90,7 +89,7 @@ ACTOR = "planner"
 def _kind(act: ActivityRow) -> CommitmentKind:
     """How a commitment is named: a class (an exam, or maybe one: named so until the user
     answers), a race, a training, another activity."""
-    if act.source == ICAL:
+    if act.kind == "class":
         return CommitmentKind.CLASS if act.late_allowed else CommitmentKind.EXAM
     return ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER)
 
@@ -338,7 +337,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             times = act.attended()
             if times is None:
                 continue  # a class the user does not attend: no journey, its time free
-            if act.source == ICAL and act.late_allowed is None:
+            if act.kind == "class" and act.late_allowed is None:
                 # Maybe an exam: asked once per series (the answer covers all of it);
                 # meanwhile no lateness tolerated (safe side). Stable text: never re-notified.
                 question = (

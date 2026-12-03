@@ -79,7 +79,7 @@ def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[
 def class_row(feed: str, event: FixedEvent, now: datetime, places: PlaceDirectory) -> ActivityRow:
     """A new occurrence of ``feed`` as the sync writes it: a class."""
     row = ActivityRow(
-        kind="personal",
+        kind="class",
         scheduling="fixed",
         source=ICAL,
         source_ref=occurrence_ref(feed, *event.key),

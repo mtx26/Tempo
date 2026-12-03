@@ -942,7 +942,7 @@ def classes_migrated(engine: Engine, loaded: Snapshot) -> None:
     words = {"Examen Analyse": False, "Test de laboratoire": None}
     for event in loaded["fixed_event"]:
         row = activities[event["id"]]
-        assert (row["kind"], row["scheduling"], row["source"]) == ("personal", "fixed", "ical")
+        assert (row["kind"], row["scheduling"], row["source"]) == ("class", "fixed", "ical")
         assert row["title"] == event["summary"] and "location" not in row
         assert row["place_id"] == translated(loaded, event["location"])
         assert (row["earliest_start_at"], row["latest_end_at"]) == (
@@ -3141,7 +3141,7 @@ def test_0028_turns_the_classes_into_activities_and_back(scratch_url: str) -> No
         long = acts[ids["long"]]
         assert long["source_ref"] == f"université|{long_uid}|2026-12-01T09:00:00+00:00"
         assert (long["kind"], long["scheduling"], long["duration_minutes"]) == (
-            "personal",
+            "class",
             "fixed",
             111,
         )

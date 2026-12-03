@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from tempo.const import TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE, WORK_CATEGORIES
 from tempo.db.models import (
-    ICAL,
     SHOWN,
     ActivityRow,
     ClassAttendanceRow,
@@ -152,7 +151,7 @@ def schedule_items(
         stated = act.attendance
         items.append(
             {
-                "type": "class" if act.source == ICAL else act.kind,
+                "type": act.kind,
                 "id": f"activity:{act.id}" if row is None else f"block:{row.id}",
                 "activity_id": str(act.id),
                 "block_id": None if row is None else str(row.id),

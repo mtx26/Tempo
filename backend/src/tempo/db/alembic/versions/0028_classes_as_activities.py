@@ -1,11 +1,11 @@
 """the university classes are activities; a series occurrence is its own exception
 
-One kind of data (ARCHITECTURE.md §5): every class of the iCal feeds becomes a fixed personal
-activity of the source ``ical``; the tables ``fixed_event``, ``calendar_source`` and
-``recurrence_exception`` go.
+One kind of data (ARCHITECTURE.md §5): every class of the iCal feeds becomes a fixed
+activity of the category ``class`` (the check of ``activity.kind`` widened) and the source
+``ical``; the tables ``fixed_event``, ``calendar_source`` and ``recurrence_exception`` go.
 
 Upgrade (identifiers kept):
-- a class (``fixed_event``) becomes the activity of the same id: ``personal``, fixed at its
+- a class (``fixed_event``) becomes the activity of the same id: ``class``, fixed at its
   times (its duration in whole minutes, rounded up), its summary the title (300 characters at
   most), its place the location translated by the aliases (``place_id``; NULL when none
   translates it, the text is not kept), ``source_ref`` ``<feed>|<UID>|<RECURRENCE-ID>`` (the
@@ -295,6 +295,12 @@ def _occurrence(
 def upgrade() -> None:
     conn = op.get_bind()
     op.alter_column("activity", "source_ref", type_=sa.String(700), existing_type=sa.String(300))
+    op.drop_constraint(op.f("ck_activity_kind"), "activity", type_="check")
+    op.create_check_constraint(
+        op.f("ck_activity_kind"),
+        "activity",
+        "kind IN ('study', 'task', 'training', 'race', 'personal', 'class')",
+    )
     op.alter_column("activity", "late_allowed", nullable=True, existing_type=sa.Boolean())
 
     answers = _setting(conn, "exam_answers") or {}
@@ -313,7 +319,7 @@ def upgrade() -> None:
             sa.text(
                 "INSERT INTO activity (id, kind, title, duration_minutes, earliest_start_at, "
                 "latest_end_at, status, source, source_ref, place_id, created_at, "
-                "user_modified, scheduling, late_allowed) VALUES (:id, 'personal', :title, "
+                "user_modified, scheduling, late_allowed) VALUES (:id, 'class', :title, "
                 ":duration, :start, :end, :status, 'ical', :ref, :place, :created, "
                 ":answered, 'fixed', :late)"
             ),
@@ -570,6 +576,12 @@ def downgrade() -> None:
         )
 
     op.execute("DELETE FROM activity WHERE source = 'ical'")
+    op.drop_constraint(op.f("ck_activity_kind"), "activity", type_="check")
+    op.create_check_constraint(
+        op.f("ck_activity_kind"),
+        "activity",
+        "kind IN ('study', 'task', 'training', 'race', 'personal')",
+    )
     op.execute("UPDATE activity SET late_allowed = kind <> 'race' WHERE late_allowed IS NULL")
     op.alter_column("activity", "late_allowed", nullable=False, existing_type=sa.Boolean())
     op.alter_column("activity", "source_ref", type_=sa.String(300), existing_type=sa.String(700))

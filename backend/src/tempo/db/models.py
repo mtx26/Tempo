@@ -309,13 +309,14 @@ def _default_late_allowed(context: Any) -> bool | None:
     """Yes, never for a race; a class: from its title (None when it may be an exam: an
     explicit None is the default too, so this is how a class gets it)."""
     values = context.get_current_parameters()
-    if values.get("source") == ICAL:
+    if values.get("kind") == "class":
         return class_late_allowed(values.get("title") or "")
     return bool(values.get("kind") != "race")
 
 
 ICAL = "ical"
-"""The source of the university classes (``activity.source``)."""
+"""The source of the university classes (``activity.source``): only the synchronisation reads
+it (``source_ref``); a class is known by its category ``class``."""
 
 
 def occurrence_ref(feed: str, uid: str, recurrence_id: str | None) -> str:
@@ -335,8 +336,8 @@ SHOWN = ("planned", "done", "partial", "missed")
 
 class ActivityRow(Base):
     """An activity, the one kind of data the planner places (ARCHITECTURE.md §5): study work,
-    a task, a training, a race or a personal event, by category (``kind``); a university class
-    is a fixed personal one of the source ``ical`` (``ICAL``).
+    a task, a training, a race, a personal event or a university class, by category
+    (``kind``); a class is fixed, written by the iCal synchronisation only (source ``ical``).
 
     Category, scheduling mode and lock are independent. Fixed activities occupy
     ``earliest_start_at`` .. ``latest_end_at``; flexible ones are placed in that window, in
@@ -347,7 +348,9 @@ class ActivityRow(Base):
 
     __tablename__ = "activity"
     __table_args__ = (
-        CheckConstraint("kind IN ('study', 'task', 'training', 'race', 'personal')", name="kind"),
+        CheckConstraint(
+            "kind IN ('study', 'task', 'training', 'race', 'personal', 'class')", name="kind"
+        ),
         CheckConstraint("scheduling IN ('fixed', 'flexible')", name="scheduling"),
         CheckConstraint("kind <> 'race' OR scheduling = 'fixed'", name="race_fixed"),
         UniqueConstraint("series_id", "occurrence_key", name="series_occurrence"),

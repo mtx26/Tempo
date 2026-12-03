@@ -30,7 +30,6 @@ from tempo.const import (
     SWITCHES_SETTING,
 )
 from tempo.db.models import (
-    ICAL,
     ActivityRow,
     AuditEntry,
     ConditionRow,
@@ -434,7 +433,7 @@ def residence_alternation(
         for lesson, _, end in attended(
             session, moment - timedelta(days=alternation.period_days), moment + MAX_SCHEDULE_SPAN
         ):
-            if lesson.source != ICAL:
+            if lesson.kind != "class":
                 continue
             day = end.astimezone(tz).date()
             if (day - alternation.first_day).days % alternation.period_days == 0:

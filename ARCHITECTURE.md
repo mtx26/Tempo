@@ -451,10 +451,11 @@ classDiagram
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0028`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0029`) :
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
-`race`, `personal` ; `scheduling` fixe/flexible ; une compétition est toujours fixe par
-contrainte de base ; un cours iCal est une activité fixe `personal` de source `ical`),
+`race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
+par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
+seule synchronisation iCal, de source `ical`),
 `work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
 flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
 différences de chaque calcul), `place`, `place_alias`, `planned_location` (lieux prévus),
@@ -506,7 +507,8 @@ Règles du modèle :
   son mode ou son statut change (catalogue, séries, import du coach, e-mails, propositions),
   jamais à chaque calcul ; supprimées s'il n'est plus un entraînement dehors actif.
 - Une seule sorte de donnée (étape D2 de la refonte U, décision de l'utilisateur du 03/12) :
-  l'activité. Catégorie (`study`, `task`, `training`, `race`, `personal`), mode
+  l'activité. Catégorie (`study`, `task`, `training`, `race`, `personal`, `class` : un cours,
+  ni travail ni portée d'une condition, son heure fixe), mode
   (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre, dont la fin est
   son échéance (`latest_end_at` NULL : sans échéance, elle utilise le temps disponible), en
@@ -628,7 +630,7 @@ flowchart TD
 ```
 
 - **Université** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence est une
-  activité fixe `personal` de source `ical` (même identifiant d'une synchronisation à
+  activité fixe de catégorie `class`, de source `ical` (même identifiant d'une synchronisation à
   l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
   SUMMARY (300 caractères au plus), lieu = LOCATION traduit par les alias avant l'écriture
   (`place_id` ; aucun texte n'est gardé). Une LOCATION qu'aucun alias ne traduit laisse le cours
@@ -4640,6 +4642,29 @@ lieu, sinon il demande ».
   tests unitaires du lieu inconnu du planificateur sont retirés avec lui.
   Suite backend : 1096 réussis, 28 ignorés (contrat HA compris). Pas de banc : le solveur ne
   change pas (le banc garde sa famille `lieu-inconnu`, désormais un cours sans lieu).
+
+### Refonte U : catégorie `class` pour les cours (04/12/2026)
+
+Décision de l'utilisateur (03/12) : une vraie catégorie « cours ».
+- `activity.kind` accepte `class` (contrainte élargie) ; un cours iCal est `kind = 'class'`,
+  la source `ical` n'en est plus que la provenance, lue par la seule synchronisation
+  (`source_ref`). Migration 0028 modifiée (integ non déployé) : les cours y sont écrits
+  `class`, la contrainte élargie à la montée et rétablie à la descente.
+- Lisent désormais la catégorie : les libellés « le cours » / « l'examen »
+  (`service._kind`), la question d'examen, l'heure de changement de résidence après le
+  dernier cours (`store.residence_alternation`), le « retard toléré » par défaut
+  (`models._default_late_allowed`), le type `class` des éléments du planning (sans cas
+  particulier : le type est la catégorie), le refus de modifier un cours (`_activity`),
+  ses opérations propres (`set_class_attendance`, `set_exam`, trajets d'un cours par
+  `update_event`) et `list_activities` (sans cours).
+- `class` n'est pas une catégorie de travail (`WORK_CATEGORIES` inchangé) ni une portée de
+  condition (`slot.category` inchangé : une condition d'horaire n'a pas d'effet sur une heure
+  fixe) ; le catalogue ne crée pas de cours (`create_event` n'accepte pas `class`).
+  Intégration HA : le libellé « Cours » du type `class` existait déjà, inchangée.
+- Tests : `test_class_characterization` (catégorie `class` des cours synchronisés, cours
+  absents de `list_activities`, `create_event` refuse `class`), migration 0028 (fixture 0012
+  et test synthétique : catégorie `class`). Suite backend : 1096 réussis, 28 ignorés (contrat
+  HA compris). Pas de banc : le solveur ne change pas.
 
 ## 13. Décisions techniques conservées
 
