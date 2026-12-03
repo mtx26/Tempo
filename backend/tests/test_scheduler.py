@@ -39,7 +39,7 @@ from tempo.scheduler.model import (
     TemporaryPreference,
     TrainingPreferences,
 )
-from tempo.scheduler.solver import objective_lower_bound, same_subject, solve, stability_weight
+from tempo.scheduler.solver import objective_lower_bound, solve, stability_weight
 from tempo.scheduler.validate import validate_plan
 from tempo.timeutil import Interval, utc
 
@@ -102,10 +102,32 @@ def test_study_splits_across_disjoint_windows_without_crossing_gap() -> None:
 
 
 def test_blocks_are_90_minutes_with_one_shorter_remainder() -> None:
-    """C21: 90-minute sessions preferred, 30-90 minutes when necessary."""
+    """C21: sessions of the maximum length (90) preferred, 30-90 minutes when necessary."""
     result = run(problem(demands=[StudyDemand("a", "maths", 210, at(13, 23, 59))]))
     lengths = sorted(int(b.duration.total_seconds() // 60) for b in result.blocks)
     assert lengths == [30, 90, 90]
+
+
+def test_overshoot_is_only_the_rounding_to_the_grid() -> None:
+    """The work placed exceeds the remaining work only by its rounding to the 15-min grid:
+    100 min give 105 (two sessions), never a third session of 30 min beyond it."""
+    result = run(problem(demands=[StudyDemand("a", "maths", 100, at(13, 23, 59))]))
+    assert minutes(result, "a") == 105 and result.unplanned_minutes == {}
+
+
+def test_a_remainder_shorter_than_a_session_is_not_planned_nor_reported() -> None:
+    """20 min left, or 10 min left beside a locked session: nothing placed, no unplanned work,
+    no deadline miss, the plan is complete."""
+    locked = PlannedBlock("a", "maths", at(7, 9), at(7, 10, 30), locked=True)
+    for p in (
+        problem(demands=[StudyDemand("a", "maths", 20, at(7, 23), TargetKind.HARD)]),
+        problem(demands=[StudyDemand("a", "maths", 100, at(7, 23))], fixed_blocks=[locked]),
+    ):
+        result = run(p)
+        assert [b for b in result.blocks if b not in p.fixed_blocks] == []
+        assert result.status is PlanStatus.COMPLETE
+        assert (result.unplanned_minutes, result.deadline_misses) == ({}, [])
+        assert result.hard_deadline_misses == []
 
 
 def test_late_locked_effort_is_reserved_but_does_not_meet_a_strict_deadline() -> None:
@@ -190,34 +212,19 @@ def test_consecutive_sessions_when_necessary() -> None:
     assert minutes(run(p), "a") == 180
 
 
-def test_subjects_alternate_when_alternatives_exist() -> None:
-    """C22: the same subject is not repeated back to back."""
+def test_sessions_of_one_task_do_not_follow_each_other_when_another_can() -> None:
+    """C22: two sessions of the same task are not back to back when another task can come
+    between; two tasks are two demands, whatever their titles (no cost at all here)."""
     p = problem(
-        availability=windows(7, 7, 8, 15),
+        availability=windows(7, 7, 8, 13),
         demands=[
-            StudyDemand("a", "maths", 180, at(7, 23)),
-            StudyDemand("b", "chimie", 180, at(7, 23)),
+            StudyDemand("a", "Chimie", 180, at(7, 23)),
+            StudyDemand("b", "Chimie", 90, at(7, 23)),
         ],
     )
-    blocks = sorted(run(p).blocks, key=lambda b: utc(b.start))
-    subjects = [b.subject for b in blocks]
-    assert all(x != y for x, y in itertools.pairwise(subjects)), subjects
-
-
-def test_no_study_of_a_subject_right_after_its_class_when_alternatives_exist() -> None:
-    """C22: after the chemistry class, another subject first."""
-    p = problem(
-        availability=[Interval(at(7, 10), at(7, 13, 15))],
-        busy=[Interval(at(7, 8), at(7, 10))],
-        classes=[ClassSlot(at(7, 8), at(7, 10), "Chimie générale")],
-        demands=[
-            StudyDemand("c", "Chimie", 90, at(7, 23)),
-            StudyDemand("m", "Maths", 90, at(7, 23)),
-        ],
-    )
-    first = min(run(p).blocks, key=lambda b: utc(b.start))
-    assert first.subject == "Maths"
-    assert same_subject("Chimie", "CHIMIE générale (CM)") and not same_subject("Maths", "Chimie")
+    result = run(p)
+    order = [b.task_id for b in sorted(result.blocks, key=lambda b: utc(b.start))]
+    assert order == ["a", "b", "a"] and result.objective == 0
 
 
 def test_work_is_distributed_regularly_until_the_deadline() -> None:
@@ -475,9 +482,8 @@ def test_preferences_never_outweigh_placing_work() -> None:
 
 
 def test_lower_bound() -> None:
-    assert objective_lower_bound({"a": 180}, 90, 30) == 0
-    assert objective_lower_bound({"a": 210}, 90, 30) == SHORT_BLOCK_COST
-    assert objective_lower_bound({"a": 165}, 90, 30) == 30
+    assert objective_lower_bound({"a": 180, "b": 0}, 90) == 0
+    assert objective_lower_bound({"a": 210, "b": 165}, 90) == 2 * SHORT_BLOCK_COST
 
 
 def test_two_week_realistic_plan_is_complete_in_time() -> None:

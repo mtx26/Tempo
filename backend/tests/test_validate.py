@@ -1,5 +1,6 @@
 """The validator is the deterministic safety net: it must catch plans that break hard rules."""
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -80,9 +81,20 @@ def test_hard_deadline_violation_is_detected() -> None:
 
 
 def test_overplanning_beyond_rounding_is_detected() -> None:
-    blocks = [block(at(8), at(9, 30)), block(at(10), at(11, 30)), block(at(14), at(15, 30))]
-    violations = validate_plan(make_problem(), plan(*blocks))
+    """At most the remaining work rounded up to the grid: 170 min -> 180."""
+    problem = replace(make_problem(), demands=[StudyDemand("a", "a", 170, target=at(16))])
+    blocks = [block(at(8), at(9, 30)), block(at(10), at(11, 30))]
+    assert validate_plan(problem, plan(*blocks)) == []
+    violations = validate_plan(problem, plan(*blocks, block(at(14), at(14, 30))))
     assert any("more than requested" in v for v in violations)
+
+
+def test_a_complete_plan_may_leave_less_than_one_session() -> None:
+    problem = replace(make_problem(), demands=[StudyDemand("a", "a", 200, target=at(16))])
+    blocks = [block(at(8), at(9, 30)), block(at(10), at(11, 30))]
+    assert validate_plan(problem, plan(*blocks)) == []  # 20 min left: not planned
+    violations = validate_plan(problem, plan(blocks[0]))
+    assert any("effort is missing" in v for v in violations)
 
 
 def test_dropping_a_locked_block_is_detected() -> None:

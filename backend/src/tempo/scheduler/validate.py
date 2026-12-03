@@ -8,9 +8,9 @@ solver and reported.
 
 Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study availability,
 no overlap with busy time or activities, deadlines (soft or strict: never exceeded without the
-user's approval), kept fixed blocks, volume. Everything else (``validate_schedule``): flexible
-activities inside their window and allowed intervals, before their deadline, not where the
-user cannot be (stay elsewhere, unknown location), coach order, no
+user's approval), kept fixed blocks, volume (``Preferences.to_plan``). Everything else
+(``validate_schedule``): flexible activities inside their window and allowed intervals, before
+their deadline, not where the user cannot be (stay elsewhere, unknown location), coach order, no
 overlap with commitments, journeys, other activities or study; every journey to or from a
 flexible activity is feasible (routed, or a previous itinerary kept during an outage) and
 does not overlap a commitment.
@@ -96,16 +96,21 @@ def validate_plan(problem: PlanningProblem, result: PlanResult) -> list[str]:
             if not (first in problem.fixed_blocks and second in problem.fixed_blocks):
                 violations.append(f"blocks overlap: {_label(first)} / {_label(second)}")
     planned: defaultdict[str, int] = defaultdict(int)
+    fixed: defaultdict[str, int] = defaultdict(int)
     for block in result.blocks:
         planned[block.task_id] += _minutes(block)
+    for block in problem.fixed_blocks:
+        fixed[block.task_id] += _minutes(block)
     for task_id, total in planned.items():
         demand = demands.get(task_id)
-        # The last block may be rounded up to the grid (overshoot <= one minimum block).
-        if demand is not None and total > demand.remaining_minutes + prefs.min_block_minutes:
+        if demand is None:
+            continue
+        rest = max(0, demand.remaining_minutes - fixed[task_id])
+        if total - fixed[task_id] > prefs.to_plan(rest):
             violations.append(f"{task_id}: {total} min planned, more than requested")
     if result.status is PlanStatus.COMPLETE:
         for demand in problem.demands:
-            if planned[demand.task_id] < demand.remaining_minutes:
+            if demand.remaining_minutes - planned[demand.task_id] >= prefs.min_block_minutes:
                 violations.append(f"{demand.task_id}: status complete but effort is missing")
     return violations
 

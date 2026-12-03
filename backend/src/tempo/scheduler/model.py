@@ -79,25 +79,26 @@ class PlannedBlock:
 
 @dataclass(frozen=True, slots=True)
 class Preferences:
-    """Soft study preferences; never stronger than feasibility. Block lengths are bounds."""
+    """The session rules of a split demand: lengths between the minimum and the maximum (hard),
+    the maximum preferred, a break after each session and no second session of the same demand
+    within a gap (soft, never stronger than placing the work)."""
 
-    preferred_block_minutes: int = SESSION_MINUTES
     min_block_minutes: int = MIN_SESSION_MINUTES
     max_block_minutes: int = SESSION_MINUTES
+    """Also the preferred length: a shorter session costs ``SHORT_BLOCK_COST``."""
     granularity_minutes: int = GRID_MINUTES
     break_minutes: int = BREAK_MINUTES
-    """Preferred break between two study sessions (consecutive sessions stay allowed)."""
+    """Preferred break after each session (consecutive sessions stay allowed)."""
     min_gap_same_subject_minutes: int = SAME_SUBJECT_GAP_MINUTES
-    """Two sessions of the same subject (or a session right after a class of that subject)
-    closer than this are penalised: subjects alternate when alternatives exist."""
+    """Two sessions of the same demand (task) closer than this are penalised."""
 
     def __post_init__(self) -> None:
         g = self.granularity_minutes
-        values = (self.preferred_block_minutes, self.min_block_minutes, self.max_block_minutes)
+        values = (self.min_block_minutes, self.max_block_minutes)
         if g <= 0 or any(v <= 0 or v % g for v in values):
             raise ValueError("block lengths must be positive multiples of the granularity")
-        if not self.min_block_minutes <= self.preferred_block_minutes <= self.max_block_minutes:
-            raise ValueError("expected min <= preferred <= max block length")
+        if self.min_block_minutes > self.max_block_minutes:
+            raise ValueError("expected min <= max block length")
         # Upper bounds keep the CP-SAT model small (model building is not time-limited).
         if g not in (5, 10, 15, 30):
             raise ValueError("granularity must be 5, 10, 15 or 30 minutes")
@@ -107,6 +108,14 @@ class Preferences:
             raise ValueError("same-subject gap must be between 0 and 240 minutes")
         if not 0 <= self.break_minutes <= 60:
             raise ValueError("break must be between 0 and 60 minutes")
+
+    def to_plan(self, minutes: int) -> int:
+        """The most to plan for ``minutes`` of remaining work: rounded up to the grid, nothing
+        when shorter than one session (such a remainder is not planned and never reported)."""
+        if minutes < self.min_block_minutes:
+            return 0
+        g = self.granularity_minutes
+        return -(-minutes // g) * g
 
 
 STUDY_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
@@ -188,7 +197,7 @@ class PlacedActivity:
 
 @dataclass(frozen=True, slots=True)
 class ClassSlot:
-    """A university class or exam (training preferences, subject alternation)."""
+    """A university class or exam (training preferences)."""
 
     start: datetime
     end: datetime
@@ -372,7 +381,11 @@ class StudyEffort:
     completed_minutes: int | None
 
 
-def study_effort(demands: list[StudyDemand], blocks: list[PlannedBlock]) -> dict[str, StudyEffort]:
+def study_effort(
+    demands: list[StudyDemand], blocks: list[PlannedBlock], minimum: int
+) -> dict[str, StudyEffort]:
+    """The effort of each demand in ``blocks``. Unplanned work shorter than ``minimum`` (one
+    session) is a remainder that is not planned: never reported as missing."""
     slots: dict[str, list[PlannedBlock]] = {}
     for block in blocks:
         slots.setdefault(block.task_id, []).append(block)
@@ -384,12 +397,13 @@ def study_effort(demands: list[StudyDemand], blocks: list[PlannedBlock]) -> dict
             if demand.target is not None:
                 end = min(utc(block.end), utc(demand.target))
                 before += max(0, int((end - utc(block.start)).total_seconds() // 60))
+        missing = demand.remaining_minutes - reserved
         result[demand.task_id] = StudyEffort(
             reserved,
             before if demand.target is not None else None,
             reserved - before if demand.target is not None else 0,
             demand.remaining_minutes,
-            max(0, demand.remaining_minutes - reserved),
+            missing if missing >= minimum else 0,
             demand.completed_minutes,
         )
     return result
@@ -408,7 +422,8 @@ class PlanResult:
     """Tasks with a STRICT deadline and work left unplanned."""
     deadline_misses: list[str] = field(default_factory=list)
     """Tasks with any deadline (soft or strict) and work left unplanned: the remaining work is
-    never placed after the deadline without the user's approval."""
+    never placed after the deadline without the user's approval. A remainder shorter than one
+    session is not a miss (``study_effort``)."""
     solver_status: str = ""
     objective: float | None = None
     study_effort: dict[str, StudyEffort] = field(default_factory=dict)

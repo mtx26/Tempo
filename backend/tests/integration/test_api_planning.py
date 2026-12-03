@@ -163,7 +163,7 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     assert "déjà utilisé" in op(api, "upsert_place", place_id="other", **bad).json()["detail"]
     assert op(api, "upsert_place", place_id="Bad-Id", **bad).status_code == 422
     assert "résidence" in op(api, "delete_place", place_id="home").json()["detail"]
-    prefs = {"preferred_block_minutes": 7}
+    prefs = {"max_block_minutes": 7}
     assert op(api, "update_settings", study_preferences=prefs).status_code == 422
     window = [{"weekday": 0, "start": "08:00", "end": "07:00"}]
     assert op(api, "set_weekly_availability", windows=window).status_code == 422
@@ -295,7 +295,6 @@ def test_hardening_limits(api: TestClient) -> None:
         "study_preferences": {
             "granularity_minutes": 1,
             "min_block_minutes": 1,
-            "preferred_block_minutes": 1,
             "max_block_minutes": 1,
         }
     }

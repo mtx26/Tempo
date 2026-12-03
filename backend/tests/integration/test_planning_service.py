@@ -275,5 +275,36 @@ def test_far_hard_deadline_is_spread_not_declared_impossible(session: Session) -
         for b in study_rows(session, version)
         if b.task_id == far.id
     )
-    # A small overshoot (<= one minimum block) is allowed instead of a block shorter than 30 min.
-    assert share <= planned <= share + 30
+    assert planned == share  # beyond the work only by its rounding to the grid (none here)
+
+
+def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Session) -> None:
+    """20 min left on a task due this week, or after the horizon behind a task that already
+    lacks time: nothing planned, no unplanned work, no deadline miss, no pace alert for it."""
+    seed(session)  # horizon_days = 6 from 2026-12-07
+    near = StudyTaskRow(subject="relecture", effort_minutes=20, target_date=date(2026, 12, 9))
+    big = StudyTaskRow(subject="mémoire", effort_minutes=6000, target_date=date(2026, 12, 20))
+    small = StudyTaskRow(subject="annexe", effort_minutes=20, target_date=date(2026, 12, 27))
+    session.add_all([near, big, small])
+    source = get_or_create_source(session, "université")
+    for day in range(14, 28):  # no study time after the horizon
+        session.add(
+            FixedEventRow(
+                source_id=source.id,
+                uid=f"busy-{day}",
+                start_at=at(day, 8),
+                end_at=at(day, 20),
+                summary="Stage",
+                status=EventStatus.CONFIRMED,
+                first_seen_at=NOW,
+                updated_at=NOW,
+            )
+        )
+    session.flush()
+    version = replan(session, FakeRouting(), NOW, TZ, reason="short")
+    short = {near.id, small.id}
+    assert not [b for b in study_rows(session, version) if b.task_id in short]
+    reported = {*version.summary["unplanned_minutes"], *version.summary["deadline_misses"]}
+    assert not {str(t) for t in short} & reported
+    pace = [n for n in session.scalars(select(NotificationRow)) if n.dedupe_key.startswith("pace:")]
+    assert pace and not [n for n in pace if "annexe" in n.message]  # the big task's only

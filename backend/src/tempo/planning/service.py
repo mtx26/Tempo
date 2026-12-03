@@ -216,11 +216,14 @@ def _study_demands(
     now: datetime,
     horizon_end: datetime,
     tz: ZoneInfo,
+    minimum: int,
 ) -> _StudyDemands:
     # Study demands: the work due within the horizon, each later period of a recurring goal
     # from its start. Work due after the horizon plans its share now: proportional to the
     # study capacity of the horizon, and at least what the known capacity after it cannot
-    # absorb, taken in order (earliest first, with the classes and fixed events known).
+    # absorb, taken in order (earliest first, with the classes and fixed events known), never
+    # less than one session (``minimum``). Work shorter than one session is not planned: it
+    # counts for no share and no pace warning.
     task_ids: dict[str, uuid.UUID] = {}
     demands: list[StudyDemand] = []
     spread: dict[str, int] = {}
@@ -239,7 +242,7 @@ def _study_demands(
             task_ids[key] = task.id
             due.append(_Due(key, task, task.effort_minutes or 0, start, last_of))
     far = sorted(
-        (d for d in due if d.last is not None and d.last > last_day),
+        (d for d in due if d.last is not None and d.last > last_day and d.minutes >= minimum),
         key=lambda d: d.last or date.max,
     )
     if far:
@@ -278,7 +281,7 @@ def _study_demands(
             unabsorbed = (
                 needed - free_minutes(far_rules.study, known, deadline, horizon_end) - planned_now
             )
-            share = math.ceil(max(proportional, unabsorbed, 15) / 15) * 15
+            share = math.ceil(max(proportional, unabsorbed, minimum) / 15) * 15
             # A later period with no study time left in the horizon waits for the next one.
             spread[item.key] = 0 if item.start and within <= 0 else min(item.minutes, share)
             planned_now += spread[item.key]
@@ -436,7 +439,14 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         ):
             expired[str(task.id)] = expired.get(str(task.id), 0) + act.duration_minutes
 
-    study = _study_demands(session, now, horizon_end, tz)
+    preferences = Preferences(
+        **{
+            k: v
+            for k, v in (get_setting(session, "study_preferences", {}) or {}).items()
+            if k in STUDY_PREFERENCE_KEYS
+        }
+    )
+    study = _study_demands(session, now, horizon_end, tz, preferences.min_block_minutes)
     demands, task_ids, spread, warnings = (
         study.demands,
         study.task_ids,
@@ -486,11 +496,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     ]
     previous = [b for b in current if utc(b.start) > utc(now)]
 
-    study_prefs = {
-        k: v
-        for k, v in (get_setting(session, "study_preferences", {}) or {}).items()
-        if k in STUDY_PREFERENCE_KEYS
-    }
     training = _training(get_setting(session, "training_preferences", {}) or {})
     temporary = [
         TemporaryPreference(
@@ -544,7 +549,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         ),
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
         transport_preferences=transport_preferences(session, now, tz),
-        preferences=Preferences(**study_prefs),
+        preferences=preferences,
         training_preferences=training,
         temporary=temporary,
         activity_hours=_hours(get_setting(session, "activity_hours")),

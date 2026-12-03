@@ -453,7 +453,7 @@ def test_weekly_goal_is_spread_over_each_week_and_renewed(session: Session) -> N
     for first, last in ((7, 13), (14, 20)):
         week = [b for b in planned if first <= b.start_at.astimezone(TZ).day <= last]
         minutes = sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in week)
-        assert 240 <= minutes < 240 + 90, (first, minutes)  # whole sessions may overshoot
+        assert minutes == 240, (first, minutes)  # never beyond the goal (on the grid)
         assert len({b.start_at.astimezone(TZ).date() for b in week}) > 1  # spread over the week
     ok(session, "log_work", now=at(8, 20), task_id=goal["id"], minutes=240)
     task = session.get(StudyTaskRow, uuid.UUID(goal["id"]))
@@ -740,7 +740,7 @@ def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_
                 {
                     "alt": '{"value": {"residences": ["a"], "first_day": "2026-11-27", '
                     '"switch_at": "12:00", "period_days": 7}}',
-                    "prefs": '{"value": {"preferred_block_minutes": 60, '
+                    "prefs": '{"value": {"preferred_block_minutes": 60, "break_minutes": 10, '
                     '"max_daily_study_minutes": 360, "max_blocks_per_subject_per_day": 2, '
                     '"min_gap_same_subject_minutes": 30}}',
                 },
@@ -751,7 +751,7 @@ def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_
                 conn.execute(text("SELECT key, value->'value' FROM app_setting")).all()
             )
         assert rows["residence_alternation"]["switch_at"] is None
-        assert rows["study_preferences"] == {"preferred_block_minutes": 60}
+        assert rows["study_preferences"] == {"break_minutes": 10}  # 0008, then 0020
         engine.dispose()
     finally:
         with admin.connect() as conn:

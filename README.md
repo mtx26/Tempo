@@ -339,7 +339,10 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    montée vers 0019 rend obsolètes les propositions de déplacement et de déverrouillage du
    planificateur encore en attente (historique gardé) et retire `allow_today` des demandes
    conversationnelles en attente ; après une descente sous 0019, l'ancien code ne repropose pas
-   ces mêmes propositions (clé de déduplication unique).
+   ces mêmes propositions (clé de déduplication unique). La montée vers 0020 retire
+   `preferred_block_minutes` des préférences d'étude (la durée préférée d'une séance est sa
+   durée maximale) ; la descente le rétablit égal à `max_block_minutes` quand celui-ci est
+   enregistré.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

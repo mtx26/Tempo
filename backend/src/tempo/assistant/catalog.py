@@ -1865,9 +1865,10 @@ class SettingsChangeIn(Strict):
     )
     study_preferences: dict[str, int] | None = Field(
         default=None,
-        description="preferred_block_minutes (90), min_block_minutes (30), max_block_minutes "
-        "(90), break_minutes (15), min_gap_same_subject_minutes (60, subject alternation); "
-        "all soft except the min/max block length",
+        description="min_block_minutes (30), max_block_minutes (90, also the preferred "
+        "length), break_minutes (15, after each session), min_gap_same_subject_minutes (60, "
+        "between two sessions of the same task); all soft except the min/max block length. "
+        "Work left shorter than min_block_minutes is not planned",
     )
     activity_hours: ActivityHoursIn | None = Field(
         default=None,

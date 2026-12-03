@@ -11,12 +11,15 @@ widened, availability narrowed).
 Hard rules (never relaxed): busy time (commitments, journeys, uncertain periods), fixed blocks,
 study availability, activity windows and allowed intervals (category windows, unavailability,
 presence at the residence), deadlines of every kind (no work after a deadline without the user's
-approval), the coach's order, block length bounds and the 15-min grid.
+approval), the coach's order, block length bounds and the 15-min grid, no more work than the
+remaining work rounded up to the grid (``Preferences.to_plan``: a remainder shorter than one
+session is not planned).
 
 Soft preferences (objective, weights below): placing work beats every preference; then
 activity hours, darkness for outdoor trainings, trainings between classes, class days, time of
 day, the coach's suggested day, stability (decreasing with the distance in time), regular
-distribution until the deadline, subject alternation, breaks, preferred block length.
+distribution until the deadline, and the session rules of each demand: no second session of
+the same demand within a gap, a break after each session, sessions of the maximum length.
 
 With a ``TravelNetwork`` (``PlanningProblem.travel``) the journeys are in the model: an open
 circuit (``add_circuit``) through the fixed located nodes, each located activity inserted in
@@ -35,7 +38,6 @@ import bisect
 import functools
 import itertools
 import math
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -54,7 +56,6 @@ from tempo.const import (
     MISSING_BREAK_COST,
     NO_DEADLINE_PER_MINUTE,
     OUTSIDE_HOURS_COST,
-    OVERSHOOT_PER_MINUTE,
     PREFERRED_START_COST,
     PREFERRED_START_PER_MINUTE,
     SAME_SUBJECT_COST,
@@ -68,7 +69,6 @@ from tempo.const import (
 from tempo.domain.models import TargetKind
 from tempo.scheduler.model import (
     Chain,
-    ClassSlot,
     FlexibleActivity,
     Passage,
     PlacedActivity,
@@ -88,17 +88,6 @@ from tempo.timeutil import utc
 # tests/test_scheduler_weights.py), so a preference never makes something unplanned.
 
 type Span = tuple[int, int]
-
-
-def normalise(text: str) -> set[str]:
-    """Significant words, lower case without accents (subject matching)."""
-    plain = unicodedata.normalize("NFKD", text.casefold())
-    plain = "".join(c if c.isalnum() else " " for c in plain if not unicodedata.combining(c))
-    return {w for w in plain.split() if len(w) >= 4}
-
-
-def same_subject(subject: str, title: str) -> bool:
-    return bool(normalise(subject) & normalise(title))
 
 
 def stability_weight(days_ahead: int) -> int:
@@ -227,7 +216,8 @@ class _Builder:
         self.global_intervals: list[cp_model.IntervalVar] = []
         self.study_gaps: dict[int, list[cp_model.IntervalVar]] = {}
         self.break_intervals: list[cp_model.IntervalVar] = []
-        self.subject_intervals: dict[str, list[cp_model.IntervalVar]] = {}
+        self.same_demand: dict[str, list[cp_model.IntervalVar]] = {}
+        """Each session of a demand with the gap after it (``_add_family``), by demand."""
         self.travel: TravelNetwork | None = problem.travel
         self.scale = 1
         """Factor of every placement weight (``_dominance``); 1 without a network."""
@@ -327,7 +317,6 @@ class _Builder:
         for demand in self.p.demands:
             self._add_demand(demand)
         self._add_fixed_block_zones()
-        self._add_class_zones()
         for index, item in enumerate(self.p.activities):
             self._add_activity(index, item)
         self._add_sequences()
@@ -356,7 +345,7 @@ class _Builder:
         for intervals in self.study_gaps.values():
             model.add_no_overlap(intervals)
         model.add_no_overlap(self.break_intervals)
-        for intervals in self.subject_intervals.values():
+        for intervals in self.same_demand.values():
             model.add_no_overlap(intervals)
         if self.travel is None:
             model.minimize(sum(self.penalties))
@@ -384,9 +373,10 @@ class _Builder:
             for b in self.p.fixed_blocks
             if b.task_id == demand.task_id
         )
-        need = max(0, demand.remaining_minutes - locked)
-        need = math.ceil(need / g) * g
+        need = prefs.to_plan(max(0, demand.remaining_minutes - locked))
         self.to_plan[demand.task_id] = need
+        if not need:
+            return
         target = None if demand.target is None else self.clock.floor(demand.target)
         not_before = (
             self.h_start if demand.not_before is None else self.clock.ceil(demand.not_before)
@@ -399,8 +389,8 @@ class _Builder:
             free = _subtract(self.study_free, [(-(10**9), low), (high, 10**9)])
             if sum(e - s for s, e in free) >= prefs.min_block_minutes:
                 families.append((index, free))
-        # Regular share per day, never below one preferred session (90-min sessions first).
-        share = max(math.ceil(need / max(1, len(families)) / g) * g, prefs.preferred_block_minutes)
+        # Regular share per day, never below one session of the maximum (preferred) length.
+        share = max(math.ceil(need / max(1, len(families)) / g) * g, prefs.max_block_minutes)
         mine: list[_Block] = []
         for index, free in families:
             family = self._add_family(demand, index, free, need)
@@ -411,13 +401,9 @@ class _Builder:
                 model.add(excess >= load - share)
                 self._prefer(DISTRIBUTION_PER_MINUTE * excess, DISTRIBUTION_PER_MINUTE * 24 * 60)
         unplanned = model.new_int_var(0, need, f"unplanned_{demand.task_id}")
-        overshoot = model.new_int_var(0, prefs.min_block_minutes, f"over_{demand.task_id}")
-        model.add(sum(b.effective for b in mine) + unplanned - overshoot == need)
+        model.add(sum(b.effective for b in mine) + unplanned == need)
         weight = NO_DEADLINE_PER_MINUTE if demand.target is None else UNPLANNED_PER_MINUTE
         self._place(weight * demand.priority, unplanned)
-        self._prefer(
-            OVERSHOOT_PER_MINUTE * overshoot, OVERSHOOT_PER_MINUTE * prefs.min_block_minutes
-        )
 
     def _add_family(
         self, demand: StudyDemand, day: int, free: list[Span], need: int
@@ -428,7 +414,7 @@ class _Builder:
         ]
         capacity = sum(e - s for s, e in free)
         count = min(
-            math.ceil(min(need, capacity) / prefs.preferred_block_minutes) + 1,
+            math.ceil(min(need, capacity) / prefs.max_block_minutes) + 1,
             capacity // prefs.min_block_minutes,
         )
         if not windows or count <= 0:
@@ -457,7 +443,7 @@ class _Builder:
             model.add(effective == g * size).only_enforce_if(present)
             model.add(effective == 0).only_enforce_if(~present)
             short = model.new_bool_var(f"short_{tag}")
-            model.add(size == prefs.preferred_block_minutes // g).only_enforce_if([present, ~short])
+            model.add(size == prefs.max_block_minutes // g).only_enforce_if([present, ~short])
             self._prefer(SHORT_BLOCK_COST * short, SHORT_BLOCK_COST)
             # Preferred break after the session (soft): the session plus its break must not
             # overlap another study session; dropping the break costs.
@@ -467,13 +453,13 @@ class _Builder:
             self.break_intervals.append(
                 self._extended(start, end, prefs.break_minutes, rest, present, f"bk_{tag}")
             )
-            # Subject alternation (soft): same subject again within the gap costs.
-            alternate = model.new_bool_var(f"alt_{tag}")
-            model.add_implication(alternate, present)
-            self._prefer(SAME_SUBJECT_COST * (present - alternate), SAME_SUBJECT_COST)
+            # Another session of the same demand within the gap (soft) costs.
+            apart = model.new_bool_var(f"apart_{tag}")
+            model.add_implication(apart, present)
+            self._prefer(SAME_SUBJECT_COST * (present - apart), SAME_SUBJECT_COST)
             gap = prefs.min_gap_same_subject_minutes
-            self.subject_intervals.setdefault(demand.subject, []).append(
-                self._extended(start, end, gap, alternate, present, f"sj_{tag}")
+            self.same_demand.setdefault(demand.task_id, []).append(
+                self._extended(start, end, gap, apart, present, f"sd_{tag}")
             )
             if family:
                 model.add_implication(present, family[-1].present)
@@ -484,35 +470,18 @@ class _Builder:
         return family
 
     def _add_fixed_block_zones(self) -> None:
-        """Breaks and alternation also count after fixed blocks (soft, like the others)."""
+        """The break and the gap of the same demand also follow fixed blocks (soft)."""
         prefs = self.prefs
-        subjects = {d.task_id: d.subject for d in self.p.demands}
         for i, block in enumerate(self.p.fixed_blocks):
             end = self.clock.ceil(block.end)
             if prefs.break_minutes:
                 self.break_intervals.append(
                     self._zone(end, prefs.break_minutes, MISSING_BREAK_COST, f"fb{i}")
                 )
-            subject = subjects.get(block.task_id, block.subject)
-            if prefs.min_gap_same_subject_minutes and subject in self.subject_intervals:
-                self.subject_intervals[subject].append(
+            if prefs.min_gap_same_subject_minutes and block.task_id in self.same_demand:
+                self.same_demand[block.task_id].append(
                     self._zone(end, prefs.min_gap_same_subject_minutes, SAME_SUBJECT_COST, f"fs{i}")
                 )
-
-    def _add_class_zones(self) -> None:
-        """No study of a subject right after its class when alternatives exist (soft)."""
-        gap = self.prefs.min_gap_same_subject_minutes
-        if not gap:
-            return
-        for i, slot in enumerate(self.p.classes):
-            end = self.clock.ceil(slot.end)
-            if not self.h_start - gap <= end <= self.h_end:
-                continue
-            for subject, intervals in self.subject_intervals.items():
-                if same_subject(subject, slot.title):
-                    intervals.append(
-                        self._zone(end, gap, SAME_SUBJECT_COST, f"c{i}_{len(intervals)}")
-                    )
 
     # -- activities ---------------------------------------------------------------------------
     def _slot_cost(self, item: FlexibleActivity, start: int, duration: int) -> int:
@@ -1290,7 +1259,7 @@ class _Builder:
                     continue
                 share = max(
                     math.ceil(self.to_plan[demand.task_id] / days_of[demand.task_id] / g) * g,
-                    prefs.preferred_block_minutes,
+                    prefs.max_block_minutes,
                 )
                 slots = preserved.get((demand.task_id, day), [])
                 used = sum(length for _, length in slots)
@@ -1298,8 +1267,11 @@ class _Builder:
                     need = remaining.get(demand.task_id, 0)
                     if need <= 0 or used >= share:
                         break
-                    length = max(prefs.min_block_minutes, min(prefs.preferred_block_minutes, need))
-                    length = math.ceil(length / g) * g
+                    shortest, length = prefs.min_block_minutes, min(prefs.max_block_minutes, need)
+                    if 0 < need - length < shortest <= need - shortest:
+                        length = need - shortest  # room for a last session
+                    if length < shortest:
+                        break
                     d_start, d_end = self.days[day]
                     free = _subtract(self.study_free, [(-(10**9), d_start), (d_end, 10**9)])
                     if demand.not_before is not None:
@@ -1333,18 +1305,10 @@ def _first_fit(free: list[Span], placed: list[Span], length: int, g: int) -> int
     return None
 
 
-def objective_lower_bound(to_plan: dict[str, int], preferred: int, minimum: int) -> int:
-    """Cost no plan can avoid (every other term is >= 0): effort that is not a multiple of the
-    preferred length needs a shorter block or a small overshoot."""
-    bound = 0
-    for need in to_plan.values():
-        rest = need % preferred
-        if rest == 0:
-            continue
-        extra = preferred - rest
-        overshoot = OVERSHOOT_PER_MINUTE * extra if extra <= minimum else None
-        bound += SHORT_BLOCK_COST if overshoot is None else min(SHORT_BLOCK_COST, overshoot)
-    return bound
+def objective_lower_bound(to_plan: dict[str, int], longest: int) -> int:
+    """Cost no plan can avoid (every other term is >= 0): work that is not a multiple of the
+    longest (preferred) session needs a shorter one, or leaves work unplanned (dearer)."""
+    return SHORT_BLOCK_COST * sum(1 for need in to_plan.values() if need % longest)
 
 
 class _StopAtBound(cp_model.CpSolverSolutionCallback):
@@ -1392,11 +1356,7 @@ def solve(
         solver.parameters.cp_model_probing_level = 0
         solver.parameters.max_presolve_iterations = 1
     prefs = problem.preferences
-    stopper = _StopAtBound(
-        objective_lower_bound(
-            builder.to_plan, prefs.preferred_block_minutes, prefs.min_block_minutes
-        )
-    )
+    stopper = _StopAtBound(objective_lower_bound(builder.to_plan, prefs.max_block_minutes))
     status = solver.solve(builder.model, stopper)
     status_name = solver.status_name(status)
     if stopper.reached and status == cp_model.FEASIBLE:
@@ -1437,12 +1397,13 @@ def solve(
         ):
             outside.append(item.activity_id)
     blocks = sorted([*problem.fixed_blocks, *planned], key=lambda b: utc(b.start))
-    effort = study_effort(problem.demands, blocks)
+    effort = study_effort(problem.demands, blocks, prefs.min_block_minutes)
     unplanned = {task: e.unplanned_minutes for task, e in effort.items() if e.unplanned_minutes}
-    misses = [
+    misses = [  # a remainder shorter than one session is not planned: no miss
         task
         for task, e in effort.items()
-        if e.before_deadline_minutes is not None and e.before_deadline_minutes < e.remaining_minutes
+        if e.before_deadline_minutes is not None
+        and e.remaining_minutes - e.before_deadline_minutes >= prefs.min_block_minutes
     ]
     hard = [
         d.task_id
@@ -1480,4 +1441,4 @@ def _route(builder: _Builder, solver: cp_model.CpSolver) -> list[tuple[Step, Ste
     return route
 
 
-__all__ = ["ClassSlot", "objective_lower_bound", "same_subject", "solve"]
+__all__ = ["objective_lower_bound", "solve"]

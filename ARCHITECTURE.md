@@ -1130,14 +1130,18 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   cours que dans la limite de sa tolérance (jamais un examen ni un autre engagement). Deux
   engagements fixes simultanés à des endroits différents sont un conflit de sources (signalé
   pour arbitrage), pas une erreur de trajet ;
-- longueur des séances (30 à 90 min), grille de 15 min.
+- longueur des séances (30 à 90 min), grille de 15 min ; jamais plus de travail que le reste
+  arrondi à la grille (`Preferences.to_plan`, appliqué aussi par le validateur) : un reste plus
+  court qu'une séance minimale n'est pas placé et ne donne aucune alerte (ni travail non
+  planifié, ni échéance non couverte, ni alerte de rythme).
 
 **Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : heures
 d'activité ; obscurité pour un entraînement extérieur ; entraînement entre deux cours ; jours
 de cours, puis après-midi, puis soir pour un entraînement ; heure préférée d'une activité ; jour
-suggéré du coach ; stabilité ; répartition régulière jusqu'à l'échéance ; alternance des
-matières (pas la même matière dans l'heure, ni juste après son cours) ; pause de 15 min ;
-séances de 90 min.
+suggéré du coach ; stabilité ; répartition régulière jusqu'à l'échéance ; règles de séance
+de chaque demande découpée (une tâche, jamais une matière devinée par les titres) : pas deux
+séances de la même tâche à moins de 60 min, pause de 15 min après chaque séance, séances de la
+durée maximale (90 min).
 
 **Priorités** : une seule règle pour toutes les activités flexibles. Laisser du travail non
 planifié coûte 5 000 par minute × priorité (1 à 3), quelle que soit la catégorie (étude,
@@ -1160,23 +1164,25 @@ autre (un seul modèle).
 | Jour suggéré du coach | 500 par jour d'écart | |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
 | Au-delà de la part quotidienne régulière | 5 par minute | répartition jusqu'à l'échéance |
-| Même matière rapprochée / pause manquée / séance courte | 400 / 150 / 100 | |
+| Même tâche rapprochée / pause manquée / séance plus courte que le maximum | 400 / 150 / 100 | par séance |
 
 La somme des préférences qu'un élément peut cumuler reste inférieure au coût de le laisser
 non planifié (test). La part quotidienne régulière vaut le travail restant divisé par les jours
-utiles avant l'échéance, au moins une séance de 90 min.
+utiles avant l'échéance, au moins une séance de la durée maximale (90 min).
 
 **Valeurs par défaut configurables** (`const.py`, `SETTING_DEFAULTS`, modifiables en
 conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 min (examens
 compris), tolérance de cours 10 min (jamais pour un examen), rappels de départ 60 et 15 min,
-trajet maximal 180 min, heures d'activité 06:00–22:00, séances 90 min (30 à 90), pause 15 min,
-écart de matière 60 min, préférences d'entraînement actives (jours sans cours, `time_of_day`
+trajet maximal 180 min, heures d'activité 06:00–22:00, séances de 30 à 90 min (la plus
+longue préférée), pause 15 min, écart de 60 min entre deux séances d'une même tâche
+(`min_gap_same_subject_minutes`), préférences d'entraînement actives (jours sans cours, `time_of_day`
 matin, éviter le noir).
 
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`), que
 suivent aussi les séances d'une tâche située. Une échéance plus lointaine planifie
 maintenant la plus grande de deux parts : sa part proportionnelle à la capacité d'étude de
-l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber. Les échéances
+l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber, jamais moins
+d'une séance minimale (un travail plus court n'est pas planifié). Les échéances
 sont prises dans l'ordre (la plus proche d'abord, avec le travail des précédentes) et la
 capacité tient compte des disponibilités, exceptions, cours et événements fixes connus jusqu'à
 l'échéance (iCal sur 60 jours). Si le travail cumulé dépasse la capacité avant une échéance,
@@ -1573,7 +1579,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement demandé au-delà de 90 min, indépendant du lieu ; tâche située fractionnable en plusieurs séances avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
-| B05 Études | Vérifié | Séances de 90 min (30 à 90), pas de plafond quotidien ni de nombre par matière, alternance (y compris après le cours de la matière), pause de 15 min, répartition régulière jusqu'à l'échéance, tâche sans échéance sur le temps restant, aucune séance après une échéance souple ou stricte (`test_scheduler.py`). |
+| B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même tâche rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sur le temps restant, aucune séance après une échéance souple ou stricte (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
 | B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
@@ -3262,6 +3268,55 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   des suppressions iCal, fraîcheur unique du GPS, historique et liste « à confirmer ». Non
   vérifié : `test_imap_live.py` (GreenMail absent ; adapté à l'authentification obligatoire)
   et le vrai Gemini sur plusieurs demandes en attente.
+
+### Refonte U, étape R1 : règles de séance générales (03/12/2026)
+
+- Décision de l'utilisateur (03/12, cible de la refonte U) : les quatre règles d'étude restent,
+  « de manière simple et générale », écrites une fois par demande découpée (une tâche), jamais
+  par une matière devinée dans les titres. Durée préférée = durée maximale (le réglage
+  `preferred_block_minutes` disparaît ; une séance plus courte coûte `SHORT_BLOCK_COST`) ;
+  pause après chaque séance (inchangée) ; pas deux séances de la même tâche à moins de
+  `min_gap_same_subject_minutes` (clé gardée, sens « même tâche » ; deux tâches de même titre
+  s'enchaînent sans coût) ; jamais plus de travail que le reste arrondi à la grille de 15 min
+  (`Preferences.to_plan`, solveur et validateur). Un reste plus court qu'une séance minimale
+  n'est pas placé et ne donne aucune alerte : ni minutes non planifiées, ni échéance non
+  couverte (`study_effort`), ni alerte de rythme (`_study_demands` l'écarte des échéances
+  lointaines).
+- Supprimé : `normalise` et `same_subject` (devinette de matière), `_add_class_zones` (pas
+  d'étude d'une matière juste après son cours), le dépassement jusqu'à une séance minimale et
+  `OVERSHOOT_PER_MINUTE`, `Preferences.preferred_block_minutes`. Gardés : `ClassSlot` et
+  `PlanningProblem.classes` (préférences d'entraînement, retirées à l'étape R5) et l'arrêt sur
+  borne prouvée (`objective_lower_bound` : une séance courte par demande dont le volume n'est
+  pas un multiple de la durée maximale).
+- Comportement préservé : une échéance lointaine planifie au moins une séance minimale dans
+  l'horizon (plancher de la part porté de 15 min à `min_block_minutes`) ; avant, une part de
+  15 min devenait une séance de 30 min par le dépassement retiré.
+- Migration 0020 : `preferred_block_minutes` quitte `study_preferences` ; la descente le
+  rétablit égal à `max_block_minutes` quand celui-ci est enregistré (`test_migration_data.py`).
+- Hors périmètre (étape D2, modèle à une seule demande) : les séances d'une tâche située
+  fractionnable restent découpées d'avance (`domain.ops.session_lengths` : 90 min, la dernière
+  d'au moins 30), sans pause ni écart entre elles, et un reste court y garde sa séance.
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant) : Ruff, mypy strict, suite
+  complète 944 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage ; 939 réussis sur
+  860ef76). Nouveaux tests : deux séances de la même tâche séparées par une autre tâche de
+  même titre, sans aucun coût ; dépassement limité à l'arrondi (100 min ⇒ 105) ; reste court
+  ni placé ni signalé (solveur, validateur, service avec échéance lointaine et alerte de
+  rythme) ; migration 0020 montée et descente. Retirés : alternance par matière et étude après
+  le cours de la matière.
+- Bilan : application +141/−115 lignes (migration de 38 lignes comprise), tests +138/−38.
+  Mesures `metrics` (`R1-avant` 860ef76, `R1-apres` f9d849b) : SLOC 18 323 → 18 320 (un
+  fichier de migration en plus), fonctions 758, CC max 61 et fonctions CC > 10 (118)
+  inchangés, complexité cognitive totale 3 937 → 3 934 ; `_warm_study` passe de 52 à 60 (le
+  démarrage glouton laisse la place d'une dernière séance au lieu de dépasser) ; contrats
+  d'import 6/6.
+- Banc (un passage, `R1`, comparé à `c2fix2`) : à 30 s, 51 calculs publiés sur 56 (51),
+  aucun invalide, 5 sans solution (5), 48 tout placé (49), 9 optimaux prouvés (5), 8 terminés
+  plus d'une seconde avant le budget (5), temps moyen 29,1 s (29,2), médian 30,5 s (30,5),
+  maximal 31,3 s (31,3) ; à 20 s, 48 publiés (47), aucun invalide, 8 sans solution (9),
+  44 tout placé (39), 0 activité non placée (6), 1 050 min d'étude non planifiées (540), temps
+  moyen 19,9 s (20,1). Les écarts de placement portent sur les instances s5-k8 arrêtées par le
+  budget, dont deux passages de référence (`c2fix2-s5k8-avant`) varient déjà de 0 à 360 min
+  non planifiées par instance : un seul passage ne sépare pas l'effet de R1 du bruit.
 
 ## 13. Décisions techniques conservées
 

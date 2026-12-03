@@ -52,14 +52,15 @@ LLM_MODEL_SETTING = "llm_model"
 # --- study and tasks ----------------------------------------------------------------------------
 
 SESSION_MINUTES = 90
-"""Preferred study / task session (shorter allowed when necessary)."""
+"""Longest study / task session, also the preferred one (shorter allowed when necessary)."""
 MIN_SESSION_MINUTES = 30
 GRID_MINUTES = 15
 """Planning grid."""
 BREAK_MINUTES = 15
-"""Preferred break between two study sessions (consecutive sessions stay allowed)."""
+"""Preferred break after each study session (consecutive sessions stay allowed)."""
 SAME_SUBJECT_GAP_MINUTES = 60
-"""Same subject again within this gap (or right after its class) is avoided: alternation."""
+"""Two sessions of the same task within this gap are avoided (setting key
+``min_gap_same_subject_minutes``)."""
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
@@ -127,7 +128,7 @@ DISTRIBUTION_PER_MINUTE = 5
 SAME_SUBJECT_COST = 400
 MISSING_BREAK_COST = 150
 SHORT_BLOCK_COST = 100
-OVERSHOOT_PER_MINUTE = 2
+"""A session shorter than the longest allowed (the preferred length)."""
 
 # --- transport -----------------------------------------------------------------------------------
 

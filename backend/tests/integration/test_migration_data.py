@@ -546,6 +546,12 @@ def planner_proposals_obsolete(engine: Engine, loaded: Snapshot) -> None:
     rest_days_dropped(engine, expected)
 
 
+def preferred_length_dropped(engine: Engine, loaded: Snapshot) -> None:
+    """0020: as 0019 (the loaded study preferences hold no preferred length)."""
+    assert "preferred_block_minutes" not in setting(loaded, "study_preferences")["value"]
+    planner_proposals_obsolete(engine, loaded)
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -554,6 +560,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0017": request_steps,
     "0018": rest_days_dropped,
     "0019": planner_proposals_obsolete,
+    "0020": preferred_length_dropped,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1588,5 +1595,50 @@ def test_0019_drops_allow_today_from_the_pending_requests(scratch_url: str) -> N
         assert rows[decided]["details"] == details
         command.downgrade(config, "0018")
         assert {p["id"]: p for p in snapshot(engine)["proposal"]} == rows
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("stored", "migrated", "restored"),
+    [
+        (
+            {"preferred_block_minutes": 60, "max_block_minutes": 75, "break_minutes": 10},
+            {"max_block_minutes": 75, "break_minutes": 10},
+            {"preferred_block_minutes": 75, "max_block_minutes": 75, "break_minutes": 10},
+        ),
+        ({"preferred_block_minutes": 90}, {}, {}),
+    ],
+)
+def test_0020_drops_the_preferred_session_length(
+    scratch_url: str, stored: dict[str, int], migrated: dict[str, int], restored: dict[str, int]
+) -> None:
+    """0020 with study preferences the fixture lacks: the preferred length leaves them, every
+    other key kept; the downgrade gives it back equal to a stored maximum (the former code
+    reads an absent one as 90, its default maximum)."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0019")
+    engine = create_engine(scratch_url)
+
+    def stored_value() -> Any:
+        return next(
+            row["value"]["value"]
+            for row in snapshot(engine)["app_setting"]
+            if row["key"] == "study_preferences"
+        )
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO app_setting (key, value) "
+                    "VALUES ('study_preferences', CAST(:value AS jsonb))"
+                ),
+                {"value": json.dumps({"value": stored})},
+            )
+        command.upgrade(config, "0020")
+        assert stored_value() == migrated
+        command.downgrade(config, "0019")
+        assert stored_value() == restored
     finally:
         engine.dispose()
