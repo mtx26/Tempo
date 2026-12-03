@@ -312,14 +312,19 @@ class Tables:
             return utc(self.data.now).astimezone(self.data.timezone).date()
         return utc(instant).astimezone(self.data.timezone).date()
 
+    def _dates(self, origin: Place, first: datetime, last: datetime) -> list[date]:
+        """The days of the tables of the departures from ``first`` to ``last``: one, or two
+        across midnight (a window never reaches 24 h: the journey limit, or a stop the same
+        day)."""
+        day = self._day_of(origin, first)
+        days = (self._day_of(origin, last) - day).days
+        return [day + timedelta(days=n) for n in range(days + 1)]
+
     def _tables(
         self, origin: Place, destination: Place, first: datetime, last: datetime
     ) -> list[_Day]:
-        """The tables of the departures from ``first`` to ``last``: one day, or two across
-        midnight (a window never reaches 24 h: the journey limit, or a stop the same day)."""
-        day = self._day_of(origin, first)
-        days = (self._day_of(origin, last) - day).days
-        return [self.day(origin, destination, day + timedelta(days=n)) for n in range(days + 1)]
+        """The tables of the departures from ``first`` to ``last`` (``_dates``)."""
+        return [self.day(origin, destination, d) for d in self._dates(origin, first, last)]
 
     def latest(self, origin: Place, destination: Place, deadline: datetime) -> Journey | None:
         key = (origin.id, destination.id, deadline)
@@ -339,17 +344,24 @@ class Tables:
             self.found[key] = _best(t.earliest(after, until) for t in tables)
         return self.found[key]
 
-    def issue(self, code: str, label: str, origin: Place, destination: Place, what: str) -> Issue:
-        """An impossible journey of this pair, with why the routing refused one of its
-        searches if it did (``Answer.refused``: no journey, not an outage)."""
+    def issue(
+        self,
+        code: str,
+        label: str,
+        origin: Place,
+        destination: Place,
+        what: str,
+        departures: tuple[datetime, datetime],
+    ) -> Issue:
+        """An impossible journey of this pair, with why the routing refused one of the
+        searches of its tables (the days of ``departures``, ``_dates``) if it did
+        (``Answer.refused``: no journey, not an outage)."""
+        tables = (
+            self.days.get((origin.id, destination.id, day))
+            for day in self._dates(origin, *departures)
+        )
         refused = next(
-            (
-                a.refused
-                for (o, d, _), day in self.days.items()
-                if (o, d) == (origin.id, destination.id)
-                for a in day.profile.answers
-                if a.refused
-            ),
+            (a.refused for t in tables if t is not None for a in t.profile.answers if a.refused),
             None,
         )
         return Issue(code, label, f"{what} {label}" + ("" if refused is None else f" ({refused})"))
@@ -563,6 +575,7 @@ class _Legs:
                 )
             plan.blocks.append(block)
             if block.status is TravelStatus.IMPOSSIBLE:
+                deadline = target.start - buffer
                 plan.issues.append(
                     self.tables.issue(
                         "impossible_connection",
@@ -570,6 +583,7 @@ class _Legs:
                         origin,
                         target.place,
                         "impossible connection",
+                        (deadline - max_journey, deadline - MINUTE),
                     )
                 )
 
@@ -617,7 +631,12 @@ class _Legs:
         if not routed:
             plan.issues.append(
                 self.tables.issue(
-                    "no_return", label, last.place, end_place, "no return journey found"
+                    "no_return",
+                    label,
+                    last.place,
+                    end_place,
+                    "no return journey found",
+                    (last.end, until),
                 )
             )
         if utc(block.end) > utc(block.start) or routed:

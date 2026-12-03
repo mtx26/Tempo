@@ -99,7 +99,12 @@ from tempo.transport.itinerary import journey_payload, search
 from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
+from tempo.transport.routing import (
+    Journey,
+    RoutingProvider,
+    RoutingRefusedError,
+    RoutingUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -417,9 +422,10 @@ def travel_profile_job(
     """Keep only the travel profiles of the timetable MOTIS serves, then complete them,
     nearest dates first, for at most one tick (``budget`` seconds; the other jobs and the
     heartbeat keep their pace). Each profile commits on its own and MOTIS is queried outside any
-    transaction. A failed search skips its pair for this round and fails the job; a place
-    deleted meanwhile drops its profile. When the served timetable is unknown, nothing is
-    deleted."""
+    transaction. A failed search skips its pair for this round and fails the job; a search the
+    routing refused (HTTP 4xx, malformed answer) is not stored (the calculation searches that
+    day directly, its cause then reported); a place deleted meanwhile drops its profile. When
+    the served timetable is unknown, nothing is deleted."""
     started = monotonic()
     timetable = served()
     with sessions.begin() as session:
@@ -440,6 +446,10 @@ def travel_profile_job(
         except RoutingUnavailableError as exc:
             failed.add(pair)
             first_error = first_error or f"{item.day}: {exc}"
+            continue
+        if any(answer.refused for answer in answers):
+            # Never stored: a passing refusal (HTTP 429, 408 of a proxy...) would make the pair
+            # impossible until the next timetable. The calculation searches it directly.
             continue
         try:
             with sessions.begin() as session:
@@ -525,7 +535,7 @@ def _observe(
     patch: dict[str, Any] = {"refresh_attempt_at": now.isoformat(), "refresh_status": "unavailable"}
     try:
         journey = fetch(trip["itinerary_id"])
-    except RoutingUnavailableError:
+    except (RoutingUnavailableError, RoutingRefusedError):
         return patch, [], False
     observed = journey_payload(journey, operator_key="agency")
     outbound = not trip.get("returning")

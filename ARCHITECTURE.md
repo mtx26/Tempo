@@ -947,8 +947,7 @@ peut être placé à l'heure compatible avec l'objectif. Le statut `ok` donne le
 et ses alternatives. Le statut `no_candidate` signale une réponse de MOTIS sans trajet utile
 dans la plage, avec la cause quand MOTIS a refusé la requête (HTTP 4xx, réponse mal formée).
 Le service indisponible (connexion, délai, HTTP 5xx) donne `error` (routage indisponible). Le
-statut
-`unavailable` indique que le moteur est absent. Les statuts `place_unknown` et
+statut `unavailable` indique que le moteur est absent. Les statuts `place_unknown` et
 `origin_unknown` signalent une donnée manquante.
 Toute sélection d'itinéraire passe par `itinerary.find_trips` (MOTIS calcule, Tempo choisit
 selon le contexte) :
@@ -1326,9 +1325,12 @@ seul planificateur depuis l'étape 6e) :
 - Panne MOTIS (sonde `check` du service de routage au début du calcul, ou recherche sans
   réponse, publication comprise) : `RoutingUnavailableError`, le calcul s'arrête sans
   résultat ; aucun trajet n'est lu d'un profil à la place de MOTIS. Une seule classification,
-  dans `MotisClient.plan` : connexion, délai et HTTP 5xx sont une panne ; HTTP 4xx et réponse
-  mal formée refusent la seule requête (`PlanPage.refused`, porté par `Answer.refused`, profils
-  compris) : trajet impossible, cause ajoutée au texte de `impossible_connection` ou `no_return`.
+  pour tous les appels MOTIS (`MotisClient._call`) : connexion, délai et HTTP 5xx sont une
+  panne ; HTTP 4xx et réponse mal formée refusent la seule requête (`RoutingRefusedError` ; pour
+  une recherche de trajets, `PlanPage.refused`, porté par `Answer.refused`) : trajet impossible,
+  cause ajoutée au texte de `impossible_connection` ou `no_return` (seulement un refus des jours
+  des tables lues pour ce trajet). Une page refusée n'est jamais enregistrée dans les profils ;
+  une sonde refusée (santé, jauges de l'horaire) est une panne.
 
 **Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
 20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
@@ -1480,8 +1482,10 @@ flowchart TD
   message ne donne que l'heure officielle de début et l'heure de départ ; sur le
   prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
   clé de notification : fin du trajet en heure locale et seuil), recalculés avec la position
-  réelle et le temps réel ; sans position fiable ou sans routage, l'utilisateur est averti et
-  les rappels suivent le départ du planning publié, en le disant.
+  réelle et le temps réel ; sans position fiable, sans routage ou quand le routage refuse la
+  requête (HTTP 4xx, réponse mal formée : « itinéraire indisponible » avec sa cause, aucun
+  recalcul demandé pour ce seul motif), l'utilisateur est averti et les rappels suivent le
+  départ du planning publié, en le disant.
 - Notifications créées par une seule fonction backend, une par clé : un point qui revient
   garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
   Questions, points du plan, alertes de charge et échéances non tenues (une par tâche) se
@@ -3779,6 +3783,34 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   délai : panne) ; worker (séance passée pendant une panne gardée `planned` sans notification,
   puis `missed`, notifiée une fois et comptée par le plan suivant ; cause dans la notification).
   Suite backend : 929 réussis, 28 ignorés (926 après R5).
+
+### Refonte U, étape R5 : retouches de la revue (03/12/2026)
+
+Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défaut majeur) :
+- M1 : une étape annulée dans une réponse temps réel écarte seulement les itinéraires qui la
+  contiennent (`motis._page`) ; les autres trajets de la page restent (avant : toute la page
+  était refusée).
+- M2 : une requête refusée pendant le contrôle de départ donne `unknown_routing`
+  (« itinéraire indisponible ») avec sa cause, comme une panne : le rappel du départ prévu
+  reste et aucun recalcul n'est demandé pour ce seul motif (avant : `impossible`, qui coupait
+  le rappel et pouvait demander un recalcul).
+- M3 : `Tables.issue` ne cite que le refus survenu les jours des tables lues pour ce trajet
+  (fenêtre de départ de l'aller, ou du retour), jamais celui d'un autre jour de la paire.
+- M4 : une recherche refusée n'est plus enregistrée dans les profils (`travel_profile_job`) :
+  un 4xx passager (429, 408 d'un mandataire) ne rend plus une paire impossible jusqu'à
+  l'horaire suivant ; le calcul cherche ce jour directement (trajet impossible avec sa cause
+  si le refus persiste) et le tour suivant construit le profil.
+- M5 : une seule classification pour tous les appels MOTIS, dans `MotisClient._call`
+  (`RoutingRefusedError` pour un 4xx ou une réponse illisible, `RoutingUnavailableError` pour
+  connexion, délai, 5xx). Un 4xx du géocodage n'est plus annoncé « routage indisponible » :
+  `find_address` répond `refused` avec la cause ; un rafraîchissement refusé laisse le trajet
+  `unavailable` comme une panne ; la sonde de santé et les jauges de l'horaire refusées
+  restent une panne.
+- M6 : tests au point d'entrée `plan()` pour un 404 sur un arrêt MOTIS, une réponse mal formée
+  (trajet impossible avec sa cause, plan publié) et une connexion refusée (panne) ; test du
+  contrôle de départ refusé (unitaire et worker : rappel gardé, aucun recalcul), des profils
+  (page refusée non enregistrée, construite au tour suivant), du géocodage et du
+  rafraîchissement refusés, du refus limité aux jours lus. Coquille du §7 corrigée.
 
 ## 13. Décisions techniques conservées
 

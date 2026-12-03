@@ -14,7 +14,7 @@ import pytest
 
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates
-from tempo.transport.routing import PlanRequest, RoutingUnavailableError
+from tempo.transport.routing import PlanRequest, RoutingRefusedError, RoutingUnavailableError
 
 FIXTURE: dict[str, Any] = json.loads(
     (Path(__file__).parent / "fixtures" / "motis_plan_v6.json").read_text(encoding="utf-8")
@@ -199,11 +199,14 @@ def test_direct_walking_route_is_kept_as_a_valid_option() -> None:
     assert walk.uses_realtime is False
 
 
-def test_cancelled_leg_in_a_realtime_plan_refuses_the_request() -> None:
-    page = client(lambda _: httpx2.Response(200, json=FIXTURE)).plan(
-        PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
-    )
-    assert page.journeys == () and "cancelled leg" in (page.refused or "")
+def test_a_cancelled_leg_in_a_realtime_plan_drops_only_its_journey() -> None:
+    """Review of R5 (M1): the itineraries with a cancelled leg are left out, the others of the
+    page stay (never the whole page refused)."""
+    request = PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True)
+    page = client(lambda _: httpx2.Response(200, json=FIXTURE)).plan(request)
+    assert len(AVAILABLE["itineraries"]) < len(FIXTURE["itineraries"])
+    assert page.refused is None and page.journeys
+    assert page == client(ok).plan(request)
 
 
 @pytest.mark.parametrize("status", [500, 503])
@@ -362,12 +365,42 @@ def test_geocode_asks_the_local_motis_geocoder_and_labels_matches() -> None:
     assert matches[1].label == "Exempleville Gare"
 
 
-def test_geocode_errors_are_routing_unavailable() -> None:
-    def disabled(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(404, text="geocoding not enabled")
+@pytest.mark.parametrize(
+    ("status", "body", "error"),
+    [
+        (404, b"geocoding not enabled", RoutingRefusedError),
+        (200, b"not json", RoutingRefusedError),
+        (503, b"", RoutingUnavailableError),
+    ],
+)
+def test_geocoding_is_classified_like_every_call(
+    status: int, body: bytes, error: type[Exception]
+) -> None:
+    """Review of R5 (M5): one classification for every MOTIS call (``_call``): a 4xx or a
+    malformed answer refuses the request, a 5xx is an outage."""
+    motis = client(lambda request: httpx2.Response(status, content=body))
+    with pytest.raises(error):
+        motis.geocode("x y z")
 
-    with pytest.raises(RoutingUnavailableError, match="404"):
-        client(disabled).geocode("x y z")
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(404, RoutingRefusedError), (502, RoutingUnavailableError)]
+)
+def test_refreshing_an_itinerary_is_classified_like_every_call(
+    status: int, error: type[Exception]
+) -> None:
+    motis = client(lambda request: httpx2.Response(status, json={"error": "unknown itinerary"}))
+    with pytest.raises(error):
+        motis.refresh_itinerary("abc")
+
+
+def test_a_refused_probe_is_an_outage() -> None:
+    """The health probe or the timetable gauges refused: the probe failed, an outage."""
+    motis = client(lambda request: httpx2.Response(404))
+    with pytest.raises(RoutingUnavailableError, match="HTTP 404"):
+        motis.check()
+    with pytest.raises(RoutingUnavailableError, match="HTTP 404"):
+        motis.timetable()
 
 
 def test_a_static_request_asks_motis_for_the_timetable_without_real_time() -> None:

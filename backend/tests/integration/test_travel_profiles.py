@@ -418,6 +418,30 @@ def test_a_failed_search_keeps_what_was_built_and_fails_the_job(
     assert "Kot" not in run.last_error and "home" not in run.last_error  # no place named
 
 
+class Refusing(Motis):
+    """The simulated network refusing its first request (HTTP 429): no journey, no outage."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        if not self.calls:
+            self.calls.append(request)
+            return PlanPage(refused="MOTIS returned HTTP 429: too many requests")
+        return super().plan(request)
+
+
+def test_a_refused_search_is_never_stored(sessions: sessionmaker[Session]) -> None:
+    """Review of R5 (M4): a refused search (a passing 4xx) is not stored: its pair is not
+    impossible until the next timetable; the calculation searches it directly, and the next
+    round builds it."""
+    configure(sessions)
+    assert run_job(sessions, PROFILES_JOB, lambda: build(sessions, Refusing()))
+    with sessions() as s:
+        (run,) = [j for j in s.scalars(select(JobRunRow)) if j.name == PROFILES_JOB]
+    assert run.last_status == "ok"
+    assert len(stored(sessions)) == 17
+    assert build(sessions, Motis()) == {"built": 1, "missing": 0, "removed": 0}
+    assert set(stored(sessions)) == keys(EXPECTED)
+
+
 class Deleting(Motis):
     """A place is deleted by another transaction while its first profile is searched."""
 

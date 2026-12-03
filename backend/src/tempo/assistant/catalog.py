@@ -127,7 +127,12 @@ from tempo.transport.location import (
 )
 from tempo.transport.motis import MAX_SEARCH_WINDOW
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
+from tempo.transport.routing import (
+    Journey,
+    RoutingProvider,
+    RoutingRefusedError,
+    RoutingUnavailableError,
+)
 
 
 @dataclass(slots=True)
@@ -1706,6 +1711,8 @@ def find_address(ctx: OpContext, body: AddressIn) -> dict[str, Any]:
         matches = geocode(body.text, near=None if near is None else near.coordinates)
     except RoutingUnavailableError as exc:
         return {"status": "unavailable", "detail": f"recherche d'adresse indisponible : {exc}"}
+    except RoutingRefusedError as exc:
+        return {"status": "refused", "detail": f"recherche d'adresse refusée : {exc}"}
     if not matches:
         return {
             "status": "not_found",

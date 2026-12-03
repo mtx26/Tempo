@@ -131,6 +131,21 @@ def test_routing_outage_is_unknown_not_impossible() -> None:
     assert "MOTIS down" in advice.reason
 
 
+class Refusing:
+    """Every request refused by the routing (HTTP 4xx): no journey, not an outage."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        return PlanPage(refused="MOTIS returned HTTP 429: too many requests")
+
+
+def test_a_refused_search_is_unknown_routing_with_its_cause() -> None:
+    """Review of R5 (M2): a request the routing refuses is « itinéraire indisponible » (never
+    « aucun trajet »), with its cause."""
+    advice = check_departure(LECTURE, fresh(), Refusing(), now=NOW)
+    assert advice.status is DepartureStatus.UNKNOWN_ROUTING
+    assert advice.reason == "MOTIS returned HTTP 429: too many requests"
+
+
 def test_event_already_started() -> None:
     later = NOW.replace(hour=9, minute=20)
     position = PhonePosition(HERE, 20.0, later, "device_tracker.phone")

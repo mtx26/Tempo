@@ -5,7 +5,9 @@ Rules (ARCHITECTURE.md "Departure re-check"):
 - Only a FRESH and accurate phone position is used; otherwise UNKNOWN_POSITION (never stale GPS,
   never a guessed home).
 - The answer comes from the routing provider at check time, so MOTIS live delays and
-  cancellations are included; no journey is invented. Routing outage ⇒ UNKNOWN_ROUTING.
+  cancellations are included; no journey is invented. Routing outage, or a search the routing
+  refused (HTTP 4xx, malformed answer: its cause given) ⇒ UNKNOWN_ROUTING: the reminder of the
+  planned departure stays and nothing is planned again for that alone.
 - Target: arrive ``buffer`` before the event. If no journey keeps the buffer, the earliest arrival
   still before the event start ⇒ AT_RISK; arriving after the start ⇒ LATE (with minutes); no
   journey at all ⇒ IMPOSSIBLE. Each status is reported, never hidden.
@@ -98,6 +100,8 @@ def check_departure(
             else None
         )
         best = on_time.best if on_time else None
+        if best is None and on_time is not None and on_time.refused:
+            return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=on_time.refused)
         if best is not None:
             leave_at = utc(best.departure)
             if planned_departure is not None and leave_at < utc(planned_departure):
@@ -121,10 +125,10 @@ def check_departure(
         return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=str(exc))
 
     earliest = fallback.best
+    if earliest is None and fallback.refused:
+        return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=fallback.refused)
     if earliest is None:
-        return DepartureAdvice(
-            DepartureStatus.IMPOSSIBLE, reason=fallback.refused or "no journey found from here"
-        )
+        return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")
     arrival = utc(earliest.arrival)
     if arrival <= start:
         return DepartureAdvice(

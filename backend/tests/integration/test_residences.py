@@ -173,6 +173,22 @@ def test_find_address_returns_matches_to_confirm(session: Session) -> None:
     )
 
 
+class RefusedGeocoding(FakeRouting):
+    def geocode(self, text: str, *, near: Any = None) -> list[Any]:
+        from tempo.transport.routing import RoutingRefusedError
+
+        raise RoutingRefusedError("MOTIS returned HTTP 404: geocoding not enabled", 404)
+
+
+def test_a_refused_address_search_is_not_a_routing_outage(session: Session) -> None:
+    """Review of R5 (M5): the geocoder refusing a request (HTTP 4xx) is not announced as the
+    routing being unavailable."""
+    seed(session)
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=RefusedGeocoding())
+    result = run_operation(ctx, "find_address", {"text": "rue x 1"})["result"]
+    assert result["status"] == "refused" and "HTTP 404" in result["detail"]
+
+
 class Recording(FakeRouting):
     def __init__(self) -> None:
         super().__init__()

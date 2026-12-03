@@ -46,7 +46,7 @@ from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
 from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.transport.itinerary import journey_payload
-from tempo.transport.routing import Journey, Leg, RoutingProvider
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
 from tests.integration.test_planning_service import published_trips
@@ -694,6 +694,46 @@ def test_departure_reminder_follows_the_plan_without_gps(
         assert len(reminders) == 1
         assert "début 10:00, départ prévu 09:20" in reminders[0].message
         assert not any(t["returning"] for t in published_trips(s))
+
+
+class Refusing(FakeRouting):
+    """Every journey request refused by the routing (HTTP 4xx): not an outage."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        return PlanPage(refused="MOTIS returned HTTP 429: too many requests")
+
+
+def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Review of R5 (M2): a refused request is « itinéraire indisponible » with its cause: the
+    reminder of the planned departure stays and nothing is planned again for that alone (the
+    phone being away from the planned origin)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)  # planned departure 09:20
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.5,
+                longitude=4.5,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.commit()
+    assert departure_job(sessions, Refusing(), now, TZ) == "unknown_routing"
+    with sessions() as s:
+        assert replan_request(s) is None
+        notes = list(s.scalars(select(NotificationRow)))
+        (reminder,) = [n for n in notes if n.kind == "departure_reminder"]
+        assert "départ prévu 09:20" in reminder.message
+        (alert,) = [n for n in notes if n.kind == "departure"]
+        assert "Itinéraire indisponible" in alert.title and "HTTP 429" in alert.message
 
 
 def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> None:

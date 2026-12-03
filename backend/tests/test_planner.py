@@ -5,6 +5,7 @@ reserved on time (the tolerance chosen by the 6:1 rule at publication only), pla
 every preference, and a plan the validator refuses is invalid (one resolution)."""
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -36,7 +37,7 @@ from tempo.transport.itinerary import (
 )
 from tempo.transport.location import DeclaredStay
 from tempo.transport.motis import MotisClient
-from tempo.transport.places import Place
+from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
     Journey,
     PlanPage,
@@ -214,17 +215,30 @@ def test_an_outage_stops_the_calculation() -> None:
         plan(week(), Failing(CLUB))
 
 
-def motis(status: int) -> MotisClient:
-    """The real MOTIS client: its probe answers, every journey request gets ``status``."""
+def motis(answer: int | Callable[[httpx2.Request], httpx2.Response]) -> MotisClient:
+    """The real MOTIS client: its probe answers, every journey request gets ``answer`` (a
+    status with an error message, or a handler)."""
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/api/v1/health":
             return httpx2.Response(200)
-        return httpx2.Response(status, json={"error": "outside of loaded timetable window"})
+        if callable(answer):
+            return answer(request)
+        return httpx2.Response(answer, json={"error": "outside of loaded timetable window"})
 
     return MotisClient(
         "http://routing", http_client=httpx2.Client(transport=httpx2.MockTransport(handler))
     )
+
+
+def refused_lecture(routing: MotisClient, lesson: Commitment | None = None) -> str:
+    """A refused request: the journey is impossible with its cause, the plan is published
+    (partial), never invalid. The text of its issue."""
+    outcome = plan(data(commitments=[lesson or lecture(8, 10, 12)]), routing)
+    assert all(t.status is TravelStatus.IMPOSSIBLE for t in outcome.travel) and outcome.travel
+    assert outcome.status is OutcomeStatus.PARTIAL and outcome.violations == []
+    issue = next(i for i in outcome.issues if i.code == "impossible_connection")
+    return issue.text
 
 
 def test_a_request_motis_refuses_is_an_impossible_journey_not_an_outage() -> None:
@@ -239,10 +253,53 @@ def test_a_request_motis_refuses_is_an_impossible_journey_not_an_outage() -> Non
     assert outcome.status is OutcomeStatus.PARTIAL and outcome.violations == []
 
 
-def test_a_server_error_of_motis_is_an_outage() -> None:
-    """Review of R4: HTTP 5xx is an outage, as a failed probe or connection: no plan at all."""
+def test_an_unknown_stop_or_a_malformed_answer_refuses_only_that_request() -> None:
+    """Review of R5 (M6): at the entry point, a 404 on a MOTIS stop and a malformed answer give
+    an impossible journey with their cause, like a 400."""
+    at_stop = replace(
+        lecture(8, 10, 12),
+        place=Place("campus", "Campus", Coordinates(50.85, 4.35, "stib_1234")),
+    )
+    assert refused_lecture(motis(404), at_stop).endswith(
+        "(arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt)"
+    )
+    garbled = motis(lambda request: httpx2.Response(200, content=b"not json"))
+    assert "(malformed MOTIS response: " in refused_lecture(garbled)
+
+
+def test_an_issue_names_only_a_refusal_of_the_days_it_read() -> None:
+    """Review of R5 (M3): the same pair (home -> campus) refused on Tuesday (HTTP 400) and
+    without journey on Wednesday: only Tuesday's impossible journeys name the refusal."""
+
+    def by_day(request: httpx2.Request) -> httpx2.Response:
+        when = datetime.fromisoformat(request.url.params["time"]).astimezone(TZ)
+        if when.date() == date(2026, 12, 8):
+            return httpx2.Response(400, json={"error": "refused on Tuesday"})
+        return httpx2.Response(200, json={"itineraries": [], "direct": []})
+
+    at_home = replace(lecture(8, 15, 16, "Rendez-vous"), place=HOME)
+    commitments = [lecture(8, 10, 12), at_home, lecture(9, 10, 12)]
+    outcome = plan(data(commitments=commitments), motis(by_day))
+    texts = [i.text for i in outcome.issues if i.code == "impossible_connection"]
+    cause = " (MOTIS returned HTTP 400: refused on Tuesday)"
+    assert texts == [
+        f"impossible connection Maman -> Campus (2026-12-08T08:50:00+00:00){cause}",
+        f"impossible connection Campus -> Maman (2026-12-08T13:50:00+00:00){cause}",
+        "impossible connection Maman -> Campus (2026-12-09T08:50:00+00:00)",
+    ]
+
+
+def test_a_server_error_or_a_refused_connection_of_motis_is_an_outage() -> None:
+    """Review of R4 and R5 (M6): HTTP 5xx is an outage, as a failed probe or a refused
+    connection: no plan at all."""
     with pytest.raises(RoutingUnavailableError, match="HTTP 503"):
         plan(data(commitments=[lecture(8, 10, 12)]), motis(503))
+
+    def refused(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("connection refused", request=request)
+
+    with pytest.raises(RoutingUnavailableError, match="ConnectError"):
+        plan(data(commitments=[lecture(8, 10, 12)]), motis(refused))
 
 
 def test_a_long_journey_keeps_the_departure_the_model_reserved() -> None:

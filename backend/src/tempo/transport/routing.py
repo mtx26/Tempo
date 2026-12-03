@@ -14,7 +14,16 @@ from tempo.transport.places import Coordinates
 
 class RoutingUnavailableError(RuntimeError):
     """The routing service is unavailable (failed probe, connection error, timeout, HTTP 5xx):
-    an outage. A request it refuses is not one (``PlanPage.refused``)."""
+    an outage. A request it refuses is not one (``RoutingRefusedError``, ``PlanPage.refused``)."""
+
+
+class RoutingRefusedError(ValueError):
+    """The routing service refused one request (HTTP 4xx, malformed answer): no answer for this
+    request only, never an outage. ``status``: its HTTP status (None: malformed answer)."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 STREET_MODES = frozenset(
