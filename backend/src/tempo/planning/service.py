@@ -51,7 +51,7 @@ from tempo.db.store import (
     replan_request,
     residence_alternation,
     resolve_absent,
-    transport_preferences,
+    trip_conditions,
 )
 from tempo.domain.models import Range, exam_status
 from tempo.domain.ops import (
@@ -165,8 +165,9 @@ class Rules:
 
 
 def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -> Rules:
-    """Every condition (not those of the journeys; of an activity, only one still to place),
-    its ranges expanded on the local days from ``start`` to ``end`` and ``NEAR`` around."""
+    """Every condition of the schedule (those of the journeys: ``store.trip_conditions``; of
+    an activity, only one still to place), its ranges expanded on the local days from
+    ``start`` to ``end`` and ``NEAR`` around."""
     days = _days(start - NEAR, end + NEAR, tz)
     placeable = select(ActivityRow.id).where(
         ActivityRow.status == "active", ActivityRow.latest_end_at > start
@@ -549,7 +550,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             )
         ),
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
-        transport_preferences=transport_preferences(session, now, tz),
+        trips=trip_conditions(session, tz),
         preferences=preferences,
         study_conditions=list(rules.soft("study")),
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),

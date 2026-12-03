@@ -14,7 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from tempo.const import REPLAN_RETRY_AFTER
+from tempo.const import PREFERRED_WEIGHT, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     FixedEventRow,
@@ -29,7 +29,6 @@ from tempo.db.store import access_routing, job_statuses, set_setting
 from tempo.domain.models import EventStatus
 from tempo.planning.profiles import reader
 from tempo.sync.ics_repository import get_or_create_source
-from tempo.transport.itinerary import TransportPreference, TransportPreferences
 from tempo.transport.motis import MotisClient, ServedTimetable
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
@@ -37,6 +36,7 @@ from tempo.worker import __main__ as worker
 from tempo.worker import jobs
 from tempo.worker.jobs import PROFILES_JOB, run_job, travel_profile_job, travel_profiles_due
 from tests.integration.conftest import reset
+from tests.test_itinerary import condition, conditions
 from tests.test_travel_profile import Network
 
 pytestmark = pytest.mark.integration
@@ -210,7 +210,7 @@ def test_one_whole_day_search_per_pair_of_places_used_each_day(
         assert read(access, places["home"], places["gym"], date(2026, 12, 7)) is None
 
 
-def test_reading_applies_strict_and_soft_transport_preferences(
+def test_reading_applies_strict_and_soft_trip_conditions(
     sessions: sessionmaker[Session],
 ) -> None:
     configure(sessions)
@@ -226,10 +226,9 @@ def test_reading_applies_strict_and_soft_transport_preferences(
         )
     assert found is not None
 
-    def rules(**rule: Any) -> Any:
-        return TransportPreferences({"rule": TransportPreference(**rule)}, (), TZ).for_route(
-            "Kot", "Campus"
-        )
+    def rules(strict: bool = False, **criteria: Any) -> Any:
+        rule = condition(criteria, weight=None if strict else PREFERRED_WEIGHT)
+        return conditions(rule).scorer("home", "campus")
 
     deadline = at(7, 9, 40)
     plain = found.reserve(deadline)

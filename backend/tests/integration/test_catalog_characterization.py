@@ -251,6 +251,8 @@ def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
         "weight": None,
         "category": "study",
         "activity_id": None,
+        "trips": False,
+        "criteria": None,
         "ranges": [exam],
         "source": "user",
         "note": "partiel",

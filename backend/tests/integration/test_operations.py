@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from tempo.application.requests import finish, open_turn, stage
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation
+from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
     NotificationRow,
@@ -994,13 +995,76 @@ def test_strict_transport_preference_filters_and_a_soft_one_only_ranks(session: 
         return int(result["best"]["duration_minutes"])
 
     assert best_duration() == 20
-    rule = {"line": "NOPE", "strict": False}
-    assert run_operation(ctx, "update_settings", {"transport_preferences": {"x": rule}})["ok"]
+    rule = {"wanted": True, "trips": True, "criteria": {"line": "NOPE"}}
+    soft = run_operation(ctx, "set_condition", rule)
+    assert soft["ok"] and soft["result"]["condition"]["weight"] == PREFERRED_WEIGHT
     assert best_duration() == 20  # soft: nobody matches, nothing is excluded
-    strict = {"line": "NOPE", "strict": True}
-    assert run_operation(ctx, "update_settings", {"transport_preferences": {"x": strict}})["ok"]
+    replaced = {"id": soft["result"]["condition"]["id"], **rule, "strict": True}
+    assert run_operation(ctx, "set_condition", replaced)["ok"]
     excluded = run_operation(ctx, "search_journey", inputs)["result"]
     assert excluded["status"] == "no_candidate"  # strict: every journey fails the rule
+
+
+@pytest.mark.parametrize(
+    ("condition", "fast"),
+    [
+        ({}, False),
+        ({"ranges": [{"days": [1]}]}, False),  # Tuesday 8/12
+        ({"ranges": [{"days": [2, 3]}]}, True),
+        ({"ranges": [{"from": "2026-12-08T09:30", "to": "2026-12-08T10:00"}]}, False),
+        ({"ranges": [{"from": "2026-12-08T09:50"}]}, True),  # the 09:45 leaves before
+        ({"ranges": [{"to": "2026-12-07"}]}, True),
+        ({"criteria": {"leave_after": "10:00", "from_place": "home"}}, False),
+        ({"criteria": {"leave_after": "10:00", "from_place": "campus"}}, True),
+        ({"criteria": {"leave_after": "10:00", "to_place": "club"}}, True),
+        ({"activity": True}, True),  # to the campus, not the training
+        ({"activity": True, "to_training": True}, False),
+    ],
+    ids=[
+        "always",
+        "its weekday",
+        "other weekdays",
+        "its period",
+        "period after",
+        "period before",
+        "from its place",
+        "from another place",
+        "to another place",
+        "another journey than its activity's",
+        "its activity's journey",
+    ],
+)
+def test_a_trip_condition_applies_when_its_ranges_say_to_the_journeys_it_concerns(
+    session: Session, condition: dict[str, Any], fast: bool
+) -> None:
+    """« Jamais avant 10 h » (wanted strict, leave after 10:00): the fast 09:45 is excluded when
+    the condition applies (its weekdays and period, read on the departure; its places; the
+    journeys to and from its activity)."""
+    seed(session)
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="t", routing=FullWindowTimetable())
+    rule: dict[str, Any] = {
+        "wanted": True,
+        "strict": True,
+        "trips": True,
+        "criteria": condition.get("criteria", {"leave_after": "10:00"}),
+        "ranges": condition.get("ranges", []),
+    }
+    if condition.get("activity"):
+        rule["activity_id"] = str(training.id)
+    assert run_operation(ctx, "set_condition", rule)["ok"]
+    target = f"activity:{training.id}" if condition.get("to_training") else "place:campus"
+    result = run_operation(
+        ctx,
+        "search_journey",
+        {
+            "origin": "place:home",
+            "destination": target,
+            "depart_after": "2026-12-08T09:00",
+            "arrive_before": "2026-12-08T12:00",
+        },
+    )["result"]
+    assert (result["best"]["duration_minutes"] == 20) is fast
 
 
 def test_a_category_condition_restricts_trainings_through_the_conversation(
@@ -1434,8 +1498,11 @@ def test_transport_preference_round_trip_and_feasible_fallback(session: Session)
             return PlanPage(tuple(journeys))
 
     ctx = OpContext(session, NOW, TZ, "test", Timetable())
-    rule = {"line": "E110", "departure": "07:14"}
-    assert run_operation(ctx, "update_settings", {"transport_preferences": {"matin": rule}})["ok"]
+    rule = {"line": "E110", "boarding": [{"start": "07:00", "end": "07:30"}]}
+    made = run_operation(
+        ctx, "set_condition", {"wanted": True, "trips": True, "criteria": rule, "note": "matin"}
+    )
+    assert made["ok"]
     inputs = {
         "origin": "place:home",
         "destination": "place:campus",
@@ -1449,8 +1516,9 @@ def test_transport_preference_round_trip_and_feasible_fallback(session: Session)
 
     assert departure() == "07:14"
     assert departure(arrive_before="2026-12-07T07:30") == "06:58"
-    assert ok(session, "get_rules")["transport_preferences"]["matin"]["line"] == "E110"
-    assert run_operation(ctx, "update_settings", {"transport_preferences": {"matin": None}})["ok"]
+    (listed,) = [c for c in ok(session, "get_rules")["conditions"] if c["trips"]]
+    assert (listed["note"], listed["criteria"], listed["ranges"]) == ("matin", rule, [])
+    assert run_operation(ctx, "delete_condition", {"id": listed["id"]})["ok"]
     assert departure() == "06:58"
 
 

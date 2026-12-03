@@ -38,7 +38,6 @@ from tempo.const import (
     PREFERRED_WEIGHT,
     SEARCH_SPAN,
     SWITCHES_SETTING,
-    TEMPORARY_SETTING,
 )
 from tempo.db.models import (
     ActivityRow,
@@ -77,8 +76,7 @@ from tempo.db.store import (
     residence_alternation,
     set_setting,
     temporary_accesses,
-    temporary_preferences,
-    transport_preferences,
+    trip_conditions,
 )
 from tempo.domain.models import Range
 from tempo.domain.ops import (
@@ -113,9 +111,9 @@ from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences
 from tempo.timeutil import utc
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
+    Criteria,
     Objective,
-    TransportPreference,
-    TransportPreferences,
+    TripConditions,
     TripQuery,
     describe_travel,
     find_trips,
@@ -534,9 +532,10 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
 
 @operation(
     "get_rules",
-    "The conditions of the schedule (wanted or avoided, strict or with a weight, scope, "
-    "ranges, source, note; the night is one), planned locations (where the user will be), "
-    "residence change times, permanent and temporary preferences, reminder settings.",
+    "The conditions of the schedule and of the journeys (wanted or avoided, strict or with a "
+    "weight, scope, ranges, criteria of a journey, source, note; the night is one), planned "
+    "locations (where the user will be), residence change times, temporary access points, "
+    "study preferences, reminder settings.",
     NoInput,
     mutates=False,
 )
@@ -551,8 +550,6 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             **asdict(Preferences()),
             **(get_setting(ctx.session, "study_preferences") or {}),
         },
-        "temporary_preferences": temporary_preferences(ctx.session, ctx.now),
-        "transport_preferences": get_setting(ctx.session, "transport_preferences"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
     }
 
@@ -1805,30 +1802,14 @@ class SettingsChangeIn(Strict):
         "between two sessions of the same task); all soft except the min/max block length. "
         "Work left shorter than min_block_minutes is not planned",
     )
-    transport_preferences: dict[str, TransportPreference | None] | None = Field(
-        default=None,
-        description="Named transport preferences: add or replace by name; null removes a name",
-    )
-    period_start: datetime | None = Field(
-        default=None,
-        description="With period_end: transport preferences hold ONLY for this period, then "
-        "expire (the permanent ones are unchanged). Omit both for a permanent change; ask when "
-        "the intended duration is unclear",
-    )
-    period_end: datetime | None = None
-
-
-TEMPORARY_KEYS = ("transport_preferences",)
 
 
 @operation(
     "update_settings",
-    "Preferences, permanent or for a period (period_start/period_end: transport "
-    "preferences): phone tracker, planning horizon, safety margin before appointments, "
+    "Settings: phone tracker, planning horizon, safety margin before appointments, "
     "tolerance to arrive late / leave early where lateness is tolerated (late_allowed), "
     "departure reminders (minutes before leaving, several allowed), study preferences "
-    "(90-minute blocks...), transport preferences by name (line, mode, stop, boarding time, "
-    "transfers). Hours and days: set_condition.",
+    "(90-minute blocks...). Hours, days and transport preferences: set_condition.",
     SettingsChangeIn,
     mutates=True,
     replan=True,
@@ -1836,29 +1817,8 @@ TEMPORARY_KEYS = ("transport_preferences",)
 )
 def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
     values = body.model_dump(exclude_none=True)
-    period = values.pop("period_start", None), values.pop("period_end", None)
-    if body.transport_preferences is not None:
-        values["transport_preferences"] = {
-            name: None if value is None else value.model_dump(mode="json", exclude_none=True)
-            for name, value in body.transport_preferences.items()
-        }
-    if (period[0] is None) != (period[1] is None):
-        raise OpError("période : donnez le début et la fin, ou aucun des deux (permanent)")
     if "departure_reminder_minutes" in values:
         values["reminder_minutes"] = values.pop("departure_reminder_minutes")
-    if period[0] is not None and period[1] is not None:
-        start, end = _local(period[0], ctx.tz), _local(period[1], ctx.tz)
-        if end <= start or end <= ctx.now:
-            raise OpError("période invalide (fin future, après le début)")
-        if not values or set(values) - set(TEMPORARY_KEYS):
-            raise OpError("préférences temporaires autorisées : " + ", ".join(TEMPORARY_KEYS))
-        items = temporary_preferences(ctx.session, ctx.now)
-        for key, value in values.items():
-            items.append(
-                {"key": key, "value": value, "start": start.isoformat(), "end": end.isoformat()}
-            )
-        set_setting(ctx.session, TEMPORARY_SETTING, items)
-        return {"temporary": sorted(values), "start": start.isoformat(), "end": end.isoformat()}
     if "study_preferences" in values:
         current = get_setting(ctx.session, "study_preferences") or {}
         merged = {**current, **values["study_preferences"]}
@@ -1870,14 +1830,6 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
         except (TypeError, ValueError) as exc:
             raise OpError(f"préférences d'étude invalides : {exc}") from exc
         values["study_preferences"] = merged
-    if "transport_preferences" in values:
-        merged_transport = {
-            **get_setting(ctx.session, "transport_preferences"),
-            **values["transport_preferences"],
-        }
-        values["transport_preferences"] = {
-            name: value for name, value in merged_transport.items() if value is not None
-        }
     for key, value in values.items():
         set_setting(ctx.session, key, value)
     return {"updated": sorted(values)}
@@ -1907,11 +1859,26 @@ class ConditionIn(Strict):
         description="Only this category of flexible work (task = located task session); "
         "omitted with activity_id omitted: everything flexible (study, activities)",
     )
-    activity_id: str | None = Field(default=None, description="Only this flexible activity")
+    activity_id: str | None = Field(
+        default=None,
+        description="Only this flexible activity; with trips, the journeys to and from this "
+        "activity (fixed or flexible)",
+    )
+    trips: bool = Field(
+        default=False,
+        description="A condition of the journeys: criteria say what a journey is (wanted: "
+        "« seulement / plutôt la ligne 71 ») or is not (avoided: « jamais / plutôt pas le bus "
+        "12 »); every journey, or those of activity_id",
+    )
+    criteria: Criteria | None = Field(
+        default=None,
+        description="trips only, read together (line, mode, stop and boarding time on one leg)",
+    )
     ranges: list[Range] = Field(
-        min_length=1,
+        default_factory=list,
         description="Ranges, one of them suffices (OR); several conditions all count. "
-        "A condition whose ranges are all dated concerns only the sessions of those days",
+        "A condition whose ranges are all dated concerns only the sessions of those days. "
+        "trips: WHEN it applies (weekdays, dated period, on the departure; none: always)",
     )
     note: str = Field(default="", max_length=MAX_NOTES_CHARS)
 
@@ -1921,6 +1888,18 @@ class ConditionIn(Strict):
             raise ValueError("une catégorie ou une activité, pas les deux")
         if self.strict and self.weight is not None:
             raise ValueError("une condition stricte n'a pas de poids")
+        if self.trips != (self.criteria is not None):
+            raise ValueError("criteria : pour une condition de trajet (trips), et seulement")
+        if self.trips:
+            if self.category is not None:
+                raise ValueError("trajets : tous, ou ceux d'une activité (pas de catégorie)")
+            if any(r.start or r.end or r.after for r in self.ranges):
+                raise ValueError(
+                    "trajets : plages de jours et de période ; les heures vont dans criteria"
+                )
+            return self
+        if not self.ranges:
+            raise ValueError("au moins une plage")
         ordering = [r.after is not None for r in self.ranges]
         if any(ordering) and not (
             all(ordering) and not self.wanted and self.strict and self.activity_id
@@ -1940,6 +1919,8 @@ def condition_out(row: ConditionRow) -> dict[str, Any]:
         "weight": row.weight,
         "category": row.category,
         "activity_id": None if row.activity_id is None else str(row.activity_id),
+        "trips": row.trips,
+        "criteria": row.criteria,
         "ranges": row.ranges,
         "source": row.source,
         "note": row.note,
@@ -1955,16 +1936,13 @@ def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
     )
     rows = ctx.session.scalars(
         select(ConditionRow)
-        .where(
-            ConditionRow.trips.is_(False),
-            or_(ConditionRow.activity_id.is_(None), ConditionRow.activity_id.in_(upcoming)),
-        )
+        .where(or_(ConditionRow.activity_id.is_(None), ConditionRow.activity_id.in_(upcoming)))
         .order_by(ConditionRow.created_at, ConditionRow.id)
     )
     return [
         condition_out(row)
         for row in rows
-        if not all("to" in r and str(r["to"])[:10] < today for r in row.ranges)
+        if not row.ranges or not all("to" in r and str(r["to"])[:10] < today for r in row.ranges)
     ]
 
 
@@ -1974,11 +1952,14 @@ def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
     "preference with a weight, on everything flexible, one category or one activity, over "
     "ranges (weekdays, dated period, hours of each day; or after an activity: the order). "
     "Unavailable = avoided strict; extra or preferred time = wanted; the night is one. Never on "
-    "fixed times, locked items or journeys. Read get_rules first.",
+    "fixed times, locked items or journeys. With trips, a condition of the journeys (transport "
+    "preference): every journey or those of one activity, criteria (line, mode, stop, via, "
+    "transfers, boarding time, leave after, arrive by, from/to place), ranges = when it "
+    "applies. Read get_rules first.",
     ConditionIn,
     mutates=True,
     replan=True,
-    label="condition d'horaire",
+    label="condition",
 )
 def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
     activity = None
@@ -1986,6 +1967,10 @@ def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
         activity = ctx.session.get(ActivityRow, _uuid(body.activity_id, "activity"))
         if activity is None:
             raise OpError("activité introuvable")
+    criteria = body.criteria
+    for place in () if criteria is None else (criteria.from_place, criteria.to_place):
+        if place is not None and ctx.session.get(PlaceRow, place) is None:
+            raise OpError(f"lieu introuvable : {place} (list_places)")
     for item in body.ranges:
         if item.after is not None:
             before = ctx.session.get(ActivityRow, _uuid(item.after, "activity"))
@@ -1993,7 +1978,7 @@ def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
                 raise OpError(f"après : activité introuvable ({item.after})")
             item.after = str(before.id)
     row = None if body.id is None else ctx.session.get(ConditionRow, _uuid(body.id, "condition"))
-    if body.id is not None and (row is None or row.trips):
+    if body.id is not None and row is None:
         raise OpError("condition introuvable")
     if row is None:
         row = ConditionRow(id=ctx.new_id(), source="user")
@@ -2002,6 +1987,8 @@ def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
     row.weight = None if body.strict else PREFERRED_WEIGHT if body.weight is None else body.weight
     row.category = body.category
     row.activity_id = None if activity is None else activity.id
+    row.trips = body.trips
+    row.criteria = None if criteria is None else criteria.model_dump(exclude_none=True)
     row.ranges = [r.payload() for r in body.ranges]
     row.note = body.note
     ctx.session.flush()
@@ -2022,7 +2009,7 @@ class ConditionIdIn(Strict):
 )
 def delete_condition(ctx: OpContext, body: ConditionIdIn) -> dict[str, Any]:
     row = ctx.session.get(ConditionRow, _uuid(body.id, "condition"))
-    if row is None or row.trips:
+    if row is None:
         raise OpError("condition introuvable")
     ctx.session.delete(row)
     return {"deleted": str(row.id)}
@@ -2686,7 +2673,8 @@ def _journey_out(journey: Journey) -> dict[str, Any]:
     "Public-transport itinerary via MOTIS between any places, activities, classes or the "
     "current position: arrive before, depart after, or both (a range; defaults from the "
     "activities' times); objective, criteria (max transfers, max walking), window, number of "
-    "alternatives, and optionally the way back. "
+    "alternatives, and optionally the way back. The trip conditions apply (every journey, and "
+    "those of an activity it leaves or reaches). "
     "Distinguishes results, no candidate, and routing outage. Never invents a journey. A "
     "search changes nothing and saves no place: adding a trip or an event to the plan is a "
     "separate change.",
@@ -2710,7 +2698,7 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
     arrive_before = body.arrive_before or destination.start
     if depart_after is None and arrive_before is None:
         raise OpError("indiquez au moins un départ minimal ou une arrivée maximale")
-    preferences = transport_preferences(ctx.session, ctx.now, ctx.tz)
+    trips = trip_conditions(ctx.session, ctx.tz)
     # A planned origin is where the user is when the journey leaves: if the plan places them
     # elsewhere at the departure found, search again from there (a position that keeps
     # changing is asked, never guessed).
@@ -2719,7 +2707,7 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
             ctx.session, ctx.routing, _temporary_access(ctx, body, origin, destination)
         )
         result = _search(
-            routing, origin, destination, body, depart_after, arrive_before, ctx.tz, preferences
+            routing, origin, destination, body, depart_after, arrive_before, ctx.tz, trips
         )
         best = result.get("best")
         if body.origin != "planned" or best is None:
@@ -2744,7 +2732,7 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
             body.return_depart_after,
             body.return_arrive_before,
             ctx.tz,
-            preferences,
+            trips,
         )
     return result
 
@@ -2773,6 +2761,9 @@ class _Endpoint:
     coordinates: Coordinates
     start: datetime | None = None
     end: datetime | None = None
+    place_id: str | None = None
+    ref: str = ""
+    """The activity it is (``activity:<id>``): its trip conditions apply."""
 
 
 def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_Endpoint | str":
@@ -2810,7 +2801,7 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
             if start is None or row.duration_minutes is None
             else start + timedelta(minutes=row.duration_minutes)
         )
-        return _Endpoint(place.name, place.coordinates, start, end)
+        return _Endpoint(place.name, place.coordinates, start, end, place.id, f"activity:{row.id}")
     if kind == "event":
         event = ctx.session.get(FixedEventRow, _uuid(key, "event"))
         if event is None:
@@ -2818,11 +2809,13 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         resolved = place_directory(ctx.session).resolve(event.location)
         if resolved is None:
             return f"lieu du cours « {event.summary} » inconnu : ajoutez un alias"
-        return _Endpoint(resolved.name, resolved.coordinates, event.start_at, event.end_at)
+        return _Endpoint(
+            resolved.name, resolved.coordinates, event.start_at, event.end_at, resolved.id
+        )
     # A known place by its id, else looked up like find_address (names and aliases first).
     text = key if kind == "place" else ref
     if (place := ctx.session.get(PlaceRow, text)) is not None:
-        return _Endpoint(place.name, place.coordinates)
+        return _Endpoint(place.name, place.coordinates, place_id=place.id)
     found = find_address(ctx, AddressIn(text=text)) if len(text) >= 3 else {}
     if found.get("status") != "ok":
         return f"« {text} » : {found.get('detail', 'lieu introuvable')}"
@@ -2841,7 +2834,7 @@ def _search(
     depart_after: datetime | None,
     arrive_before: datetime | None,
     tz: ZoneInfo,
-    preferences: TransportPreferences,
+    trips: TripConditions,
 ) -> dict[str, Any]:
     """One direction through the itinerary service, reported for the conversation."""
     if depart_after is None and arrive_before is None:
@@ -2883,7 +2876,7 @@ def _search(
         max_transfers=body.max_transfers,
         span=timedelta(minutes=body.window_minutes),
         options=tuple((name, str(value)) for name, value in options if value is not None),
-        preference=preferences.for_route(origin.name, target.name),
+        preference=trips.scorer(origin.place_id, target.place_id, (origin.ref, target.ref)),
         max_walk=None
         if body.max_walk_minutes is None
         else timedelta(minutes=body.max_walk_minutes),

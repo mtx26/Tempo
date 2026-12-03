@@ -58,15 +58,14 @@ def test_dated_periods_and_durations_have_no_upper_bound(session: Session) -> No
     ok(session, "set_condition", wanted=False, strict=True, ranges=[away])
 
 
-def test_temporary_preferences_have_no_maximum_length(session: Session) -> None:
+def test_dated_trip_conditions_have_no_maximum_length(session: Session) -> None:
     seed(session)
-    args: dict[str, Any] = {
-        "transport_preferences": {"bus": {"line": "12"}},
-        "period_start": "2026-12-08T00:00",
-    }
-    ok(session, "update_settings", **args, period_end="2027-12-08T00:00")
-    assert "période invalide" in err(
-        session, "update_settings", **args, period_end="2026-12-07T05:00"
+    criteria = {"line": "12"}
+    year = [{"from": "2026-12-08T00:00", "to": "2027-12-08T00:00"}]
+    ok(session, "set_condition", wanted=True, trips=True, criteria=criteria, ranges=year)
+    backwards = [{"from": "2026-12-08T00:00", "to": "2026-12-07T05:00"}]
+    assert "la période finit avant de commencer" in err(
+        session, "set_condition", wanted=True, trips=True, criteria=criteria, ranges=backwards
     )
 
 

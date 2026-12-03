@@ -8,6 +8,8 @@ Rules (ARCHITECTURE.md "Departure re-check"):
   cancellations are included; no journey is invented. Routing outage, or a search the routing
   refused (HTTP 4xx, malformed answer: its cause given) ⇒ UNKNOWN_ROUTING: the reminder of the
   planned departure stays and nothing is planned again for that alone.
+- The trip conditions of the journey (``preference``) apply as in the plan: strict ones filter,
+  soft ones rank.
 - Target: arrive ``buffer`` before the event. If no journey keeps the buffer, the earliest arrival
   still before the event start ⇒ AT_RISK; arriving after the start ⇒ LATE (with minutes); no
   journey at all ⇒ IMPOSSIBLE. Each status is reported, never hidden.
@@ -21,7 +23,7 @@ from enum import StrEnum
 from tempo.const import ARRIVED_RADIUS_M, BUFFER, LEAVE_NOW_WINDOW
 from tempo.timeutil import utc
 from tempo.transport.access import Routing
-from tempo.transport.itinerary import Objective, TripQuery, find_trips, journey_notes
+from tempo.transport.itinerary import Objective, Scorer, TripQuery, find_trips, journey_notes
 from tempo.transport.location import (
     LocatedEvent,
     PhonePosition,
@@ -63,6 +65,7 @@ def check_departure(
     now: datetime,
     buffer: timedelta = BUFFER,
     planned_departure: datetime | None = None,
+    preference: Scorer | None = None,
 ) -> DepartureAdvice:
     now_u, start = utc(now), utc(target.start)
     if target.place is None:
@@ -94,6 +97,7 @@ def check_departure(
                     depart_after=now_u,
                     arrive_before=deadline,
                     objective=Objective.LATEST_DEPARTURE,
+                    preference=preference,
                 ),
             )
             if deadline > now_u
@@ -119,6 +123,7 @@ def check_departure(
                 destination,
                 depart_after=now_u,
                 objective=Objective.EARLIEST_ARRIVAL,
+                preference=preference,
             ),
         )
     except RoutingUnavailableError as exc:

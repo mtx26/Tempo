@@ -306,3 +306,19 @@ def test_the_daylight_of_an_outdoor_training_follows_its_writes(session: Session
     assert moved.id != one.id  # recalculated at the club
     ok(session, "update_event", activity_id=created, indoor=True)
     assert daylight_of(session, created) == []
+
+
+def test_a_wished_time_keeps_the_conditions_of_the_activity_journeys(session: Session) -> None:
+    """A requested time replaces the activity's wished times (its wanted conditions), never the
+    conditions of its journeys."""
+    seed(session)
+    created = outing(session, at(10, 8), at(10, 20))
+    trip = condition(session, wanted=True, trips=True, activity_id=created, criteria={"line": "7"})
+    ok(session, "update_event", activity_id=created, start=at(10, 14).isoformat())
+    rows = session.scalars(
+        select(ConditionRow).where(ConditionRow.activity_id == uuid.UUID(created))
+    ).all()
+    assert {str(r.id) for r in rows if r.trips} == {trip["id"]}
+    assert [r.ranges for r in rows if not r.trips] == [
+        [{"days": [3], "start": "14:00", "end": "15:00"}]
+    ]

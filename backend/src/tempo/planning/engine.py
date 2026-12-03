@@ -59,8 +59,8 @@ from tempo.scheduler.validate import (
 from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import (
-    TransportPreferences,
     TravelProfile,
+    TripConditions,
 )
 from tempo.transport.location import (
     Alternation,
@@ -171,7 +171,8 @@ class PlanningInput:
     """Where the user is now (planned location, else the last planned stop)."""
     position: PhonePosition | None = None
     """Fresh and accurate phone position: the origin of the next journey when away."""
-    transport_preferences: TransportPreferences | None = None
+    trips: TripConditions = field(default_factory=TripConditions)
+    """The conditions of the journeys (``slot.trips``), read by the travel tables."""
     profiles: "ProfileReader | None" = None
     """The stored travel profiles (``planning.profiles.profile``), read by ``plan`` only."""
 
@@ -545,7 +546,6 @@ def route_outings(
             max_journey=data.max_journey,
             avoid=avoid,
             earliest_departure=depart_after,
-            preferences=data.transport_preferences,
             anchor=anchor,
         )
         plan = way(end_place=end_place)
@@ -663,7 +663,6 @@ def _base_changes(
                 buffer=timedelta(0),
                 start_place=before,
                 max_journey=data.max_journey,
-                preferences=data.transport_preferences,
                 anchor=anchor,
             )
         else:
@@ -672,7 +671,6 @@ def _base_changes(
                 [leave],
                 end_place=after,
                 max_journey=data.max_journey,
-                preferences=data.transport_preferences,
                 anchor=anchor,
             )
         out.travel += plan.blocks

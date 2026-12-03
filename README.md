@@ -70,8 +70,10 @@ Tempo relie le dernier lieu connu à l'engagement suivant, y compris le lendemai
 votre résidence ou votre lieu prévu ne change pas ; après un changement, le trajet suivant
 part de la nouvelle base, sans retour inventé. Pour prévoir un retour ou un séjour, indiquez
 le lieu et la période. Vous pouvez dire
-« Privilégie toujours le bus E110 de 7 h 14 », demander vos préférences ou en supprimer une.
-Une préférence souple reste enregistrée si un autre départ est nécessaire.
+« Privilégie toujours le bus E110 de 7 h 14 », « Jamais le bus 12 pour aller à
+l'entraînement », « Cette semaine, plutôt le train », demander vos préférences ou en supprimer
+une. Une préférence souple reste enregistrée si un autre départ est nécessaire ; une stricte
+qui rend un cours inaccessible est signalée en la nommant.
 
 Pour examiner une demande composée, demandez par exemple « Simule l'annulation de mon
 rendez-vous de sport et le déplacement de ma séance de physique ». Tempo enregistre le lot
@@ -368,6 +370,16 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    ou temporaire, autres formes) est perdu. Une demande conversationnelle encore en attente
    qui contient une ancienne opération de disponibilité, `activity_hours` ou
    `preferred_start` échoue proprement au rejeu (« opération inconnue » ou « arguments
+   invalides »). La montée vers 0026 fait des préférences de transport (permanentes et
+   temporaires, réglages `transport_preferences` et `temporary_preferences`) des conditions
+   de trajet de la même table (son nom en note, une heure d'embarquement devenant la fenêtre
+   ±15 min, un lieu par son identifiant ; une préférence temporaire qui en remplaçait ou
+   désactivait une autre découpe les plages de celle-ci) ; une préférence dont aucun lieu ne
+   porte le nom, jamais appliquée, est abandonnée et consignée dans le journal. La descente
+   rétablit les deux réglages pour les conditions qu'ils peuvent contenir ; les autres
+   (évitées, d'une activité, jours de semaine, étape, heures de départ ou d'arrivée) sont
+   perdues et consignées. Une demande conversationnelle encore en attente qui contient
+   `transport_preferences` ou `period_start` échoue proprement au rejeu (« arguments
    invalides »).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin

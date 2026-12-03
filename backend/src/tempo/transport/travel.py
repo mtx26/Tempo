@@ -32,7 +32,7 @@ from tempo.const import (
 from tempo.timeutil import Interval, utc
 from tempo.transport.itinerary import (
     Objective,
-    TransportPreferences,
+    Scorer,
     TripQuery,
     journey_notes,
 )
@@ -97,13 +97,14 @@ def class_trip(
     official_start: datetime | None,
     buffer: timedelta,
     avoid: tuple[Interval, ...] = (),
-    preferences: TransportPreferences | None = None,
+    preference: Scorer | None = None,
 ) -> tuple[TripQuery, Callable[[Journey], Any] | None] | None:
     """The search of one leg between two bounds and how its journeys rank: the tolerance used
     at the commitments it leaves (``official_end``) or reaches (``official_start``) when their
     lateness is tolerated (a tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of travel
-    and waiting), the time to avoid (``avoid``) and the transport preferences; the ranking None:
-    the plain order of the objective. None: the bounds are empty."""
+    and waiting), the time to avoid (``avoid``) and the trip conditions (``preference``, the
+    score the model's tables used); the ranking None: the plain order of the objective. None:
+    the bounds are empty."""
     if utc(depart_after) >= utc(arrive_before):
         return None
     occupied_window = Interval(depart_after, arrive_before)
@@ -111,7 +112,6 @@ def class_trip(
     tolerance = (official_end is not None and depart_after != official_end) or (
         official_deadline is not None and arrive_before != official_deadline
     )
-    preference = preferences.for_route(origin.name, destination.name) if preferences else None
 
     def rank(journey: Journey) -> tuple[bool, bool, int, float, bool, int]:
         early = max(0.0, _minutes(official_end, journey.departure)) if official_end else 0.0

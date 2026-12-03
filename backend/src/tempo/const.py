@@ -35,15 +35,12 @@ SETTING_DEFAULTS: dict[str, object] = {
     "class_tolerance_minutes": 10,
     "reminder_minutes": [60, 15],  # departure reminders before the advised leave time
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
-    "transport_preferences": {},
 }
 
 # Setting keys (stored in ``app_setting``).
 ALTERNATION_SETTING = "residence_alternation"
 SWITCHES_SETTING = "residence_switches"
 """Change times stated by the user for given dates (``{"YYYY-MM-DD": "HH:MM"}``)."""
-TEMPORARY_SETTING = "temporary_preferences"
-"""Preferences that hold for a period then expire: ``[{start, end, key, value}]``."""
 LLM_MODEL_SETTING = "llm_model"
 
 # --- study and tasks ----------------------------------------------------------------------------
@@ -155,8 +152,6 @@ LEAVE_NOW_WINDOW = timedelta(minutes=5)
 """A departure advised this close to now is announced as « partez maintenant »."""
 REPORTED_DELAY = timedelta(minutes=2)
 """A real-time delay of a transit leg is reported from this much."""
-PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
-"""A preferred boarding time matches departures this close."""
 TO_CONFIRM_PAST = timedelta(days=7)
 """Sessions still to confirm are listed (status, Lia) until this long after their window; older
 ones stay in the history."""

@@ -1,5 +1,6 @@
 """Departure re-check from the current phone position."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -15,6 +16,7 @@ from tempo.transport.routing import (
     RoutingUnavailableError,
     ServiceAlert,
 )
+from tests.test_itinerary import condition, conditions
 
 NOW = datetime(2026, 12, 1, 7, 30, tzinfo=UTC)
 HERE = Coordinates(50.668, 4.612)
@@ -185,3 +187,16 @@ def test_distance() -> None:
     brussels, liege = Coordinates(50.8455, 4.3570), Coordinates(50.6245, 5.5668)
     assert 88_000 < brussels.distance_m(liege) < 89_000
     assert brussels.distance_m(brussels) == 0
+
+
+def test_the_trip_conditions_apply_to_the_advice() -> None:
+    """« Jamais l'IC » (strict) removes the latest train: the earlier one, line 4, is advised;
+    when nothing is left, the check says so (never a journey the user refused)."""
+    early = trip(NOW.replace(hour=7, minute=50))
+    other = replace(early, legs=(replace(early.legs[0], line="4"),))
+    train = trip(NOW.replace(hour=8, minute=5))
+    never = conditions(condition({"line": "IC"}, wanted=False, weight=None)).scorer(None, "campus")
+    advice = check_departure(LECTURE, fresh(), Provider([other, train]), now=NOW, preference=never)
+    assert advice.status is DepartureStatus.ON_TIME and advice.journey == other
+    alone = check_departure(LECTURE, fresh(), Provider([train], [train]), now=NOW, preference=never)
+    assert alone.status is DepartureStatus.IMPOSSIBLE

@@ -1,5 +1,5 @@
 """Characterisation of the planner through ``replan``, the catalogue and the worker, before
-step 6 of the refonte (ARCHITECTURE.md §13): transport preferences, published anchors and
+step 6 of the refonte (ARCHITECTURE.md §13): trip conditions, published anchors and
 ``Issue`` keys, the observed cancellation, and the targets of step 6 (``replan``
 runs the new planner since step 6d).
 
@@ -28,7 +28,7 @@ from tempo.db.models import (
     ProposalRow,
     StudyTaskRow,
 )
-from tempo.db.store import digest, replan_request, set_setting
+from tempo.db.store import digest, replan_request
 from tempo.planning.service import replan
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
@@ -104,24 +104,26 @@ def class_trip(session: Session, now: datetime = NOW) -> dict[str, Any]:
     return trip
 
 
-# --- transport preferences and max_transfers, through the published plan ----
+# --- trip conditions and max_transfers, through the published plan ----
 
 PREFERRED = ride(at(9, 8, 20), 40, "E110")  # direct, arrives 9:00
 LATE = ride(at(9, 9, 10), 30, "Z", transfers=1)  # one transfer, arrives 9:40: the default choice
 
 
 @pytest.mark.parametrize(
-    ("rules", "expected"),
+    ("condition", "expected"),
     [
-        ({}, "09:10"),
-        ({"k": {"line": "E110"}}, "08:20"),  # soft: ranks before the departure time
-        ({"k": {"line": "E110", "strict": True}}, "08:20"),
-        ({"k": {"line": "NOPE"}}, "09:10"),  # soft, nobody matches: nothing is excluded
-        ({"k": {"line": "NOPE", "strict": True}}, "impossible"),  # strict: nothing left
-        ({"k": {"max_transfers": 0, "strict": True}}, "08:20"),
-        ({"k": {"max_transfers": 0}}, "08:20"),  # soft: the direct journey ranks first
-        ({"k": {"line": "E110", "origin": "Campus"}}, "09:10"),  # another route: not applicable
-        ({"k": {"line": "E110", "origin": "Kot", "destination": "Campus"}}, "08:20"),
+        (None, "09:10"),
+        ({"criteria": {"line": "E110"}}, "08:20"),  # soft: ranks before the departure time
+        ({"criteria": {"line": "E110"}, "strict": True}, "08:20"),
+        ({"criteria": {"line": "NOPE"}}, "09:10"),  # soft, nobody matches: nothing is excluded
+        ({"criteria": {"line": "NOPE"}, "strict": True}, "impossible"),  # strict: nothing left
+        ({"criteria": {"max_transfers": 0}, "strict": True}, "08:20"),
+        ({"criteria": {"max_transfers": 0}}, "08:20"),  # soft: the direct journey ranks first
+        ({"criteria": {"line": "E110", "from_place": "campus"}}, "09:10"),  # another route
+        ({"criteria": {"line": "E110", "from_place": "home", "to_place": "campus"}}, "08:20"),
+        ({"criteria": {"line": "Z"}, "wanted": False}, "08:20"),  # « plutôt pas le Z »
+        ({"criteria": {"line": "Z"}, "wanted": False, "strict": True}, "08:20"),
     ],
     ids=[
         "none",
@@ -133,20 +135,31 @@ LATE = ride(at(9, 9, 10), 30, "Z", transfers=1)  # one transfer, arrives 9:40: t
         "soft max_transfers",
         "other route",
         "this route",
+        "avoided soft line",
+        "avoided strict line",
     ],
 )
-def test_transport_preferences_choose_the_published_journey(
-    session: Session, rules: dict[str, Any], expected: str
+def test_trip_conditions_choose_the_published_journey(
+    session: Session, condition: dict[str, Any] | None, expected: str
 ) -> None:
     bare_week(session)
-    set_setting(session, "transport_preferences", rules)
-    replan(session, Menu([PREFERRED, LATE]), NOW, TZ, reason="preferences")
+    made = (
+        None
+        if condition is None
+        else ok(session, "set_condition", **{"wanted": True, "trips": True, **condition})[
+            "condition"
+        ]
+    )
+    replan(session, Menu([PREFERRED, LATE]), NOW, TZ, reason="conditions")
     trip = class_trip(session)
     summary = ok(session, "get_summary")
     if expected == "impossible":
-        assert trip["status"] == "impossible" and trip["legs"] == []
+        # The class unreachable: an alert naming the condition, the plan valid (partial).
+        assert made is not None and trip["status"] == "impossible" and trip["legs"] == []
         assert summary["plan_status"] == "partial"
-        assert any(i.startswith("impossible connection Kot -> Campus") for i in summary["issues"])
+        (issue,) = [i for i in summary["issues"] if i.startswith("impossible connection Kot")]
+        named = f"condition de trajet stricte « seulement ligne NOPE » ({made['id']})"
+        assert issue.endswith(named)
     else:
         assert trip["status"] == "routed"
         assert local(trip["departure"]).strftime("%H:%M") == expected

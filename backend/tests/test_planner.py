@@ -30,6 +30,7 @@ from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
     Objective,
     TravelProfile,
+    TripConditions,
     TripQuery,
     answer_from_payload,
     answer_payload,
@@ -59,6 +60,7 @@ from tests.test_engine import (
     lecture,
     prefers,
 )
+from tests.test_itinerary import condition, conditions
 from tests.test_travel_profile import HOME as PROFILE_HOME
 from tests.test_travel_profile import (
     PREFERENCES,
@@ -512,3 +514,30 @@ def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
     assert placed["u"].start == at(8, 11)
     slot = placed["t"]
     assert at(8, 12, 30) <= slot.start and slot.end + timedelta(minutes=80) <= at(8, 18)
+
+
+def test_one_score_of_the_trip_conditions_per_route_for_the_model_and_the_publication(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model's tables and the publication (``travel.class_trip``) read the same score of
+    each route: built once per route, never again to publish."""
+    built: list[tuple[Any, ...]] = []
+    scorer = TripConditions.scorer
+
+    def counted(
+        self: TripConditions, origin: Any, destination: Any, serves: Any = (), **kw: Any
+    ) -> Any:
+        built.append((origin, destination, tuple(serves), kw.get("strict", True)))
+        return scorer(self, origin, destination, serves, **kw)
+
+    monkeypatch.setattr(TripConditions, "scorer", counted)
+    outcome = plan(
+        data(
+            commitments=[lecture(8, 8, 10), lecture(8, 16, 18)],
+            class_tolerance=timedelta(minutes=10),
+            trips=conditions(condition({"line": "NOPE"})),
+        ),
+        FakeRouting(),
+    )
+    assert outcome.status is OutcomeStatus.COMPLETE and outcome.travel
+    assert built and len(built) == len(set(built))

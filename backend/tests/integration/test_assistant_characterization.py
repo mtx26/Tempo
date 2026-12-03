@@ -355,7 +355,7 @@ LABELS = {
     "delete_place": "Suppression du lieu",
     "update_settings": "Modification des réglages",
     "set_class_attendance": "Présence au cours",
-    "set_condition": "Condition d'horaire",
+    "set_condition": "Condition",
     "delete_condition": "Retrait de la condition",
     "set_planned_location": "Lieu prévu",
     "clear_planned_location": "Retrait du lieu prévu",

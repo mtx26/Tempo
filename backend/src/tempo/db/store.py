@@ -12,6 +12,7 @@ interpretation code never depends on the planning pipeline:
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
@@ -27,12 +28,12 @@ from tempo.const import (
     MAX_SCHEDULE_SPAN,
     SETTING_DEFAULTS,
     SWITCHES_SETTING,
-    TEMPORARY_SETTING,
 )
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
     ClassAttendanceRow,
+    ConditionRow,
     FixedEventRow,
     JobRunRow,
     NotificationRow,
@@ -47,9 +48,10 @@ from tempo.db.models import (
     TemporaryAccessRow,
     column_length,
 )
-from tempo.domain.models import EventStatus
+from tempo.domain.models import EventStatus, Range
+from tempo.timeutil import utc
 from tempo.transport.access import Access, AccessRouting
-from tempo.transport.itinerary import TransportPreference, TransportPreferences
+from tempo.transport.itinerary import Criteria, TripCondition, TripConditions
 from tempo.transport.location import Alternation, DeclaredStay, PhonePosition
 from tempo.transport.places import Coordinates, Place, PlaceDirectory
 from tempo.transport.routing import RoutingProvider
@@ -111,24 +113,41 @@ def phone_position(session: Session) -> PhonePosition | None:
     )
 
 
-def transport_preferences(session: Session, now: datetime, tz: ZoneInfo) -> TransportPreferences:
-    permanent = {
-        key: TransportPreference.model_validate(value)
-        for key, value in get_setting(session, "transport_preferences").items()
-    }
-    temporary = tuple(
-        (
-            datetime.fromisoformat(item["start"]),
-            datetime.fromisoformat(item["end"]),
-            {
-                key: None if value is None else TransportPreference.model_validate(value)
-                for key, value in item["value"].items()
-            },
-        )
-        for item in temporary_preferences(session, now)
-        if item["key"] == "transport_preferences"
+def trip_conditions(session: Session, tz: ZoneInfo) -> TripConditions:
+    """The conditions of the journeys (``slot.trips``), each applying when the journey leaves
+    in one of its ranges (weekdays, dated period; none: always)."""
+
+    def when(ranges: list[Range]) -> Callable[[datetime], bool]:
+        def applies(instant: datetime) -> bool:
+            day = instant.astimezone(tz).date()
+            return not ranges or any(
+                (span := r.on(day, tz)) is not None
+                and utc(span.start) <= utc(instant) < utc(span.end)
+                for r in ranges
+            )
+
+        return applies
+
+    rows = session.scalars(
+        select(ConditionRow)
+        .where(ConditionRow.trips.is_(True))
+        .order_by(ConditionRow.created_at, ConditionRow.id)
     )
-    return TransportPreferences(permanent, temporary, tz)
+    return TripConditions(
+        tuple(
+            TripCondition(
+                str(row.id),
+                row.wanted,
+                row.weight,
+                None if row.activity_id is None else str(row.activity_id),
+                Criteria.model_validate(row.criteria),
+                when([Range.model_validate(item) for item in row.ranges]),
+                row.note,
+            )
+            for row in rows
+        ),
+        tz,
+    )
 
 
 def _upsert_setting(session: Session, key: str, payload: dict[str, Any]) -> None:
@@ -457,15 +476,6 @@ def reference_residence(session: Session, directory: PlaceDirectory | None = Non
     raw = get_setting(session, ALTERNATION_SETTING) or {}
     first = (raw.get("residences") or [None])[0]
     return directory.get(first) if first else None
-
-
-def temporary_preferences(session: Session, now: datetime) -> list[dict[str, Any]]:
-    """Temporary preferences still in force or to come (expired ones are ignored)."""
-    return [
-        item
-        for item in get_setting(session, TEMPORARY_SETTING) or []
-        if datetime.fromisoformat(item["end"]) > now
-    ]
 
 
 def temporary_accesses(session: Session) -> list[TemporaryAccessRow]:

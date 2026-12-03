@@ -12,8 +12,6 @@ from tempo.transport.access import ACCESS_MODE, Access, AccessRouting
 from tempo.transport.itinerary import (
     STATIC_LEG,
     Objective,
-    TransportPreference,
-    TransportPreferences,
     TravelProfile,
     TripQuery,
     answer_from_payload,
@@ -26,6 +24,7 @@ from tempo.transport.itinerary import (
 from tempo.transport.location import Alternation
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
+from tests.test_itinerary import condition, conditions
 
 TZ = ZoneInfo("Europe/Brussels")
 DAY = date(2026, 12, 8)
@@ -94,12 +93,8 @@ def day_profile(routing: AccessRouting) -> TravelProfile:
     )
 
 
-PREFERENCES = TransportPreferences({"train": TransportPreference(line="2")}, (), TZ).for_route(
-    HOME.name, CAMPUS.name
-)
-STRICT = TransportPreferences(
-    {"direct": TransportPreference(max_transfers=0, strict=True)}, (), TZ
-).for_route(HOME.name, CAMPUS.name)
+PREFERENCES = conditions(condition({"line": "2"})).scorer(HOME.id, CAMPUS.id)
+STRICT = conditions(condition({"max_transfers": 0}, weight=None)).scorer(HOME.id, CAMPUS.id)
 
 
 def queries() -> list[TripQuery]:
@@ -183,9 +178,7 @@ def test_the_reserve_follows_the_routing_order_with_preferences() -> None:
     soft = profile.reserve(deadline, PREFERENCES)
     # the soft rule wins over a later departure: the latest train arriving by 9:00
     assert soft is not None and soft.departure == at(8, 10) and soft.legs[0].line == "2"
-    strict = TransportPreferences(
-        {"train": TransportPreference(line="2", strict=True)}, (), TZ
-    ).for_route(HOME.name, CAMPUS.name)
+    strict = conditions(condition({"line": "2"}, weight=None)).scorer(HOME.id, CAMPUS.id)
     only = profile.reserve(at(8, 40), strict)
     assert only is not None and only.legs[0].line == "2" and only.departure == at(7, 10)
     assert profile.reserve(at(0, 30)) is None  # nothing arrives this early in the day

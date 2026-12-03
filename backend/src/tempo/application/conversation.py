@@ -73,11 +73,12 @@ seule une demande de changement modifie. Pour un résultat inattendu \
 - Ponctuel ou permanent : déduis la durée voulue du contexte quand elle est claire (« cette \
 semaine », « demain » = temporaire ; « toujours », « désormais » = permanent), sinon demande. \
 Temporaire : lieu prévu, point d'accès pour une période, condition datée (set_condition, \
-plages from/to), update_settings avec period_start/period_end (transport) ; ils expirent \
-seuls sans toucher au permanent.
-- Préférence de transport : lis get_rules, puis utilise update_settings.transport_preferences \
-avec un nom stable. « Privilégie » est souple. N'utilise strict=true que si l'utilisateur \
-l'exige. Une demande d'itinéraire pour un seul déplacement utilise search_journey.
+plages from/to) ; ils expirent seuls sans toucher au permanent.
+- Préférence de transport : une condition comme les autres (set_condition trips=true, \
+criteria), pour tous les trajets ou ceux d'une activité ; ses plages disent quand elle \
+s'applique. Pour la remplacer pendant une période, découpe les plages de la permanente autour \
+de la période ({to: début}, {from: fin}) et crée la condition datée. Une demande \
+d'itinéraire pour un seul déplacement utilise search_journey.
 - Horaires : une seule sorte de règle, la condition (get_rules, set_condition, \
 delete_condition), voulue ou évitée, stricte ou préférée (poids), pour tout, une catégorie ou \
 une activité, sur des plages (jours, période, heures ; une suffit). « Je ne suis pas \

@@ -223,7 +223,7 @@ Contrat (implémenté) :
   s'exécute dans un point de sauvegarde : un échec ne laisse aucune écriture. Erreurs métier
   renvoyées comme résultat d'outil (`is_error`), jamais comme succès.
 - Bornes de saisie : aucune durée maximale pour une période datée ou une durée (lieu prévu,
-  accès temporaire, exception de disponibilité, préférences temporaires, événement d'une ou
+  accès temporaire, condition datée (horaire ou trajet), événement d'une ou
   plusieurs journées, durée d'un événement, minutes confirmées, déclarées ou travaillées) :
   seule une fin avant le début (ou une période temporaire déjà finie) est refusée. Une valeur
   que la colonne ou la bibliothèque ne peut pas représenter (entier au-delà de 32 bits, date
@@ -463,10 +463,10 @@ publié : séances d'étude, placements des activités flexibles et trajets, §8
 `schedule_version` (journal des calculs : issue, diagnostics et différences de chaque calcul),
 `fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
 prévus), `temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
-occurrence de cours), `phone_position`, `slot` (les conditions d'horaire), `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
+occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet), `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
 `sync_run`, `replan_state` (ligne unique : demande de recalcul et dernière tentative du
 worker), `app_setting` (réglages, alternance et heures de changement, réponses « examen »,
-préférences).
+préférences d'étude).
 
 Règles du modèle :
 - **Conditions** (`slot`, une ligne par condition ; un seul mécanisme depuis l'étape D1 de la
@@ -486,8 +486,20 @@ Règles du modèle :
   nuit (« Nuit », évitée stricte pour tout, 22:00-06:00 par défaut) en est une. `source` dit
   qui l'écrit (`user`, `coach` : jour conseillé et ordre de la semaine, `daylight` : lumière
   du jour d'un entraînement dehors) ; chaque écrivain ne remplace que ses conditions, une
-  condition modifiée à la main garde sa source. `trips` et `criteria` sont réservés aux
-  conditions de trajet (étape T1, pas encore utilisées).
+  condition modifiée à la main garde sa source.
+- **Conditions de trajet** (`slot.trips`, étape T1 de la refonte U ; les préférences de
+  transport) : sur tous les trajets, ou sur ceux d'une activité (`activity_id` : l'aller vers
+  elle et le retour depuis elle), jamais une catégorie. Ce qu'est un trajet voulu ou évité est
+  dans `criteria` (`transport.itinerary.Criteria`, tout se lit ensemble) : ligne, mode, arrêt
+  (montée, descente ou passage), étape (`via` : une correspondance à cet arrêt),
+  correspondances au plus, fenêtres d'heure d'embarquement (bornes comprises ; deux autour de
+  minuit), départ pas avant, arrivée au plus tard (heures locales, le jour du départ) ; ligne,
+  mode, arrêt et heure d'embarquement sur un même tronçon. Lieu de départ et d'arrivée
+  (`from_place`, `to_place`, facultatifs) disent quels trajets elle concerne. Ses plages disent
+  QUAND elle s'applique, lues au départ du trajet (jours de semaine, période datée ; aucune :
+  toujours ; pas d'heures, elles sont dans `criteria`). Stricte : un trajet qui la manque n'est
+  jamais pris ; souple : il paie son poids (`PREFERRED_WEIGHT` par défaut). Évaluées hors du
+  modèle CP-SAT (§7, §8).
 - Lumière du jour : un entraînement flexible actif dehors (`indoor` faux) reçoit une condition
   voulue par jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon la
   première résidence ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000), source `daylight`, écrites
@@ -898,11 +910,14 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   horaires théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
   déclenche une notification. Une suppression, une correspondance compromise ou un
   dépassement de la marge d'arrivée déclenche la replanification locale.
-- Les préférences de transport réutilisent les réglages permanents et temporaires. Elles
-  sont nommées, consultables dans `get_rules` et supprimables avec `null` dans
-  `update_settings.transport_preferences`. Le moteur classe les trajets faisables selon
-  la ligne, le mode, l'arrêt, l'heure locale d'embarquement et les correspondances.
-  Une règle explicitement stricte filtre les candidats dans son périmètre.
+- Les préférences de transport sont des conditions de trajet (§5 ; `set_condition` avec
+  `trips`, `delete_condition`, listées par `get_rules`), permanentes ou datées, voulues ou
+  évitées. Une stricte retire les trajets qui la manquent ; les poids des souples manquées
+  (somme) classent les trajets restants avant l'objectif. Un seul score par trajet
+  (`TripConditions.scorer`), le même pour le modèle, la publication (`class_trip`), la
+  recherche de la conversation (`search_journey` : tous les trajets, et ceux de l'activité
+  d'où il part ou où il arrive) et l'avis de départ (tous les trajets, et ceux de l'activité
+  atteinte, depuis la position : les conditions d'un lieu de départ ne s'y appliquent pas).
 - MOTIS national (29/11/2026, De Lijn compris) : import 2 min 47 s sous la limite de 6 Go,
   graphe 2,2 Go, serveur 0,95 Go.
 
@@ -1070,9 +1085,9 @@ production) :
   une requête les profils des dates de l'horizon (et de la veille), en texte, et n'en décode
   un qu'à sa première lecture par le planificateur. La même acceptation
   et le même classement que `find_trips` (`Answer.acceptable`) : bornes de la requête, trajet
-  direct placé dans ces bornes, critères, règles strictes filtrées, moins de règles souples
-  manquées, puis l'objectif. Les préférences de transport sont évaluées à la lecture : en
-  changer ne demande aucune requête. `reserve(T)` donne le trajet que le routage prend pour
+  direct placé dans ces bornes, critères, conditions de trajet strictes filtrées, moindre
+  poids des souples manquées, puis l'objectif. Les conditions de trajet sont évaluées à la
+  lecture : en changer ne demande aucune requête. `reserve(T)` donne le trajet que le routage prend pour
   arriver avant T, départ au plus tard dans la fenêtre du trajet maximal. Une lecture se fait
   dans la journée du profil. Une absence de profil n'est jamais une erreur : le trajet est
   routé en direct.
@@ -1130,8 +1145,8 @@ requête que MOTIS refuse (HTTP 4xx, réponse mal formée) n'est pas une panne :
 elle, le trajet est impossible avec cette cause et le plan est publié. Les tables lisent les profils de
 trajet (§7, `TravelProfile.trips`). Domaine
 d'une lecture de profil :
-- `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
-  transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
+- `TravelProfile.trips` applique les bornes, la marche maximale et les conditions de
+  trajet. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
   pendant la recherche, et le profil a été cherché sans eux.
 - Il ne contient aucun temps réel : horaire théorique seulement.
 - Une fenêtre se limite à la journée du profil : départs de la journée locale, arrivées
@@ -1317,8 +1332,13 @@ seul planificateur depuis l'étape 6e) :
   sauf paire d'un trajet publié compromis), sinon une recherche directe de la journée (temps
   réel, accès compris) ; depuis la position GPS, une recherche jusqu'à l'horizon du contrôle de
   départ. Chaque table est lue ou cherchée une fois ; une fenêtre à cheval sur minuit lit les
-  tables des deux jours. Le choix y est celui du routage (départ au plus tard arrivant à temps,
-  arrivée au plus tôt pour un retour, préférences de transport).
+  tables des deux jours. Le choix y est celui du routage (départ au plus tard arrivant à temps
+  et partant après l'événement quitté, arrivée au plus tôt pour un retour, conditions de
+  trajet : une table par portée, celle de tous les trajets partagée, une à part pour les
+  trajets d'une activité qui a les siennes). Un engagement fixe que les conditions strictes
+  rendent inaccessible reste un trajet impossible (son temps gardé, plan valide) : l'alerte
+  `impossible_connection` (ou `no_return`) nomme les conditions strictes que manque le trajet
+  trouvé sans elles, calculé seulement dans ce cas.
 - Une seule implémentation d'un trajet (`_Legs`, contrat `engine.Legs`) lit ces tables :
   la chaîne fixe (`route_outings` sur les engagements, toujours à l'heure) et les
   trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
@@ -1509,7 +1529,7 @@ flowchart TD
   la destination, l'utilisateur est déjà arrivé ; à 300 m d'un lieu, son point d'accès au
   transport sert ; le prochain départ est contrôlé en direct à partir de 2 h avant ; un départ
   conseillé à moins de 5 min est annoncé « partez maintenant » ; un retard en temps réel est
-  signalé à partir de 2 min ; une heure d'embarquement préférée accepte ±15 min ; un
+  signalé à partir de 2 min ; un
   changement iCal est notifié pour un cours des 7 prochains jours ; un rappel manqué part
   jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min.
 - Rétention quotidienne (`RETENTION_HOUR`) des seules données techniques : notifications lues
@@ -3985,6 +4005,89 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   `fenetres-larges` s0 (0, 0 et 0 minute non planifiée en trois rejeux, contre 30, 90 et 60
   sans elles). Compromis gardé : placer le travail prime ; retirer `_Builder.hinters` (une
   trentaine de lignes) rendrait ce temps au prix de ces placements.
+
+### Refonte U, étape T1 : conditions de trajet (03/12/2026)
+
+- Les préférences de transport (réglage `transport_preferences`, permanentes, et leurs valeurs
+  temporaires `temporary_preferences`) deviennent des conditions de la table unique (`slot`,
+  `trips` vrai, §5) : tous les trajets ou ceux d'une activité, voulues ou évitées, strictes ou
+  souples avec un poids, `criteria` pour ce qu'est le trajet, `ranges` pour quand elles
+  s'appliquent. Retirés : `TransportPreference(s)`, `for_route`,
+  `PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES`, le réglage (et sa valeur dans
+  `SETTING_DEFAULTS`), `store.transport_preferences`, tout le mécanisme des préférences
+  temporaires (`TEMPORARY_SETTING`, `store.temporary_preferences`, `TEMPORARY_KEYS`,
+  `period_start`/`period_end` d'`update_settings` : la dernière clé temporaire était le
+  transport), `PlanningInput.transport_preferences` et le paramètre `preferences` de la chaîne
+  (`route_outings`, `_Legs`). Ajoutés : `itinerary.Criteria`, `TripCondition`,
+  `TripConditions` (portée, score), `store.trip_conditions` (lecture, plages lues au départ du
+  trajet par `Range.on`), `PlanningInput.trips`.
+- Hors du modèle CP-SAT, comme avant : une stricte manquée retire le trajet de la table
+  (`_Day`), le niveau d'un trajet est la somme des poids des souples manquées (avant : leur
+  nombre) et départage avant ses heures ; ce poids n'est jamais échangé contre une condition
+  d'horaire (décision de l'agent principal). Un seul score par route et portée
+  (`Tables.scorer`), lu par les tables du modèle et par la publication (`class_trip` le reçoit
+  au lieu de recalculer `for_route`). Les tables sont gardées par paire et date (`profile`) et
+  leurs choix par portée (`_Day` : celle de tous les trajets partagée, une par activité qui a
+  ses propres conditions ; `_Network.link` ne partage plus le trajet d'une activité qui en a).
+- Défaut corrigé (test rouge d'abord) : `_Day.latest` ignorait le départ au plus tôt ; une
+  souple pouvait choisir un trajet partant avant la fin de l'événement quitté et rendre le
+  trajet impossible alors qu'un autre convenait. La borne basse est désormais
+  `max(échéance − trajet maximal, départ au plus tôt)`.
+- Engagement inaccessible à cause d'une stricte : trajet impossible comme avant (temps gardé,
+  plan valide, `partial`) ; l'alerte `impossible_connection` (et `no_return`) ajoute « exclu
+  par la condition de trajet stricte « … » (id) » d'après le trajet trouvé sans les strictes,
+  calculé seulement dans ce chemin d'échec.
+- Conversation : `set_condition` accepte `trips` et `criteria` (plages sans heures ni `after`,
+  éventuellement vides ; lieux vérifiés), `delete_condition` et `get_rules` les traitent comme
+  les autres (`get_rules` ne liste plus `transport_preferences` ni `temporary_preferences`),
+  libellé de l'aperçu « Condition ». `search_journey` applique les conditions de tous les
+  trajets et celles de l'activité d'où il part ou où il arrive (`_Endpoint.place_id`, `ref`).
+  Consigne de Lia : une préférence de transport se dit comme toute condition ; pour la
+  remplacer pendant une période, découper les plages de la permanente et créer la condition
+  datée.
+- Avis de départ (`check_departure`, `preference`) : conditions de tous les trajets et de
+  l'événement atteint (ancre `to:`), depuis la position (pas un lieu : une condition limitée à
+  un lieu de départ ne s'y applique pas). Avant : aucune préférence n'y était appliquée.
+- Migration 0026 (montée et descente détaillées dans son en-tête et le README) : chaque
+  préférence devient une condition voulue (stricte, sinon poids 15 000), son nom en note, une
+  heure t la fenêtre [t − 15, t + 15] (deux autour de minuit), un lieu par nom son identifiant
+  (un nom porté par plusieurs lieux : une condition par lieu) ; une préférence sans lieu de ce
+  nom, jamais appliquée, est abandonnée et consignée (journal) ; une temporaire est datée, et
+  celle qui remplaçait ou désactivait une préférence du même nom découpe ses plages
+  (`{to: début}`, `{from: fin}`). Les préférences temporaires expirées sont migrées telles
+  quelles (plages passées, sans effet).
+- Tests : la table du comportement d'avant (`LEGACY_SCORES` : stricte qui filtre, souple qui
+  classe, temporaire qui remplace par nom, `None` qui désactive, ±15 min autour de minuit,
+  portée par lieu), mesurée sur l'ancien code, est reproduite après la migration 0026 par les
+  nouvelles conditions ; chaque critère voulu/évité × strict/souple ; portée (tous les
+  trajets, aller et retour d'une activité, lieux) ; quand (jours, période) par
+  `search_journey` ; `not_before` ; score unique (modèle = publication) ; cours inaccessible
+  nommant la condition ; avis de départ (unitaire et worker) ; migration montée/descente sur
+  données (permanentes, temporaire qui remplace, temporaire `None`, lieu introuvable, condition
+  perdue à la descente). Adaptés : `test_itinerary`, `test_travel_profile`, `test_travel`,
+  `test_planner_replan_characterization` (deux cas évités ajoutés), `test_operations`,
+  `test_travel_profiles`, `test_input_bounds`, deux caractérisations du catalogue (champs
+  `trips`/`criteria`, libellé), le banc de rejeu (`transfers` écrit une condition). Défaut
+  trouvé en relisant : `domain.ops.set_conditions` (heure souhaitée d'`update_event`, lumière
+  du jour, coach) remplaçait aussi les conditions de trajet de l'activité ; il ne touche plus
+  que ses conditions d'horaire (test). Suite backend : 1045 réussis, 28 ignorés.
+- Banc réduit (30 s, graines 0-2, 27 calculs) contre D1b : 0 invalide, 0 sans solution, 0
+  activité non placée ; minutes d'étude non planifiées 75 contre 75 (`lieux` s5-k8 30 contre
+  0, `fenetres-larges` s0 0 contre 30) ; temps moyen du planificateur 22,0 s contre 22,3 s,
+  des tables 2,21 s contre 2,17 s ; optimum prouvé 13 fois contre 12. `transferts-souples`
+  s0 (la seule famille à condition souple) 26,9 s contre 6,3 s au même optimum : bruit de
+  CP-SAT, trois rejeux donnent 9,7, 6,1 et 28,8 s (et `transferts-stricts` s0 3,8, 22,8 et
+  4,1 s).
+- Bilan et mesures `metrics` (`T1-avant` d724ce8 ; `T1-apres` b9c02a0, mesuré avant l'ajout de
+  ces chiffres) : SLOC 18 490 → 18 851, dont 219 pour la migration 0026 (hors migration +142 :
+  planificateur +75, itinéraire +59, `store` +8, worker +8, avis de départ +3, catalogue −6,
+  `const` −3, moteur −3) ; fonctions 783 → 801 ; CC moyenne 5,77 → 5,79, CC maximale 52
+  inchangée ; fonctions au-delà de 20 : 39 → 40 (`downgrade` de 0026 28 et `set_condition`
+  21 en plus, `update_settings` 21 → 7) ; complexité cognitive totale 3 958 → 4 102 (dont
+  l'`upgrade` de 0026, 53) ; contrats d'import inchangés (6 tenus). Un réglage, sa valeur
+  temporaire, une constante, deux classes et un mécanisme de préférences temporaires en
+  moins ; trois classes (`Criteria`, `TripCondition`, `TripConditions`) et une fonction de
+  lecture en plus.
 
 ## 13. Décisions techniques conservées
 

@@ -518,7 +518,9 @@ class ConditionRow(Base):
     ``{days?, from?, to?, start?, end?}`` in local wall-clock time, or ``{after: activity id}``
     (avoided strict: never before the end of that activity, the order). Its source says who
     writes it (``user``, ``coach``, ``daylight``): a writer replaces only its own conditions.
-    ``trips`` and ``criteria``: conditions of the journeys, kept for them (not used yet)."""
+    ``trips``: a condition of the journeys (every one, or those to and from ``activity_id``),
+    what a journey is in ``criteria`` (``transport.itinerary.Criteria``), when it applies in
+    ``ranges`` (weekdays, dated period; none: always)."""
 
     __tablename__ = "slot"
     __table_args__ = (
@@ -544,7 +546,7 @@ class ConditionRow(Base):
         ForeignKey("activity.id", ondelete="CASCADE"), index=True
     )
     trips: Mapped[bool] = mapped_column(default=False, server_default="false")
-    criteria: Mapped[dict[str, Any] | None]
+    criteria: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     ranges: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     source: Mapped[str] = mapped_column(String(10), default="user", server_default="user")
     note: Mapped[str] = mapped_column(Text, default="", server_default="")

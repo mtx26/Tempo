@@ -23,6 +23,7 @@ from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
+    ConditionRow,
     FixedEventRow,
     JobRunRow,
     NotificationRow,
@@ -648,6 +649,30 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
     departure_job(sessions, FakeRouting(), now + timedelta(seconds=30), TZ)
     with sessions() as s:
         assert len([n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]) == 2
+
+
+def test_the_departure_check_applies_the_trip_conditions(sessions: sessionmaker[Session]) -> None:
+    """« Jamais en bus » (avoided strict, every journey) after the plan: from the same position,
+    the check finds no acceptable journey any more."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.add(ConditionRow(wanted=False, trips=True, criteria={"mode": "BUS"}, ranges=[]))
+        s.commit()
+    assert departure_job(sessions, FakeRouting(), now, TZ) == "impossible"
 
 
 def test_phone_away_from_the_planned_origin_requests_a_replan(

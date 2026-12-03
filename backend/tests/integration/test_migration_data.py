@@ -21,6 +21,7 @@ objects).
 
 import hashlib
 import json
+import logging
 import re
 import uuid
 from collections import Counter
@@ -47,6 +48,7 @@ from tempo.db.store import (
     place_directory,
     proposal_revision,
     replan_request,
+    trip_conditions,
 )
 from tempo.domain.ops import DomainError
 from tempo.planning.profiles import reader
@@ -54,6 +56,7 @@ from tempo.planning.proposals import decide
 from tempo.planning.service import build_input
 from tempo.transport.motis import ServedTimetable
 from tempo.worker.jobs import replan_due, travel_profile_job
+from tests.test_itinerary import TRAIN, _ride
 from tests.test_travel_profile import Network
 
 pytestmark = pytest.mark.integration
@@ -661,11 +664,13 @@ def _hours(start: int, end: int) -> dict[str, str]:
 def without_conditions(loaded: Snapshot) -> Snapshot:
     """The loaded state without what 0025 turns into conditions: the window and exception
     tables, the activity columns, the activity hours and the temporary activity hours."""
-    temporary = [
-        i for i in setting(loaded, "temporary_preferences")["value"] if i["key"] != "activity_hours"
-    ]
     settings = [
-        {**row, "value": {"value": temporary}} if row["key"] == "temporary_preferences" else row
+        {
+            **row,
+            "value": {"value": [i for i in row["value"]["value"] if i["key"] != "activity_hours"]},
+        }
+        if row["key"] == "temporary_preferences"
+        else row
         for row in loaded["app_setting"]
         if row["key"] != "activity_hours"
     ]
@@ -704,6 +709,8 @@ def conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
     outage_statuses_replaced(engine, without_conditions(loaded))
     migrated = snapshot(engine)
     assert not WINDOW_TABLES & set(migrated)
+    migrated["slot"] = [c for c in migrated["slot"] if not c["trips"]]  # from 0026
+    assert all(c["criteria"] is None for c in migrated["slot"])
     general = {(c["category"], c["note"]): c for c in migrated["slot"] if c["activity_id"] is None}
     for kind in ("study", "training"):
         found = general.pop((kind, ""))
@@ -721,7 +728,6 @@ def conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
         assert (found["wanted"], found["weight"], found["category"]) == (False, None, e["kind"])
         assert found["ranges"] == [{**day, **_hours(e["start_minute"], e["end_minute"])}]
     by_activity = [c for c in migrated["slot"] if c["activity_id"] is not None]
-    assert all(not c["trips"] and c["criteria"] is None for c in migrated["slot"])
     wished = {
         (c["activity_id"], c["source"], json.dumps(c["ranges"], sort_keys=True))
         for c in by_activity
@@ -788,6 +794,37 @@ def conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
         assert daylight[a["id"]] == days, a["title"]
 
 
+TRANSPORT_SETTINGS = ("transport_preferences", "temporary_preferences")
+
+
+def without_transport_settings(loaded: Snapshot) -> Snapshot:
+    return {
+        **loaded,
+        "app_setting": [r for r in loaded["app_setting"] if r["key"] not in TRANSPORT_SETTINGS],
+    }
+
+
+def trip_conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
+    """0026: as 0025 without the transport settings; the fixture's permanent preference
+    (« ligne_12 », soft, line 12) is a wanted soft condition of every journey, always."""
+    conditions_migrated(engine, without_transport_settings(loaded))
+    (trip,) = [c for c in snapshot(engine)["slot"] if c["trips"]]
+    assert setting(loaded, "transport_preferences") == {
+        "value": {"ligne_12": {"line": "12", "strict": False}}
+    }
+    expected: tuple[Any, ...] = (True, 15_000, None, None, {"line": "12"}, [], "user", "ligne_12")
+    assert (
+        trip["wanted"],
+        trip["weight"],
+        trip["category"],
+        trip["activity_id"],
+        trip["criteria"],
+        trip["ranges"],
+        trip["source"],
+        trip["note"],
+    ) == expected
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -802,6 +839,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0023": outage_statuses_replaced,
     "0024": training_preferences_dropped,
     "0025": conditions_migrated,
+    "0026": trip_conditions_migrated,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1225,7 +1263,22 @@ def conditions_reads(engine: Engine, loaded: Snapshot) -> None:
         assert loaded_input.data.study_conditions
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = conditions_reads
+def trip_conditions_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0026 ``get_rules`` lists the trip condition and the planner reads it."""
+    conditions_reads(engine, loaded)
+    (trip,) = [c for c in snapshot(engine)["slot"] if c["trips"]]
+    with Session(engine) as session:
+        listed = read(session, "get_rules")["conditions"]
+        assert [c["criteria"] for c in listed if c["trips"]] == [{"line": "12"}]
+        (read_back,) = build_input(session, NOW, TZ).data.trips.conditions
+        assert (read_back.id, read_back.weight, read_back.note) == (
+            str(trip["id"]),
+            15_000,
+            "ligne_12",
+        )
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = trip_conditions_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1395,7 +1448,17 @@ def back_without_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_conditions
+def back_without_trip_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0026 gives back: as from 0025, except that the temporary
+    preferences, empty since 0025, are not written back (none to give)."""
+    expected = back_without_conditions(loaded, head)
+    expected["app_setting"] = [
+        r for r in expected["app_setting"] if r["key"] != "temporary_preferences"
+    ]
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_trip_conditions
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -2097,5 +2160,150 @@ def test_0024_drops_the_training_preferences(scratch_url: str) -> None:
         assert migrated == {"temporary_preferences": {"value": [hours, transport]}}
         command.downgrade(config, "0023")
         assert {row["key"]: row["value"] for row in snapshot(engine)["app_setting"]} == migrated
+    finally:
+        engine.dispose()
+
+
+LEGACY_JOURNEYS = {
+    "bus12": _ride(8, 7, 10, ("BUS", "12", "Kot", "Gare", 30)),
+    "edge_in": _ride(8, 7, 15, ("BUS", "12", "Kot", "Gare", 30)),
+    "edge_out": _ride(8, 7, 16, ("BUS", "12", "Kot", "Gare", 30)),
+    "train": _ride(8, 7, 0, *TRAIN),
+    "late12": _ride(8, 23, 55, ("BUS", "12", "Kot", "Gare", 25)),
+    "bus12_later": _ride(15, 7, 10, ("BUS", "12", "Kot", "Gare", 30)),
+    "train_later": _ride(15, 7, 0, *TRAIN),
+}
+LEGACY_PERMANENT = {
+    "bus": {"line": "12", "strict": False},
+    "direct": {"max_transfers": 0, "strict": True},
+    "matin": {"line": "12", "departure": "07:00:00", "strict": False},
+    "minuit": {"departure": "00:05:00", "strict": False},
+    "campus": {"origin": "Kot", "stop": "Halte", "strict": False},
+}
+"""Named permanent transport preferences as ``update_settings`` stored them before 0026."""
+LEGACY_TEMPORARY = {
+    "key": "transport_preferences",
+    "value": {
+        "bus": {"line": "71", "strict": False},
+        "direct": None,
+        "soir": {"mode": "RAIL", "strict": True},
+    },
+    "start": "2026-12-14T00:00:00+01:00",
+    "end": "2026-12-21T00:00:00+01:00",
+}
+"""A temporary preference: replaces « bus » by name, disables « direct », adds « soir »."""
+LEGACY_SCORES = {
+    ("kot", "campus"): {
+        "bus12": (0, 2),
+        "edge_in": (0, 2),
+        "edge_out": (0, 3),
+        "train": (1, 3),
+        "late12": (0, 2),
+        "bus12_later": (1, 3),
+        "train_later": (0, 2),
+    },
+    ("gare", "campus"): {
+        "bus12": (0, 1),
+        "edge_in": (0, 1),
+        "edge_out": (0, 2),
+        "train": (1, 3),
+        "late12": (0, 1),
+        "bus12_later": (1, 2),
+        "train_later": (0, 2),
+    },
+}
+"""(strict preferences missed, soft preferences missed) of each journey on each route, measured
+on the code before 0026 (its ``TransportPreferences.for_route``): the strict ones filter, the
+soft ones rank; a boarding time accepts ±15 min, across midnight too; « campus » only from Kot;
+the temporary one replaces « bus » and disables « direct » during its period only."""
+
+
+def test_0026_turns_the_transport_preferences_into_trip_conditions(
+    scratch_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """0026 only: permanent and temporary preferences become trip conditions that score every
+    journey as the former preferences did (``LEGACY_SCORES``, a soft one missed now costs
+    15 000); a preference whose place no place has, never applied, is dropped and logged. The
+    downgrade gives the former settings back; a condition they cannot hold is lost, logged."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0025")
+    engine = create_engine(scratch_url)
+    nowhere = {"origin": "Nulle part", "line": "3", "strict": False}
+    try:
+        with engine.begin() as conn:
+            for place_id, name in (("kot", "Kot"), ("gare", "Gare"), ("campus", "Campus")):
+                conn.execute(
+                    text(
+                        "INSERT INTO place (id, name, latitude, longitude) "
+                        "VALUES (:id, :name, 50.8, 4.4)"
+                    ),
+                    {"id": place_id, "name": name},
+                )
+            for key, value in (
+                ("transport_preferences", {**LEGACY_PERMANENT, "ailleurs": nowhere}),
+                ("temporary_preferences", [LEGACY_TEMPORARY]),
+            ):
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"
+                    ),
+                    {"key": key, "value": json.dumps({"value": value})},
+                )
+        with caplog.at_level(logging.WARNING):
+            command.upgrade(config, "0026")
+        assert "'ailleurs' dropped: no place named 'Nulle part'" in caplog.text
+        migrated = snapshot(engine)
+        assert not {r["key"] for r in migrated["app_setting"]} & set(TRANSPORT_SETTINGS)
+        found = sorted(
+            (c["note"], c["weight"], json.dumps(c["criteria"], sort_keys=True), c["ranges"])
+            for c in migrated["slot"]
+            if c["trips"]
+        )
+        cut = [{"to": "2026-12-14T00:00"}, {"from": "2026-12-21T00:00"}]
+        week = [{"from": "2026-12-14T00:00", "to": "2026-12-21T00:00"}]
+        windows = [{"start": "23:50", "end": "24:00"}, {"start": "00:00", "end": "00:20"}]
+        assert found == sorted(
+            (note, weight, json.dumps(criteria, sort_keys=True), ranges)
+            for note, weight, criteria, ranges in (
+                ("bus", 15_000, {"line": "12"}, cut),
+                ("bus", 15_000, {"line": "71"}, week),
+                ("direct", None, {"max_transfers": 0}, cut),
+                (
+                    "matin",
+                    15_000,
+                    {"line": "12", "boarding": [{"start": "06:45", "end": "07:15"}]},
+                    [],
+                ),
+                ("minuit", 15_000, {"boarding": windows}, []),
+                ("campus", 15_000, {"stop": "Halte", "from_place": "kot"}, []),
+                ("soir", None, {"mode": "RAIL"}, week),
+            )
+        )
+        with Session(engine) as session:
+            trips = trip_conditions(session, TZ)
+        for (origin, destination), expected in LEGACY_SCORES.items():
+            score = trips.scorer(origin, destination)
+            assert score is not None
+            assert {name: score(j) for name, j in LEGACY_JOURNEYS.items()} == {
+                name: (strict, 15_000 * missed) for name, (strict, missed) in expected.items()
+            }, origin
+        with engine.begin() as conn:  # a condition the former settings cannot hold
+            conn.execute(
+                text(
+                    "INSERT INTO slot (id, wanted, trips, criteria, ranges) VALUES "
+                    "(:id, false, true, CAST(:criteria AS jsonb), '[]'::jsonb)"
+                ),
+                {"id": uuid.uuid4(), "criteria": json.dumps({"line": "12"})},
+            )
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            command.downgrade(config, "0025")
+        assert caplog.text.count("lost (no former preference)") == 1
+        back = snapshot(engine)
+        assert {r["key"]: r["value"] for r in back["app_setting"]} == {
+            "transport_preferences": {"value": LEGACY_PERMANENT},
+            "temporary_preferences": {"value": [LEGACY_TEMPORARY]},
+        }
+        assert [c["note"] for c in back["slot"]] == ["Nuit"]
     finally:
         engine.dispose()

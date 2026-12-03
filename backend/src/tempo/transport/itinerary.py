@@ -1,8 +1,8 @@
 """Search MOTIS without paging and select journeys under Tempo's time bounds."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from itertools import pairwise, product
 from typing import Any
@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tempo.const import (
     JOURNEY_ALTERNATIVES,
     MAX_JOURNEY,
-    PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES,
     REPORTED_DELAY,
     SEARCH_SPAN,
 )
@@ -35,43 +34,83 @@ class Objective(StrEnum):
     SHORTEST = "shortest"
 
 
-class TransportPreference(BaseModel):
+HOUR = r"^([01]\d|2[0-3]):[0-5]\d$"
+HOUR_END = r"^(([01]\d|2[0-3]):[0-5]\d|24:00)$"
+
+
+class Boarding(BaseModel):
+    """Local boarding times of a leg, both bounds included (a window across midnight is two)."""
+
     model_config = ConfigDict(extra="forbid")
 
-    origin: str | None = Field(default=None, max_length=200, description="Scope: origin place name")
-    destination: str | None = Field(
-        default=None, max_length=200, description="Scope: destination place name"
-    )
+    start: str = Field(pattern=HOUR, description="From (HH:MM)")
+    end: str = Field(pattern=HOUR_END, description="Until, included (HH:MM, 24:00)")
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "Boarding":
+        if self.end < self.start:
+            raise ValueError("embarquement : la fin suit le début (deux fenêtres pour minuit)")
+        return self
+
+
+class Criteria(BaseModel):
+    """What a journey of a trip condition is (wanted) or is not (avoided), every criterion
+    together, line, mode, stop and boarding time on one same leg (``slot.criteria``); the
+    places only say which journeys it concerns (ARCHITECTURE.md §7)."""
+
+    model_config = ConfigDict(extra="forbid")
+
     line: str | None = Field(default=None, max_length=80)
     mode: str | None = Field(default=None, max_length=32, description="MOTIS mode, for example BUS")
     stop: str | None = Field(
-        default=None, max_length=200, description="Boarding, arrival or intermediate stop name"
+        default=None, max_length=200, description="Boarding, alighting or passing stop name"
     )
-    departure: time | None = Field(default=None, description="Local boarding time, HH:MM")
-    max_transfers: int | None = Field(default=None, ge=0, le=10)
-    strict: bool = False
+    via: str | None = Field(default=None, max_length=200, description="A transfer at this stop")
+    max_transfers: int | None = Field(default=None, ge=0)
+    boarding: list[Boarding] | None = Field(
+        default=None, min_length=1, description="Local boarding time of the leg: one of these"
+    )
+    leave_after: str | None = Field(
+        default=None, pattern=HOUR, description="Leaves no earlier than (local HH:MM)"
+    )
+    arrive_by: str | None = Field(
+        default=None, pattern=HOUR_END, description="Arrives by (local HH:MM, the day it leaves)"
+    )
+    from_place: str | None = Field(default=None, description="Only journeys from this place (id)")
+    to_place: str | None = Field(default=None, description="Only journeys to this place (id)")
 
     @model_validator(mode="after")
-    def check_criteria(self) -> "TransportPreference":
-        if self.departure is not None and self.departure.tzinfo is not None:
-            raise ValueError("l'heure préférée doit être locale")
-        if not self.about_a_leg and self.max_transfers is None:
+    def _content(self) -> "Criteria":
+        content = (self.line, self.mode, self.stop, self.via, self.boarding)
+        if self.max_transfers is None and not any((*content, self.leave_after, self.arrive_by)):
             raise ValueError(
-                "indiquez une ligne, un mode, un arrêt, une heure ou une limite de correspondances"
+                "indiquez une ligne, un mode, un arrêt, une étape, une heure ou une limite de "
+                "correspondances"
             )
         return self
 
-    @property
-    def about_a_leg(self) -> bool:
-        """Line, mode, stop and boarding time: one leg must meet them together."""
-        return any((self.line, self.mode, self.stop, self.departure))
-
-    def matches(self, journey: Journey, tz: ZoneInfo) -> bool:
+    def met(self, journey: Journey, tz: ZoneInfo) -> bool:
+        departure, arrival = journey.departure.astimezone(tz), journey.arrival.astimezone(tz)
         if self.max_transfers is not None and journey.transfers > self.max_transfers:
             return False
-        return not self.about_a_leg or any(self._leg_matches(leg, tz) for leg in journey.legs)
+        if self.leave_after is not None and departure.strftime("%H:%M") < self.leave_after:
+            return False
+        if self.arrive_by is not None and (arrival.date(), arrival.strftime("%H:%M")) > (
+            departure.date(),
+            self.arrive_by,
+        ):
+            return False
+        if self.via is not None:
+            transit = [leg for leg in journey.legs if leg.is_transit]
+            transfers = {leg.destination_name.casefold() for leg in transit[:-1]} | {
+                leg.origin_name.casefold() for leg in transit[1:]
+            }
+            if self.via.casefold() not in transfers:
+                return False
+        on_a_leg = any((self.line, self.mode, self.stop, self.boarding))
+        return not on_a_leg or any(self._leg(leg, tz) for leg in journey.legs)
 
-    def _leg_matches(self, leg: Leg, tz: ZoneInfo) -> bool:
+    def _leg(self, leg: Leg, tz: ZoneInfo) -> bool:
         if self.line and self.line.casefold() != (leg.line or "").casefold():
             return False
         if self.mode and self.mode.upper() != leg.mode:
@@ -79,55 +118,110 @@ class TransportPreference(BaseModel):
         stops = (leg.origin_name, leg.destination_name, *leg.intermediate_stops)
         if self.stop and self.stop.casefold() not in {stop.casefold() for stop in stops}:
             return False
-        if self.departure is None:
+        if self.boarding is None:
             return True
-        local = leg.scheduled_start.astimezone(tz)
-        difference = abs(
-            local.hour * 60 + local.minute - (self.departure.hour * 60 + self.departure.minute)
-        )
-        tolerance = PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES
-        return leg.is_transit and min(difference, 1440 - difference) <= tolerance
+        local = leg.scheduled_start.astimezone(tz).strftime("%H:%M")
+        return leg.is_transit and any(b.start <= local <= b.end for b in self.boarding)
+
+    def describe(self) -> str:
+        parts = [
+            *([f"ligne {self.line}"] if self.line else []),
+            *([self.mode] if self.mode else []),
+            *([f"arrêt {self.stop}"] if self.stop else []),
+            *([f"étape {self.via}"] if self.via else []),
+            *(
+                [f"{self.max_transfers} correspondance(s) au plus"]
+                if self.max_transfers is not None
+                else []
+            ),
+            *(f"embarquement {b.start}-{b.end}" for b in self.boarding or ()),
+            *([f"départ dès {self.leave_after}"] if self.leave_after else []),
+            *([f"arrivée avant {self.arrive_by}"] if self.arrive_by else []),
+        ]
+        return ", ".join(parts)
+
+
+type Scorer = Callable[[Journey], tuple[int, int]]
+"""How a journey meets the trip conditions of its route: (strict ones missed, weight of the
+soft ones missed)."""
 
 
 @dataclass(frozen=True, slots=True)
-class TransportPreferences:
-    permanent: dict[str, TransportPreference]
-    temporary: tuple[tuple[datetime, datetime, dict[str, TransportPreference | None]], ...]
-    timezone: ZoneInfo
+class TripCondition:
+    """A condition of the journeys (``slot.trips``) as the planner, the conversation and the
+    departure check read it (``db.store.trip_conditions``)."""
 
-    def for_route(
-        self, origin: str, destination: str
-    ) -> Callable[[Journey], tuple[int, int]] | None:
-        origin, destination = origin.casefold(), destination.casefold()
+    id: str
+    wanted: bool
+    weight: int | None
+    """None: strict (a journey that misses it is never taken)."""
+    activity: str | None
+    """Only the journeys to and from this activity; None: every journey."""
+    criteria: Criteria
+    applies: Callable[[datetime], bool]
+    """When it applies (its ranges: weekdays, dated period), read at the journey's departure."""
+    note: str = ""
 
-        def applies(rule: TransportPreference) -> bool:
-            return (rule.origin is None or rule.origin.casefold() == origin) and (
-                rule.destination is None or rule.destination.casefold() == destination
-            )
+    def concerns(self, origin: str | None, destination: str | None, serves: Iterable[str]) -> bool:
+        return (
+            (self.activity is None or f"activity:{self.activity}" in serves)
+            and self.criteria.from_place in (None, origin)
+            and self.criteria.to_place in (None, destination)
+        )
 
-        permanent = {name: rule for name, rule in self.permanent.items() if applies(rule)}
-        temporary = [
-            (
-                start,
-                end,
-                {name: rule for name, rule in rules.items() if rule is None or applies(rule)},
-            )
-            for start, end, rules in self.temporary
-        ]
-        if not permanent and not any(rules for _, _, rules in temporary):
+    def missed(self, journey: Journey, tz: ZoneInfo) -> bool:
+        return self.applies(journey.departure) and self.criteria.met(journey, tz) != self.wanted
+
+    @property
+    def label(self) -> str:
+        """How an alert names it."""
+        what = self.note or f"{'seulement' if self.wanted else 'jamais'} {self.criteria.describe()}"
+        return f"« {what} » ({self.id})"
+
+
+@dataclass(frozen=True, slots=True)
+class TripConditions:
+    """Every condition of the journeys: a journey that misses a strict one is not taken, the
+    weights of the soft ones it misses rank it before its times (``Scorer``)."""
+
+    conditions: tuple[TripCondition, ...] = ()
+    timezone: ZoneInfo = field(default_factory=lambda: ZoneInfo("UTC"))
+
+    def scope(self, serves: Iterable[str]) -> tuple[str, ...]:
+        """The refs among ``serves`` whose journeys have conditions of their own."""
+        own = {f"activity:{c.activity}" for c in self.conditions if c.activity is not None}
+        return tuple(sorted(own.intersection(serves)))
+
+    def of(
+        self, origin: str | None, destination: str | None, serves: Iterable[str] = ()
+    ) -> tuple[TripCondition, ...]:
+        """Those of a journey from ``origin`` to ``destination`` (place ids; None: not a
+        place) serving ``serves`` (refs of the events it leaves or reaches)."""
+        refs = tuple(serves)
+        return tuple(c for c in self.conditions if c.concerns(origin, destination, refs))
+
+    def scorer(
+        self,
+        origin: str | None,
+        destination: str | None,
+        serves: Iterable[str] = (),
+        *,
+        strict: bool = True,
+    ) -> Scorer | None:
+        """How a journey of this route meets its conditions (``strict`` False: the strict ones
+        ignored, to name what they removed). None: none concerns it."""
+        found = [c for c in self.of(origin, destination, serves) if strict or c.weight is not None]
+        if not found:
             return None
+        tz = self.timezone
 
         def score(journey: Journey) -> tuple[int, int]:
-            rules: dict[str, TransportPreference | None] = dict(permanent)
-            for start, end, values in temporary:
-                if utc(start) <= utc(journey.departure) < utc(end):
-                    rules.update(values)
-            missed = strict = 0
-            for rule in rules.values():
-                if rule is not None and not rule.matches(journey, self.timezone):
-                    strict += int(rule.strict)
-                    missed += int(not rule.strict)
-            return strict, missed
+            strict_missed = weight = 0
+            for condition in found:
+                if condition.missed(journey, tz):
+                    strict_missed += condition.weight is None
+                    weight += condition.weight or 0
+            return strict_missed, weight
 
         return score
 
@@ -145,7 +239,7 @@ class TripQuery:
     options: tuple[tuple[str, str], ...] = ()
     preferred_departure: datetime | None = None
     preferred_arrival: datetime | None = None
-    preference: Callable[[Journey], tuple[int, int]] | None = None
+    preference: Scorer | None = None
     alternatives: int = JOURNEY_ALTERNATIVES
     """Alternatives wanted with the best: how many journeys a native search must find."""
     realtime: bool = True
@@ -372,7 +466,8 @@ def _search(
 
 
 def _ranking(query: TripQuery, rank: Callable[[Journey], Any] | None) -> Callable[[Journey], Any]:
-    """The caller's ranking, else fewer soft transport preferences missed, then the objective."""
+    """The caller's ranking, else the least weight of soft trip conditions missed, then the
+    objective."""
     if rank is not None:
         return rank
     order = RANKING[query.objective]
@@ -446,8 +541,8 @@ def find_trips(
 @dataclass(frozen=True, slots=True)
 class TravelProfile:
     """The journeys of one whole-day search between two places (``search`` of a day query, on
-    the static timetable), chosen on reading exactly as ``find_trips`` chooses: strict transport
-    preferences filtered, soft ones ranked, then the objective. A query reads inside the day the
+    the static timetable), chosen on reading exactly as ``find_trips`` chooses: strict trip
+    conditions filtered, soft ones ranked, then the objective. A query reads inside the day the
     profile was searched for; a journey dominated over that whole day is not kept by MOTIS."""
 
     origin: Coordinates
@@ -464,10 +559,10 @@ class TravelProfile:
     def reserve(
         self,
         arrive_before: datetime,
-        preference: Callable[[Journey], tuple[int, int]] | None = None,
+        preference: Scorer | None = None,
     ) -> Journey | None:
         """The journey the routing takes to arrive by ``arrive_before`` whatever ends before:
-        latest departure within the door-to-door limit, transport preferences applied."""
+        latest departure within the door-to-door limit, trip conditions applied."""
         query = TripQuery(
             self.origin,
             self.destination,

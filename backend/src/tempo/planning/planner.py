@@ -83,7 +83,7 @@ from tempo.timeutil import Interval, end_of_day, utc
 from tempo.transport.access import AccessRouting, Routing
 from tempo.transport.itinerary import (
     Answer,
-    TransportPreferences,
+    Scorer,
     TravelProfile,
     TripQuery,
     TripResult,
@@ -117,7 +117,7 @@ type LegKey = tuple[bool, str, tuple[str, ...], str, str]
 
 @dataclass(slots=True)
 class _Level:
-    """The journeys of one rank of the soft transport preferences, by arrival and departure."""
+    """The journeys missing the same weight of soft trip conditions, by arrival and departure."""
 
     arrivals: list[datetime] = field(default_factory=list)
     latest: list[Ranked] = field(default_factory=list)
@@ -132,26 +132,24 @@ class _Level:
 class _Day:
     """The journeys of one day between two places, with the routing's two choices precomputed
     exactly as ``TravelProfile.trips`` makes them (``itinerary.Answer.acceptable`` and the
-    ranking): the latest departure arriving by an instant (``TravelProfile.reserve``) and the
-    earliest arrival leaving after one. Soft transport preferences rank first, strict ones
-    filter."""
+    ranking): the latest departure arriving by an instant (``TravelProfile.trips`` from the
+    later of the journey limit and the earliest departure) and the earliest arrival leaving
+    after one. The trip conditions (``score``, one per route, ``Tables.scorer``): the weight of
+    the soft ones missed ranks first, a strict one missed removes the journey."""
 
-    def __init__(
-        self, profile: TravelProfile, preference: Callable[[Journey], tuple[int, int]] | None
-    ) -> None:
+    def __init__(self, profile: TravelProfile, score: Scorer | None) -> None:
         self.profile = profile
-        self.preference = preference
+        self.score = score
         found: dict[int, list[Journey]] = {}
         self.directs: list[tuple[Answer, Journey]] = []
         for answer in profile.answers:
             d1, d2, a1, a2 = answer.bounds
             for journey in answer.itineraries:
                 departure, arrival = utc(journey.departure), utc(journey.arrival)
-                if not (d1 <= departure <= d2 and a1 <= arrival <= a2) or not self._accepted(
-                    answer, journey
-                ):
-                    continue
-                found.setdefault(self._missed(journey), []).append(journey)
+                if d1 <= departure <= d2 and a1 <= arrival <= a2:
+                    missed = self._missed(answer, journey)
+                    if missed is not None:
+                        found.setdefault(missed, []).append(journey)
             self.directs += [(answer, journey) for journey in answer.direct]
         self.levels: dict[int, _Level] = {}
         for missed in sorted(found):
@@ -179,13 +177,15 @@ class _Day:
             level.earliest = suffix[::-1]
             self.levels[missed] = level
 
-    def _missed(self, journey: Journey) -> int:
-        return 0 if self.preference is None else self.preference(journey)[1]
-
-    def _accepted(self, answer: Answer, journey: Journey) -> bool:
+    def _missed(self, answer: Answer, journey: Journey) -> int | None:
+        """The weight of the soft conditions it misses; None: not accepted (too long, or a
+        strict condition missed)."""
         if answer.max_travel is not None and journey.duration > answer.max_travel:
-            return False
-        return self.preference is None or not self.preference(journey)[0]
+            return None
+        if self.score is None:
+            return 0
+        strict, missed = self.score(journey)
+        return None if strict else missed
 
     def _direct(
         self, bounds: tuple[datetime, datetime, datetime, datetime], late: bool
@@ -202,23 +202,26 @@ class _Day:
                 continue
             for departure in (earliest, latest):
                 moved = _move_direct(walk, departure)
-                if not self._accepted(answer, moved):
+                missed = self._missed(answer, moved)
+                if missed is None:
                     continue
                 order = (
                     (-departure.timestamp(), moved.transfers, moved.duration)
                     if late
                     else (departure + walk.duration, moved.transfers, moved.duration)
                 )
-                key = (self._missed(moved), *order)
+                key = (missed, *order)
                 if best is None or key < best[0]:
                     best = (key, moved)
         return best
 
-    def latest(self, deadline: datetime) -> Ranked | None:
-        """``TravelProfile.reserve(deadline)``: the latest departure arriving by ``deadline``,
-        within the door-to-door limit, with its ranking key."""
+    def latest(self, deadline: datetime, not_before: datetime | None = None) -> Ranked | None:
+        """The latest departure arriving by ``deadline`` within the door-to-door limit, not
+        before ``not_before``, with its ranking key (without it: ``TravelProfile.reserve``)."""
         deadline = utc(deadline)
         low = deadline - self.profile.max_journey
+        if not_before is not None:
+            low = max(low, utc(not_before))
         best = self._direct((low, deadline, low, deadline), late=True)
         for missed, level in self.levels.items():
             if best is not None and best[0][0] < missed:
@@ -254,7 +257,9 @@ class _Day:
 
 
 class Tables:
-    """The journeys one calculation reads, per pair of places and local date (``_Day``)."""
+    """The journeys one calculation reads, per pair of places and local date (the profile,
+    ``profile``), and their choices (``_Day``) per score of the trip conditions (``scorer``:
+    the journeys of the activities with conditions of their own have theirs)."""
 
     def __init__(self, data: PlanningInput, routing: Routing) -> None:
         self.data = data
@@ -263,22 +268,51 @@ class Tables:
             if isinstance(routing, AccessRouting)
             else AccessRouting(routing, [], data.max_journey)
         )
-        self.days: dict[Key, _Day] = {}
+        self.profiles: dict[Key, TravelProfile] = {}
+        self.days: dict[tuple[Any, ...], _Day] = {}
+        self.scores: dict[tuple[Any, ...], Scorer | None] = {}
         self.found: dict[tuple[Any, ...], Journey | None] = {}
         """The answers of ``latest`` and ``earliest``, read once."""
 
-    def _preference(
-        self, origin: Place, destination: Place
-    ) -> Callable[[Journey], tuple[int, int]] | None:
-        prefs = self.data.transport_preferences
-        return None if prefs is None else prefs.for_route(origin.name, destination.name)
+    def scorer(
+        self, origin: Place, destination: Place, serves: Sequence[str], *, strict: bool = True
+    ) -> Scorer | None:
+        """The one score of the trip conditions of the journeys from ``origin`` to
+        ``destination`` serving ``serves`` (``itinerary.TripConditions.scorer``), read by the
+        model's tables and by the publication (``travel.class_trip``)."""
+        scope = self.data.trips.scope(serves)
+        key = (origin.id, destination.id, scope, strict)
+        if key not in self.scores:
+            self.scores[key] = self.data.trips.scorer(
+                origin.id, destination.id, scope, strict=strict
+            )
+        return self.scores[key]
 
-    def day(self, origin: Place, destination: Place, day: date) -> _Day:
+    def day(
+        self,
+        origin: Place,
+        destination: Place,
+        day: date,
+        serves: Sequence[str] = (),
+        *,
+        strict: bool = True,
+    ) -> _Day:
+        """The choices of ``day`` for the journeys serving ``serves`` (``strict`` False: the
+        strict trip conditions ignored, ``issue``)."""
+        key = (origin.id, destination.id, day, self.data.trips.scope(serves), strict)
+        if key not in self.days:
+            self.days[key] = _Day(
+                self.profile(origin, destination, day),
+                self.scorer(origin, destination, serves, strict=strict),
+            )
+        return self.days[key]
+
+    def profile(self, origin: Place, destination: Place, day: date) -> TravelProfile:
         """The journeys of ``day``: its profile, else one search (``RoutingUnavailableError``
         when MOTIS is unavailable)."""
         key = (origin.id, destination.id, day)
-        if key in self.days:
-            return self.days[key]
+        if key in self.profiles:
+            return self.profiles[key]
         stored = (
             self.data.profiles(self.routing, origin, destination, day)
             if self.data.profiles is not None and origin.id != GPS
@@ -303,8 +337,8 @@ class Tables:
                 tuple(search(self.routing, query)),
                 self.routing.max_journey,
             )
-        self.days[key] = _Day(stored, self._preference(origin, destination))
-        return self.days[key]
+        self.profiles[key] = stored
+        return stored
 
     def _day_of(self, origin: Place, instant: datetime) -> date:
         if origin.id == GPS:
@@ -320,26 +354,52 @@ class Tables:
         return [day + timedelta(days=n) for n in range(days + 1)]
 
     def _tables(
-        self, origin: Place, destination: Place, first: datetime, last: datetime
+        self,
+        origin: Place,
+        destination: Place,
+        first: datetime,
+        last: datetime,
+        serves: Sequence[str],
+        strict: bool,
     ) -> list[_Day]:
         """The tables of the departures from ``first`` to ``last`` (``_dates``)."""
-        return [self.day(origin, destination, d) for d in self._dates(origin, first, last)]
+        return [
+            self.day(origin, destination, d, serves, strict=strict)
+            for d in self._dates(origin, first, last)
+        ]
 
-    def latest(self, origin: Place, destination: Place, deadline: datetime) -> Journey | None:
-        key = (origin.id, destination.id, deadline)
+    def latest(
+        self,
+        origin: Place,
+        destination: Place,
+        deadline: datetime,
+        not_before: datetime | None,
+        serves: Sequence[str],
+        *,
+        strict: bool = True,
+    ) -> Journey | None:
+        scope = self.data.trips.scope(serves)
+        key = (origin.id, destination.id, deadline, not_before, scope, strict)
         if key not in self.found:
-            tables = self._tables(
-                origin, destination, deadline - self.routing.max_journey, deadline - MINUTE
-            )
-            self.found[key] = _best(t.latest(deadline) for t in tables)
+            low = deadline - self.routing.max_journey
+            tables = self._tables(origin, destination, low, deadline - MINUTE, scope, strict)
+            self.found[key] = _best(t.latest(deadline, not_before) for t in tables)
         return self.found[key]
 
     def earliest(
-        self, origin: Place, destination: Place, after: datetime, until: datetime
+        self,
+        origin: Place,
+        destination: Place,
+        after: datetime,
+        until: datetime,
+        serves: Sequence[str],
+        *,
+        strict: bool = True,
     ) -> Journey | None:
-        key = (origin.id, destination.id, after, until)
+        scope = self.data.trips.scope(serves)
+        key = (origin.id, destination.id, after, until, scope, strict)
         if key not in self.found:
-            tables = self._tables(origin, destination, after, until)
+            tables = self._tables(origin, destination, after, until, scope, strict)
             self.found[key] = _best(t.earliest(after, until) for t in tables)
         return self.found[key]
 
@@ -351,19 +411,31 @@ class Tables:
         destination: Place,
         what: str,
         departures: tuple[datetime, datetime],
+        serves: Sequence[str],
+        relaxed: Callable[[], Journey | None],
     ) -> Issue:
         """An impossible journey of this pair, with why the routing refused one of the
         searches of its tables (the days of ``departures``, ``_dates``) if it did
-        (``Answer.refused``: no journey, not an outage)."""
-        tables = (
-            self.days.get((origin.id, destination.id, day))
+        (``Answer.refused``: no journey, not an outage), and the strict trip conditions that
+        removed the journey found without them (``relaxed``: the same choice with
+        ``strict=False``, made only then)."""
+        profiles = (
+            self.profiles.get((origin.id, destination.id, day))
             for day in self._dates(origin, *departures)
         )
         refused = next(
-            (a.refused for t in tables if t is not None for a in t.profile.answers if a.refused),
+            (a.refused for p in profiles if p is not None for a in p.answers if a.refused),
             None,
         )
-        return Issue(code, label, f"{what} {label}" + ("" if refused is None else f" ({refused})"))
+        text = f"{what} {label}" + ("" if refused is None else f" ({refused})")
+        strict = [
+            c for c in self.data.trips.of(origin.id, destination.id, serves) if c.weight is None
+        ]
+        if strict and (found := relaxed()) is not None:
+            tz = self.data.timezone
+            names = [c.label for c in strict if c.missed(found, tz)]
+            text += f" ; exclu par la condition de trajet stricte {', '.join(names)}"
+        return Issue(code, label, text)
 
     def trips(
         self,
@@ -375,12 +447,17 @@ class Tables:
         """The journeys of ``query`` in the tables of the days its departures span (one, or
         two across midnight), ranked as ``find_trips`` ranks them."""
         d1, d2, _, _ = query.bounds(self.routing.max_journey)
-        tables = self._tables(origin, destination, d1, d2)
-        answers = tuple(a for t in tables for a in t.profile.answers)
+        days = self._dates(origin, d1, d2)
+        answers = tuple(a for d in days for a in self.profile(origin, destination, d).answers)
         profile = TravelProfile(
             origin.coordinates, destination.coordinates, answers, self.routing.max_journey
         )
         return profile.trips(query, rank=rank)
+
+
+def _serves(event: LocatedEvent) -> tuple[str, ...]:
+    """What the way back from ``event`` serves."""
+    return (event.ref,) if event.ref else ()
 
 
 def _best(found: Iterable[Ranked | None]) -> Journey | None:
@@ -433,6 +510,7 @@ class _Legs:
         buffer = self.data.buffer if buffer is None else buffer
         max_journey = self.data.max_journey if max_journey is None else max_journey
         deadline = target.start - buffer
+        serves = tuple(r for r in (after, target.ref) if r)
 
         def block(
             start: datetime, end: datetime, status: TravelStatus, journey: Journey | None = None
@@ -444,7 +522,7 @@ class _Legs:
                 place,
                 status,
                 journey,
-                serves=tuple(r for r in (after, target.ref) if r),
+                serves=serves,
                 event_title=target.title,
                 event_start=target.start,
                 anchor=f"to:{target.ref}" if target.ref else anchor,
@@ -454,8 +532,8 @@ class _Legs:
         gap_start = worst if not_before is None else max(not_before, worst, key=utc)
         if not_before is not None and utc(not_before) >= utc(deadline):
             return block(not_before, target.start, TravelStatus.IMPOSSIBLE)
-        journey = self.tables.latest(origin, place, deadline)
-        if journey is None or (not_before is not None and journey.departure < utc(not_before)):
+        journey = self.tables.latest(origin, place, deadline, not_before, serves)
+        if journey is None:
             return block(gap_start, target.start, TravelStatus.IMPOSSIBLE)
         return block(
             journey.departure,
@@ -483,7 +561,7 @@ class _Legs:
         status = TravelStatus.IMPOSSIBLE
         end = start
         if utc(by) > utc(start):
-            journey = self.tables.earliest(origin, where, start, by)
+            journey = self.tables.earliest(origin, where, start, by, _serves(last))
             if journey is not None:
                 start, end, status = journey.departure, journey.arrival, TravelStatus.ROUTED
             else:
@@ -496,7 +574,7 @@ class _Legs:
             status,
             journey,
             returning=True,
-            serves=(last.ref,) if last.ref else (),
+            serves=_serves(last),
             event_end=last.end,
             anchor=anchor,
         )
@@ -512,7 +590,6 @@ class _Legs:
         max_journey: timedelta = MAX_JOURNEY,
         avoid: tuple[Interval, ...] = (),
         earliest_departure: datetime | None = None,
-        preferences: TransportPreferences | None = None,
         anchor: str = "",
     ) -> TravelPlan:
         """The journeys of one part of the chain (``engine.Legs``): from ``start_place`` through
@@ -556,7 +633,7 @@ class _Legs:
                     official_start=target.start,
                     buffer=buffer,
                     avoid=avoid,
-                    preferences=preferences,
+                    preference=self.tables.scorer(origin, target.place, serves),
                 )
                 # No earlier than the model's departure, or the tolerance of ``before`` when
                 # the model leaves it at its end.
@@ -574,15 +651,19 @@ class _Legs:
                 )
             plan.blocks.append(block)
             if block.status is TravelStatus.IMPOSSIBLE:
-                deadline = target.start - buffer
+                place, deadline = target.place, target.start - buffer
                 plan.issues.append(
                     self.tables.issue(
                         "impossible_connection",
                         label,
                         origin,
-                        target.place,
+                        place,
                         "impossible connection",
                         (deadline - max_journey, deadline - MINUTE),
+                        serves,
+                        lambda: self.tables.latest(
+                            origin, place, deadline, not_before, serves, strict=False
+                        ),
                     )
                 )
 
@@ -598,7 +679,8 @@ class _Legs:
             return plan
         assert last.place is not None  # noqa: S101 - filtered above
         until = return_by or last.end + MAX_TRAVEL
-        key = (True, anchor, (last.ref,) if last.ref else (), last.place.id, end_place.id)
+        origin, serves = last.place, _serves(last)
+        key = (True, anchor, serves, origin.id, end_place.id)
         block = self._taken(key) or self.back(
             last, end_place, until, anchor, max_journey=max_journey
         )
@@ -615,7 +697,7 @@ class _Legs:
                 official_start=None,
                 buffer=buffer,
                 avoid=avoid,
-                preferences=preferences,
+                preference=self.tables.scorer(origin, end_place, serves),
             )
             block = self._publish(
                 plan,
@@ -632,10 +714,14 @@ class _Legs:
                 self.tables.issue(
                     "no_return",
                     label,
-                    last.place,
+                    origin,
                     end_place,
                     "no return journey found",
                     (last.end, until),
+                    serves,
+                    lambda: self.tables.earliest(
+                        origin, end_place, last.end, until, serves, strict=False
+                    ),
                 )
             )
         if utc(block.end) > utc(block.start) or routed:
@@ -736,8 +822,9 @@ class _Network:
         self._segments: dict[datetime, int] = {}
         self._chains: dict[tuple[int, datetime], Chain | None] = {}
         self._events: dict[tuple[int, datetime], LocatedEvent | None] = {}
-        self._links: dict[tuple[str, int, datetime], Passage | None] = {}
-        """Direct ways by place left, activity and start (``link``)."""
+        self._links: dict[tuple[str, int, datetime, tuple[str, ...]], Passage | None] = {}
+        """Direct ways by place left, activity, start and the trip conditions of the activity
+        left (``link``)."""
 
     @property
     def nodes(self) -> Sequence[tuple[datetime, datetime]]:
@@ -850,16 +937,20 @@ class _Network:
         origin = _activity_place(self.data, self.requests[before], start)
         if origin is None:
             return None
-        key = (origin.id, after, start)
-        if key not in self._links:  # the same way from every activity at that place
+        ref = f"activity:{self.requests[before].activity_id}"
+        own = self.data.trips.scope((ref,))  # its own trip conditions: its way only
+        key = (origin.id, after, start, own)
+        if key not in self._links:  # else the same way from every activity at that place
             event = self._event(after, start)
-            legs = None if event is None else self._reach(origin, event, None)
+            legs = None if event is None else self._reach(origin, event, None, ref)
             self._links[key] = None if legs is None else Passage.of(legs)
         way = self._links[key]
-        if way is None:
-            return None
-        ref = f"activity:{self.requests[before].activity_id}"
-        return Passage(way.spans, tuple(replace(b, serves=(ref, *b.serves)) for b in way.blocks))
+        if way is None or own:
+            return way
+        return Passage(
+            way.spans,
+            tuple(replace(b, serves=(ref, *b.serves[1:])) for b in way.blocks),
+        )
 
     def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
         event, chain = self._event(activity, start), self.chain(activity, start)

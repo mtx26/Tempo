@@ -467,11 +467,17 @@ def planned_locations(session: Session, now: datetime) -> datetime:
 
 
 def transfers(strict: bool) -> Callable[[Session, datetime], datetime]:
-    """At most one transfer, as a strict or a soft transport preference."""
+    """At most one transfer, as a strict or a soft condition of every journey."""
 
     def apply(session: Session, now: datetime) -> datetime:
-        set_setting(
-            session, "transport_preferences", {"transfers": {"max_transfers": 1, "strict": strict}}
+        session.add(
+            ConditionRow(
+                wanted=True,
+                weight=None if strict else PREFERRED_WEIGHT,
+                trips=True,
+                criteria={"max_transfers": 1},
+                ranges=[],
+            )
         )
         return now
 

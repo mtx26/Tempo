@@ -1,19 +1,23 @@
 """Mandatory travel of an outing (base -> commitments -> base), as the planner publishes it
 (``planner._Legs`` on the travel tables)."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from tempo.const import JOURNEY_ALTERNATIVES
 from tempo.planning.engine import PlanningInput
 from tempo.planning.planner import Tables, _Legs
 from tempo.timeutil import Interval
+from tempo.transport.itinerary import TripConditions
 from tempo.transport.location import Alternation, LocatedEvent
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.transport.travel import TravelPlan, TravelStatus
+from tests.test_itinerary import condition, conditions
 
 HOME = Place("home", "Kot", Coordinates(50.668, 4.612))
 CAMPUS = Place("campus", "Campus", Coordinates(50.669, 4.615))
@@ -25,7 +29,13 @@ def at(hour: int, minute: int = 0) -> datetime:
     return datetime(2026, 12, 1, hour, minute, tzinfo=UTC)
 
 
-def day_travel(events: list[LocatedEvent], routing: Any, **options: Any) -> TravelPlan:
+def day_travel(
+    events: list[LocatedEvent],
+    routing: Any,
+    *,
+    trips: TripConditions | None = None,
+    **options: Any,
+) -> TravelPlan:
     """The journeys of ``events`` (``start_place``, ``end_place``, ``return_by``, ``buffer``,
     ``max_journey``, ``avoid``) as the planner publishes them, the model having kept the
     routing's own choice: its single implementation of a journey (``planner._Legs``) on the
@@ -44,6 +54,7 @@ def day_travel(events: list[LocatedEvent], routing: Any, **options: Any) -> Trav
         activities=[],
         availability=[],
         demands=[],
+        trips=trips or TripConditions(),
     )
     return _Legs(data, Tables(data, routing), {})(events, **options)
 
@@ -219,3 +230,71 @@ def test_a_planned_trip_keeps_only_the_first_alternatives() -> None:
     assert [j.departure for j in block.alternatives] == [
         at(10, 55) - timedelta(minutes=5 * i) for i in range(1, JOURNEY_ALTERNATIVES + 1)
     ]
+
+
+class Menu:
+    """Exactly these journeys, whatever the request."""
+
+    def __init__(self, *journeys: Journey) -> None:
+        self.journeys = journeys
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        return PlanPage(self.journeys)
+
+
+def ride(start: datetime, minutes: int, line: str) -> Journey:
+    end = start + timedelta(minutes=minutes)
+    leg = Leg("BUS", "a", "b", start, end, start, end, realtime=False, line=line)
+    return Journey((leg,), start, end, transfers=0, source="fake")
+
+
+def test_a_soft_condition_never_loses_the_journey_leaving_after_the_previous_event() -> None:
+    """The preferred bus (line 71) leaves before the previous event ends; the other one leaves
+    after it and arrives in time: it is taken (the table honours ``not_before``)."""
+    preferred, other = ride(at(6), 50, "71"), ride(at(6, 30), 25, "12")
+    events = [located(CAMPUS, at(5), at(6, 20)), located(POOL, at(7, 10), at(8))]
+    plain = day_travel(events, Menu(preferred, other), buffer=BUFFER)
+    trips = conditions(condition({"line": "71"}))
+    soft = day_travel(events, Menu(preferred, other), buffer=BUFFER, trips=trips)
+    for plan in (plain, soft):
+        (block,) = plan.blocks
+        assert block.status is TravelStatus.ROUTED and block.journey == other
+        assert plan.issues == []
+
+
+@pytest.mark.parametrize("returning", [False, True], ids=["to it", "from it"])
+@pytest.mark.parametrize("scope", ["a1", "a2", None], ids=["its own", "another's", "every"])
+def test_the_conditions_of_an_activity_concern_its_journeys_to_and_from_it(
+    returning: bool, scope: str | None
+) -> None:
+    """Soft line 71 for the journeys of activity a1: the journey to a1 and the journey from it
+    take the 71; another activity's condition leaves them to the routing (the latest, 12)."""
+    preferred, other = ride(at(6, 10), 40, "71"), ride(at(6, 30), 25, "12")
+    first = LocatedEvent(
+        at(5), at(6), POOL if returning else CAMPUS, "activity:a1" if returning else "event:x"
+    )
+    second = LocatedEvent(
+        at(7, 10), at(8), CAMPUS if returning else POOL, "event:y" if returning else "activity:a1"
+    )
+    trips = conditions(condition({"line": "71"}, activity=scope))
+    plan = day_travel([first, second], Menu(preferred, other), buffer=BUFFER, trips=trips)
+    (block,) = plan.blocks
+    assert block.journey == (other if scope == "a2" else preferred)
+
+
+def test_a_class_made_unreachable_by_a_strict_condition_is_reported_naming_it() -> None:
+    """« Jamais la ligne 12 » (strict) leaves no journey to the class: the journey is impossible
+    (its time kept, the plan stays valid) and the alert names the condition; without a strict
+    condition to blame, the alert says nothing more."""
+    events = [located(CAMPUS, at(5), at(6, 20)), LocatedEvent(at(7, 10), at(8), POOL, "event:y")]
+    never = replace(condition({"line": "12"}, wanted=False, weight=None), id="never-12")
+    plan = day_travel(
+        events, Menu(ride(at(6, 30), 25, "12")), buffer=BUFFER, trips=conditions(never)
+    )
+    (block,) = plan.blocks
+    assert block.status is TravelStatus.IMPOSSIBLE
+    (issue,) = plan.issues
+    assert issue.code == "impossible_connection"
+    assert "condition de trajet stricte « jamais ligne 12 » (never-12)" in issue.text
+    plain = day_travel(events, Menu(ride(at(6), 25, "12")), buffer=BUFFER, trips=conditions(never))
+    assert "condition" not in plain.issues[0].text  # leaves before the previous event ends
