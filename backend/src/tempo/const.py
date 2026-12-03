@@ -43,18 +43,28 @@ SWITCHES_SETTING = "residence_switches"
 """Change times stated by the user for given dates (``{"YYYY-MM-DD": "HH:MM"}``)."""
 LLM_MODEL_SETTING = "llm_model"
 
-# --- study and tasks ----------------------------------------------------------------------------
+# --- activities and their sessions --------------------------------------------------------------
 
+WORK_CATEGORIES = ("study", "task")
+"""Categories whose work is logged (``work_log``): the rest of an activity is its duration less
+its work, it stays open until done, its past sessions never reported are missed and a deadline
+it misses is reported. The other categories (training, race, personal) are events: what
+happened is reported once (``report_activity``)."""
 SESSION_MINUTES = 90
-"""Longest study / task session, also the preferred one (shorter allowed when necessary)."""
+"""Longest session of a split activity by default (study, splittable task), also the
+preferred one (shorter allowed when necessary)."""
 MIN_SESSION_MINUTES = 30
+"""Shortest session of a split activity by default; a rest shorter is not planned."""
 GRID_MINUTES = 15
-"""Planning grid."""
+"""Planning grid (default of the setting ``session_preferences.granularity_minutes``)."""
 BREAK_MINUTES = 15
-"""Preferred break after each study session (consecutive sessions stay allowed)."""
-SAME_SUBJECT_GAP_MINUTES = 60
-"""Two sessions of the same task within this gap are avoided (setting key
-``min_gap_same_subject_minutes``)."""
+"""Preferred break after each session of a split activity (consecutive sessions stay
+allowed)."""
+SAME_ACTIVITY_GAP_MINUTES = 60
+"""Two sessions of the same activity within this gap are avoided (setting key
+``min_gap_same_activity_minutes``)."""
+SESSION_SETTING = "session_preferences"
+"""The three general values of the sessions (granularity, break, gap of the same activity)."""
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
@@ -109,8 +119,8 @@ STABILITY_COST = 4_000
 """Moving an item of the published plan costs this / (days ahead + 1) (tomorrow 2 000, in a
 week ~500), plus a shift cost reaching the same amount after 4 hours."""
 DISTRIBUTION_PER_MINUTE = 5
-"""Study minutes of a task above its regular daily share until the deadline."""
-SAME_SUBJECT_COST = 400
+"""Minutes of a split activity above its regular daily share until its deadline."""
+SAME_ACTIVITY_COST = 400
 MISSING_BREAK_COST = 150
 SHORT_BLOCK_COST = 100
 """A session shorter than the longest allowed (the preferred length)."""

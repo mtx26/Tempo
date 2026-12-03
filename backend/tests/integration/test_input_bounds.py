@@ -73,10 +73,17 @@ def test_reported_and_confirmed_minutes_have_no_daily_bound(session: Session) ->
     """A day is not a bound of work or of a session: confirm, report and log_work accept more
     than 24 h; the record itself refuses what is impossible (a correction below zero)."""
     seed(session)
-    task = ok(session, "create_task", title="Mémoire", estimated_minutes=6000, splittable=True)
-    ok(session, "log_work", task_id=task["task"]["id"], minutes=30 * 60)
+    task = ok(
+        session,
+        "create_event",
+        kind="study",
+        title="Mémoire",
+        duration_minutes=6000,
+        splittable=True,
+    )
+    ok(session, "log_work", activity_id=task["activity"]["id"], minutes=30 * 60)
     assert "correction impossible" in err(
-        session, "log_work", task_id=task["task"]["id"], minutes=-31 * 60
+        session, "log_work", activity_id=task["activity"]["id"], minutes=-31 * 60
     )
     raid = ok(
         session,
@@ -147,10 +154,11 @@ def test_texts_are_bounded_by_their_columns(session: Session) -> None:
     activity_id = created["activity"]["id"]
     assert INVALID in err(session, "update_event", activity_id=activity_id, title="x" * 301)
     ok(session, "update_event", activity_id=activity_id, title="y" * 300)
-    assert INVALID in err(session, "create_task", title="x" * 201, splittable=True)
-    task = ok(session, "create_task", title="x" * 200, splittable=True)["task"]
-    assert INVALID in err(session, "update_task", task_id=task["id"], title="x" * 201)
-    ok(session, "update_task", task_id=task["id"], title="y" * 200)
+    # Study is an activity: its title is bounded by the same column.
+    assert INVALID in err(session, "create_event", kind="study", title="x" * 301, splittable=True)
+    task = ok(session, "create_event", kind="study", title="x" * 300, splittable=True)["activity"]
+    assert INVALID in err(session, "update_event", activity_id=task["id"], title="x" * 301)
+    ok(session, "update_event", activity_id=task["id"], title="y" * 300)
     place: dict[str, Any] = {"latitude": 50.6, "longitude": 4.5}
     too_long = run_operation(ctx(session), "upsert_place", {"place_id": "p", "name": "x" * 201})
     assert INVALID in too_long["error"]
@@ -181,15 +189,25 @@ def test_notes_have_one_bound_refused_in_the_conversation_and_cut_when_imported(
     )
     ok(session, "update_event", activity_id=activity_id, notes="m" * MAX_NOTES_CHARS)
     assert INVALID in err(
-        session, "create_task", title="Analyse", splittable=True, notes="n" * (MAX_NOTES_CHARS + 1)
+        session,
+        "create_event",
+        kind="study",
+        title="Analyse",
+        splittable=True,
+        notes="n" * (MAX_NOTES_CHARS + 1),
     )
     task = ok(
-        session, "create_task", title="Analyse", splittable=True, notes="n" * MAX_NOTES_CHARS
-    )["task"]
+        session,
+        "create_event",
+        kind="study",
+        title="Analyse",
+        splittable=True,
+        notes="n" * MAX_NOTES_CHARS,
+    )["activity"]
     assert INVALID in err(
-        session, "update_task", task_id=task["id"], notes="n" * (MAX_NOTES_CHARS + 1)
+        session, "update_event", activity_id=task["id"], notes="n" * (MAX_NOTES_CHARS + 1)
     )
-    ok(session, "update_task", task_id=task["id"], notes="m" * MAX_NOTES_CHARS)
+    ok(session, "update_event", activity_id=task["id"], notes="m" * MAX_NOTES_CHARS)
     item = ParsedActivity(
         "training", "t" * 400, date(2026, 12, 10), None, 60, None, "n" * (MAX_NOTES_CHARS * 2)
     )

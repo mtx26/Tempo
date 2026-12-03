@@ -40,6 +40,7 @@ from tempo.const import (
     CONVERSATION_RETENTION,
     PLAN_PROPOSAL_VALIDITY,
     PROPOSAL_RETENTION,
+    WORK_CATEGORIES,
 )
 from tempo.db.models import (
     ActivityRow,
@@ -47,7 +48,6 @@ from tempo.db.models import (
     NotificationRow,
     ProposalRow,
     ReminderRow,
-    StudyTaskRow,
     WorkLogRow,
 )
 from tempo.domain.models import EventStatus
@@ -124,7 +124,10 @@ SIMPLE_EVENT = {
 
 def _two_creations(_: Session) -> list[tuple[str, dict[str, Any]]]:
     return [
-        ("create_task", {"title": "Physique", "estimated_minutes": 60, "splittable": True}),
+        (
+            "create_event",
+            {"kind": "study", "title": "Physique", "duration_minutes": 60, "splittable": True},
+        ),
         ("create_event", {**SIMPLE_EVENT, "title": "Coiffeur"}),
     ]
 
@@ -146,7 +149,10 @@ def _cancellation(session: Session) -> list[tuple[str, dict[str, Any]]]:
 DIRECT: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
     "isolated simple event": lambda _: [("create_event", SIMPLE_EVENT)],
     "isolated simple task": lambda _: [
-        ("create_task", {"title": "Chimie", "estimated_minutes": 60, "splittable": True})
+        (
+            "create_event",
+            {"kind": "study", "title": "Chimie", "duration_minutes": 60, "splittable": True},
+        )
     ],
     "isolated reminder": lambda _: [
         ("create_reminder", {"message": "Appeler", "at": "2026-12-09T09:00"})
@@ -191,7 +197,9 @@ PREVIEWED: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
 def _effects(session: Session) -> tuple[int, int, int]:
     return (
         len(list(session.scalars(select(ActivityRow)))),
-        len(list(session.scalars(select(StudyTaskRow)))),
+        len(
+            list(session.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))))
+        ),
         len(list(session.scalars(select(ReminderRow)))),
     )
 
@@ -246,16 +254,17 @@ def test_every_other_change_is_previewed_then_applied_once_on_confirmation(
             == "cancelled"
         )
     if case == "two creations":  # the batch lands together
-        assert [e - b for e, b in zip(_effects(session), before, strict=True)] == [1, 1, 0]
+        # Two activities, one of them study (work).
+        assert [e - b for e, b in zip(_effects(session), before, strict=True)] == [2, 1, 0]
 
 
 def _work_logged(session: Session) -> tuple[str, dict[str, Any], Callable[[], bool]]:
-    task = session.scalars(select(StudyTaskRow)).one()
+    task = session.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))).one()
 
     def applied() -> bool:
         return session.scalar(select(func.count()).select_from(WorkLogRow)) == 1
 
-    return "log_work", {"task_id": str(task.id), "minutes": 30}, applied
+    return "log_work", {"activity_id": str(task.id), "minutes": 30}, applied
 
 
 def _activity_reported(session: Session) -> tuple[str, dict[str, Any], Callable[[], bool]]:
@@ -312,7 +321,6 @@ def test_one_isolated_report_of_what_happened_is_applied_directly(
 
 
 SIMPLE_ALONE = {
-    "create_task",
     "create_reminder",
     "log_work",
     "report_activity",
@@ -337,7 +345,7 @@ def test_only_one_isolated_simple_creation_skips_the_confirmation() -> None:
         {"all_day": True, "busy": True},
     ):
         assert confirmed(("create_event", {**SIMPLE_EVENT, **blocking})), blocking
-    assert confirmed(("create_task", {}), ("create_reminder", {}))
+    assert confirmed(("create_event", {"kind": "study"}), ("create_reminder", {}))
     assert confirmed(("log_work", {}), ("log_work", {"minutes": 10}))
 
 
@@ -348,8 +356,6 @@ LABELS = {
     "set_lock": "Verrouillage de",
     "report_activity": "Compte rendu de",
     "confirm_activity": "Confirmation de",
-    "create_task": "Ajout de la tâche",
-    "update_task": "Modification de la tâche",
     "log_work": "Travail enregistré sur",
     "upsert_place": "Enregistrement du lieu",
     "delete_place": "Suppression du lieu",
@@ -388,7 +394,7 @@ def test_the_preview_and_the_report_describe_each_change(session: Session) -> No
         )
     ).reply(ctx, "ajoute-les", [])
     assert previewed.text.startswith(
-        "Aperçu à confirmer. Ajout de la tâche « Physique » (60 min). "
+        "Aperçu à confirmer. Ajout de l'activité « Physique » (60 min). "
         "Ajout de l'activité « Coiffeur » (30 min) le 10/12 de 21:00 à 21:30. "
         "Aucun trajet ajouté pour « Coiffeur »."
     ), previewed.text
@@ -412,7 +418,8 @@ def test_outage_after_a_prepared_change_announces_it_and_writes_nothing(
     models = ScriptedModels(
         response(
             tool_use(
-                "create_task", {"title": "Économie", "estimated_minutes": 60, "splittable": True}
+                "create_event",
+                {"kind": "study", "title": "Économie", "duration_minutes": 60, "splittable": True},
             )
         ),
         outage(),
@@ -422,7 +429,7 @@ def test_outage_after_a_prepared_change_announces_it_and_writes_nothing(
     assert reply["error"] == "llm_unavailable" and reply["used_llm"] is False
     assert reply["changed"] is False and "Rien n'a été modifié" in reply["reply"]
     with sessions() as s:
-        assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
+        assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Économie")) is None
         assert list(s.scalars(select(ProposalRow))) == []
 
 
@@ -431,13 +438,13 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
 ) -> None:
     with sessions.begin() as s:
         seed(s)
-    task = {"title": "Projet", "estimated_minutes": 60, "splittable": True}
+    task = {"kind": "study", "title": "Projet", "duration_minutes": 60, "splittable": True}
     first = ScriptedModels(
         response(
             tool_use(
                 "clarify_request",
                 {
-                    "changes": [{"name": "create_task", "arguments": task}],
+                    "changes": [{"name": "create_event", "arguments": task}],
                     "question": "Quelle date ?",
                 },
             )
@@ -459,7 +466,7 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
         sent = second.requests[0]["contents"][-1].parts[0].text
         assert "Projet" in sent and draft in sent  # the waiting request reached the model
         with sessions() as s:
-            assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")) is None
+            assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Projet")) is None
         # Another user of the same thread does not see, nor can confirm, the request.
         other = talk(api, "oui", user="intruder")
         assert other["changed"] is False and not other["operations"][0]["ok"]
@@ -467,7 +474,7 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
         done = talk(api, "oui, c'est bon")  # yet another process: the owner's answer
     assert done["status"] == "completed" and done["changed"] is True
     with sessions() as s:
-        assert s.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")).one()
+        assert s.scalars(select(ActivityRow).where(ActivityRow.title == "Projet")).one()
 
 
 def test_imported_text_reaches_the_model_only_as_a_tool_result(session: Session) -> None:
@@ -565,7 +572,8 @@ def test_an_operation_error_corrected_in_the_same_turn_does_not_abort_the_batch(
     models = ScriptedModels(
         response(
             tool_use(
-                "create_task", {"title": "Physique", "estimated_minutes": 60, "splittable": True}
+                "create_event",
+                {"kind": "study", "title": "Physique", "duration_minutes": 60, "splittable": True},
             )
         ),
         response(  # flexible without duration: the operation answers with an error
@@ -600,7 +608,7 @@ def test_an_operation_error_corrected_in_the_same_turn_does_not_abort_the_batch(
     assert reply.proposal_id is not None
     row = session.get(ProposalRow, uuid.UUID(reply.proposal_id))
     assert row is not None
-    assert [c["name"] for c in row.details["plan_changes"]] == ["create_task", "create_event"]
+    assert [c["name"] for c in row.details["plan_changes"]] == ["create_event", "create_event"]
 
 
 def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session) -> None:
@@ -719,7 +727,7 @@ def test_only_the_users_answer_after_the_presentation_decides_a_request(
             (uuid.UUID(previewed["proposal_id"]), "approved"),
             (uuid.UUID(another), "rejected"),
         }
-        assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")) is not None
+        assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Physique")) is not None
         dentist = select(ActivityRow).where(ActivityRow.title == SIMPLE_EVENT["title"])
         assert list(s.scalars(dentist)) == []
 
@@ -742,7 +750,7 @@ def _yes(preview: str) -> Any:
 def _applied(sessions: sessionmaker[Session]) -> tuple[bool, list[str]]:
     """Whether the preview's task exists, and which of the tested activities are active."""
     with sessions() as s:
-        physics = s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique"))
+        physics = s.scalar(select(ActivityRow).where(ActivityRow.title == "Physique"))
         titles = sorted(
             a.title
             for a in s.scalars(select(ActivityRow).where(ActivityRow.status == "active"))
@@ -883,7 +891,7 @@ def test_a_client_without_gemini_prepares_then_the_user_decides(
     seed(session)
     ctx = lia_context(session)
     runs: Counter[str] = Counter()
-    for name in ("create_task", "create_event"):
+    for name in ("create_event",):
         handler = CATALOG[name].handler
 
         def counted(
@@ -907,10 +915,10 @@ def test_a_client_without_gemini_prepares_then_the_user_decides(
     done = ToolLoopAssistant(model).reply(ctx, "oui", [])
     assert done.status == "completed" and done.text.startswith("Confirmé"), done.text
     assert model.results == [[(agreement, {"ok": True, "result": done.operations[0]["summary"]})]]
-    assert runs == {"create_task": 2, "create_event": 2}  # the preview, then the approval
-    task = session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")).one()
+    assert runs == {"create_event": 4}  # two creations, the preview then the approval
+    task = session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
     event = session.scalars(select(ActivityRow).where(ActivityRow.title == "Coiffeur")).one()
     assert (str(task.id), str(event.id)) == (
-        shown[0]["result"]["task"]["id"],
+        shown[0]["result"]["activity"]["id"],
         shown[1]["result"]["activity"]["id"],
     )

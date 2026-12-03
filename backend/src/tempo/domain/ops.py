@@ -2,17 +2,18 @@
 
 One implementation per business rule (no duplicate logic between HTTP routes and AI tools):
 
-- work log: completed work is the SUM of ``work_log`` entries (idempotent by key; a correction
-  is a negative entry); ``study_task.completed_minutes`` is only a cache of that sum;
-- task sessions: a task that must not be split is planned as ONE flexible activity (kind
-  ``task``); a splittable task with a place as several located sessions (each with its
-  journeys); other tasks as study blocks. Splitting depends on the task, never on its place;
-- closing a task (completed or abandoned): every remaining planned session is cancelled,
+- work log: the work done on an activity of a work category (``const.WORK_CATEGORIES``) is the
+  SUM of its ``work_log`` entries (idempotent by key; a correction is a negative entry); its
+  rest is its duration less that sum (``remaining``); reaching its duration closes it;
+- closing an activity (done or cancelled): every remaining planned session is cancelled,
   locked ones included; history (done sessions, work log) is kept;
+- deleting an activity (``delete_activity``, the only way): the order ranges {after: id} that
+  point to it go too;
 - recurrence: RRULE series (python-dateutil) materialised as activity rows on a bounded
   horizon, wall-clock times in the series' timezone (DST-safe); exceptions keep the original
   occurrence key; editing one occurrence, the following ones or the whole series (a series
-  replaced from one occurrence keeps the bounds of its rule);
+  replaced from one occurrence keeps the bounds of its rule); a recurring goal is a series
+  whose occurrences last their period (``per``);
 - conditions written for an activity by a source (the coach's day and order, the daylight of
   an outdoor training) replace only that source's conditions of the activity.
 """
@@ -20,23 +21,18 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from dateutil.parser import parse
+from dateutil.relativedelta import relativedelta
 from dateutil.rrule import rrule, rrulestr
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from tempo.const import (
-    CALENDAR_FUTURE,
-    DAYLIGHT_WEIGHT,
-    GRID_MINUTES,
-    MIN_SESSION_MINUTES,
-    SESSION_MINUTES,
-)
+from tempo.const import CALENDAR_FUTURE, DAYLIGHT_WEIGHT
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -44,13 +40,12 @@ from tempo.db.models import (
     PlanItemRow,
     RecurrenceExceptionRow,
     RecurrenceSeriesRow,
-    StudyTaskRow,
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import get_setting, reference_residence
+from tempo.db.store import reference_residence
 from tempo.domain.models import Range
-from tempo.timeutil import end_of_day, local_midnight, utc
+from tempo.timeutil import local_midnight, utc
 
 ACTIVE_STATES = ("active", "to_confirm")
 
@@ -62,28 +57,43 @@ class DomainError(ValueError):
 # --- work log ------------------------------------------------------------------------------------
 
 
+def logged(session: Session, activity_id: uuid.UUID) -> int:
+    """The minutes of work logged on an activity."""
+    query = select(func.coalesce(func.sum(WorkLogRow.minutes), 0)).where(
+        WorkLogRow.activity_id == activity_id
+    )
+    return int(session.scalar(query) or 0)
+
+
+def remaining(session: Session, row: ActivityRow) -> int | None:
+    """Its duration less its logged work (None: duration unknown)."""
+    if row.duration_minutes is None:
+        return None
+    return max(0, row.duration_minutes - logged(session, row.id))
+
+
 def record_work(
     session: Session,
-    task: StudyTaskRow,
+    row: ActivityRow,
     minutes: int,
     *,
     now: datetime,
-    tz: ZoneInfo,
     block_id: uuid.UUID | None = None,
     key: str | None = None,
     note: str = "",
 ) -> bool:
-    """Add a work-log entry (negative = correction) and recompute the task's done minutes.
+    """Add a work-log entry (negative = correction): reaching its duration closes the activity
+    (``done``), a correction below it re-opens one done.
 
     Returns False when ``key`` was already recorded (idempotent retry: nothing changes)."""
     if minutes == 0:
         raise DomainError("durée de travail nulle")
-    done = _logged(session, task.id)
+    done = logged(session, row.id)
     if done + minutes < 0:
         raise DomainError(f"correction impossible : seulement {done} min enregistrées")
     statement = insert(WorkLogRow).values(
         id=uuid.uuid4(),
-        task_id=task.id,
+        activity_id=row.id,
         block_id=block_id,
         minutes=minutes,
         recorded_at=now,
@@ -93,194 +103,50 @@ def record_work(
     if key is not None:
         statement = statement.on_conflict_do_nothing(index_elements=["idempotency_key"])
     inserted = session.execute(statement.returning(WorkLogRow.id)).first() is not None
-    task.completed_minutes = _logged(session, task.id)
-    renew_period(session, task, now, tz)
-    if (
-        task.period is None
-        and task.effort_minutes is not None
-        and task.completed_minutes >= task.effort_minutes
-    ):
-        close_task(session, task, now, tz)
-        return inserted
-    if task.archived and task.effort_minutes is not None:
-        task.archived = False  # a correction re-opens a task marked complete too early
-    sync_task_session(session, task, now, tz)
+    left = remaining(session, row)
+    if left == 0:
+        close(session, row, "done")
+    elif left is not None and row.status == "done":
+        row.status = "active"  # a correction re-opens work marked complete too early
     return inserted
 
 
-def close_task(session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo) -> int:
-    """The task is completed (or abandoned): cancel every remaining planned study block,
-    locked ones included, and its sessions; never reported as missed. Returns the number of
-    cancelled blocks."""
-    task.archived = True
-    blocks = list(
-        session.scalars(
-            select(PlanItemRow).where(
-                PlanItemRow.task_id == task.id, PlanItemRow.state == "planned"
-            )
-        )
-    )
-    for block in blocks:
-        block.state = "cancelled"
-    sync_task_session(session, task, now, tz)
-    return len(blocks)
+def close(session: Session, row: ActivityRow, status: str) -> int:
+    """The activity is done or cancelled: every remaining planned session is cancelled,
+    locked ones included, never reported as missed. Returns their number."""
+    row.status = status
+    planned = [s for s in row.sessions if s.state == "planned"]
+    for planned_session in planned:
+        planned_session.state = "cancelled"
+    return len(planned)
 
 
-def _logged(session: Session, task_id: uuid.UUID, since: datetime | None = None) -> int:
-    query = select(func.coalesce(func.sum(WorkLogRow.minutes), 0)).where(
-        WorkLogRow.task_id == task_id
-    )
-    if since is not None:
-        query = query.where(WorkLogRow.recorded_at >= since)
-    return int(session.scalar(query) or 0)
-
-
-def current_period(period: str, now: datetime, tz: ZoneInfo) -> tuple[datetime, date]:
-    """Local start and last day of the day, week (Monday..Sunday) or month containing ``now``."""
-    today = now.astimezone(tz).date()
-    if period == "day":
-        first, last = today, today
-    elif period == "week":
-        first = today - timedelta(days=today.weekday())
-        last = first + timedelta(days=6)
-    else:
-        first = today.replace(day=1)
-        last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
-    return local_midnight(first, tz), last
-
-
-def later_periods(
-    task: StudyTaskRow, now: datetime, until: datetime, tz: ZoneInfo
-) -> list[tuple[datetime, date]]:
-    """Start and last day of a recurring goal's periods after the current one that begin
-    before ``until``: each is due again in full."""
-    periods: list[tuple[datetime, date]] = []
-    if task.period is None or not task.effort_minutes:
-        return periods
-    last = current_period(task.period, now, tz)[1]
-    while (start := end_of_day(last, tz)) < until:
-        start, last = current_period(task.period, start, tz)
-        periods.append((start, last))
-    return periods
-
-
-def renew_period(session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo) -> None:
-    """A recurring goal targets its current period and counts only the work done in it."""
-    if task.period is not None:
-        start, task.target_date = current_period(task.period, now, tz)
-        task.completed_minutes = _logged(session, task.id, start)
-
-
-def remaining_minutes(task: StudyTaskRow) -> int | None:
-    if task.effort_minutes is None:
-        return None
-    return max(0, task.effort_minutes - task.completed_minutes)
-
-
-def complete_block(
-    session: Session, block: PlanItemRow, now: datetime, tz: ZoneInfo, minutes: int | None
-) -> int:
-    """A study block reported done (fully, or ``minutes`` of it): logged once per block."""
+def complete_block(session: Session, block: PlanItemRow, now: datetime, minutes: int | None) -> int:
+    """A session of a work activity reported done (fully, or ``minutes`` of it): logged once
+    per session."""
     length = int((block.end_at - block.start_at).total_seconds() // 60)
     if minutes is not None and not 0 < minutes <= length:
         raise DomainError(f"durée invalide : entre 1 et {length} min pour cette séance")
     worked = length if minutes is None else minutes
-    task = session.get(StudyTaskRow, block.task_id)
-    if task is None:
-        raise DomainError("tâche introuvable")
+    row = session.get(ActivityRow, block.activity_id)
+    if row is None:
+        raise DomainError("activité introuvable")
     block.state = "done" if worked >= length else "partial"
-    record_work(session, task, worked, now=now, tz=tz, block_id=block.id, key=f"block:{block.id}")
+    record_work(session, row, worked, now=now, block_id=block.id, key=f"block:{block.id}")
     return worked
 
 
-# --- task sessions -------------------------------------------------------------------------------
-
-
-def needs_session(task: StudyTaskRow) -> bool:
-    """Planned as activities (sessions) rather than study blocks: non-splittable work, or work
-    at a given place (each located session gets its journeys)."""
-    return task.place_id is not None or not task.splittable
-
-
-def session_lengths(remaining: int) -> list[int]:
-    """Sessions of a splittable located task: ``SESSION_MINUTES`` each, the last one at
-    least ``MIN_SESSION_MINUTES``."""
-    count = -(-remaining // SESSION_MINUTES)
-    lengths = [SESSION_MINUTES] * (count - 1) + [remaining - SESSION_MINUTES * (count - 1)]
-    if count > 1 and lengths[-1] < MIN_SESSION_MINUTES:
-        lengths[-2] -= MIN_SESSION_MINUTES - lengths[-1]
-        lengths[-1] = MIN_SESSION_MINUTES
-    return lengths
-
-
-def sync_task_session(
-    session: Session, task: StudyTaskRow, now: datetime, tz: ZoneInfo
-) -> list[ActivityRow]:
-    """Keep the session activities of a task in line with it (remaining work, place, window).
-
-    Window: from now to the local end of the deadline day (work is never planned after a
-    deadline without the user's approval); without deadline, the planning
-    horizon (no artificial deadline). A non-splittable task is one session; a splittable
-    located one is several, created for the work due within that horizon (regular
-    distribution, never everything at once)."""
-    current = list(  # the longest first, as the lengths are (each row keeps its length)
-        session.scalars(
-            select(ActivityRow)
-            .where(ActivityRow.task_id == task.id, ActivityRow.status.in_(ACTIVE_STATES))
-            .order_by(ActivityRow.duration_minutes.desc(), ActivityRow.created_at, ActivityRow.id)
-        )
-    )
-    remaining = remaining_minutes(task)
-    if task.archived or not needs_session(task) or not remaining:
-        for row in current:
-            row.status = "cancelled"
-        return []
-    start = now
-    horizon = timedelta(days=int(get_setting(session, "horizon_days")))
-    if task.target_date is not None:
-        end = end_of_day(task.target_date, tz)
-        if end <= start:
-            start = end - timedelta(minutes=remaining)  # passed: kept visible, reported
-    else:
-        end = now + horizon
-    if not task.splittable:
-        lengths = [remaining]
-    else:
-        due = remaining
-        if task.target_date is not None and end - now > horizon:
-            share = remaining * horizon / (end - now)
-            grid = GRID_MINUTES
-            due = min(remaining, max(MIN_SESSION_MINUTES, -(-int(share) // grid) * grid))
-        lengths = session_lengths(due)
-    rows: list[ActivityRow] = []
-    for index, minutes in enumerate(lengths):
-        if index < len(current):
-            row = current[index]
-        else:
-            row = ActivityRow(
-                kind="task", source="task", task_id=task.id, scheduling="flexible", status="active"
-            )
-            session.add(row)
-        row.title = task.subject
-        row.notes = task.notes
-        row.duration_minutes = minutes
-        row.earliest_start_at = min(start, end - timedelta(minutes=minutes))
-        row.latest_end_at = max(end, row.earliest_start_at + timedelta(minutes=minutes))
-        row.place_id = task.place_id
-        rows.append(row)
-    for row in current[len(lengths) :]:
-        row.status = "cancelled"
-    session.flush()
-    return rows
-
-
-def refresh_task_sessions(session: Session, now: datetime, tz: ZoneInfo) -> None:
-    """Re-derive every recurring goal period and task session window from its task (run before
-    each re-plan, so a period or window computed days ago never silently expires)."""
-    for task in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False))):
-        renew_period(session, task, now, tz)
-        if needs_session(task):
-            sync_task_session(session, task, now, tz)
+def delete_activity(session: Session, row: ActivityRow) -> None:
+    """Delete an activity (the only way): the order ranges {after: id} of the other
+    conditions that point to it go too, a condition left without range with them."""
+    ref = {"after": str(row.id)}
+    for condition in session.scalars(
+        select(ConditionRow).where(ConditionRow.ranges.contains([ref]))
+    ):
+        condition.ranges = [r for r in condition.ranges if r != ref]
+        if not condition.ranges:
+            session.delete(condition)
+    session.delete(row)
 
 
 # --- recurrence ----------------------------------------------------------------------------------
@@ -291,7 +157,10 @@ TEMPLATE_FIELDS = frozenset(
         "kind",
         "scheduling",
         "duration_minutes",
+        "session_min",
+        "session_max",
         "window_minutes",
+        "per",
         "place_id",
         "notes",
         "all_day",
@@ -305,6 +174,24 @@ TEMPLATE_FIELDS = frozenset(
 
 DAYLIGHT_FIELDS = frozenset({"kind", "scheduling", "window_minutes", "place_id", "indoor"})
 """The template fields a daylight condition depends on (``daylight``)."""
+PERIODS = {
+    "day": relativedelta(days=1),
+    "week": relativedelta(weeks=1),
+    "month": relativedelta(months=1),
+}
+"""The window of an occurrence of a recurring goal (template ``per``): its whole period."""
+RULES = {"day": "FREQ=DAILY", "week": "FREQ=WEEKLY", "month": "FREQ=MONTHLY"}
+"""The rule of a recurring goal, from the start of a period (Monday, the 1st of a month)."""
+
+
+def period_start(per: str, now: datetime, tz: ZoneInfo) -> datetime:
+    """Local start of the day, week (Monday) or month containing ``now``."""
+    today = now.astimezone(tz).date()
+    if per == "week":
+        today -= timedelta(days=today.weekday())
+    elif per == "month":
+        today = today.replace(day=1)
+    return local_midnight(today, tz)
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,6 +268,9 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.duration_minutes = duration
     row.earliest_start_at = start
     row.latest_end_at = start + timedelta(minutes=duration if row.scheduling == "fixed" else window)
+    if template.get("per") in PERIODS:  # a recurring goal: its whole period (wall clock)
+        row.latest_end_at = start + PERIODS[template["per"]]
+    row.session_min, row.session_max = template.get("session_min"), template.get("session_max")
     row.place_id = template.get("place_id")
     row.all_day = bool(template.get("all_day", False))
     row.busy = bool(template.get("busy", True))
@@ -637,7 +527,7 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
     conditions: list[tuple[int | None, list[Range]]] = []
     outdoor = row.kind == "training" and row.scheduling == "flexible" and not row.indoor
     where = None
-    if outdoor and row.status == "active":
+    if outdoor and row.status == "active" and row.latest_end_at is not None:
         place = None if row.place_id is None else session.get(PlaceRow, row.place_id)
         if place is not None:
             where = place.coordinates
@@ -646,7 +536,7 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
     if where is not None:
         observer = Observer(where.lat, where.lon)
         day = row.earliest_start_at.astimezone(tz).date()
-        while utc(local_midnight(day, tz)) < utc(row.latest_end_at):
+        while utc(local_midnight(day, tz)) < utc(row.latest_end_at or row.earliest_start_at):
             times = sun(observer, date=day, tzinfo=tz)
             light = Range(
                 from_=day.isoformat(),

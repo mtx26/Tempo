@@ -21,7 +21,7 @@ from tempo.planning.engine import (
     PlanningOutcome,
 )
 from tempo.planning.planner import plan
-from tempo.scheduler.model import PlannedBlock, StudyDemand
+from tempo.scheduler.model import Session
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.location import DeclaredStay, PhonePosition
@@ -37,10 +37,13 @@ from tests.test_engine import (
     FakeRouting,
     Timetable,
     at,
+    blocks,
     check,
     data,
     lecture,
+    placed,
     prefers,
+    study,
     trips,
 )
 
@@ -232,10 +235,10 @@ def test_a_class_is_left_at_its_end_towards_a_flexible_activity() -> None:
             trains,
         )
         check(outcome)
-        (placed,) = outcome.activities
+        (session,) = placed(outcome)
         out = journey_of(outcome, "campus", "club")
-        assert out.journey is not None and placed.start >= out.journey.arrival + BUFFER
-        found[tolerance] = (out, placed.start)
+        assert out.journey is not None and session.start >= out.journey.arrival + BUFFER
+        found[tolerance] = (out, session.start)
     early, late = found[TOLERANCE], found[timedelta(0)]
     assert early[0].journey is not None and late[0].journey is not None
     assert local(late[0].journey.departure) == "13:30" and late[0].start >= at(8, 12)
@@ -263,7 +266,7 @@ def test_a_flexible_activity_is_never_placed_by_reaching_a_class_late() -> None:
             trains,
         )
         check(outcome)
-        assert outcome.unplaced_activities == ["t"] and outcome.activities == []
+        assert outcome.unplaced_activities == ["t"] and placed(outcome) == []
 
 
 # --- a training at the residence across a change of residence ----
@@ -293,14 +296,14 @@ def test_a_residence_training_is_placed_where_the_user_is_when_it_starts() -> No
     (16:00) comes after it, or the training is held at the new residence."""
     before = _residence_training((at(11, 15), at(11, 17)))
     check(before)
-    (placed,) = before.activities
-    assert (placed.start, placed.end) == (at(11, 15), at(11, 16))  # ends when the change begins
+    (session,) = placed(before)
+    assert (session.start, session.end) == (at(11, 15), at(11, 16))  # ends when the change begins
     assert trips(before, 11) == [("home", "campus"), ("campus", "home"), ("home", "dad")]
     assert journey_of(before, "home", "dad").anchor == "switch:2026-12-11"
     after = _residence_training((at(11, 16, 30), at(11, 18)))
     check(after)
-    (placed,) = after.activities
-    assert placed.start == at(11, 16, 30)
+    (session,) = placed(after)
+    assert session.start == at(11, 16, 30)
     assert trips(after, 11) == [("home", "campus"), ("campus", "dad")]  # held at the new residence
 
 
@@ -308,7 +311,7 @@ def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> 
     """Window 15:30-16:30 with the change at 16:00: no placement (neither at the old nor at the
     new residence); the change keeps its journey, the session is reported."""
     outcome = _residence_training((at(11, 15, 30), at(11, 16, 30)))
-    assert outcome.activities == [] and outcome.unplaced_activities == ["t"]
+    assert placed(outcome) == [] and outcome.unplaced_activities == ["t"]
     assert [(i.code, i.subject) for i in outcome.issues] == [("unplaced", "Gainage")]
     assert trips(outcome, 11) == [("home", "campus"), ("home", "dad")]
     assert outcome.status is OutcomeStatus.PARTIAL
@@ -318,12 +321,12 @@ def test_a_locked_block_on_a_mandatory_journey_is_accepted_without_any_signal() 
     """Decision kept until the user asks otherwise: the only train (9:00-9:30) crosses the
     locked study block (9:10-9:40); the plan is complete, with no conflict, issue, question nor
     violation. Neither the journey nor the block moves."""
-    block = PlannedBlock("a", "maths", at(8, 9, 10), at(8, 9, 40), locked=True, ref="block:x")
+    block = Session("a", "maths", at(8, 9, 10), at(8, 9, 40), locked=True, ref="block:x")
     outcome = plan(
         data(
             commitments=[lecture(8, 10, 12)],
             fixed_blocks=[block],
-            demands=[StudyDemand("a", "maths", 30, at(10, 23, 59))],
+            demands=[study("a", "maths", 0, at(10, 23, 59))],  # all of it locked
         ),
         Timetable([at(8, 9, 0), at(8, 12, 30)]),
     )
@@ -333,7 +336,7 @@ def test_a_locked_block_on_a_mandatory_journey_is_accepted_without_any_signal() 
     (trip,) = outcome.travel
     assert trip.journey is not None and local(trip.journey.departure) == "09:00"
     assert trip.status is TravelStatus.ROUTED
-    assert outcome.result is not None and block in outcome.result.blocks
+    assert outcome.result is not None and block in blocks(outcome)
     assert Interval(trip.start, trip.end).overlaps(block.interval)
 
 
@@ -408,13 +411,16 @@ def test_unplaced_issue_names_the_session() -> None:
     assert issue.text.startswith("« Gainage » : aucun créneau libre à la résidence dans sa période")
 
 
-def test_deadline_passed_issue_names_the_task() -> None:
-    outcome = plan(data(expired_tasks={"task-x": 30}), FakeRouting())
-    (issue,) = outcome.issues
-    assert (issue.code, issue.subject) == ("deadline_passed", "task-x")
-    assert issue.text == "task task-x: deadline already passed with work left"
+def test_a_passed_deadline_is_a_missed_deadline_with_its_work_left() -> None:
+    """Work whose deadline passed with work left is a demand like any other, its window past:
+    never placed, its minutes unplanned and its deadline missed (one mechanism; the service
+    notifies the deadline)."""
+    late = ActivityRequest(
+        "task-x", "Dossier", timedelta(minutes=30), at(5, 8), at(6, 0), work=True
+    )
+    outcome = plan(data(activities=[late]), FakeRouting())
     assert outcome.unplanned_minutes == {"task-x": 30}
-    assert outcome.deadline_misses == ["task-x"]
+    assert outcome.deadline_misses == ["task-x"] and outcome.unplaced_activities == ["task-x"]
 
 
 def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -422,7 +428,7 @@ def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPa
     ``no_solution``, the issue without subject."""
     monkeypatch.setattr(cp_model.CpSolver, "solve", lambda self, *a, **k: cp_model.UNKNOWN)
     outcome = plan(
-        data(commitments=[lecture(8, 10, 12)], demands=[StudyDemand("a", "a", 60, at(8, 23, 59))]),
+        data(commitments=[lecture(8, 10, 12)], demands=[study("a", "a", 60, at(8, 23, 59))]),
         FakeRouting(),
     )
     assert outcome.status is OutcomeStatus.NO_SOLUTION and outcome.result is None
@@ -451,9 +457,7 @@ def test_a_calculation_takes_one_resolution(
     solves: list[int],
 ) -> None:
     plan(
-        data(
-            commitments=[lecture(8, 10, 12)], demands=[StudyDemand("a", "a", 120, at(10, 23, 59))]
-        ),
+        data(commitments=[lecture(8, 10, 12)], demands=[study("a", "a", 120, at(10, 23, 59))]),
         FakeRouting(),
     )
     assert len(solves) == 1

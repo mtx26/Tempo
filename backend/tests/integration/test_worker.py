@@ -50,7 +50,7 @@ from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
-from tests.integration.conftest import reset
+from tests.integration.conftest import reset, study_task
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 
@@ -490,16 +490,15 @@ def test_a_session_missed_during_an_outage_is_counted_by_the_next_plan(
     """Review of R4 (m1): a calculation stopped by an outage keeps nothing, as ``plan_now``: a
     study session over by then stays planned, without notice; the next plan finds it missed,
     notifies it once and counts it."""
-    from tempo.db.models import StudyTaskRow
 
     configure(sessions)
     with sessions() as s:
-        task = StudyTaskRow(subject="maths", effort_minutes=600)
+        task = study_task("maths", 600)
         s.add(task)
         s.flush()
         past = PlanItemRow(
-            kind="study",
-            task_id=task.id,
+            kind="session",
+            activity_id=task.id,
             start_at=NOW + timedelta(hours=1),
             end_at=NOW + timedelta(hours=2),
             state="planned",
@@ -1014,12 +1013,12 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
     """A past study session lives as long as its plan version did (VERSION_RETENTION after its
     end); the work logged on it stays, without the session."""
     from tempo.const import VERSION_RETENTION
-    from tempo.db.models import StudyTaskRow, WorkLogRow
+    from tempo.db.models import WorkLogRow
     from tempo.worker.jobs import retention_job
 
     now = datetime(2027, 6, 1, tzinfo=TZ)
     with sessions() as s:
-        task = StudyTaskRow(subject="maths", effort_minutes=600)
+        task = study_task("maths", 600)
         s.add(task)
         s.flush()
         ends = {
@@ -1028,8 +1027,8 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
         }
         rows = {
             name: PlanItemRow(
-                kind="study",
-                task_id=task.id,
+                kind="session",
+                activity_id=task.id,
                 start_at=end - timedelta(hours=1),
                 end_at=end,
                 state="done",
@@ -1038,10 +1037,10 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
         }
         s.add_all(rows.values())
         s.flush()
-        s.add(WorkLogRow(task_id=task.id, block_id=rows["old"].id, minutes=60, recorded_at=now))
+        s.add(WorkLogRow(activity_id=task.id, block_id=rows["old"].id, minutes=60, recorded_at=now))
         s.commit()
         recent = rows["recent"].id
-    assert retention_job(sessions, now)["study_blocks"] == 1
+    assert retention_job(sessions, now)["work_sessions"] == 1
     with sessions() as s:
         assert [r.id for r in s.scalars(select(PlanItemRow))] == [recent]
         (log,) = s.scalars(select(WorkLogRow))

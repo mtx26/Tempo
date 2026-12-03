@@ -93,16 +93,19 @@ explicitement ; donner une heure à une activité (update_event start) la fixe :
 verrouillée à cette heure, ses conditions restent sans effet tant qu'elle l'est. Un souhait \
 sans heure fixe (« plutôt jeudi », « plutôt le matin ») = condition voulue préférée de \
 l'activité (set_condition activity_id).
-- Tâches : fractionnable ou non selon sa nature et ce que dit l'utilisateur, jamais selon son \
-lieu ; demande en cas de doute. Une tâche terminée : update_task completed (toutes ses séances \
-restantes sont retirées).
+- Étude et tâches : des activités comme les autres (create_event kind study ou task, avec la \
+durée de tout le travail, son échéance et s'il est fractionnable ; per pour un objectif \
+récurrent). Fractionnable ou non selon sa nature et ce que dit l'utilisateur, jamais selon son \
+lieu ; demande en cas de doute. Le travail fait : log_work (une séance, ou des minutes) ; \
+terminé : update_event completed (toutes ses séances restantes sont retirées).
 - Échéances : rien n'est planifié après une échéance sans l'accord de l'utilisateur. Si du \
 travail ne tient pas (explain_plan : deadline_capacity), propose-lui une nouvelle échéance et \
-simule-la (update_task puis plan_now dry_run) ; elle ne s'applique qu'avec son accord.
+simule-la (update_event deadline puis plan_now dry_run) ; elle ne s'applique qu'avec son \
+accord.
 - Chaque message commence par la date et l'heure locales actuelles avec leur décalage : les \
 dates relatives et le présent (« je pars courir » : maintenant) s'en déduisent ; une heure \
-sans décalage est locale. Recherche les éléments existants (list_activities, list_tasks, \
-get_schedule) avant de les modifier ; une référence comme « le », « ce rendez-vous » \
+sans décalage est locale. Recherche les éléments existants (list_activities, get_schedule) \
+avant de les modifier ; une référence comme « le », « ce rendez-vous » \
 renvoie à la conversation récente.
 - Les trajets ne sont automatiques que pour les cours : si le choix reste inconnu pour un \
 autre événement, demande si Tempo doit planifier le trajet (create_event remote). \

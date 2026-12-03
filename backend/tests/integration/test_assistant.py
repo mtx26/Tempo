@@ -29,13 +29,14 @@ from tempo.application.conversation import SYSTEM, LLMUnavailableError, ToolLoop
 from tempo.application.gemini import GeminiChat
 from tempo.assistant.catalog import CATALOG, OpContext, OpError, run_operation
 from tempo.config import Settings
+from tempo.const import WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConversationTurnRow,
     NotificationRow,
     ProposalRow,
+    ReminderRow,
     SettingRow,
-    StudyTaskRow,
 )
 from tempo.db.store import active_version, replan_request
 from tests.integration.conftest import reset
@@ -378,12 +379,13 @@ def test_compound_request_previews_real_results_before_applying(session: Session
         response(say("Je regarde."), tool_use("get_context", {})),
         response(
             tool_use(
-                "create_task",
+                "create_event",
                 {
+                    "kind": "study",
                     "title": "Physique",
-                    "estimated_minutes": 900,
+                    "duration_minutes": 900,
                     "splittable": True,
-                    "target_date": "2026-12-11",
+                    "deadline": "2026-12-11",
                 },
             ),
             tool_use(
@@ -407,7 +409,7 @@ def test_compound_request_previews_real_results_before_applying(session: Session
     assert reply.text.startswith("Aperçu à confirmer")
     assert [o["name"] for o in reply.operations] == [
         "get_context",
-        "create_task",
+        "create_event",
         "create_event",
         "plan_now",
     ]
@@ -417,7 +419,7 @@ def test_compound_request_previews_real_results_before_applying(session: Session
     assert len(results) == 2 and all(r["ok"] for r in results)
     plan = tool_results(llm.requests[3])[0]
     assert plan["result"]["published"] is True
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")) is None
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Physique")) is None
     assert replan_request(session) is None
     assert reply.proposal_id is not None
     assert ctx.changed == []
@@ -425,7 +427,7 @@ def test_compound_request_previews_real_results_before_applying(session: Session
         ctx, "d'accord", []
     )
     assert decided.status == "completed" and decided.text.startswith("Confirmé"), decided.text
-    assert session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Physique")).one()
+    assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
     # the request carries the stable cached system prompt, tools and today's date
     first = llm.requests[0]
     assert first["config"].system_instruction == SYSTEM
@@ -437,7 +439,7 @@ def test_compound_request_previews_real_results_before_applying(session: Session
         assert later["config"].system_instruction == first["config"].system_instruction
         assert later["config"].tools == first["config"].tools
     assert "2026" in first["contents"][-1].parts[0].text
-    assert ctx.changed == ["create_task", "create_event", "decide_proposal"]
+    assert ctx.changed == ["create_event", "create_event", "decide_proposal"]
 
 
 def test_failed_operation_is_reported_to_the_model_and_rolled_back(
@@ -495,9 +497,12 @@ def test_a_request_holds_every_change_the_user_asks_for(session: Session) -> Non
     """No artificial cap on the steps of a request (formerly five): six changes, one preview."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
-    tasks = [{"title": f"Tâche {n}", "estimated_minutes": 30, "splittable": True} for n in range(6)]
+    tasks = [
+        {"kind": "study", "title": f"Tâche {n}", "duration_minutes": 30, "splittable": True}
+        for n in range(6)
+    ]
     llm = ScriptedModels(
-        response(*(tool_use("create_task", task) for task in tasks)), response(say("Prêt."))
+        response(*(tool_use("create_event", task) for task in tasks)), response(say("Prêt."))
     )
     reply = assistant(llm).reply(ctx, "ajoute ces six tâches", [])
     assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
@@ -537,11 +542,11 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
     }
     llm = ScriptedModels(
         response(tool_use("create_event", event)),
-        response(tool_use("update_task", {"task_id": "faux", "estimated_minutes": 60})),
+        response(tool_use("update_event", {"activity_id": "faux", "duration_minutes": 60})),
         response(say("C'est fait.")),
     )
     reply = assistant(llm).reply(ctx, "ajoute le dentiste et passe la tâche à une heure", [])
-    assert reply.status == "interrupted" and "update_task" in reply.text, reply.text
+    assert reply.status == "interrupted" and "update_event" in reply.text, reply.text
     assert "invalide" in reply.text and "Aucune modification appliquée" in reply.text
     assert "Fait :" not in reply.text and "C'est fait" not in reply.text
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Dentiste")) is None
@@ -553,20 +558,20 @@ def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: S
     addition is previewed with the plan's diff, not applied; « oui » applies it."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
-    task = {"title": "Chimie", "estimated_minutes": 120, "splittable": True}
+    task = {"kind": "study", "title": "Chimie", "duration_minutes": 120, "splittable": True}
     llm = ScriptedModels(
-        response(tool_use("create_task", task)),
+        response(tool_use("create_event", task)),
         response(tool_use("plan_now", {"dry_run": True})),
         response(say("Voici la simulation.")),
     )
     reply = assistant(llm).reply(ctx, "et si j'ajoutais 2 h de chimie ?", [])
     assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
-    assert reply.text.startswith("Aperçu à confirmer. Ajout de la tâche « Chimie » (120 min).")
+    assert reply.text.startswith("Aperçu à confirmer. Ajout de l'activité « Chimie » (120 min).")
     assert "Aucun autre changement du planning" not in reply.text  # the plan's diff is told
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Chimie")) is None
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Chimie")) is None
     applied = assistant(ScriptedModels(*decision_turn(reply.proposal_id))).reply(ctx, "oui", [])
     assert applied.status == "completed", applied.text
-    assert session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Chimie")).one()
+    assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Chimie")).one()
 
 
 def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:
@@ -592,7 +597,7 @@ def test_conversation_route_keeps_context_and_reports_outages(
         seed(s)
         s.commit()
     llm = ScriptedModels(
-        response(tool_use("list_tasks", {})),
+        response(tool_use("list_activities", {})),
         response(say("Vous avez une tâche : maths.")),
         response(say("Elle compte 300 minutes.")),
         outage(),
@@ -643,16 +648,16 @@ def test_operations_api_catalogue_and_idempotency(
         names = {op["name"] for op in catalogue}
         assert {"create_event", "log_work", "search_journey"} <= names
         assert "decide_proposal" not in names  # the user decides, in conversation only
-        body = {"title": "Rapport", "kind": "personal", "estimated_minutes": 60, "splittable": True}
+        body = {"title": "Rapport", "kind": "task", "duration_minutes": 60, "splittable": True}
         headers = {**AUTH, "Idempotency-Key": "abc-1"}
-        one = api.post("/v1/operations/create_task", headers=headers, json=body)
-        two = api.post("/v1/operations/create_task", headers=headers, json=body)
+        one = api.post("/v1/operations/create_event", headers=headers, json=body)
+        two = api.post("/v1/operations/create_event", headers=headers, json=body)
         assert one.status_code == 200 and one.json() == two.json()
         conflict = api.post(
-            "/v1/operations/create_task", headers=headers, json={**body, "title": "Autre"}
+            "/v1/operations/create_event", headers=headers, json={**body, "title": "Autre"}
         )
         assert conflict.status_code == 409
-        bad = api.post("/v1/operations/create_task", headers=AUTH, json={"title": ""})
+        bad = api.post("/v1/operations/create_event", headers=AUTH, json={"title": ""})
         assert bad.status_code == 422
         unknown = api.post("/v1/operations/nope", headers=AUTH, json={})
         assert unknown.status_code == 404
@@ -660,9 +665,7 @@ def test_operations_api_catalogue_and_idempotency(
         refused = api.post("/v1/operations/decide_proposal", headers=AUTH, json=decision)
         assert (refused.status_code, refused.json()) == (404, unknown.json())
     with sessions() as s:
-        assert (
-            len(list(s.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Rapport")))) == 1
-        )
+        assert len(list(s.scalars(select(ActivityRow).where(ActivityRow.title == "Rapport")))) == 1
     _ = datetime.now(UTC)
 
 
@@ -702,14 +705,16 @@ def test_llm_outage_after_a_change_rolls_back_the_turn(session: Session) -> None
     """An interrupted Gemini turn leaves no business change or replan request."""
     seed(session)
     llm = ScriptedModels(
-        response(tool_use("create_task", {"title": "Économie", "estimated_minutes": 60})),
+        response(
+            tool_use("create_event", {"kind": "study", "title": "Économie", "duration_minutes": 60})
+        ),
         outage(),
     )
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
     with pytest.raises(LLMUnavailableError):
         assistant(llm).reply(ctx, "ajoute 1 h d'économie", [])
     assert ctx.changed == []
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Économie")) is None
 
 
 @pytest.mark.parametrize(
@@ -735,7 +740,9 @@ def test_vertex_token_refresh_failure_is_reported_without_writes(
         seed(s)
         s.commit()
     llm = ScriptedModels(
-        response(tool_use("create_task", {"title": "Économie", "estimated_minutes": 60})),
+        response(
+            tool_use("create_event", {"kind": "study", "title": "Économie", "duration_minutes": 60})
+        ),
         error,
     )
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
@@ -747,7 +754,7 @@ def test_vertex_token_refresh_failure_is_reported_without_writes(
     assert body["error"] == "llm_unavailable" and body["changed"] is False
     assert reason in body["reply"] and "Rien n'a été modifié" in body["reply"]
     with sessions() as s:
-        assert s.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
+        assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Économie")) is None
         assert list(s.scalars(select(ConversationTurnRow))) == []
         assert replan_request(s) is None
 
@@ -774,7 +781,10 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
     ticks = iter([0.0, 0.0, 58.0, 58.0])
     llm = ScriptedModels(
         response(
-            tool_use("create_task", {"title": "Bio", "estimated_minutes": 30, "splittable": True})
+            tool_use(
+                "create_event",
+                {"kind": "study", "title": "Bio", "duration_minutes": 30, "splittable": True},
+            )
         ),
         response(say("jamais atteint")),
     )
@@ -783,7 +793,7 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
     reply = agent.reply(ctx, "ajoute bio", [])
     assert "manque de temps" in reply.text and "Aucune modification" in reply.text
     assert ctx.changed == [] and replan_request(session) is None
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Bio")) is None
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Bio")) is None
     assert len(llm.requests) == 1
     assert llm.requests[0]["config"].http_options.timeout == 60_000
 
@@ -792,18 +802,25 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
 def test_interrupted_compound_turn_never_commits_a_prefix(session: Session, failure: str) -> None:
     seed(session)
     first = response(
-        tool_use("create_task", {"title": "Lot A", "estimated_minutes": 45, "splittable": True})
+        tool_use(
+            "create_event",
+            {"kind": "study", "title": "Lot A", "duration_minutes": 45, "splittable": True},
+        )
     )
     following = {
         "repeated": [first],
-        "truncated": [response(tool_use("create_task", {"title": "Lot B"}), finish="MAX_TOKENS")],
+        "truncated": [
+            response(
+                tool_use("create_event", {"kind": "study", "title": "Lot B"}), finish="MAX_TOKENS"
+            )
+        ],
     }
     ctx = OpContext(
         session=session, now=NOW, tz=TZ, actor="assistant", routing=FakeRouting(), user_id="a"
     )
     result = assistant(ScriptedModels(first, *following[failure])).reply(ctx, "modifie le lot", [])
     assert "Aucune modification" in result.text
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Lot A")) is None
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Lot A")) is None
     assert ctx.changed == [] and replan_request(session) is None
     assert result.status == "interrupted" and result.draft_id is not None
     resumed = assistant(
@@ -823,12 +840,22 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         seed(session)
     changes: list[dict[str, Any]] = [
         {
-            "name": "create_task",
-            "arguments": {"title": "Lot approuvé", "estimated_minutes": 60, "splittable": True},
+            "name": "create_event",
+            "arguments": {
+                "kind": "study",
+                "title": "Lot approuvé",
+                "duration_minutes": 60,
+                "splittable": True,
+            },
         },
         {
-            "name": "create_task",
-            "arguments": {"title": "Lot complément", "estimated_minutes": 30, "splittable": True},
+            "name": "create_event",
+            "arguments": {
+                "kind": "study",
+                "title": "Lot complément",
+                "duration_minutes": 30,
+                "splittable": True,
+            },
         },
     ]
     script = ScriptedModels(
@@ -853,7 +880,7 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
             steps = row.details["plan_changes"]
             assert [{"name": s["name"], "arguments": s["arguments"]} for s in steps] == changes
             assert (
-                session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Lot approuvé"))
+                session.scalar(select(ActivityRow).where(ActivityRow.title == "Lot approuvé"))
                 is None
             )
             assert replan_request(session) is None
@@ -873,9 +900,14 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         if decision == "stale":
             assert (
                 api.post(
-                    "/v1/operations/create_task",
+                    "/v1/operations/create_event",
                     headers=AUTH,
-                    json={"title": "Autre tâche", "estimated_minutes": 60, "splittable": True},
+                    json={
+                        "kind": "study",
+                        "title": "Autre tâche",
+                        "duration_minutes": 60,
+                        "splittable": True,
+                    },
                 ).status_code
                 == 200
             )
@@ -896,7 +928,7 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         assert first.json()["changed"] == (decision in {"approved", "rejected"})
     with sessions() as session:
         tasks = list(
-            session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Lot approuvé"))
+            session.scalars(select(ActivityRow).where(ActivityRow.title == "Lot approuvé"))
         )
         assert len(tasks) == int(decision == "approved")
         row = session.get(ProposalRow, uuid.UUID(proposal_id))
@@ -913,8 +945,6 @@ TRANSACTIONAL = {
     "set_lock",
     "report_activity",
     "confirm_activity",
-    "create_task",
-    "update_task",
     "log_work",
     "upsert_place",
     "delete_place",
@@ -950,8 +980,8 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
     seed(session)
     changes = [
         {
-            "name": "create_task",
-            "arguments": {"title": "Préfixe", "estimated_minutes": 60, "splittable": True},
+            "name": "create_reminder",
+            "arguments": {"message": "Préfixe", "at": "2026-12-10T08:00"},
         },
         {
             "name": "create_event",
@@ -1006,7 +1036,7 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
     outcome = assistant(ScriptedModels(*decision_turn(proposal))).reply(ctx, "oui", [])
     assert outcome.status == "interrupted" and "étape 2" in outcome.text
     assert outcome.text.count("Impossible") == 1, outcome.text
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Préfixe")) is None
+    assert session.scalar(select(ReminderRow).where(ReminderRow.message == "Préfixe")) is None
     row = session.get(ProposalRow, uuid.UUID(proposal))
     assert row is not None and row.status == "pending"
     assert ctx.changed == [] and replan_request(session) is None
@@ -1015,8 +1045,8 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
 def test_idempotent_retry_after_a_failure_before_commit(
     sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    payload = {"title": "Unique", "estimated_minutes": 60, "splittable": True}
-    cycle = [response(tool_use("create_task", payload)), response(say("Tâche enregistrée."))]
+    payload = {"kind": "study", "title": "Unique", "duration_minutes": 60, "splittable": True}
+    cycle = [response(tool_use("create_event", payload)), response(say("Tâche enregistrée."))]
     script = ScriptedModels(*cycle, *cycle)
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
     app.state.assistant = assistant(script)
@@ -1036,14 +1066,26 @@ def test_idempotent_retry_after_a_failure_before_commit(
     with TestClient(app, raise_server_exceptions=False) as api:
         assert api.post("/v1/conversation", headers=headers, json=body).status_code == 500
         with sessions() as session:
-            assert session.scalar(select(StudyTaskRow)) is None
+            assert (
+                session.scalar(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
+                is None
+            )
             assert replan_request(session) is None
         successful = api.post("/v1/conversation", headers=headers, json=body)
         replay = api.post("/v1/conversation", headers=headers, json=body)
         assert successful.status_code == replay.status_code == 200
         assert successful.json() == replay.json() and successful.json()["changed"]
     with sessions() as session:
-        assert len(list(session.scalars(select(StudyTaskRow)))) == 1
+        assert (
+            len(
+                list(
+                    session.scalars(
+                        select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))
+                    )
+                )
+            )
+            == 1
+        )
 
 
 def test_expired_idempotency_record_can_be_reused_before_the_worker_purge(
@@ -1129,7 +1171,7 @@ def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
         user_id="u",
         conversation_id="c",
     )
-    first = {"title": "Projet A", "estimated_minutes": 60, "splittable": True}
+    first = {"kind": "study", "title": "Projet A", "duration_minutes": 60, "splittable": True}
     second = {
         "title": "Projet B",
         "scheduling": "fixed",
@@ -1143,7 +1185,7 @@ def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
             tool_use(
                 "clarify_request",
                 {
-                    "changes": [{"name": "create_task", "arguments": first}],
+                    "changes": [{"name": "create_event", "arguments": first}],
                     "question": "Quelle échéance ?",
                 },
             )
@@ -1243,7 +1285,7 @@ def test_only_owner_and_thread_can_resume_or_cancel(
 def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session) -> None:
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
-    work = {"title": "Projet", "estimated_minutes": 60, "splittable": False}
+    work = {"kind": "study", "title": "Projet", "duration_minutes": 60, "splittable": False}
     event = {
         "title": "Rendez-vous",
         "scheduling": "fixed",
@@ -1252,7 +1294,7 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
         "duration_minutes": 30,
     }
     script = ScriptedModels(
-        response(tool_use("create_task", work), tool_use("create_event", event)),
+        response(tool_use("create_event", work), tool_use("create_event", event)),
         response(
             tool_use("clarify_request", {"question": "Le titre du projet est-il définitif ?"})
         ),
@@ -1268,7 +1310,7 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
             "question": "Combien de temps pour le projet ?",
         },
         {
-            "edits": [{"step": 1, "arguments": {"estimated_minutes": 120}}],
+            "edits": [{"step": 1, "arguments": {"duration_minutes": 120}}],
             "question": "Gardez-vous le rendez-vous à 21 h ?",
         },
         {},
@@ -1286,7 +1328,7 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
             assert answer.proposal_id == draft_id and answer.status == "pending_confirmation"
         assert ctx.changed == [] and replan_request(session) is None
     assert [step["arguments"] for step in row.details["plan_changes"]] == [
-        {**work, "title": "Projet physique", "estimated_minutes": 120},
+        {**work, "title": "Projet physique", "duration_minutes": 120},
         event,
     ]
 
@@ -1296,7 +1338,12 @@ def test_independent_request_and_idempotent_clarification(
 ) -> None:
     with sessions.begin() as session:
         seed(session)
-    work = {"title": "Projet en attente", "estimated_minutes": 60, "splittable": True}
+    work = {
+        "kind": "study",
+        "title": "Projet en attente",
+        "duration_minutes": 60,
+        "splittable": True,
+    }
     other = {
         "title": "Projet indépendant",
         "scheduling": "fixed",
@@ -1310,7 +1357,7 @@ def test_independent_request_and_idempotent_clarification(
             tool_use(
                 "clarify_request",
                 {
-                    "changes": [{"name": "create_task", "arguments": work}],
+                    "changes": [{"name": "create_event", "arguments": work}],
                     "question": "Quelle échéance ?",
                 },
             )
@@ -1365,10 +1412,11 @@ def test_text_question_does_not_suspend_prepared_operation(session: Session) -> 
     script = ScriptedModels(
         response(
             tool_use(
-                "create_task",
+                "create_event",
                 {
+                    "kind": "study",
                     "title": "Projet",
-                    "estimated_minutes": 60,
+                    "duration_minutes": 60,
                     "splittable": True,
                 },
             )
@@ -1377,7 +1425,7 @@ def test_text_question_does_not_suspend_prepared_operation(session: Session) -> 
     )
     answer = assistant(script).reply(ctx, "Ajoute le projet", [])
     assert answer.status == "completed" and answer.draft_id is None
-    assert ctx.changed == ["create_task", "plan_now"]
+    assert ctx.changed == ["create_event", "plan_now"]
 
 
 def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> None:
@@ -1385,15 +1433,15 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
     the preview and the approval recreate the entity under it."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
-    project = {"title": "Projet", "estimated_minutes": 60, "splittable": True}
+    project = {"kind": "study", "title": "Projet", "duration_minutes": 60, "splittable": True}
     script = ScriptedModels(
-        response(tool_use("create_task", project)),
+        response(tool_use("create_event", project)),
         response(tool_use("clarify_request", {"question": "Quelle durée finale ?"})),
     )
     first = assistant(script).reply(ctx, "Prépare le projet", [])
     assert first.draft_id is not None
     (created,) = tool_results(script.requests[1])
-    task_id = created["result"]["task"]["id"]
+    task_id = created["result"]["activity"]["id"]
     resumed = assistant(
         ScriptedModels(
             response(
@@ -1403,8 +1451,8 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
                         "draft_id": first.draft_id,
                         "changes": [
                             {
-                                "name": "update_task",
-                                "arguments": {"task_id": task_id, "estimated_minutes": 120},
+                                "name": "update_event",
+                                "arguments": {"activity_id": task_id, "duration_minutes": 120},
                             }
                         ],
                     },
@@ -1415,5 +1463,5 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
     assert resumed.proposal_id == first.draft_id, resumed.text
     approval = assistant(ScriptedModels(*decision_turn(first.draft_id))).reply(ctx, "parfait", [])
     assert approval.status == "completed", approval
-    task = session.scalars(select(StudyTaskRow).where(StudyTaskRow.subject == "Projet")).one()
-    assert task.effort_minutes == 120 and str(task.id) == task_id
+    task = session.scalars(select(ActivityRow).where(ActivityRow.title == "Projet")).one()
+    assert task.duration_minutes == 120 and str(task.id) == task_id

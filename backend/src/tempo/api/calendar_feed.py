@@ -1,9 +1,10 @@
 """Read-only iCalendar feed of the published plan, for a phone calendar subscription.
 
 ``GET /calendar/<token>.ics`` lists what Home Assistant's calendar shows (``schedule_items``)
-except classes (the phone already subscribes to the university calendar): study blocks,
-activities, trainings, races and journeys, from 14 days ago to 60 days ahead. Nothing can be
-changed through it (the conversation stays the only business interface).
+except classes (the phone already subscribes to the university calendar): the sessions of
+the activities (study, tasks, trainings, outings), the fixed activities and journeys, from 14
+days ago to 60 days ahead. Nothing can be changed through it (the conversation stays the only
+business interface).
 Calendar apps cannot send an Authorization header, so the URL carries a dedicated secret
 (``calendar_token``), compared in constant time; a wrong token gets 404 (the feed's existence
 is not revealed).

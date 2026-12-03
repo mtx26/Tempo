@@ -21,7 +21,6 @@ from tempo.db.models import (
     PlaceRow,
     PlanItemRow,
     ProposalRow,
-    StudyTaskRow,
 )
 from tempo.db.store import (
     notify,
@@ -30,7 +29,7 @@ from tempo.db.store import (
     set_setting,
 )
 from tempo.domain.models import EventStatus
-from tempo.domain.ops import remaining_minutes
+from tempo.domain.ops import remaining
 from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
@@ -52,7 +51,7 @@ def ok(session: Session, name: str, now: datetime = NOW, **args: Any) -> dict[st
 
 
 def blocks(session: Session, **where: Any) -> list[PlanItemRow]:
-    query = select(PlanItemRow).where(PlanItemRow.kind == "study")
+    query = select(PlanItemRow).where(PlanItemRow.kind == "session")
     for key, value in where.items():
         query = query.where(getattr(PlanItemRow, key) == value)
     return list(session.scalars(query))
@@ -92,12 +91,14 @@ def test_completed_task_removes_every_remaining_session_including_locked(session
     """C16: completed -> remaining sessions (locked ones too) removed, never 'missed'."""
     task = seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    planned = sorted(blocks(session, task_id=task.id, state="planned"), key=lambda b: b.start_at)
+    planned = sorted(
+        blocks(session, activity_id=task.id, state="planned"), key=lambda b: b.start_at
+    )
     ok(session, "log_work", block_id=str(planned[0].id))  # history to keep
     ok(session, "set_lock", target_id=f"block:{planned[-1].id}", locked=True)
-    result = ok(session, "update_task", task_id=str(task.id), completed=True)
+    result = ok(session, "update_event", activity_id=str(task.id), completed=True)
     assert result["cancelled_sessions"] == len(planned) - 1
-    states = {b.id: b.state for b in blocks(session, task_id=task.id)}
+    states = {b.id: b.state for b in blocks(session, activity_id=task.id)}
     assert states[planned[0].id] == "done"
     assert all(state in ("done", "cancelled") for state in states.values())
     later = planned[-1].end_at + timedelta(hours=1)
@@ -422,10 +423,12 @@ def test_study_needs_no_availability_and_reports_its_capacity(session: Session) 
     a study may have no subject."""
     seed(session)
     session.execute(delete(ConditionRow).where(ConditionRow.category == "study"))
-    task = ok(session, "create_task", estimated_minutes=180, splittable=True)["task"]
+    task = ok(session, "create_event", kind="study", duration_minutes=180, splittable=True)[
+        "activity"
+    ]
     assert task["title"] == "Étude"
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    planned = blocks(session, task_id=uuid.UUID(task["id"]), state="planned")
+    planned = blocks(session, activity_id=uuid.UUID(task["id"]), state="planned")
     assert sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in planned) == 180
     assert all(6 <= b.start_at.astimezone(TZ).hour < 22 for b in planned)
     capacity = version.summary["study_capacity"]
@@ -443,22 +446,41 @@ def test_weekly_goal_is_spread_over_each_week_and_renewed(session: Session) -> N
     following week becomes current."""
     seed(session)
     set_setting(session, "horizon_days", 14)  # two weeks ahead: future weeks are planned too
-    goal = ok(
-        session, "create_task", title="Lecture", estimated_minutes=240, per="week", splittable=True
-    )["task"]
-    assert (goal["per"], goal["target_date"]) == ("week", "2026-12-13")
+    made = ok(
+        session,
+        "create_event",
+        kind="study",
+        title="Lecture",
+        duration_minutes=240,
+        per="week",
+        splittable=True,
+    )
+    goal = made["activity"]  # the occurrence of this week
+    window = (
+        datetime.fromisoformat(goal["window_start"]),
+        datetime.fromisoformat(goal["window_end"]),
+    )
+    assert window == (at(7, 0), at(14, 0))
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    planned = blocks(session, task_id=uuid.UUID(goal["id"]), state="planned")
+    weeks = {
+        a.earliest_start_at.astimezone(TZ).day: a
+        for a in session.scalars(
+            select(ActivityRow).where(ActivityRow.series_id == uuid.UUID(made["series_id"]))
+        )
+    }
+    planned = [s for a in weeks.values() for s in a.sessions if s.state == "planned"]
     for first, last in ((7, 13), (14, 20)):
         week = [b for b in planned if first <= b.start_at.astimezone(TZ).day <= last]
         minutes = sum((b.end_at - b.start_at) // timedelta(minutes=1) for b in week)
         assert minutes == 240, (first, minutes)  # never beyond the goal (on the grid)
         assert len({b.start_at.astimezone(TZ).date() for b in week}) > 1  # spread over the week
-    ok(session, "log_work", now=at(8, 20), task_id=goal["id"], minutes=240)
-    task = session.get(StudyTaskRow, uuid.UUID(goal["id"]))
-    assert task is not None and not task.archived and remaining_minutes(task) == 0
+    ok(session, "log_work", now=at(8, 20), activity_id=goal["id"], minutes=240)
+    current, following = weeks[7], weeks[14]
+    assert (current.status, remaining(session, current)) == ("done", 0)
+    assert (following.status, remaining(session, following)) == ("active", 240)
     replan(session, FakeRouting(), at(14, 6), TZ, reason="t")
-    assert (task.target_date, remaining_minutes(task)) == (date(2026, 12, 20), 240)
+    left = following.sessions
+    assert sum((s.end_at - s.start_at) // timedelta(minutes=1) for s in left) == 240
 
 
 def test_a_missing_journey_states_its_real_cause(session: Session) -> None:
@@ -619,12 +641,13 @@ def test_a_deadline_problem_is_notified_once_closed_when_solved_and_reopened(
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Mémoire",
-        estimated_minutes=3000,
+        duration_minutes=3000,
         splittable=True,
-        target_date="2026-12-08",
-    )["task"]
+        deadline="2026-12-08",
+    )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     # Today's sessions may move: each re-plan below is valid and published.
     later: dict[str, Any] = {"reason": "t"}
@@ -638,10 +661,10 @@ def test_a_deadline_problem_is_notified_once_closed_when_solved_and_reopened(
     assert [(n.dedupe_key, n.resolved_at) for n in deadlines()] == [
         (f"deadline:{task['id']}", None)
     ]
-    ok(session, "update_task", now=at(8, 6), task_id=task["id"], estimated_minutes=60)
+    ok(session, "update_event", now=at(8, 6), activity_id=task["id"], duration_minutes=60)
     replan(session, FakeRouting(), at(8, 6), TZ, **later)
     assert deadlines()[0].resolved_at is not None
-    ok(session, "update_task", now=at(8, 7), task_id=task["id"], estimated_minutes=3000)
+    ok(session, "update_event", now=at(8, 7), activity_id=task["id"], duration_minutes=3000)
     replan(session, FakeRouting(), at(8, 7), TZ, **later)
     (again,) = deadlines()
     assert again.resolved_at is None and again.acknowledged_at is None
@@ -687,25 +710,30 @@ def test_located_splittable_task_gets_several_sessions(session: Session) -> None
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Révisions bibliothèque",
-        estimated_minutes=240,
+        duration_minutes=240,
         splittable=True,
         place_id="campus",
-        target_date="2026-12-11",
-    )["task"]
-    sessions = list(
-        session.scalars(select(ActivityRow).where(ActivityRow.task_id == uuid.UUID(task["id"])))
-    )
-    assert sorted(s.duration_minutes or 0 for s in sessions) == [60, 90, 90]
+        deadline="2026-12-11",
+    )["activity"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert version.summary["status"] == "complete", version.summary["issues"]
-    for row in sessions:
-        assert row.start_at is not None
+    row = session.get(ActivityRow, uuid.UUID(task["id"]))
+    assert row is not None
+    lengths = sorted((s.end_at - s.start_at) // timedelta(minutes=1) for s in row.sessions)
+    assert lengths == [60, 90, 90]  # cut by ``split``, the longest first
+    anchors = set(session.scalars(select(PlanItemRow.anchor).where(PlanItemRow.kind == "travel")))
+    ref = f"to:activity:{task['id']}"
+    reached = {a for a in anchors if a and a.startswith(ref)}  # a session with its journeys
+    assert reached and reached <= {ref, f"{ref}/1", f"{ref}/2"}
     # Splitting is always a decision (nature, intent), never a duration threshold.
     for minutes in (45, 180):
         refused = run_operation(
-            ctx(session), "create_task", {"title": "Rapport", "estimated_minutes": minutes}
+            ctx(session),
+            "create_event",
+            {"kind": "study", "title": "Rapport", "duration_minutes": minutes},
         )
         assert "splittable" in refused["error"]
 
@@ -744,7 +772,7 @@ def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_
                 conn.execute(text("SELECT key, value->'value' FROM app_setting")).all()
             )
         assert rows["residence_alternation"]["switch_at"] is None
-        assert rows["study_preferences"] == {"break_minutes": 10}  # 0008, then 0020
+        assert rows["session_preferences"] == {"break_minutes": 10}  # 0008, 0020, then 0027
         engine.dispose()
     finally:
         with admin.connect() as conn:
@@ -792,11 +820,12 @@ def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -
     target = date(2026, 12, 27)
     ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Mémoire",
-        estimated_minutes=1800,
+        duration_minutes=1800,
         splittable=True,
-        target_date=target.isoformat(),
+        deadline=target.isoformat(),
     )
     calm = replan(session, FakeRouting(), NOW, TZ, reason="t").summary["spread"]
     for day in range(14, 28):  # all the time the conditions allow

@@ -34,14 +34,13 @@ from tempo.db.models import (
     PhonePositionRow,
     PlaceRow,
     ProposalRow,
-    StudyTaskRow,
 )
 from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import reset, study_hours
+from tests.integration.conftest import reset, study_hours, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
@@ -314,11 +313,12 @@ def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> 
     seed(session)
     ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Mémoire",
-        estimated_minutes=9000,  # more than the 7 free days of 06:00-22:00 before the busy ones
+        duration_minutes=9000,  # more than the 7 free days of 06:00-22:00 before the busy ones
         splittable=True,
-        target_date="2026-12-27",
+        deadline="2026-12-27",
     )
     for day in range(14, 28):  # a full timetable after the horizon (all but the night)
         session.add(
@@ -384,9 +384,7 @@ def test_class_and_sessions_keep_their_local_time_on_a_clock_change_day(
                 ranges=[{"days": [day.weekday()], "start": "14:00", "end": "15:00"}],
             )
         )
-        s.add(
-            StudyTaskRow(subject="maths", effort_minutes=300, target_date=day + timedelta(days=3))
-        )
+        s.add(study_task("maths", 300, day + timedelta(days=3)))
         study_hours(s)
         s.commit()
     assert ics_sync(sessions, feed_ics, now, TZ)["added"] == 1

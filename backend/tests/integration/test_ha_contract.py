@@ -119,19 +119,20 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             soon = (datetime.now(UTC) + timedelta(days=3)).date().isoformat()
             task = (
                 await op(
-                    "create_task",
+                    "create_event",
                     {
+                        "kind": "study",
                         "title": "maths",
-                        "estimated_minutes": 120,
+                        "duration_minutes": 120,
                         "splittable": True,
-                        "target_date": soon,
+                        "deadline": soon,
                     },
                 )
-            )["result"]["task"]
-            await op("log_work", {"task_id": task["id"], "minutes": 30})
-            tasks = await client.tasks()
+            )["result"]["activity"]
+            await op("log_work", {"activity_id": task["id"], "minutes": 30})
+            tasks = await client.tasks()  # the open study and tasks
             assert [t["id"] for t in tasks] == [task["id"]]
-            assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["target_date"] == soon
+            assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["window_end"] is not None
             # 14:00 in two days, whatever the time the test runs: the evening at home declared
             # below then begins the same day, after the concert.
             brussels = ZoneInfo("Europe/Brussels")
@@ -200,7 +201,7 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             with pytest.raises(api_module.TempoNotFoundError):
                 await op("no_such_operation", {})
             with pytest.raises(api_module.TempoApiError):
-                await op("create_task", {"title": ""})
+                await op("create_event", {"kind": "study", "title": ""})
             with pytest.raises(api_module.TempoApiError):
                 await op("delete_place", {"place_id": "home"})  # still the home place
             with pytest.raises(api_module.TempoApiError, match="Concert"):

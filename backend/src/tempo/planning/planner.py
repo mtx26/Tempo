@@ -58,12 +58,11 @@ from tempo.planning.engine import (
     _base,
     _conclude,
     _current,
+    _demand,
     _events,
-    _flexible,
     _late,
     _leaves_from,
     _origin,
-    _study_windows,
     _unknown_places,
     activity_event,
     find_conflicts,
@@ -75,8 +74,10 @@ from tempo.planning.profiles import day_query
 from tempo.scheduler.model import (
     Chain,
     Passage,
+    Piece,
     PlanningProblem,
     PlanStatus,
+    pieces,
 )
 from tempo.scheduler.solver import solve
 from tempo.timeutil import Interval, end_of_day, utc
@@ -807,21 +808,22 @@ class _Node:
 
 class _Network:
     """The open circuit of one calculation (``scheduler.model.TravelNetwork``): every journey
-    is a block of ``_Legs``."""
+    is a block of ``_Legs``. Its activities are the sessions placed at enumerated starts
+    (``scheduler.model.pieces``), each with the request of its activity."""
 
     def __init__(
         self,
         data: PlanningInput,
         legs: _Legs,
         nodes: list[_Node],
-        requests: list[ActivityRequest],
+        items: list[tuple[ActivityRequest, Piece]],
         ways: list[Passage],
         avoid: list[Interval],
     ) -> None:
         self.data = data
         self.legs = legs
         self.fixed_nodes = nodes
-        self.requests = requests
+        self.items = items
         self.ways = ways
         self._avoid = avoid
         self._segments: dict[datetime, int] = {}
@@ -841,8 +843,7 @@ class _Network:
         return self._avoid
 
     def located(self, activity: int) -> bool:
-        request = self.requests[activity]
-        return request.place is not None or request.at_home
+        return self.items[activity][0].located
 
     def fixed(self, gap: int) -> Passage:
         return self.ways[gap]
@@ -850,7 +851,8 @@ class _Network:
     def _event(self, activity: int, start: datetime) -> LocatedEvent | None:
         key = (activity, start)
         if key not in self._events:
-            self._events[key] = activity_event(self.data, self.requests[activity], start)
+            request, piece = self.items[activity]
+            self._events[key] = activity_event(self.data, request, piece.ref, start, piece.duration)
         return self._events[key]
 
     def _reach(
@@ -939,10 +941,11 @@ class _Network:
         return None if into is None else Passage.of(before + into)
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
-        origin = _activity_place(self.data, self.requests[before], start)
+        request, piece = self.items[before]
+        origin = _activity_place(self.data, request, start)
         if origin is None:
             return None
-        ref = f"activity:{self.requests[before].activity_id}"
+        ref = piece.ref
         own = self.data.trips.scope((ref,))  # its own trip conditions: its way only
         key = (origin.id, after, start, own)
         if key not in self._links:  # else the same way from every activity at that place
@@ -983,8 +986,8 @@ class _Network:
 
     def _chain(self, activity: int, start: datetime) -> Chain | None:
         data, tz = self.data, self.data.timezone
-        request = self.requests[activity]
-        end = start + request.duration
+        request, piece = self.items[activity]
+        end = start + piece.duration
         base, after = _base(data, start), _base(data, end)
         if base is None or after is None:
             return None
@@ -1037,13 +1040,15 @@ def _gap_ways(nodes: list[_Node], outings: Outings) -> list[Passage]:
 
 @dataclass(slots=True)
 class _Circuit:
-    """The fixed chain of one calculation and its circuit."""
+    """The fixed chain of one calculation, the frame of its circuit."""
 
     items: list[Commitment]
     outings: Outings
     """Its journeys, and where it starts again (``Outings.starts``, the nodes
     ``_Node.stay``)."""
-    network: _Network
+    nodes: list[_Node]
+    ways: list[Passage]
+    avoid: list[Interval]
 
     def fixed(self, block: TravelBlock) -> bool:
         """Whether ``block`` is a journey of the circuit's gaps, not a change of base outside
@@ -1063,10 +1068,14 @@ class _Circuit:
         ]
         return [Interval(c.start, c.end) for c in self.items] + self.outings.uncertain + changes
 
+    def network(
+        self, data: PlanningInput, legs: _Legs, items: list[tuple[ActivityRequest, Piece]]
+    ) -> _Network:
+        """The circuit through these fixed nodes of the sessions ``items``."""
+        return _Network(data, legs, self.nodes, items, self.ways, self.avoid)
 
-def _circuit(
-    data: PlanningInput, legs: _Legs, items: list[Commitment], requests: list[ActivityRequest]
-) -> _Circuit:
+
+def _circuit(data: PlanningInput, legs: _Legs, items: list[Commitment]) -> _Circuit:
     events = _events(data, items)
     outings = route_outings(events, data, legs=legs)
     nodes = [_Node(e) for e in events] + [
@@ -1074,8 +1083,7 @@ def _circuit(
     ]
     nodes.sort(key=lambda n: utc(n.event.start))
     avoid = [Interval(c.start, c.end) for c in items] + outings.uncertain
-    network = _Network(data, legs, nodes, requests, _gap_ways(nodes, outings), avoid)
-    return _Circuit(items, outings, network)
+    return _Circuit(items, outings, nodes, _gap_ways(nodes, outings), avoid)
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -1091,22 +1099,23 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     legs = _Legs(data, tables)
     fixed = _current(data)
     issues, questions, due = _unknown_places(fixed)
-    conflicts = find_conflicts(fixed, data.fixed_blocks, data.now)
-    by_id = {r.activity_id: r for r in data.activities}
-    requests = [r for r in data.activities if utc(r.latest_end) > now]
-    circuit = _circuit(data, legs, fixed, requests)
-    items, outings, network = circuit.items, circuit.outings, circuit.network
+    kept = [k for k in data.kept if utc(k.end) > now]
+    conflicts = find_conflicts(fixed, kept, data.now)
+    requests = data.activities
+    by_id = {r.activity_id: r for r in requests}
+    circuit = _circuit(data, legs, fixed)
+    items, outings = circuit.items, circuit.outings
+    demands = [_demand(data, r, outings) for r in requests]
+    network = circuit.network(
+        data, legs, [(by_id[p.demand.id], p) for p in pieces(demands, data.preferences)]
+    )
     problem = PlanningProblem(
         horizon=Interval(now, utc(data.horizon_end)),
         timezone=tz,
-        availability=_study_windows(data),
         busy=circuit.busy(),
-        demands=list(data.demands),
-        activities=[_flexible(r, outings) for r in requests],
-        fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now],
+        demands=demands,
+        fixed=kept,
         preferences=data.preferences,
-        previous_blocks=[b for b in data.previous_blocks if utc(b.start) >= now],
-        study_conditions=data.study_conditions,
         travel=network,
     )
     result = solve(problem, time_limit_seconds=data.solver_seconds, started=began)
@@ -1132,12 +1141,13 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     chosen = {_key(b): b for _, _, passage in result.passages for b in passage.blocks}
     events = _events(data, items) + [
         event
-        for p in result.activities
-        if (event := activity_event(data, by_id[p.activity_id], p.start)) is not None
+        for s in result.sessions
+        if s.ref is not None
+        and not s.locked
+        and (event := activity_event(data, by_id[s.demand], s.ref, s.start, s.end - s.start))
+        is not None
     ]
-    avoid = tuple(b.interval for b in result.blocks) + tuple(
-        Interval(p.start, p.end) for p in result.activities
-    )
+    avoid = tuple(s.interval for s in result.sessions)
     final = route_outings(
         events, data, avoid=avoid, legs=_Legs(data, tables, chosen), starts=outings.starts
     )

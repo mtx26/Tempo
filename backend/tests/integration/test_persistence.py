@@ -14,11 +14,11 @@ from tempo.db.models import (
     Base,
     CalendarSource,
     FixedEventRow,
-    StudyTaskRow,
     SyncRun,
 )
 from tempo.sync.ics import Window, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
+from tests.integration.conftest import study_task
 
 pytestmark = pytest.mark.integration
 
@@ -112,11 +112,11 @@ def test_timestamps_round_trip_exact_instants_across_dst(session: Session) -> No
 
 
 def test_study_task_defaults(session: Session) -> None:
-    task = StudyTaskRow(subject="Analyse", effort_minutes=600, target_date=date(2027, 1, 15))
+    task = study_task("Analyse", 600, date(2027, 1, 15))
     session.add(task)
     session.flush()
     session.refresh(task)
-    assert task.completed_minutes == 0
+    assert (task.status, task.session_min, task.session_max) == ("active", 30, 90)
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 
 

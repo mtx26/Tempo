@@ -39,6 +39,7 @@ from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_DRAFT_VALIDITY,
     PLAN_PROPOSAL_VALIDITY,
+    WORK_CATEGORIES,
 )
 from tempo.db.models import ProposalRow
 from tempo.db.store import audit, proposal_revision, propose
@@ -712,16 +713,16 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
 
 def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
     """One change in words: what, on which item, with its duration and time."""
-    entity: dict[str, Any] = (
-        result.get("activity") or result.get("task") or result.get("reminder") or {}
-    )
+    entity: dict[str, Any] = result.get("activity") or result.get("reminder") or {}
     label = entity.get("title") or result.get("title")
     action = CATALOG[name].label
     if label:
         action += f" « {label} »"
-    if (minutes := entity.get("duration_minutes", entity.get("estimated_minutes"))) is not None:
+    if (minutes := entity.get("duration_minutes")) is not None:
         action += f" ({minutes} min)"
-    if (start := entity.get("planned_start") or entity.get("window_start")) is not None:
+    work = entity.get("kind") in WORK_CATEGORIES  # its window starts when it was created
+    start = entity.get("planned_start") or (None if work else entity.get("window_start"))
+    if start is not None:
         at = datetime.fromisoformat(start).astimezone(tz)
         action += f" le {at:%d/%m}"
         if entity.get("scheduling") == "fixed" and (end := entity.get("window_end")):
@@ -733,8 +734,9 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
                 action += " (journée entière)"
         else:
             action += f" à {at:%H:%M}"
-    if target := entity.get("target_date"):
-        action += f", échéance le {target}"
+    if work and (end := entity.get("window_end")):
+        last = datetime.fromisoformat(end).astimezone(tz) - timedelta(minutes=1)
+        action += f", échéance le {last:%Y-%m-%d}"
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"
     lines = [action[0].upper() + action[1:]]

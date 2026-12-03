@@ -15,9 +15,9 @@ from tempo.db.models import (
     ConditionRow,
     PlaceAliasRow,
     PlanItemRow,
-    StudyTaskRow,
 )
 from tempo.db.store import active_version
+from tempo.domain.ops import delete_activity
 from tempo.planning.service import replan
 from tests.integration.test_operations import ctx, err, ok
 from tests.integration.test_planning_service import NOW, TZ, seed
@@ -31,30 +31,21 @@ def place(session: Session, place_id: str, label: str, **extra: object) -> None:
     assert run_operation(ctx(session), "upsert_place", arguments)["ok"]
 
 
-def _session_of(session: Session, task_id: str) -> ActivityRow:
-    row = session.scalars(
-        select(ActivityRow).where(
-            ActivityRow.task_id == uuid.UUID(task_id), ActivityRow.status == "active"
-        )
-    ).one()
-    return row
-
-
 def test_task_session_ends_at_local_midnight_and_is_never_extended(
     session: Session,
 ) -> None:
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="task",
         title="Dossier",
-        kind="personal",
-        estimated_minutes=1200,
+        duration_minutes=1200,
         place_id="campus",
         splittable=False,
-        target_date="2026-12-07",
-    )["task"]
-    row = _session_of(session, task["id"])
+        deadline="2026-12-07",
+    )["activity"]
+    row = session.get_one(ActivityRow, uuid.UUID(task["id"]))
     # Local end of 7 December (23:00 UTC in winter), never UTC midnight, never extended.
     assert row.latest_end_at == datetime(2026, 12, 8, tzinfo=TZ)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
@@ -107,7 +98,7 @@ def test_locking_and_unlocking_a_block_keeps_it(session: Session) -> None:
     assert version is not None
     block = session.scalars(
         select(PlanItemRow)
-        .where(PlanItemRow.kind == "study")
+        .where(PlanItemRow.kind == "session")
         .where(PlanItemRow.version_id == version.id)
     ).first()
     assert block is not None
@@ -145,17 +136,19 @@ def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
 def test_block_report_with_impossible_minutes_is_refused(session: Session) -> None:
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    block = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")).first()
+    block = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")).first()
     assert block is not None
     assert "durée invalide" in err(session, "log_work", block_id=str(block.id), minutes=-5)
 
 
 def test_mutations_are_audited_with_their_entity(session: Session) -> None:
     seed(session)
-    task = ok(session, "create_task", title="Chimie", estimated_minutes=60, splittable=True)["task"]
-    entry = session.scalars(select(AuditEntry).where(AuditEntry.action == "op:create_task")).one()
-    assert (entry.entity, entry.entity_id) == ("task", task["id"])
-    assert session.get(StudyTaskRow, uuid.UUID(task["id"])) is not None
+    task = ok(
+        session, "create_event", kind="study", title="Chimie", duration_minutes=60, splittable=True
+    )["activity"]
+    entry = session.scalars(select(AuditEntry).where(AuditEntry.action == "op:create_event")).one()
+    assert (entry.entity, entry.entity_id) == ("activity", task["id"])
+    assert session.get(ActivityRow, uuid.UUID(task["id"])) is not None
 
 
 def test_flexible_activity_under_way_is_never_moved(session: Session) -> None:
@@ -401,3 +394,39 @@ def test_class_attendance_absent_or_partial(session: Session) -> None:
     assert marks[classes["class-7"]] == {"absent": True}
     ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="full")
     assert classes["class-7"] in commitments()
+
+
+def test_deleting_an_activity_removes_the_order_ranges_pointing_to_it(session: Session) -> None:
+    """The one way to delete an activity (the coach's re-sent plan, ``delete_activity``): the
+    {after: id} ranges of the other conditions that point to it go, and a condition left
+    without range with them (D1 review)."""
+    seed(session)
+    first, second, third = (
+        ActivityRow(
+            kind="training",
+            title=title,
+            duration_minutes=60,
+            earliest_start_at=NOW,
+            latest_end_at=NOW + timedelta(days=3),
+        )
+        for title in ("A", "B", "C")
+    )
+    session.add_all([first, second, third])
+    session.flush()
+    only = ConditionRow(
+        wanted=False, activity_id=second.id, source="coach", ranges=[{"after": str(first.id)}]
+    )
+    both = ConditionRow(
+        wanted=False,
+        activity_id=third.id,
+        source="coach",
+        ranges=[{"after": str(first.id)}, {"after": str(second.id)}],
+    )
+    session.add_all([only, both])
+    session.flush()
+    delete_activity(session, first)
+    session.flush()
+    session.expire_all()
+    assert session.get(ConditionRow, only.id) is None
+    kept = session.get(ConditionRow, both.id)
+    assert kept is not None and kept.ranges == [{"after": str(second.id)}]

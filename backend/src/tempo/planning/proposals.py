@@ -76,7 +76,8 @@ def _apply_coach_change(session: Session, row: ProposalRow, tz: ZoneInfo) -> Non
     if values.get("preferred_day") is not None:
         coach_day(session, activity.id, date.fromisoformat(values["preferred_day"]))
     activity.user_modified = False
-    activity.locked = False
+    for item in activity.sessions:
+        item.locked = False
     daylight(session, activity, tz)
 
 

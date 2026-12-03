@@ -27,7 +27,7 @@ from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import ActivityRow
 from tempo.db.store import notify, propose
 from tempo.domain.models import Range
-from tempo.domain.ops import daylight, set_conditions
+from tempo.domain.ops import daylight, delete_activity, set_conditions
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 from tempo.timeutil import local_midnight
 
@@ -151,7 +151,7 @@ def apply_weekly_plan(
         if _protected(row):
             report.protected_changes.append(f"{row.title} (retirée du plan)")
             continue
-        session.delete(row)
+        delete_activity(session, row)
         report.removed.append(row.title)
     session.flush()
     _notify(session, plan, report, origin)

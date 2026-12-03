@@ -15,8 +15,10 @@ from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import FixedEventRow, PlanItemRow, StudyTaskRow
+from tempo.const import WORK_CATEGORIES
+from tempo.db.models import ActivityRow, FixedEventRow, PlanItemRow
 from tempo.domain.models import EventStatus
+from tempo.domain.ops import logged
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tests.integration.conftest import reset
@@ -80,11 +82,12 @@ def configure(api: TestClient) -> None:
 def add_maths(api: TestClient, minutes: int) -> None:
     done(
         api,
-        "create_task",
+        "create_event",
+        kind="study",
         title="maths",
-        estimated_minutes=minutes,
+        duration_minutes=minutes,
         splittable=True,
-        target_date="2026-12-11",
+        deadline="2026-12-11",
     )
 
 
@@ -236,7 +239,7 @@ def locked_blocks(engine: Engine) -> list[PlanItemRow]:
         return list(
             s.scalars(
                 select(PlanItemRow)
-                .where(PlanItemRow.kind == "study")
+                .where(PlanItemRow.kind == "session")
                 .where(PlanItemRow.locked.is_(True))
             )
         )
@@ -247,7 +250,7 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
     add_maths(api, 180)
     run_replan(engine)
     with Session(engine) as s:
-        blocks = list(s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")))
+        blocks = list(s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")))
     first, second = blocks[0], blocks[1]
     done(api, "set_lock", target_id=f"block:{first.id}", locked=True)
     (locked,) = locked_blocks(engine)
@@ -255,8 +258,8 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
     done(api, "log_work", block_id=str(second.id))
     assert op(api, "log_work", block_id=str(second.id)).status_code == 422  # never twice
     with Session(engine) as s:
-        task = s.scalars(select(StudyTaskRow)).one()
-        assert task.completed_minutes == (second.end_at - second.start_at).total_seconds() // 60
+        task = s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))).one()
+        assert logged(s, task.id) == (second.end_at - second.start_at).total_seconds() // 60
     done(api, "set_lock", target_id=f"block:{locked.id}", locked=False)
     assert locked_blocks(engine) == []
 
@@ -307,7 +310,7 @@ def test_locking_the_same_block_twice_creates_one_lock(api: TestClient, engine: 
     add_maths(api, 90)
     run_replan(engine)
     with Session(engine) as s:
-        block = s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")).first()
+        block = s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")).first()
     assert block is not None
     for _ in range(2):
         done(api, "set_lock", target_id=f"block:{block.id}", locked=True)

@@ -23,7 +23,7 @@ from tempo.planning.engine import (
     ProfileReader,
 )
 from tempo.planning.planner import _best, _Day, _key, plan
-from tempo.scheduler.model import PlanningProblem, PlanResult, StudyDemand
+from tempo.scheduler.model import Piece, PlanningProblem, PlanResult
 from tempo.scheduler.solver import solve
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Access, AccessRouting
@@ -56,9 +56,12 @@ from tests.test_engine import (
     FakeRouting,
     Timetable,
     at,
+    blocks,
     data,
     lecture,
+    placed,
     prefers,
+    study,
 )
 from tests.test_itinerary import condition, conditions
 from tests.test_travel_profile import HOME as PROFILE_HOME
@@ -188,7 +191,7 @@ def week(**overrides: object) -> PlanningInput:
     values: dict[str, object] = {
         "commitments": [lecture(8, 10, 12), lecture(9, 10, 12)],
         "activities": [request],
-        "demands": [StudyDemand("a", "Analyse", 120, at(9, 23, 59))],
+        "demands": [study("a", "Analyse", 120, at(9, 23, 59))],
     }
     values.update(overrides)
     return data(**values)
@@ -353,7 +356,7 @@ def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free
         data(
             commitments=[lesson],
             class_tolerance=tolerance,
-            demands=[StudyDemand("a", "Analyse", 120, at(9, 23, 59))],
+            demands=[study("a", "Analyse", 120, at(9, 23, 59))],
             availability=[Interval(at(9, 7, 0), at(9, 9, 30))],
         ),
         sparse,
@@ -367,7 +370,7 @@ def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free
 def test_with_journeys_the_work_due_takes_the_only_slot_first(order: int) -> None:
     """The tie-break of the work due (decision of the user, 03/12) in the planner, whose
     placement weight is scaled: one slot for two tasks, the one due that day takes it."""
-    demands = [StudyDemand("due", "Maths", 90, at(9, 23)), StudyDemand("free", "Lecture", 90, None)]
+    demands = [study("due", "Maths", 90, at(9, 23)), study("free", "Lecture", 90, None)]
     outcome = plan(
         data(
             now=at(9, 5),
@@ -378,7 +381,7 @@ def test_with_journeys_the_work_due_takes_the_only_slot_first(order: int) -> Non
         FakeRouting(),
     )
     assert outcome.result is not None
-    assert {b.task_id for b in outcome.result.blocks} == {"due"}
+    assert {b.demand for b in blocks(outcome)} == {"due"}
     assert outcome.unplanned_minutes == {"free": 90} and outcome.deadline_misses == []
 
 
@@ -387,7 +390,7 @@ def test_no_preference_outweighs_placing_something() -> None:
     only at 9:00, competes with a music session preferring 9:00 (and planned then); the scale
     of the placement weight dominates all the preferences together: both are placed."""
     writing = ActivityRequest(
-        "a", "Redaction", timedelta(minutes=30), at(9, 9), at(9, 9, 30), task_id="t1"
+        "a", "Redaction", timedelta(minutes=30), at(9, 9), at(9, 9, 30), work=True
     )
     music = ActivityRequest(
         "b",
@@ -397,13 +400,13 @@ def test_no_preference_outweighs_placing_something() -> None:
         at(9, 23, 30),
         allowed=(Interval(at(9, 9), at(9, 11)), Interval(at(9, 21), at(9, 23, 30))),
         conditions=prefers(at(9, 9), 120),
-        previous_start=at(9, 9),
+        previous=(Interval(at(9, 9), at(9, 11)),),
     )
     outcome = plan(
         data(now=at(9, 5), horizon_end=at(9, 23, 59), activities=[writing, music]), FakeRouting()
     )
     assert outcome.unplaced_activities == []
-    assert {p.activity_id: p.start for p in outcome.activities}["a"] == at(9, 9)
+    assert {p.demand: p.start for p in placed(outcome)}["a"] == at(9, 9)
 
 
 @pytest.mark.parametrize("reading", [False, True], ids=["alone", "with-reading"])
@@ -430,8 +433,8 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
         timedelta(minutes=30),
         at(9, 6),
         at(9, 23, 59),
-        task_id="t2",
-        previous_start=at(9, 6),
+        work=True,
+        previous=(Interval(at(9, 6), at(9, 6, 30)),),
     )
     outcome = plan(
         data(
@@ -445,7 +448,7 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
     )
     (there,) = [b for b in outcome.travel if b.destination == CLUB]
     assert there.journey is not None and there.journey.departure == at(9, 20, 45)
-    assert {p.activity_id: p.start for p in outcome.activities}["t"] == at(9, 21, 30)
+    assert {p.demand: p.start for p in placed(outcome)}["t"] == at(9, 21, 30)
 
 
 def test_a_violation_makes_the_plan_invalid_after_one_resolution(
@@ -466,7 +469,7 @@ def test_a_violation_makes_the_plan_invalid_after_one_resolution(
 
     def validate(*args: Any) -> list[str]:
         found = real_validate(*args)
-        training = next((p for p in args[2].activities if p.activity_id == "t"), None)
+        training = next((p for p in args[2].sessions if p.demand == "t"), None)
         if not refused and training is not None:
             refused.append(training.start)
             return [*found, f"activity overlaps something: Footing {training.start.isoformat()}"]
@@ -507,7 +510,7 @@ def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
         at(8, 10),
         at(8, 18),
         place=CLUB,
-        previous_start=at(8, 16, 30),
+        previous=(Interval(at(8, 16, 30), at(8, 17, 30)),),
     )
     visit = ActivityRequest(
         "u", "Visite", timedelta(minutes=60), at(8, 11), at(8, 14), place=FRIEND
@@ -516,17 +519,17 @@ def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
         data(
             commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
             activities=[training, visit],
-            demands=[StudyDemand("a", "maths", 90, at(8, 23, 59))],
+            demands=[study("a", "maths", 90, at(8, 23, 59))],
             availability=[Interval(at(8, 13), at(8, 16, 30))],
         ),
         routing,
     )
     assert outcome.violations == [] and outcome.result is not None
     taken = [Interval(b.start, b.end) for b in outcome.travel]
-    assert not [b for b in outcome.result.blocks if any(b.interval.overlaps(t) for t in taken)]
-    placed = {p.activity_id: Interval(p.start, p.end) for p in outcome.activities}
-    assert placed["u"].start == at(8, 11)
-    slot = placed["t"]
+    assert not [b for b in blocks(outcome) if any(b.interval.overlaps(t) for t in taken)]
+    found = {p.demand: p.interval for p in placed(outcome)}
+    assert found["u"].start == at(8, 11)
+    slot = found["t"]
     assert at(8, 12, 30) <= slot.start and slot.end + timedelta(minutes=80) <= at(8, 18)
 
 
@@ -567,7 +570,10 @@ def test_a_direct_way_follows_the_trip_conditions_of_the_activity_it_leaves() ->
     never = condition({"mode": "BUS"}, wanted=False, weight=None, activity="v")
     inputs = data(activities=[visit, swim, dinner], trips=conditions(never))
     legs = planner._Legs(inputs, planner.Tables(inputs, FakeRouting()))
-    network = planner._circuit(inputs, legs, [], list(inputs.activities)).network
+    items = [
+        (r, Piece(engine._demand(inputs, r, engine.Outings()), 60, 0)) for r in inputs.activities
+    ]
+    network = planner._circuit(inputs, legs, []).network(inputs, legs, items)
     shared = network.link(1, 2, at(8, 15))
     assert shared is not None and shared.blocks
     assert {b.serves for b in shared.blocks} == {("activity:s", "activity:d")}

@@ -132,7 +132,7 @@ def useful_places(session: Session, days: list[date], tz: ZoneInfo) -> dict[date
         if (place := directory.resolve(lesson.location)) is not None
     ]
     activities = [
-        (row.earliest_start_at, row.latest_end_at, place)
+        (row.earliest_start_at, row.latest_end_at or last, place)
         for row in session.scalars(
             select(ActivityRow).where(
                 ActivityRow.status == "active",
@@ -140,7 +140,7 @@ def useful_places(session: Session, days: list[date], tz: ZoneInfo) -> dict[date
                 ActivityRow.place_id.is_not(None),
                 ActivityRow.remote.is_(False),
                 ActivityRow.all_day.is_(False),
-                ActivityRow.latest_end_at > first,
+                ActivityRow.ends_after(first),
                 ActivityRow.earliest_start_at < last,
             )
         )

@@ -24,11 +24,10 @@ from tempo.db.models import (
     RecurrenceExceptionRow,
     ReminderRow,
     ScheduleVersion,
-    StudyTaskRow,
     WorkLogRow,
 )
 from tempo.db.store import active_version, propose, set_setting
-from tempo.domain.ops import expand_all_series
+from tempo.domain.ops import expand_all_series, logged
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input, replan
 from tempo.transport.motis import AddressMatch
@@ -67,7 +66,9 @@ def test_catalogue_schemas_are_strict_objects() -> None:
 
 def test_invalid_arguments_and_unknown_operation_are_rejected(session: Session) -> None:
     assert "inconnue" in run_operation(ctx(session), "drop_tables", {})["error"]
-    assert "arguments invalides" in err(session, "create_task", title="x", sql="DROP")
+    assert "arguments invalides" in err(
+        session, "create_event", kind="study", title="x", sql="DROP"
+    )
 
 
 def test_fixed_appointment_in_a_free_slot_moves_nothing(session: Session) -> None:
@@ -85,7 +86,7 @@ def test_fixed_appointment_in_a_free_slot_moves_nothing(session: Session) -> Non
         remote=True,
     )
     result = ok(session, "plan_now")
-    assert result["published"] and result["diff"]["moved_blocks"] == 0
+    assert result["published"] and result["diff"]["moved_sessions"] == []
     after = {(b.start_at, b.end_at) for b in study_rows(session, active_version(session))}
     assert after == before
 
@@ -107,7 +108,7 @@ def test_fixed_appointment_over_study_is_respected_with_few_changes(session: Ses
     )
     result = ok(session, "plan_now")
     assert result["published"]
-    assert result["diff"]["kept_blocks"] >= len(blocks) - 2
+    assert result["diff"]["kept_sessions"] >= len(blocks) - 2
     version = active_version(session)
     assert version is not None
     for block in study_rows(session, version):
@@ -136,17 +137,17 @@ def test_compound_preview_uses_real_plan_and_rolls_back_all_steps(session: Sessi
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="initial")
     turn = open_turn(replace(ctx(session), user_id="student"), "économie et dentiste")
-    task = {"title": "Économie", "estimated_minutes": 90, "splittable": True}
-    assert stage(turn, "create_task", task)["ok"]
+    task = {"title": "Économie", "kind": "study", "duration_minutes": 90, "splittable": True}
+    assert stage(turn, "create_event", task)["ok"]
     event = {"title": "Dentiste", "duration_minutes": 30, "scheduling": "fixed", "remote": True}
     assert not stage(turn, "create_event", {**event, "start": "2026-11-01T21:00"})["ok"]  # past
     assert stage(turn, "create_event", {**event, "start": "2026-12-10T21:00"})["ok"]
     preview = finish(turn, "Prêt.")
     assert preview.status == "pending_confirmation" and preview.proposal_id is not None
     row = session.get(ProposalRow, uuid.UUID(preview.proposal_id))
-    assert row is not None and row.details["diff"]["added_blocks"] >= 1
-    assert [s["name"] for s in row.details["plan_changes"]] == ["create_task", "create_event"]
-    assert session.scalar(select(StudyTaskRow).where(StudyTaskRow.subject == "Économie")) is None
+    assert row is not None and len(row.details["diff"]["added_sessions"]) >= 1
+    assert [s["name"] for s in row.details["plan_changes"]] == ["create_event", "create_event"]
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Économie")) is None
     active = active_version(session)
     assert active is not None and active.id == first.id
 
@@ -165,14 +166,19 @@ def test_flexible_activity_diff_distinguishes_resize_and_cancellation(session: S
     )["activity"]
     identifier = activity["id"]
     first = ok(session, "plan_now")
-    assert identifier in first["diff"]["added_activities"]
+    assert identifier in first["diff"]["added_sessions"]
     ok(session, "update_event", activity_id=identifier, duration_minutes=60)
     revised = ok(session, "plan_now")
-    assert revised["diff"]["resized_activities"] == [identifier]
-    assert revised["diff"]["added_activities"] == revised["diff"]["removed_activities"] == []
+    assert revised["diff"]["resized_sessions"] == [identifier]
+    assert revised["diff"]["added_sessions"] == revised["diff"]["removed_sessions"] == []
     ok(session, "cancel_event", activity_id=identifier)
     cancelled = ok(session, "plan_now")
-    assert cancelled["diff"]["removed_activities"] == [identifier]
+    assert identifier not in cancelled["diff"]["removed_sessions"]  # cancelled with its activity
+    assert not [
+        s
+        for s in session.get_one(ActivityRow, uuid.UUID(identifier)).sessions
+        if s.state == "planned"
+    ]
 
 
 def test_sessions_are_matched_by_closest_start_then_duration() -> None:
@@ -458,31 +464,31 @@ def test_lock_and_unlock_activity(session: Session) -> None:
 def test_task_without_duration_then_estimated_then_partial_progress(session: Session) -> None:
     """B03: kept unplanned without duration; planned once estimated; partial progress."""
     seed(session)
-    task = ok(
-        session, "create_task", title="Lettre de motivation", kind="personal", splittable=False
-    )["task"]
-    assert task["plannable"] is False
+    task = ok(session, "create_event", kind="task", title="Lettre de motivation", splittable=False)[
+        "activity"
+    ]
+    assert (task["status"], task["duration_minutes"]) == ("to_confirm", None)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert task["id"] not in {str(b.task_id) for b in study_rows(session, version)}
+    assert task["id"] not in {str(b.activity_id) for b in study_rows(session, version)}
     ok(
         session,
-        "update_task",
-        task_id=task["id"],
-        estimated_minutes=120,
+        "update_event",
+        activity_id=task["id"],
+        duration_minutes=120,
         splittable=True,
-        target_date="2026-12-10",
+        deadline="2026-12-10",
     )
     version = replan(session, FakeRouting(), NOW, TZ, reason="t2")
     planned = sum(
         (b.end_at - b.start_at).total_seconds() // 60
         for b in study_rows(session, version)
-        if str(b.task_id) == task["id"]
+        if str(b.activity_id) == task["id"]
     )
     assert planned == 120
-    done = ok(session, "log_work", task_id=task["id"], minutes=45, idempotency_key="k1")
-    assert done["task"]["remaining_minutes"] == 75
-    again = ok(session, "log_work", task_id=task["id"], minutes=45, idempotency_key="k1")
-    assert again["duplicate"] and again["task"]["remaining_minutes"] == 75
+    done = ok(session, "log_work", activity_id=task["id"], minutes=45, idempotency_key="k1")
+    assert done["activity"]["remaining_minutes"] == 75
+    again = ok(session, "log_work", activity_id=task["id"], minutes=45, idempotency_key="k1")
+    assert again["duplicate"] and again["activity"]["remaining_minutes"] == 75
 
 
 def test_study_volume_with_correction_never_double_counts(session: Session) -> None:
@@ -490,27 +496,31 @@ def test_study_volume_with_correction_never_double_counts(session: Session) -> N
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Physique",
-        estimated_minutes=900,
+        duration_minutes=900,
         splittable=True,
-        target_date="2026-12-11",
-    )["task"]
+        deadline="2026-12-11",
+    )["activity"]
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    blocks = [b for b in study_rows(session, version) if str(b.task_id) == task["id"]]
+    blocks = [b for b in study_rows(session, version) if str(b.activity_id) == task["id"]]
     lengths = [(b.end_at - b.start_at).total_seconds() // 60 for b in blocks]
     assert sum(lengths) + version.summary["unplanned_minutes"].get(task["id"], 0) == 900
     assert sum(1 for x in lengths if x == 90) >= len(lengths) - 2
     first = blocks[0]
     ok(session, "log_work", block_id=str(first.id))
     assert "déjà" in err(session, "log_work", block_id=str(first.id))
-    row = session.get(StudyTaskRow, __import__("uuid").UUID(task["id"]))
-    assert row is not None and row.completed_minutes == lengths[0]
-    ok(session, "log_work", task_id=task["id"], minutes=-30, note="j'ai surestimé")
-    session.refresh(row)
-    assert row.completed_minutes == lengths[0] - 30
-    assert len(list(session.scalars(select(WorkLogRow).where(WorkLogRow.task_id == row.id)))) == 2
-    assert "correction impossible" in err(session, "log_work", task_id=task["id"], minutes=-10_000)
+    row = session.get(ActivityRow, __import__("uuid").UUID(task["id"]))
+    assert row is not None and logged(session, row.id) == lengths[0]
+    ok(session, "log_work", activity_id=task["id"], minutes=-30, note="j'ai surestimé")
+    assert logged(session, row.id) == lengths[0] - 30
+    assert (
+        len(list(session.scalars(select(WorkLogRow).where(WorkLogRow.activity_id == row.id)))) == 2
+    )
+    assert "correction impossible" in err(
+        session, "log_work", activity_id=task["id"], minutes=-10_000
+    )
 
 
 def test_not_enough_time_reports_remainder_and_missed_deadline(session: Session) -> None:
@@ -518,12 +528,13 @@ def test_not_enough_time_reports_remainder_and_missed_deadline(session: Session)
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Chimie",
-        estimated_minutes=3000,
+        duration_minutes=3000,
         splittable=True,
-        target_date="2026-12-08",
-    )["task"]
+        deadline="2026-12-08",
+    )["activity"]
     result = ok(session, "plan_now")
     assert result["status"] == "partial"
     assert result["unplanned_minutes"][task["id"]] > 0
@@ -541,14 +552,14 @@ def test_non_splittable_located_task_is_one_session(session: Session) -> None:
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="task",
         title="Courses",
-        kind="personal",
-        estimated_minutes=60,
+        duration_minutes=60,
         place_id="campus",
         splittable=False,
-        target_date="2026-12-10",
-    )["task"]
+        deadline="2026-12-10",
+    )["activity"]
     sessions_ = list(session.scalars(select(ActivityRow).where(ActivityRow.kind == "task")))
     assert len(sessions_) == 1 and sessions_[0].duration_minutes == 60
     replan(session, FakeRouting(), NOW, TZ, reason="t")
@@ -562,8 +573,8 @@ def test_non_splittable_located_task_is_one_session(session: Session) -> None:
     assert "pas encore commencée" in early["error"]
     after = sessions_[0].start_at + timedelta(minutes=61)
     ok(session, "report_activity", after, activity_id=str(sessions_[0].id), outcome="done")
-    row = session.get(StudyTaskRow, __import__("uuid").UUID(task["id"]))
-    assert row is not None and row.archived and row.completed_minutes == 60
+    row = session.get(ActivityRow, __import__("uuid").UUID(task["id"]))
+    assert row is not None and row.status == "done" and logged(session, row.id) == 60
 
 
 def test_an_avoided_dated_condition_blocks_a_day(session: Session) -> None:
@@ -571,11 +582,12 @@ def test_an_avoided_dated_condition_blocks_a_day(session: Session) -> None:
     seed(session)
     ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Histoire",
-        estimated_minutes=600,
+        duration_minutes=600,
         splittable=True,
-        target_date="2026-12-12",
+        deadline="2026-12-12",
     )
     family = {"from": "2026-12-08", "to": "2026-12-08"}
     made = ok(
@@ -626,7 +638,6 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     )
     act = session.get(ActivityRow, __import__("uuid").UUID(made["activity"]["id"]))
     assert act is not None
-    act.locked = True
     session.flush()
     details = {"activity_id": str(act.id), "values": {"title": "Club du coach"}}
     propose(session, "coach_plan_change", "changement du coach", details, "k-obsolete")
@@ -637,7 +648,7 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     decided = decide(session, proposal.id, True, actor="test", now=NOW, tz=TZ)
     assert decided["status"] == "obsolete"
     session.refresh(act)
-    assert act.locked and act.title == "Club"  # nothing applied
+    assert act.title == "Club" and act.earliest_start_at == at(9, 19)  # nothing applied
 
 
 def test_relative_reminder_follows_its_target_without_duplicates(session: Session) -> None:
@@ -842,7 +853,7 @@ def test_read_operations_answer(session: Session) -> None:
     assert ok(session, "get_context")["timezone"] == "Europe/Brussels"
     schedule = ok(session, "get_schedule", start="2026-12-07T00:00", end="2026-12-14T00:00")
     assert {i["type"] for i in schedule["items"]} >= {"class", "study", "race"}
-    assert ok(session, "list_tasks")["tasks"][0]["title"] == "maths"
+    assert ok(session, "list_activities")["activities"][0]["title"] == "maths"
     assert ok(session, "get_sources_status")["llm_required"] is False
     assert ok(session, "explain_plan")["active_plan"]["status"] == "complete"
     assert ok(session, "get_history")["entries"]

@@ -5,14 +5,14 @@ Kept separate from the solver on purpose: it runs on every planning output, on t
 a plan with violations is never published. Soft preferences (soft conditions, breaks,
 distribution, stability) are never violations: they are penalised by the solver.
 
-Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study availability
-(the strict conditions of the study), no overlap with busy time or activities, deadlines (never
-exceeded without the user's approval), kept fixed blocks, volume (``Preferences.to_plan``).
-Everything else (``validate_schedule``): flexible activities inside their window and allowed
-intervals (strict conditions), before their deadline, not at the residence while its base is
-unknown, the order (never before the end of an activity it follows), no overlap with
-commitments, journeys, other activities or study; every journey to or from a flexible activity
-is routed and does not overlap a commitment.
+Checked (``validate_plan``, one rule set for every session of every demand): inside the
+horizon, its window and allowed intervals (strict conditions), before its deadline, on the
+grid, its length (a block: its minutes; split: within its session bounds), not at the residence
+while its base is unknown, the order (never before the end of a session of a demand it
+follows), no overlap with busy time, commitments, journeys or another session; kept sessions
+unchanged; no more work than asked (``Preferences.to_plan``), all of it when the plan says
+complete; every journey serving a session is routed and does not overlap a commitment. The
+journeys themselves: ``validate_journeys``.
 """
 
 import itertools
@@ -21,118 +21,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from tempo.scheduler.model import PlannedBlock, PlanningProblem, PlanResult, PlanStatus
+from tempo.scheduler.model import Demand, PlanningProblem, PlanResult, PlanStatus, Session
 from tempo.timeutil import Interval, utc
 
 
-def _minutes(block: PlannedBlock) -> int:
-    return int(block.duration.total_seconds() // 60)
-
-
-def _label(block: PlannedBlock) -> str:
-    return f"{block.task_id} {block.start.isoformat()}-{block.end.isoformat()}"
-
-
-def _merged(windows: list[Interval]) -> list[tuple[datetime, datetime]]:
-    merged: list[tuple[datetime, datetime]] = []
-    for start, end in sorted((utc(w.start), utc(w.end)) for w in windows):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
+def _label(item: Session) -> str:
+    return f"{item.title} {item.start.isoformat()}-{item.end.isoformat()}"
 
 
 def _overlap(a: Interval, b: Interval) -> bool:
     return utc(a.start) < utc(b.end) and utc(b.start) < utc(a.end)
 
 
-def _check_block(problem: PlanningProblem, block: PlannedBlock, taken: list[Interval]) -> list[str]:
-    prefs = problem.preferences
-    label = _label(block)
-    demand = next((d for d in problem.demands if d.task_id == block.task_id), None)
-    if demand is None:
-        return [f"block for unknown task: {label}"]
-    found: list[str] = []
-    if not problem.horizon.contains(block.interval):
-        found.append(f"block outside horizon: {label}")
-    length = _minutes(block)
-    if not prefs.min_block_minutes <= length <= prefs.max_block_minutes:
-        found.append(f"invalid block duration {length} min: {label}")
-    local = block.start.astimezone(problem.timezone)
-    g = prefs.granularity_minutes
-    if local.minute % g or local.second or local.microsecond or length % g:
-        found.append(f"block off the {g}-minute grid: {label}")
-    start, end = utc(block.start), utc(block.end)
-    if not any(s <= start and end <= e for s, e in _merged(problem.availability)):
-        found.append(f"block outside availability: {label}")
-    if any(_overlap(busy, block.interval) for busy in [*problem.busy, *taken]):
-        found.append(f"block overlaps a busy interval: {label}")
-    if demand.target is not None and end > utc(demand.target):
-        found.append(f"block after the deadline: {label}")
-    if demand.not_before is not None and start < utc(demand.not_before):
-        found.append(f"block before its allowed start: {label}")
-    return found
-
-
-def validate_plan(problem: PlanningProblem, result: PlanResult) -> list[str]:
-    """Study blocks of the final plan (``taken``: the placed activities)."""
-    prefs = problem.preferences
-    demands = {d.task_id: d for d in problem.demands}
-    violations: list[str] = []
-    taken = [Interval(a.start, a.end) for a in result.activities]
-    for kept in problem.fixed_blocks:
-        if kept not in result.blocks:
-            violations.append(f"fixed block dropped or moved: {_label(kept)}")
-    for block in result.blocks:
-        if block not in problem.fixed_blocks:
-            violations.extend(_check_block(problem, block, taken))
-    ordered = sorted(result.blocks, key=lambda b: utc(b.start))
-    for i, first in enumerate(ordered):
-        for second in ordered[i + 1 :]:
-            if utc(second.start) >= utc(first.end):
-                break
-            if not (first in problem.fixed_blocks and second in problem.fixed_blocks):
-                violations.append(f"blocks overlap: {_label(first)} / {_label(second)}")
-    planned: defaultdict[str, int] = defaultdict(int)
-    fixed: defaultdict[str, int] = defaultdict(int)
-    for block in result.blocks:
-        planned[block.task_id] += _minutes(block)
-    for block in problem.fixed_blocks:
-        fixed[block.task_id] += _minutes(block)
-    for task_id, total in planned.items():
-        demand = demands.get(task_id)
-        if demand is None:
-            continue
-        rest = max(0, demand.remaining_minutes - fixed[task_id])
-        if total - fixed[task_id] > prefs.to_plan(rest):
-            violations.append(f"{task_id}: {total} min planned, more than requested")
-    if result.status is PlanStatus.COMPLETE:
-        for demand in problem.demands:
-            if demand.remaining_minutes - planned[demand.task_id] >= prefs.min_block_minutes:
-                violations.append(f"{demand.task_id}: status complete but effort is missing")
-    return violations
-
-
-@dataclass(frozen=True, slots=True)
-class PlacedSession:
-    """A flexible activity as placed, with the hard rules it must obey."""
-
-    ref: str
-    title: str
-    start: datetime
-    end: datetime
-    earliest_start: datetime
-    latest_end: datetime
-    allowed: tuple[Interval, ...] | None = None
-    deadline: datetime | None = None
-    after: tuple[str, ...] = ()
-    """Refs of the activities it never starts before the end of (when they are placed)."""
-
-
 @dataclass(frozen=True, slots=True)
 class Occupied:
-    """Time a planned item takes (commitment, journey, study block)."""
+    """Time a fixed commitment takes (its attended part)."""
 
     label: str
     interval: Interval
@@ -140,74 +43,109 @@ class Occupied:
 
 @dataclass(frozen=True, slots=True)
 class Trip:
-    """A journey of the final plan, with the flexible session it serves (if any)."""
+    """A journey of the final plan, with the session it serves (if any)."""
 
     label: str
     interval: Interval
     feasible: bool
     """Routed (not impossible)."""
     serves: str | None = None
-    """``activity:<id>`` reached or left by this journey (None: fixed commitments only)."""
+    """The ref of the placed session reached or left by this journey (None: fixed
+    commitments only)."""
 
 
-def validate_schedule(
-    sessions: Sequence[PlacedSession],
-    fixed: Sequence[Occupied],
-    trips: Sequence[Trip],
+def _check(
+    problem: PlanningProblem,
+    demand: Demand,
+    item: Session,
+    unknown_base: Sequence[Interval],
+    at_home: frozenset[str],
+) -> list[str]:
+    prefs, label, span = problem.preferences, _label(item), item.interval
+    found: list[str] = []
+    start, end = utc(item.start), utc(item.end)
+    if start < utc(max(demand.start, problem.horizon.start, key=utc)):
+        found.append(f"session before its window: {label}")
+    if demand.end is not None and end > utc(demand.end):
+        found.append(f"session after its deadline: {label}")
+    if demand.end is None and end > utc(problem.horizon.end):
+        found.append(f"session outside the horizon: {label}")
+    if demand.allowed is not None and not any(w.contains(span) for w in demand.allowed):
+        found.append(f"session outside its allowed periods: {label}")
+    g, local = prefs.granularity_minutes, item.start.astimezone(problem.timezone)
+    if local.minute % g or local.second or local.microsecond:
+        found.append(f"session off the {g}-minute grid: {label}")
+    low, high = (demand.minutes, demand.minutes) if demand.block else prefs.lengths(demand)
+    if not low <= item.minutes <= high or (not demand.block and item.minutes % g):
+        found.append(f"invalid session length {item.minutes} min: {label}")
+    if item.ref in at_home and any(_overlap(span, u) for u in unknown_base):
+        found.append(f"session at the residence while its base is unknown: {label}")
+    if any(_overlap(busy, span) for busy in problem.busy):
+        found.append(f"session overlaps a busy interval: {label}")
+    return found
+
+
+def validate_plan(
+    problem: PlanningProblem,
+    result: PlanResult,
     *,
-    study: Sequence[Occupied] = (),
+    occupied: Sequence[Occupied] = (),
+    trips: Sequence[Trip] = (),
     unknown_base: Sequence[Interval] = (),
     at_home: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Hard rules of everything that is not a study block (module docstring).
-
-    Overlaps between FIXED commitments (or the journeys linking them) are source conflicts,
-    reported for arbitration, not plan violations: the planner did not choose them."""
-    found: list[str] = []
-    for s in sessions:
-        span = Interval(s.start, s.end)
-        label = f"{s.title} {s.start.isoformat()}"
-        if utc(s.start) < utc(s.earliest_start) or utc(s.end) > utc(s.latest_end):
-            found.append(f"activity outside its window: {label}")
-        if s.allowed is not None and not any(w.contains(span) for w in s.allowed):
-            found.append(f"activity outside its allowed periods: {label}")
-        if s.deadline is not None and utc(s.end) > utc(s.deadline):
-            found.append(f"activity after its deadline: {label}")
-        if s.ref in at_home and any(_overlap(span, u) for u in unknown_base):
-            found.append(f"activity at the residence while its base is unknown: {label}")
-        for item in [*fixed, *study]:
-            if _overlap(span, item.interval):
-                found.append(f"activity overlaps {item.label}: {label}")
+    """Hard rules of every session of the final plan and of the journeys serving them (module
+    docstring). Overlaps between FIXED commitments (or the journeys linking them) are source
+    conflicts, reported for arbitration, not plan violations: the planner did not choose
+    them."""
+    demands = {d.id: d for d in problem.demands}
+    kept = set(problem.fixed)
+    found = [
+        f"kept session dropped or moved: {_label(k)}" for k in kept if k not in result.sessions
+    ]
+    placed = [s for s in result.sessions if s not in kept]
+    for item in placed:
+        demand = demands.get(item.demand)
+        if demand is None:
+            found.append(f"session of an unknown demand: {_label(item)}")
+            continue
+        found += _check(problem, demand, item, unknown_base, at_home)
+        for other in occupied:
+            if _overlap(item.interval, other.interval):
+                found.append(f"session overlaps {other.label}: {_label(item)}")
         for trip in trips:
-            if _overlap(span, trip.interval):
-                found.append(f"activity overlaps journey {trip.label}: {label}")
-    ordered = sorted(sessions, key=lambda x: utc(x.start))
+            if _overlap(item.interval, trip.interval):
+                found.append(f"session overlaps journey {trip.label}: {_label(item)}")
+    ordered = sorted(result.sessions, key=lambda x: utc(x.start))
     for i, first in enumerate(ordered):
         for second in ordered[i + 1 :]:
             if utc(second.start) >= utc(first.end):
                 break
-            found.append(f"activities overlap: {first.title} / {second.title}")
-    placed = {s.ref: s for s in sessions}
-    for s in sessions:
-        for before in (placed[ref] for ref in s.after if ref in placed):
-            if utc(s.start) < utc(before.end):
-                found.append(f"order broken: {s.title} before {before.title}")
+            if not (first in kept and second in kept):
+                found.append(f"sessions overlap: {_label(first)} / {_label(second)}")
+    by_demand: defaultdict[str, list[Session]] = defaultdict(list)
+    for item in placed:
+        by_demand[item.demand].append(item)
+    for demand in problem.demands:
+        mine = by_demand.get(demand.id, [])
+        for ref in demand.after:
+            for item in mine:
+                for before in by_demand.get(ref, []):
+                    if utc(item.start) < utc(before.end):
+                        found.append(f"order broken: {_label(item)} before {_label(before)}")
+        planned = sum(item.minutes for item in mine)
+        if planned > problem.preferences.to_plan(demand):
+            found.append(f"{demand.id}: {planned} min planned, more than requested")
+        if result.status is PlanStatus.COMPLETE and demand.minutes - planned >= demand.low:
+            found.append(f"{demand.id}: status complete but work is missing")
     for trip in trips:
-        for block in study:
-            if _overlap(trip.interval, block.interval):
-                found.append(f"journey {trip.label} overlaps {block.label}")
         if trip.serves is None:
             continue
         if not trip.feasible:
             found.append(f"journey {trip.label} for {trip.serves} is not feasible")
-        for item in fixed:
-            if _overlap(trip.interval, item.interval):
-                found.append(f"journey {trip.label} overlaps {item.label}")
-        for other in sessions:
-            if other.ref != trip.serves and _overlap(
-                trip.interval, Interval(other.start, other.end)
-            ):
-                found.append(f"journey {trip.label} overlaps {other.title}")
+        for other in occupied:
+            if _overlap(trip.interval, other.interval):
+                found.append(f"journey {trip.label} overlaps {other.label}")
     return found
 
 

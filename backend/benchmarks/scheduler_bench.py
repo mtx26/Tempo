@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from tempo.scheduler.model import FlexibleActivity, PlanningProblem, StudyDemand
+from tempo.scheduler.model import Demand, PlanningProblem
 from tempo.scheduler.solver import solve
 from tempo.scheduler.validate import validate_plan
 from tempo.timeutil import Interval
@@ -56,23 +56,24 @@ def problem(case: Case) -> PlanningProblem:
                 begin = datetime.combine(day, time(9 + 4 * index), tzinfo=TZ)
                 busy.append(Interval(begin, begin + timedelta(hours=2)))
     demands = []
+    begin = datetime.combine(START, time(0), tzinfo=TZ)
     for index in range(case.subjects):
         target_day = START + timedelta(days=days - 1 - (index % 3) * 5)
         demands.append(
-            StudyDemand(
-                task_id=f"t{index}",
-                subject=f"subject{index}",
-                remaining_minutes=case.hours_each * 60,
-                target=datetime.combine(target_day + timedelta(days=1), time(0), tzinfo=TZ),
+            Demand(
+                f"t{index}",
+                f"subject{index}",
+                case.hours_each * 60,
+                30,
+                90,
+                begin,
+                datetime.combine(target_day + timedelta(days=1), time(0), tzinfo=TZ),
+                allowed=tuple(availability),
             )
         )
     return PlanningProblem(
-        horizon=Interval(
-            datetime.combine(START, time(0), tzinfo=TZ),
-            datetime.combine(START + timedelta(days=days), time(0), tzinfo=TZ),
-        ),
+        horizon=Interval(begin, datetime.combine(START + timedelta(days=days), time(0), tzinfo=TZ)),
         timezone=TZ,
-        availability=availability,
         busy=busy,
         demands=demands,
     )
@@ -91,7 +92,7 @@ def run(limit: float) -> list[dict[str, object]]:
                 "status": result.status.value,
                 "solver": result.solver_status,
                 "seconds": round(elapsed, 2),
-                "blocks": len(result.blocks),
+                "sessions": len(result.sessions),
                 "unplanned": sum(result.unplanned_minutes.values()),
                 "deadline_misses": len(result.deadline_misses),
                 "objective": result.objective,
@@ -104,32 +105,53 @@ def run(limit: float) -> list[dict[str, object]]:
 def compare_hints(limit: float) -> list[dict[str, object]]:
     base = problem(CASES[0])
     prior = solve(base, time_limit_seconds=max(5, limit), workers=1)
-    if not prior.blocks:
+    if not prior.sessions:
         raise RuntimeError("benchmark needs a previously published plan")
-    first = prior.blocks[0]
+    first = prior.sessions[0]
     unavailable = [*base.busy, first.interval]
-    disjoint = [
+    availability = list(base.demands[0].allowed or ())
+    disjoint = tuple(
         part
-        for span in base.availability
+        for span in availability
         for part in (
             Interval(span.start, span.start + timedelta(hours=3)),
             Interval(span.end - timedelta(hours=4), span.end),
         )
-    ]
-    flexible = FlexibleActivity(
-        activity_id="training",
-        title="Training",
-        duration=timedelta(minutes=60),
-        earliest_start=base.availability[1].start,
-        latest_end=base.availability[1].end,
-        previous_start=base.availability[1].start + timedelta(hours=3),
     )
-    previous = replace(base, previous_blocks=prior.blocks)
+    training = Demand(
+        "training",
+        "Training",
+        60,
+        60,
+        60,
+        availability[1].start,
+        availability[1].end,
+        previous=(
+            Interval(
+                availability[1].start + timedelta(hours=3),
+                availability[1].start + timedelta(hours=4),
+            ),
+        ),
+    )
+
+    def published(demands: list[Demand]) -> list[Demand]:
+        return [
+            replace(d, previous=tuple(s.interval for s in prior.sessions if s.demand == d.id))
+            for d in demands
+        ]
+
+    previous = replace(base, demands=published(base.demands))
     cases = {
         "ancien planning": previous,
         "nouvelle indisponibilite": replace(previous, busy=unavailable),
-        "fenetres disjointes": replace(previous, busy=unavailable, availability=disjoint),
-        "activite flexible": replace(previous, busy=unavailable, activities=[flexible]),
+        "fenetres disjointes": replace(
+            previous,
+            busy=unavailable,
+            demands=[replace(d, allowed=disjoint) for d in previous.demands],
+        ),
+        "activite flexible": replace(
+            previous, busy=unavailable, demands=[*previous.demands, training]
+        ),
     }
     rows: list[dict[str, object]] = []
     for name, case in cases.items():
@@ -147,8 +169,8 @@ def compare_hints(limit: float) -> list[dict[str, object]]:
                         "valid": validate_plan(case, result) == [],
                         "unplanned": sum(result.unplanned_minutes.values()),
                         "kept": len(
-                            {(b.task_id, b.start, b.end) for b in prior.blocks}
-                            & {(b.task_id, b.start, b.end) for b in result.blocks}
+                            {(b.demand, b.start, b.end) for b in prior.sessions}
+                            & {(b.demand, b.start, b.end) for b in result.sessions}
                         ),
                     }
                 )

@@ -3,6 +3,7 @@
 Each test names the validated decision it checks (ARCHITECTURE.md §7-8), on the planner
 (``planner.plan``, journeys in the model)."""
 
+import itertools
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -19,7 +20,7 @@ from tempo.planning.engine import (
     leaving,
 )
 from tempo.planning.planner import plan
-from tempo.scheduler.model import SoftCondition, StudyDemand
+from tempo.scheduler.model import Session, SoftCondition
 from tempo.timeutil import Interval, utc
 from tempo.transport.location import Alternation, DeclaredStay, LocatedEvent
 from tempo.transport.places import Coordinates, Place
@@ -101,21 +102,63 @@ def lecture(day: int, start: int, end: int, title: str = "Analyse", **kw: Any) -
     )
 
 
+def study(
+    activity_id: str,
+    title: str,
+    minutes: int,
+    target: datetime | None = None,
+    **kw: Any,
+) -> ActivityRequest:
+    """Study work: split in sessions of 30 to 90 minutes, until ``target`` (its deadline), in
+    the study windows of ``data`` unless ``allowed`` is given."""
+    start = kw.pop("not_before", None) or at(7, 0)
+    return ActivityRequest(
+        activity_id,
+        title,
+        timedelta(minutes=minutes),
+        start,
+        target,
+        sessions=(30, 90),
+        work=True,
+        **kw,
+    )
+
+
 def data(**overrides: Any) -> PlanningInput:
+    """The input of a week: the study (``demands``) in ``availability`` (8:00-20:00 by
+    default), the other activities, the sessions kept (``fixed_blocks``)."""
+    availability = tuple(
+        overrides.pop("availability", [Interval(at(d, 8), at(d, 20)) for d in range(7, 11)])
+    )
+    studies = [
+        r if r.allowed is not None else replace(r, allowed=availability)
+        for r in overrides.pop("demands", [])
+    ]
     values: dict[str, Any] = {
         "now": at(7, 6),
         "horizon_end": at(10, 23, 59),
         "timezone": TZ,
         "alternation": ALTERNATION,
         "commitments": [],
-        "activities": [],
-        "availability": [Interval(at(d, 8), at(d, 20)) for d in range(7, 11)],
-        "demands": [],
         "class_tolerance": timedelta(0),
         "solver_seconds": 5.0,
+        "kept": overrides.pop("fixed_blocks", []),
     }
+    values["activities"] = [*overrides.pop("activities", []), *studies]
     values.update(overrides)
     return PlanningInput(**values)
+
+
+def placed(outcome: PlanningOutcome) -> list[Session]:
+    """The sessions placed at enumerated starts (the activities of one block)."""
+    result = outcome.result
+    return [] if result is None else [s for s in result.sessions if s.ref and not s.locked]
+
+
+def blocks(outcome: PlanningOutcome) -> list[Session]:
+    """The sessions of the families (study) and those kept."""
+    result = outcome.result
+    return [] if result is None else [s for s in result.sessions if s.ref is None or s.locked]
 
 
 def trips(outcome: PlanningOutcome, day: int) -> list[tuple[str, str]]:
@@ -205,12 +248,12 @@ def test_leaving_a_class_early_for_a_planned_location_before_an_activity_is_not_
     check(outcome)
     (back,) = [b for b in outcome.travel if b.origin == CAMPUS and b.start.day == 8]
     assert (back.destination, back.start) == (HOME, at(8, 10))
-    assert [(p.activity_id, p.start) for p in outcome.activities] == [("x", at(8, 15))]
+    assert [(p.demand, p.start) for p in placed(outcome)] == [("x", at(8, 15))]
 
 
 def test_study_between_classes_happens_where_the_user_is() -> None:
     """C2: study availability has no place: between two classes the user studies on campus."""
-    demand = StudyDemand("a", "Chimie", 180, at(8, 23, 59))
+    demand = study("a", "Chimie", 180, at(8, 23, 59))
     outcome = plan(
         data(
             commitments=[lecture(8, 8, 10), lecture(8, 16, 18)],
@@ -222,7 +265,7 @@ def test_study_between_classes_happens_where_the_user_is() -> None:
     )
     check(outcome)
     assert outcome.result is not None
-    assert sum(int(b.duration.total_seconds() // 60) for b in outcome.result.blocks) == 180
+    assert sum(int(b.duration.total_seconds() // 60) for b in blocks(outcome)) == 180
 
 
 def test_a_training_at_the_residence_between_classes_goes_home_and_back() -> None:
@@ -236,8 +279,8 @@ def test_a_training_at_the_residence_between_classes_goes_home_and_back() -> Non
         FakeRouting(),
     )
     check(outcome)
-    (placed,) = outcome.activities
-    assert at(8, 11) <= placed.start and placed.end <= at(8, 15)
+    (session,) = placed(outcome)
+    assert at(8, 11) <= session.start and session.end <= at(8, 15)
     assert trips(outcome, 8) == [
         ("home", "campus"),
         ("campus", "home"),
@@ -256,15 +299,15 @@ def test_a_training_at_the_residence_happens_at_the_planned_location() -> None:
         data(
             stays=[stay],
             activities=[request],
-            demands=[StudyDemand("a", "a", 90, at(8, 23, 59))],
+            demands=[study("a", "a", 90, at(8, 23, 59))],
             horizon_end=at(8, 23, 59),
         ),
         FakeRouting(),
     )
     check(outcome)
-    assert [a.activity_id for a in outcome.activities] == ["t"]
+    assert [a.demand for a in placed(outcome)] == ["t"]
     assert not any("activity:t" in b.serves for b in outcome.travel)
-    assert outcome.result is not None and len(outcome.result.blocks) == 1
+    assert outcome.result is not None and len(blocks(outcome)) == 1
 
 
 def test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before() -> None:
@@ -280,7 +323,7 @@ def test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before()
         FakeRouting({frozenset({"friend", "home"}): 10}),
     )
     check(outcome)
-    assert [(a.activity_id, a.start) for a in outcome.activities] == [("run", at(8, 20))]
+    assert [(a.demand, a.start) for a in placed(outcome)] == [("run", at(8, 20))]
     assert outcome.no_journey == {}
     there = next(b for b in outcome.travel if b.anchor == "to:activity:run")
     assert (there.origin, there.destination, there.end) == (HOME, FRIEND, at(8, 20))
@@ -331,7 +374,7 @@ def test_an_activity_after_a_planned_location_leaves_from_there_after_its_end() 
     )
     check(outcome)
     assert outcome.status is OutcomeStatus.COMPLETE
-    assert [a.activity_id for a in outcome.activities] == ["run"]
+    assert [a.demand for a in placed(outcome)] == ["run"]
     assert trips(outcome, 8) == [("home", "campus"), ("campus", "friend"), ("friend", "club")]
     there = next(b for b in outcome.travel if b.anchor == "to:activity:run")
     assert utc(there.start) >= utc(at(8, 20))
@@ -352,7 +395,7 @@ def test_an_activity_the_morning_after_a_planned_location_follows_its_return() -
         FakeRouting(),
     )
     check(outcome)
-    assert [(a.activity_id, a.start) for a in outcome.activities] == [("run", at(9, 6))]
+    assert [(a.demand, a.start) for a in placed(outcome)] == [("run", at(9, 6))]
     assert trips(outcome, 8)[-1] == ("friend", "home")
     assert trips(outcome, 9) == [("home", "club"), ("club", "campus")]
 
@@ -388,7 +431,7 @@ def test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there() 
             ("campus", "home"),
             ("home", "club"),
         ]
-        assert [a.activity_id for a in outcome.activities] == [r.activity_id for r in activities]
+        assert [a.demand for a in placed(outcome)] == [r.activity_id for r in activities]
 
 
 def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
@@ -548,7 +591,7 @@ def test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_cla
         FakeRouting(),
     )
     check(outcome)
-    assert [a.activity_id for a in outcome.activities] == ["a"]
+    assert [a.demand for a in placed(outcome)] == ["a"]
     assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "club")]
 
 
@@ -592,7 +635,7 @@ def test_a_planned_location_without_a_way_back_does_not_block_the_next_days() ->
         FakeRouting({frozenset({"friend", "home"}): 400}),
     )
     check(outcome)
-    assert [(a.activity_id, a.start) for a in outcome.activities] == [("a", at(9, 14))]
+    assert [(a.demand, a.start) for a in placed(outcome)] == [("a", at(9, 14))]
     assert trips(outcome, 9) == [("home", "club")]
 
 
@@ -706,7 +749,7 @@ def test_the_way_from_a_new_base_leaves_once_there() -> None:
 
 
 def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
-    demand = StudyDemand("maths", "Maths", 90, target=at(8, 16, 45))
+    demand = study("maths", "Maths", 90, target=at(8, 16, 45))
     route = Timetable([at(8, 13), at(8, 16), at(8, 17)])
     problem = data(
         commitments=[lecture(8, 14, 15)],
@@ -717,15 +760,21 @@ def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
     outcome = plan(problem, route)
     check(outcome)
     assert outcome.result is not None
-    (block,) = outcome.result.blocks
+    (block,) = blocks(outcome)
     assert (block.start, block.end) == (at(8, 15), at(8, 16))
     assert outcome.deadline_capacity["maths"]["capacity_upper_bound_minutes"] == 75
     back = next(b for b in outcome.travel if b.returning)
     assert back.start == at(8, 16) and back.end == at(8, 16, 30)
 
-    rerun = plan(replace(problem, previous_blocks=[block]), route)
+    rerun = plan(
+        replace(
+            problem,
+            activities=[replace(r, previous=(block.interval,)) for r in problem.activities],
+        ),
+        route,
+    )
     check(rerun)
-    assert rerun.result is not None and rerun.result.blocks == [block]
+    assert rerun.result is not None and blocks(rerun) == [block]
 
 
 def test_study_can_use_time_before_return_from_a_flexible_activity() -> None:
@@ -736,16 +785,16 @@ def test_study_can_use_time_before_return_from_a_flexible_activity() -> None:
         data(
             activities=[request],
             stays=[DeclaredStay(HOME, at(8, 17), at(8, 19))],
-            demands=[StudyDemand("maths", "Maths", 90, target=at(8, 16, 45))],
+            demands=[study("maths", "Maths", 90, target=at(8, 16, 45))],
             availability=[Interval(at(8, 15), at(8, 16, 45))],
         ),
         Timetable([at(8, 13), at(8, 16)]),
     )
     check(outcome)
     assert outcome.result is not None
-    (activity,) = outcome.activities
+    (activity,) = placed(outcome)
     assert activity.start == at(8, 14)
-    (block,) = outcome.result.blocks
+    (block,) = blocks(outcome)
     assert (block.start, block.end) == (at(8, 15), at(8, 16))
     back = next(b for b in outcome.travel if b.returning)
     assert (back.start, back.end) == (at(8, 16), at(8, 16, 30))
@@ -907,7 +956,7 @@ def test_an_activity_after_a_commitment_of_unknown_place_has_no_journey_to_it() 
         data(commitments=[meeting, lecture(10, 10, 12)], activities=[tennis]), FakeRouting()
     )
     check(outcome)
-    assert [(p.activity_id, p.start) for p in outcome.activities] == [("c", at(9, 15))]
+    assert [(p.demand, p.start) for p in placed(outcome)] == [("c", at(9, 15))]
     assert outcome.no_journey["activity:c"] == "point de départ inconnu"
     assert [i.code for i in outcome.issues] == ["unknown_location"]
     assert trips(outcome, 9) == [] and trips(outcome, 10) == [("club", "campus")]
@@ -921,7 +970,7 @@ def test_unknown_location_blocks_only_around_it_and_asks() -> None:
     outcome = plan(
         data(
             commitments=[odd, lecture(8, 10, 12)],
-            demands=[StudyDemand("a", "a", 360, at(10, 23, 59))],
+            demands=[study("a", "a", 360, at(10, 23, 59))],
         ),
         FakeRouting(),
     )
@@ -929,9 +978,9 @@ def test_unknown_location_blocks_only_around_it_and_asks() -> None:
     assert outcome.status is OutcomeStatus.PARTIAL
     assert any("Salle Z.99" in q for q in outcome.questions)
     assert outcome.result is not None
-    blocks = [b.interval for b in outcome.result.blocks]
-    assert sum(int(b.duration.total_seconds() // 60) for b in outcome.result.blocks) == 360
-    assert not any(b.overlaps(Interval(at(9, 14), at(9, 16))) for b in blocks)
+    spans = [b.interval for b in blocks(outcome)]
+    assert sum(int(b.duration.total_seconds() // 60) for b in blocks(outcome)) == 360
+    assert not any(b.overlaps(Interval(at(9, 14), at(9, 16))) for b in spans)
     assert trips(outcome, 8) == [("home", "campus")]
 
 
@@ -946,7 +995,7 @@ def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() ->
         at(8, 10),
         at(8, 18),
         place=CLUB,
-        previous_start=at(8, 11),
+        previous=(Interval(at(8, 11), at(8, 12)),),
     )
     friend = ActivityRequest(
         "b",
@@ -955,14 +1004,14 @@ def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() ->
         at(8, 10),
         at(8, 18),
         place=FRIEND,
-        previous_start=at(8, 12, 45),
+        previous=(Interval(at(8, 12, 45), at(8, 13, 30)),),
     )
     outcome = plan(
         data(commitments=[lecture(8, 8, 10), lecture(8, 18, 20)], activities=[club, friend]),
         routing,
     )
     check(outcome)
-    assert [(p.activity_id, p.start) for p in outcome.activities] == [
+    assert [(p.demand, p.start) for p in placed(outcome)] == [
         ("a", at(8, 11)),
         ("b", at(8, 12, 45)),
     ]
@@ -986,8 +1035,8 @@ def test_real_itinerary_conflict_is_corrected_without_invalid_plan() -> None:
         routing,
     )
     check(outcome)
-    (placed,) = outcome.activities
-    assert placed.start == at(7, 18, 30)
+    (session,) = placed(outcome)
+    assert session.start == at(7, 18, 30)
     incoming = next(b for b in outcome.travel if b.destination == CLUB)
     assert incoming.journey is not None
     assert incoming.start == at(7, 17) and incoming.journey.arrival == at(7, 18, 20)
@@ -1086,8 +1135,8 @@ def test_change_day_without_class_asks_and_blocks_only_that_day() -> None:
     )
     check(outcome)
     assert any("changement de résidence" in q for q in outcome.questions)
-    (placed,) = outcome.activities
-    assert placed.start.astimezone(TZ).date() == date(2026, 12, 12)
+    (session,) = placed(outcome)
+    assert session.start.astimezone(TZ).date() == date(2026, 12, 12)
     assert outcome.status is OutcomeStatus.PARTIAL
 
 
@@ -1108,8 +1157,8 @@ def test_realistic_week_is_valid_and_consistent() -> None:
         ),
     ]
     demands = [
-        StudyDemand("m", "Maths", 360, at(10, 23, 59)),
-        StudyDemand("p", "Physique", 270, None),
+        study("m", "Maths", 360, at(10, 23, 59)),
+        study("p", "Physique", 270, None),
     ]
     outcome = plan(data(commitments=classes, activities=activities, demands=demands), FakeRouting())
     check(outcome)
@@ -1118,10 +1167,10 @@ def test_realistic_week_is_valid_and_consistent() -> None:
     busy = [Interval(b.start, b.end) for b in outcome.travel] + [
         Interval(c.start, c.end) for c in classes
     ]
-    busy += [Interval(a.start, a.end) for a in outcome.activities]
-    for block in outcome.result.blocks:
+    busy += [Interval(a.start, a.end) for a in placed(outcome)]
+    for block in blocks(outcome):
         assert not any(block.interval.overlaps(b) for b in busy)
-    assert time(0) <= outcome.activities[0].start.astimezone(TZ).time()
+    assert time(0) <= placed(outcome)[0].start.astimezone(TZ).time()
 
 
 def test_every_journey_has_its_own_anchor_kept_when_an_activity_is_added() -> None:
@@ -1154,7 +1203,7 @@ def test_every_journey_has_its_own_anchor_kept_when_an_activity_is_added() -> No
     )
     second = plan(replace(base, activities=[swim]), FakeRouting())
     check(second)
-    assert second.activities, second.issues
+    assert placed(second), second.issues
     again = {b.anchor: b for b in second.travel}
     assert len(again) == len(second.travel)
     assert again["home:2026-12-10"].origin == CLUB  # the same journey, from the new activity
@@ -1224,3 +1273,29 @@ def test_a_planned_location_starting_with_the_next_event_does_not_cut_the_chain(
     # A change of base before the next event still stops the chain for the night.
     earlier = DeclaredStay(FRIEND, at(10, 9), at(11, 18), ref="weekend")
     assert leaving(data(stays=[earlier]), outing, at(10, 10)) == (None, None, "")
+
+
+def test_a_located_split_activity_follows_the_session_rules() -> None:
+    """A task of 200 min at the club, split (30 to 90 min): sessions cut by ``split`` (the
+    longest first, the rest rounded up to the grid: 90, 90 and 30), each with its journeys,
+    never two of them closer than the gap of the same activity when the day leaves room, and
+    a break after each one."""
+    task = ActivityRequest(
+        "lib",
+        "Bibliothèque",
+        timedelta(minutes=200),
+        at(8, 6),
+        at(8, 23, 59),
+        place=CLUB,
+        sessions=(30, 90),
+        allowed=(Interval(at(8, 8), at(8, 20)),),
+        work=True,
+    )
+    outcome = plan(data(activities=[task], horizon_end=at(8, 23, 59)), FakeRouting())
+    check(outcome)
+    sessions = sorted(placed(outcome), key=lambda s: utc(s.start))
+    assert sorted(s.minutes for s in sessions) == [30, 90, 90]
+    assert {s.ref for s in sessions} == {"activity:lib", "activity:lib/1", "activity:lib/2"}
+    gaps = [utc(b.start) - utc(a.end) for a, b in itertools.pairwise(sessions)]
+    assert all(gap >= timedelta(minutes=60) for gap in gaps), gaps
+    assert outcome.status is OutcomeStatus.COMPLETE

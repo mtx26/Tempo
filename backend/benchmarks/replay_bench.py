@@ -50,7 +50,7 @@ from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from tempo.const import PREFERRED_WEIGHT, SEARCH_SPAN
+from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SEARCH_SPAN, SESSION_MINUTES
 from tempo.db.migrations import upgrade_to_head
 from tempo.db.models import (
     ActivityRow,
@@ -60,7 +60,6 @@ from tempo.db.models import (
     PlaceRow,
     PlanItemRow,
     PlannedLocationRow,
-    StudyTaskRow,
     TemporaryAccessRow,
 )
 from tempo.db.store import access_routing, set_setting
@@ -419,7 +418,15 @@ def seed(session: Session, number: int, tolerance: int) -> None:
             )
         )
     session.add_all(
-        StudyTaskRow(subject=subject, effort_minutes=minutes, target_date=deadline)
+        ActivityRow(
+            kind="study",
+            title=subject,
+            duration_minutes=minutes,
+            session_min=MIN_SESSION_MINUTES,
+            session_max=SESSION_MINUTES,
+            earliest_start_at=at(MONDAY - timedelta(days=7), 0),
+            latest_end_at=None if deadline is None else at(deadline + timedelta(days=1), 0),
+        )
         for subject, minutes, deadline in TASKS
     )
     session.flush()
@@ -541,7 +548,7 @@ def _fixed(session: Session) -> list[Interval]:
         Interval(row.start_at, row.end_at)
         for row in session.scalars(select(FixedEventRow).where(FixedEventRow.deleted_at.is_(None)))
     ] + [
-        Interval(row.earliest_start_at, row.latest_end_at)
+        Interval(row.earliest_start_at, row.latest_end_at or row.earliest_start_at)
         for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling == "fixed"))
     ]
 
@@ -565,9 +572,13 @@ def new_class_and_outing(session: Session, now: datetime) -> str:
     next."""
     tomorrow = now.astimezone(TZ).date() + timedelta(days=1)
     starts = [
-        row.placement.start_at
-        for row in session.scalars(select(ActivityRow).where(ActivityRow.place_id.is_not(None)))
-        if row.placement is not None and row.placement.start_at.astimezone(TZ).date() >= tomorrow
+        start
+        for row in session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.place_id.is_not(None), ActivityRow.scheduling == "flexible"
+            )
+        )
+        if (start := row.start_at) is not None and start.astimezone(TZ).date() >= tomorrow
     ]
     hit = _hit(session, starts)
     if hit is None:
@@ -598,9 +609,7 @@ def class_today(session: Session, now: datetime) -> str:
     starts = [
         row.start_at
         for row in session.scalars(
-            select(PlanItemRow).where(
-                PlanItemRow.kind.in_(("study", "activity")), PlanItemRow.start_at > now
-            )
+            select(PlanItemRow).where(PlanItemRow.kind == "session", PlanItemRow.start_at > now)
         )
         if row.start_at.astimezone(TZ).date() == today
     ]
@@ -633,7 +642,7 @@ def wide_windows(session: Session, now: datetime) -> datetime:
     (probe P6 of the step-6 review)."""
     end = at(MONDAY + timedelta(days=HORIZON_DAYS), 22)
     for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling != "fixed")):
-        if row.kind != "race":
+        if row.kind not in ("race", "study", "task"):  # the study keeps its deadlines
             row.earliest_start_at, row.latest_end_at = now, end
             daylight(session, row, TZ)
     session.flush()

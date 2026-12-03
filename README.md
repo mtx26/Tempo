@@ -55,8 +55,10 @@ ce départ reste disponible, y compris après un engagement en attendant le reto
 Home Assistant affiche passivement : calendrier `calendar.tempo`, travail restant
 `todo.tempo_tasks`, capteurs (prochain événement, prochain départ, état du plan, propositions,
 …) et notifications. Il n'y a ni bouton ni formulaire métier. Chaque élément du calendrier
-garde son identifiant d'un recalcul à l'autre (séance d'étude, activité, trajet) ; les séances
-passées restent affichées avec leur état (faite, partielle, manquée).
+garde son identifiant d'un recalcul à l'autre (séance d'une activité, trajet) ; les séances
+passées restent affichées avec leur état (faite, partielle, manquée). Étude, tâches,
+entraînements et sorties sont une seule sorte de donnée, l'activité, en un bloc ou en séances ;
+la liste du travail restant montre l'étude et les tâches ouvertes.
 
 La conversation passe par Gemini : s'il est indisponible, Tempo le dit et ne modifie rien.
 Synchronisations, planification, trajets, rappels et contrôle de départ ne dépendent jamais du
@@ -384,7 +386,21 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    (évitées, d'une activité, jours de semaine, étape, heures de départ ou d'arrivée) sont
    perdues et consignées. Une demande conversationnelle encore en attente qui contient
    `transport_preferences` ou `period_start` échoue proprement au rejeu (« arguments
-   invalides »).
+   invalides »). La montée vers 0027 fait de chaque tâche (`study_task`) l'activité du même
+   identifiant (catégorie `study` ou `task`, son estimation comme durée, la fin locale du jour
+   d'échéance, découpée en séances de 30 à 90 min si elle était fractionnable — les bornes des
+   anciennes préférences d'étude si elles étaient changées —, `done` si archivée), d'un
+   objectif récurrent une série dont chaque occurrence dure sa période (la période courante
+   garde l'identifiant, les périodes passées ou à venir qui ont du travail ou des séances en
+   ont une aussi) ; les séances d'étude et les placements deviennent des séances de leur
+   activité (même identifiant), l'activité de séance d'une tâche située ou non fractionnable
+   disparaît au profit d'une séance de la tâche (ancres et rappels réécrits) ; le journal de
+   travail pointe vers l'activité ; le réglage `study_preferences` devient
+   `session_preferences` (clé `min_gap_same_activity_minutes`). La descente reconstruit les
+   tâches, les séances d'étude et les activités de séance (avec l'identifiant de leur séance) ;
+   les occurrences des objectifs et les conditions des tâches sont perdues. Une demande
+   conversationnelle en attente qui contient `create_task`, `update_task` ou `list_tasks`
+   échoue proprement au rejeu (« opération inconnue »).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur
@@ -435,7 +451,7 @@ Exploitation :
   `docker exec -i <conteneur backup> sh -s < deploy/backup/restore_drill.sh` (restaure le
   dernier dump dans une base temporaire, compare les comptes, la supprime).
 - La rétention automatique conserve les notifications lues 90 j, les propositions décidées
-  180 j, les plans remplacés et les séances d'étude terminées 30 j (le travail
+  180 j, les plans remplacés et les séances de l'étude et des tâches terminées 30 j (le travail
   enregistré reste) et les conversations 7 j. Les activités ne sont jamais purgées
   (historique). Les brouillons de
   conversation sont purgés 7 j après expiration. Aucune purge automatique de `audit_entry`.

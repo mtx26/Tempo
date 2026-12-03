@@ -125,12 +125,13 @@ def setup(sessions: sessionmaker[Session]) -> str:
         set_setting(s, "horizon_days", 7)
         task = op(
             s,
-            "create_task",
+            "create_event",
+            kind="study",
             title="maths",
-            estimated_minutes=900,
+            duration_minutes=900,
             splittable=True,
-            target_date="2026-12-12",
-        )["task"]
+            deadline="2026-12-12",
+        )["activity"]
         op(
             s,
             "create_event",
@@ -209,7 +210,13 @@ def test_worker_week_of_autonomous_operation(
             last_ics = Clock.now if due_ics else last_ics
             if local.hour == 20 and local.minute == 0:
                 with sessions() as s:
-                    op(s, "log_work", task_id=task_id, minutes=60, idempotency_key=f"{local:%F}")
+                    op(
+                        s,
+                        "log_work",
+                        activity_id=task_id,
+                        minutes=60,
+                        idempotency_key=f"{local:%F}",
+                    )
                     s.commit()
             Clock.now += STEP
 
@@ -243,13 +250,14 @@ def test_worker_week_of_autonomous_operation(
         classes = [(e.start_at, e.end_at) for e in s.scalars(select(FixedEventRow))]
         for block in s.scalars(
             select(PlanItemRow)
-            .where(PlanItemRow.kind == "study")
+            .where(PlanItemRow.kind == "session")
             .where(PlanItemRow.version_id == version.id)
         ):
             assert all(block.end_at <= a or block.start_at >= b for a, b in classes)
 
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        assert training.start_at is not None or training.latest_end_at < Clock.now
+        ended = training.latest_end_at is not None and training.latest_end_at < Clock.now
+        assert training.start_at is not None or ended
 
         assert (s.scalar(select(func.count()).select_from(NotificationRow)) or 0) < 150
         assert (s.scalar(select(func.count()).select_from(ScheduleVersion)) or 0) < 120

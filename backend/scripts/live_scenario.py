@@ -49,7 +49,9 @@ def blocks(task_id: str) -> set[tuple[str, str]]:
         "get_schedule", start=today.isoformat(), end=(today + timedelta(days=14)).isoformat()
     )["items"]
     return {
-        (i["start"], i["end"]) for i in items if i["type"] == "study" and i["task_id"] == task_id
+        (i["start"], i["end"])
+        for i in items
+        if i["type"] == "study" and i["activity_id"] == task_id
     }
 
 
@@ -69,15 +71,17 @@ op(
     category="study",
     ranges=[{"start": "08:00", "end": "20:00"}],
 )
-for t in op("list_tasks")["tasks"]:
-    op("update_task", task_id=t["id"], completed=True)  # clean slate for this scenario
+for t in op("list_activities")["activities"]:
+    if t["kind"] in ("study", "task"):
+        op("update_event", activity_id=t["id"], completed=True)  # clean slate for this scenario
 task = op(
-    "create_task",
+    "create_event",
+    kind="study",
     title="Scénario maths",
-    estimated_minutes=600,
+    duration_minutes=600,
     splittable=True,
-    target_date=(day + timedelta(days=3)).isoformat(),
-)["task"]
+    deadline=(day + timedelta(days=3)).isoformat(),
+)["activity"]
 first = op("plan_now")
 check("initial plan complete", first["status"] == "complete", first.get("issues"))
 before = blocks(task["id"])
@@ -186,11 +190,12 @@ check(
 
 # 5. Partial planning: impossible deadline -> partial, capacity.
 op(
-    "create_task",
+    "create_event",
+    kind="study",
     title="Chimie impossible",
-    estimated_minutes=3000,
+    duration_minutes=3000,
     splittable=True,
-    target_date=(day).isoformat(),
+    deadline=(day).isoformat(),
 )
 fifth = op("plan_now")
 check(
@@ -243,9 +248,9 @@ where = op("get_location", at=f"{d}T15:00")
 check("assistant knows where the user will be", where.get("place_id") == "campus", where)
 
 # cleanup scenario data
-for t in op("list_tasks")["tasks"]:
+for t in op("list_activities")["activities"]:
     if t["title"] in ("Scénario maths", "Chimie impossible"):
-        op("update_task", task_id=t["id"], completed=True)
+        op("update_event", activity_id=t["id"], completed=True)
 for a in op("list_activities")["activities"]:
     if a["title"] in ("Dentiste", "Médecin", "TP", "Examen imposé", "Match"):
         op("cancel_event", activity_id=a["id"])

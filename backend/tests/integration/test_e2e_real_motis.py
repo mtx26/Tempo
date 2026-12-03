@@ -19,14 +19,13 @@ from tempo.db.models import (
     PlaceRow,
     PlanItemRow,
     PlannedLocationRow,
-    StudyTaskRow,
 )
 from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.motis import MotisClient
-from tests.integration.conftest import reset, study_hours
+from tests.integration.conftest import reset, study_hours, study_task
 from tests.integration.test_planning_service import published_trips
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -78,7 +77,7 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
             updated_at=now,
         )
     )
-    task = StudyTaskRow(subject="maths", effort_minutes=180, target_date=day + timedelta(days=1))
+    task = study_task("maths", 180, day + timedelta(days=1))
     session.add(task)
     # Journeys link commitments directly: the declared evening at home gives the way back.
     evening = start + timedelta(hours=6)
@@ -104,7 +103,7 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     blocks = list(
         session.scalars(
             select(PlanItemRow)
-            .where(PlanItemRow.kind == "study")
+            .where(PlanItemRow.kind == "session")
             .where(PlanItemRow.version_id == version.id)
         )
     )

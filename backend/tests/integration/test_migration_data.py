@@ -54,6 +54,7 @@ from tempo.domain.ops import DomainError
 from tempo.planning.profiles import reader
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input
+from tempo.timeutil import Interval, end_of_day
 from tempo.transport.motis import ServedTimetable
 from tempo.worker.jobs import replan_due, travel_profile_job
 from tests.test_itinerary import TRAIN, _ride
@@ -833,6 +834,71 @@ def trip_conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
     ) == expected
 
 
+def one_activity_migrated(engine: Engine, loaded: Snapshot) -> None:
+    """0027: every task is the activity of its id (study or task, its estimate its duration, the
+    end of its deadline day, split in sessions of 30 to 90 minutes when it was splittable, done
+    when archived); a recurring goal is a series of its id, its current period the occurrence
+    of its id, its work logged by period; the study sessions and the placements are sessions
+    of their activity (same ids); the activity of a task's session is gone, its placement a
+    session of the task; ``study_preferences`` is ``session_preferences``."""
+    migrated = snapshot(engine)
+    assert "study_task" not in migrated
+    activities = {a["id"]: a for a in migrated["activity"]}
+    for task in loaded["study_task"]:
+        row = activities[task["id"]]
+        assert row["kind"] == ("study" if task["kind"] == "study" else "task")
+        assert (row["title"], row["duration_minutes"], row["notes"], row["place_id"]) == (
+            task["subject"],
+            task["effort_minutes"],
+            task["notes"],
+            task["place_id"],
+        )
+        bounds = (30, 90) if task["splittable"] else (None, None)
+        assert (row["session_min"], row["session_max"]) == bounds
+        status = (
+            "done"
+            if task["archived"]
+            else "to_confirm"
+            if task["effort_minutes"] is None
+            else "active"
+        )
+        assert row["status"] == status, task["subject"]
+        if task["period"] is None:
+            end = None if task["target_date"] is None else end_of_day(task["target_date"], TZ)
+            assert (row["latest_end_at"], row["series_id"]) == (end, None)
+        else:
+            (series,) = [r for r in migrated["recurrence_series"] if r["id"] == task["id"]]
+            assert series["template"]["per"] == task["period"] == "week"
+            assert row["series_id"] == task["id"]
+            assert row["latest_end_at"] == end_of_day(task["target_date"], TZ)
+    owners = {t["id"] for t in loaded["study_task"]}
+    sessions_of = {a["id"]: a for a in loaded["activity"] if a["task_id"] is not None}
+    assert sessions_of and not sessions_of.keys() & activities.keys()
+    items = migrated["plan_item"]
+    assert {i["kind"] for i in items} == {"session", "travel"}
+    for gone in sessions_of.values():
+        (session,) = [
+            i
+            for i in items
+            if i["kind"] == "session"
+            and i["activity_id"] == gone["task_id"]
+            and i["start_at"] == gone["planned_start_at"]
+        ]
+        assert session["locked"] == gone["locked"]
+    for log in loaded["work_log"]:
+        (row,) = [w for w in migrated["work_log"] if w["id"] == log["id"]]
+        owner = activities[row["activity_id"]]
+        assert log["task_id"] in (owner["id"], owner["series_id"]) and owner["id"] in owners | {
+            a["id"] for a in migrated["activity"] if a["series_id"] in owners
+        }
+    goal = next(t for t in loaded["study_task"] if t["period"])
+    current = sum(w["minutes"] for w in migrated["work_log"] if w["activity_id"] == goal["id"])
+    assert current == goal["completed_minutes"]  # the work of its period, as before
+    settings = {r["key"]: r["value"] for r in migrated["app_setting"]}
+    assert "study_preferences" not in settings
+    assert settings["session_preferences"] == setting(loaded, "study_preferences")
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -848,6 +914,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0024": training_preferences_dropped,
     "0025": conditions_migrated,
     "0026": trip_conditions_migrated,
+    "0027": one_activity_migrated,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -871,14 +938,19 @@ def instant(value: datetime | None) -> datetime:
 
 def expected_schedule_ids(stored: Snapshot, start: datetime, end: datetime) -> set[str]:
     """Items ``get_schedule`` must show in ``[start, end)``, derived from the rows at the head:
-    every study session but a cancelled one (past ones included), classes, active activities
+    every session but a cancelled one or one of a cancelled activity (past ones included; a
+    split activity's by its row, the others by their activity), classes, the fixed activities
     and journeys."""
     items = stored["plan_item"]
+    acts = {a["id"]: a for a in stored["activity"]}
     ids = {
         f"block:{i['id']}"
+        if acts[i["activity_id"]]["session_min"] is not None
+        else f"activity:{i['activity_id']}"
         for i in items
-        if i["kind"] == "study"
+        if i["kind"] == "session"
         and i["state"] != "cancelled"
+        and acts[i["activity_id"]]["status"] != "cancelled"
         and i["end_at"] > start
         and i["start_at"] < end
     }
@@ -895,12 +967,10 @@ def expected_schedule_ids(stored: Snapshot, start: datetime, end: datetime) -> s
         and e["end_at"] > start
         and e["start_at"] < end
     }
-    placed = {i["activity_id"]: i["start_at"] for i in items if i["kind"] == "activity"}
     for a in stored["activity"]:
-        begins = a["earliest_start_at"] if a["scheduling"] == "fixed" else placed.get(a["id"])
-        if a["status"] != "active" or begins is None or a["duration_minutes"] is None:
+        if a["scheduling"] != "fixed" or a["status"] not in ("active", "done", "partial"):
             continue
-        if begins + timedelta(minutes=a["duration_minutes"]) > start and begins < end:
+        if a["latest_end_at"] > start and a["earliest_start_at"] < end:
             ids.add(f"activity:{a['id']}")
     return ids
 
@@ -922,15 +992,25 @@ def head_reads(engine: Engine, loaded: Snapshot) -> None:
             "get_residence_schedule",
         ):
             read(session, name)
-        tasks = read(session, "list_tasks", include_archived=True)["tasks"]
-        assert {t["id"] for t in tasks} == {str(t["id"]) for t in loaded["study_task"]}
-        open_tasks = read(session, "list_tasks")["tasks"]
-        assert {t["id"] for t in open_tasks} == {
-            str(t["id"]) for t in loaded["study_task"] if not t["archived"]
-        }
+        # From 0027 the tasks are activities of their id (a goal's occurrences too); the
+        # activity of a task's session is gone.
         history = {"include_inactive": True, "start": "2000-01-01T00:00+00:00"}  # all of it
         activities = read(session, "list_activities", **history)["activities"]
-        assert {a["id"] for a in activities} == {str(a["id"]) for a in loaded["activity"]}
+        tasks = {t["id"] for t in loaded["study_task"]}
+        occurrences = {a["id"] for a in stored["activity"] if a["series_id"] in tasks}
+        assert {a["id"] for a in activities} == {
+            str(a)
+            for a in {a["id"] for a in loaded["activity"] if a["task_id"] is None}
+            | tasks
+            | occurrences
+        }
+        work = {
+            a["id"]
+            for a in read(session, "list_activities")["activities"]
+            if a["kind"] in ("study", "task")
+        }
+        archived = {str(t["id"]) for t in loaded["study_task"] if t["archived"]}
+        assert {str(t) for t in tasks} - archived <= work and not archived & work
         for start, end in (
             (first, datetime(2026, 11, 20, tzinfo=TZ)),
             (datetime(2026, 12, 1, tzinfo=TZ), last),
@@ -1026,10 +1106,12 @@ def plan_reads(engine: Engine, loaded: Snapshot) -> None:
         items = read(session, "get_schedule", start="2026-10-19T00:00", end="2026-12-08T00:00")
         shown = {i["id"] for i in items["items"] if i["type"] == "study"}
         active = active_version_of(loaded)["id"]
+        study = {a["id"] for a in stored["activity"] if a["kind"] == "study"}
         history = {
             f"block:{i['id']}"
             for i in stored["plan_item"]
-            if i["kind"] == "study"
+            if i["kind"] == "session"
+            and i["activity_id"] in study
             and i["version_id"] not in (active, None)
             and i["state"] != "cancelled"
             and i["end_at"] <= datetime(2026, 12, 8, tzinfo=TZ)
@@ -1047,21 +1129,40 @@ def plan_reads(engine: Engine, loaded: Snapshot) -> None:
             t["status"] for t in published if t["status"] != "routed"
         )
         data = build_input(session, NOW, TZ).data
-        locked = {b.ref for b in data.fixed_blocks if b.ref}
-        assert locked == {
-            f"block:{i['id']}"
+        acts = {a["id"]: a for a in stored["activity"]}
+        kept = {
+            i["id"]
             for i in stored["plan_item"]
-            if i["kind"] == "study"
-            and i["locked"]
+            if i["kind"] == "session"
             and i["state"] == "planned"
             and i["end_at"] > NOW
+            and (i["locked"] or i["start_at"] <= NOW)
         }
-        assert {r.activity_id: r.previous_start for r in data.activities if r.previous_start} == {
-            str(i["activity_id"]): i["start_at"]
-            for i in stored["plan_item"]
-            if i["kind"] == "activity"
-            and str(i["activity_id"]) in {r.activity_id for r in data.activities}
+        assert {k.ref for k in data.kept} == {
+            f"block:{i}"
+            for i in kept
+            if acts[items_by_id(stored)[i]["activity_id"]]["session_min"] is not None
+            and acts[items_by_id(stored)[i]["activity_id"]]["place_id"] is None
         }
+        requests = {r.activity_id for r in data.activities}
+        assert {r.activity_id: set(r.previous) for r in data.activities if r.previous} == {
+            a: spans
+            for a in requests
+            if (
+                spans := {
+                    Interval(i["start_at"], i["end_at"])
+                    for i in stored["plan_item"]
+                    if i["kind"] == "session"
+                    and str(i["activity_id"]) == a
+                    and i["state"] == "planned"
+                    and i["id"] not in kept
+                }
+            )
+        }
+
+
+def items_by_id(stored: Snapshot) -> dict[uuid.UUID, dict[str, Any]]:
+    return {i["id"]: i for i in stored["plan_item"]}
 
 
 def revision_at_0012(loaded: Snapshot, details: dict[str, Any]) -> str | None:
@@ -1268,7 +1369,7 @@ def conditions_reads(engine: Engine, loaded: Snapshot) -> None:
         )
         assert sorted(requests[str(last["id"])].after) == before
         assert requests[str(last["id"])].conditions  # its day and its daylight
-        assert loaded_input.data.study_conditions
+        assert any(r.conditions for r in requests.values() if r.work)  # the study windows
 
 
 def trip_conditions_reads(engine: Engine, loaded: Snapshot) -> None:
@@ -1304,9 +1405,27 @@ def without_dead_copies(loaded: Snapshot, head: Snapshot) -> Snapshot:
       back by start (their calendar UID ``travel:<version>:<rank>`` follows that order; their
       anchor and row identifier do not exist at 0012), their instants written in UTC (the
       same instants);
-    - every other table (notification keys included) is identical."""
-    kept = {i["id"] for i in head["plan_item"] if i["kind"] == "study"}
-    placed = {i["activity_id"] for i in head["plan_item"] if i["kind"] == "activity"}
+    - every other table (notification keys included) is identical.
+
+    Read at the head through what 0027 gives back: the sessions of the split work without
+    journeys are its study rows, those of the other activities their placements."""
+    kinds = {a["id"]: a for a in head["activity"]}
+
+    def study(item: dict[str, Any]) -> bool:
+        owner = kinds[item["activity_id"]]
+        return (
+            owner["kind"] in ("study", "task")
+            and owner["session_min"] is not None
+            and (owner["place_id"] is None or owner["remote"])
+        )
+
+    sessions = [i for i in head["plan_item"] if i["kind"] == "session"]
+    kept = {i["id"] for i in sessions if study(i)}
+    placed = {
+        i["activity_id"]
+        for i in sessions
+        if kinds[i["activity_id"]]["kind"] not in ("study", "task")
+    }
     expected = dict(loaded)
     expected["study_block"] = [
         {**b, "state": carried_state(b, is_current(loaded, b))}
@@ -1473,7 +1592,38 @@ def back_without_trip_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_trip_conditions
+def back_one_activity(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0027 gives back: as from 0026, except the activity of the session
+    of a located or non-splittable task, recreated from the task's session at the head (the
+    session's id, its times, its state as status), as 0027's downgrade documents it."""
+    expected = back_without_trip_conditions(loaded, head)
+    states = {"planned": "active"}
+    activities = []
+    for a in expected["activity"]:
+        if a["task_id"] is None:
+            activities.append(a)
+            continue
+        task = next(t for t in head["activity"] if t["id"] == a["task_id"])
+        for item in head["plan_item"]:
+            if item["kind"] != "session" or item["activity_id"] != task["id"]:
+                continue
+            activities.append(
+                {
+                    **a,
+                    "id": item["id"],
+                    "status": states.get(item["state"], item["state"]),
+                    "earliest_start_at": min(task["earliest_start_at"], item["start_at"]),
+                    "latest_end_at": max(task["latest_end_at"] or item["end_at"], item["end_at"]),
+                    "created_at": task["created_at"],
+                    "planned_start_at": item["start_at"],
+                    "locked": item["locked"],
+                }
+            )
+    expected["activity"] = sorted(activities, key=lambda a: a["id"])
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_one_activity
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -1687,9 +1837,11 @@ def test_no_missed_notification_for_a_session_the_former_plan_did_not_show(
     scratch_url: str,
 ) -> None:
     """After 0014, sessions reported missed are only those the former code showed (active
-    version, locked). A session of a replaced version that was in force when it began and was
-    never reported (out of the former plan) comes ``missed`` without notification; the
-    downgrade gives it back ``missed`` (listed in ``without_dead_copies``)."""
+    version, locked), and from 0027 the session of a task that was its session activity (a past
+    session of work never reported is missed, D2). A session of a replaced version that was in
+    force when it began and was never reported (out of the former plan) comes ``missed``
+    without notification; the downgrade gives it back ``missed`` (listed in
+    ``without_dead_copies``)."""
     from tempo.planning.service import mark_missed_blocks
 
     config = alembic_config(scratch_url)
@@ -1726,9 +1878,16 @@ def test_no_missed_notification_for_a_session_the_former_plan_did_not_show(
             )
             mark_missed_blocks(session, datetime(2027, 1, 15, tzinfo=TZ))
             session.commit()
+        head = snapshot(engine)
+        kinds = {a["id"]: a["kind"] for a in head["activity"]}
+        tasks = {
+            i["id"]
+            for i in head["plan_item"]
+            if i["kind"] == "session" and kinds[i["activity_id"]] == "task"
+        }
         notified = {
             uuid.UUID(n["dedupe_key"].removeprefix("missed:"))
-            for n in snapshot(engine)["notification"]
+            for n in head["notification"]
             if n["dedupe_key"].startswith("missed:")
         }
         before = {
@@ -1736,7 +1895,7 @@ def test_no_missed_notification_for_a_session_the_former_plan_did_not_show(
             for n in loaded["notification"]
             if n["dedupe_key"].startswith("missed:")
         }
-        assert notified - before and notified - before <= shown
+        assert notified - before and notified - before <= shown | tasks
         command.downgrade(config, BASE_REVISION)
         (state,) = [b["state"] for b in snapshot(engine)["study_block"] if b["id"] == hidden]
         assert state == "missed"
@@ -2431,5 +2590,206 @@ def test_0026_turns_the_transport_preferences_into_trip_conditions(
             "temporary_preferences": {"value": [LEGACY_TEMPORARY]},
         }
         assert [c["note"] for c in back["slot"]] == ["Nuit"]
+    finally:
+        engine.dispose()
+
+
+def test_0027_turns_the_tasks_into_activities_and_back(scratch_url: str) -> None:
+    """0027 only, dated from today: tasks with and without deadline, splittable or not,
+    archived, a recurring goal with work this week and last week, a located task with its
+    session activities placed (one locked, a journey anchored to it, a reminder and a
+    condition on it), study sessions and the work log. Up: one activity each (same ids), the
+    goal a series, the sessions of the located task sessions of the task (ids kept, anchors and
+    reminder rewritten, its condition gone). Down: what the former schema holds, the session
+    activities back with the id of their session."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0026")
+    engine = create_engine(scratch_url)
+    tz, day = TZ, TODAY + timedelta(days=5)
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    created = midnight(TODAY - timedelta(days=10))
+    ids = {
+        name: uuid.uuid4() for name in ("analyse", "lecture", "rdv", "biblio", "chimie", "hebdo")
+    }
+    sessions = {name: uuid.uuid4() for name in ("rdv", "biblio1", "biblio2")}
+    placements = {name: uuid.uuid4() for name in sessions}
+    block, locked_block = uuid.uuid4(), uuid.uuid4()
+    tasks = [  # name, subject, effort, target, archived, kind, splittable, place, period
+        ("analyse", "Analyse", 300, day, False, "study", True, None, None),
+        ("lecture", "Lecture", 120, None, False, "study", True, None, None),
+        ("rdv", "Rendez-vous", 45, day, False, "personal", False, "lib", None),
+        ("biblio", "Révisions", 180, day, False, "study", True, "lib", None),
+        ("chimie", "Chimie", 60, TODAY - timedelta(days=3), True, "study", True, None, None),
+        ("hebdo", "Hebdo", 240, monday + timedelta(days=6), False, "study", True, None, "week"),
+    ]
+    try:
+        with engine.begin() as conn:
+
+            def run(sql: str, **values: Any) -> None:
+                conn.execute(text(sql), values)
+
+            run(
+                "INSERT INTO place (id, name, latitude, longitude) VALUES ('lib', 'Bib', 50.8, 4.4)"
+            )
+            for name, subject, effort, target, archived, kind, split, place, period in tasks:
+                run(
+                    "INSERT INTO study_task (id, subject, effort_minutes, target_date, archived, "
+                    "created_at, kind, splittable, place_id, period) VALUES (:id, :subject, "
+                    ":effort, :target, :archived, :created, :kind, :split, :place, :period)",
+                    id=ids[name],
+                    subject=subject,
+                    effort=effort,
+                    target=target,
+                    archived=archived,
+                    created=created,
+                    kind=kind,
+                    split=split,
+                    place=place,
+                    period=period,
+                )
+            located = [  # session activity, task, length, start, locked
+                ("rdv", "rdv", 45, midnight(day) + timedelta(hours=9), True),
+                ("biblio1", "biblio", 90, midnight(day) + timedelta(hours=13), False),
+                ("biblio2", "biblio", 90, midnight(day) + timedelta(hours=16), False),
+            ]
+            for name, task, length, start, locked in located:
+                run(
+                    "INSERT INTO activity (id, kind, title, duration_minutes, earliest_start_at, "
+                    "latest_end_at, place_id, locked, source, task_id) VALUES (:id, 'task', "
+                    ":title, :length, :early, :late, 'lib', :locked, 'task', :task)",
+                    id=sessions[name],
+                    title=next(t[1] for t in tasks if t[0] == task),
+                    length=length,
+                    early=created,
+                    late=end_of_day(day, tz),
+                    locked=locked,
+                    task=ids[task],
+                )
+                run(
+                    "INSERT INTO plan_item (id, kind, activity_id, start_at, end_at) VALUES "
+                    "(:id, 'activity', :activity, :start, :end)",
+                    id=placements[name],
+                    activity=sessions[name],
+                    start=start,
+                    end=start + timedelta(minutes=length),
+                )
+                run(
+                    "INSERT INTO plan_item (id, kind, anchor, start_at, end_at, state) VALUES "
+                    "(:id, 'travel', :anchor, :start, :start, 'routed')",
+                    id=uuid.uuid4(),
+                    anchor=f"to:activity:{sessions[name]}",
+                    start=start - timedelta(minutes=30),
+                )
+            run(
+                "INSERT INTO reminder (id, message, target_type, target_id, offset_minutes) "
+                "VALUES (:id, 'Papiers', 'activity', :target, 30)",
+                id=uuid.uuid4(),
+                target=str(sessions["rdv"]),
+            )
+            run(
+                "INSERT INTO slot (id, wanted, weight, activity_id, ranges) VALUES "
+                "(:id, true, 15000, :activity, '[{\"days\": [1]}]'::jsonb)",
+                id=uuid.uuid4(),
+                activity=sessions["rdv"],
+            )
+            for row, locked in ((block, False), (locked_block, True)):
+                start = midnight(day) + timedelta(hours=8 if locked else 18)
+                run(
+                    "INSERT INTO plan_item (id, kind, task_id, start_at, end_at, state, locked) "
+                    "VALUES (:id, 'study', :task, :start, :end, 'planned', :locked)",
+                    id=row,
+                    task=ids["analyse"],
+                    start=start,
+                    end=start + timedelta(minutes=90),
+                    locked=locked,
+                )
+            logs = [  # task, minutes, recorded, block
+                ("analyse", 30, midnight(TODAY - timedelta(days=1)), None),
+                ("hebdo", 60, midnight(monday) + timedelta(hours=1), None),
+                ("hebdo", 30, midnight(monday - timedelta(days=3)), None),
+            ]
+            for task, minutes, recorded, used in logs:
+                run(
+                    "INSERT INTO work_log (id, task_id, block_id, minutes, recorded_at) VALUES "
+                    "(:id, :task, :block, :minutes, :at)",
+                    id=uuid.uuid4(),
+                    task=ids[task],
+                    block=used,
+                    minutes=minutes,
+                    at=recorded,
+                )
+            run("UPDATE study_task SET completed_minutes = 60 WHERE id = :id", id=ids["hebdo"])
+            run("UPDATE study_task SET completed_minutes = 30 WHERE id = :id", id=ids["analyse"])
+        loaded = snapshot(engine)
+        command.upgrade(config, "0027")
+        up = snapshot(engine)
+        acts = {a["id"]: a for a in up["activity"]}
+        assert not set(sessions.values()) & acts.keys()
+        analyse, lecture, rdv = acts[ids["analyse"]], acts[ids["lecture"]], acts[ids["rdv"]]
+        assert (analyse["kind"], analyse["duration_minutes"], analyse["session_min"]) == (
+            "study",
+            300,
+            30,
+        )
+        assert analyse["latest_end_at"] == end_of_day(day, tz) and lecture["latest_end_at"] is None
+        assert (rdv["kind"], rdv["session_min"], rdv["place_id"]) == ("task", None, "lib")
+        assert acts[ids["biblio"]]["session_max"] == 90
+        assert acts[ids["chimie"]]["status"] == "done"
+        hebdo = acts[ids["hebdo"]]
+        assert hebdo["series_id"] == ids["hebdo"] and hebdo["status"] == "active"
+        assert (hebdo["earliest_start_at"], hebdo["latest_end_at"]) == (
+            midnight(monday),
+            midnight(monday + timedelta(days=7)),
+        )
+        (last_week,) = [
+            a for a in up["activity"] if a["series_id"] == ids["hebdo"] and a["id"] != ids["hebdo"]
+        ]
+        assert last_week["status"] == "partial"  # 30 of 240 min that week
+        items = {i["id"]: i for i in up["plan_item"]}
+        assert items[placements["rdv"]]["activity_id"] == ids["rdv"]
+        assert items[placements["rdv"]]["locked"] and items[placements["rdv"]]["state"] == "planned"
+        assert {items[placements[n]]["activity_id"] for n in ("biblio1", "biblio2")} == {
+            ids["biblio"]
+        }
+        assert (items[block]["kind"], items[block]["activity_id"]) == ("session", ids["analyse"])
+        assert items[locked_block]["locked"]
+        anchors = {i["anchor"] for i in up["plan_item"] if i["kind"] == "travel"}
+        assert anchors == {
+            f"to:activity:{ids['rdv']}",
+            f"to:activity:{ids['biblio']}",
+            f"to:activity:{ids['biblio']}/1",
+        }
+        (reminder,) = up["reminder"]
+        assert reminder["target_id"] == str(ids["rdv"])
+        assert not [c for c in up["slot"] if c["activity_id"] in sessions.values()]
+        owners = Counter((w["activity_id"], w["minutes"]) for w in up["work_log"])
+        assert owners == Counter(
+            {(ids["analyse"], 30): 1, (ids["hebdo"], 60): 1, (last_week["id"], 30): 1}
+        )
+        command.downgrade(config, "0026")
+        back = snapshot(engine)
+        study = {t["id"]: t for t in back["study_task"]}
+        assert study.keys() == {t["id"] for t in loaded["study_task"]}
+        for former in loaded["study_task"]:
+            assert study[former["id"]] == former, former["subject"]
+        recreated = {a["id"]: a for a in back["activity"]}
+        assert recreated.keys() == set(placements.values())  # the id of their session
+        for name, task, length, _, locked in located:
+            back_row = recreated[placements[name]]
+            assert (back_row["task_id"], back_row["duration_minutes"], back_row["locked"]) == (
+                ids[task],
+                length,
+                locked,
+            )
+        assert {i["anchor"] for i in back["plan_item"] if i["kind"] == "travel"} == {
+            f"to:activity:{p}" for p in placements.values()
+        }
+        assert back["reminder"][0]["target_id"] == str(placements["rdv"])
+        assert Counter((w["task_id"], w["minutes"]) for w in back["work_log"]) == Counter(
+            (w["task_id"], w["minutes"]) for w in loaded["work_log"]
+        )
+        studied = {i["id"]: i for i in back["plan_item"] if i["kind"] == "study"}
+        assert studied.keys() == {block, locked_block} and studied[locked_block]["locked"]
+        assert back["recurrence_series"] == []
     finally:
         engine.dispose()

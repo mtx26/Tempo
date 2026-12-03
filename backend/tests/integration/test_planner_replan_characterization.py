@@ -26,7 +26,6 @@ from tempo.db.models import (
     PlaceRow,
     PlanItemRow,
     ProposalRow,
-    StudyTaskRow,
 )
 from tempo.db.store import digest, replan_request
 from tempo.planning.service import replan
@@ -34,7 +33,7 @@ from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.worker import jobs
 from tempo.worker.jobs import travel_profile_job
-from tests.integration.conftest import reset
+from tests.integration.conftest import reset, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_plan_characterization import assert_coherent, bare_week, local, schedule
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
@@ -307,12 +306,12 @@ def test_a_locked_study_block_on_a_mandatory_journey_raises_nothing(session: Ses
     """Decision kept until the user asks otherwise: no proposal, no notification; the journey
     and the locked block both stay where they are."""
     bare_week(session)
-    task = StudyTaskRow(subject="maths", effort_minutes=30, target_date=date(2026, 12, 11))
+    task = study_task("maths", 30, date(2026, 12, 11))
     session.add(task)
     session.flush()
     block = PlanItemRow(
-        kind="study",
-        task_id=task.id,
+        kind="session",
+        activity_id=task.id,
         start_at=at(9, 9, 10),
         end_at=at(9, 9, 40),
         state="planned",

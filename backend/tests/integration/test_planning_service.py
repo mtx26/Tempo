@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from tempo.const import PREFERRED_WEIGHT
+from tempo.const import PREFERRED_WEIGHT, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -20,14 +20,13 @@ from tempo.db.models import (
     PlanItemRow,
     ProposalRow,
     ScheduleVersion,
-    StudyTaskRow,
 )
 from tempo.db.store import set_setting
 from tempo.domain.models import EventStatus
-from tempo.domain.ops import daylight
+from tempo.domain.ops import daylight, logged
 from tempo.planning.service import PlanningNotConfiguredError, replan
 from tempo.sync.ics_repository import get_or_create_source
-from tests.integration.conftest import study_hours
+from tests.integration.conftest import study_hours, study_task
 from tests.test_engine import FakeRouting
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -40,7 +39,11 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 
 def study_rows(session: Session, version: ScheduleVersion | None = None) -> list[PlanItemRow]:
     """Study sessions of the published plan; ``version``: those it published (still to come)."""
-    query = select(PlanItemRow).where(PlanItemRow.kind == "study")
+    query = (
+        select(PlanItemRow)
+        .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
+        .where(PlanItemRow.kind == "session", ActivityRow.kind.in_(WORK_CATEGORIES))
+    )
     if version is not None:
         query = query.where(PlanItemRow.version_id == version.id)
     return list(session.scalars(query.order_by(PlanItemRow.start_at)))
@@ -54,7 +57,7 @@ def published_trips(session: Session) -> list[dict[str, Any]]:
     return [row.trip for row in rows]
 
 
-def seed(session: Session) -> StudyTaskRow:
+def seed(session: Session) -> ActivityRow:
     session.add_all(
         [
             PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612),
@@ -86,7 +89,7 @@ def seed(session: Session) -> StudyTaskRow:
                 updated_at=NOW,
             )
         )
-    task = StudyTaskRow(subject="maths", effort_minutes=300, target_date=date(2026, 12, 11))
+    task = study_task("maths", 300, date(2026, 12, 11))
     session.add(task)
     training = ActivityRow(
         id=uuid.uuid4(),
@@ -137,7 +140,7 @@ def test_replan_persists_an_active_version_with_blocks_travel_and_training(
     assert version.summary["status"] == "complete", version.summary["issues"]
     blocks = study_rows(session, version)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in blocks) == 300
-    assert all(b.task_id == task.id for b in blocks)
+    assert all(b.activity_id == task.id for b in blocks)
     travel = published_trips(session)
     assert any(t["destination"] == "campus" and t["status"] == "routed" for t in travel)
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
@@ -162,8 +165,8 @@ def test_second_replan_supersedes_and_keeps_blocks_stable(session: Session) -> N
 def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> None:
     task = seed(session)
     locked = PlanItemRow(
-        kind="study",
-        task_id=task.id,
+        kind="session",
+        activity_id=task.id,
         start_at=at(9, 11),
         end_at=at(9, 12, 30),
         state="planned",
@@ -231,8 +234,8 @@ def test_past_undone_blocks_are_missed_notified_and_replanned(session: Session) 
     assert second.summary["missed_blocks"] >= 1
     assert any(n.kind == "missed_block" for n in session.scalars(select(NotificationRow)))
     fresh = study_rows(session, second)
-    assert task.effort_minutes is not None
-    remaining = task.effort_minutes - task.completed_minutes
+    assert task.duration_minutes is not None
+    remaining = task.duration_minutes - logged(session, task.id)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in fresh) == remaining
     assert all(b.start_at >= later for b in fresh)
 
@@ -266,7 +269,7 @@ def test_session_under_way_is_kept_as_is(session: Session) -> None:
 
 def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> None:
     seed(session)  # horizon_days = 6 from 2026-12-07
-    far = StudyTaskRow(subject="mémoire", effort_minutes=3600, target_date=date(2027, 3, 7))
+    far = study_task("mémoire", 3600, date(2027, 3, 7))
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")
@@ -278,7 +281,7 @@ def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> Non
     planned = sum(
         (b.end_at - b.start_at).total_seconds() // 60
         for b in study_rows(session, version)
-        if b.task_id == far.id
+        if b.activity_id == far.id
     )
     assert planned == share  # beyond the work only by its rounding to the grid (none here)
 
@@ -287,7 +290,7 @@ def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Se
     """Review of R1 (M1): 40 min due after the horizon are planned now in full (rounded to the
     grid), not a 30-min share leaving 10 min that would never be planned."""
     seed(session)  # horizon_days = 6 from 2026-12-07
-    far = StudyTaskRow(subject="lecture", effort_minutes=40, target_date=date(2027, 3, 7))
+    far = study_task("lecture", 40, date(2027, 3, 7))
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")
@@ -295,7 +298,7 @@ def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Se
     planned = sum(
         (b.end_at - b.start_at) // timedelta(minutes=1)
         for b in study_rows(session, version)
-        if b.task_id == far.id
+        if b.activity_id == far.id
     )
     assert planned == 45
 
@@ -304,10 +307,10 @@ def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Se
     """20 min left on a task due this week, or after the horizon behind a task that already
     lacks time: nothing planned, no unplanned work, no deadline miss, no pace alert for it."""
     seed(session)  # horizon_days = 6 from 2026-12-07
-    near = StudyTaskRow(subject="relecture", effort_minutes=20, target_date=date(2026, 12, 9))
+    near = study_task("relecture", 20, date(2026, 12, 9))
     # More than the free time of the horizon (7 days of 06:00-22:00, the night aside).
-    big = StudyTaskRow(subject="mémoire", effort_minutes=9000, target_date=date(2026, 12, 20))
-    small = StudyTaskRow(subject="annexe", effort_minutes=20, target_date=date(2026, 12, 27))
+    big = study_task("mémoire", 9000, date(2026, 12, 20))
+    small = study_task("annexe", 20, date(2026, 12, 27))
     session.add_all([near, big, small])
     source = get_or_create_source(session, "université")
     for day in range(14, 28):  # no study time after the horizon (all but the night)
@@ -326,7 +329,7 @@ def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Se
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="short")
     short = {near.id, small.id}
-    assert not [b for b in study_rows(session, version) if b.task_id in short]
+    assert not [b for b in study_rows(session, version) if b.activity_id in short]
     reported = {*version.summary["unplanned_minutes"], *version.summary["deadline_misses"]}
     assert not {str(t) for t in short} & reported
     pace = [n for n in session.scalars(select(NotificationRow)) if n.dedupe_key.startswith("pace:")]

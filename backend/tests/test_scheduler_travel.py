@@ -8,13 +8,12 @@ from zoneinfo import ZoneInfo
 
 from tempo.scheduler.model import (
     Chain,
-    FlexibleActivity,
+    Demand,
     Passage,
-    PlannedBlock,
     PlanningProblem,
     PlanResult,
+    Session,
     SoftCondition,
-    StudyDemand,
 )
 from tempo.scheduler.solver import solve
 from tempo.timeutil import Interval, utc
@@ -92,29 +91,25 @@ MORNING = ((at(10), at(12)), "campus")
 EVENING = ((at(16), at(18)), "campus")
 
 
-def activity(
-    name: str, minutes: int, start: datetime, end: datetime, **kw: object
-) -> FlexibleActivity:
-    return FlexibleActivity(name, name, timedelta(minutes=minutes), start, end, **kw)  # type: ignore[arg-type]
+def activity(name: str, minutes: int, start: datetime, end: datetime, **kw: object) -> Demand:
+    """An activity of one block, its step in the circuit ``activity:<name>``."""
+    return Demand(name, name, minutes, minutes, minutes, start, end, **kw)  # type: ignore[arg-type]
 
 
-def problem(
-    network: Network | None, activities: list[FlexibleActivity], **kw: object
-) -> PlanningProblem:
+def problem(network: Network | None, activities: list[Demand], **kw: object) -> PlanningProblem:
     values: dict[str, object] = {
         "horizon": Interval(at(7), at(23)),
         "timezone": TZ,
-        "availability": [],
         "busy": [Interval(*MORNING[0]), Interval(*EVENING[0])],
-        "activities": activities,
         "travel": network,
     }
     values.update(kw)
+    values["demands"] = [*activities, *values.pop("demands", [])]  # type: ignore[misc]
     return PlanningProblem(**values)  # type: ignore[arg-type]
 
 
-def network(activities: list[FlexibleActivity], places: dict[int, str], **kw: object) -> Network:
-    durations = {i: a.duration for i, a in enumerate(activities)}
+def network(activities: list[Demand], places: dict[int, str], **kw: object) -> Network:
+    durations = {i: timedelta(minutes=a.minutes) for i, a in enumerate(activities)}
     return Network([DEPOT, MORNING, EVENING], places, durations, **kw)  # type: ignore[arg-type]
 
 
@@ -122,18 +117,26 @@ def route(result: PlanResult) -> list[object]:
     return [result.passages[0][0], *(head for _, head, _ in result.passages)]
 
 
+def placed(result: PlanResult) -> list[Session]:
+    return [s for s in result.sessions if s.ref is not None and not s.locked]
+
+
+def study(minutes: int, **kw: object) -> Demand:
+    return Demand("maths", "Maths", minutes, 30, 90, at(7), at(23), **kw)  # type: ignore[arg-type]
+
+
 def test_an_activity_is_inserted_in_the_chain_and_nothing_returns_home() -> None:
     """The circuit visits the fixed nodes in order, the training between the classes with its
     journeys there and back; after the last class no journey is invented (open circuit)."""
     club = [activity("club", 60, at(12), at(16))]
     result = solve(problem(network(club, {0: "club"}), club), time_limit_seconds=5, workers=1)
-    assert route(result) == [0, 1, "club", 2, 3]
-    (placed,) = result.activities
+    assert route(result) == [0, 1, "activity:club", 2, 3]
+    (session,) = placed(result)
     spans = {(tail, head): p.spans for tail, head, p in result.passages}
-    (there,) = spans[(1, "club")]
-    (back,) = spans[("club", 2)]
-    assert there.start >= at(12) and there.end == placed.start
-    assert back.start >= placed.end and back.end == at(16)
+    (there,) = spans[(1, "activity:club")]
+    (back,) = spans[("activity:club", 2)]
+    assert there.start >= at(12) and there.end == session.start
+    assert back.start >= session.end and back.end == at(16)
     assert spans[(2, 3)] == ()
 
 
@@ -141,20 +144,15 @@ def test_a_journey_of_zero_minutes_takes_no_time() -> None:
     """An activity on the campus between two classes there: no journey, so the study fills
     every other minute of the gap (a journey of zero minutes is not an interval)."""
     gym = [activity("gym", 60, at(12), at(16))]
-    demand = StudyDemand("maths", "Maths", 180, at(23))
+    demand = study(180, allowed=(Interval(at(12), at(16)),))
     result = solve(
-        problem(
-            network(gym, {0: "campus"}),
-            gym,
-            availability=[Interval(at(12), at(16))],
-            demands=[demand],
-        ),
+        problem(network(gym, {0: "campus"}), gym, demands=[demand]),
         time_limit_seconds=5,
         workers=1,
     )
-    assert [a.activity_id for a in result.activities] == ["gym"]
+    assert [a.demand for a in placed(result)] == ["gym"]
     assert result.unplanned_minutes == {}
-    assert all(p.spans == () for tail, _, p in result.passages if tail in (1, "gym"))
+    assert all(p.spans == () for tail, _, p in result.passages if tail in (1, "activity:gym"))
 
 
 def test_two_inserted_activities_follow_each_other_directly() -> None:
@@ -165,35 +163,26 @@ def test_two_inserted_activities_follow_each_other_directly() -> None:
         time_limit_seconds=10,
         workers=1,
     )
-    assert len(result.activities) == 2
+    assert len(placed(result)) == 2
     order = route(result)
     assert order[:2] == [0, 1] and order[-2:] == [2, 3]
-    assert set(order[2:4]) == {"club", "friend"}
-    first, second = sorted(result.activities, key=lambda a: utc(a.start))
-    (link,) = [
-        p
-        for tail, head, p in result.passages
-        if (tail, head) == (first.activity_id, second.activity_id)
-    ]
+    assert set(order[2:4]) == {"activity:club", "activity:friend"}
+    first, second = sorted(placed(result), key=lambda a: utc(a.start))
+    (link,) = [p for tail, head, p in result.passages if (tail, head) == (first.ref, second.ref)]
     assert link.spans[0].start >= first.end and link.spans[0].end == second.start
 
 
 def test_a_mandatory_journey_across_a_locked_block_is_kept() -> None:
     """The only journey to the class crosses a locked study block: kept as it is (a journey
     between two fixed nodes avoids only what the model places)."""
-    locked = PlannedBlock("maths", "Maths", at(9, 10), at(9, 40), locked=True)
+    locked = Session("maths", "Maths", at(9, 10), at(9, 40), locked=True, ref="block:m")
     result = solve(
-        problem(
-            network([], {}),
-            [],
-            fixed_blocks=[locked],
-            demands=[StudyDemand("maths", "Maths", 30, at(23))],
-        ),
+        problem(network([], {}), [], fixed=[locked], demands=[study(0)]),
         time_limit_seconds=5,
         workers=1,
     )
     assert result.solver_status in ("OPTIMAL", "OPTIMAL_BY_BOUND", "FEASIBLE")
-    assert locked in result.blocks
+    assert locked in result.sessions
 
 
 def test_an_inserted_journey_avoids_what_is_held() -> None:
@@ -209,10 +198,12 @@ def test_an_inserted_journey_avoids_what_is_held() -> None:
         time_limit_seconds=5,
         workers=1,
     )
-    (placed,) = result.activities
-    spans = [s for tail, head, p in result.passages if "club" in (tail, head) for s in p.spans]
+    (session,) = placed(result)
+    spans = [
+        s for tail, head, p in result.passages if "activity:club" in (tail, head) for s in p.spans
+    ]
     assert spans and not any(s.overlaps(held) for s in spans)
-    assert utc(placed.start) >= utc(at(13, 30))
+    assert utc(session.start) >= utc(at(13, 30))
 
 
 def test_placing_dominates_every_preference_with_or_without_a_network() -> None:
@@ -222,15 +213,13 @@ def test_placing_dominates_every_preference_with_or_without_a_network() -> None:
     away = SoftCondition(10**8, True, (Interval(at(14), at(15)),))
     early = activity("task", 10, at(5), at(6), conditions=(away,))
     base = problem(None, [early], horizon=Interval(at(0), at(23)), busy=[])
-    assert [a.activity_id for a in solve(base, time_limit_seconds=5, workers=1).activities] == [
-        "task"
-    ]
+    assert [a.demand for a in placed(solve(base, time_limit_seconds=5, workers=1))] == ["task"]
     with_network = problem(
-        Network([((at(0), at(0)), "home")], {}, {0: early.duration}),
+        Network([((at(0), at(0)), "home")], {}, {0: timedelta(minutes=early.minutes)}),
         [early],
         horizon=Interval(at(0), at(23)),
         busy=[],
     )
-    assert [
-        a.activity_id for a in solve(with_network, time_limit_seconds=5, workers=1).activities
-    ] == ["task"]
+    assert [a.demand for a in placed(solve(with_network, time_limit_seconds=5, workers=1))] == [
+        "task"
+    ]

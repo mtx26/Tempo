@@ -71,8 +71,7 @@ def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[S
     with sessions() as s:
         seed(s)
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        training.place(at(8, 18))
-        training.locked = True
+        training.place(at(8, 18), locked=True)
         add_class(s, "late-tp", at(8, 17, 30), at(8, 19))
         add_class(s, "race-day", at(12, 9), at(12, 12))
         replan(s, FakeRouting(), NOW, TZ, reason="conflicts")

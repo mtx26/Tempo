@@ -61,6 +61,7 @@ from tempo.const import (
     TRAVEL_REFRESH_HORIZON,
     TRAVEL_REFRESH_NEAR,
     VERSION_RETENTION,
+    WORK_CATEGORIES,
 )
 from tempo.db.models import (
     ActivityRow,
@@ -819,12 +820,17 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
             ScheduleVersion.created_at < now - VERSION_RETENTION,
         )
         counts = {
-            # A past study session lives as long as its plan version did (its work log keeps
-            # the minutes, without the session).
-            "study_blocks": _deleted(
+            # A past session of study or a task lives as long as its plan version did (its
+            # work log keeps the minutes, without the session); the others are the history of
+            # their activity.
+            "work_sessions": _deleted(
                 session,
                 delete(PlanItemRow).where(
-                    PlanItemRow.kind == "study", PlanItemRow.end_at < now - VERSION_RETENTION
+                    PlanItemRow.kind == "session",
+                    PlanItemRow.end_at < now - VERSION_RETENTION,
+                    PlanItemRow.activity_id.in_(
+                        select(ActivityRow.id).where(ActivityRow.kind.in_(WORK_CATEGORIES))
+                    ),
                 ),
             ),
             "schedule_versions": _deleted(

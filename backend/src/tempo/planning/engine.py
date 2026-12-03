@@ -7,8 +7,8 @@ re-run by the worker:
    journeys: one chronological chain from where the user is, directly from one commitment to
    the next; only a declared presence (planned location, residence change) adds a stop
    (``route_outings``). The same chain gives the user's presence.
-2. ONE CP-SAT model places study blocks, flexible activities and their journeys together
-   (``planner.plan``, the single planner).
+2. ONE CP-SAT model places the sessions of every activity (one form of demand) and their
+   journeys together (``planner.plan``, the single planner).
 3. The independent validator checks the WHOLE final plan; with violations nothing is
    published (``status = invalid``).
 
@@ -22,7 +22,7 @@ included) or asked (reported); ``no_solution`` when the solver gave no answer in
 """
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
@@ -37,24 +37,20 @@ from tempo.const import (
     WORKER_SOLVER_SECONDS,
 )
 from tempo.scheduler.model import (
-    FlexibleActivity,
-    PlacedActivity,
-    PlannedBlock,
+    Demand,
     PlanningProblem,
     PlanResult,
     Preferences,
+    Session,
     SoftCondition,
-    StudyDemand,
 )
 from tempo.scheduler.validate import (
     Leg,
     Occupied,
-    PlacedSession,
     Stop,
     Trip,
     validate_journeys,
     validate_plan,
-    validate_schedule,
 )
 from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.access import AccessRouting
@@ -113,31 +109,42 @@ class Commitment:
 
 @dataclass(frozen=True, slots=True)
 class ActivityRequest:
-    """A flexible activity to place (training, personal outing, task session)."""
+    """An activity to place: ``duration`` of work (its rest, less its sessions kept as they
+    are) in its window ``earliest_start`` .. ``latest_end`` (its deadline; None: none, the
+    horizon), in one block or split in sessions of ``sessions`` minutes (shortest,
+    longest)."""
 
     activity_id: str
     title: str
     duration: timedelta
     earliest_start: datetime
-    latest_end: datetime
+    latest_end: datetime | None
     place: Place | None = None
-    previous_start: datetime | None = None
+    sessions: tuple[int, int] | None = None
+    """Split: the bounds of its sessions; None: one block."""
+    previous: tuple[Interval, ...] = ()
+    """Its sessions in the published plan (stability)."""
     allowed: tuple[Interval, ...] | None = None
-    """Its window less what its strict conditions forbid: the session lies inside one of them
-    (None: its whole window)."""
+    """Its window less what its strict conditions forbid: its sessions lie inside them (None:
+    its whole window)."""
     conditions: tuple[SoftCondition, ...] = ()
     """Its soft conditions."""
     after: tuple[str, ...] = ()
     """Never before the end of these activities (ids, the order)."""
-    task_id: str | None = None
-    deadline: datetime | None = None
-    """End of the task's deadline day (never exceeded without approval)."""
     training: bool = False
+    work: bool = False
+    """Its work is logged (``const.WORK_CATEGORIES``): work left unplanned and a missed
+    deadline are reported."""
 
     @property
     def at_home(self) -> bool:
         """A training without place happens at the residence in force."""
         return self.training and self.place is None
+
+    @property
+    def located(self) -> bool:
+        """It has journeys: its place, or the residence for a training without place."""
+        return self.place is not None or self.at_home
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,16 +155,11 @@ class PlanningInput:
     alternation: Alternation
     commitments: list[Commitment]
     activities: list[ActivityRequest]
-    availability: list[Interval]
-    """Study availability (time only): what the strict conditions of the study allow."""
-    demands: list[StudyDemand]
-    fixed_blocks: list[PlannedBlock] = field(default_factory=list)
-    """Locked and under-way blocks (always kept)."""
-    previous_blocks: list[PlannedBlock] = field(default_factory=list)
+    kept: list[Session] = field(default_factory=list)
+    """Sessions kept as they are (locked or under way) of activities without journeys (the
+    others are commitments)."""
     stays: list[DeclaredStay] = field(default_factory=list)
     preferences: Preferences = field(default_factory=Preferences)
-    study_conditions: list[SoftCondition] = field(default_factory=list)
-    """The soft conditions of the study."""
     buffer: timedelta = BUFFER
     class_tolerance: timedelta = timedelta(0)
     """How late the user may arrive at a commitment whose lateness is tolerated
@@ -165,8 +167,6 @@ class PlanningInput:
     better published journey (``planner._Legs._publish``), never in the model."""
     max_journey: timedelta = MAX_JOURNEY
     solver_seconds: float = WORKER_SOLVER_SECONDS
-    expired_tasks: dict[str, int] = field(default_factory=dict)
-    """Task sessions whose deadline already passed with work left: task -> minutes."""
     initial_place: Place | None = None
     """Where the user is now (planned location, else the last planned stop)."""
     position: PhonePosition | None = None
@@ -186,7 +186,7 @@ the pair is routed directly). The routing gives the access points and the journe
 class Conflict:
     """One overlap between items the planner never moves (fixed, locked or under way):
     notified, nothing moves; the user arbitrates (``set_lock`` frees a locked item). ``subject``
-    is the earlier commitment, or the locked study block (``subject_kind`` None)."""
+    is the earlier commitment, or the kept session (``subject_kind`` None)."""
 
     subject_ref: str
     subject_title: str
@@ -195,7 +195,7 @@ class Conflict:
     other: Commitment
 
     def describe(self) -> str:
-        what = "study block" if self.subject_kind is None else self.subject_kind.value
+        what = "session" if self.subject_kind is None else self.subject_kind.value
         return (
             f"{what} '{self.subject_title}' "
             f"({self.subject_start.isoformat(timespec='minutes')}) overlaps "
@@ -205,9 +205,9 @@ class Conflict:
 
 
 def find_conflicts(
-    commitments: list[Commitment], locked_blocks: list[PlannedBlock], now: datetime
+    commitments: list[Commitment], kept: list[Session], now: datetime
 ) -> list[Conflict]:
-    """Every overlap between commitments, and between a locked study block and a commitment.
+    """Every overlap between commitments, and between a kept session and a commitment.
     Detection only: publication is ``planning.service``'s job."""
     found: list[Conflict] = []
     items = sorted((c for c in commitments if utc(c.end) > utc(now)), key=lambda c: utc(c.start))
@@ -216,12 +216,12 @@ def find_conflicts(
             if utc(second.start) >= utc(first.end):
                 break
             found.append(Conflict(first.ref, first.title, first.start, first.kind, second))
-    for block in locked_blocks:
+    for block in kept:
         if block.ref is None or utc(block.end) <= utc(now):
             continue
         for commitment in items:
             if block.interval.overlaps(Interval(commitment.start, commitment.end)):
-                found.append(Conflict(block.ref, block.subject, block.start, None, commitment))
+                found.append(Conflict(block.ref, block.title, block.start, None, commitment))
     return found
 
 
@@ -237,7 +237,6 @@ class OutcomeStatus(StrEnum):
 class PlanningOutcome:
     status: OutcomeStatus
     result: PlanResult | None
-    activities: list[PlacedActivity] = field(default_factory=list)
     unplaced_activities: list[str] = field(default_factory=list)
     travel: list[TravelBlock] = field(default_factory=list)
     issues: list[Issue] = field(default_factory=list)
@@ -255,13 +254,13 @@ class PlanningOutcome:
 
 
 def free_minutes(
-    availability: list[Interval],
+    availability: Sequence[Interval],
     busy: list[Interval],
     until: datetime,
     since: datetime | None = None,
 ) -> int:
-    """Study-window minutes before ``until`` not taken by busy time (an upper bound shared by
-    every task: the diagnosis of a missed deadline)."""
+    """Minutes of ``availability`` before ``until`` not taken by busy time (an upper bound
+    shared by every activity allowed there: the diagnosis of a missed deadline)."""
     seconds = 0.0
     for window in sorted(availability, key=lambda w: utc(w.start)):
         start = utc(window.start) if since is None else max(utc(window.start), utc(since))
@@ -324,14 +323,14 @@ class Outings:
 
 
 def activity_event(
-    data: PlanningInput, request: ActivityRequest, start: datetime
+    data: PlanningInput, request: ActivityRequest, ref: str, start: datetime, duration: timedelta
 ) -> LocatedEvent | None:
-    """The located event of the activity placed at ``start`` (None: no journey)."""
+    """The located event of a session ``ref`` of the activity placed at ``start`` (None: no
+    journey)."""
     place = _activity_place(data, request, start)
     if place is None:
         return None
-    ref = f"activity:{request.activity_id}"
-    return LocatedEvent(start, start + request.duration, place, ref, request.title)
+    return LocatedEvent(start, start + duration, place, ref, request.title)
 
 
 def _base(data: PlanningInput, at: datetime) -> Place | None:
@@ -748,38 +747,28 @@ def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
     return located
 
 
-def _study_windows(data: PlanningInput) -> list[Interval]:
-    """Study availability from now on."""
-    now = utc(data.now)
-    return [
-        Interval(max(w.start, data.now, key=utc), w.end)
-        for w in data.availability
-        if utc(w.end) > now and utc(max(w.start, data.now, key=utc)) < utc(w.end)
-    ]
-
-
-def _flexible(request: ActivityRequest, outings: Outings) -> FlexibleActivity:
+def _demand(data: PlanningInput, request: ActivityRequest, outings: Outings) -> Demand:
     """The activity as the solver places it: what its strict conditions allow less the
     uncertain periods (for a training at the residence, every period whose base is unknown);
     never after its deadline."""
-    window = Interval(request.earliest_start, request.latest_end)
+    window = Interval(request.earliest_start, request.latest_end or data.horizon_end)
     windows = [window] if request.allowed is None else list(request.allowed)
     removed = outings.unknown_base if request.at_home else outings.uncertain
-    allowed = tuple(p for w in windows for p in subtract(w, removed))
-    latest = request.latest_end
-    if request.deadline is not None:
-        latest = min(latest, request.deadline, key=utc)
-    return FlexibleActivity(
-        activity_id=request.activity_id,
-        title=request.title,
-        duration=request.duration,
-        earliest_start=request.earliest_start,
-        latest_end=latest if utc(latest) > utc(request.earliest_start) else request.latest_end,
-        previous_start=request.previous_start,
-        allowed=allowed,
+    minutes = int(request.duration.total_seconds() // 60)
+    low, high = request.sessions or (minutes, minutes)
+    return Demand(
+        request.activity_id,
+        request.title,
+        minutes,
+        low,
+        high,
+        request.earliest_start,
+        request.latest_end,
+        allowed=tuple(p for w in windows for p in subtract(w, removed)),
         conditions=request.conditions,
         after=request.after,
-        due=request.deadline is not None,
+        previous=request.previous,
+        located=request.located,
     )
 
 
@@ -799,19 +788,20 @@ def _conclude(
 ) -> PlanningOutcome:
     """The outcome of a solved plan whose journeys are ``final``: the diagnostics, the
     independent validation of the final plan and the status (``invalid`` on violations: nothing
-    is published). ``fixed_travel``: the journeys of the fixed chain, not in the problem's busy
-    time (the capacity of a deadline)."""
+    is published). An activity of one block not placed is reported unplaced; the work of a
+    work category left unplanned and its missed deadlines too. ``fixed_travel``: the journeys
+    of the fixed chain, not in the problem's busy time (the capacity of a deadline)."""
+    work = {a for a, r in by_id.items() if r.work}
     outcome = PlanningOutcome(
         status=OutcomeStatus.COMPLETE,
         result=result,
-        activities=list(result.activities),
         unplaced_activities=list(result.unplaced),
         travel=final.travel,
         issues=issues + final.issues,
         warnings=final.warnings,
         no_journey=final.no_journey,
-        unplanned_minutes=dict(result.unplanned_minutes),
-        deadline_misses=list(result.deadline_misses),
+        unplanned_minutes={a: m for a, m in result.unplanned_minutes.items() if a in work},
+        deadline_misses=[a for a in result.deadline_misses if a in work],
         conflicts=conflicts,
         questions=questions + [q for q in final.questions if q not in questions],
         question_due={**due, **final.question_due},
@@ -828,9 +818,8 @@ def _conclude(
                 "(autre jour, période plus large ou séance plus courte)",
             )
         )
-    _task_sessions(data, outcome)
     _deadline_capacity(data, problem, outcome, fixed_travel)
-    _study_capacity(problem, outcome)
+    _capacity(problem, outcome)
     outcome.violations = _validate(data, problem, result, fixed, final, by_id)
     if outcome.violations:
         outcome.status = OutcomeStatus.INVALID
@@ -845,6 +834,11 @@ def _conclude(
     return outcome
 
 
+def _placed(result: PlanResult) -> list[Session]:
+    """The sessions placed at enumerated starts (not kept as they are, not of a family)."""
+    return [s for s in result.sessions if s.ref is not None and not s.locked]
+
+
 def _validate(
     data: PlanningInput,
     problem: PlanningProblem,
@@ -853,21 +847,6 @@ def _validate(
     final: Outings,
     by_id: dict[str, ActivityRequest],
 ) -> list[str]:
-    def placed(p: PlacedActivity) -> PlacedSession:
-        request = by_id[p.activity_id]
-        return PlacedSession(
-            ref=f"activity:{p.activity_id}",
-            title=request.title,
-            start=p.start,
-            end=p.end,
-            earliest_start=request.earliest_start,
-            latest_end=request.latest_end,
-            allowed=request.allowed,
-            deadline=request.deadline,
-            after=tuple(f"activity:{a}" for a in request.after),
-        )
-
-    sessions = [placed(p) for p in result.activities]
     held = [_presence(c, data.class_tolerance) for c in fixed]
     # Its attended part: a journey may use the tolerance at either end.
     occupied = [
@@ -875,39 +854,30 @@ def _validate(
         for e in held
         if utc(e.end) > utc(e.start)
     ]
-    placed_refs = {f"activity:{p.activity_id}" for p in result.activities}
+    placed = _placed(result)
+    refs = {s.ref for s in placed}
     journeys = [b for b in final.travel if utc(b.end) > utc(b.start)]
     trips = [
         Trip(
             f"{b.origin.name} -> {b.destination.name}",
             Interval(b.start, b.end),
             b.status is TravelStatus.ROUTED,
-            next((r for r in b.serves if r in placed_refs), None),
+            next((r for r in b.serves if r in refs), None),
         )
         for b in journeys
     ]
-    # Blocks the planner placed (locked ones in conflict are notified, not violations).
-    study = [
-        Occupied(f"study {b.subject}", b.interval)
-        for b in result.blocks
-        if b not in problem.fixed_blocks
-    ]
-    at_home = frozenset(f"activity:{a}" for a, r in by_id.items() if r.at_home)
+    at_home = frozenset(s.ref for s in placed if s.ref and by_id[s.demand].at_home)
     # The day as the user lives it: every located commitment (official times; a journey may use
-    # the tolerance of one whose lateness is tolerated) and every placed located activity, and
+    # the tolerance of one whose lateness is tolerated) and every placed located session, and
     # the real journeys.
     stops = [
         Stop(e.title, e.place.id, Interval(e.start, e.end), e.tolerance)
         for e in held
         if e.place is not None
     ] + [
-        Stop(
-            f"{by_id[p.activity_id].title} {p.start.isoformat()}",
-            where.id,
-            Interval(p.start, p.end),
-        )
-        for p in result.activities
-        if (where := _activity_place(data, by_id[p.activity_id], p.start)) is not None
+        Stop(f"{s.title} {s.start.isoformat()}", where.id, s.interval)
+        for s in placed
+        if (where := _activity_place(data, by_id[s.demand], s.start)) is not None
     ]
     # A change of base serves no event: it leaves from the declared base (``_base_changes``).
     legs = [
@@ -921,62 +891,40 @@ def _validate(
         )
         for b, t in zip(journeys, trips, strict=True)
     ]
-    return (
-        validate_plan(problem, result)
-        + validate_schedule(
-            sessions,
-            occupied,
-            trips,
-            study=study,
-            unknown_base=final.unknown_base,
-            at_home=at_home,
-        )
-        + validate_journeys(legs, stops, final.uncertain)
-    )
+    return validate_plan(
+        problem,
+        result,
+        occupied=occupied,
+        trips=trips,
+        unknown_base=final.unknown_base,
+        at_home=at_home,
+    ) + validate_journeys(legs, stops, final.uncertain)
 
 
-def _task_sessions(data: PlanningInput, outcome: PlanningOutcome) -> None:
-    """Task sessions (non-splittable or located tasks) reported like study tasks."""
-    placed = {p.activity_id for p in outcome.activities}
-    for request in data.activities:
-        if request.task_id is None or utc(request.latest_end) <= utc(data.now):
-            continue
-        if request.activity_id in placed:
-            continue
-        minutes = int(request.duration.total_seconds() // 60)
-        outcome.unplanned_minutes[request.task_id] = (
-            outcome.unplanned_minutes.get(request.task_id, 0) + minutes
-        )
-        if request.deadline is not None and request.task_id not in outcome.deadline_misses:
-            outcome.deadline_misses.append(request.task_id)
-    for task_id, minutes in data.expired_tasks.items():
-        outcome.unplanned_minutes[task_id] = minutes
-        if task_id not in outcome.deadline_misses:
-            outcome.deadline_misses.append(task_id)
-        outcome.issues.append(
-            Issue(
-                "deadline_passed",
-                task_id,
-                f"task {task_id}: deadline already passed with work left",
-            )
-        )
+def _families(problem: PlanningProblem) -> list[Demand]:
+    """The split demands without journeys (daily families of sessions)."""
+    return [d for d in problem.demands if not d.block and not d.located]
 
 
-def _study_capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
-    """Study time of the horizon, computed, never asked: free once commitments, activities and
-    journeys are placed, what the plan uses of it, and its weekly average."""
+def _capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
+    """Time of the horizon for the split work without journeys, computed, never asked: where
+    it may lie (its allowed time), free once commitments, the other sessions and journeys are
+    placed, what the plan uses of it, and its weekly average."""
     start, end = problem.horizon.start, problem.horizon.end
+    families = _families(problem)
+    allowed = [w for d in families for w in (d.allowed or ())] or [problem.horizon]
+    mine = {d.id for d in families}
+    sessions = [] if outcome.result is None else outcome.result.sessions
     taken = (
         problem.busy
-        + [Interval(a.start, a.end) for a in outcome.activities]
+        + [s.interval for s in sessions if s.demand not in mine]
         + _busy(outcome.travel)
     )
-    free = free_minutes(problem.availability, taken, end, start)
-    blocks = [] if outcome.result is None else outcome.result.blocks
+    free = free_minutes(_union(allowed), taken, end, start)
     planned = sum(
-        int((min(utc(b.end), utc(end)) - max(utc(b.start), utc(start))).total_seconds() // 60)
-        for b in blocks
-        if utc(b.end) > utc(start) and utc(b.start) < utc(end)
+        int((min(utc(s.end), utc(end)) - max(utc(s.start), utc(start))).total_seconds() // 60)
+        for s in sessions
+        if s.demand in mine and utc(s.end) > utc(start) and utc(s.start) < utc(end)
     )
     days = (utc(end) - utc(start)) / timedelta(days=1)
     outcome.study_capacity = {
@@ -986,44 +934,55 @@ def _study_capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
     }
 
 
+def _union(intervals: Sequence[Interval]) -> list[Interval]:
+    merged: list[Interval] = []
+    for item in sorted(intervals, key=lambda i: utc(i.start)):
+        if merged and utc(item.start) <= utc(merged[-1].end):
+            last = merged[-1]
+            merged[-1] = Interval(last.start, max(last.end, item.end, key=utc))
+        else:
+            merged.append(item)
+    return merged
+
+
 def _deadline_capacity(
     data: PlanningInput,
     problem: PlanningProblem,
     outcome: PlanningOutcome,
     fixed_travel: list[Interval],
 ) -> None:
-    by_task = {d.task_id: d for d in data.demands}
-    fixed = problem.busy + fixed_travel + [b.interval for b in problem.fixed_blocks]
-    taken = fixed + [Interval(a.start, a.end) for a in outcome.activities] + _busy(outcome.travel)
-    for task_id in outcome.deadline_misses:
-        demand = by_task.get(task_id)
-        if demand is None or demand.target is None:
+    by_id = {d.id: d for d in problem.demands}
+    fixed = problem.busy + fixed_travel + [k.interval for k in problem.fixed]
+    sessions = [] if outcome.result is None else outcome.result.sessions
+    taken = fixed + [s.interval for s in sessions if s.ref is not None] + _busy(outcome.travel)
+    for activity_id in outcome.deadline_misses:
+        demand = by_id.get(activity_id)
+        if demand is None or demand.end is None:
             continue
-        since = max(problem.horizon.start, demand.not_before or problem.horizon.start, key=utc)
-        until = min(problem.horizon.end, demand.target, key=utc)
+        allowed = list(demand.allowed or (problem.horizon,))
+        since = max(problem.horizon.start, demand.start, key=utc)
+        until = min(problem.horizon.end, demand.end, key=utc)
         fixed_minutes = sum(
-            max(0, int((min(utc(b.end), utc(demand.target)) - utc(b.start)).total_seconds() // 60))
-            for b in problem.fixed_blocks
-            if b.task_id == task_id
+            max(0, int((min(utc(k.end), utc(demand.end)) - utc(k.start)).total_seconds() // 60))
+            for k in problem.fixed
+            if k.demand == activity_id
         )
-        free = free_minutes(problem.availability, taken, until, since)
-        upper_bound = free_minutes(problem.availability, fixed, until, since) + fixed_minutes
-        outcome.deadline_capacity[task_id] = {
-            "deadline": (demand.target - timedelta(minutes=1))
+        free = free_minutes(allowed, taken, until, since)
+        upper_bound = free_minutes(allowed, fixed, until, since) + fixed_minutes
+        effort = None if outcome.result is None else outcome.result.effort.get(activity_id)
+        needed = demand.minutes + fixed_minutes if effort is None else effort.remaining_minutes
+        outcome.deadline_capacity[activity_id] = {
+            "deadline": (demand.end - timedelta(minutes=1))
             .astimezone(data.timezone)
             .date()
             .isoformat(),
-            "deadline_end": demand.target.isoformat(),
-            "needed_minutes": demand.remaining_minutes,
+            "deadline_end": demand.end.isoformat(),
+            "needed_minutes": needed,
             "free_minutes_before_deadline": free,
             "fixed_minutes_before_deadline": fixed_minutes,
-            "minimum_missing_minutes": max(0, demand.remaining_minutes - upper_bound),
+            "minimum_missing_minutes": max(0, needed - upper_bound),
             "capacity_upper_bound_minutes": upper_bound,
-            "uncovered_at_deadline_minutes": max(
-                0,
-                demand.remaining_minutes
-                - (outcome.result.study_effort[task_id].before_deadline_minutes or 0),
-            )
-            if outcome.result is not None and task_id in outcome.result.study_effort
-            else demand.remaining_minutes,
+            "uncovered_at_deadline_minutes": needed
+            if effort is None
+            else max(0, needed - (effort.before_deadline_minutes or 0)),
         }

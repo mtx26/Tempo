@@ -52,8 +52,6 @@ def day_travel(
         ),
         commitments=[],
         activities=[],
-        availability=[],
-        demands=[],
         trips=trips or TripConditions(),
     )
     return _Legs(data, Tables(data, routing), {})(events, **options)

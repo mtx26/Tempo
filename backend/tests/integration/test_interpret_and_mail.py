@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.ai.llm import ExtractedItem, Extraction
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import ActivityRow, NotificationRow, PlaceRow, ProposalRow, StudyTaskRow
+from tempo.const import WORK_CATEGORIES
+from tempo.db.models import ActivityRow, NotificationRow, PlaceRow, ProposalRow
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import training_mail_job
 from tests.integration.conftest import reset
@@ -76,7 +77,9 @@ def test_conversation_without_gemini_reports_the_error_and_changes_nothing(
     assert result["used_llm"] is False and result["error"] == "llm_unavailable"
     assert result["changed"] is False and "Rien n'a été modifié" in result["reply"]
     with clean() as s:
-        assert list(s.scalars(select(StudyTaskRow))) == []
+        assert (
+            list(s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))) == []
+        )
 
 
 def test_training_mail_import_is_narrow_idempotent_and_protects_races(

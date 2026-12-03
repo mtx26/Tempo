@@ -16,6 +16,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
+from tempo.const import WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     FixedEventRow,
@@ -23,14 +24,13 @@ from tempo.db.models import (
     ProposalRow,
     RecurrenceSeriesRow,
     ReminderRow,
-    StudyTaskRow,
 )
 from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import ics_sync, training_mail_job
-from tests.integration.conftest import reset
+from tests.integration.conftest import reset, study_task
 from tests.integration.test_operations import err, ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.integration.test_worker import configure, ics
@@ -329,7 +329,9 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
     }
     activity = ok(session, "create_event", **event)["activity"]["id"]
     series = ok(session, "create_event", **event, rrule="FREQ=WEEKLY;COUNT=2")["series_id"]
-    task = ok(session, "create_task", title="Chimie", estimated_minutes=60, splittable=True)
+    task = ok(
+        session, "create_event", kind="study", title="Chimie", duration_minutes=60, splittable=True
+    )
     reminder = ok(session, "create_reminder", message="Appeler", at="2026-12-09T09:00")
     condition = ok(
         session, "set_condition", wanted=False, ranges=[{"from": "2026-12-09", "to": "2026-12-09"}]
@@ -338,14 +340,14 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
     ok(session, "cancel_event", activity_id=activity)
     ok(session, "delete_place", place_id="gare")
     ok(session, "delete_condition", id=condition)
-    ok(session, "list_tasks")
+    ok(session, "list_activities")
     ok(session, "plan_now", dry_run=True)
     entries = ok(session, "get_history", limit=100)["entries"]
     assert sorted((e["actor"], e["action"], e["entity"], e["id"]) for e in entries) == sorted(
         [
             ("test", "op:create_event", "activity", activity),
             ("test", "op:create_event", "series", series),
-            ("test", "op:create_task", "task", task["task"]["id"]),
+            ("test", "op:create_event", "activity", task["activity"]["id"]),
             ("test", "op:create_reminder", "reminder", reminder["reminder"]["id"]),
             ("test", "op:set_condition", "condition", condition),
             ("test", "op:upsert_place", "place", "gare"),
@@ -372,7 +374,7 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
         "END:VEVENT", f"DESCRIPTION:{INJECTION}\r\nEND:VEVENT"
     )
     with sessions() as s:
-        s.add(StudyTaskRow(subject="maths", effort_minutes=300, target_date=date(2026, 12, 11)))
+        s.add(study_task("maths", 300, date(2026, 12, 11)))
         s.commit()
     assert ics_sync(sessions, body.encode(), NOW, TZ)["added"] == 1
     with sessions() as s:
@@ -380,8 +382,11 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
         s.commit()
         (lesson,) = s.scalars(select(FixedEventRow)).all()
         assert lesson.summary == INJECTION and lesson.status == EventStatus.CONFIRMED
-        assert [t.subject for t in s.scalars(select(StudyTaskRow))] == ["maths"]
-        assert list(s.scalars(select(ActivityRow))) == []
+        assert [
+            t.title
+            for t in s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
+        ] == ["maths"]
+        assert [a.title for a in s.scalars(select(ActivityRow))] == ["maths"]  # nothing else
         assert list(s.scalars(select(ProposalRow))) == []
         schedule = run_operation(
             OpContext(s, NOW, TZ, "test", FakeRouting()),
@@ -421,7 +426,9 @@ def test_instructions_inside_a_coach_mail_are_only_data(sessions: sessionmaker[S
     assert stats["trainings"] == 1 and stats["failed"] == 0
     with sessions() as s:
         assert [a.title.lower() for a in s.scalars(select(ActivityRow))] == ["footing"]
-        assert list(s.scalars(select(StudyTaskRow))) == []  # a coach mail never creates a task
+        assert (
+            list(s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))) == []
+        )  # a coach mail never creates a task
         assert [e.status for e in s.scalars(select(FixedEventRow))] == [EventStatus.CONFIRMED]
         assert list(s.scalars(select(ProposalRow))) == []  # nothing waits for an approval either
 

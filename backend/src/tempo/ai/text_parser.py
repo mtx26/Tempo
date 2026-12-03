@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
-from tempo.db.models import ActivityRow, StudyTaskRow, column_length
+from tempo.db.models import ActivityRow, column_length
 from tempo.text import plain as _plain
 
 WEEKDAYS = {
@@ -173,7 +173,7 @@ def parse_task(text: str, today: date) -> ParsedTask | None:
     # Recover the subject with its original accents when possible.
     original = re.search(re.escape(subject_plain), _plain(text))
     subject = text[original.start() : original.end()] if original else subject_plain
-    subject = subject.strip()[: column_length(StudyTaskRow.subject)]
+    subject = subject.strip()[: column_length(ActivityRow.title)]
     return ParsedTask(subject, minutes, target)
 
 

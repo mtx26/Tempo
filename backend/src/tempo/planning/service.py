@@ -4,14 +4,14 @@ Persistence rules:
 - A valid outcome (``complete``, ``partial``) is published: the computation
   becomes the ``active`` version (the previous one is ``superseded``, the journal of the
   calculations) and the plan becomes the rows of ``plan_item``, each keeping its identifier
-  (``_publish_sessions``, ``_publish_placements``, ``_publish_journeys``). ``invalid`` and
+  (``_publish_sessions``, ``_publish_journeys``). ``invalid`` and
   ``no_solution`` never replace the published plan: recorded ``rejected`` (with their journeys
   that are not routed) and notified (a technical failure never destroys the last valid
   schedule). MOTIS unavailable: no outcome at all, the published plan stays
   (``RoutingUnavailableError``, notified and tried again by the worker).
-- Locked blocks and activities, and those under way, are never moved: an overlap with another
-  commitment is notified (the user unlocks with ``set_lock``). Everything else, the current
-  day included, is placed again by the model (stability is a cost).
+- Locked sessions, and those under way, are never moved: an overlap with another commitment
+  is notified (the user unlocks with ``set_lock``). Everything else, the current day included,
+  is placed again by the model (stability is a cost).
 - Questions, issues and conflicts are published through the shared notification service
   (``db.store``), de-duplicated by their identity (an issue by its kind and subject, never by
   its wording); a question or issue that disappeared from the latest plan is resolved
@@ -22,19 +22,19 @@ import math
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import EXAM_SETTING
+from tempo.const import EXAM_SETTING, SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
     PlanItemRow,
     ScheduleVersion,
-    StudyTaskRow,
+    WorkLogRow,
 )
 from tempo.db.store import (
     access_routing,
@@ -54,12 +54,6 @@ from tempo.db.store import (
     trip_conditions,
 )
 from tempo.domain.models import Range, exam_status
-from tempo.domain.ops import (
-    later_periods,
-    needs_session,
-    refresh_task_sessions,
-    remaining_minutes,
-)
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -72,14 +66,15 @@ from tempo.planning.engine import (
 )
 from tempo.planning.planner import plan
 from tempo.planning.profiles import reader
-from tempo.planning.views import last_planned_place, schedule_items, task_label
+from tempo.planning.views import last_planned_place, schedule_items
 from tempo.scheduler.model import (
-    STUDY_PREFERENCE_KEYS,
-    PlannedBlock,
+    SESSION_PREFERENCE_KEYS,
     PlanResult,
     Preferences,
     SoftCondition,
-    StudyDemand,
+)
+from tempo.scheduler.model import (
+    Session as PlannedSession,
 )
 from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
 from tempo.transport.itinerary import journey_payload
@@ -131,9 +126,9 @@ class Condition:
 
 @dataclass(frozen=True, slots=True)
 class Rules:
-    """The conditions of one horizon, the same mechanism for the study and every flexible
-    activity (ARCHITECTURE.md §5, §8): strict ones bound where a session may lie, soft ones
-    cost (``SoftCondition``), the {after} ranges give the order."""
+    """The conditions of one horizon, the same mechanism for every flexible activity
+    (ARCHITECTURE.md §5, §8): strict ones bound where a session may lie, soft ones cost
+    (``SoftCondition``), the {after} ranges give the order."""
 
     conditions: list[Condition]
 
@@ -170,7 +165,7 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
     ``start`` to ``end`` and ``NEAR`` around."""
     days = _days(start - NEAR, end + NEAR, tz)
     placeable = select(ActivityRow.id).where(
-        ActivityRow.status == "active", ActivityRow.latest_end_at > start
+        ActivityRow.status == "active", ActivityRow.ends_after(start)
     )
     rows = session.scalars(
         select(ConditionRow).where(
@@ -204,141 +199,104 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
     return Rules(conditions)
 
 
-class _Due(NamedTuple):
-    """Study work due: a task, or a later period of a recurring goal (from ``start``)."""
-
-    key: str
-    task: StudyTaskRow
-    minutes: int
-    start: datetime | None
-    last: date | None
-    """Last day it is due on (its target date)."""
-
-
-class _StudyDemands(NamedTuple):
-    demands: list[StudyDemand]
-    task_ids: dict[str, uuid.UUID]
-    spread: dict[str, int]
-    warnings: list[Issue]
-    periods: list[tuple[uuid.UUID, str, datetime, datetime]]
-    """Later goal periods: task, demand key, start and end (to file the existing blocks)."""
-
-
 @dataclass(frozen=True, slots=True)
 class LoadedInput:
     data: PlanningInput
-    task_ids: dict[str, uuid.UUID]
     spread: dict[str, int] = field(default_factory=dict)
-    """Tasks whose deadline is beyond the horizon -> minutes planned in this horizon."""
+    """Split activities whose deadline is beyond the horizon -> minutes planned in this
+    horizon."""
     warnings: list[Issue] = field(default_factory=list)
     """Load to watch (``pace``): the regular distribution no longer suffices."""
     questions: dict[str, datetime] = field(default_factory=dict)
     """Questions about the sources (e.g. is this an exam?), with when the answer is needed."""
 
 
-def _study_demands(
+def _spread(
     session: Session,
+    requests: list[ActivityRequest],
+    kinds: dict[str, str],
     now: datetime,
     horizon_end: datetime,
     tz: ZoneInfo,
-    minimum: int,
-) -> _StudyDemands:
-    # Study demands: the work due within the horizon, each later period of a recurring goal
-    # from its start. Work due after the horizon plans its share now: proportional to the
-    # study capacity of the horizon, and at least what the known capacity after it cannot
-    # absorb, taken in order (earliest first, with the classes and fixed events known), never
-    # less than one session (``minimum``), and all of it when the rest would be shorter than one
-    # session. Work shorter than one session is not planned: it counts for no share and no pace
-    # warning.
-    task_ids: dict[str, uuid.UUID] = {}
-    demands: list[StudyDemand] = []
+) -> tuple[dict[str, int], list[Issue]]:
+    """The share of the work due after the horizon to plan now (split activities): proportional
+    to its allowed time of the horizon, and at least what the known allowed time after it
+    cannot absorb, taken in order (earliest first, with the classes and fixed events known),
+    never less than one session, and all of it when the rest would be shorter than one
+    session. An occurrence of a recurring goal starting later with no allowed time left in the
+    horizon waits for the next one. Work shorter than one session counts for no share and no
+    pace warning (``pace``: the regular distribution no longer suffices)."""
     spread: dict[str, int] = {}
     warnings: list[Issue] = []
-    last_day = (horizon_end - timedelta(minutes=1)).astimezone(tz).date()
-    due: list[_Due] = []
-    for task in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False))):
-        if needs_session(task):
-            continue
-        task_ids[str(task.id)] = task.id
-        remaining = remaining_minutes(task) or 0
-        if remaining:
-            due.append(_Due(str(task.id), task, remaining, None, task.target_date))
-        for start, last_of in later_periods(task, now, horizon_end, tz):
-            key = f"{task.id}@{start.date().isoformat()}"
-            task_ids[key] = task.id
-            due.append(_Due(key, task, task.effort_minutes or 0, start, last_of))
+
+    def minutes(request: ActivityRequest) -> int:
+        return int(request.duration.total_seconds() // 60)
+
     far = sorted(
-        (d for d in due if d.last is not None and d.last > last_day and d.minutes >= minimum),
-        key=lambda d: d.last or date.max,
+        (
+            r
+            for r in requests
+            if r.sessions is not None
+            and r.latest_end is not None
+            and utc(r.latest_end) > utc(horizon_end)
+            and minutes(r) >= r.sessions[0]
+        ),
+        key=lambda r: utc(r.latest_end or horizon_end),
     )
-    if far:
-        last = end_of_day(max(d.last or last_day for d in far), tz)
-        study_time = load_rules(session, now, last, tz).allowed(Interval(now, last), "study")
-        known = [Interval(c.start, c.end) for c in attended_classes(session, now, last)] + [
-            Interval(a.earliest_start_at, a.latest_end_at)
-            for a in session.scalars(
-                select(ActivityRow).where(
-                    ActivityRow.status == "active",
-                    ActivityRow.scheduling == "fixed",
-                    ActivityRow.latest_end_at > now,
-                    ActivityRow.earliest_start_at < last,
-                )
-            )
-        ]
-        needed, planned_now = 0, 0
-        for item in far:
-            since = item.start or now
-            deadline = end_of_day(item.last or last_day, tz)
-            within = free_minutes(study_time, known, horizon_end, since)
-            total = free_minutes(study_time, known, deadline, since)
-            needed += item.minutes
-            if needed > total:
-                until = (item.last or last_day).isoformat()
-                warnings.append(
-                    Issue(
-                        "pace",
-                        f"{item.task.subject}@{until}",
-                        f"« {item.task.subject} » : avec les échéances plus proches, {needed} "
-                        f"min à faire pour {total} min d'étude disponibles d'ici le {until} : "
-                        "la répartition régulière ne suffit plus, à revoir avec l'utilisateur",
-                    )
-                )
-            proportional = item.minutes if total <= 0 else item.minutes * within / total
-            unabsorbed = (
-                needed - free_minutes(study_time, known, deadline, horizon_end) - planned_now
-            )
-            share = math.ceil(max(proportional, unabsorbed, minimum) / 15) * 15
-            if item.minutes - share < minimum:  # never leave a remainder too short to plan
-                share = item.minutes
-            # A later period with no study time left in the horizon waits for the next one.
-            spread[item.key] = 0 if item.start and within <= 0 else min(item.minutes, share)
-            planned_now += spread[item.key]
-    for item in due:
-        target = None if item.last is None else end_of_day(item.last, tz)
-        minutes = item.minutes
-        if item.key in spread:
-            target, minutes = horizon_end, spread[item.key]
-        if minutes <= 0:
-            continue
-        demands.append(
-            StudyDemand(
-                item.key,
-                item.task.subject,
-                minutes,
-                target,
-                not_before=item.start,
-                completed_minutes=0 if item.start else item.task.completed_minutes,
+    if not far:
+        return spread, warnings
+    last = max((r.latest_end or horizon_end for r in far), key=utc)
+    rules = load_rules(session, now, last, tz)
+    known = [Interval(c.start, c.end) for c in attended_classes(session, now, last)] + [
+        Interval(a.earliest_start_at, a.latest_end_at or last)
+        for a in session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.status == "active",
+                ActivityRow.scheduling == "fixed",
+                ActivityRow.latest_end_at > now,
+                ActivityRow.earliest_start_at < last,
             )
         )
-    periods = [
-        (d.task.id, d.key, d.start, end_of_day(d.last, tz))
-        for d in due
-        if d.start is not None and d.last is not None
     ]
-    return _StudyDemands(demands, task_ids, spread, warnings, periods)
+    needed, planned_now = 0, 0
+    for item in far:
+        assert item.latest_end is not None and item.sessions is not None  # noqa: S101 - far
+        since = max(now, item.earliest_start, key=utc)
+        deadline = item.latest_end
+        allowed = rules.allowed(
+            Interval(since, deadline), kinds[item.activity_id], item.activity_id
+        )
+        within = free_minutes(allowed, known, horizon_end, since)
+        total = free_minutes(allowed, known, deadline, since)
+        work = minutes(item)
+        needed += work
+        if needed > total:
+            until = (deadline - timedelta(minutes=1)).astimezone(tz).date().isoformat()
+            warnings.append(
+                Issue(
+                    "pace",
+                    f"{item.title}@{until}",
+                    f"« {item.title} » : avec les échéances plus proches, {needed} min à faire "
+                    f"pour {total} min disponibles d'ici le {until} : la répartition régulière "
+                    "ne suffit plus, à revoir avec l'utilisateur",
+                )
+            )
+        proportional = work if total <= 0 else work * within / total
+        unabsorbed = needed - free_minutes(allowed, known, deadline, horizon_end) - planned_now
+        low = item.sessions[0]
+        share = math.ceil(max(proportional, unabsorbed, low) / 15) * 15
+        if work - share < low:  # never leave a rest too short to plan
+            share = work
+        later = utc(item.earliest_start) > utc(now) and within <= 0
+        spread[item.activity_id] = 0 if later else min(work, share)
+        planned_now += spread[item.activity_id]
+    return spread, warnings
 
 
 def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
+    """The input of a calculation: the commitments (classes, fixed activities, sessions kept
+    as they are with journeys), and the rest of every flexible activity to place
+    (ARCHITECTURE.md §8)."""
     directory = place_directory(session)
     alternation = residence_alternation(session, directory, tz, now)
     if alternation is None:
@@ -375,142 +333,123 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             )
         )
 
-    requests: list[ActivityRequest] = []
-    rows = list(
-        session.scalars(
-            select(ActivityRow).where(
-                ActivityRow.status == "active",
-                ActivityRow.latest_end_at > now,
-                ActivityRow.earliest_start_at < horizon_end,
+    done = dict(
+        session.execute(
+            select(WorkLogRow.activity_id, func.sum(WorkLogRow.minutes)).group_by(
+                WorkLogRow.activity_id
             )
+        ).all()
+    )
+    requests: list[ActivityRequest] = []
+    kept: list[PlannedSession] = []
+    kinds: dict[str, str] = {}
+    rows = session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.status == "active",
+            ActivityRow.duration_minutes.is_not(None),
+            # Work whose deadline passed with work left too (a missed deadline, never placed);
+            # a recurring goal's period over is not.
+            or_(
+                ActivityRow.ends_after(now),
+                ActivityRow.kind.in_(WORK_CATEGORIES) & ActivityRow.series_id.is_(None),
+            ),
+            ActivityRow.earliest_start_at < horizon_end,
         )
     )
-    tasks = {t.id: t for t in session.scalars(select(StudyTaskRow))}
     for act in rows:
-        ref = f"activity:{act.id}"
-        if act.duration_minutes is None:
-            continue  # duration to confirm
         if act.all_day and not act.busy:
             continue  # informative all-day event: shown, blocks nothing
+        assert act.duration_minutes is not None  # noqa: S101 - selected above
+        ref, kind = f"activity:{act.id}", ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER)
         travels = act.place_id is not None and not (act.remote or act.all_day)
         place = directory.get(act.place_id) if travels and act.place_id else None
-        duration = timedelta(minutes=act.duration_minutes)
-        planned = None if act.placement is None else act.placement.start_at
-        underway = (
-            act.scheduling == "flexible"
-            and planned is not None
-            and planned <= now < planned + duration
-        )
-        fixed_start = (
-            act.earliest_start_at
-            if act.scheduling == "fixed"
-            else planned
-            if underway or act.locked  # a locked activity is always placed (``set_lock``)
-            else None
-        )
-        task = tasks.get(act.task_id) if act.task_id is not None else None
-        if fixed_start is not None:
+        at_home = act.kind == "training" and place is None
+        if act.scheduling == "fixed":
+            assert act.latest_end_at is not None  # noqa: S101 - a fixed activity has its end
             commitments.append(
                 Commitment(
                     ref,
                     act.title,
-                    fixed_start,
-                    fixed_start + duration,
-                    ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER),
+                    act.earliest_start_at,
+                    act.latest_end_at,
+                    kind,
                     place,
                     late_allowed=act.late_allowed,
-                    at_home=act.kind == "training" and place is None,
+                    at_home=at_home,
                 )
             )
             continue
-        window = Interval(act.earliest_start_at, act.latest_end_at)
+        # Its sessions locked, and those under way, never move: commitments (with their
+        # journeys), or kept as they are without journeys.
+        planned = [s for s in act.sessions if s.state == "planned"]
+        held = [s for s in planned if s.end_at > now and (s.locked or s.start_at <= now)]
+        for item in held:
+            if place is not None or at_home or not act.split:
+                commitments.append(
+                    Commitment(
+                        f"block:{item.id}" if act.split else ref,
+                        act.title,
+                        item.start_at,
+                        item.end_at,
+                        kind,
+                        place,
+                        late_allowed=act.late_allowed,
+                        at_home=at_home,
+                    )
+                )
+            else:
+                kept.append(
+                    PlannedSession(
+                        str(act.id),
+                        act.title,
+                        item.start_at,
+                        item.end_at,
+                        locked=True,
+                        ref=f"block:{item.id}",
+                    )
+                )
+        held_minutes = sum(int((s.end_at - s.start_at).total_seconds() // 60) for s in held)
+        minutes = act.duration_minutes - int(done.get(act.id) or 0) - held_minutes
+        if minutes <= 0 and not any(k.demand == str(act.id) for k in kept):
+            continue  # nothing left to place (its kept sessions without journeys aside)
+        minutes = max(0, minutes)
+        key = str(act.id)
+        window = Interval(act.earliest_start_at, act.latest_end_at or horizon_end)
+        kinds[key] = act.kind
         requests.append(
             ActivityRequest(
-                str(act.id),
+                key,
                 act.title,
-                duration,
+                timedelta(minutes=minutes),
                 act.earliest_start_at,
                 act.latest_end_at,
                 place=place,
-                previous_start=planned,
-                allowed=tuple(rules.allowed(window, act.kind, str(act.id))),
-                conditions=rules.soft(act.kind, str(act.id)),
-                after=rules.after(str(act.id)),
-                task_id=None if task is None else str(task.id),
-                deadline=None
-                if task is None or task.target_date is None
-                else end_of_day(task.target_date, tz),
+                sessions=None
+                if act.session_min is None or act.session_max is None
+                else (act.session_min, act.session_max),
+                previous=tuple(Interval(s.start_at, s.end_at) for s in planned if s not in held),
+                allowed=tuple(rules.allowed(window, act.kind, key)),
+                conditions=rules.soft(act.kind, key),
+                after=rules.after(key),
                 training=act.kind == "training",
+                work=act.kind in WORK_CATEGORIES,
             )
         )
-    expired: dict[str, int] = {}
-    for act in session.scalars(
-        select(ActivityRow).where(
-            ActivityRow.status == "active",
-            ActivityRow.task_id.is_not(None),
-            ActivityRow.latest_end_at <= now,
-        )
-    ):
-        task = tasks.get(act.task_id) if act.task_id is not None else None
-        if task is not None and not task.archived and act.duration_minutes:
-            expired[str(task.id)] = expired.get(str(task.id), 0) + act.duration_minutes
-
+    spread, warnings = _spread(session, requests, kinds, now, horizon_end, tz)
+    requests = [
+        r
+        if r.activity_id not in spread
+        else replace(r, duration=timedelta(minutes=spread[r.activity_id]), latest_end=horizon_end)
+        for r in requests
+        if spread.get(r.activity_id) != 0
+    ]
     preferences = Preferences(
         **{
             k: v
-            for k, v in (get_setting(session, "study_preferences", {}) or {}).items()
-            if k in STUDY_PREFERENCE_KEYS
+            for k, v in (get_setting(session, SESSION_SETTING, {}) or {}).items()
+            if k in SESSION_PREFERENCE_KEYS
         }
     )
-    study = _study_demands(session, now, horizon_end, tz, preferences.min_block_minutes)
-    demands, task_ids, spread, warnings = (
-        study.demands,
-        study.task_ids,
-        study.spread,
-        study.warnings,
-    )
-    subjects = {d.task_id: d.subject for d in demands}
-
-    def key_of(block: PlanItemRow) -> str:
-        """The demand a planned block serves: its task, or the goal period it lies in."""
-        return next(
-            (
-                key
-                for task, key, start, end in study.periods
-                if task == block.task_id and start <= block.start_at < end
-            ),
-            str(block.task_id),
-        )
-
-    def blocks_of(rows_: Any, *, locked: bool) -> list[PlannedBlock]:
-        return [
-            PlannedBlock(
-                key,
-                subjects[key],
-                b.start_at,
-                b.end_at,
-                locked=locked,
-                ref=f"block:{b.id}",
-            )
-            for b in rows_
-            if (key := key_of(b)) in subjects
-        ]
-
-    sessions = list(
-        session.scalars(
-            select(PlanItemRow).where(
-                PlanItemRow.kind == "study",
-                PlanItemRow.state == "planned",
-                PlanItemRow.end_at > now,
-            )
-        )
-    )
-    locked_blocks = blocks_of([b for b in sessions if b.locked], locked=True)
-    current = blocks_of([b for b in sessions if not b.locked], locked=False)
-    underway_blocks = [
-        replace(b, locked=True, ref=None) for b in current if utc(b.start) <= utc(now)
-    ]
-    previous = [b for b in current if utc(b.start) > utc(now)]
 
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)
@@ -527,10 +466,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         alternation=alternation,
         commitments=commitments,
         activities=requests,
-        availability=rules.allowed(Interval(now, horizon_end), "study"),
-        demands=demands,
-        fixed_blocks=locked_blocks + underway_blocks,
-        previous_blocks=previous,
+        kept=kept,
         stays=stays,
         initial_place=next(
             (stay.place for stay in stays if utc(stay.start) <= utc(now) < utc(stay.end)),
@@ -544,7 +480,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                     now,
                     tz=tz,
                     as_of=now,
-                    done=True,
                 ),
                 now,
             )
@@ -552,7 +487,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
         trips=trip_conditions(session, tz),
         preferences=preferences,
-        study_conditions=list(rules.soft("study")),
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),
         class_tolerance=timedelta(minutes=int(get_setting(session, "class_tolerance_minutes"))),
         max_journey=timedelta(minutes=int(get_setting(session, "max_journey_minutes"))),
@@ -565,9 +499,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             tz,
             compromised,
         ),
-        expired_tasks=expired,
     )
-    return LoadedInput(data, task_ids, spread, warnings, questions)
+    return LoadedInput(data, spread, warnings, questions)
 
 
 LABELS = {
@@ -587,7 +520,7 @@ def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo
         other = conflict.other
         race = CommitmentKind.RACE in (conflict.subject_kind, other.kind)
         subject = (
-            "la séance d'étude verrouillée"
+            "la séance verrouillée"
             if conflict.subject_kind is None
             else LABELS[conflict.subject_kind]
         )
@@ -642,34 +575,29 @@ def _publish_issues(
 
 
 def mark_missed_blocks(session: Session, now: datetime) -> int:
-    """Past sessions of the plan never reported done become ``missed`` and are notified once;
-    their effort is planned again. Cancelled sessions and sessions of completed tasks are never
-    reported as missed."""
-    open_tasks = {
-        t.id: t.subject
-        for t in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False)))
-    }
-    rows = [
-        r
-        for r in session.scalars(
-            select(PlanItemRow).where(
-                PlanItemRow.kind == "study",
-                PlanItemRow.state == "planned",
-                PlanItemRow.end_at <= now,
-            )
+    """Past sessions of open work (``const.WORK_CATEGORIES``) never reported done become
+    ``missed`` and are notified once; their work is planned again. Cancelled sessions and
+    sessions of closed activities are never reported as missed."""
+    rows = session.execute(
+        select(PlanItemRow, ActivityRow.title)
+        .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
+        .where(
+            PlanItemRow.kind == "session",
+            PlanItemRow.state == "planned",
+            PlanItemRow.end_at <= now,
+            ActivityRow.kind.in_(WORK_CATEGORIES),
+            ActivityRow.status == "active",
         )
-        if r.task_id in open_tasks
-    ]
-    for row in rows:
+    ).all()
+    for row, title in rows:
         row.state = "missed"
-        assert row.task_id is not None  # noqa: S101 - a study session has its task
         notify(
             session,
             "missed_block",
-            "Session d'étude manquée",
-            f"La session « {open_tasks[row.task_id]} » du "
-            f"{row.start_at.isoformat(timespec='minutes')} n'a pas été marquée comme faite : "
-            "son temps est replanifié. Marquez-la comme faite si vous l'avez réalisée.",
+            "Séance manquée",
+            f"La séance « {title} » du {row.start_at.isoformat(timespec='minutes')} n'a pas été "
+            "marquée comme faite : son temps est replanifié. Marquez-la comme faite si vous "
+            "l'avez réalisée.",
             f"missed:{row.id}",
         )
     return len(rows)
@@ -750,32 +678,13 @@ def _journey_shape(row: PlanItemRow) -> tuple[Any, ...]:
     return (*places, *times, legs, tuple(journey.get("warnings", [])))
 
 
-def _placements(
-    session: Session, version: ScheduleVersion | None, horizon: Interval
-) -> dict[str, tuple[datetime, timedelta]]:
-    """Activity placements a computation published in the horizon: start and duration."""
-    if version is None:
-        return {}
-    return {
-        str(row.activity_id): (row.start_at, row.end_at - row.start_at)
-        for row in session.scalars(
-            select(PlanItemRow).where(
-                PlanItemRow.kind == "activity",
-                PlanItemRow.version_id == version.id,
-                PlanItemRow.start_at >= horizon.start,
-                PlanItemRow.start_at < horizon.end,
-            )
-        )
-    }
-
-
 def _match_sessions(
     old: list[tuple[uuid.UUID | None, datetime, datetime]],
     new: list[tuple[uuid.UUID | None, datetime, datetime]],
 ) -> dict[int, int]:
-    """Old session index -> new session index, task by task (``(task, start, end)``): pairs by
-    closest start, then closest duration, then earlier old and earlier new start, taken
-    greedily one to one, whatever the distance (a change of day is a move)."""
+    """Old session index -> new session index, activity by activity (``(activity, start,
+    end)``): pairs by closest start, then closest duration, then earlier old and earlier new
+    start, taken greedily one to one, whatever the distance (a change of day is a move)."""
     pairs = sorted(
         (
             (
@@ -787,9 +696,9 @@ def _match_sessions(
             i,
             j,
         )
-        for i, (o_task, o_start, o_end) in enumerate(old)
-        for j, (n_task, n_start, n_end) in enumerate(new)
-        if o_task == n_task
+        for i, (o_activity, o_start, o_end) in enumerate(old)
+        for j, (n_activity, n_start, n_end) in enumerate(new)
+        if o_activity == n_activity
     )
     matched: dict[int, int] = {}
     taken: set[int] = set()
@@ -807,123 +716,84 @@ def _publish_sessions(
     version: ScheduleVersion,
     now: datetime,
 ) -> dict[str, Any]:
-    """Study sessions: locked, past and under-way ones keep their row. Every other planned
-    session is matched, task by task, to a new one (``_match_sessions``): a matched row is moved
-    (start changed) or resized, the others are removed or added."""
-    mobile = list(
-        session.scalars(
+    """The sessions of the plan: locked and under-way ones keep their row, and so do past ones
+    of activities this calculation did not place. Every other planned session is matched,
+    activity by activity, to a new one (``_match_sessions``): a matched row is moved (start
+    changed) or resized, the others are removed or added. The computation stamps every planned
+    session of its plan, which gives the next one what it published."""
+    placed = {r.activity_id for r in loaded.data.activities}
+    mobile = [
+        row
+        for row in session.scalars(
             select(PlanItemRow).where(
-                PlanItemRow.kind == "study",
+                PlanItemRow.kind == "session",
                 PlanItemRow.locked.is_(False),
                 PlanItemRow.state == "planned",
-                PlanItemRow.start_at > now,
             )
         )
-    )
-    stored = set(loaded.data.fixed_blocks)
-    fresh = [b for b in result.blocks if b not in stored]
+        if not row.start_at <= now < row.end_at
+        and (row.start_at > now or str(row.activity_id) in placed)
+    ]
+    fresh = [s for s in result.sessions if not s.locked]
     matched = _match_sessions(
-        [(row.task_id, row.start_at, row.end_at) for row in mobile],
-        [(loaded.task_ids[block.task_id], block.start, block.end) for block in fresh],
+        [(row.activity_id, row.start_at, row.end_at) for row in mobile],
+        [(uuid.UUID(s.demand), s.start, s.end) for s in fresh],
     )
-    moved = resized = same = shift = removed = 0
+    moved: list[dict[str, str]] = []
+    resized: list[str] = []
+    removed: list[str] = []
+    same = shift = 0
+    owners: dict[uuid.UUID | None, ActivityRow] = {}
+
+    def owner(activity: uuid.UUID | None) -> ActivityRow:
+        # Through its activity (held here): the sessions it holds stay those of the plan.
+        if activity not in owners:
+            owners[activity] = session.get_one(ActivityRow, activity)
+        return owners[activity]
+
     for i, row in enumerate(mobile):
         if i not in matched:
-            session.delete(row)
-            removed += 1
+            removed.append(str(row.activity_id))
+            owner(row.activity_id).sessions.remove(row)
             continue
-        block = fresh[matched[i]]
-        if utc(row.start_at) != utc(block.start):
-            moved += 1
-            shift += int(abs(utc(block.start) - utc(row.start_at)).total_seconds() // 60)
-        elif utc(row.end_at) != utc(block.end):
-            resized += 1
+        item = fresh[matched[i]]
+        if utc(row.start_at) != utc(item.start):
+            moved.append(
+                {
+                    "id": str(row.activity_id),
+                    "from": utc(row.start_at).isoformat(),
+                    "to": utc(item.start).isoformat(),
+                }
+            )
+            shift += int(abs(utc(item.start) - utc(row.start_at)).total_seconds() // 60)
+        elif utc(row.end_at) != utc(item.end):
+            resized.append(str(row.activity_id))
         else:
             same += 1
-        row.start_at, row.end_at = block.start, block.end
+        row.start_at, row.end_at = item.start, item.end
     taken = set(matched.values())
-    for j, block in enumerate(fresh):
-        if j not in taken:
-            session.add(
-                PlanItemRow(
-                    kind="study",
-                    task_id=loaded.task_ids[block.task_id],
-                    start_at=block.start,
-                    end_at=block.end,
-                    state="planned",
-                )
-            )
+    added = [item for j, item in enumerate(fresh) if j not in taken]
+    for item in added:
+        owner(uuid.UUID(item.demand)).sessions.append(
+            PlanItemRow(kind="session", start_at=item.start, end_at=item.end, state="planned")
+        )
     session.flush()
     session.execute(
         update(PlanItemRow)
         .where(
-            PlanItemRow.kind == "study",
-            PlanItemRow.locked.is_(False),
+            PlanItemRow.kind == "session",
             PlanItemRow.state == "planned",
             PlanItemRow.end_at > now,
         )
         .values(version_id=version.id)
     )
-    underway = sum(1 for b in loaded.data.fixed_blocks if b.ref is None)
     return {
-        "added_blocks": len(fresh) - len(matched),
-        "removed_blocks": removed,
-        "moved_blocks": moved,
-        "resized_blocks": resized,
-        "kept_blocks": same + underway,
+        "added_sessions": sorted(item.demand for item in added),
+        "removed_sessions": sorted(removed),
+        "moved_sessions": moved,
+        "resized_sessions": sorted(resized),
+        "kept_sessions": same,
         "total_shift_minutes": shift,
-    }
-
-
-def _publish_placements(
-    session: Session,
-    outcome: PlanningOutcome,
-    version: ScheduleVersion,
-    previous: ScheduleVersion | None,
-    horizon: Interval,
-) -> dict[str, Any]:
-    """Flexible activities: one placement each, moved, created or removed (unplaced); a
-    placement the planner did not decide (under way, locked) stays. The
-    computation stamps every placement of its plan, which gives the next one what it
-    published."""
-    before = _placements(session, previous, horizon)
-    for placed in outcome.activities:
-        act = session.get(ActivityRow, uuid.UUID(placed.activity_id))
-        if act is not None:
-            act.place(placed.start)
-    for missing in outcome.unplaced_activities:
-        act = session.get(ActivityRow, uuid.UUID(missing))
-        if act is not None:
-            act.place(None)
-    session.flush()
-    in_plan = select(ActivityRow.id).where(
-        ActivityRow.status == "active", ActivityRow.scheduling == "flexible"
-    )
-    session.execute(
-        update(PlanItemRow)
-        .where(
-            PlanItemRow.kind == "activity",
-            PlanItemRow.activity_id.in_(in_plan),
-            PlanItemRow.start_at >= horizon.start,
-            PlanItemRow.start_at < horizon.end,
-        )
-        .values(version_id=version.id)
-    )
-    after = {
-        activity: (start, timedelta(minutes=act.duration_minutes or 0))
-        for activity, (start, _) in _placements(session, version, horizon).items()
-        if (act := session.get(ActivityRow, uuid.UUID(activity))) is not None
-    }
-    shared = before.keys() & after.keys()
-    return {
-        "added_activities": sorted(after.keys() - before.keys()),
-        "removed_activities": sorted(before.keys() - after.keys()),
-        "moved_activities": [
-            {"id": a, "from": utc(before[a][0]).isoformat(), "to": utc(after[a][0]).isoformat()}
-            for a in sorted(shared)
-            if utc(before[a][0]) != utc(after[a][0])
-        ],
-        "resized_activities": sorted(a for a in shared if before[a][1] != after[a][1]),
     }
 
 
@@ -985,19 +855,16 @@ def replan(
     lock_replan(session)
     requested = replan_request(session)
     routing_with_access = access_routing(session, routing)
-    refresh_task_sessions(session, now, tz)
     missed = mark_missed_blocks(session, now)
     loaded = build_input(session, now, tz)
     previous = active_version(session)
     previous_summary = {} if previous is None else previous.summary
-    horizon = Interval(now, loaded.data.horizon_end)
     if mode == "global":
         loaded = replace(
             loaded,
             data=replace(
                 loaded.data,
-                previous_blocks=[],
-                activities=[replace(t, previous_start=None) for t in loaded.data.activities],
+                activities=[replace(r, previous=()) for r in loaded.data.activities],
             ),
         )
     data = (
@@ -1013,6 +880,7 @@ def replan(
         outcome.status = OutcomeStatus.PARTIAL  # an open question is never a complete plan
     result = outcome.result
     spread = loaded.spread
+    work = {r.activity_id for r in loaded.data.activities if r.work}  # its effort is reported
     # A share planned for a far deadline is not a missed deadline: reported as a warning.
     misses = [t for t in outcome.deadline_misses if t not in spread]
     behind = [t for t in outcome.deadline_misses if t in spread]
@@ -1030,9 +898,13 @@ def replan(
         "unplaced_activities": outcome.unplaced_activities,
         "unplanned_minutes": outcome.unplanned_minutes,
         "deadline_misses": misses,
-        "study_effort": {}
+        "effort": {}
         if result is None
-        else {task: asdict(effort) for task, effort in result.study_effort.items()},
+        else {
+            activity: asdict(effort)
+            for activity, effort in result.effort.items()
+            if activity in work
+        },
         "behind_regular_pace": behind,
         "deadline_capacity": {k: v for k, v in outcome.deadline_capacity.items() if k in misses},
         "study_capacity": outcome.study_capacity,
@@ -1061,7 +933,6 @@ def replan(
         # says what changed, by identifier.
         diff = {
             **_publish_sessions(session, loaded, result, version, now),
-            **_publish_placements(session, outcome, version, previous, horizon),
             **_publish_journeys(session, outcome, version),
         }
         diff.update(
@@ -1073,9 +944,9 @@ def replan(
             ),
             # Only what this re-plan makes worse: earlier problems are not repeated.
             new_unplanned={
-                task: minutes
-                for task, minutes in summary["unplanned_minutes"].items()
-                if minutes > previous_summary.get("unplanned_minutes", {}).get(task, 0)
+                activity: minutes
+                for activity, minutes in summary["unplanned_minutes"].items()
+                if minutes > previous_summary.get("unplanned_minutes", {}).get(activity, 0)
             },
             new_unplaced_activities=sorted(
                 set(summary["unplaced_activities"])
@@ -1092,19 +963,20 @@ def replan(
         conflicts = _publish_conflicts(session, outcome.conflicts, tz)
         resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
         _publish_issues(session, outcome, loaded.warnings, now)
-        subjects = {str(t.id): t.subject for t in session.scalars(select(StudyTaskRow))}
-        deadline_keys = {f"deadline:{task}" for task in misses}
-        for task in misses:
-            minutes = outcome.deadline_capacity.get(task, {}).get(
-                "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(task, 0)
+        titles = activity_titles(session, misses)
+        deadline_keys = {f"deadline:{activity}" for activity in misses}
+        for activity in misses:
+            minutes = outcome.deadline_capacity.get(activity, {}).get(
+                "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(activity, 0)
             )
             notify(
                 session,
                 "deadline",
                 "Échéance non couverte par le planning",
-                f"« {task_label(task, subjects)} » : {minutes} min restent non couvertes avant "
-                "l'échéance dans ce calcul. Demandez à Tempo de simuler une nouvelle échéance.",
-                f"deadline:{task}",
+                f"« {titles.get(activity, activity)} » : {minutes} min restent non couvertes "
+                "avant l'échéance dans ce calcul. Demandez à Tempo de simuler une nouvelle "
+                "échéance.",
+                f"deadline:{activity}",
             )
         resolve_absent(session, ("deadline",), deadline_keys, now)
     else:
@@ -1132,6 +1004,17 @@ def replan(
     if usable and requested is not None:
         acknowledge_replan(session, requested)
     return version
+
+
+def activity_titles(session: Session, ids: Any) -> dict[str, str]:
+    """The titles of these activities (ids as text)."""
+    keys = [uuid.UUID(i) for i in ids]
+    if not keys:
+        return {}
+    return {
+        str(row.id): row.title
+        for row in session.scalars(select(ActivityRow).where(ActivityRow.id.in_(keys)))
+    }
 
 
 __all__ = [

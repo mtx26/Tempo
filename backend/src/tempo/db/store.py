@@ -316,7 +316,7 @@ def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> s
     if "activity_id" not in details:
         return None
     act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
-    placed = None if act is None or act.placement is None else act.placement.start_at
+    placed = None if act is None else act.start_at
     return digest(
         "-"
         if act is None

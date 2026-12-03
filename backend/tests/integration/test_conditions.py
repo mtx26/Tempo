@@ -88,7 +88,7 @@ def test_the_night_keeps_every_flexible_session_out(session: Session) -> None:
     late = outing(session, at(9, 21), at(9, 23, 30))
     plan(session)
     assert start_of(session, late) == at(9, 21)
-    for block in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")):
+    for block in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")):
         start, end = block.start_at.astimezone(TZ), block.end_at.astimezone(TZ)
         assert start.hour >= 6 and end <= start.replace(hour=22, minute=0)
 
