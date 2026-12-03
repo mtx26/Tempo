@@ -132,7 +132,6 @@ def _plan_attrs(data: TempoData) -> dict[str, Any]:
         "missed_blocks": summary.get("missed_blocks", 0),
         "warnings": list(summary.get("warnings") or []),
         "questions": list(summary.get("questions") or []),
-        "unconfirmed_journeys": summary.get("unconfirmed_journeys", 0),
     }
 
 

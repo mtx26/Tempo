@@ -80,8 +80,6 @@ def describe_item(item: dict[str, Any]) -> str:
         lines.append(f"Statut du trajet : {item.get('status') or 'unknown'}")
         if item.get("status") == "impossible":
             lines.append("Aucun itinéraire trouvé : trajet impossible")
-        elif item.get("status") == "stale":
-            lines.append("Itinéraire précédent conservé, non revalidé (routage indisponible)")
         if item.get("stale_snapshot"):
             lines.append("Horaires et quais à vérifier (prévisions du planning périmées).")
         legs = item.get("legs") or []

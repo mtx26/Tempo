@@ -104,18 +104,16 @@ def test_item_mapping_helpers() -> None:
     ), "naive timestamps are rejected"
     text = describe_item({"type": "travel", "status": "impossible", "fixed": False})
     assert "trajet impossible" in text
-    stale = describe_item({"type": "travel", "status": "stale", "fixed": False})
-    assert "non revalidé" in stale
     event = item_to_event(SCHEDULE[0])
     assert event is not None
     assert event.uid == "travel-1"
 
 
-def test_stale_travel_uses_the_same_passenger_information_as_the_backend() -> None:
+def test_expired_forecasts_use_the_same_passenger_information_as_the_backend() -> None:
     details = "Prévisions du planning périmées.\nIC 07:15 Mons (quai 4) → 08:00 Bruxelles"
     item = {
         "type": "travel",
-        "status": "stale",
+        "status": "routed",
         "stale_snapshot": True,
         "travel_details": details,
         "legs": [{"realtime": True}],
