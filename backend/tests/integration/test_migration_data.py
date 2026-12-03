@@ -552,6 +552,35 @@ def preferred_length_dropped(engine: Engine, loaded: Snapshot) -> None:
     planner_proposals_obsolete(engine, loaded)
 
 
+def without_priority(loaded: Snapshot) -> Snapshot:
+    """The loaded state without ``study_task.target_kind``, the ``priority`` columns and the
+    ``priority`` key of the series templates and occurrence overrides."""
+
+    def stripped(rows: Rows, column: str) -> Rows:
+        return [
+            {**r, column: {k: v for k, v in r[column].items() if k != "priority"}} for r in rows
+        ]
+
+    return {
+        **loaded,
+        "study_task": [
+            {k: v for k, v in t.items() if k not in ("target_kind", "priority")}
+            for t in loaded["study_task"]
+        ],
+        "activity": [{k: v for k, v in a.items() if k != "priority"} for a in loaded["activity"]],
+        "recurrence_series": stripped(loaded["recurrence_series"], "template"),
+        "recurrence_exception": stripped(loaded["recurrence_exception"], "overrides"),
+    }
+
+
+def priority_dropped(engine: Engine, loaded: Snapshot) -> None:
+    """0021: as 0020 from the loaded state without deadline kind nor priority
+    (``without_priority``)."""
+    assert {t["target_kind"] for t in loaded["study_task"]} == {"soft", "hard"}
+    assert any("priority" in s["template"] for s in loaded["recurrence_series"])
+    preferred_length_dropped(engine, without_priority(loaded))
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -561,6 +590,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0018": rest_days_dropped,
     "0019": planner_proposals_obsolete,
     "0020": preferred_length_dropped,
+    "0021": priority_dropped,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -940,7 +970,12 @@ def planner_proposals_reads(engine: Engine, loaded: Snapshot) -> None:
     series_reads(engine, without_planner_proposals(loaded))
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = planner_proposals_reads
+def priority_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0021 the series templates hold no ``priority``."""
+    planner_proposals_reads(engine, without_priority(loaded))
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = priority_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1032,7 +1067,20 @@ def back_without_planner_proposals(loaded: Snapshot, head: Snapshot) -> Snapshot
     return back_without_rest_days(without_planner_proposals(loaded), head)
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_planner_proposals
+def back_without_priority(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0021 gives back: as from 0019, except that every task has the
+    deadline kind ``soft`` and every task and activity the priority 2 (the values do not come
+    back), and the series templates and occurrence overrides stay without ``priority`` (the
+    former code reads it with a default)."""
+    expected = back_without_planner_proposals(without_priority(loaded), head)
+    expected["study_task"] = [
+        {**t, "target_kind": "soft", "priority": 2} for t in expected["study_task"]
+    ]
+    expected["activity"] = [{**a, "priority": 2} for a in expected["activity"]]
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_priority
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 

@@ -136,7 +136,7 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             await op("log_work", {"task_id": task["id"], "minutes": 30})
             tasks = await client.tasks()
             assert [t["id"] for t in tasks] == [task["id"]]
-            assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["hard_deadline"] is False
+            assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["target_date"] == soon
             # 14:00 in two days, whatever the time the test runs: the evening at home declared
             # below then begins the same day, after the concert.
             brussels = ZoneInfo("Europe/Brussels")

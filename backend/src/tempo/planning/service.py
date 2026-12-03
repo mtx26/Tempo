@@ -55,7 +55,7 @@ from tempo.db.store import (
     temporary_preferences,
     transport_preferences,
 )
-from tempo.domain.models import TargetKind, exam_status
+from tempo.domain.models import exam_status
 from tempo.domain.ops import (
     later_periods,
     needs_session,
@@ -298,8 +298,6 @@ def _study_demands(
                 item.task.subject,
                 minutes,
                 target,
-                item.task.target_kind,
-                priority=item.task.priority,
                 not_before=item.start,
                 completed_minutes=0 if item.start else item.task.completed_minutes,
             )
@@ -416,10 +414,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 deadline=None
                 if task is None or task.target_date is None
                 else end_of_day(task.target_date, tz),
-                strict=task is not None and task.target_kind is TargetKind.HARD,
                 training=act.kind == "training",
                 outdoor=not act.indoor,
-                priority=act.priority,
             )
         )
     expired: dict[str, int] = {}
@@ -431,12 +427,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         )
     ):
         task = tasks.get(act.task_id) if act.task_id is not None else None
-        if (
-            task is not None
-            and not task.archived
-            and task.target_kind is TargetKind.HARD
-            and act.duration_minutes
-        ):
+        if task is not None and not task.archived and act.duration_minutes:
             expired[str(task.id)] = expired.get(str(task.id), 0) + act.duration_minutes
 
     preferences = Preferences(
@@ -565,7 +556,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             tz,
             compromised,
         ),
-        expired_strict_tasks=expired,
+        expired_tasks=expired,
     )
     return LoadedInput(data, task_ids, spread, warnings, questions)
 
@@ -1052,7 +1043,6 @@ def replan(
         "violations": outcome.violations,
         "unplaced_activities": outcome.unplaced_activities,
         "unplanned_minutes": outcome.unplanned_minutes,
-        "hard_deadline_misses": [t for t in outcome.hard_deadline_misses if t not in spread],
         "deadline_misses": misses,
         "study_effort": {}
         if result is None
@@ -1129,13 +1119,12 @@ def replan(
             minutes = outcome.deadline_capacity.get(task, {}).get(
                 "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(task, 0)
             )
-            strict = task in outcome.hard_deadline_misses
             notify(
                 session,
                 "deadline",
-                "Échéance non couverte par le planning" + (" (stricte)" if strict else ""),
+                "Échéance non couverte par le planning",
                 f"« {task_label(task, subjects)} » : {minutes} min restent non couvertes avant "
-                "l'échéance dans ce calcul. Demandez les alternatives à Tempo.",
+                "l'échéance dans ce calcul. Demandez à Tempo de simuler une nouvelle échéance.",
                 f"deadline:{task}",
             )
         resolve_absent(session, ("deadline",), deadline_keys, now)

@@ -21,9 +21,9 @@ et indépendants du LLM.
 |---|---|
 | B01 | Conversation : gérer toutes les fonctionnalités métier sans commande technique ; questions uniquement si information indispensable ou ambiguïté significative. |
 | B02 | Événements personnels : créer, consulter, modifier, déplacer, annuler ; horaires fixes ou flexibles, journée entière, plusieurs jours, récurrences et exceptions, lieux, verrouillage. |
-| B03 | Tâches : description, durée estimée si connue, échéance facultative, priorité, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
+| B03 | Tâches : description, durée estimée si connue, échéance facultative, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
 | B04 | Université : cours et examens fixes synchronisés depuis iCal, modifications et annulations sans doublon. |
-| B05 | Études : volume par matière, échéance souple par défaut ou stricte explicitement, séances flexibles, minutes réellement travaillées. |
+| B05 | Études : volume par matière, échéance jamais dépassée sans accord, séances flexibles, minutes réellement travaillées. |
 | B06 | Sport : programme du coach autorisé, entraînements flexibles, compétitions fixes, prescription et ordre des séances respectés. |
 | B07 | Disponibilités, préférences, contraintes : règles permanentes, récurrentes, temporaires et exceptions, par conversation. |
 | B08 | Lieux : lieux connus, GPS réel fiable, localisations futures, origine indiquée dans la conversation. |
@@ -85,9 +85,9 @@ M -- T
   le jour même, sans accord.
 - L'étude personnelle, les entraînements, les sorties et les séances de tâches sont flexibles ;
   les compétitions et les rendez-vous fixes ne bougent jamais.
-- Les échéances sont **souples** par défaut, strictes seulement si l'utilisateur le dit ; dans
-  les deux cas, rien n'est planifié après une échéance sans son accord (le réalisable est
-  planifié, des alternatives sont proposées) ; une échéance stricte n'est jamais relâchée.
+- Une seule sorte d'échéance : rien n'est planifié après une échéance sans l'accord de
+  l'utilisateur (le réalisable est planifié ; Lia propose une nouvelle échéance, la simule et ne
+  l'applique qu'avec son accord).
 - Une seule présence : l'utilisateur est à sa résidence (alternance, lieux prévus) sauf
   pendant ses sorties ; il étudie là où il est. La position réelle vient uniquement du
   `device_tracker` du téléphone ; fraîche et précise, elle prime sur la présence prévue pour un
@@ -339,7 +339,7 @@ Contrat (implémenté) :
 | Tâches et études | `create_task`, `update_task`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_weekly_availability`, `set_category_windows`, `add_availability_exception`, `delete_availability_exception`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
-| Planning et transport | `plan_now` (local / global, simulation `dry_run`), `propose_alternatives`, `search_journey` |
+| Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
 ## 5. Modèle métier
 
@@ -355,7 +355,6 @@ classDiagram
   status
   scheduling
   locked
-  priority
   duration
   earliestStart
   latestEnd
@@ -369,9 +368,7 @@ classDiagram
   kind
   estimatedMinutes
   targetDate
-  hardDeadline
   splittable
-  priority
   remainingMinutes()
  }
  class WorkLog {
@@ -501,11 +498,11 @@ Règles du modèle :
   tout fil, mais aucun fil ne la reprend (la reprise exige le même fil).
 - Une tâche n'est pas une séance : le reste dû = estimation − somme du `work_log`
   (`completed_minutes` n'est qu'un cache recalculé). Durée inconnue : tâche conservée, non
-  planifiée. Sans échéance : aucune échéance artificielle, elle utilise le temps restant.
+  planifiée. Sans échéance : aucune échéance artificielle, elle utilise le temps disponible.
   Fractionnable ou non selon sa nature et la demande (demandé au-delà de 90 min), jamais selon
   son lieu : non fractionnable ⇒ une activité flexible (`kind = task`) ; fractionnable avec un
   lieu ⇒ plusieurs séances situées de 90 min (au moins 30), chacune avec ses trajets ; sinon
-  des blocs d'étude. La fenêtre finit à la fin locale du jour d'échéance (souple ou stricte) et
+  des blocs d'étude. La fenêtre finit à la fin locale du jour d'échéance et
   est recalculée avant chaque replanification. Tâche déclarée terminée (`update_task
   completed`, ou volume atteint) : toutes ses séances restantes, verrouillées comprises, sont
   annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé. Les activités
@@ -612,7 +609,7 @@ flowchart TD
   Sans plage hebdomadaire, l'étude se place dans les heures d'activité autour des
   engagements : la disponibilité n'est jamais demandée. Le résumé du plan donne le temps
   libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
-  échéance souple par défaut ; une échéance au-delà de
+  échéance jamais dépassée sans accord ; une échéance au-delà de
   l'horizon ne planifie que sa part proportionnelle à la capacité d'étude ; journal de travail
   idempotent, corrections négatives. **Examens** reconnus au titre iCal (« examen »,
   « partiel », « interrogation »… : `const.EXAM_WORDS`) : pas de tolérance de présence. Titre
@@ -1120,7 +1117,7 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   autorisées des activités restent obligatoires
   (fenêtres de catégorie, indisponibilités générales ou par catégorie, séjour ailleurs ou période
   incertaine pour un entraînement sans lieu) ;
-- toutes les échéances (souples et strictes) : aucun travail après sans accord ;
+- échéances (une seule sorte) : aucun travail après sans l'accord de l'utilisateur ;
 - éléments verrouillés et en cours gardés tels quels ;
 - ordre de la semaine du coach entre toutes les séances placées ;
 - trajets faisables (MOTIS, ou itinéraire précédent conservé pendant une panne) ;
@@ -1143,13 +1140,10 @@ de chaque demande découpée (une tâche, jamais une matière devinée par les t
 séances de la même tâche à moins de 60 min, pause de 15 min après chaque séance, séances de la
 durée maximale (90 min).
 
-**Priorités** : une seule règle pour toutes les activités flexibles. Laisser du travail non
-planifié coûte 5 000 par minute × priorité (1 à 3), quelle que soit la catégorie (étude,
-entraînement, sortie, séance de tâche) ; un quart de ce poids (1 250) pour une tâche sans
-échéance : même en priorité 3, elle utilise le temps restant sans compromettre une échéance
-réelle. La
-priorité n'agit donc que lorsque le temps manque ; aucune catégorie n'est planifiée avant une
-autre (un seul modèle).
+**Poids unique** : aucune priorité réglable. Laisser une minute non planifiée coûte
+`UNPLANNED_PER_MINUTE` (5 000) pour tout ce que Tempo place, quelle que soit la catégorie
+(étude, entraînement, sortie, séance de tâche) et avec ou sans échéance ; aucune catégorie
+n'est planifiée avant une autre (un seul modèle).
 
 **Coefficients** (`const.py`, équilibre vérifié par `tests/test_scheduler.py`) :
 
@@ -1226,8 +1220,8 @@ compris : tout ce qui n'est ni fixe, ni verrouillé, ni commencé est replacé l
 rafraîchissement des trajets non confirmés dès que MOTIS répond, rappels, contrôle de départ.
 
 **Opérations soumises à accord** (`proposal`) : changement du coach sur une séance protégée,
-import d'e-mail interprété par LLM, planifier au-delà d'une échéance (via les alternatives
-simulées puis `update_task`). Un élément verrouillé ne bouge qu'une fois déverrouillé par
+import d'e-mail interprété par LLM, planifier au-delà d'une échéance (nouvelle échéance
+simulée par `update_task` puis `plan_now` `dry_run`, appliquée sur accord). Un élément verrouillé ne bouge qu'une fois déverrouillé par
 l'utilisateur (`set_lock`).
 
 **Diagnostics** : le moteur émet des points typés (`Issue` : code, sujet, texte) ; le résumé
@@ -1242,8 +1236,9 @@ confirmés par MOTIS, aucune question en attente) ; `partial` (travail ou activi
 trajet non confirmé, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
 réponse dans son temps : inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est
 publié). Échéance impossible : la partie réalisable est planifiée, `deadline_misses` et
-`deadline_capacity` (minutes nécessaires et libres) l'expliquent, `propose_alternatives` simule
-reporter (+2, +7, +14, +28 j) ou réduire le volume.
+`deadline_capacity` (minutes nécessaires et libres) l'expliquent ; Lia propose une nouvelle
+échéance et la simule (`update_task` puis `plan_now` `dry_run`). Une échéance déjà passée
+avec du travail restant (séance de tâche comprise) est signalée (`deadline_passed`).
 
 **Pannes et informations manquantes** : lieu iCal inconnu ⇒ question, temps bloqué autour du
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
@@ -1284,17 +1279,15 @@ seul planificateur depuis l'étape 6e) :
   tels que suivis, les blocs verrouillés et les périodes incertaines ; ceux entre deux nœuds
   fixes ne contournent que ce que le modèle place.
 - Tolérance de cours (décision D1) : dans le modèle, une minute utilisée coûte
-  `TOLERANCE_PER_MINUTE` minutes du travail le moins valorisé, donc seulement pour placer
+  `TOLERANCE_PER_MINUTE` minutes de travail (poids unique), donc seulement pour placer
   quelque chose. À la publication, sur un arc vers ou depuis un cours, la règle 6:1 de
   `travel.class_trip` (une minute de tolérance contre six minutes de trajet et d'attente)
   choisit parmi les trajets qui ne croisent ni l'étude ni les activités placées : la tolérance
   évite aussi une longue attente dans le temps laissé libre.
-- Placer domine : 5 000 × priorité par minute pour toute activité, un quart pour une séance de
-  tâche sans échéance ; ces poids et celui de la tolérance de cours sont multipliés par un même
-  facteur, le plus petit qui rend toute différence de placement (un multiple du plus grand
-  commun diviseur de ces poids) plus chère que la somme bornée de toutes les préférences et de
-  la stabilité. Plus de plafond de
-  séances par tâche et par jour.
+- Placer domine : 5 000 par minute non placée pour tout ce que Tempo place, tolérance de cours
+  comprise (en minutes de travail) ; ce poids est multiplié par le plus petit facteur qui rend
+  toute différence de placement (un multiple de 5 000) plus chère que la somme bornée de toutes
+  les préférences et de la stabilité. Plus de plafond de séances par tâche et par jour.
 - Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; au plus
   deux résolutions.
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
@@ -1327,9 +1320,9 @@ flowchart TD
  AI -->|Accord explicite| NEW[Modifier seulement ce qui est autorisé puis plan_now]
 ```
 
-Exemple vérifié par test : « 50 h de chimie avant demain, stricte » ⇒ statut `partial`,
-minutes non planifiées par tâche, échéance stricte signalée comme manquée, jamais comme
-réussie. `explain_plan` donne pour chaque échéance stricte manquée la cause chiffrée
+Exemple vérifié par test : « 50 h de chimie avant demain » ⇒ statut `partial`, minutes non
+planifiées par tâche, échéance signalée comme manquée, jamais comme réussie. `explain_plan`
+donne pour chaque échéance manquée la cause chiffrée
 (`deadline_capacity` : minutes nécessaires et minutes d'étude libres avant l'échéance, après
 engagements, trajets et entraînements). Le calcul de capacité représente l'union des fenêtres
 libres et s'arrête aux limites de la tâche et de l'horizon. L'effort distingue les minutes
@@ -1339,13 +1332,9 @@ La capacité optimiste ignore les activités flexibles. Elle donne un manque min
 dans l'horizon courant. Les noyaux CP-SAT nécessiteraient de rendre obligatoires des contraintes
 que le modèle optimise aujourd'hui avec le reliquat. Le diagnostic garde la distinction entre
 capacité prouvée et résultat partiel, avec un seul modèle. [Assumptions CP-SAT](https://github.com/google/or-tools/blob/v9.15/ortools/sat/docs/troubleshooting.md).
-`propose_alternatives` simule ensuite, sans rien publier ni modifier, des alternatives
-déterministes par tâche touchée (au plus 3) : reporter l'échéance (plus petit report essayé
-parmi +2, +7, +14, +28 jours qui résout), rendre souple une échéance stricte, réduire le volume
-à ce qui tient. Chaque alternative donne le résultat réel de sa simulation (reliquat, retard,
-échéance stricte manquée). Élargir une disponibilité reste une simulation `dry_run` de
-l'assistant (les heures à ouvrir sont un choix de l'utilisateur). Rien n'est appliqué sans
-accord.
+Lia propose ensuite une nouvelle échéance à l'utilisateur et la simule (`update_task` puis
+`plan_now` `dry_run` : aperçu, rien de publié) ; élargir une disponibilité se simule de même
+(les heures à ouvrir sont un choix de l'utilisateur). Rien n'est appliqué sans accord.
 
 ## 9. Validation, propositions et concurrence
 
@@ -1579,14 +1568,14 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement demandé au-delà de 90 min, indépendant du lieu ; tâche située fractionnable en plusieurs séances avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
-| B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même tâche rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sur le temps restant, aucune séance après une échéance souple ou stricte (`test_scheduler.py`, `test_validate.py`). |
+| B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même tâche rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
 | B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (priorités seules quand le temps manque, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
-| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
+| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
@@ -3318,6 +3307,76 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   budget, dont deux passages de référence (`c2fix2-s5k8-avant`) varient déjà de 0 à 360 min
   non planifiées par instance : un seul passage ne sépare pas l'effet de R1 du bruit.
 
+### Refonte U, étape R2 : une seule échéance, aucune priorité, poids unique (03/12/2026)
+
+- Décisions de l'utilisateur (1 et 2, refonte U) : une seule sorte d'échéance, jamais dépassée
+  sans son accord ; plus d'échéance « stricte » (`study_task.target_kind`, `TargetKind`,
+  `hard_deadline` du catalogue, des tâches lues par Home Assistant et de la lecture des
+  e-mails, `hard_deadline_misses`, « (stricte) » des notifications, clé `strict` de
+  `deadline_capacity`). Aucune priorité réglable (`priority` des tâches, des activités, des
+  modèles de séries et des opérations). Un seul poids par minute non placée,
+  `UNPLANNED_PER_MINUTE` (5 000), pour tout ce que Tempo place, avec ou sans échéance
+  (`NO_DEADLINE_PER_MINUTE` et l'indicateur `FlexibleActivity.deadline` supprimés) ; la
+  dominance du placement reste garantie : `_dominance` vaut `bound // UNPLANNED_PER_MINUTE + 1`
+  (plus de PGCD des poids).
+- Simulations d'alternatives supprimées (décision annoncée) : `propose_alternatives`,
+  `_simulate`, `POSTPONE_STEPS_DAYS`, `MAX_ALTERNATIVE_TASKS`. Lia propose une nouvelle échéance
+  et la simule (`update_task` puis `plan_now` `dry_run` : aperçu, appliqué sur accord) ; le
+  diagnostic `deadline_capacity` reste. `study_capacity` reste aussi : il ne servait pas aux
+  alternatives (temps libre du résumé, lu par Lia dans `explain_plan`, §6). Consigne de Lia,
+  notification d'échéance non couverte (« simuler une nouvelle échéance ») et règle produit
+  d'AGENTS.md mises à jour ; `tempo-schedule` et `domain-analyst` suivent la même règle.
+- Décisions techniques prises sans instruction explicite :
+  - tolérance de cours dans le modèle : une minute coûte toujours `TOLERANCE_PER_MINUTE`
+    minutes du travail le moins valorisé (décision D1), désormais le poids unique : 30 000 par
+    minute (7 500 avant, soit 0,75 minute de travail en priorité normale). Elle n'est achetée
+    que pour placer au moins six fois ses minutes ; elle sort du modèle à l'étape R3.
+    `test_engine` : la séance du cas « lieu prévu quitté avec la tolérance » passe de 60 à
+    45 min pour ne plus dépendre de ce prix (le cas vérifie le départ depuis la résidence) ;
+  - une séance de tâche dont l'échéance est passée avec du travail restant est signalée pour
+    toute échéance (`PlanningInput.expired_tasks`, point `deadline_passed`, échéance
+    manquée), comme une demande d'étude ; avant, seulement pour une échéance stricte ;
+  - le parseur déterministe des e-mails ne reconnaît plus « strict » après la date d'une
+    tâche (une telle ligne n'est plus lue comme tâche ; les tâches n'y sont jamais créées) ;
+  - Home Assistant décrit une tâche « avec échéance » ou « sans échéance » (version 0.8.0
+    inchangée) ; le contrat vérifie la date d'échéance au lieu de `hard_deadline`.
+- Migration 0021 : colonnes `study_task.target_kind` (et son type), `study_task.priority`,
+  `activity.priority` et leurs contrôles supprimés, clé `priority` retirée des modèles de
+  séries et des surcharges d'occurrence ; la descente rétablit les colonnes à leurs valeurs par
+  défaut (`soft`, 2), les valeurs d'avant sont perdues (demandé). Une demande conversationnelle
+  encore en attente qui contient `priority` ou `hard_deadline` échoue proprement au rejeu
+  (« arguments invalides »). Montée, lecture et descente vérifiées sur la base représentative
+  (`test_migration_data.py` : la fixture contient deux échéances strictes et des modèles avec
+  priorité).
+- Tests : retirés ceux des règles supprimées (priorité qui départage, échéance stricte
+  signalée, alternatives simulées, bornes de `priority`) ; adaptés : tâche sans échéance sans
+  échéance artificielle (C24), un seul modèle pour toutes les catégories (C25), équilibre des
+  coûts avec un seul poids, dominance avec et sans réseau (séance de 10 min), échéance passée
+  d'une séance de tâche, migration 0021. `scripts/live_scenario.py` perd son contrôle des
+  alternatives (14 contrôles).
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant) : Ruff, mypy strict, suite
+  complète 935 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage) ; intégration :
+  Ruff, mypy strict, 69 tests.
+- Bilan : application +127/−322 lignes (migration de 50 lignes comprise), bancs et scénario
+  +13/−29, tests +122/−225, documentation +49/−54 (avant l'entrée chiffrée). Mesures
+  `metrics` (`R2-avant` 7fae95c, `R2-apres` 9971510) : SLOC 18 320 → 18 128, fonctions
+  758 → 757, CC max 61 → 59 (`build_input`), fonctions CC > 10 118 → 116, complexité
+  cognitive totale 3 934 → 3 888, arêtes entre paquets 67 → 66, contrats d'import 6/6.
+- Banc (un passage, `R2`, comparé à `R1`) : à 30 s, 51 calculs publiés sur 56 (51), aucun
+  invalide, 5 sans solution (5), 48 tout placé (48), aucune activité non placée (0), 375 min
+  d'étude non planifiées (300), 1 271 min de tolérance (1 271), 4 optimaux prouvés (9),
+  4 terminés plus d'une seconde avant le budget (8), temps moyen 29,3 s (29,1), médian 30,5 s
+  (30,5), maximal 31,3 s (31,3) ; à 20 s, 48 publiés (48), aucun invalide, 8 sans solution (8),
+  44 tout placé (44), 465 min non planifiées (1 050), 1 203 min de tolérance (1 258),
+  2 optimaux (3), temps moyen 20,0 s (19,9), médian 20,5 s (20,5), maximal 21,0 s (21,3). Les
+  écarts de minutes portent sur des instances arrêtées par le budget (s5-k8, s7-k5, s8-k6,
+  s9-k8), dans les deux sens. Les optimaux prouvés varient d'un passage à l'autre (8, 12 et 6
+  au total pour `c2fix2`, `R1` et `R2`) ; un banc A/B des instances concernées (onze instances
+  à 30 s, deux passages chacune, `R2-ab-R1` et `R2-ab-R2`) donne 7 et 5 optimaux, temps moyen
+  27,0 s et 27,3 s, médian et maximal égaux (30,2 s et 30,3 s), placement et tolérance
+  identiques (380 min), chaque instance changeant de statut d'un passage à l'autre dans les
+  deux versions : pas d'écart mesurable du temps de calcul.
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
@@ -3390,8 +3449,8 @@ mesures et prototypes de conception sont conservés hors dépôt.
 - **Objectif.**
   - Un objectif pondéré unique : la hiérarchie lexicographique a été mesurée moins bonne à
     budget égal.
-  - Placement à 5 000 × priorité par minute pour toute activité, dominance des préférences
-    vérifiée à la construction du modèle.
+  - Placement à 5 000 par minute pour tout ce que Tempo place (poids unique, refonte U R2),
+    dominance des préférences vérifiée à la construction du modèle.
   - Plus de plafond quotidien implicite par tâche ; la tolérance de cours n'est consommée que
     si elle permet de placer.
   - Budgets initiaux : 30 s dans le worker, au plus 20 s en conversation, ajustés sur mesure.

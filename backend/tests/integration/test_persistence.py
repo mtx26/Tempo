@@ -17,7 +17,6 @@ from tempo.db.models import (
     StudyTaskRow,
     SyncRun,
 )
-from tempo.domain.models import TargetKind
 from tempo.sync.ics import Window, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
 
@@ -112,12 +111,11 @@ def test_timestamps_round_trip_exact_instants_across_dst(session: Session) -> No
     assert all(r.start_at.tzinfo is not None for r in rows)
 
 
-def test_study_task_defaults_to_soft_target(session: Session) -> None:
+def test_study_task_defaults(session: Session) -> None:
     task = StudyTaskRow(subject="Analyse", effort_minutes=600, target_date=date(2027, 1, 15))
     session.add(task)
     session.flush()
     session.refresh(task)
-    assert task.target_kind == TargetKind.SOFT
     assert task.completed_minutes == 0
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 

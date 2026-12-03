@@ -85,9 +85,6 @@ EXAM_DOUBT_WORDS = frozenset(
 """Words that may mean an examination: the user is asked; meanwhile the full margin is kept."""
 EXAM_SETTING = "exam_answers"
 """The user's answers per iCal series (UID): examination or not."""
-POSTPONE_STEPS_DAYS = (2, 7, 14, 28)
-"""Postponements simulated by ``propose_alternatives`` (smallest that resolves)."""
-MAX_ALTERNATIVE_TASKS = 3
 
 # --- planner (CP-SAT) ---------------------------------------------------------------------------
 
@@ -99,10 +96,8 @@ CONVERSATION_SOLVER_SECONDS = 20.0
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
 # (tests/test_scheduler.py), so a preference never makes something unplanned.
 UNPLANNED_PER_MINUTE = 5_000
-"""x priority (1-3): work with a deadline and every flexible activity, whatever its category."""
-NO_DEADLINE_PER_MINUTE = UNPLANNED_PER_MINUTE // 4
-"""x priority: a task without deadline only uses the remaining availability. A quarter of the
-deadline weight: even at priority 3 (3/4 < 1) it never displaces work due at priority 1."""
+"""Per minute of work or activity left unplanned: one weight for everything Tempo places,
+whatever its category or deadline."""
 OUTSIDE_HOURS_COST = 40_000
 DARK_COST = 30_000
 """Outdoor training before sunrise or after sunset: strongly avoided, never forbidden."""

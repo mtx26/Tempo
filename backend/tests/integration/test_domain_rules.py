@@ -33,7 +33,7 @@ def _session_of(session: Session, task_id: str) -> ActivityRow:
     return row
 
 
-def test_strict_task_session_ends_at_local_midnight_and_is_never_extended(
+def test_task_session_ends_at_local_midnight_and_is_never_extended(
     session: Session,
 ) -> None:
     seed(session)
@@ -46,31 +46,13 @@ def test_strict_task_session_ends_at_local_midnight_and_is_never_extended(
         place_id="campus",
         splittable=False,
         target_date="2026-12-07",
-        hard_deadline=True,
     )["task"]
     row = _session_of(session, task["id"])
     # Local end of 7 December (23:00 UTC in winter), never UTC midnight, never extended.
     assert row.latest_end_at == datetime(2026, 12, 8, tzinfo=TZ)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert task["id"] in version.summary["hard_deadline_misses"]
+    assert task["id"] in version.summary["deadline_misses"]
     assert version.summary["status"] == "partial"
-
-
-def test_soft_task_session_never_runs_past_its_deadline(session: Session) -> None:
-    """C30: soft or strict, no work after the deadline without the user's approval."""
-    seed(session)
-    task = ok(
-        session,
-        "create_task",
-        title="Courses",
-        kind="personal",
-        estimated_minutes=60,
-        place_id="campus",
-        splittable=False,
-        target_date="2026-12-07",
-    )["task"]
-    row = _session_of(session, task["id"])
-    assert row.latest_end_at == datetime(2026, 12, 8, tzinfo=TZ)
 
 
 def test_place_in_use_is_never_deleted_silently(session: Session) -> None:

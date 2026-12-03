@@ -1152,10 +1152,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         availability=_study_windows(data),
         busy=circuit.busy(),
         demands=list(data.demands),
-        activities=[
-            _flexible(r, outings, deadline=r.deadline is not None or r.task_id is None)
-            for r in requests
-        ],
+        activities=[_flexible(r, outings) for r in requests],
         fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now],
         preferences=data.preferences,
         previous_blocks=[b for b in data.previous_blocks if utc(b.start) >= now],

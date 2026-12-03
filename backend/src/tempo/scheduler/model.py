@@ -20,7 +20,6 @@ from tempo.const import (
     SAME_SUBJECT_GAP_MINUTES,
     SESSION_MINUTES,
 )
-from tempo.domain.models import TargetKind
 from tempo.timeutil import Interval, utc
 from tempo.transport.travel import TravelBlock
 
@@ -34,12 +33,8 @@ class StudyDemand:
     remaining_minutes: int
     target: datetime | None
     """Instant by which the work must be done (end of the target day, local time). No block
-    is ever placed after it, soft or strict (moving a deadline needs the user's approval).
-    None: no deadline, the work uses the remaining availability."""
-    target_kind: TargetKind = TargetKind.SOFT
-    priority: int = 2
-    """1 low, 2 normal, 3 high: scales the cost of leaving this work unplanned (only matters
-    when there is not enough time for everything)."""
+    is ever placed after it (moving a deadline needs the user's approval). None: no deadline,
+    the work uses the available time."""
     not_before: datetime | None = None
     """No block before this instant (the start of a recurring period)."""
     completed_minutes: int | None = None
@@ -47,8 +42,6 @@ class StudyDemand:
     def __post_init__(self) -> None:
         if self.remaining_minutes < 0:
             raise ValueError("remaining_minutes must not be negative")
-        if not 1 <= self.priority <= 3:
-            raise ValueError("priority must be 1, 2 or 3")
         if self.target is not None:
             utc(self.target)
 
@@ -172,17 +165,12 @@ class FlexibleActivity:
     """A training session: the user's training preferences apply to it."""
     outdoor: bool = True
     """Trainings only: the dark is avoided for outdoor sessions."""
-    priority: int = 2
-    deadline: bool = True
-    """False for a task session without deadline (lower cost when left unplaced)."""
 
     def __post_init__(self) -> None:
         if self.duration <= timedelta(0):
             raise ValueError("activity duration must be positive")
         if utc(self.latest_end) <= utc(self.earliest_start):
             raise ValueError("activity window must not be empty")
-        if not 1 <= self.priority <= 3:
-            raise ValueError("priority must be 1, 2 or 3")
         for value in (self.preferred_start, self.previous_start):
             if value is not None:
                 utc(value)
@@ -418,12 +406,10 @@ class PlanResult:
     """Activity ids left unplaced (reported, never forced)."""
     outside_hours: list[str] = field(default_factory=list)
     unplanned_minutes: dict[str, int] = field(default_factory=dict)
-    hard_deadline_misses: list[str] = field(default_factory=list)
-    """Tasks with a STRICT deadline and work left unplanned."""
     deadline_misses: list[str] = field(default_factory=list)
-    """Tasks with any deadline (soft or strict) and work left unplanned: the remaining work is
-    never placed after the deadline without the user's approval. A remainder shorter than one
-    session is not a miss (``study_effort``)."""
+    """Tasks with a deadline and work left unplanned: the remaining work is never placed after
+    the deadline without the user's approval. A remainder shorter than one session is not a
+    miss (``study_effort``)."""
     solver_status: str = ""
     objective: float | None = None
     study_effort: dict[str, StudyEffort] = field(default_factory=dict)

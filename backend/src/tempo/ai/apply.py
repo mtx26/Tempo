@@ -129,7 +129,7 @@ def from_extraction(extraction: Extraction) -> tuple[ParseResult, list[str]]:
             rejected.append(f"{item.title} : date ou heure illisible")
             continue
         if item.kind == "study_task":
-            result.tasks.append(ParsedTask(item.title, item.minutes, day, item.hard_deadline))
+            result.tasks.append(ParsedTask(item.title, item.minutes, day))
         else:
             result.activities.append(
                 ParsedActivity(
@@ -146,7 +146,6 @@ def result_to_json(result: ParseResult) -> dict[str, Any]:
                 "subject": t.subject,
                 "effort_minutes": t.effort_minutes,
                 "target_date": t.target_date.isoformat(),
-                "hard": t.hard,
             }
             for t in result.tasks
         ],
@@ -168,9 +167,7 @@ def result_to_json(result: ParseResult) -> dict[str, Any]:
 def result_from_json(data: dict[str, Any]) -> ParseResult:
     return ParseResult(
         tasks=[
-            ParsedTask(
-                t["subject"], t["effort_minutes"], date.fromisoformat(t["target_date"]), t["hard"]
-            )
+            ParsedTask(t["subject"], t["effort_minutes"], date.fromisoformat(t["target_date"]))
             for t in data.get("tasks", [])
         ],
         activities=[

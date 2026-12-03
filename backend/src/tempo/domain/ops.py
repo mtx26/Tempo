@@ -212,8 +212,8 @@ def sync_task_session(
 ) -> list[ActivityRow]:
     """Keep the session activities of a task in line with it (remaining work, place, window).
 
-    Window: from now to the local end of the deadline day (soft or strict: work is never
-    planned after a deadline without the user's approval); without deadline, the planning
+    Window: from now to the local end of the deadline day (work is never planned after a
+    deadline without the user's approval); without deadline, the planning
     horizon (no artificial deadline). A non-splittable task is one session; a splittable
     located one is several, created for the work due within that horizon (regular
     distribution, never everything at once)."""
@@ -261,7 +261,6 @@ def sync_task_session(
         row.earliest_start_at = min(start, end - timedelta(minutes=minutes))
         row.latest_end_at = max(end, row.earliest_start_at + timedelta(minutes=minutes))
         row.place_id = task.place_id
-        row.priority = task.priority
         row.sequence_group = f"task:{task.id}" if len(lengths) > 1 else None
         row.sequence_index = index
         rows.append(row)
@@ -294,7 +293,6 @@ TEMPLATE_FIELDS = frozenset(
         "all_day",
         "busy",
         "remote",
-        "priority",
         "indoor",
     }
 )
@@ -378,7 +376,6 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.all_day = bool(template.get("all_day", False))
     row.busy = bool(template.get("busy", True))
     row.remote = bool(template.get("remote", False))
-    row.priority = int(template.get("priority", 2))
     # Absent from templates stored before this field was part of them: keep the row's value.
     row.indoor = bool(template.get("indoor", row.indoor))
 

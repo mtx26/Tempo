@@ -66,7 +66,6 @@ def test_catalogue_schemas_are_strict_objects() -> None:
 
 def test_invalid_arguments_and_unknown_operation_are_rejected(session: Session) -> None:
     assert "inconnue" in run_operation(ctx(session), "drop_tables", {})["error"]
-    assert "arguments invalides" in err(session, "create_task", title="x", priority=9)
     assert "arguments invalides" in err(session, "create_task", title="x", sql="DROP")
 
 
@@ -511,8 +510,8 @@ def test_study_volume_with_correction_never_double_counts(session: Session) -> N
     assert "correction impossible" in err(session, "log_work", task_id=task["id"], minutes=-10_000)
 
 
-def test_not_enough_time_reports_remainder_and_strict_violation(session: Session) -> None:
-    """B12: what fits is planned, the rest stays as remainder, a strict deadline is a miss."""
+def test_not_enough_time_reports_remainder_and_missed_deadline(session: Session) -> None:
+    """B12: what fits is planned, the rest stays as remainder, the deadline is a miss."""
     seed(session)
     task = ok(
         session,
@@ -521,14 +520,13 @@ def test_not_enough_time_reports_remainder_and_strict_violation(session: Session
         estimated_minutes=3000,
         splittable=True,
         target_date="2026-12-08",
-        hard_deadline=True,
     )["task"]
     result = ok(session, "plan_now")
     assert result["status"] == "partial"
     assert result["unplanned_minutes"][task["id"]] > 0
-    assert task["id"] in result["hard_deadline_misses"]
+    assert task["id"] in result["deadline_misses"]
     explained = ok(session, "explain_plan")["active_plan"]
-    assert explained["hard_deadline_misses"] == ["Chimie"]
+    assert explained["deadline_misses"] == ["Chimie"]
     # Why: the free study time before the deadline is smaller than the work (the "core").
     capacity = explained["deadline_capacity"]["Chimie"]
     assert capacity["needed_minutes"] == 3000
@@ -1025,44 +1023,6 @@ def test_category_windows_reject_unknown_category_and_bad_hours(session: Session
         kind="training",
         windows=[{"weekday": 0, "start": "10:00", "end": "09:00"}],
     )
-
-
-def test_impossible_strict_deadline_gets_simulated_alternatives(session: Session) -> None:
-    """B12: deterministic alternatives are simulated (nothing published, nothing changed)."""
-    seed(session)
-    task = ok(
-        session,
-        "create_task",
-        title="Chimie",
-        estimated_minutes=3000,
-        splittable=True,
-        target_date="2026-12-08",
-        hard_deadline=True,
-    )["task"]
-    ok(session, "plan_now")
-    published = active_version(session)
-    found = ok(session, "propose_alternatives")
-    assert found["status"] == "alternatives"
-    chimie = next(t for t in found["tasks"] if t["task_id"] == task["id"])
-    kinds = {a["kind"]: a for a in chimie["alternatives"]}
-    assert kinds["postpone_deadline"]["resolves"] is True
-    assert kinds["postpone_deadline"]["new_target_date"] > "2026-12-08"
-    assert "make_deadline_soft" not in kinds  # relaxing a deadline is never an automatic fix
-    reduce = kinds["reduce_volume"]
-    # Really simulated: the reduced volume is re-planned and its real outcome reported.
-    assert 0 < reduce["new_estimated_minutes"] < 3000
-    assert reduce["valid"] is True and "unplanned_minutes" in reduce
-    assert reduce["resolves"] is (reduce["unplanned_minutes"] == 0 and not reduce["deadline_miss"])
-    assert active_version(session) == published
-    row = session.get(StudyTaskRow, __import__("uuid").UUID(task["id"]))
-    assert row is not None and row.target_date == date(2026, 12, 8)
-    assert row.target_kind.value == "hard"
-
-
-def test_alternatives_when_everything_fits(session: Session) -> None:
-    seed(session)
-    ok(session, "plan_now")
-    assert ok(session, "propose_alternatives")["status"] == "nothing_to_resolve"
 
 
 def test_trainings_and_races_are_created_through_the_conversation(session: Session) -> None:

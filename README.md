@@ -26,7 +26,8 @@ encore pu être vérifié (LLM réel, Home Assistant réel, HACS, Swarm, sources
 Dans Home Assistant, choisir l'agent de conversation **Tempo** dans Assist et parler
 normalement. Exemples :
 
-- « Prévois 15 heures de physique avant vendredi » / « … avant vendredi, c'est strict ».
+- « Prévois 15 heures de physique avant vendredi » (rien n'est planifié après l'échéance sans
+  ton accord).
 - « Dentiste jeudi à 14 h au centre-ville » ; « Cinéma samedi soir, 2 h 30, quand ça m'arrange ».
 - « Solfège tous les mardis à 19 h jusqu'à fin janvier » ; « Annule celui de la semaine
   prochaine » ; « À partir de février, c'est à 20 h ».
@@ -234,7 +235,7 @@ cd backend && uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_api_token 
 
 Scénario de recette sur la pile complète (`docker compose ... up -d`, MOTIS national) :
 stabilité, déplacement minimal, trajets réels, conflit d'un bloc verrouillé notifié puis levé
-par déverrouillage, plan partiel expliqué, alternatives, trajet direct entre activités, localisation (15 contrôles ;
+par déverrouillage, plan partiel expliqué, trajet direct entre activités, localisation (14 contrôles ;
 données de développement uniquement) :
 `cd backend && uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token`.
 
@@ -342,7 +343,12 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    ces mêmes propositions (clé de déduplication unique). La montée vers 0020 retire
    `preferred_block_minutes` des préférences d'étude (la durée préférée d'une séance est sa
    durée maximale) ; la descente le rétablit égal à `max_block_minutes` quand celui-ci est
-   enregistré.
+   enregistré. La montée vers 0021 supprime le type d'échéance (`target_kind` : une seule sorte
+   d'échéance, jamais dépassée sans accord) et les priorités (`priority` des tâches, des
+   activités et des modèles de séries) ; la descente les rétablit à leurs valeurs par défaut
+   (`soft`, 2), les valeurs d'avant sont perdues. Une demande conversationnelle encore en
+   attente qui contient `priority` ou `hard_deadline` échoue proprement au rejeu (« arguments
+   invalides »).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

@@ -5,7 +5,6 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tempo.domain.models import TargetKind
 from tempo.scheduler.model import (
     PlacedActivity,
     PlannedBlock,
@@ -31,13 +30,13 @@ def at(hour: int, minute: int = 0, day: int = 1) -> datetime:
     return datetime(2026, 12, day, hour, minute, tzinfo=TZ)
 
 
-def make_problem(kind: TargetKind = TargetKind.SOFT) -> PlanningProblem:
+def make_problem() -> PlanningProblem:
     return PlanningProblem(
         horizon=Interval(at(0), at(0, day=3)),
         timezone=TZ,
         availability=[Interval(at(8), at(18))],
         busy=[Interval(at(12), at(13))],
-        demands=[StudyDemand("a", "a", 180, target=at(16), target_kind=kind)],
+        demands=[StudyDemand("a", "a", 180, target=at(16))],
         preferences=Preferences(),
     )
 
@@ -73,11 +72,6 @@ def test_overlapping_blocks_are_detected() -> None:
 def test_block_longer_than_maximum_is_detected() -> None:
     violations = validate_plan(make_problem(), plan(block(at(8), at(10))))
     assert any("duration" in v for v in violations)
-
-
-def test_hard_deadline_violation_is_detected() -> None:
-    violations = validate_plan(make_problem(TargetKind.HARD), plan(block(at(16), at(17, 30))))
-    assert any("deadline" in v for v in violations)
 
 
 def test_overplanning_beyond_rounding_is_detected() -> None:
@@ -123,9 +117,9 @@ def test_block_outside_horizon_is_detected() -> None:
     assert any("horizon" in v for v in violations)
 
 
-def test_block_after_a_soft_deadline_is_detected() -> None:
-    """C30: no work after a deadline, soft or strict, without the user's approval."""
-    violations = validate_plan(make_problem(TargetKind.SOFT), plan(block(at(16), at(17, 30))))
+def test_block_after_the_deadline_is_detected() -> None:
+    """C30: no work after a deadline without the user's approval."""
+    violations = validate_plan(make_problem(), plan(block(at(16), at(17, 30))))
     assert any("deadline" in v for v in violations)
 
 

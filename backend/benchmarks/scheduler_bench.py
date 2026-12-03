@@ -15,7 +15,6 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from tempo.domain.models import TargetKind
 from tempo.scheduler.model import FlexibleActivity, PlanningProblem, StudyDemand
 from tempo.scheduler.solver import solve
 from tempo.scheduler.validate import validate_plan
@@ -65,7 +64,6 @@ def problem(case: Case) -> PlanningProblem:
                 subject=f"subject{index}",
                 remaining_minutes=case.hours_each * 60,
                 target=datetime.combine(target_day + timedelta(days=1), time(0), tzinfo=TZ),
-                target_kind=TargetKind.HARD if index % 4 == 3 else TargetKind.SOFT,
             )
         )
     return PlanningProblem(

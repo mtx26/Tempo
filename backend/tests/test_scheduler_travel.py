@@ -261,12 +261,10 @@ def test_an_inserted_journey_avoids_what_is_held() -> None:
 
 
 def test_placing_dominates_every_preference_with_a_network() -> None:
-    """A 30-minute task session without deadline, priority 1, possible only before the
-    activity hours in the dark: placed (its placement weight is scaled above the 40 000 of the
-    hours and the 30 000 of the dark). Without a network the current weights drop it."""
-    early = activity(
-        "task", 30, at(5), at(6), priority=1, deadline=False, training=True, outdoor=True
-    )
+    """A 10-minute task session possible only before the activity hours in the dark: placed
+    (its placement weight is scaled above the 40 000 of the hours and the 30 000 of the dark).
+    Without a network the unscaled weight (10 x 5 000) drops it."""
+    early = activity("task", 10, at(5), at(6), training=True, outdoor=True)
     sun = lambda day: (at(8, 30), at(16, 40))  # noqa: E731
     base = problem(None, [early], horizon=Interval(at(0), at(23)), busy=[], sun=sun)
     assert solve(base, time_limit_seconds=5, workers=1).unplaced == ["task"]
@@ -286,11 +284,11 @@ def test_placing_dominates_every_preference_with_a_network() -> None:
 def test_placement_dominates_by_the_smallest_difference_of_placement_costs(
     minutes: int, placed: bool
 ) -> None:
-    """Decision T4 (review F2): an activity without deadline, priority 1, placed only with the
-    8 minutes of class tolerance of the late train (8 x 6 x 1 250 = 60 000). Unplaced, 47
-    minutes cost 58 750, 49 cost 61 250: 1 250 apart from the tolerance, whatever the 40 000 of
-    the activity hours (a preference) say."""
-    work = activity("a", minutes, at(7, 15), at(9, 20), priority=1, deadline=False)
+    """Decision T4 (review F2): an activity placed only with the 8 minutes of class tolerance
+    of the late train (8 x 6 x 5 000 = 240 000). Unplaced, 47 minutes cost 235 000, 49 cost
+    245 000: 5 000 apart from the tolerance, whatever the 40 000 of the activity hours (a
+    preference) say."""
+    work = activity("a", minutes, at(7, 15), at(9, 20))
     result = solve(
         problem(
             _tolerance_network([work]),
@@ -308,16 +306,15 @@ def test_placement_dominates_by_the_smallest_difference_of_placement_costs(
 
 def test_no_preference_buys_class_tolerance_for_a_better_slot() -> None:
     """Review F2: both sessions fit the morning only with the 8 minutes of class tolerance
-    (60 000); without it, ``a`` stays unplaced (58 750) and ``b`` goes to the evening, out of
-    the activity hours (preferences only): 1 250 less in placement, so that plan, whatever the
+    (240 000); without it, ``a`` stays unplaced (235 000) and ``b`` goes to the evening, out of
+    the activity hours (preferences only): 5 000 less in placement, so that plan, whatever the
     preferences."""
-    first = activity("a", 47, at(7, 15), at(9, 20), priority=1, deadline=False)
+    first = activity("a", 47, at(7, 15), at(9, 20))
     second = activity(
         "b",
         30,
         at(7, 15),
         at(22, 45),
-        priority=3,
         allowed=(Interval(at(7, 15), at(9, 15)), Interval(at(22, 15), at(22, 45))),
     )
     result = solve(

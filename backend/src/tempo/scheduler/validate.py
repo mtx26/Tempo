@@ -7,8 +7,8 @@ breaks, alternation, distribution, stability) are never violations: they are pen
 solver and reported.
 
 Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study availability,
-no overlap with busy time or activities, deadlines (soft or strict: never exceeded without the
-user's approval), kept fixed blocks, volume (``Preferences.to_plan``). Everything else
+no overlap with busy time or activities, deadlines (never exceeded without the user's
+approval), kept fixed blocks, volume (``Preferences.to_plan``). Everything else
 (``validate_schedule``): flexible activities inside their window and allowed intervals, before
 their deadline, not where the user cannot be (stay elsewhere, unknown location), coach order, no
 overlap with commitments, journeys, other activities or study; every journey to or from a

@@ -440,12 +440,12 @@ def test_travel_clash_issue_names_the_session_and_comes_with_unplaced() -> None:
 
 
 def test_deadline_passed_issue_names_the_task() -> None:
-    outcome = plan(data(expired_strict_tasks={"task-x": 30}), FakeRouting())
+    outcome = plan(data(expired_tasks={"task-x": 30}), FakeRouting())
     (issue,) = outcome.issues
     assert (issue.code, issue.subject) == ("deadline_passed", "task-x")
-    assert issue.text == "task task-x: strict deadline already passed with work left"
+    assert issue.text == "task task-x: deadline already passed with work left"
     assert outcome.unplanned_minutes == {"task-x": 30}
-    assert outcome.hard_deadline_misses == ["task-x"] and outcome.deadline_misses == ["task-x"]
+    assert outcome.deadline_misses == ["task-x"]
 
 
 def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPatch) -> None:

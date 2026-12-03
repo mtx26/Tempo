@@ -151,18 +151,10 @@ def test_diagnostics_distinguishes_upstream_state_and_redacts_backend_details(
             conn.execute(text(f"DROP ROLE {role}"))
 
 
-def test_created_task_has_soft_target_by_default(api: TestClient) -> None:
+def test_created_task_starts_with_its_whole_effort(api: TestClient) -> None:
     task = create_task(api)
-    assert task["hard_deadline"] is False
     assert task["remaining_minutes"] == 600
     assert task["done_minutes"] == 0
-
-
-def test_hard_deadline_must_be_explicit(api: TestClient) -> None:
-    assert tasks(api) == []
-    task = create_task(api, hard_deadline=True)
-    assert task["hard_deadline"] is True
-    assert tasks(api)[0]["hard_deadline"] is True
 
 
 def test_tasks_are_listed(api: TestClient) -> None:
@@ -187,13 +179,6 @@ def test_progress_update_changes_remaining_effort(api: TestClient) -> None:
         {"title": "", "estimated_minutes": 60, "splittable": True, "target_date": "2027-01-15"},
         {"title": "A", "estimated_minutes": 0, "splittable": True, "target_date": "2027-01-15"},
         {"title": "A", "estimated_minutes": 60, "splittable": True, "target_date": "not-a-date"},
-        {
-            "title": "A",
-            "estimated_minutes": 60,
-            "splittable": True,
-            "target_date": "2027-01-15",
-            "priority": 9,
-        },
         {
             "title": "A" * 201,
             "estimated_minutes": 60,

@@ -537,10 +537,10 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
     }
     llm = ScriptedModels(
         response(tool_use("create_event", event)),
-        response(tool_use("update_task", {"task_id": "faux", "priority": 1})),
+        response(tool_use("update_task", {"task_id": "faux", "estimated_minutes": 60})),
         response(say("C'est fait.")),
     )
-    reply = assistant(llm).reply(ctx, "ajoute le dentiste et monte la priorité", [])
+    reply = assistant(llm).reply(ctx, "ajoute le dentiste et passe la tâche à une heure", [])
     assert reply.status == "interrupted" and "update_task" in reply.text, reply.text
     assert "invalide" in reply.text and "Aucune modification appliquée" in reply.text
     assert "Fait :" not in reply.text and "C'est fait" not in reply.text

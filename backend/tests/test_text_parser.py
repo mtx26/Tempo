@@ -63,15 +63,11 @@ def test_incomplete_lines_are_not_guessed(line: str) -> None:
     assert parse_activity_line(line, TODAY) is None
 
 
-def test_tasks_soft_by_default_and_hard_only_when_said() -> None:
-    soft = parse_task("ajoute 5h de maths pour vendredi", TODAY)
-    assert soft is not None and (soft.subject, soft.effort_minutes, soft.hard) == (
-        "maths",
-        300,
-        False,
-    )
-    hard = parse_task("ajoute 90 min d'analyse avant le 18/12 strict", TODAY)
-    assert hard is not None and hard.hard and hard.target_date == date(2026, 12, 18)
+def test_tasks_with_their_deadline() -> None:
+    maths = parse_task("ajoute 5h de maths pour vendredi", TODAY)
+    assert maths is not None and (maths.subject, maths.effort_minutes) == ("maths", 300)
+    analysis = parse_task("ajoute 90 min d'analyse avant le 18/12", TODAY)
+    assert analysis is not None and analysis.target_date == date(2026, 12, 18)
     accents = parse_task("ajoute 2h30 de thermodynamique générale pour le 20/12", TODAY)
     assert accents is not None and accents.subject == "thermodynamique générale"
     assert accents.effort_minutes == 150

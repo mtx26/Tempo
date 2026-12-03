@@ -694,13 +694,14 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     assert not [n for n in unread if "TP" in n["message"]]  # the conflict is gone: resolved
 
 
-# --- activities without a deadline at the lowest priority ----
+# --- an activity possible only outside the activity hours ----
 
 
-def _outing(session: Session, priority: int) -> str:
+def test_an_outing_possible_only_outside_activity_hours_is_placed(session: Session) -> None:
+    """Activity hours are a preference, not a wall: the outing is placed outside them."""
     seed(session)
     ok(session, "update_settings", activity_hours={"start": "18:00", "end": "21:00"})
-    created = ok(
+    ok(
         session,
         "create_event",
         title="Sortie",
@@ -709,28 +710,11 @@ def _outing(session: Session, priority: int) -> str:
         window_start="2026-12-09T08:00",
         window_end="2026-12-09T09:00",
         remote=True,
-        priority=priority,
-    )["activity"]
+    )
     replan(session, FakeRouting(), NOW, TZ, reason="outing")
-    return str(created["id"])
-
-
-def test_a_normal_priority_outing_possible_only_outside_activity_hours_is_placed(
-    session: Session,
-) -> None:
-    """Activity hours are a preference, not a wall: the outing is placed outside them."""
-    _outing(session, priority=2)
     placed = [i for i in schedule(session) if i["title"] == "Sortie"]
     assert len(placed) == 1
     assert at(9, 8) <= local(placed[0]["start"]) and local(placed[0]["end"]) <= at(9, 9)
-
-
-def test_a_lowest_priority_outing_possible_only_outside_activity_hours_is_placed(
-    session: Session,
-) -> None:
-    _outing(session, priority=1)
-    placed = [i for i in schedule(session) if i["title"] == "Sortie"]
-    assert len(placed) == 1, "the outing was dropped instead of placed outside the hours"
 
 
 # --- k. no itinerary reaches the class in time ----

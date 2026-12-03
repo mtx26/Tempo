@@ -1,8 +1,8 @@
 """The single CP-SAT planner: study blocks AND flexible activities in ONE model.
 
 No category is planned before another: study, trainings, personal outings and task sessions
-compete for the same free time only through their deadlines, hard constraints and individual
-priorities (ARCHITECTURE.md §8).
+compete for the same free time only through their deadlines and hard constraints; a minute
+left unplanned weighs the same for all of them (ARCHITECTURE.md §8).
 
 Time is measured in integer minutes from local midnight of the horizon's first day (UTC
 arithmetic: DST days last 23 h / 25 h). Fixed intervals are rounded conservatively (busy time
@@ -10,10 +10,10 @@ widened, availability narrowed).
 
 Hard rules (never relaxed): busy time (commitments, journeys, uncertain periods), fixed blocks,
 study availability, activity windows and allowed intervals (category windows, unavailability,
-presence at the residence), deadlines of every kind (no work after a deadline without the user's
-approval), the coach's order, block length bounds and the 15-min grid, no more work than the
-remaining work rounded up to the grid (``Preferences.to_plan``: a remainder shorter than one
-session is not planned).
+presence at the residence), deadlines (no work after a deadline without the user's approval),
+the coach's order, block length bounds and the 15-min grid, no more work than the remaining
+work rounded up to the grid (``Preferences.to_plan``: a remainder shorter than one session is
+not planned).
 
 Soft preferences (objective, weights below): placing work beats every preference; then
 activity hours, darkness for outdoor trainings, trainings between classes, class days, time of
@@ -27,11 +27,10 @@ one gap or absent, every arc taken one way (``Passage``) read at the start of th
 reaches or leaves (``add_element`` on its start index). The journeys of an inserted activity
 avoid every constant (commitments as attended, locked blocks, uncertain periods); the
 journeys between two fixed nodes avoid only what the model places (a mandatory journey is
-kept). A class tolerance costs ``TOLERANCE_PER_MINUTE`` minutes of the least valued work per
-minute used, so it is used only when it lets something be placed. Placing an activity is
-weighed at least above every preference it can accumulate: the placement weights are scaled
-by one global factor (their ratios are kept), and the dominance is asserted. Without a
-network the model is unchanged.
+kept). A class tolerance costs ``TOLERANCE_PER_MINUTE`` minutes of work per minute used, so it
+is used only when it lets something be placed. Placing an activity is weighed at least above
+every preference it can accumulate: the placement weight is scaled by one global factor, and
+the dominance is asserted. Without a network the model is unchanged.
 """
 
 import bisect
@@ -54,7 +53,6 @@ from tempo.const import (
     DISTRIBUTION_PER_MINUTE,
     GRID_MINUTES,
     MISSING_BREAK_COST,
-    NO_DEADLINE_PER_MINUTE,
     OUTSIDE_HOURS_COST,
     PREFERRED_START_COST,
     PREFERRED_START_PER_MINUTE,
@@ -66,7 +64,6 @@ from tempo.const import (
     TOLERANCE_PER_MINUTE,
     UNPLANNED_PER_MINUTE,
 )
-from tempo.domain.models import TargetKind
 from tempo.scheduler.model import (
     Chain,
     FlexibleActivity,
@@ -220,13 +217,11 @@ class _Builder:
         """Each session of a demand with the gap after it (``_add_family``), by demand."""
         self.travel: TravelNetwork | None = problem.travel
         self.scale = 1
-        """Factor of every placement weight (``_dominance``); 1 without a network."""
+        """Factor of the placement weight (``_dominance``); 1 without a network."""
         self.placing: list[cp_model.LinearExprT] = []
         """With a network: the placement and tolerance costs, scaled once all are known."""
         self.bound = 0
         """The most the other costs (preferences, stability) can add up to."""
-        self.unit = 0
-        """The greatest common divisor of the placement weights (``_place``)."""
         self.candidates: dict[int, tuple[int, list[int], list[int]]] = {}
         self.ways: list[_Way] = []
         self.features: dict[tuple[int, str], Any] = {}
@@ -360,11 +355,11 @@ class _Builder:
         self.penalties.append(cost)
         self.bound += most
 
-    def _place(self, weight: int, amount: cp_model.LinearExprT) -> None:
-        """A placement or class tolerance cost, ``weight`` per unit of ``amount``: scaled with
-        a network (``_dominance``)."""
-        self.unit = math.gcd(self.unit, weight)
-        (self.penalties if self.travel is None else self.placing).append(weight * amount)
+    def _place(self, minutes: cp_model.LinearExprT) -> None:
+        """Minutes of work left unplaced (or their equivalent in class tolerance), each at
+        ``UNPLANNED_PER_MINUTE``: scaled with a network (``_dominance``)."""
+        cost = UNPLANNED_PER_MINUTE * minutes
+        (self.penalties if self.travel is None else self.placing).append(cost)
 
     def _add_demand(self, demand: StudyDemand) -> None:
         prefs, g, model = self.prefs, self.prefs.granularity_minutes, self.model
@@ -402,8 +397,7 @@ class _Builder:
                 self._prefer(DISTRIBUTION_PER_MINUTE * excess, DISTRIBUTION_PER_MINUTE * 24 * 60)
         unplanned = model.new_int_var(0, need, f"unplanned_{demand.task_id}")
         model.add(sum(b.effective for b in mine) + unplanned == need)
-        weight = NO_DEADLINE_PER_MINUTE if demand.target is None else UNPLANNED_PER_MINUTE
-        self._place(weight * demand.priority, unplanned)
+        self._place(unplanned)
 
     def _add_family(
         self, demand: StudyDemand, day: int, free: list[Span], need: int
@@ -556,25 +550,20 @@ class _Builder:
         self.candidates[index] = found
         return found
 
-    def _placing(self, item: FlexibleActivity, duration: int) -> int:
-        """Cost of leaving the activity unplaced, before the global scale."""
-        weight = UNPLANNED_PER_MINUTE if item.deadline else NO_DEADLINE_PER_MINUTE
-        return weight * item.priority * duration
-
     def _dominance(self) -> int:
-        """The smallest factor of the placement weights (their ratios unchanged) such that any
-        two plans placing differently, class tolerance included, differ by more than all the
-        preferences and stability costs of the plan together (``bound``): the placement costs
-        differ by a multiple of ``unit``, the greatest common divisor of their weights. No
-        preference ever leaves something unplaced or buys tolerance."""
-        return self.bound // max(self.unit, 1) + 1
+        """The smallest factor of the placement weight such that any two plans placing
+        differently, class tolerance included, differ by more than all the preferences and
+        stability costs of the plan together (``bound``): their placement costs differ by a
+        multiple of ``UNPLANNED_PER_MINUTE``. No preference ever leaves something unplaced or
+        buys tolerance."""
+        return self.bound // UNPLANNED_PER_MINUTE + 1
 
     def _add_activity(self, index: int, item: FlexibleActivity) -> None:
         model, g = self.model, GRID_MINUTES
         duration, starts, costs = self._candidates(index, item)
         low = max(self.clock.ceil(item.earliest_start), self.h_start)
         present = model.new_bool_var(f"a_present_{index}")
-        self._place(self._placing(item, duration), 1 - present)
+        self._place(duration * (1 - present))
         if not starts:
             model.add(present == 0)
             starts = [max(low, 0) // g * g]
@@ -1076,17 +1065,16 @@ class _Builder:
         choice: cp_model.IntVar,
         per_start: tuple[cp_model.IntVar, list[Passage | None]] | Passage,
     ) -> None:
-        """A class tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of the least valued
-        work (a task without deadline at priority 1), at the scale of the placement weights:
-        a constant passage, or one per start (its index, the passages)."""
-        weight = TOLERANCE_PER_MINUTE * NO_DEADLINE_PER_MINUTE
+        """A class tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of work, at the scale
+        of the placement weight: a constant passage, or one per start (its index, the
+        passages)."""
 
         def minutes(p: Passage | None) -> int:
             return 0 if p is None else math.ceil((p.early + p.late).total_seconds() / 60)
 
         if isinstance(per_start, Passage):
             if spent := minutes(per_start):
-                self._place(weight * spent, choice)
+                self._place(TOLERANCE_PER_MINUTE * spent * choice)
             return
         index, passages = per_start
         # A start where the way is impossible takes a value the table already has (as ``_way``).
@@ -1095,13 +1083,13 @@ class _Builder:
         if not any(table):
             return
         if len(set(table)) == 1:
-            self._place(weight * known, choice)
+            self._place(TOLERANCE_PER_MINUTE * known * choice)
             return
         used = self._element(index, table, f"tol_{len(self.placing)}")
         paid = self.model.new_int_var(0, max(table), f"tolp_{len(self.placing)}")
         self.model.add(paid == used).only_enforce_if(choice)
         self.model.add(paid == 0).only_enforce_if(~choice)
-        self._place(weight, paid)
+        self._place(TOLERANCE_PER_MINUTE * paid)
 
     # -- warm start ---------------------------------------------------------------------------
     def hint(self, previous: PlanResult) -> None:
@@ -1405,11 +1393,6 @@ def solve(
         if e.before_deadline_minutes is not None
         and e.remaining_minutes - e.before_deadline_minutes >= prefs.min_block_minutes
     ]
-    hard = [
-        d.task_id
-        for d in problem.demands
-        if d.target_kind is TargetKind.HARD and d.task_id in misses
-    ]
     return PlanResult(
         status=PlanStatus.PARTIAL if unplanned or unplaced or misses else PlanStatus.COMPLETE,
         blocks=blocks,
@@ -1417,7 +1400,6 @@ def solve(
         unplaced=unplaced,
         outside_hours=outside,
         unplanned_minutes=unplanned,
-        hard_deadline_misses=hard,
         deadline_misses=misses,
         solver_status=status_name,
         objective=solver.objective_value,

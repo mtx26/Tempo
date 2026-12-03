@@ -15,7 +15,7 @@ avoir vérifié son équivalence, y compris sur les cas limites. Garde un seul m
 le validateur indépendant du plan final.
 
 Vérifie les événements iCal et compétitions fixes, l'étude et les entraînements
-flexibles, les cibles souples sauf demande stricte, la préférence pour des blocs
+flexibles, aucune échéance dépassée sans accord, la préférence pour des blocs
 d'étude de 90 minutes et l'alternance des matières. Préserve l'absence de
 chevauchements, les trajets obligatoires, les accords protégés et la stabilité du
 planning. Compare la faisabilité, la qualité du plan et les temps de résolution

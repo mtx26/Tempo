@@ -52,9 +52,6 @@ class ExtractedItem(BaseModel):
     start_time: str | None = Field(
         default=None, description="HH:MM local time if stated (mandatory for a race)"
     )
-    hard_deadline: bool = Field(
-        default=False, description="True only if the text explicitly says the date is strict"
-    )
     place_id: str | None = Field(default=None, description="One of the known place ids, or null")
     notes: str = Field(default="", description="Prescribed content kept verbatim (trainings)")
 
@@ -76,8 +73,7 @@ class Interpreter(Protocol):
 SYSTEM = (
     "You convert French messages from a student (or their running coach) into structured "
     "planning items for the Tempo planner. Only extract what is explicitly stated; never "
-    "invent dates, durations or places. Study tasks have a SOFT target date unless the text "
-    "explicitly says the deadline is strict. Trainings keep their prescribed content verbatim "
+    "invent dates, durations or places. Trainings keep their prescribed content verbatim "
     "in notes. Races must have an explicit start time, otherwise put the line in "
     "not_understood. Resolve relative dates (demain, vendredi...) against the given today "
     "date; a weekday name means its next occurrence after today. Use only the given place ids."

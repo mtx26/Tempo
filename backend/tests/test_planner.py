@@ -315,9 +315,9 @@ def test_the_journey_the_model_reserved_is_the_one_published() -> None:
 def test_no_preference_outweighs_placing_something() -> None:
     """Decision T4 (regression P4): a 30-minute writing session without deadline, possible
     only at 9:00, competes with a music session preferring 9:00 (and planned then); the scale
-    of the placement weights dominates all the preferences together: both are placed."""
+    of the placement weight dominates all the preferences together: both are placed."""
     writing = ActivityRequest(
-        "a", "Redaction", timedelta(minutes=30), at(9, 9), at(9, 9, 30), task_id="t1", priority=1
+        "a", "Redaction", timedelta(minutes=30), at(9, 9), at(9, 9, 30), task_id="t1"
     )
     music = ActivityRequest(
         "b",
@@ -328,7 +328,6 @@ def test_no_preference_outweighs_placing_something() -> None:
         allowed=(Interval(at(9, 9), at(9, 11)), Interval(at(9, 21), at(9, 23, 30))),
         preferred_start=at(9, 9),
         previous_start=at(9, 9),
-        priority=3,
     )
     outcome = plan(
         data(now=at(9, 5), horizon_end=at(9, 23, 59), activities=[writing, music]), FakeRouting()
@@ -359,7 +358,6 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
         at(9, 6),
         at(9, 23, 59),
         task_id="t2",
-        priority=1,
         previous_start=at(9, 6),
     )
     outcome = plan(

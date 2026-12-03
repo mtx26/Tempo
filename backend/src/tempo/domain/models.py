@@ -2,7 +2,7 @@
 
 Rules encoded here (see ARCHITECTURE.md):
 - University iCal events are FIXED source events.
-- Personal study work is FLEXIBLE; its target date is SOFT unless explicitly HARD.
+- Personal study work is FLEXIBLE; never planned after its deadline without the user's approval.
 All datetimes must be timezone-aware to keep scheduling DST-safe.
 """
 
@@ -12,13 +12,6 @@ from enum import StrEnum
 
 from tempo.const import EXAM_DOUBT_WORDS, EXAM_WORDS
 from tempo.timeutil import utc
-
-
-class TargetKind(StrEnum):
-    SOFT = "soft"
-    """Default. Work is never planned after it automatically; Tempo may propose postponing."""
-    HARD = "hard"
-    """Explicitly strict: never relaxed silently; violations reported, never hidden."""
 
 
 def exam_status(title: str) -> bool | None:

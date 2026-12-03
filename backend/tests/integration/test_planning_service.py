@@ -252,20 +252,13 @@ def test_session_under_way_is_kept_as_is(session: Session) -> None:
     assert total == 300  # effort neither lost nor duplicated
 
 
-def test_far_hard_deadline_is_spread_not_declared_impossible(session: Session) -> None:
-    from tempo.domain.models import TargetKind
-
+def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> None:
     seed(session)  # horizon_days = 6 from 2026-12-07
-    far = StudyTaskRow(
-        subject="mémoire",
-        effort_minutes=3600,
-        target_date=date(2027, 3, 7),
-        target_kind=TargetKind.HARD,
-    )
+    far = StudyTaskRow(subject="mémoire", effort_minutes=3600, target_date=date(2027, 3, 7))
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")
-    assert version.summary["hard_deadline_misses"] == []
+    assert version.summary["deadline_misses"] == []
     assert not any(n.kind == "deadline" for n in session.scalars(select(NotificationRow)))
     share = version.summary["spread"][str(far.id)]
     # C13: the share follows the study capacity (classes known in the horizon reduce it)

@@ -24,7 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, QueryableAttribute, mapped_column, relationship
 
-from tempo.domain.models import EventStatus, TargetKind
+from tempo.domain.models import EventStatus
 from tempo.transport.places import Coordinates
 
 NAMING = {
@@ -43,7 +43,7 @@ class Base(DeclarativeBase):
     type_annotation_map: ClassVar[dict[Any, Any]] = {datetime: Timestamp, dict[str, Any]: JSONB}
 
 
-def _enum(enum_cls: type[EventStatus] | type[TargetKind], name: str) -> Enum:
+def _enum(enum_cls: type[EventStatus], name: str) -> Enum:
     return Enum(enum_cls, name=name, values_callable=lambda e: [m.value for m in e])
 
 
@@ -138,7 +138,6 @@ class StudyTaskRow(Base):
         CheckConstraint("effort_minutes IS NULL OR effort_minutes > 0", name="positive_effort"),
         CheckConstraint("completed_minutes >= 0", name="non_negative_completed"),
         CheckConstraint("kind IN ('study', 'personal')", name="kind"),
-        CheckConstraint("priority BETWEEN 1 AND 3", name="priority_range"),
         CheckConstraint("period IN ('day', 'week', 'month')", name="period"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -147,14 +146,9 @@ class StudyTaskRow(Base):
     effort_minutes: Mapped[int | None]
     completed_minutes: Mapped[int] = mapped_column(default=0, server_default="0")
     target_date: Mapped[date | None] = mapped_column(Date)
-    target_kind: Mapped[TargetKind] = mapped_column(
-        _enum(TargetKind, "target_kind"), default=TargetKind.SOFT, server_default="soft"
-    )
     archived: Mapped[bool] = mapped_column(default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     kind: Mapped[str] = mapped_column(String(10), default="study", server_default="study")
-    priority: Mapped[int] = mapped_column(default=2, server_default="2")
-    """1 = low, 2 = normal, 3 = high."""
     splittable: Mapped[bool] = mapped_column(default=True, server_default="true")
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
     place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="SET NULL"))
@@ -446,7 +440,6 @@ class ActivityRow(Base):
         CheckConstraint("kind IN ('training', 'race', 'personal', 'task')", name="kind"),
         CheckConstraint("scheduling IN ('fixed', 'flexible')", name="scheduling"),
         CheckConstraint("kind <> 'race' OR scheduling = 'fixed'", name="race_fixed"),
-        CheckConstraint("priority BETWEEN 1 AND 3", name="priority_range"),
         UniqueConstraint("series_id", "occurrence_key", name="series_occurrence"),
         CheckConstraint(
             "duration_minutes IS NULL OR duration_minutes > 0", name="positive_duration"
@@ -490,7 +483,6 @@ class ActivityRow(Base):
     """All-day events: busy ones block their days, informative ones block nothing."""
     remote: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Remote / no-travel activity: never gets a journey."""
-    priority: Mapped[int] = mapped_column(default=2, server_default="2")
     series_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("recurrence_series.id", ondelete="SET NULL")
     )

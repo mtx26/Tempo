@@ -32,10 +32,8 @@ from tempo.const import (
     CONVERSATION_SOLVER_SECONDS,
     EXAM_SETTING,
     JOURNEY_ALTERNATIVES,
-    MAX_ALTERNATIVE_TASKS,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
-    POSTPONE_STEPS_DAYS,
     SEARCH_SPAN,
     SWITCHES_SETTING,
     TEMPORARY_SETTING,
@@ -82,7 +80,6 @@ from tempo.db.store import (
     temporary_preferences,
     transport_preferences,
 )
-from tempo.domain.models import TargetKind
 from tempo.domain.ops import (
     DomainError,
     cancel_series,
@@ -335,7 +332,6 @@ def activity_out(row: ActivityRow) -> dict[str, Any]:
         "all_day": row.all_day,
         "busy": row.busy,
         "remote": row.remote,
-        "priority": row.priority,
         "duration_minutes": row.duration_minutes,
         "window_start": _iso(row.earliest_start_at),
         "window_end": _iso(row.latest_end_at),
@@ -385,8 +381,6 @@ def task_out(row: StudyTaskRow) -> dict[str, Any]:
         "done_minutes": row.completed_minutes,
         "remaining_minutes": remaining_minutes(row),
         "target_date": None if row.target_date is None else row.target_date.isoformat(),
-        "hard_deadline": row.target_kind is TargetKind.HARD,
-        "priority": row.priority,
         "splittable": row.splittable,
         "place_id": row.place_id,
         "notes": row.notes,
@@ -689,9 +683,9 @@ def list_reminders(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 @operation(
     "explain_plan",
-    "Why the plan is what it is: solver status, completeness, unplanned and late work, "
-    "violated strict deadlines, conflicts, unplaced activities, travel issues, what changed in "
-    "the last re-plan, and the last rejected attempt. Use it to explain, never invent.",
+    "Why the plan is what it is: solver status, completeness, unplanned and late work, missed "
+    "deadlines with their capacity, conflicts, unplaced activities, travel issues, what changed "
+    "in the last re-plan, and the last rejected attempt. Use it to explain, never invent.",
     NoInput,
     mutates=False,
 )
@@ -711,9 +705,6 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             task_label(k, subjects): v for k, v in plan.get("unplanned_minutes", {}).items()
         }
         out["deadline_misses"] = [task_label(k, subjects) for k in plan.get("deadline_misses", [])]
-        out["hard_deadline_misses"] = [
-            task_label(k, subjects) for k in plan.get("hard_deadline_misses", [])
-        ]
         out["deadline_capacity"] = {
             task_label(k, subjects): v for k, v in (plan.get("deadline_capacity") or {}).items()
         }
@@ -828,12 +819,6 @@ class EventIn(Strict):
         description="Only when the user explicitly asks to lock it. Flexible: needs "
         "preferred_start (the locked time). A fixed event never moves anyway.",
     )
-    priority: int = Field(
-        default=2,
-        ge=1,
-        le=3,
-        description="1 low, 2 normal, 3 high: matters only when time runs out",
-    )
     indoor: bool = Field(default=False, description="Training indoors (darkness then irrelevant)")
     notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
     rrule: str | None = Field(
@@ -930,7 +915,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         "all_day": body.all_day,
         "busy": body.busy,
         "remote": remote,
-        "priority": body.priority,
         "indoor": body.indoor,
     }
     if body.rrule:
@@ -972,7 +956,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         all_day=body.all_day,
         busy=body.busy,
         remote=remote,
-        priority=body.priority,
         locked=locked,
         indoor=body.indoor,
         source="assistant",
@@ -1005,7 +988,6 @@ class EventUpdateIn(Strict):
     place_id: str | None = None
     remote: bool | None = None
     busy: bool | None = None
-    priority: int | None = Field(default=None, ge=1, le=3)
     indoor: bool | None = None
     restore: bool = Field(
         default=False,
@@ -1044,7 +1026,6 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         "notes",
         "remote",
         "busy",
-        "priority",
         "indoor",
         "duration_minutes",
     ):
@@ -1106,7 +1087,6 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
         "place_id",
         "remote",
         "busy",
-        "priority",
         "indoor",
         "notes",
         "scheduling",
@@ -1369,13 +1349,6 @@ class TaskIn(Strict):
         default=None, gt=0, le=100_000, description="Unknown: omit"
     )
     target_date: date | None = None
-    hard_deadline: bool = Field(default=False, description="True only if explicitly strict")
-    priority: int = Field(
-        default=2,
-        ge=1,
-        le=3,
-        description="1 low, 2 normal, 3 high: matters only when time runs out",
-    )
     splittable: bool = Field(
         description="Can the work be done in several sessions? Decide from the task's nature "
         "and the user's words (a study volume: yes; one appointment-like errand: no), never "
@@ -1393,9 +1366,8 @@ class TaskIn(Strict):
 @operation(
     "create_task",
     "Create a task, a study volume (e.g. 15 h of physics before Friday) or a recurring goal "
-    "(per, e.g. 8 h per week). Deadlines are soft "
-    "unless the user explicitly says strict; no work is planned after either without the "
-    "user's approval. Without an estimated duration the task is kept but not planned. A "
+    "(per, e.g. 8 h per week). No work is planned after a deadline without the user's "
+    "approval. Without an estimated duration the task is kept but not planned. A "
     "non-splittable task is one session; a splittable task with a place gets several "
     "sessions, each with its journeys.",
     TaskIn,
@@ -1416,8 +1388,6 @@ def create_task(ctx: OpContext, body: TaskIn) -> dict[str, Any]:
         kind=body.kind,
         effort_minutes=body.estimated_minutes,
         target_date=body.target_date,
-        target_kind=TargetKind.HARD if body.hard_deadline else TargetKind.SOFT,
-        priority=body.priority,
         splittable=body.splittable,
         place_id=body.place_id,
         notes=body.notes,
@@ -1436,8 +1406,6 @@ class TaskUpdateIn(Strict):
     estimated_minutes: int | None = Field(default=None, gt=0, le=100_000)
     target_date: date | None = None
     clear_target_date: bool = False
-    hard_deadline: bool | None = None
-    priority: int | None = Field(default=None, ge=1, le=3)
     splittable: bool | None = None
     place_id: str | None = None
     notes: str | None = Field(default=None, max_length=MAX_NOTES_CHARS)
@@ -1457,8 +1425,8 @@ def _task(ctx: OpContext, task_id: str) -> StudyTaskRow:
 
 @operation(
     "update_task",
-    "Change a task: estimate, target date (soft/strict), priority, splitting, place, notes, or "
-    "declare it completed. Use log_work for progress.",
+    "Change a task: estimate, target date, splitting, place, notes, or declare it completed. "
+    "Use log_work for progress.",
     TaskUpdateIn,
     mutates=True,
     replan=True,
@@ -1474,9 +1442,7 @@ def update_task(ctx: OpContext, body: TaskUpdateIn) -> dict[str, Any]:
         row.target_date = None
     elif body.target_date is not None:
         row.target_date = body.target_date
-    if body.hard_deadline is not None:
-        row.target_kind = TargetKind.HARD if body.hard_deadline else TargetKind.SOFT
-    for name in ("priority", "splittable", "notes"):
+    for name in ("splittable", "notes"):
         value = getattr(body, name)
         if value is not None:
             setattr(row, name, value)
@@ -2681,7 +2647,6 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             "deadline_misses": plan.get("deadline_misses"),
             "deadline_capacity": plan.get("deadline_capacity"),
             "study_effort": plan.get("study_effort"),
-            "hard_deadline_misses": plan.get("hard_deadline_misses"),
             "unplaced_activities": plan.get("unplaced_activities"),
             "questions": plan.get("questions"),
             "unconfirmed_journeys": plan.get("unconfirmed_journeys"),
@@ -2726,122 +2691,6 @@ def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
             }
         )
     return kept
-
-
-def _simulate(ctx: OpContext, change: Callable[[StudyTaskRow], None], task_id: str) -> Any:
-    """Apply ``change`` to the task, re-plan, and roll everything back (nothing published)."""
-    assert ctx.routing is not None  # noqa: S101 - checked by the caller
-    lock_replan(ctx.session)
-    savepoint = ctx.session.begin_nested()
-    try:
-        row = ctx.session.get(StudyTaskRow, uuid.UUID(task_id))
-        assert row is not None  # noqa: S101 - listed from the active plan
-        change(row)
-        ctx.session.flush()
-        version = replan(
-            ctx.session,
-            ctx.routing,
-            ctx.now,
-            ctx.tz,
-            reason="simulation",
-            solver_seconds=CONVERSATION_SOLVER_SECONDS,
-        )
-        plan = dict(version.summary)
-    finally:
-        savepoint.rollback()
-    unplanned = int(plan.get("unplanned_minutes", {}).get(task_id, 0))
-    return {
-        "valid": version.state == "active",
-        "unplanned_minutes": unplanned,
-        "deadline_miss": task_id in plan.get("deadline_misses", []),
-        "resolves": version.state == "active"
-        and unplanned == 0
-        and task_id not in plan.get("deadline_misses", []),
-    }
-
-
-@operation(
-    "propose_alternatives",
-    "When the active plan is partial (work that does not fit before its deadline), SIMULATE "
-    "deterministic alternatives per affected task: postpone the deadline (smallest tried "
-    "postponement that resolves) or reduce the volume to what fits. Nothing is published or "
-    "changed; apply one only after the user agrees (a strict deadline is never relaxed "
-    "without it).",
-    NoInput,
-    mutates=False,
-)
-def propose_alternatives(ctx: OpContext, _: NoInput) -> dict[str, Any]:
-    version = active_version(ctx.session)
-    if version is None:
-        return {"status": "no_plan", "detail": "aucun planning publié : lancez plan_now"}
-    plan = dict(version.summary)
-    unplanned: dict[str, int] = plan.get("unplanned_minutes", {}) or {}
-    misses: list[str] = plan.get("deadline_misses", []) or []
-    affected = [t for t in dict.fromkeys([*misses, *unplanned]) if misses.count(t) or unplanned[t]]
-    if not affected:
-        return {"status": "nothing_to_resolve", "detail": "tout le travail est planifié"}
-    if ctx.routing is None:
-        return {"status": "unavailable", "detail": "routage indisponible : simulation impossible"}
-    tasks: list[dict[str, Any]] = []
-    for task_id in affected[:MAX_ALTERNATIVE_TASKS]:
-        row = ctx.session.get(StudyTaskRow, uuid.UUID(task_id))
-        if row is None:
-            continue
-        alternatives: list[dict[str, Any]] = []
-        missing = int(unplanned.get(task_id, 0))
-        remaining = remaining_minutes(row) or 0
-        try:
-            if missing and remaining > missing and row.effort_minutes is not None:
-                keep = row.effort_minutes - missing
-
-                def reduce(task: StudyTaskRow, effort: int = keep) -> None:
-                    task.effort_minutes = effort
-
-                alternatives.append(
-                    {
-                        "kind": "reduce_volume",
-                        "new_estimated_minutes": keep,
-                        **_simulate(ctx, reduce, task_id),
-                    }
-                )
-            if row.target_date is not None:
-                original = row.target_date
-                for days in POSTPONE_STEPS_DAYS:
-                    new_date = original + timedelta(days=days)
-
-                    def postpone(task: StudyTaskRow, when: date = new_date) -> None:
-                        task.target_date = when
-
-                    outcome = _simulate(ctx, postpone, task_id)
-                    if outcome["resolves"] or days == POSTPONE_STEPS_DAYS[-1]:
-                        alternatives.append(
-                            {
-                                "kind": "postpone_deadline",
-                                "new_target_date": new_date.isoformat(),
-                                **outcome,
-                            }
-                        )
-                        break
-        except RoutingUnavailableError as exc:
-            return {"status": "error", "detail": f"routage indisponible : {exc}"}
-        except PlanningNotConfiguredError as exc:
-            raise OpError(f"planification impossible : {exc}") from exc
-        tasks.append(
-            {
-                "task_id": task_id,
-                "title": row.subject,
-                "unplanned_minutes": missing,
-                "strict": row.target_kind == TargetKind.HARD,
-                "deadline_miss": task_id in misses,
-                "alternatives": alternatives,
-            }
-        )
-    return {
-        "status": "alternatives",
-        "tasks": tasks,
-        "note": "simulations seulement : rien n'est appliqué sans accord explicite "
-        "(update_task puis plan_now)",
-    }
 
 
 ENDPOINT = (

@@ -64,7 +64,7 @@ from tempo.db.models import (
     TemporaryAccessRow,
 )
 from tempo.db.store import access_routing, set_setting
-from tempo.domain.models import EventStatus, TargetKind
+from tempo.domain.models import EventStatus
 from tempo.planning import engine, planner, service
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
@@ -120,12 +120,12 @@ TEMPLATES = (
     ("club2", "Séance piste", 75, "stade", True, True, (3, 3), (6, 22)),
     ("vubsport", "Salle de sport VUB", 60, "vub", True, False, (0, 5), (7, 22)),
 )
-TASKS = (  # subject, minutes, deadline day, kind, priority
-    ("Analyse", 600, date(2026, 12, 13), TargetKind.SOFT, 2),
-    ("Chimie organique", 540, date(2026, 12, 13), TargetKind.HARD, 2),
-    ("Physique", 720, date(2026, 12, 20), TargetKind.SOFT, 2),
-    ("Algèbre", 600, date(2026, 12, 20), TargetKind.SOFT, 2),
-    ("Histoire", 360, None, TargetKind.SOFT, 1),
+TASKS = (  # subject, minutes, deadline day
+    ("Analyse", 600, date(2026, 12, 13)),
+    ("Chimie organique", 540, date(2026, 12, 13)),
+    ("Physique", 720, date(2026, 12, 20)),
+    ("Algèbre", 600, date(2026, 12, 20)),
+    ("Histoire", 360, None),
 )
 
 
@@ -425,14 +425,8 @@ def seed(session: Session, number: int, tolerance: int) -> None:
             )
         )
     session.add_all(
-        StudyTaskRow(
-            subject=subject,
-            effort_minutes=minutes,
-            target_date=deadline,
-            target_kind=kind,
-            priority=priority,
-        )
-        for subject, minutes, deadline, kind, priority in TASKS
+        StudyTaskRow(subject=subject, effort_minutes=minutes, target_date=deadline)
+        for subject, minutes, deadline in TASKS
     )
     session.flush()
 

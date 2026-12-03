@@ -9,8 +9,6 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import pytest
-
 from tempo.const import (
     BETWEEN_CLASSES_COST,
     CLASS_DAY_COST,
@@ -18,7 +16,6 @@ from tempo.const import (
     DARK_COST,
     DISTRIBUTION_PER_MINUTE,
     MISSING_BREAK_COST,
-    NO_DEADLINE_PER_MINUTE,
     OUTSIDE_HOURS_COST,
     PREFERRED_START_COST,
     SAME_SUBJECT_COST,
@@ -27,7 +24,6 @@ from tempo.const import (
     TIME_OF_DAY_COST,
     UNPLANNED_PER_MINUTE,
 )
-from tempo.domain.models import TargetKind
 from tempo.scheduler.model import (
     ClassSlot,
     FlexibleActivity,
@@ -120,29 +116,26 @@ def test_a_remainder_shorter_than_a_session_is_not_planned_nor_reported() -> Non
     no deadline miss, the plan is complete."""
     locked = PlannedBlock("a", "maths", at(7, 9), at(7, 10, 30), locked=True)
     for p in (
-        problem(demands=[StudyDemand("a", "maths", 20, at(7, 23), TargetKind.HARD)]),
+        problem(demands=[StudyDemand("a", "maths", 20, at(7, 23))]),
         problem(demands=[StudyDemand("a", "maths", 100, at(7, 23))], fixed_blocks=[locked]),
     ):
         result = run(p)
         assert [b for b in result.blocks if b not in p.fixed_blocks] == []
         assert result.status is PlanStatus.COMPLETE
         assert (result.unplanned_minutes, result.deadline_misses) == ({}, [])
-        assert result.hard_deadline_misses == []
 
 
-def test_late_locked_effort_is_reserved_but_does_not_meet_a_strict_deadline() -> None:
+def test_late_locked_effort_is_reserved_but_does_not_meet_the_deadline() -> None:
     locked = PlannedBlock("a", "maths", at(7, 11), at(7, 12), locked=True)
     result = run(
         problem(
             fixed_blocks=[locked],
-            demands=[
-                StudyDemand("a", "maths", 60, at(7, 10), TargetKind.HARD, completed_minutes=15)
-            ],
+            demands=[StudyDemand("a", "maths", 60, at(7, 10), completed_minutes=15)],
         )
     )
     assert result.blocks == [locked]
     assert result.status is PlanStatus.PARTIAL
-    assert result.hard_deadline_misses == ["a"]
+    assert result.deadline_misses == ["a"]
     effort = result.study_effort["a"]
     assert (
         effort.reserved_minutes,
@@ -168,15 +161,13 @@ def test_blocks_stay_in_availability_and_outside_busy_time() -> None:
     assert result.deadline_misses == ["a"]
 
 
-@pytest.mark.parametrize("kind", [TargetKind.SOFT, TargetKind.HARD])
-def test_no_work_after_a_deadline_soft_or_strict(kind: TargetKind) -> None:
+def test_no_work_after_a_deadline() -> None:
     """C30: the feasible part is planned, never anything after the deadline."""
-    p = problem(demands=[StudyDemand("a", "a", 30 * 60, at(8, 23, 59), kind)])
+    p = problem(demands=[StudyDemand("a", "a", 30 * 60, at(8, 23, 59))])
     result = run(p)
     assert all(utc(b.end) <= utc(at(8, 23, 59)) for b in result.blocks)
     assert result.unplanned_minutes["a"] > 0
     assert result.deadline_misses == ["a"]
-    assert result.hard_deadline_misses == (["a"] if kind is TargetKind.HARD else [])
 
 
 def test_no_daily_study_cap_beyond_the_availability() -> None:
@@ -237,33 +228,14 @@ def test_work_is_distributed_regularly_until_the_deadline() -> None:
     assert len(per_day) == 4 and max(per_day.values()) == 90
 
 
-def test_task_without_deadline_uses_remaining_time_only() -> None:
-    """C24: no artificial deadline; real deadlines are never compromised."""
+def test_task_without_deadline_has_no_artificial_deadline() -> None:
+    """C24: the work uses the available time; what does not fit is unplanned, never a miss."""
     p = problem(
-        availability=windows(7, 7, 8, 11),
-        demands=[
-            StudyDemand("free", "lecture", 600, None, priority=3),
-            StudyDemand("due", "maths", 90, at(7, 23), priority=1),
-        ],
+        availability=windows(7, 7, 8, 11), demands=[StudyDemand("free", "lecture", 600, None)]
     )
     result = run(p)
-    assert minutes(result, "due") == 90 and minutes(result, "free") == 90
+    assert minutes(result, "free") == 180 and result.unplanned_minutes == {"free": 420}
     assert result.deadline_misses == []
-
-
-def test_priority_matters_only_when_time_runs_out() -> None:
-    """C9: everything fits -> both full; not enough -> the higher priority wins."""
-    roomy = problem(
-        demands=[
-            StudyDemand("a", "a", 180, at(9, 23), priority=1),
-            StudyDemand("b", "b", 180, at(9, 23), priority=3),
-        ]
-    )
-    result = run(roomy)
-    assert result.unplanned_minutes == {}
-    tight = replace(roomy, availability=windows(7, 7, 8, 11))
-    result = run(tight)
-    assert minutes(result, "b") == 180 and result.unplanned_minutes == {"a": 180}
 
 
 def test_fixed_blocks_are_kept_and_count_toward_the_work() -> None:
@@ -432,29 +404,20 @@ def test_temporary_preference_holds_then_expires() -> None:
     assert run(replace(p, activities=[later])).outside_hours == []
 
 
-def test_categories_compete_only_through_priority_and_deadline() -> None:
-    """C25: one free slot, a training and study with the same deadline: priority decides."""
-    slot = [Interval(at(8, 9), at(8, 10, 30))]
-    study = StudyDemand("s", "maths", 90, at(8, 10, 30), priority=3)
-    sport = training(
-        earliest_start=at(8, 9),
-        latest_end=at(8, 10, 30),
-        duration=timedelta(minutes=90),
-        priority=1,
+def test_no_category_is_planned_before_another() -> None:
+    """C25: one model: a training that could take the only study slot goes elsewhere, so the
+    study fits too."""
+    slot = Interval(at(8, 9), at(8, 10, 30))
+    result = run(
+        problem(
+            horizon=Interval(at(8, 0), at(8, 23)),
+            availability=[slot],
+            demands=[StudyDemand("s", "maths", 90, at(8, 10, 30))],
+            activities=[training(earliest_start=at(8, 9))],
+        )
     )
-    base = problem(
-        horizon=Interval(at(8, 0), at(8, 23)),
-        availability=slot,
-        demands=[study],
-        activities=[sport],
-    )
-    result = run(base)
-    assert minutes(result, "s") == 90 and result.unplaced == ["t"]
-    swapped = replace(
-        base, demands=[replace(study, priority=1)], activities=[replace(sport, priority=3)]
-    )
-    result = run(swapped)
-    assert result.activities and result.unplanned_minutes == {"s": 90}
+    assert minutes(result, "s") == 90 and result.unplaced == []
+    assert not Interval(result.activities[0].start, result.activities[0].end).overlaps(slot)
 
 
 # --- objective balance ---
@@ -474,11 +437,10 @@ def test_preferences_never_outweigh_placing_work() -> None:
         + COACH_DAY_COST * 6
         + 2 * STABILITY_COST
     )
-    assert activity_worst < UNPLANNED_PER_MINUTE * 30  # shortest activity, priority 1
+    assert activity_worst < UNPLANNED_PER_MINUTE * 30  # shortest activity
     block_worst = SHORT_BLOCK_COST + MISSING_BREAK_COST + 2 * SAME_SUBJECT_COST + 2 * STABILITY_COST
     block_worst += DISTRIBUTION_PER_MINUTE * 90
-    assert block_worst < NO_DEADLINE_PER_MINUTE * 30
-    assert NO_DEADLINE_PER_MINUTE * 3 < UNPLANNED_PER_MINUTE
+    assert block_worst < UNPLANNED_PER_MINUTE * 30
 
 
 def test_lower_bound() -> None:

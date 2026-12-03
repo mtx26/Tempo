@@ -22,8 +22,8 @@ ce qui ne l'a jamais été.
    arbitraire), contradictoire ou dupliquée. Ne tranche pas la légitimité d'une règle « code
    seul » : formule la question pour l'utilisateur.
 4. Vérifie les invariants transverses : mutation uniquement par le catalogue, événements
-   fixes et activités flexibles, cibles souples sauf « stricte », trajets obligatoires, GPS du
-   seul tracker, accords protégés, état intact en cas de panne de Gemini.
+   fixes et activités flexibles, échéance dépassée seulement sur accord, trajets obligatoires,
+   GPS du seul tracker, accords protégés, état intact en cas de panne de Gemini.
 5. En contre-analyse, liste pour chaque proposition reçue les comportements observables qui
    changeraient (réponses, données, plans, messages) et les tests qui le démontreraient.
 

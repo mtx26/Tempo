@@ -11,8 +11,7 @@ Training / race lines (one per line, e-mails or chat)::
 
 Requests::
 
-    ajoute 5h de maths pour vendredi            -> study task, soft target
-    ajoute 90 min d'analyse avant le 18/12 strict -> study task, hard deadline
+    ajoute 5h de maths pour vendredi            -> study task with its deadline
     replanifie                                  -> re-plan request
 
 Anything else is reported as not understood: nothing is guessed.
@@ -34,7 +33,6 @@ WEEKDAYS = {
     "samedi": 5,
     "dimanche": 6,
 }
-HARD_WORDS = ("strict", "stricte", "imperatif", "imperative", "obligatoire", "deadline")
 RACE_WORDS = ("course", "competition", "compet", "race")
 
 
@@ -55,7 +53,6 @@ class ParsedTask:
     subject: str
     effort_minutes: int
     target_date: date
-    hard: bool
 
 
 @dataclass(slots=True)
@@ -78,8 +75,7 @@ _LINE = re.compile(
 _TASK = re.compile(
     r"^\s*(?:ajoute[rz]?|planifie[rz]?|prevois)?\s*"
     r"(?:(?P<h>\d{1,3})\s*h(?:eures?)?\s*(?P<hm>\d{2})?|(?P<min>\d{1,4})\s*min(?:utes?)?)\s+"
-    r"(?:de |d'|du |des )?(?P<subject>.+?)\s+(?:pour|avant)\s+(?:le\s+)?(?P<when>.+?)"
-    r"(?:\s+(?P<hard>" + "|".join(HARD_WORDS) + r"))?\s*$"
+    r"(?:de |d'|du |des )?(?P<subject>.+?)\s+(?:pour|avant)\s+(?:le\s+)?(?P<when>.+?)\s*$"
 )
 _REPLAN = re.compile(r"^\s*(?:re-?planifie|recalcule|replan)\w*\b")
 
@@ -178,7 +174,7 @@ def parse_task(text: str, today: date) -> ParsedTask | None:
     original = re.search(re.escape(subject_plain), _plain(text))
     subject = text[original.start() : original.end()] if original else subject_plain
     subject = subject.strip()[: column_length(StudyTaskRow.subject)]
-    return ParsedTask(subject, minutes, target, match["hard"] is not None)
+    return ParsedTask(subject, minutes, target)
 
 
 def parse_text(text: str, today: date) -> ParseResult:

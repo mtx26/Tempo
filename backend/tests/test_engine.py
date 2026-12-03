@@ -363,7 +363,7 @@ def test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there() 
     its end, or beyond it with the class tolerance (official end), returns to the residence
     and the evening dinner, or an activity before it, is reached from there."""
     dinner = Commitment("d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB)
-    swim = ActivityRequest("a", "Club", timedelta(minutes=60), at(8, 18), at(8, 20), place=CLUB)
+    swim = ActivityRequest("a", "Club", timedelta(minutes=45), at(8, 18), at(8, 20), place=CLUB)
     for end, tolerance, activities in (
         (at(8, 18), 0, []),
         (at(8, 18), 10, []),

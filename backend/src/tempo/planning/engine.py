@@ -136,10 +136,8 @@ class ActivityRequest:
     task_id: str | None = None
     deadline: datetime | None = None
     """End of the task's deadline day (never exceeded without approval)."""
-    strict: bool = False
     training: bool = False
     outdoor: bool = True
-    priority: int = 2
 
     @property
     def at_home(self) -> bool:
@@ -171,8 +169,8 @@ class PlanningInput:
     """The user may arrive this late at a class and leave it this early (never an exam)."""
     max_journey: timedelta = MAX_JOURNEY
     solver_seconds: float = WORKER_SOLVER_SECONDS
-    expired_strict_tasks: dict[str, int] = field(default_factory=dict)
-    """Task sessions whose strict deadline already passed with work left: task -> minutes."""
+    expired_tasks: dict[str, int] = field(default_factory=dict)
+    """Task sessions whose deadline already passed with work left: task -> minutes."""
     initial_place: Place | None = None
     """Where the user is now (planned location, else the last planned stop)."""
     position: PhonePosition | None = None
@@ -267,7 +265,6 @@ class PlanningOutcome:
     study_capacity: dict[str, int] = field(default_factory=dict)
     no_journey: dict[str, str] = field(default_factory=dict)
     unplanned_minutes: dict[str, int] = field(default_factory=dict)
-    hard_deadline_misses: list[str] = field(default_factory=list)
     deadline_misses: list[str] = field(default_factory=list)
     outside_hours: list[str] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
@@ -840,15 +837,9 @@ def _study_windows(data: PlanningInput) -> list[Interval]:
     ]
 
 
-def _flexible(
-    request: ActivityRequest,
-    outings: Outings,
-    *,
-    deadline: bool,
-) -> FlexibleActivity:
+def _flexible(request: ActivityRequest, outings: Outings) -> FlexibleActivity:
     """The activity as the solver places it: its windows less the unavailability, the periods
-    away (a training at the residence) or uncertain; never after its deadline; ``deadline``:
-    its full placement weight."""
+    away (a training at the residence) or uncertain; never after its deadline."""
     blocked = list(request.blocked)
     windows = list(request.allowed or (Interval(request.earliest_start, request.latest_end),))
     removed = blocked + (outings.away if request.at_home else outings.uncertain)
@@ -870,8 +861,6 @@ def _flexible(
         allowed=allowed,
         training=request.training,
         outdoor=request.outdoor,
-        priority=request.priority,
-        deadline=deadline,
     )
 
 
@@ -909,7 +898,6 @@ def _conclude(
         warnings=final.warnings,
         no_journey=final.no_journey,
         unplanned_minutes=dict(result.unplanned_minutes),
-        hard_deadline_misses=list(result.hard_deadline_misses),
         deadline_misses=list(result.deadline_misses),
         outside_hours=result.outside_hours,
         conflicts=conflicts,
@@ -1059,18 +1047,15 @@ def _task_sessions(data: PlanningInput, outcome: PlanningOutcome) -> None:
         )
         if request.deadline is not None and request.task_id not in outcome.deadline_misses:
             outcome.deadline_misses.append(request.task_id)
-        if request.strict and request.task_id not in outcome.hard_deadline_misses:
-            outcome.hard_deadline_misses.append(request.task_id)
-    for task_id, minutes in data.expired_strict_tasks.items():
+    for task_id, minutes in data.expired_tasks.items():
         outcome.unplanned_minutes[task_id] = minutes
-        for misses in (outcome.hard_deadline_misses, outcome.deadline_misses):
-            if task_id not in misses:
-                misses.append(task_id)
+        if task_id not in outcome.deadline_misses:
+            outcome.deadline_misses.append(task_id)
         outcome.issues.append(
             Issue(
                 "deadline_passed",
                 task_id,
-                f"task {task_id}: strict deadline already passed with work left",
+                f"task {task_id}: deadline already passed with work left",
             )
         )
 
@@ -1127,7 +1112,6 @@ def _deadline_capacity(
             .date()
             .isoformat(),
             "deadline_end": demand.target.isoformat(),
-            "strict": task_id in outcome.hard_deadline_misses,
             "needed_minutes": demand.remaining_minutes,
             "free_minutes_before_deadline": free,
             "fixed_minutes_before_deadline": fixed_minutes,

@@ -1,7 +1,7 @@
 """Live acceptance scenario on the dev stack (real PostgreSQL, real nationwide MOTIS, worker on).
 
 Checks stability, minimal rescheduling, real travel, a locked item kept and its conflict
-notified until the user unlocks it, partial planning with its explanation and alternatives,
+notified until the user unlocks it, partial planning with its explanation,
 global simulation, direct journeys between activities and location, through the public API
 only (operations).
 Development data only (archives every task, creates and cancels test events):
@@ -182,19 +182,18 @@ check(
     moved and moved["start"],
 )
 
-# 5. Partial planning: impossible strict deadline -> partial, capacity, alternatives.
+# 5. Partial planning: impossible deadline -> partial, capacity.
 op(
     "create_task",
     title="Chimie impossible",
     estimated_minutes=3000,
     splittable=True,
     target_date=(day).isoformat(),
-    hard_deadline=True,
 )
 fifth = op("plan_now")
 check(
-    "impossible strict deadline is partial, the rest planned",
-    fifth["status"] == "partial" and fifth["hard_deadline_misses"],
+    "impossible deadline is partial, the rest planned",
+    fifth["status"] == "partial" and fifth["deadline_misses"],
     fifth["status"],
 )
 explained = op("explain_plan")["active_plan"]
@@ -203,13 +202,6 @@ check(
     "why: needed vs free minutes before the deadline",
     cap is not None and cap["free_minutes_before_deadline"] < 3000,
     cap,
-)
-alts = op("propose_alternatives")
-chim = next((t for t in alts.get("tasks", []) if t["title"] == "Chimie impossible"), None)
-check(
-    "alternatives simulated",
-    chim is not None and chim["alternatives"],
-    chim and [a["kind"] for a in chim["alternatives"]],
 )
 maths_still = blocks(task["id"])
 check(
