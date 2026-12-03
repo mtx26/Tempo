@@ -16,11 +16,12 @@ from tempo.planning.engine import (
     OutcomeStatus,
     PlanningInput,
     PlanningOutcome,
+    leaving,
 )
 from tempo.planning.planner import plan
 from tempo.scheduler.model import SoftCondition, StudyDemand
 from tempo.timeutil import Interval, utc
-from tempo.transport.location import Alternation, DeclaredStay
+from tempo.transport.location import Alternation, DeclaredStay, LocatedEvent
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import TravelStatus
@@ -1209,3 +1210,17 @@ def test_a_repeated_anchor_only_comes_with_a_plan_the_validator_refuses() -> Non
         anchors = [b.anchor for b in outcome.travel]
         assert len(anchors) > len(set(anchors)), anchors
         assert outcome.status is OutcomeStatus.INVALID and outcome.violations
+
+
+def test_a_planned_location_starting_with_the_next_event_does_not_cut_the_chain() -> None:
+    """An outing at the friend's on Wednesday evening, a planned location there from Thursday
+    10:00 and the next event at 10:00 elsewhere: no change of base before that event (the
+    planned location starts with it: ``_origin``), so the next journey leaves from the friend's,
+    directly. Before, ``leaving`` saw a change overnight and the next journey left from the
+    residence the user was not at: a plan refused by the validator (D1 bench, lieux s5)."""
+    stay = DeclaredStay(FRIEND, at(10, 10), at(11, 18), ref="weekend")
+    outing = LocatedEvent(at(9, 20), at(9, 22), FRIEND, "activity:a")
+    assert leaving(data(stays=[stay]), outing, at(10, 10)) is None
+    # A change of base before the next event still stops the chain for the night.
+    earlier = DeclaredStay(FRIEND, at(10, 9), at(11, 18), ref="weekend")
+    assert leaving(data(stays=[earlier]), outing, at(10, 10)) == (None, None, "")

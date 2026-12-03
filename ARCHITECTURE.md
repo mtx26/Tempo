@@ -3945,11 +3945,11 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   optimum prouvé 14 fois contre 12. Écarts : `lieux` s5-k8 invalide une fois (défaut antérieur
   de la chaîne des trajets, rendu visible par des placements plus complets : rejoué 8 fois
   avec D1, 7 complets et 1 invalide ; 10 fois avec R5, 4 complets et 6 partiels ; corrigé au
-  commit suivant) ; minutes d'étude non planifiées 435 contre 180 : `epingles` s5 210 (bruit :
-  0 dans les six rejeux de D1, 0 dans les trois de R5) et `fenetres-larges` s0 60 (constant
-  sans indications complètes : 30, 90 et 60 en trois rejeux ; 0, 0 et 0 avec les indications
-  des variables des conditions ajoutées ensuite, comme R5), `fenetres-larges` s2 165 contre
-  180.
+  commit suivant, section suivante) ; minutes d'étude non planifiées 435 contre 180 :
+  `epingles` s5 210 (bruit : 0 dans les six rejeux de D1, 0 dans les trois de R5) et
+  `fenetres-larges` s0 60 (constant sans indications complètes : 30, 90 et 60 en trois
+  rejeux ; 0, 0 et 0 avec les indications des variables des conditions ajoutées ensuite,
+  comme R5), `fenetres-larges` s2 165 contre 180.
 - Bilan et mesures `metrics` (`D1-avant` 0319ec1 ; `D1-apres` sur le code de ce commit, mesuré
   avant l'ajout de ces chiffres) : SLOC 17 835 → 18 490, dont 547 pour la migration 0025 (hors
   migrations +108 : catalogue −67, modèles −31, moteur et service −31 ; plages `Range` +85,
@@ -3957,8 +3957,34 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   solveur +77) ; fonctions 753 → 783 ; CC moyenne 5,70 → 5,77, CC maximale 57 → 52
   (`build_input`), fonctions au-delà de 20 : 37 → 39 (`_warm_study` 39 → 41) ; complexité
   cognitive totale 3 747 → 3 958 ; contrats d'import inchangés (6 tenus). Quatre opérations,
-  trois tables, quatre colonnes, un réglage, six constantes de coût et le calcul du soleil au
-  planificateur en moins ; une table, deux opérations et trois constantes en plus.
+  trois tables, quatre colonnes, un réglage, cinq constantes de coût, `ACTIVITY_HOURS` et le
+  calcul du soleil au planificateur en moins ; une table, deux opérations et trois constantes en plus.
+
+### Refonte U, étape D1 : chaîne coupée par un lieu prévu qui commence avec l'événement suivant (03/12/2026)
+
+- Défaut antérieur révélé par le banc de D1 (`lieux` s5-k8, plan refusé par le validateur) :
+  une sortie chez l'ami le soir, un lieu prévu chez l'ami à partir du lendemain 10:00 et un
+  entraînement ailleurs à 10:00. `leaving` voyait un changement de base dans la nuit (celui du
+  lieu prévu, à 10:00 pile) et coupait la chaîne (aucun retour, le trajet suivant part de la
+  base déclarée) ; mais le trajet vers l'entraînement part avant 10:00 et `_origin` prend la
+  base juste avant l'événement : la résidence, où l'utilisateur n'était pas. Correctif :
+  `leaving` ne compte que les changements strictement avant l'événement suivant, comme
+  `_origin` (un événement au tout début d'un lieu prévu s'atteint depuis là où l'on est) ; la
+  chaîne continue alors directement depuis chez l'ami. Le modèle et la publication lisent la
+  même règle (`engine.leaving`).
+- Test : `test_engine.py` (`leaving` sur ce cas, et un changement avant l'événement qui coupe
+  toujours la chaîne). Suite backend : 976 réussis, 28 ignorés.
+- Banc réduit (même configuration, code D1 avec ses indications complètes et ce correctif,
+  contre les mêmes instances de R5) : 0 invalide, 0 sans solution, 0 activité non placée ;
+  minutes d'étude non planifiées 75 contre 180 (`fenetres-larges` s0 30 contre 0, s2 45
+  contre 180) ; optimum prouvé 12 fois comme R5 ; temps moyen du planificateur 22,4 s contre
+  21,0 s. Écart de temps mesuré en rejouant deux fois six petites instances (`graines` s0 et
+  s2, `tolerance` s0 et s2, `lieux` s0, `acces` s0) : 13,7 s avec R5, 10,6 s avec D1 sans les
+  indications des variables des conditions, 15,8 s avec elles (preuve de l'optimum plus lente
+  sur `acces` s0 et `graines` s2) ; ces indications placent en revanche tout le travail de
+  `fenetres-larges` s0 (0, 0 et 0 minute non planifiée en trois rejeux, contre 30, 90 et 60
+  sans elles). Compromis gardé : placer le travail prime ; retirer `_Builder.hinters` (une
+  trentaine de lignes) rendrait ce temps au prix de ces placements.
 
 ## 13. Décisions techniques conservées
 

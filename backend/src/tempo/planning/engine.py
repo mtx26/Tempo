@@ -433,7 +433,9 @@ def leaving(
     )
     if stay is not None:
         return stay.place, stay.start, f"stay-in:{stay.ref}"
-    if night and following is not None and _changed(data, end, following):
+    # A change of base strictly before the next event: one at its very start (a planned
+    # location beginning with it) leaves it reached from where the user is (``_origin``).
+    if night and following is not None and _changed(data, end, following - timedelta(minutes=1)):
         return None, None, ""
     return None
 
