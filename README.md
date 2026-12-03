@@ -338,7 +338,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    récupération (`rest_days`) des activités, des préférences d'entraînement et des séries. La
    montée vers 0019 rend obsolètes les propositions de déplacement et de déverrouillage du
    planificateur encore en attente (historique gardé) et retire `allow_today` des demandes
-   conversationnelles en attente.
+   conversationnelles en attente ; après une descente sous 0019, l'ancien code ne repropose pas
+   ces mêmes propositions (clé de déduplication unique).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

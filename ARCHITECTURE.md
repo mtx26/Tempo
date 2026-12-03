@@ -252,9 +252,9 @@ Contrat (implémenté) :
   (« Impossible : … ») et le lot n'est pas appliqué. Une création simple isolée est conservée,
   sauf si le modèle l'a simulée (`plan_now` en `dry_run` après elle) ; tout autre changement,
   quel que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
-  s'il suit la dernière étape, sinon un nouveau) donne le diff et les approbations, puis tout
+  s'il suit la dernière étape, sinon un nouveau) donne le diff, puis tout
   est annulé
-  (notifications, versions, propositions du solveur et demandes de recalcul comprises) et la
+  (notifications, versions et demandes de recalcul comprises) et la
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés
   `ids`), les options du recalcul (`plan`) et les activités à conserver. Les changements
   qu'un tour peut exécuter n'écrivent que dans PostgreSQL et lisent le routage (liste
@@ -2961,8 +2961,13 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Conflits : tout chevauchement entre éléments immobiles (fixes, verrouillés, commencés, séances
   verrouillées) devient une notification `fixed_conflict` (`race_conflict` avec une
   compétition), comme deux engagements fixes avant ; rien ne bouge, l'utilisateur déverrouille
-  par `set_lock`. Gardés hors épinglage : `coach_plan_change`, l'import d'e-mail interprété,
-  les alternatives d'échéance. Un refus ne concerne que sa proposition.
+  par `set_lock`. Une notification de conflit se ferme d'elle-même quand le calcul publié ne
+  le relève plus (déverrouillage, cours déplacé : `resolve_absent`, comme les questions et les
+  points du plan ; décision prise lors de la revue de D). Conflits sans type et clé en UTC
+  (indépendante du fuseau de la session) : après la mise à jour, chaque conflit encore ouvert
+  est notifié une fois de plus et apparaît une fois dans `new_conflicts`. Gardés hors
+  épinglage : `coach_plan_change`, l'import d'e-mail interprété, les alternatives d'échéance.
+  Un refus ne concerne que sa proposition.
 - Migration 0019 : les propositions `move_*` / `unlock_*` encore en attente deviennent
   obsolètes (historique des décidées gardé) ; `allow_today` quitte les options de recalcul des
   demandes conversationnelles en attente. Aucune colonne propre à l'épinglage n'existait. La
@@ -2988,8 +2993,8 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   documentation +47. Mesures `metrics` (`D-avant` cf4dc01, `D-apres`) : SLOC 19 122 → 18 463,
   fonctions 783 → 769, CC max 87 → 61 (`build_input`), fonctions CC > 10 : 122 → 118,
   complexité cognitive totale 4 168 → 3 970 ; contrats d'import 6/6. Suite complète (home,
-  contrat HA) : 947 réussis, 28 ignorés, `test_soak.py` en échec sous charge (ci-dessus) ;
-  intégration HA : 71 réussis.
+  contrat HA) : 947 réussis, 28 ignorés, `test_soak.py` en échec sous charge avant
+  l'alignement de sa borne sur le budget (ci-dessus) ; intégration HA : 71 réussis.
 - Banc (un passage, `s6D`, comparé à `s6c2b`) : à 30 s, 50 calculs publiés sur 56 (51 avant),
   aucun invalide, 6 sans solution (5 : `fenetres-larges` s2-k5 en plus), 49 tout placé comme
   avant ; à 20 s, 48 publiés, aucun invalide, 8 sans solution, 43 tout placé (44). Écarts par

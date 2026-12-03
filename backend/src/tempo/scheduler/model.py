@@ -41,7 +41,7 @@ class StudyDemand:
     """1 low, 2 normal, 3 high: scales the cost of leaving this work unplanned (only matters
     when there is not enough time for everything)."""
     not_before: datetime | None = None
-    """No block before this instant (the user declined a same-day rearrangement)."""
+    """No block before this instant (the start of a recurring period)."""
     completed_minutes: int | None = None
 
     def __post_init__(self) -> None:

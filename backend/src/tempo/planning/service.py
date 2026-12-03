@@ -582,9 +582,10 @@ LABELS = {
 }
 
 
-def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo) -> None:
+def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo) -> set[str]:
     """One notification per conflict: nothing moves, the user arbitrates (``set_lock`` frees a
-    locked item)."""
+    locked item). Returns their keys."""
+    keys: set[str] = set()
     for conflict in conflicts:
         other = conflict.other
         race = CommitmentKind.RACE in (conflict.subject_kind, other.kind)
@@ -594,6 +595,11 @@ def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo
             else LABELS[conflict.subject_kind]
         )
         when = other.start.astimezone(tz).isoformat(timespec="minutes")
+        key = (
+            f"conflict:{conflict.subject_ref}:{other.ref}:{utc(conflict.subject_start).isoformat()}:"
+            f"{utc(other.start).isoformat()}"
+        )
+        keys.add(key)
         notify(
             session,
             "race_conflict" if race else "fixed_conflict",
@@ -601,9 +607,9 @@ def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo
             f"{subject.capitalize()} '{conflict.subject_title}' chevauche "
             f"{LABELS[other.kind]} '{other.title}' ({when}). Rien n'est déplacé "
             "automatiquement : à arbitrer.",
-            f"conflict:{conflict.subject_ref}:{other.ref}:{utc(conflict.subject_start).isoformat()}:"
-            f"{utc(other.start).isoformat()}",
+            key,
         )
+    return keys
 
 
 def _publish_issues(
@@ -1109,7 +1115,8 @@ def replan(
             ],
         )
         version.summary = {**summary, "diff": diff}
-        _publish_conflicts(session, outcome.conflicts, tz)
+        conflicts = _publish_conflicts(session, outcome.conflicts, tz)
+        resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
         _publish_issues(session, outcome, loaded.warnings, now, tz)
         subjects = {str(t.id): t.subject for t in session.scalars(select(StudyTaskRow))}
         deadline_keys = {f"deadline:{task}" for task in misses}

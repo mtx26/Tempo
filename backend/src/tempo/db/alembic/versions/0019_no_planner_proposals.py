@@ -6,8 +6,9 @@ upgrade (the history of the decided ones is kept as it is). A pending conversati
 (``conversation_draft``, ``plan_changes``) loses ``allow_today`` from its re-plan options
 (``details.plan``): today's items move without it.
 
-Downgrade: nothing comes back. The proposals stay obsolete (the former planner proposes again
-what still holds) and ``allow_today`` stays absent (the former code reads it as false).
+Downgrade: nothing comes back. The proposals stay obsolete and the former planner does not
+propose the same ones again (``proposal.dedupe_key`` is unique whatever the status);
+``allow_today`` stays absent (the former code reads it as false).
 
 Revision ID: 0019
 Revises: 0018

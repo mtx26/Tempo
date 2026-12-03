@@ -658,7 +658,8 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     session: Session,
 ) -> None:
     """A lock is protected: the class does not move it, the conflict is notified (nothing is
-    proposed); once the user unlocks it, the next plan no longer overlaps."""
+    proposed); once the user unlocks it, the next plan no longer overlaps and the conflict
+    notification is resolved."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
@@ -689,6 +690,8 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     assert freed["locked"] is False
     assert_coherent(schedule(session))
     assert ok(session, "list_proposals")["proposals"] == []
+    unread = ok(session, "list_notifications", unread_only=True)["notifications"]
+    assert not [n for n in unread if "TP" in n["message"]]  # the conflict is gone: resolved
 
 
 # --- activities without a deadline at the lowest priority ----
