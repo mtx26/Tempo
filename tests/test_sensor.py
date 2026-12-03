@@ -101,13 +101,11 @@ async def test_trainings_to_confirm(hass: HomeAssistant, init_integration: MockC
         {
             "id": "act-2",
             "title": "Fractionné 10x400",
-            "preferred_day": "2026-11-25",
             "kind": "training",
         },
         {
             "id": "act-3",
             "title": "Cross de Bruxelles",
-            "preferred_day": "2026-11-29",
             "kind": "race",
         },
     ]

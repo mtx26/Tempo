@@ -91,13 +91,11 @@ SUMMARY: dict[str, Any] = {
             "id": "act-2",
             "kind": "training",
             "title": "Fractionné 10x400",
-            "preferred_day": "2026-11-25",
         },
         {
             "id": "act-3",
             "kind": "race",
             "title": "Cross de Bruxelles",
-            "preferred_day": "2026-11-29",
         },
     ],
 }

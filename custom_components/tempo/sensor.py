@@ -200,7 +200,6 @@ def _to_confirm_attrs(data: TempoData) -> dict[str, Any]:
             {
                 "id": a.get("id"),
                 "title": a.get("title"),
-                "preferred_day": a.get("preferred_day"),
                 "kind": a.get("kind"),
             }
             for a in _to_confirm(data)
