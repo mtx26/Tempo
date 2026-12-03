@@ -28,12 +28,13 @@ TYPE_LABELS = {
 }
 
 STATE_LABELS = {
-    "active": "planifié",
-    "planned": "planifié",
     "missed": "manqué",
     "done": "fait",
     "partial": "fait en partie",
+    "to_confirm": "à confirmer",
 }
+PLANNED_STATES = frozenset({"active", "planned"})
+"""The state of an item as planned: no state line."""
 
 
 async def async_setup_entry(
@@ -71,8 +72,8 @@ def describe_item(item: dict[str, Any]) -> str:
     lines.append("Horaire fixe" if item.get("fixed") else "Déplaçable par Tempo")
     if item.get("locked"):
         lines.append("Verrouillé")
-    if item.get("state"):
-        state = str(item["state"])
+    state = str(item.get("state") or "")
+    if state and state not in PLANNED_STATES:
         lines.append(f"État : {STATE_LABELS.get(state, state)}")
     if item.get("location"):
         lines.append(f"Lieu : {item['location']}")

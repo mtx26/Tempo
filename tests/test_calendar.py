@@ -61,7 +61,7 @@ async def test_get_events_mapping(
     assert events[1]["location"] == "Campus Plaine"
     assert "Horaire fixe" in events[1]["description"]
     assert "Verrouillé" in events[2]["description"]
-    assert "État : planifié" in events[2]["description"]
+    assert "État" not in events[2]["description"]
     assert "Notes : Zone 2" in events[3]["description"]
     assert "Déplaçable" in events[3]["description"]
     fetched = calls(aioclient_mock, "POST", "/v1/operations/get_schedule")
@@ -110,12 +110,14 @@ def test_item_mapping_helpers() -> None:
 
 
 def test_every_item_with_a_state_shows_it() -> None:
-    """A task, a training or a class shows its state, not only the study."""
+    """A task, a training or a class shows its state when it is not the planned one."""
     task = describe_item({"type": "task", "state": "partial", "fixed": False})
     assert "Type : Tâche" in task
     assert "État : fait en partie" in task
     assert "État : manqué" in describe_item({"type": "training", "state": "missed"})
-    assert "État : planifié" in describe_item({"type": "class", "state": "active", "fixed": True})
+    assert "État : à confirmer" in describe_item({"type": "task", "state": "to_confirm"})
+    assert "État" not in describe_item({"type": "class", "state": "active", "fixed": True})
+    assert "État" not in describe_item({"type": "study", "state": "planned"})
     assert "État" not in describe_item({"type": "travel", "status": "routed"})
 
 
