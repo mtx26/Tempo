@@ -511,9 +511,9 @@ def test_study_volume_with_correction_never_double_counts(session: Session) -> N
     ok(session, "log_work", block_id=str(first.id))
     assert "déjà" in err(session, "log_work", block_id=str(first.id))
     row = session.get(ActivityRow, __import__("uuid").UUID(task["id"]))
-    assert row is not None and logged(session, row.id) == lengths[0]
+    assert row is not None and logged(session, [row.id]).get(row.id, 0) == lengths[0]
     ok(session, "log_work", activity_id=task["id"], minutes=-30, note="j'ai surestimé")
-    assert logged(session, row.id) == lengths[0] - 30
+    assert logged(session, [row.id]).get(row.id, 0) == lengths[0] - 30
     assert (
         len(list(session.scalars(select(WorkLogRow).where(WorkLogRow.activity_id == row.id)))) == 2
     )
@@ -573,7 +573,9 @@ def test_non_splittable_located_task_is_one_session(session: Session) -> None:
     after = sessions_[0].start_at + timedelta(minutes=61)
     ok(session, "report_activity", after, activity_id=str(sessions_[0].id), outcome="done")
     row = session.get(ActivityRow, __import__("uuid").UUID(task["id"]))
-    assert row is not None and row.status == "done" and logged(session, row.id) == 60
+    assert (
+        row is not None and row.status == "done" and logged(session, [row.id]).get(row.id, 0) == 60
+    )
 
 
 def test_an_avoided_dated_condition_blocks_a_day(session: Session) -> None:

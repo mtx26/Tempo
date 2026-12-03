@@ -101,7 +101,7 @@ def test_block_for_unknown_task_is_detected() -> None:
 
 
 def test_block_outside_horizon_is_detected() -> None:
-    late = Demand("a", "a", 180, 30, 90, at(0), None)
+    late = Demand("a", "a", 180, 30, 90, at(0), None, allowed=(Interval(at(0), at(0, day=3)),))
     violations = validate_plan(
         make_problem(late), plan(Session("a", "a", at(8, day=3), at(9, 30, day=3)))
     )
@@ -115,7 +115,7 @@ def test_block_after_the_deadline_is_detected() -> None:
 
 
 def test_block_overlapping_a_placed_activity_is_detected() -> None:
-    training = Demand("t", "t", 90, 90, 90, at(6), at(22))
+    training = Demand("t", "t", 90, 90, 90, at(6), at(22), allowed=(Interval(at(6), at(22)),))
     activity = Session("t", "t", at(10), at(11, 30), ref="activity:t")
     result = plan(block(at(11), at(12)), activity, status=PlanStatus.PARTIAL)
     found = validate_plan(make_problem(study(), training), result)
@@ -123,7 +123,9 @@ def test_block_overlapping_a_placed_activity_is_detected() -> None:
 
 
 def test_activity_rules_are_checked_on_the_final_plan() -> None:
-    training = Demand("t", "Entraînement", 60, 60, 60, at(6), at(22))
+    training = Demand(
+        "t", "Entraînement", 60, 60, 60, at(6), at(22), allowed=(Interval(at(6), at(22)),)
+    )
     session = Session("t", "Entraînement", at(11), at(12), ref="activity:t")
     problem = make_problem(training)
     fixed = [Occupied("Cours", Interval(at(8), at(10)))]

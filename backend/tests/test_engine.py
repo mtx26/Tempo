@@ -120,8 +120,12 @@ def study(
         target,
         sessions=(30, 90),
         work=True,
-        **kw,
+        **{"allowed": STUDY_WINDOWS, **kw},
     )
+
+
+STUDY_WINDOWS = (Interval(at(7, 0), at(10, 23, 59)),)
+"""Marks a study request whose allowed time is the study windows of ``data``."""
 
 
 def data(**overrides: Any) -> PlanningInput:
@@ -131,7 +135,7 @@ def data(**overrides: Any) -> PlanningInput:
         overrides.pop("availability", [Interval(at(d, 8), at(d, 20)) for d in range(7, 11)])
     )
     studies = [
-        r if r.allowed is not None else replace(r, allowed=availability)
+        replace(r, allowed=availability) if r.allowed is STUDY_WINDOWS else r
         for r in overrides.pop("demands", [])
     ]
     values: dict[str, Any] = {
@@ -235,7 +239,15 @@ def test_leaving_a_class_early_for_a_planned_location_before_an_activity_is_not_
     """With a class tolerance, the way back to a planned location then to an activity leaves
     when the class ends: leaving early is not taken when nothing needs it."""
     stay = DeclaredStay(HOME, at(8, 11), at(8, 15))
-    swim = ActivityRequest("x", "Natation", timedelta(minutes=60), at(8, 15), at(8, 17), place=CLUB)
+    swim = ActivityRequest(
+        "x",
+        "Natation",
+        timedelta(minutes=60),
+        at(8, 15),
+        at(8, 17),
+        place=CLUB,
+        allowed=(Interval(at(8, 15), at(8, 17)),),
+    )
     outcome = plan(
         data(
             commitments=[lecture(8, 8, 10), lecture(8, 18, 20)],
@@ -272,7 +284,13 @@ def test_a_training_at_the_residence_between_classes_goes_home_and_back() -> Non
     """The only slot is between the classes: the journeys home and back are planned for it (an
     explicit reason to go home), never an impossible plan."""
     request = ActivityRequest(
-        "t", "Renforcement", timedelta(minutes=60), at(8, 11), at(8, 15), training=True
+        "t",
+        "Renforcement",
+        timedelta(minutes=60),
+        at(8, 11),
+        at(8, 15),
+        training=True,
+        allowed=(Interval(at(8, 11), at(8, 15)),),
     )
     outcome = plan(
         data(commitments=[lecture(8, 8, 10), lecture(8, 16, 18)], activities=[request]),
@@ -293,7 +311,13 @@ def test_a_training_at_the_residence_happens_at_the_planned_location() -> None:
     planned location included: at the friend's, without a journey for it."""
     stay = DeclaredStay(FRIEND, at(8, 0), at(9, 0))
     request = ActivityRequest(
-        "t", "Gainage", timedelta(minutes=60), at(8, 6), at(8, 22), training=True
+        "t",
+        "Gainage",
+        timedelta(minutes=60),
+        at(8, 6),
+        at(8, 22),
+        training=True,
+        allowed=(Interval(at(8, 6), at(8, 22)),),
     )
     outcome = plan(
         data(
@@ -316,7 +340,13 @@ def test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before()
     place »), by the journey of the activity."""
     stays = [DeclaredStay(FRIEND, at(8, 20), at(9, 12), ref="s")]
     visit = ActivityRequest(
-        "run", "Sortie", timedelta(minutes=60), at(8, 20), at(8, 21), place=FRIEND
+        "run",
+        "Sortie",
+        timedelta(minutes=60),
+        at(8, 20),
+        at(8, 21),
+        place=FRIEND,
+        allowed=(Interval(at(8, 20), at(8, 21)),),
     )
     outcome = plan(
         data(activities=[visit], stays=stays, horizon_end=at(9, 23)),
@@ -365,7 +395,15 @@ def test_an_activity_after_a_planned_location_leaves_from_there_after_its_end() 
     an activity that evening leaves from there after it, instead of its return (30 minutes
     to the club from there, 60 from the residence: the detour would not fit)."""
     stays = [DeclaredStay(FRIEND, at(8, 18), at(8, 20), ref="s")]
-    run = ActivityRequest("run", "Footing", timedelta(minutes=60), at(8, 20), at(8, 22), place=CLUB)
+    run = ActivityRequest(
+        "run",
+        "Footing",
+        timedelta(minutes=60),
+        at(8, 20),
+        at(8, 22),
+        place=CLUB,
+        allowed=(Interval(at(8, 20), at(8, 22)),),
+    )
     outcome = plan(
         data(
             commitments=[lecture(8, 14, 16)], activities=[run], stays=stays, horizon_end=at(9, 23)
@@ -384,7 +422,15 @@ def test_an_activity_the_morning_after_a_planned_location_follows_its_return() -
     """The planned location of the evening ends with its return to the residence; an activity
     the next morning leaves from there (C2: only a journey that same day replaces the return)."""
     stays = [DeclaredStay(FRIEND, at(8, 19), at(8, 22), ref="s")]
-    run = ActivityRequest("run", "Piste", timedelta(minutes=60), at(9, 6), at(9, 8, 30), place=CLUB)
+    run = ActivityRequest(
+        "run",
+        "Piste",
+        timedelta(minutes=60),
+        at(9, 6),
+        at(9, 8, 30),
+        place=CLUB,
+        allowed=(Interval(at(9, 6), at(9, 8, 30)),),
+    )
     outcome = plan(
         data(
             commitments=[lecture(8, 14, 16), lecture(9, 10, 12)],
@@ -408,7 +454,15 @@ def test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there() 
     dinner = Commitment(
         "d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB, late_allowed=True
     )
-    swim = ActivityRequest("a", "Club", timedelta(minutes=45), at(8, 18), at(8, 20), place=CLUB)
+    swim = ActivityRequest(
+        "a",
+        "Club",
+        timedelta(minutes=45),
+        at(8, 18),
+        at(8, 20),
+        place=CLUB,
+        allowed=(Interval(at(8, 18), at(8, 20)),),
+    )
     for end, tolerance, activities in (
         (at(8, 18), 0, []),
         (at(8, 18), 10, []),
@@ -461,7 +515,13 @@ def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
         assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "home")]
         assert trips(outcome, 9) == [("home", "campus")]
     run = ActivityRequest(
-        "a", "Club", timedelta(minutes=60), at(8, 16, 45), at(8, 17, 45), place=CLUB
+        "a",
+        "Club",
+        timedelta(minutes=60),
+        at(8, 16, 45),
+        at(8, 17, 45),
+        place=CLUB,
+        allowed=(Interval(at(8, 16, 45), at(8, 17, 45)),),
     )
     outcome = plan(
         data(
@@ -579,7 +639,13 @@ def test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_cla
     activity of the evening is placed and reached directly from the campus, no journey leaves
     the planned location the user is not at."""
     run = ActivityRequest(
-        "a", "Club", timedelta(minutes=45), at(8, 18, 20), at(8, 19, 35), place=CLUB
+        "a",
+        "Club",
+        timedelta(minutes=45),
+        at(8, 18, 20),
+        at(8, 19, 35),
+        place=CLUB,
+        allowed=(Interval(at(8, 18, 20), at(8, 19, 35)),),
     )
     outcome = plan(
         data(
@@ -624,7 +690,15 @@ def test_a_planned_location_without_a_way_back_does_not_block_the_next_days() ->
     """Its return is impossible (400 minutes): the chain does not start again from its end, the
     return stays a change of base and an activity the next day leaves from the residence."""
     stays = [DeclaredStay(FRIEND, at(8, 19), at(8, 23), ref="s")]
-    run = ActivityRequest("a", "Club", timedelta(minutes=60), at(9, 14), at(9, 18), place=CLUB)
+    run = ActivityRequest(
+        "a",
+        "Club",
+        timedelta(minutes=60),
+        at(9, 14),
+        at(9, 18),
+        place=CLUB,
+        allowed=(Interval(at(9, 14), at(9, 18)),),
+    )
     outcome = plan(
         data(
             commitments=[lecture(8, 10, 12), lecture(10, 10, 12)],
@@ -725,7 +799,13 @@ def test_the_way_from_a_new_base_leaves_once_there() -> None:
     leaving it at 10:05 while the user is still on campus."""
     alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 10)})
     swim = ActivityRequest(
-        "x", "Natation", timedelta(minutes=30), at(11, 10), at(11, 12), place=CLUB
+        "x",
+        "Natation",
+        timedelta(minutes=30),
+        at(11, 10),
+        at(11, 12),
+        place=CLUB,
+        allowed=(Interval(at(11, 10), at(11, 12)),),
     )
     route = PairTimetable(
         {
@@ -779,7 +859,13 @@ def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
 
 def test_study_can_use_time_before_return_from_a_flexible_activity() -> None:
     request = ActivityRequest(
-        "outing", "Sortie", timedelta(hours=1), at(8, 14), at(8, 15), place=CLUB
+        "outing",
+        "Sortie",
+        timedelta(hours=1),
+        at(8, 14),
+        at(8, 15),
+        place=CLUB,
+        allowed=(Interval(at(8, 14), at(8, 15)),),
     )
     outcome = plan(
         data(
@@ -921,8 +1007,24 @@ def test_two_activities_of_one_gap_follow_each_other_through_a_planned_location(
     friend's; the pool on Sunday from there. Two activities between the same fixed nodes, on
     either side of a change of base, are both placed (refonte E step 6, regression P1)."""
     stay = DeclaredStay(FRIEND, at(8, 18), at(9, 20), ref="weekend")
-    tennis = ActivityRequest("a", "Tennis", timedelta(minutes=60), at(8, 13), at(8, 16), place=CLUB)
-    pool = ActivityRequest("b", "Piscine", timedelta(minutes=60), at(9, 10), at(9, 16), place=CLUB)
+    tennis = ActivityRequest(
+        "a",
+        "Tennis",
+        timedelta(minutes=60),
+        at(8, 13),
+        at(8, 16),
+        place=CLUB,
+        allowed=(Interval(at(8, 13), at(8, 16)),),
+    )
+    pool = ActivityRequest(
+        "b",
+        "Piscine",
+        timedelta(minutes=60),
+        at(9, 10),
+        at(9, 16),
+        place=CLUB,
+        allowed=(Interval(at(9, 10), at(9, 16)),),
+    )
     outcome = plan(
         data(
             commitments=[lecture(8, 8, 10), lecture(10, 8, 10)],
@@ -951,7 +1053,15 @@ def test_an_activity_after_a_commitment_of_unknown_place_has_no_journey_to_it() 
         location_text="Salle X",
         late_allowed=True,
     )
-    tennis = ActivityRequest("c", "Tennis", timedelta(minutes=60), at(9, 15), at(9, 18), place=CLUB)
+    tennis = ActivityRequest(
+        "c",
+        "Tennis",
+        timedelta(minutes=60),
+        at(9, 15),
+        at(9, 18),
+        place=CLUB,
+        allowed=(Interval(at(9, 15), at(9, 18)),),
+    )
     outcome = plan(
         data(commitments=[meeting, lecture(10, 10, 12)], activities=[tennis]), FakeRouting()
     )
@@ -996,6 +1106,7 @@ def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() ->
         at(8, 18),
         place=CLUB,
         previous=(Interval(at(8, 11), at(8, 12)),),
+        allowed=(Interval(at(8, 10), at(8, 18)),),
     )
     friend = ActivityRequest(
         "b",
@@ -1005,6 +1116,7 @@ def test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept() ->
         at(8, 18),
         place=FRIEND,
         previous=(Interval(at(8, 12, 45), at(8, 13, 30)),),
+        allowed=(Interval(at(8, 10), at(8, 18)),),
     )
     outcome = plan(
         data(commitments=[lecture(8, 8, 10), lecture(8, 18, 20)], activities=[club, friend]),
@@ -1029,6 +1141,7 @@ def test_real_itinerary_conflict_is_corrected_without_invalid_plan() -> None:
         at(7, 20),
         place=CLUB,
         conditions=prefers(at(7, 17, 30), 60),
+        allowed=(Interval(at(7, 17), at(7, 20)),),
     )
     outcome = plan(
         data(commitments=[lecture(7, 14, 17)], activities=[request], horizon_end=at(7, 23, 59)),
@@ -1128,7 +1241,13 @@ def test_residence_is_the_reference_between_days_only_after_a_change() -> None:
 def test_change_day_without_class_asks_and_blocks_only_that_day() -> None:
     """C12: no class on the change day: ask when; residence trainings wait that day only."""
     request = ActivityRequest(
-        "t", "Gainage", timedelta(minutes=60), at(11, 6), at(12, 22), training=True
+        "t",
+        "Gainage",
+        timedelta(minutes=60),
+        at(11, 6),
+        at(12, 22),
+        training=True,
+        allowed=(Interval(at(11, 6), at(12, 22)),),
     )
     outcome = plan(
         data(activities=[request], now=at(10, 20), horizon_end=at(12, 23, 59)), FakeRouting()
@@ -1151,9 +1270,16 @@ def test_realistic_week_is_valid_and_consistent() -> None:
             at(9, 22),
             place=CLUB,
             training=True,
+            allowed=(Interval(at(8, 6), at(9, 22)),),
         ),
         ActivityRequest(
-            "t2", "Footing", timedelta(minutes=45), at(9, 6), at(10, 22), training=True
+            "t2",
+            "Footing",
+            timedelta(minutes=45),
+            at(9, 6),
+            at(10, 22),
+            training=True,
+            allowed=(Interval(at(9, 6), at(10, 22)),),
         ),
     ]
     demands = [
@@ -1199,7 +1325,13 @@ def test_every_journey_has_its_own_anchor_kept_when_an_activity_is_added() -> No
     evening = next(b for b in first.travel if b.anchor == "home:2026-12-10")
     assert (evening.origin, evening.destination) == (CAMPUS, FRIEND)
     swim = ActivityRequest(
-        "swim", "Piscine", timedelta(minutes=45), at(10, 16, 30), at(10, 18), place=CLUB
+        "swim",
+        "Piscine",
+        timedelta(minutes=45),
+        at(10, 16, 30),
+        at(10, 18),
+        place=CLUB,
+        allowed=(Interval(at(10, 16, 30), at(10, 18)),),
     )
     second = plan(replace(base, activities=[swim]), FakeRouting())
     check(second)

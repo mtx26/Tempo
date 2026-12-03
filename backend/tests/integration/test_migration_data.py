@@ -1005,15 +1005,12 @@ def instant(value: datetime | None) -> datetime:
 
 def expected_schedule_ids(stored: Snapshot, start: datetime, end: datetime) -> set[str]:
     """Items ``get_schedule`` must show in ``[start, end)``, derived from the rows at the head:
-    every session but a cancelled one or one of a cancelled activity (past ones included; a
-    split activity's by its row, the others by their activity), the fixed activities (classes
-    included) and journeys."""
+    every session but a cancelled one or one of a cancelled activity (past ones included, by
+    its row), the fixed activities (classes included) and journeys."""
     items = stored["plan_item"]
     acts = {a["id"]: a for a in stored["activity"]}
     ids = {
         f"block:{i['id']}"
-        if acts[i["activity_id"]]["session_min"] is not None
-        else f"activity:{i['activity_id']}"
         for i in items
         if i["kind"] == "session"
         and i["state"] != "cancelled"
@@ -3165,5 +3162,80 @@ def test_0028_turns_the_classes_into_activities_and_back(scratch_url: str) -> No
         assert {a["id"] for a in back["activity"]} == {
             a["id"] for a in up["activity"] if a["source"] != "ical"
         }
+    finally:
+        engine.dispose()
+
+
+def test_0027_a_goal_keeps_its_period_under_way_both_ways(scratch_url: str) -> None:
+    """0027: a goal whose target date was left behind (the worker had not renewed it) gets an
+    occurrence for the period under way; down, a goal (created after the upgrade too) gives back
+    the task of the period under way, never the farthest one materialised."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0026")
+    engine = create_engine(scratch_url)
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    stale, later = uuid.uuid4(), uuid.uuid4()
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO study_task (id, subject, effort_minutes, target_date, created_at, "
+                    "kind, splittable, period) VALUES (:id, 'Lecture', 240, :target, :created, "
+                    "'study', true, 'week')"
+                ),
+                {
+                    "id": stale,
+                    "target": monday - timedelta(days=8),
+                    "created": midnight(monday - timedelta(days=21)),
+                },
+            )
+        command.upgrade(config, "0027")
+        up = snapshot(engine)
+        now = datetime.now(TZ)
+        (current,) = [
+            a
+            for a in up["activity"]
+            if a["series_id"] == stale and a["earliest_start_at"] <= now < a["latest_end_at"]
+        ]
+        assert (current["id"], current["status"]) == (stale, "active")
+        template = {
+            "title": "Hebdo",
+            "kind": "study",
+            "scheduling": "flexible",
+            "duration_minutes": 120,
+            "session_min": 30,
+            "session_max": 90,
+            "per": "week",
+            "remote": False,
+        }
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO recurrence_series (id, rrule, dtstart, timezone, template) VALUES "
+                    "(:id, 'FREQ=WEEKLY', :start, 'Europe/Brussels', CAST(:template AS jsonb))"
+                ),
+                {"id": later, "start": midnight(monday), "template": json.dumps(template)},
+            )
+            for week in range(3):
+                start = midnight(monday + timedelta(weeks=week))
+                conn.execute(
+                    text(
+                        "INSERT INTO activity (id, kind, title, duration_minutes, session_min, "
+                        "session_max, earliest_start_at, latest_end_at, source, series_id, "
+                        "occurrence_key) VALUES (:id, 'study', 'Hebdo', 120, 30, 90, :start, "
+                        ":end, 'series', :series, :key)"
+                    ),
+                    {
+                        "id": uuid.uuid4(),
+                        "start": start,
+                        "end": midnight(monday + timedelta(weeks=week + 1)),
+                        "series": later,
+                        "key": start.replace(tzinfo=None).isoformat(timespec="minutes"),
+                    },
+                )
+        command.downgrade(config, "0026")
+        targets = {t["id"]: t["target_date"] for t in snapshot(engine)["study_task"]}
+        sunday = monday + timedelta(days=6)
+        assert targets == {stale: sunday, later: sunday}
     finally:
         engine.dispose()

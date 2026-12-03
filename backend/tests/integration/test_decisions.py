@@ -27,7 +27,7 @@ from tempo.db.store import (
     propose,
     set_setting,
 )
-from tempo.domain.ops import remaining
+from tempo.domain.ops import logged, remaining
 from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tests.integration.conftest import add_class, one_class
@@ -461,8 +461,11 @@ def test_weekly_goal_is_spread_over_each_week_and_renewed(session: Session) -> N
         assert len({b.start_at.astimezone(TZ).date() for b in week}) > 1  # spread over the week
     ok(session, "log_work", now=at(8, 20), activity_id=goal["id"], minutes=240)
     current, following = weeks[7], weeks[14]
-    assert (current.status, remaining(session, current)) == ("done", 0)
-    assert (following.status, remaining(session, following)) == ("active", 240)
+    assert (current.status, remaining(current, logged(session, [current.id]))) == ("done", 0)
+    assert (following.status, remaining(following, logged(session, [following.id]))) == (
+        "active",
+        240,
+    )
     replan(session, FakeRouting(), at(14, 6), TZ, reason="t")
     left = following.sessions
     assert sum((s.end_at - s.start_at) // timedelta(minutes=1) for s in left) == 240

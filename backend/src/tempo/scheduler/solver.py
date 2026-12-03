@@ -500,21 +500,16 @@ class _Builder:
         return missed, most, hint
 
     def _allowed(self, demand: Demand, busy: list[Span]) -> list[Span]:
-        """Where its sessions may lie (its allowed intervals, else its window, in the horizon),
-        busy time excluded; the gaps of a day between two allowed intervals get their own
-        no-overlap with its sessions, shared by the demands with the same gaps."""
-        windows = (
-            (Interval(demand.start, demand.end or self.p.horizon.end),)
-            if demand.allowed is None
-            else demand.allowed
-        )
+        """Where its sessions may lie (its allowed intervals, in the horizon), busy time
+        excluded; the gaps of a day between two allowed intervals get their own no-overlap with
+        its sessions, shared by the demands with the same gaps."""
         allowed = _merge(
             [
                 (
                     max(self.h_start, self.clock.ceil(w.start)),
                     min(self.h_end, self.clock.floor(w.end)),
                 )
-                for w in windows
+                for w in demand.allowed
             ]
         )
         gaps = tuple(
@@ -684,17 +679,11 @@ class _Builder:
         busy = [] if self.travel is None else self._busy()
         low = max(self.clock.ceil(demand.start), self.h_start)
         high = self.clock.floor(demand.end or self.p.horizon.end) - duration
-        windows = (
-            None
-            if demand.allowed is None
-            else [(self.clock.ceil(w.start), self.clock.floor(w.end)) for w in demand.allowed]
-        )
+        windows = [(self.clock.ceil(w.start), self.clock.floor(w.end)) for w in demand.allowed]
         starts: list[int] = []
         for slot in range(math.ceil(low / g), high // g + 1):
             start = slot * g
-            if windows is not None and not any(
-                s <= start and start + duration <= e for s, e in windows
-            ):
+            if not any(s <= start and start + duration <= e for s, e in windows):
                 continue
             if any(b < start + duration and start < e for b, e in busy):
                 continue

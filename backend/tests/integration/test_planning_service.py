@@ -206,7 +206,7 @@ def test_past_undone_blocks_are_missed_notified_and_replanned(session: Session) 
     assert any(n.kind == "missed_block" for n in session.scalars(select(NotificationRow)))
     fresh = study_rows(session, second)
     assert task.duration_minutes is not None
-    remaining = task.duration_minutes - logged(session, task.id)
+    remaining = task.duration_minutes - logged(session, [task.id]).get(task.id, 0)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in fresh) == remaining
     assert all(b.start_at >= later for b in fresh)
 

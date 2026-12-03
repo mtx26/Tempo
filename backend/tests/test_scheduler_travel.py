@@ -93,6 +93,7 @@ EVENING = ((at(16), at(18)), "campus")
 
 def activity(name: str, minutes: int, start: datetime, end: datetime, **kw: object) -> Demand:
     """An activity of one block, its step in the circuit ``activity:<name>``."""
+    kw.setdefault("allowed", (Interval(start, end),))
     return Demand(name, name, minutes, minutes, minutes, start, end, **kw)  # type: ignore[arg-type]
 
 
@@ -122,6 +123,7 @@ def placed(result: PlanResult) -> list[Session]:
 
 
 def study(minutes: int, **kw: object) -> Demand:
+    kw.setdefault("allowed", (Interval(at(7), at(23)),))
     return Demand("maths", "Maths", minutes, 30, 90, at(7), at(23), **kw)  # type: ignore[arg-type]
 
 

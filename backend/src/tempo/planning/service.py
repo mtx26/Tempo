@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.orm import Session
 
 from tempo.const import SESSION_SETTING, WORK_CATEGORIES
@@ -35,7 +35,6 @@ from tempo.db.models import (
     ConditionRow,
     PlanItemRow,
     ScheduleVersion,
-    WorkLogRow,
 )
 from tempo.db.store import (
     access_routing,
@@ -55,6 +54,7 @@ from tempo.db.store import (
     trip_conditions,
 )
 from tempo.domain.models import Range
+from tempo.domain.ops import close, logged, remaining
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -309,13 +309,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     commitments: list[Commitment] = []
     questions: dict[str, datetime] = {}
 
-    done = dict(
-        session.execute(
-            select(WorkLogRow.activity_id, func.sum(WorkLogRow.minutes)).group_by(
-                WorkLogRow.activity_id
-            )
-        ).all()
-    )
     requests: list[ActivityRequest] = []
     kept: list[PlannedSession] = []
     kinds: dict[str, str] = {}
@@ -331,7 +324,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             ),
             ActivityRow.earliest_start_at < horizon_end,
         )
-    )
+    ).all()
+    done = logged(session, [act.id for act in rows])
     for act in rows:
         if act.all_day and not act.busy:
             continue  # informative all-day event: shown, blocks nothing
@@ -399,7 +393,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                     )
                 )
         held_minutes = sum(int((s.end_at - s.start_at).total_seconds() // 60) for s in held)
-        minutes = act.duration_minutes - int(done.get(act.id) or 0) - held_minutes
+        minutes = (remaining(act, done) or 0) - held_minutes
         if minutes <= 0 and not any(k.demand == str(act.id) for k in kept):
             continue  # nothing left to place (its kept sessions without journeys aside)
         minutes = max(0, minutes)
@@ -593,6 +587,24 @@ def mark_missed_blocks(session: Session, now: datetime) -> int:
     return len(rows)
 
 
+def close_periods(session: Session, now: datetime) -> int:
+    """The occurrences of a recurring goal whose period is over: partly done or missed by the
+    work logged on them (done ones are closed when their work is logged), as migration 0027
+    closed the past periods. Returns their number."""
+    rows = session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.series_id.is_not(None),
+            ActivityRow.kind.in_(WORK_CATEGORIES),
+            ActivityRow.status == "active",
+            ActivityRow.latest_end_at <= now,
+        )
+    ).all()
+    done = logged(session, [row.id for row in rows])
+    for row in rows:
+        close(session, row, "partial" if done.get(row.id, 0) > 0 else "missed")
+    return len(rows)
+
+
 REPLAN_LOCK = 0x7E4D0
 """PostgreSQL advisory lock shared by planning and its input writers."""
 
@@ -710,7 +722,8 @@ def _publish_sessions(
     of activities this calculation did not place. Every other planned session is matched,
     activity by activity, to a new one (``_match_sessions``): a matched row is moved (start
     changed) or resized, the others are removed or added. The computation stamps every planned
-    session of its plan, which gives the next one what it published."""
+    session of its plan, which gives the next one what it published; why a session has no
+    journey is keyed by its row (``block:<id>``, as the schedule shows it)."""
     placed = {r.activity_id for r in loaded.data.activities}
     mobile = [
         row
@@ -741,12 +754,14 @@ def _publish_sessions(
             owners[activity] = session.get_one(ActivityRow, activity)
         return owners[activity]
 
+    rows: dict[int, PlanItemRow] = {}
     for i, row in enumerate(mobile):
         if i not in matched:
             removed.append(str(row.activity_id))
             owner(row.activity_id).sessions.remove(row)
             continue
         item = fresh[matched[i]]
+        rows[matched[i]] = row
         if utc(row.start_at) != utc(item.start):
             moved.append(
                 {
@@ -763,11 +778,19 @@ def _publish_sessions(
         row.start_at, row.end_at = item.start, item.end
     taken = set(matched.values())
     added = [item for j, item in enumerate(fresh) if j not in taken]
-    for item in added:
-        owner(uuid.UUID(item.demand)).sessions.append(
-            PlanItemRow(kind="session", start_at=item.start, end_at=item.end, state="planned")
-        )
+    for j, item in enumerate(fresh):
+        if j not in taken:
+            rows[j] = PlanItemRow(
+                kind="session", start_at=item.start, end_at=item.end, state="planned"
+            )
+            owner(uuid.UUID(item.demand)).sessions.append(rows[j])
     session.flush()
+    refs = {fresh[j].ref: f"block:{row.id}" for j, row in rows.items() if fresh[j].ref}
+    reasons = version.summary.get("no_journey") or {}
+    version.summary = {
+        **version.summary,
+        "no_journey": {refs.get(ref, ref): why for ref, why in reasons.items()},
+    }
     session.execute(
         update(PlanItemRow)
         .where(
@@ -846,6 +869,7 @@ def replan(
     requested = replan_request(session)
     routing_with_access = access_routing(session, routing)
     missed = mark_missed_blocks(session, now)
+    close_periods(session, now)
     loaded = build_input(session, now, tz)
     previous = active_version(session)
     previous_summary = {} if previous is None else previous.summary

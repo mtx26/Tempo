@@ -124,9 +124,8 @@ class ActivityRequest:
     """Split: the bounds of its sessions; None: one block."""
     previous: tuple[Interval, ...] = ()
     """Its sessions in the published plan (stability)."""
-    allowed: tuple[Interval, ...] | None = None
-    """Its window less what its strict conditions forbid: its sessions lie inside them (None:
-    its whole window)."""
+    allowed: tuple[Interval, ...] = field(kw_only=True)
+    """Its window less what its strict conditions forbid: its sessions lie inside them."""
     conditions: tuple[SoftCondition, ...] = ()
     """Its soft conditions."""
     after: tuple[str, ...] = ()
@@ -751,8 +750,6 @@ def _demand(data: PlanningInput, request: ActivityRequest, outings: Outings) -> 
     """The activity as the solver places it: what its strict conditions allow less the
     uncertain periods (for a training at the residence, every period whose base is unknown);
     never after its deadline."""
-    window = Interval(request.earliest_start, request.latest_end or data.horizon_end)
-    windows = [window] if request.allowed is None else list(request.allowed)
     removed = outings.unknown_base if request.at_home else outings.uncertain
     minutes = int(request.duration.total_seconds() // 60)
     low, high = request.sessions or (minutes, minutes)
@@ -764,11 +761,12 @@ def _demand(data: PlanningInput, request: ActivityRequest, outings: Outings) -> 
         high,
         request.earliest_start,
         request.latest_end,
-        allowed=tuple(p for w in windows for p in subtract(w, removed)),
+        allowed=tuple(p for w in request.allowed for p in subtract(w, removed)),
         conditions=request.conditions,
         after=request.after,
         previous=request.previous,
         located=request.located,
+        work=request.work,
     )
 
 
@@ -912,9 +910,7 @@ def _capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
     placed, what the plan uses of it, and its weekly average."""
     start, end = problem.horizon.start, problem.horizon.end
     families = _families(problem)
-    whole = (problem.horizon,)
-    allowed = [w for d in families for w in (whole if d.allowed is None else d.allowed)]
-    allowed = allowed if families else list(whole)
+    allowed = [w for d in families for w in d.allowed] if families else [problem.horizon]
     mine = {d.id for d in families}
     sessions = [] if outcome.result is None else outcome.result.sessions
     taken = (
@@ -961,7 +957,7 @@ def _deadline_capacity(
         demand = by_id.get(activity_id)
         if demand is None or demand.end is None:
             continue
-        allowed = [problem.horizon] if demand.allowed is None else list(demand.allowed)
+        allowed = list(demand.allowed)
         since = max(problem.horizon.start, demand.start, key=utc)
         until = min(problem.horizon.end, demand.end, key=utc)
         fixed_minutes = sum(

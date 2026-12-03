@@ -15,7 +15,7 @@ Times: an input datetime without offset is local time in the configured timezone
 
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
@@ -94,6 +94,7 @@ from tempo.domain.ops import (
     logged,
     period_start,
     record_work,
+    remaining,
     update_series,
 )
 from tempo.planning.proposals import proposal_out
@@ -332,9 +333,12 @@ class ActivitiesIn(Strict):
     )
 
 
-def activity_out(row: ActivityRow) -> dict[str, Any]:
+def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) -> dict[str, Any]:
+    """An activity as the operations return it; ``done``: the work logged (``logged``) when
+    already read for several."""
     work = row.kind in WORK_CATEGORIES
-    done = logged(object_session(row), row.id) if work else None  # type: ignore[arg-type]
+    if work and done is None:
+        done = logged(object_session(row), [row.id])  # type: ignore[arg-type]
     return {
         "id": str(row.id),
         "kind": row.kind,
@@ -348,10 +352,8 @@ def activity_out(row: ActivityRow) -> dict[str, Any]:
         "remote": row.remote,
         "late_allowed": row.late_allowed,
         "duration_minutes": row.duration_minutes,
-        "done_minutes": done,
-        "remaining_minutes": None
-        if done is None or row.duration_minutes is None
-        else max(0, row.duration_minutes - done),
+        "done_minutes": done.get(row.id, 0) if work and done is not None else None,
+        "remaining_minutes": remaining(row, done) if work and done is not None else None,
         "session_minutes": None if not row.split else [row.session_min, row.session_max],
         "window_start": _iso(row.earliest_start_at),
         "window_end": _iso(row.latest_end_at),
@@ -391,9 +393,10 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         query = query.where(ActivityRow.status.in_(("active", "to_confirm")))
     if body.kind:
         query = query.where(ActivityRow.kind == body.kind)
-    if body.start is None:
+    if body.start is None:  # a recurring goal: its period under way
         query = query.where(
-            or_(ActivityRow.ends_after(ctx.now), ActivityRow.kind.in_(WORK_CATEGORIES))
+            or_(ActivityRow.ends_after(ctx.now), ActivityRow.kind.in_(WORK_CATEGORIES)),
+            ActivityRow.current(ctx.now),
         )
     else:
         query = query.where(ActivityRow.ends_after(_local(body.start, ctx.tz)))
@@ -401,7 +404,9 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         query = query.where(ActivityRow.earliest_start_at < _local(body.end, ctx.tz))
     if body.text:
         query = query.where(ActivityRow.title.ilike(f"%{body.text}%"))
-    return {"activities": [activity_out(r) for r in ctx.session.scalars(query)]}
+    rows = list(ctx.session.scalars(query))
+    done = logged(ctx.session, [r.id for r in rows if r.kind in WORK_CATEGORIES])
+    return {"activities": [activity_out(r, done) for r in rows]}
 
 
 @operation(
@@ -884,6 +889,30 @@ def _bounds(
     return low, high
 
 
+def _series(
+    ctx: OpContext, rule: str, first: datetime, template: dict[str, Any], *, now: datetime
+) -> tuple[RecurrenceSeriesRow, list[ActivityRow]]:
+    """A new series (an RRULE, or the periods of a recurring goal) and its occurrences."""
+    try:
+        series = create_series(
+            ctx.session,
+            rule=rule,
+            first_start=first,
+            tz=ctx.tz,
+            template=template,
+            now=now,
+            new_id=ctx.new_id,
+        )
+    except DomainError as exc:
+        raise OpError(str(exc)) from exc
+    rows = ctx.session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.series_id == series.id)
+        .order_by(ActivityRow.earliest_start_at)
+    )
+    return series, list(rows)
+
+
 def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     """Study or a task: work of ``duration_minutes`` (unknown: kept, to confirm), from now or
     ``window_start``, until the end of its deadline day (none: no deadline), in one block or
@@ -903,37 +932,22 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     bounds = _bounds(body)
     if body.per is not None:
         start = period_start(body.per, ctx.now, ctx.tz)
-        try:
-            series = create_series(
-                ctx.session,
-                rule=RULES[body.per],
-                first_start=start,
-                tz=ctx.tz,
-                template={
-                    "title": body.title,
-                    "kind": body.kind,
-                    "scheduling": "flexible",
-                    "duration_minutes": body.duration_minutes,
-                    "session_min": bounds[0],
-                    "session_max": bounds[1],
-                    "per": body.per,
-                    "place_id": body.place_id,
-                    "notes": body.notes,
-                    "remote": bool(body.remote),
-                },
-                now=start,  # its current period included
-                new_id=ctx.new_id,
-            )
-        except DomainError as exc:
-            raise OpError(str(exc)) from exc
-        first = ctx.session.scalars(
-            select(ActivityRow)
-            .where(ActivityRow.series_id == series.id)
-            .order_by(ActivityRow.earliest_start_at)
-        ).first()
+        template = {
+            "title": body.title,
+            "kind": body.kind,
+            "scheduling": "flexible",
+            "duration_minutes": body.duration_minutes,
+            "session_min": bounds[0],
+            "session_max": bounds[1],
+            "per": body.per,
+            "place_id": body.place_id,
+            "notes": body.notes,
+            "remote": bool(body.remote),
+        }
+        series, rows = _series(ctx, RULES[body.per], start, template, now=start)  # this period
         return {
             "series_id": str(series.id),
-            "activity": None if first is None else activity_out(first),
+            "activity": activity_out(rows[0]) if rows else None,
         }
     begin = ctx.now if body.window_start is None else _local(body.window_start, ctx.tz)
     end = (
@@ -1039,25 +1053,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         **tolerated,
     }
     if body.rrule:
-        try:
-            series = create_series(
-                ctx.session,
-                rule=body.rrule,
-                first_start=begin,
-                tz=ctx.tz,
-                template=template,
-                now=ctx.now,
-                new_id=ctx.new_id,
-            )
-        except DomainError as exc:
-            raise OpError(str(exc)) from exc
-        rows = list(
-            ctx.session.scalars(
-                select(ActivityRow)
-                .where(ActivityRow.series_id == series.id)
-                .order_by(ActivityRow.earliest_start_at)
-            )
-        )
+        series, rows = _series(ctx, body.rrule, begin, template, now=ctx.now)
         return {
             "series_id": str(series.id),
             "occurrences_created": len(rows),
@@ -1201,8 +1197,6 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
     row.user_modified = True
     if row.kind in WORK_CATEGORIES:
         return changed + _apply_work_changes(ctx, row, body)
-    if body.deadline or body.clear_deadline or body.completed is not None:
-        raise OpError("deadline, completed : pour l'étude et les tâches seulement")
     return changed + _apply_time_changes(ctx, row, body)
 
 
@@ -1259,9 +1253,12 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     return changed
 
 
-def _template_changes(body: EventUpdateIn) -> dict[str, Any]:
-    """The fields of a series template the update gives (its time aside)."""
+def _template_changes(body: EventUpdateIn, row: ActivityRow) -> dict[str, Any]:
+    """The fields of a series template the update gives (its time aside), the session bounds
+    of its work too."""
     values: dict[str, Any] = {}
+    if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
+        values["session_min"], values["session_max"] = _bounds(body, row)
     for name in (
         "title",
         "duration_minutes",
@@ -1296,11 +1293,18 @@ def _template_changes(body: EventUpdateIn) -> dict[str, Any]:
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
-    if body.completed is not None and row.kind not in WORK_CATEGORIES:
-        raise OpError("completed : pour l'étude et les tâches seulement (report_activity)")
-    if body.completed and row.status in ("active", "to_confirm"):
-        cancelled = close(ctx.session, row, "done")
-        return {"activity": activity_out(row), "cancelled_sessions": cancelled}
+    split = {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}
+    work_only = [
+        name
+        for name, given in (
+            ("deadline", body.deadline is not None or body.clear_deadline),
+            ("splittable", split),
+            ("completed", body.completed is not None),
+        )
+        if given
+    ]
+    if work_only and row.kind not in WORK_CATEGORIES:
+        raise OpError(f"{', '.join(work_only)} : pour l'étude et les tâches seulement")
     if body.completed is False and row.status == "done":
         row.status = "active"  # reopened, with the other changes given
     if body.restore and row.status == "cancelled":
@@ -1309,10 +1313,13 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         raise OpError(
             f"activité {row.status} : non modifiable (seule une activité annulée se restaure)"
         )
-    if row.series_id is None or body.scope == "occurrence":
+    if row.series_id is None or body.scope == "occurrence" or body.completed:
         # An occurrence changed alone keeps its changes (``user_modified``): never rebuilt.
         changed = _apply_event_changes(ctx, row, body)
-        return {"activity": activity_out(row), "changed": changed}
+        if not body.completed:
+            return {"activity": activity_out(row), "changed": changed}
+        cancelled = close(ctx.session, row, "done")  # the changes given, then done
+        return {"activity": activity_out(row), "changed": changed, "cancelled_sessions": cancelled}
     try:
         return _update_series(ctx, row, body)
     except DomainError as exc:
@@ -1325,11 +1332,11 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     if series is None:
         raise OpError("série introuvable")
     if body.scope == "series" and body.start is None:
-        updated = update_series(ctx.session, series, _template_changes(body), ctx.now)
+        updated = update_series(ctx.session, series, _template_changes(body, row), ctx.now)
         return {"series_id": str(series.id), "occurrences_updated": updated}
     # Time change of the series, or "this and following": split the series.
     key = row.occurrence_key or ""
-    template = {**series.template, **_template_changes(body)}
+    template = {**series.template, **_template_changes(body, row)}
     first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
     if body.scope == "series":
         key = min(

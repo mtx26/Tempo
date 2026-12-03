@@ -61,7 +61,20 @@ def study(
 ) -> Demand:
     """Study work: split in sessions of 30 to 90 minutes, in the study windows of ``problem``
     unless ``allowed`` is given."""
-    return Demand(demand, subject, minutes, 30, 90, not_before or at(7, 0), target, **kw)
+    return Demand(
+        demand,
+        subject,
+        minutes,
+        30,
+        90,
+        not_before or at(7, 0),
+        target,
+        **{"allowed": STUDY_WINDOWS, "work": True, **kw},
+    )
+
+
+STUDY_WINDOWS = (Interval(at(7, 0), at(13, 23, 59)),)
+"""Marks a study demand whose allowed time is the study windows of ``problem``."""
 
 
 def block(
@@ -83,7 +96,7 @@ def problem(**overrides: Any) -> PlanningProblem:
     studies = [
         replace(
             d,
-            allowed=availability if d.allowed is None else d.allowed,
+            allowed=availability if d.allowed is STUDY_WINDOWS else d.allowed,
             conditions=d.conditions or softs,
             previous=d.previous or tuple(b.interval for b in previous if b.demand == d.id),
         )
@@ -142,6 +155,7 @@ def training(activity_id: str = "t", **kw: Any) -> Demand:
         "previous": () if previous is None else (Interval(previous, previous + duration),),
     }
     values.update(kw)
+    values.setdefault("allowed", (Interval(values["start"], values["end"] or at(13, 23, 59)),))
     return Demand(activity_id, minutes=length, low=length, high=length, **values)
 
 
@@ -312,11 +326,11 @@ def test_work_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
 
 @pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
 def test_a_task_session_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
-    """The same tie-break for activities of one block (``Demand.due``: a deadline): one hour
-    for two, the one without deadline allowed only then too."""
+    """The same tie-break for work of one block (``Demand.due``: a deadline): one hour for
+    two, the one without deadline allowed only then too."""
     hour = (Interval(at(8, 9), at(8, 10)),)
     sessions = [
-        training("due", earliest_start=at(8, 9), latest_end=at(8, 10)),
+        training("due", earliest_start=at(8, 9), latest_end=at(8, 10), work=True),
         training("free", earliest_start=at(8, 9), latest_end=None, allowed=hour),
     ]
     result = run(problem(activities=sessions[::order]))

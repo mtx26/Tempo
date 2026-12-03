@@ -19,12 +19,14 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     func,
     or_,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, QueryableAttribute, mapped_column, relationship
 
+from tempo.const import WORK_CATEGORIES
 from tempo.domain.models import class_late_allowed
 from tempo.transport.places import Coordinates
 
@@ -417,6 +419,16 @@ class ActivityRow(Base):
     """The attendance stated for a class (``set_class_attendance``); None: attended as it is."""
 
     @classmethod
+    def current(cls, now: datetime) -> ColumnElement[bool]:
+        """Not another period of a recurring goal than the one under way: only that one counts
+        (its rest, its listing)."""
+        return or_(
+            cls.series_id.is_(None),
+            cls.kind.not_in(WORK_CATEGORIES),
+            and_(cls.earliest_start_at <= now, cls.ends_after(now)),
+        )
+
+    @classmethod
     def ends_after(cls, instant: datetime) -> ColumnElement[bool]:
         """Its window ends after ``instant`` (or never: no deadline)."""
         return or_(cls.latest_end_at.is_(None), cls.latest_end_at > instant)
@@ -432,12 +444,12 @@ class ActivityRow(Base):
 
     @property
     def start_at(self) -> datetime | None:
-        """Imposed start (fixed) or that of its first session in the plan (flexible, None until
-        placed)."""
+        """Imposed start (fixed) or that of its first planned session (flexible, None when
+        none is planned)."""
         if self.scheduling == "fixed":
             return self.earliest_start_at
-        shown = self.shown
-        return shown[0].start_at if shown else None
+        planned = [s.start_at for s in self.sessions if s.state == "planned"]
+        return min(planned) if planned else None
 
     def attended(self) -> tuple[datetime, datetime] | None:
         """The time of a fixed activity as the user attends it: None when absent, else the

@@ -186,7 +186,14 @@ def stored(source: RoutingProvider) -> ProfileReader:
 
 def week(**overrides: object) -> PlanningInput:
     request = ActivityRequest(
-        "t", "Footing", timedelta(minutes=60), at(8, 12, 20), at(8, 16), place=CLUB, training=True
+        "t",
+        "Footing",
+        timedelta(minutes=60),
+        at(8, 12, 20),
+        at(8, 16),
+        place=CLUB,
+        training=True,
+        allowed=(Interval(at(8, 12, 20), at(8, 16)),),
     )
     values: dict[str, object] = {
         "commitments": [lecture(8, 10, 12), lecture(9, 10, 12)],
@@ -390,7 +397,13 @@ def test_no_preference_outweighs_placing_something() -> None:
     only at 9:00, competes with a music session preferring 9:00 (and planned then); the scale
     of the placement weight dominates all the preferences together: both are placed."""
     writing = ActivityRequest(
-        "a", "Redaction", timedelta(minutes=30), at(9, 9), at(9, 9, 30), work=True
+        "a",
+        "Redaction",
+        timedelta(minutes=30),
+        at(9, 9),
+        at(9, 9, 30),
+        work=True,
+        allowed=(Interval(at(9, 9), at(9, 9, 30)),),
     )
     music = ActivityRequest(
         "b",
@@ -426,6 +439,7 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
         at(9, 23),
         place=CLUB,
         conditions=prefers(at(9, 21, 15), 45),
+        allowed=(Interval(at(9, 21), at(9, 23)),),
     )
     extra = ActivityRequest(
         "z",
@@ -435,6 +449,7 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
         at(9, 23, 59),
         work=True,
         previous=(Interval(at(9, 6), at(9, 6, 30)),),
+        allowed=(Interval(at(9, 6), at(9, 23, 59)),),
     )
     outcome = plan(
         data(
@@ -511,9 +526,16 @@ def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
         at(8, 18),
         place=CLUB,
         previous=(Interval(at(8, 16, 30), at(8, 17, 30)),),
+        allowed=(Interval(at(8, 10), at(8, 18)),),
     )
     visit = ActivityRequest(
-        "u", "Visite", timedelta(minutes=60), at(8, 11), at(8, 14), place=FRIEND
+        "u",
+        "Visite",
+        timedelta(minutes=60),
+        at(8, 11),
+        at(8, 14),
+        place=FRIEND,
+        allowed=(Interval(at(8, 11), at(8, 14)),),
     )
     outcome = plan(
         data(
@@ -564,9 +586,33 @@ def test_a_direct_way_follows_the_trip_conditions_of_the_activity_it_leaves() ->
     """From the club to the friend's: « jamais en bus » for the journeys of « Visite » leaves
     no way from it (every journey is a bus), while « Natation », at the same place, without
     conditions of its own, takes the way shared by the activities without any, as its own."""
-    visit = ActivityRequest("v", "Visite", timedelta(minutes=60), at(8, 9), at(8, 18), place=CLUB)
-    swim = ActivityRequest("s", "Natation", timedelta(minutes=60), at(8, 9), at(8, 18), place=CLUB)
-    dinner = ActivityRequest("d", "Dîner", timedelta(minutes=60), at(8, 9), at(8, 20), place=FRIEND)
+    visit = ActivityRequest(
+        "v",
+        "Visite",
+        timedelta(minutes=60),
+        at(8, 9),
+        at(8, 18),
+        place=CLUB,
+        allowed=(Interval(at(8, 9), at(8, 18)),),
+    )
+    swim = ActivityRequest(
+        "s",
+        "Natation",
+        timedelta(minutes=60),
+        at(8, 9),
+        at(8, 18),
+        place=CLUB,
+        allowed=(Interval(at(8, 9), at(8, 18)),),
+    )
+    dinner = ActivityRequest(
+        "d",
+        "Dîner",
+        timedelta(minutes=60),
+        at(8, 9),
+        at(8, 20),
+        place=FRIEND,
+        allowed=(Interval(at(8, 9), at(8, 20)),),
+    )
     never = condition({"mode": "BUS"}, wanted=False, weight=None, activity="v")
     inputs = data(activities=[visit, swim, dinner], trips=conditions(never))
     legs = planner._Legs(inputs, planner.Tables(inputs, FakeRouting()))

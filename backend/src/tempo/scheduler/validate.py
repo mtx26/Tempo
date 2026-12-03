@@ -70,7 +70,7 @@ def _check(
         found.append(f"session after its deadline: {label}")
     if demand.end is None and end > utc(problem.horizon.end):
         found.append(f"session outside the horizon: {label}")
-    if demand.allowed is not None and not any(w.contains(span) for w in demand.allowed):
+    if not any(w.contains(span) for w in demand.allowed):
         found.append(f"session outside its allowed periods: {label}")
     g, local = prefs.granularity_minutes, item.start.astimezone(problem.timezone)
     if local.minute % g or local.second or local.microsecond:

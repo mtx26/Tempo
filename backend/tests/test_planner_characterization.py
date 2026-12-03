@@ -226,7 +226,14 @@ def test_a_class_is_left_at_its_end_towards_a_flexible_activity() -> None:
     13:30: no wait to avoid). Accepted by the user (01/12, no "as early as possible" rule)."""
     trains = Timetable([at(8, 9), at(8, 11, 52), at(8, 13, 30)])
     request = ActivityRequest(
-        "t", "Footing", timedelta(minutes=60), at(8, 12, 20), at(8, 16), place=CLUB, training=True
+        "t",
+        "Footing",
+        timedelta(minutes=60),
+        at(8, 12, 20),
+        at(8, 16),
+        place=CLUB,
+        training=True,
+        allowed=(Interval(at(8, 12, 20), at(8, 16)),),
     )
     found: dict[timedelta, tuple[TravelBlock, datetime]] = {}
     for tolerance in (TOLERANCE, timedelta(0)):
@@ -259,6 +266,7 @@ def test_a_flexible_activity_is_never_placed_by_reaching_a_class_late() -> None:
         place=CLUB,
         training=True,
         conditions=prefers(at(8, 8), 60),
+        allowed=(Interval(at(8, 7), at(8, 9, 20)),),
     )
     for tolerance in (TOLERANCE, timedelta(0)):
         outcome = plan(
@@ -277,7 +285,13 @@ SWITCH = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
 
 def _residence_training(window: tuple[datetime, datetime]) -> PlanningOutcome:
     request = ActivityRequest(
-        "t", "Gainage", timedelta(minutes=60), window[0], window[1], training=True
+        "t",
+        "Gainage",
+        timedelta(minutes=60),
+        window[0],
+        window[1],
+        training=True,
+        allowed=(Interval(window[0], window[1]),),
     )
     return plan(
         data(
@@ -401,7 +415,13 @@ def test_no_return_issue() -> None:
 def test_unplaced_issue_names_the_session() -> None:
     """A training at the residence on a change day without stated time (base unknown)."""
     request = ActivityRequest(
-        "t", "Gainage", timedelta(minutes=60), at(11, 6), at(11, 22), training=True
+        "t",
+        "Gainage",
+        timedelta(minutes=60),
+        at(11, 6),
+        at(11, 22),
+        training=True,
+        allowed=(Interval(at(11, 6), at(11, 22)),),
     )
     outcome = plan(
         data(activities=[request], now=at(10, 20), horizon_end=at(11, 23, 59)), FakeRouting()
@@ -416,7 +436,13 @@ def test_a_passed_deadline_is_a_missed_deadline_with_its_work_left() -> None:
     never placed, its minutes unplanned and its deadline missed (one mechanism; the service
     notifies the deadline)."""
     late = ActivityRequest(
-        "task-x", "Dossier", timedelta(minutes=30), at(5, 8), at(6, 0), work=True
+        "task-x",
+        "Dossier",
+        timedelta(minutes=30),
+        at(5, 8),
+        at(6, 0),
+        work=True,
+        allowed=(Interval(at(5, 8), at(6, 0)),),
     )
     outcome = plan(data(activities=[late]), FakeRouting())
     assert outcome.unplanned_minutes == {"task-x": 30}
@@ -445,7 +471,14 @@ def _brittle_problem() -> PlanningInput:
     """A training before a class: the only train after the training leaves at 9:15 (arrival
     9:45, just in time). The slot exists (8:00-9:00)."""
     request = ActivityRequest(
-        "t", "Footing", timedelta(minutes=60), at(8, 7), at(8, 9, 20), place=CLUB, training=True
+        "t",
+        "Footing",
+        timedelta(minutes=60),
+        at(8, 7),
+        at(8, 9, 20),
+        place=CLUB,
+        training=True,
+        allowed=(Interval(at(8, 7), at(8, 9, 20)),),
     )
     return data(commitments=[lecture(8, 10, 12)], activities=[request], class_tolerance=TOLERANCE)
 

@@ -20,7 +20,7 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 """
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -57,19 +57,22 @@ class DomainError(ValueError):
 # --- work log ------------------------------------------------------------------------------------
 
 
-def logged(session: Session, activity_id: uuid.UUID) -> int:
-    """The minutes of work logged on an activity."""
-    query = select(func.coalesce(func.sum(WorkLogRow.minutes), 0)).where(
-        WorkLogRow.activity_id == activity_id
+def logged(session: Session, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """The minutes of work logged on each of these activities, in one query (absent: none)."""
+    query = (
+        select(WorkLogRow.activity_id, func.sum(WorkLogRow.minutes))
+        .where(WorkLogRow.activity_id.in_(list(ids)))
+        .group_by(WorkLogRow.activity_id)
     )
-    return int(session.scalar(query) or 0)
+    return {activity: int(minutes) for activity, minutes in session.execute(query)}
 
 
-def remaining(session: Session, row: ActivityRow) -> int | None:
-    """Its duration less its logged work (None: duration unknown)."""
+def remaining(row: ActivityRow, done: Mapping[uuid.UUID, int]) -> int | None:
+    """The rest of an activity: its duration less its work (``done``, from ``logged``); None:
+    duration unknown."""
     if row.duration_minutes is None:
         return None
-    return max(0, row.duration_minutes - logged(session, row.id))
+    return max(0, row.duration_minutes - done.get(row.id, 0))
 
 
 def record_work(
@@ -88,7 +91,7 @@ def record_work(
     Returns False when ``key`` was already recorded (idempotent retry: nothing changes)."""
     if minutes == 0:
         raise DomainError("durée de travail nulle")
-    done = logged(session, row.id)
+    done = logged(session, [row.id]).get(row.id, 0)
     if done + minutes < 0:
         raise DomainError(f"correction impossible : seulement {done} min enregistrées")
     statement = insert(WorkLogRow).values(
@@ -103,7 +106,7 @@ def record_work(
     if key is not None:
         statement = statement.on_conflict_do_nothing(index_elements=["idempotency_key"])
     inserted = session.execute(statement.returning(WorkLogRow.id)).first() is not None
-    left = remaining(session, row)
+    left = remaining(row, logged(session, [row.id]))
     if left == 0:
         close(session, row, "done")
     elif left is not None and row.status == "done":
@@ -395,9 +398,8 @@ def end_series_before(
     parts.append("UNTIL=" + cut.strftime("%Y%m%dT%H%M%SZ"))
     series.rrule = ";".join(parts)
     for row in _future_rows(session, series, from_key):
-        if row.status != "done":
-            row.status = "cancelled"
-            daylight(session, row, tz)
+        close(session, row, "cancelled")
+        daylight(session, row, tz)
     if cut <= now:
         series.ended_at = now
 
@@ -405,7 +407,7 @@ def end_series_before(
 def cancel_series(session: Session, series: RecurrenceSeriesRow, now: datetime) -> int:
     rows = [r for r in _future_rows(session, series, None) if r.earliest_start_at >= now]
     for row in rows:
-        row.status = "cancelled"
+        close(session, row, "cancelled")
         daylight(session, row, ZoneInfo(series.timezone))
     series.ended_at = now
     return len(rows)

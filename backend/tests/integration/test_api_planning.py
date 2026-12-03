@@ -151,8 +151,8 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     assert "déjà utilisé" in op(api, "upsert_place", place_id="other", **bad).json()["detail"]
     assert op(api, "upsert_place", place_id="Bad-Id", **bad).status_code == 422
     assert "résidence" in op(api, "delete_place", place_id="home").json()["detail"]
-    prefs = {"max_block_minutes": 7}
-    assert op(api, "update_settings", study_preferences=prefs).status_code == 422
+    prefs = {"granularity_minutes": 7}
+    assert op(api, "update_settings", session_preferences=prefs).status_code == 422
     window = [{"days": [0], "start": "08:00", "end": "07:00"}]
     assert op(api, "set_condition", wanted=True, ranges=window).status_code == 422
 
@@ -244,7 +244,10 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
     assert op(api, "log_work", block_id=str(second.id)).status_code == 422  # never twice
     with Session(engine) as s:
         task = s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))).one()
-        assert logged(s, task.id) == (second.end_at - second.start_at).total_seconds() // 60
+        assert (
+            logged(s, [task.id]).get(task.id, 0)
+            == (second.end_at - second.start_at).total_seconds() // 60
+        )
     done(api, "set_lock", target_id=f"block:{locked.id}", locked=False)
     assert locked_blocks(engine) == []
 
@@ -268,10 +271,10 @@ def test_hardening_limits(api: TestClient) -> None:
     configure(api)
     assert op(api, "list_notifications", limit=-1).status_code == 422
     huge = {
-        "study_preferences": {
+        "session_preferences": {
             "granularity_minutes": 1,
-            "min_block_minutes": 1,
-            "max_block_minutes": 1,
+            "break_minutes": 1,
+            "min_gap_same_activity_minutes": 1,
         }
     }
     assert op(api, "update_settings", **huge).status_code == 422

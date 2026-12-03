@@ -150,7 +150,7 @@ check("no study during travel", not overlap, overlap)
 sched = op(
     "get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat() + "T23:59"
 )["items"]
-free_block = next(i for i in sched if i["type"] == "study" and i["task_id"] == task["id"])
+free_block = next(i for i in sched if i["type"] == "study" and i["activity_id"] == task["id"])
 op("set_lock", target_id=free_block["id"], locked=True)
 op("plan_now")
 bs = datetime.fromisoformat(free_block["start"])

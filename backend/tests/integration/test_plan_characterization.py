@@ -559,14 +559,18 @@ def test_a_session_displaced_today_is_placed_again_without_a_proposal(session: S
     assert ok(session, "get_summary", now=later)["plan_status"] in ("complete", "partial")
 
 
-def test_set_lock_accepts_the_activity_identifier_returned_by_the_schedule(
+def test_set_lock_accepts_the_identifiers_returned_by_the_schedule(
     session: Session,
 ) -> None:
+    """The session of an activity of one block (``block:<id>``, its calendar item), or the
+    activity itself (``activity:<id>``)."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
-    locked = ok(session, "set_lock", target_id=training["id"], locked=True)  # "activity:<id>"
-    assert locked["activity"]["locked"] is True
+    locked = ok(session, "set_lock", target_id=training["id"], locked=True)  # "block:<id>"
+    assert locked["locked"] is True
+    activity = f"activity:{training['activity_id']}"
+    assert ok(session, "set_lock", target_id=activity, locked=False)["activity"]["locked"] is False
 
 
 def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(

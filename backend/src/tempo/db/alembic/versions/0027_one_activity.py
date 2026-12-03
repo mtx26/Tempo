@@ -14,7 +14,8 @@ default):
   day (none: no deadline), its window from its creation; splittable: sessions of the former
   study preferences' bounds (30 to 90 min by default), else one block; archived: ``done``;
 - a recurring goal becomes a series of the same id (``per``: each occurrence lasts its period),
-  its current period (the one of its target date) the occurrence of the same id, every other
+  its current period (the one of its target date, or of today when that date is past) the
+  occurrence of the same id, every other
   period with work logged or sessions an occurrence too (done, partly done or missed when
   past, by the work logged then); its work is filed by the instant it was logged (the former
   rule: a period counted the work logged in it), its sessions by their start;
@@ -30,7 +31,8 @@ default):
 
 Downgrade (what the former schema can hold; the rest is lost):
 - an activity of the category study or task gives its task back (same id; a recurring goal's
-  series gives the task of its id, its current occurrence the target date and the work done;
+  series gives the task of its id, the occurrence of its id (a goal created later: the one
+  under way) the target date and the work done;
   done or cancelled: archived), the work log points to it again;
 - its sessions: of a split activity without journeys, study sessions; otherwise each session
   becomes the activity of a session of the task (the session's id, its length, its state as
@@ -200,7 +202,8 @@ def upgrade() -> None:
             )
             continue
         per = task.period
-        current = _period(per, task.target_date or now.date())
+        # The period under way (a target date left behind: the worker had not renewed it yet).
+        current = _period(per, max(task.target_date or now.date(), now.date()))
         conn.execute(
             sa.text(
                 "INSERT INTO recurrence_series (id, rrule, dtstart, timezone, template, "
@@ -388,6 +391,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     conn = op.get_bind()
     tz = _tz()
+    now = datetime.now(tz)
     op.create_table(
         "study_task",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -482,8 +486,10 @@ def downgrade() -> None:
     for series_id, series in goals.items():
         template = series.template
         occurrences = [w for w in work if w.series_id == series_id]
-        current = next((w for w in occurrences if w.id == series_id), None) or max(
-            occurrences, key=lambda w: w.earliest_start_at, default=None
+        current = (  # the one of the goal's id, else (created later) the period under way
+            next((w for w in occurrences if w.id == series_id), None)
+            or next((w for w in occurrences if w.earliest_start_at <= now < w.latest_end_at), None)
+            or max(occurrences, key=lambda w: w.earliest_start_at, default=None)
         )
         last = (
             None

@@ -37,8 +37,9 @@ class SoftCondition:
 class Demand:
     """The work of one activity to place (ARCHITECTURE.md §8): ``minutes`` in sessions of
     ``low`` to ``high`` minutes (one block: ``low == high == minutes``), from ``start`` until
-    ``end`` (its deadline; None: none, the horizon), inside ``allowed`` (its strict conditions;
-    None: its window), with its soft conditions, never before the end of the activities of
+    ``end`` (its deadline; None: none, the horizon), inside ``allowed`` (its window less what
+    its strict conditions forbid), with its soft conditions, never before the end of the
+    activities of
     ``after`` (the order). ``previous``: its sessions in the published plan (stability).
     ``located``: it has journeys, its sessions are placed at enumerated starts (``pieces``);
     otherwise a split demand is placed in daily families of sessions of variable length. No
@@ -51,11 +52,13 @@ class Demand:
     high: int
     start: datetime
     end: datetime | None = None
-    allowed: tuple[Interval, ...] | None = None
+    allowed: tuple[Interval, ...] = field(kw_only=True)
     conditions: tuple[SoftCondition, ...] = ()
     after: tuple[str, ...] = ()
     previous: tuple[Interval, ...] = ()
     located: bool = False
+    work: bool = False
+    """Its work is logged (study, a task): with a deadline, it passes first (``due``)."""
 
     def __post_init__(self) -> None:
         if self.minutes < 0 or not 0 < self.low <= self.high:
@@ -71,7 +74,7 @@ class Demand:
     @property
     def due(self) -> bool:
         """Work with a deadline: left unplaced, it weighs ``UNPLANNED_DUE_PER_MINUTE``."""
-        return self.end is not None
+        return self.work and self.end is not None
 
 
 @dataclass(frozen=True, slots=True)

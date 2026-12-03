@@ -17,7 +17,6 @@ from tempo.db.models import (
     NotificationRow,
     PlanItemRow,
     ProposalRow,
-    WorkLogRow,
 )
 from tempo.db.store import (
     active_version,
@@ -25,6 +24,7 @@ from tempo.db.store import (
     pending_proposals,
     place_directory,
 )
+from tempo.domain.ops import logged, remaining
 from tempo.timeutil import utc
 
 
@@ -133,13 +133,12 @@ def schedule_items(
     def item(act: ActivityRow, begins: datetime, ends: datetime, row: PlanItemRow | None) -> None:
         if utc(ends) <= utc(start) or utc(begins) >= utc(end):
             return
-        split = act.split and row is not None
         where = directory.get(act.place_id) or directory.resolve(act.location)
         stated = act.attendance
         items.append(
             {
                 "type": "class" if act.source == ICAL else act.kind,
-                "id": f"block:{row.id}" if split and row is not None else f"activity:{act.id}",
+                "id": f"activity:{act.id}" if row is None else f"block:{row.id}",
                 "activity_id": str(act.id),
                 "block_id": None if row is None else str(row.id),
                 "title": f"Étude : {act.title}" if act.kind == "study" else act.title,
@@ -258,8 +257,9 @@ def schedule_items(
 
 
 def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
-    """Why a class or activity has no journey: its own data, else the planner's decision
-    (``reasons``: the published plan's ``no_journey``)."""
+    """Why a class, an activity or a session has no journey: its own data, else the planner's
+    decision (``reasons``: the published plan's ``no_journey``, by item; the planned session of
+    an activity of one block kept as it is, by its activity)."""
     if (item.get("attendance") or {}).get("absent"):
         return "absence déclarée"
     if item.get("remote"):
@@ -268,7 +268,8 @@ def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
         return "journée entière : pas de trajet"
     if item["type"] != "class" and not item.get("place_id"):
         return "sans lieu : pas de trajet"
-    return reasons.get(item["id"])
+    kept = f"activity:{item.get('activity_id')}" if item.get("state") == "planned" else None
+    return reasons.get(item["id"]) or reasons.get(kept or "")
 
 
 def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
@@ -302,21 +303,19 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         (datetime.fromisoformat(i["end"]) - datetime.fromisoformat(i["start"])).total_seconds()
         // 60
         for i in today_items
-        if i["type"] == "study"
+        if i["type"] in WORK_CATEGORIES
     )
-    open_work = session.execute(
-        select(
-            ActivityRow.duration_minutes,
-            select(func.coalesce(func.sum(WorkLogRow.minutes), 0))
-            .where(WorkLogRow.activity_id == ActivityRow.id)
-            .scalar_subquery(),
-        ).where(
-            ActivityRow.kind.in_(WORK_CATEGORIES),
-            ActivityRow.status == "active",
-            ActivityRow.duration_minutes.is_not(None),
+    open_work = list(
+        session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.kind.in_(WORK_CATEGORIES),
+                ActivityRow.status == "active",
+                ActivityRow.current(now),
+            )
         )
-    ).all()
-    remaining = sum(max(0, (duration or 0) - int(done)) for duration, done in open_work)
+    )
+    done = logged(session, [a.id for a in open_work])
+    left = sum(remaining(a, done) or 0 for a in open_work)
     version = active_version(session)
     plan = version.summary if version is not None else {}
     pending = session.scalar(
@@ -354,7 +353,7 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         "next_event": next_event,
         "next_departure": next_departure,
         "departure_check": get_setting(session, "departure_check"),
-        "remaining_study_minutes": remaining,
+        "remaining_study_minutes": left,
         "today_study_minutes": int(today_study),
         "pending_proposals": pending or 0,
         "unread_notifications": unread or 0,

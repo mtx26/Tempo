@@ -132,6 +132,7 @@ def compare_hints(limit: float) -> list[dict[str, object]]:
                 availability[1].start + timedelta(hours=4),
             ),
         ),
+        allowed=(Interval(availability[1].start, availability[1].end),),
     )
 
     def published(demands: list[Demand]) -> list[Demand]:

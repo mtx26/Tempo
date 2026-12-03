@@ -511,7 +511,8 @@ Règles du modèle :
   par `update_event` ou création verrouillée d'une activité d'un seul bloc : la séance est
   verrouillée, les conditions restent sans effet jusqu'au déverrouillage) et les comptes rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
-  somme du `work_log` de l'activité (aucun cache) ; l'atteindre la termine (`done`) et une
+  somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
+  `remaining`) ; l'atteindre la termine (`done`) et une
   correction la rouvre. Fractionnable ou non selon sa nature et la demande, jamais selon son
   lieu ; avec un lieu, chaque séance a ses trajets. Déclarée terminée (`update_event
   completed`) ou abandonnée (`cancel_event`) : toutes ses séances restantes, verrouillées
@@ -527,8 +528,9 @@ Règles du modèle :
   du calendrier HA et iCal). Une séance (`session`) garde l'identifiant de sa ligne, ses
   états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
   reste, quel que soit son état (celle d'une activité de travail jusqu'à la rétention, §10).
-  Le calendrier montre une séance d'une activité découpée par `block:<séance>`, celle d'une
-  activité d'un seul bloc par `activity:<activité>`. Un trajet (`travel`) est identifié par son ancre : ce qu'il
+  Le calendrier montre chaque séance par `block:<séance>` (une activité fixe par
+  `activity:<activité>`) ; la raison d'une séance sans trajet est gardée sous cet identifiant
+  à la publication. Un trajet (`travel`) est identifié par son ancre : ce qu'il
   dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `switch:<jour>` pour le
   changement de résidence, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
@@ -546,8 +548,11 @@ Règles du modèle :
   courantes commencent au présent : la liste « à confirmer » (résumé, donc statut Home
   Assistant et Lia) garde les séances jusqu'à 7 jours après leur fenêtre
   (`TO_CONFIRM_PAST`), et `list_activities` sans date part de maintenant (avec tout le travail
-  ouvert, quelle que soit son échéance) ; l'historique se consulte en donnant une date de
-  début.
+  ouvert, quelle que soit son échéance ; d'un objectif récurrent, la seule période en cours,
+  comme le reste du résumé, `ActivityRow.current`) ; l'historique se consulte en donnant une
+  date de début. Au recalcul, l'occurrence d'un objectif dont la période est finie est close
+  (`service.close_periods` : en partie faite ou manquée selon son travail ; faite dès que son
+  travail atteint sa durée).
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités,
   disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
   supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
@@ -1230,8 +1235,8 @@ la durée maximale (une demande située est coupée en séances maximales).
 `UNPLANNED_PER_MINUTE` (5 000) pour tout ce que Tempo place, quelle que soit la catégorie
 (étude, tâche, entraînement, sortie) ; aucune catégorie n'est planifiée avant une autre (un
 seul modèle). Un seul départage (décision de l'utilisateur du 03/12) : une minute non placée
-de toute demande datée (sa fenêtre a une fin, une échéance) coûte
-`UNPLANNED_DUE_PER_MINUTE` (5 001). À créneau égal, le travail avec échéance passe avant le
+du travail daté (étude ou tâche avec échéance ; pas la fin de fenêtre d'un entraînement ou
+d'une sortie) coûte `UNPLANNED_DUE_PER_MINUTE` (5 001). À créneau égal, le travail avec échéance passe avant le
 travail sans échéance, quel que soit l'ordre des données ; ce n'est pas une priorité
 réglable et les préférences ne changent pas. Le placement total reste dominant : deux plans
 qui laissent des totaux différents diffèrent d'au moins un pas de placement (15 min d'étude,
@@ -4312,6 +4317,37 @@ qu'une forme de demande.
   120/105/120 contre 165/0/180) : variation connue de la famille (solution réalisable à 30 s),
   pas un écart de D2.
 
+### Refonte U, étape D2 : retouches de la revue (03/12/2026)
+
+Revue indépendante de D2 (acceptée avec réserves), retouches faites après D3 :
+- Objectif récurrent (majeur) : une occurrence dont la période est finie est close au
+  recalcul (`close_periods`, à côté de `mark_missed_blocks` : en partie faite ou manquée selon
+  son travail, la règle de la migration 0027) ; `list_activities` sans date et le reste du
+  résumé ne comptent que la période en cours (`ActivityRow.current`) : la liste HA du travail
+  restant ne montre plus chaque occurrence, un lieu n'est plus retenu par les périodes
+  passées. Migration 0027 : un objectif dont la date cible était dépassée reçoit l'occurrence
+  de la période en cours ; à la descente, la tâche reprend l'occurrence de son identifiant
+  (un objectif créé après la montée : l'occurrence en cours), jamais la plus lointaine.
+- Identité des séances (majeur) : chaque séance est `block:<séance>` au calendrier (plus de
+  doublon `activity:<id>` pour une activité d'un seul bloc avec une séance manquée et une
+  nouvelle) ; la publication garde la raison « sans trajet » sous cet identifiant (y compris
+  pour les séances découpées situées) ; `ActivityRow.start_at` = première séance planifiée.
+- `update_event` : `completed` applique d'abord les autres changements ; découpage et bornes
+  des séances appliqués aussi en portée série, refusés explicitement hors étude et tâches
+  (avec `deadline` et `completed`) ; `cancel_event` en portée série ou suivantes clôt chaque
+  occurrence par `close` (séances planifiées annulées).
+- Une seule implémentation du travail fait et du reste (`domain.ops.logged` pour plusieurs
+  activités en une requête, `remaining`), utilisée par le domaine, le catalogue, le résumé et
+  le planificateur ; `today_study_minutes` compte l'étude et les tâches comme
+  `remaining_study_minutes`. `ActivityRequest.allowed` et `Demand.allowed` obligatoires (les
+  branches « None = toute la fenêtre » retirées). La création d'une série (RRULE ou objectif)
+  passe par un seul chemin du catalogue (`_series`).
+- Départage par l'échéance (décision de l'agent principal) : seulement pour le travail daté
+  (`Demand.work`), pas pour la fin de fenêtre d'un entraînement ou d'une sortie.
+- Mineurs : tests d'API sur `session_preferences`, `scripts/live_scenario.py` lit
+  `activity_id`, §13 cite `list_activities` ; HA : le calendrier affiche l'état de tout élément
+  qui en a un (libellés « Tâche » et « fait en partie »).
+
 ### Refonte U, étape D3 : les cours iCal sont des activités (03/12/2026)
 
 Décision de l'utilisateur du 03/12 (« une seule sorte de donnée ») : un cours iCal est une
@@ -4419,7 +4455,7 @@ Comportement observable inchangé (calendrier, alertes, tolérance, présence, t
   graphes dans un volume séparé avec bascule atomique et conservation de la version précédente.
 - Les e-mails libres interprétés par LLM ne sont jamais appliqués sans approbation.
 - Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`).
-  L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_tasks`,
+  L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_activities`,
   `list_proposals`, `list_notifications`, `get_context`, `list_places`) et règle ses paramètres
   techniques par `update_settings`. L'interpréteur LLM `ai/llm.py` ne sert qu'aux e-mails libres
   du coach (proposition à approuver).
