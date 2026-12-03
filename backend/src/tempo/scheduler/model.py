@@ -165,6 +165,9 @@ class FlexibleActivity:
     """A training session: the user's training preferences apply to it."""
     outdoor: bool = True
     """Trainings only: the dark is avoided for outdoor sessions."""
+    due: bool = False
+    """Work with a deadline (a task session): left unplaced, it weighs
+    ``UNPLANNED_DUE_PER_MINUTE``."""
 
     def __post_init__(self) -> None:
         if self.duration <= timedelta(0):

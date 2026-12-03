@@ -291,6 +291,25 @@ def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free
     assert there.end == at(9, 10, 8) and morning.unplanned_minutes == {"a": 120}
 
 
+@pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
+def test_with_journeys_the_work_due_takes_the_only_slot_first(order: int) -> None:
+    """The tie-break of the work due (decision of the user, 03/12) in the planner, whose
+    placement weight is scaled: one slot for two tasks, the one due that day takes it."""
+    demands = [StudyDemand("due", "Maths", 90, at(9, 23)), StudyDemand("free", "Lecture", 90, None)]
+    outcome = plan(
+        data(
+            now=at(9, 5),
+            horizon_end=at(9, 23, 59),
+            demands=demands[::order],
+            availability=[Interval(at(9, 9), at(9, 10, 30))],
+        ),
+        FakeRouting(),
+    )
+    assert outcome.result is not None
+    assert {b.task_id for b in outcome.result.blocks} == {"due"}
+    assert outcome.unplanned_minutes == {"free": 90} and outcome.deadline_misses == []
+
+
 def test_no_preference_outweighs_placing_something() -> None:
     """Decision T4 (regression P4): a 30-minute writing session without deadline, possible
     only at 9:00, competes with a music session preferring 9:00 (and planned then); the scale

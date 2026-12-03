@@ -9,6 +9,8 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from tempo.const import (
     BETWEEN_CLASSES_COST,
     CLASS_DAY_COST,
@@ -236,6 +238,29 @@ def test_task_without_deadline_has_no_artificial_deadline() -> None:
     result = run(p)
     assert minutes(result, "free") == 180 and result.unplanned_minutes == {"free": 420}
     assert result.deadline_misses == []
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
+def test_work_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
+    """C24, decision of the user (03/12): one slot (9:00-10:30) for two tasks of 90 minutes,
+    one due that day, one without deadline: the work due takes it (a tie-break of the unplaced
+    weight, ``UNPLANNED_DUE_PER_MINUTE``), whatever the order of the demands."""
+    demands = [StudyDemand("due", "maths", 90, at(7, 23)), StudyDemand("free", "lecture", 90, None)]
+    p = problem(availability=[Interval(at(7, 9), at(7, 10, 30))], demands=demands[::order])
+    result = run(p)
+    assert (minutes(result, "due"), minutes(result, "free")) == (90, 0)
+    assert result.unplanned_minutes == {"free": 90} and result.deadline_misses == []
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
+def test_a_task_session_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
+    """The same tie-break for task sessions (``FlexibleActivity.due``): one hour for two."""
+    sessions = [
+        FlexibleActivity(name, name, timedelta(minutes=60), at(8, 9), at(8, 10), due=due)
+        for name, due in (("due", True), ("free", False))
+    ]
+    result = run(problem(activities=sessions[::order]))
+    assert [a.activity_id for a in result.activities] == ["due"] and result.unplaced == ["free"]
 
 
 def test_fixed_blocks_are_kept_and_count_toward_the_work() -> None:

@@ -859,6 +859,7 @@ def _flexible(request: ActivityRequest, outings: Outings) -> FlexibleActivity:
         allowed=allowed,
         training=request.training,
         outdoor=request.outdoor,
+        due=request.deadline is not None,
     )
 
 

@@ -1160,8 +1160,17 @@ durée maximale (90 min).
 
 **Poids unique** : aucune priorité réglable. Laisser une minute non planifiée coûte
 `UNPLANNED_PER_MINUTE` (5 000) pour tout ce que Tempo place, quelle que soit la catégorie
-(étude, entraînement, sortie, séance de tâche) et avec ou sans échéance ; aucune catégorie
-n'est planifiée avant une autre (un seul modèle).
+(étude, entraînement, sortie, séance de tâche) ; aucune catégorie n'est planifiée avant une
+autre (un seul modèle). Un seul départage (décision de l'utilisateur du 03/12) : une minute
+non placée de travail avec échéance (demande d'étude, séance d'une tâche datée) coûte
+`UNPLANNED_DUE_PER_MINUTE` (5 001). À créneau égal, le travail avec échéance passe avant le
+travail sans échéance, quel que soit l'ordre des données ; ce n'est pas une priorité
+réglable et les préférences ne changent pas. Le placement total reste dominant : deux plans
+qui laissent des totaux différents diffèrent d'au moins un pas de placement (15 min d'étude,
+ou le PGCD avec les durées des activités), et le départage ne compte qu'un point par minute
+avec échéance échangée. Tant que les minutes avec échéance du calcul restent sous 5 000 fois
+ce pas (toujours sur un horizon de 14 jours avec des durées multiples de 5 min), jamais une
+minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 
 **Coefficients** (`const.py`, équilibre vérifié par `tests/test_scheduler.py`) :
 
@@ -3562,6 +3571,46 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   `lieux` s5-k8 laissée au banc complet est placée deux fois sur deux. À 20 s, `perturbation`
   s9-k8 laisse une activité dans un passage sur deux avec fe16ce6 et 525 min dans un passage
   sur deux avec R3 : variation d'un calcul arrêté par le budget, pas un effet de R3.
+
+### Refonte U : à créneau égal, le travail avec échéance passe avant (03/12/2026)
+
+- Revue de R2 : avec un seul poids, une tâche sans échéance pouvait prendre le seul créneau
+  d'une tâche qui en a une, le choix dépendant de l'ordre des données (sonde
+  `nodeadline_probe.py` : deux tâches de 90 min, un créneau de 9:00 à 10:30). La garantie de
+  l'ancien test C24 (« real deadlines are never compromised ») avait disparu avec R2.
+- Décision de l'utilisateur (03/12) : « À créneau égal, le travail avec échéance passe avant le
+  travail sans échéance. Un simple départage automatique, un poids à peine plus élevé pour le
+  travail non placé avec échéance, sans réintroduire de priorité réglable. »
+- Code : `UNPLANNED_DUE_PER_MINUTE` (5 001, `const.py`) pour une minute non placée d'une
+  demande d'étude avec échéance ou d'une séance de tâche datée (`FlexibleActivity.due`, tiré
+  de `ActivityRequest.deadline`) ; aucun réglage, aucun champ du catalogue. `_place` reçoit
+  le genre et le plus de minutes qu'il peut laisser ; `_dominance` ne suppose plus que toutes
+  les pénalités de placement sont des multiples de 5 000 : la différence minimale entre deux
+  plans qui laissent des totaux différents vaut 5 000 fois le pas de placement (PGCD de la
+  grille et des durées des activités) moins les minutes avec échéance du calcul (bornées par
+  l'horizon). `bound` (préférences et stabilité) est inchangé : le départage fait partie du
+  placement, multiplié avec lui.
+- Garantie : tant que cette différence reste positive (minutes avec échéance sous 5 000 fois
+  le pas, soit 25 000 min avec des durées multiples de 5 min, plus que les 20 160 min d'un
+  horizon de 14 jours), le départage ne fait jamais laisser une minute de plus non placée ;
+  au-delà, un pas de placement pourrait être échangé contre plus de travail avec échéance.
+- Tests, chacun dans les deux ordres des données :
+  `test_work_with_a_deadline_takes_the_only_slot_first` (C24 retrouve sa garantie), la même règle pour deux séances de tâche et dans le
+  planificateur avec trajets (poids de placement multiplié). Sans le correctif, le choix est
+  arbitraire : la tâche sans échéance prend le créneau quand la tâche datée vient en premier
+  (cinq essais sur cinq dans la copie de travail, trois sur cinq dans celle du banc), et les
+  trois tests échouent.
+- Banc (un passage, `R3b` = R3 et ce départage, comparé à `R3`) : à 30 s, 51 calculs publiés
+  sur 56 (50), aucun invalide, 5 sans solution (6), 120 min d'étude non planifiées (150),
+  3 activités non placées (1), 10 optimaux prouvés (4), temps moyen 28,9 s (29,5), maximal
+  31,2 s (38,5) ; à 20 s, 48 publiés (48), aucun invalide, 8 sans solution (8), aucune
+  activité non placée (1), 60 min non planifiées (420), 4 optimaux (4), temps moyen 20,0 s
+  (19,8), maximal 21,0 s (21,1). Les trois activités laissées le sont toutes dans
+  `fenetres-larges` s2-k5 (le plus grand modèle, arrêté par le budget ; 0 min d'étude laissée
+  contre 180 pour R2) ; un banc A/B de cette instance et de s7-k5 (deux passages, `R3b-ab-*`)
+  les place toutes avec le départage (180 et 180 min, puis 150 et 90 min laissées) et en laisse
+  une dans un passage sans lui (150 et 180, puis 150 et 150 min) : variation d'un calcul
+  arrêté par le budget. Le harnais de l'étude D tournait aussi pendant le passage complet.
 
 ## 13. Décisions techniques conservées
 

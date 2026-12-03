@@ -100,7 +100,11 @@ CONVERSATION_SOLVER_SECONDS = 20.0
 # (tests/test_scheduler.py), so a preference never makes something unplanned.
 UNPLANNED_PER_MINUTE = 5_000
 """Per minute of work or activity left unplanned: one weight for everything Tempo places,
-whatever its category or deadline."""
+whatever its category."""
+UNPLANNED_DUE_PER_MINUTE = UNPLANNED_PER_MINUTE + 1
+"""Per minute of work with a deadline left unplanned (decision of the user, 03/12): with one
+slot for two, the work due takes it, whatever the order of the data. A tie-break only: it never
+leaves more minutes unplanned overall (``solver._Builder._dominance``)."""
 OUTSIDE_HOURS_COST = 40_000
 DARK_COST = 30_000
 """Outdoor training before sunrise or after sunset: strongly avoided, never forbidden."""

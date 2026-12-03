@@ -60,6 +60,7 @@ from tempo.const import (
     STABILITY_COST,
     TIME_OF_DAY_COST,
     TIMES_OF_DAY,
+    UNPLANNED_DUE_PER_MINUTE,
     UNPLANNED_PER_MINUTE,
 )
 from tempo.scheduler.model import (
@@ -220,6 +221,8 @@ class _Builder:
         """With a network: the placement costs, scaled once all are known."""
         self.bound = 0
         """The most the other costs (preferences, stability) can add up to."""
+        self.due = 0
+        """The most minutes of work with a deadline that can be left unplaced."""
         self.candidates: dict[int, tuple[int, list[int], list[int]]] = {}
         self.ways: list[_Way] = []
         self.features: dict[tuple[int, str], Any] = {}
@@ -353,10 +356,12 @@ class _Builder:
         self.penalties.append(cost)
         self.bound += most
 
-    def _place(self, minutes: cp_model.LinearExprT) -> None:
-        """Minutes of work left unplaced, each at ``UNPLANNED_PER_MINUTE``: scaled with a
-        network (``_dominance``)."""
-        cost = UNPLANNED_PER_MINUTE * minutes
+    def _place(self, minutes: cp_model.LinearExprT, most: int, due: bool) -> None:
+        """Minutes of work left unplaced (at most ``most``), each at ``UNPLANNED_PER_MINUTE``,
+        ``UNPLANNED_DUE_PER_MINUTE`` with a deadline (``due``): scaled with a network
+        (``_dominance``)."""
+        cost = (UNPLANNED_DUE_PER_MINUTE if due else UNPLANNED_PER_MINUTE) * minutes
+        self.due += most if due else 0
         (self.penalties if self.travel is None else self.placing).append(cost)
 
     def _add_demand(self, demand: StudyDemand) -> None:
@@ -395,7 +400,7 @@ class _Builder:
                 self._prefer(DISTRIBUTION_PER_MINUTE * excess, DISTRIBUTION_PER_MINUTE * 24 * 60)
         unplanned = model.new_int_var(0, need, f"unplanned_{demand.task_id}")
         model.add(sum(b.effective for b in mine) + unplanned == need)
-        self._place(unplanned)
+        self._place(unplanned, need, demand.target is not None)
 
     def _add_family(
         self, demand: StudyDemand, day: int, free: list[Span], need: int
@@ -549,18 +554,30 @@ class _Builder:
         return found
 
     def _dominance(self) -> int:
-        """The smallest factor of the placement weight such that any two plans placing
-        differently differ by more than all the preferences and stability costs of the plan
-        together (``bound``): their placement costs differ by a multiple of
-        ``UNPLANNED_PER_MINUTE``. No preference ever leaves something unplaced."""
-        return self.bound // UNPLANNED_PER_MINUTE + 1
+        """The smallest factor of the placement weight such that any two plans leaving a
+        different total unplaced differ by more than all the preferences and stability costs
+        of the plan together (``bound``): no preference ever leaves something unplaced. Their
+        unplaced totals differ by a multiple of ``step`` (the grid of the study blocks, the
+        durations of the activities), so their placement costs by at least
+        ``UNPLANNED_PER_MINUTE * step`` less the tie-break of the minutes due they exchange (at
+        most those of the calculation, within the horizon): ``margin``. The total placement
+        dominates the tie-break too while ``margin`` is positive, that is while the minutes due
+        stay under ``UNPLANNED_PER_MINUTE * step`` (step 15 with study only, 5 with activities
+        of whole 5 minutes: always within a 14-day horizon, 20 160 minutes); beyond, one step
+        of placement could be exchanged for more minutes due. Two plans leaving the same total
+        differ by the tie-break and the preferences only."""
+        durations = [math.ceil(a.item.duration.total_seconds() / 60) for a in self.activities]
+        step = math.gcd(self.prefs.granularity_minutes, *durations)
+        tie = UNPLANNED_DUE_PER_MINUTE - UNPLANNED_PER_MINUTE
+        margin = UNPLANNED_PER_MINUTE * step - tie * min(self.due, self.h_end - self.h_start)
+        return self.bound // max(1, margin) + 1
 
     def _add_activity(self, index: int, item: FlexibleActivity) -> None:
         model, g = self.model, GRID_MINUTES
         duration, starts, costs = self._candidates(index, item)
         low = max(self.clock.ceil(item.earliest_start), self.h_start)
         present = model.new_bool_var(f"a_present_{index}")
-        self._place(duration * (1 - present))
+        self._place(duration * (1 - present), duration, item.due)
         if not starts:
             model.add(present == 0)
             starts = [max(low, 0) // g * g]
