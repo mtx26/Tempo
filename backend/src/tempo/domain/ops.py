@@ -303,9 +303,7 @@ TEMPLATE_FIELDS = frozenset(
 )
 
 
-DAYLIGHT_FIELDS = frozenset(
-    {"kind", "scheduling", "duration_minutes", "window_minutes", "place_id", "indoor"}
-)
+DAYLIGHT_FIELDS = frozenset({"kind", "scheduling", "window_minutes", "place_id", "indoor"})
 """The template fields a daylight condition depends on (``daylight``)."""
 
 
@@ -650,20 +648,13 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
         observer = Observer(where.lat, where.lon)
         day = row.earliest_start_at.astimezone(tz).date()
         while utc(local_midnight(day, tz)) < utc(row.latest_end_at):
-            try:
-                times = sun(observer, date=day, tzinfo=tz)
-            except ValueError:  # no sunrise or sunset that day
-                times = None
-            if times is not None:
-                rise, sets = times["sunrise"], times["sunset"]
-                opens = rise.hour * 60 + rise.minute + bool(rise.second or rise.microsecond)
-                text = day.isoformat()
-                light = Range(
-                    from_=text,
-                    to=text,
-                    start=f"{opens // 60:02d}:{opens % 60:02d}",
-                    end=sets.strftime("%H:%M"),
-                )
-                conditions.append((DAYLIGHT_WEIGHT, [light]))
+            times = sun(observer, date=day, tzinfo=tz)
+            light = Range(
+                from_=day.isoformat(),
+                to=day.isoformat(),
+                start=times["sunrise"].strftime("%H:%M"),
+                end=times["sunset"].strftime("%H:%M"),
+            )
+            conditions.append((DAYLIGHT_WEIGHT, [light]))
             day += timedelta(days=1)
     set_conditions(session, row.id, "daylight", True, conditions)

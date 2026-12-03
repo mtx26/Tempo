@@ -36,14 +36,10 @@ def activity_values(
     tz: ZoneInfo,
     today: date,
     known_places: set[str],
-    *,
-    suggested_day: bool,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Validated column values for an ``activity`` row, or a rejection reason.
-
-    A training's day is either the user's own choice (conversation: the session moves within
-    that day) or a coach suggestion (e-mail: like the weekly plan, the session may move within
-    its week and the suggested day is a soft preference, ``coach_conditions``)."""
+    """Validated column values for an ``activity`` row, or a rejection reason. A training's
+    day is a coach suggestion (like the weekly plan, the session may move within its week and
+    the suggested day is a soft preference, ``coach_conditions``)."""
     if item.day < today:
         return None, f"{item.title} : date passée ({item.day.isoformat()})"
     if item.day > today + CALENDAR_FUTURE:
@@ -57,13 +53,10 @@ def activity_values(
         if start is None:
             return None, f"{item.title} : une course doit avoir une heure de départ"
         earliest, latest = start, start + duration
-    elif suggested_day:
+    else:
         monday = item.day - timedelta(days=item.day.weekday())
         earliest = max(local_midnight(monday, tz), local_midnight(today, tz))
         latest = local_midnight(monday + timedelta(days=7), tz)
-    else:
-        earliest = max(local_midnight(item.day, tz), local_midnight(today, tz))
-        latest = local_midnight(item.day + timedelta(days=1), tz)
     values = {
         "kind": item.kind,
         "title": item.title[: column_length(ActivityRow.title)],
@@ -107,7 +100,7 @@ def apply_result(
         f"{task.subject} : une tâche d'étude ne vient jamais d'un e-mail" for task in result.tasks
     ]
     for index, activity in enumerate(result.activities):
-        values, reason = activity_values(activity, tz, today, places, suggested_day=True)
+        values, reason = activity_values(activity, tz, today, places)
         if values is None:
             outcome.rejected.append(reason or "activité invalide")
             continue
@@ -122,9 +115,7 @@ def apply_result(
             continue  # already imported (same e-mail line)
         if activity.kind == "training":
             set_conditions(session, inserted.id, "coach", True, coach_conditions(activity))
-        row = session.get(ActivityRow, inserted.id)
-        if row is not None:
-            daylight(session, row, tz)
+        daylight(session, session.get_one(ActivityRow, inserted.id), tz)
         label = "course" if activity.kind == "race" else "entraînement"
         where = " (lieu inconnu)" if activity.place_id and not values["place_id"] else ""
         outcome.created.append(

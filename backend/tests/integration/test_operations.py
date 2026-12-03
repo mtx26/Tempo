@@ -406,7 +406,8 @@ def test_invalid_rrule_rejected(session: Session) -> None:
 
 
 def test_lock_and_unlock_activity(session: Session) -> None:
-    """C15: lock only on explicit request; a requested time never locks."""
+    """C15: lock on explicit request; a requested time fixes the activity there, placed and
+    locked, its conditions untouched (decision of 03/12)."""
     seed(session)
     fixed = ok(
         session,
@@ -430,16 +431,12 @@ def test_lock_and_unlock_activity(session: Session) -> None:
     )["activity"]
     assert "placée" in err(session, "set_lock", target_id=outing["id"], locked=True)
     moved = ok(session, "update_event", activity_id=outing["id"], start="2026-12-09T15:00")
-    assert moved["activity"]["locked"] is False
+    assert moved["activity"]["locked"] is True
     row = session.get(ActivityRow, __import__("uuid").UUID(outing["id"]))
-    assert row is not None and row.start_at == at(9, 15)  # placed there and wished there
-    (wished,) = [
+    assert row is not None and row.start_at == at(9, 15)  # placed there, locked
+    assert not [
         c for c in ok(session, "get_rules")["conditions"] if c["activity_id"] == outing["id"]
     ]
-    assert (wished["source"], wished["ranges"]) == (
-        "user",
-        [{"days": [2], "start": "15:00", "end": "16:00"}],
-    )
     assert "fenêtre" in err(
         session, "update_event", activity_id=outing["id"], start="2026-12-10T15:00"
     )

@@ -17,12 +17,12 @@ Upgrade (local wall clock, timezone ``TEMPO_TIMEZONE``, Europe/Brussels by defau
 - an unavailability becomes an avoided strict condition (same id, same scope, its reason as
   note); an extra time a dated range of the conditions it widens (study when it applies to all
   or to the study, each category that has windows when it applies to all or to it); its
-  reason is lost;
+  reason is lost; a past one (its day before today) is dropped, as the former code ignored it;
 - the activity hours become the avoided strict condition « Nuit » for everything, ranges
   [{end: opening}, {start: closing}]; nothing allowed becomes forbidden: a window or an extra
   time beyond these hours reduces the night (ranges by weekday, dated ranges for the day of an
-  extra time), and the temporary activity hours give the night of their days (a day belongs to
-  a temporary period when its noon does, the former rule) in dated ranges;
+  extra time), and the temporary activity hours give the night of their days from today (a
+  day belongs to a temporary period when its noon does, the former rule) in dated ranges;
 - ``preferred_day`` becomes a wanted soft condition of the activity, source coach, on that
   weekday; ``preferred_start_at`` a wanted soft condition of the activity on that weekday from
   that time for its duration, source coach for an activity of the coach (weekly plan, e-mail),
@@ -149,8 +149,8 @@ def _night(
     windows: dict[int, list[Span]],
     extra: dict[date, list[Span]],
 ) -> list[dict[str, Any]]:
-    """The ranges of the night: outside the activity hours (temporary ones on their days), less
-    every window of its weekday and every extra time of its day."""
+    """The ranges of the night: outside the activity hours (temporary ones on their days from
+    today), less every window of its weekday and every extra time of its day."""
     hours = _setting(conn, "activity_hours") or ACTIVITY_HOURS
     temporary = [
         (datetime.fromisoformat(i["start"]), datetime.fromisoformat(i["end"]), i["value"])
@@ -175,7 +175,8 @@ def _night(
             candidates.add(day)
             day += timedelta(days=1)
     special = {}
-    for day in sorted(candidates):
+    today = datetime.now(tz).date()  # past days: the former code ignored them
+    for day in sorted(d for d in candidates if d >= today):
         found = night(hours_on(day), day.weekday(), day)
         if found != weekly[day.weekday()]:
             special[day] = found
@@ -232,13 +233,7 @@ def _daylight(conn: sa.Connection, tz: ZoneInfo) -> None:
         observer = Observer(*where)
         day = earliest.astimezone(tz).date()
         while datetime.combine(day, time(0), tzinfo=tz) < latest:
-            try:
-                times = sun(observer, date=day, tzinfo=tz)
-            except ValueError:  # no sunrise or sunset that day
-                day += timedelta(days=1)
-                continue
-            rise, set_ = times["sunrise"], times["sunset"]
-            opens = rise.hour * 60 + rise.minute + (1 if rise.second or rise.microsecond else 0)
+            times = sun(observer, date=day, tzinfo=tz)
             _insert(
                 conn,
                 wanted=True,
@@ -249,8 +244,8 @@ def _daylight(conn: sa.Connection, tz: ZoneInfo) -> None:
                     {
                         "from": day.isoformat(),
                         "to": day.isoformat(),
-                        "start": _hm(opens),
-                        "end": _hm(set_.hour * 60 + set_.minute),
+                        "start": times["sunrise"].strftime("%H:%M"),
+                        "end": times["sunset"].strftime("%H:%M"),
                     }
                 ],
             )
@@ -307,6 +302,7 @@ def upgrade() -> None:
         windows.setdefault(kind, []).append((weekday, start, end))
     widened: dict[str, list[dict[str, Any]]] = {kind: [] for kind in windows}
     extra: dict[date, list[Span]] = {}
+    today = datetime.now(tz).date()
     for exc_id, day, start, end, available, kind, reason in conn.execute(
         sa.text(
             "SELECT id, day, start_minute, end_minute, available, kind, reason "
@@ -317,6 +313,8 @@ def upgrade() -> None:
         if not available:
             _insert(conn, id=exc_id, wanted=False, category=kind, ranges=[dated], note=reason)
             continue
+        if day < today:
+            continue  # past extra time: the former code ignored it
         extra.setdefault(day, []).append((start, end))
         for widens in widened if kind is None else [kind]:
             if widens in widened:

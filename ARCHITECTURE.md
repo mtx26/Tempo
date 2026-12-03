@@ -110,8 +110,9 @@ M -- T
   journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
   notification) s'applique directement. Une demande confirmée ne redemande pas d'accord pour
   les éléments qu'elle couvre.
-- Verrouillage seulement sur demande explicite ; changer l'heure d'une activité ne la
-  verrouille pas.
+- Verrouillage sur demande explicite ; donner une heure à une activité flexible
+  (`update_event start`) la fixe : placée et verrouillée à cette heure, ses conditions gardées
+  mais jamais appliquées tant qu'elle est verrouillée (décision de l'utilisateur du 03/12).
 - Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel ou de résultat
   inventé. Un plan partiel ou en panne est annoncé comme tel.
 - L'IA (Gemini) interprète la conversation ; le code déterministe vérifie, OR-Tools planifie,
@@ -477,7 +478,9 @@ Règles du modèle :
   chacune des jours de semaine, une période datée (`from`/`to` : dates incluses ou instants
   locaux, `to` exclu) et des heures (`start`/`end`), chacun facultatif, en heure locale ;
   ou bien `{after: activité}` (évitée stricte d'une activité : jamais avant la fin de cette
-  activité, l'ordre). Évitée stricte : aucun placement flexible concerné ne chevauche une
+  activité, l'ordre ; une référence vers une activité supprimée est ignorée par le
+  planificateur et le validateur, son nettoyage à la suppression viendra avec la fonction
+  unique de suppression d'une activité, étape D2). Évitée stricte : aucun placement flexible concerné ne chevauche une
   plage ; voulue stricte : entièrement dans une plage ; voulue souple : gratuit dans une plage,
   sinon poids + 10 par minute d'écart à la plage la plus proche (entre jours aussi) ; évitée
   souple : poids + 10 par minute de chevauchement. Une condition dont toutes les plages sont
@@ -509,8 +512,9 @@ Règles du modèle :
 - Catégorie, mode (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre et son horaire
   appartient au plan : son placement est une ligne `plan_item` (une au plus par activité),
-  écrite seulement par `ActivityRow.place` (publication, heure demandée par `update_event`,
-  création verrouillée).
+  écrite seulement par `ActivityRow.place` (publication, heure demandée par `update_event` ou
+  création verrouillée : l'activité est alors verrouillée, ses conditions restent sans effet
+  jusqu'à son déverrouillage).
 - Plan publié (`plan_item`) : chaque élément garde son identifiant d'un calcul à l'autre (UID
   du calendrier HA et iCal). Une séance d'étude (`study`) garde l'identifiant de sa ligne, ses
   états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
@@ -3927,7 +3931,8 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   flexible verrouillée prend son heure dans `start`) ; `update_event` perd `preferred_start`,
   et `start` sur une activité flexible la place à cette heure et en fait son heure souhaitée
   (condition voulue de l'activité, source `user`, qui remplace ses précédentes heures
-  souhaitées : comportement de l'ancien `preferred_start_at`). Le repli mort
+  souhaitées : comportement de l'ancien `preferred_start_at` ; remplacé aux retouches de la
+  revue : elle est placée et verrouillée, sans condition écrite). Le repli mort
   `preferred_start_at` de l'heure de verrouillage (`service.build_input`) est retiré : une
   activité verrouillée est toujours placée. Consigne de Lia mise à jour.
 - Home Assistant : `to_confirm` (résumé, capteur « entraînements à confirmer ») n'a plus de
@@ -4005,6 +4010,49 @@ Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défa
   `fenetres-larges` s0 (0, 0 et 0 minute non planifiée en trois rejeux, contre 30, 90 et 60
   sans elles). Compromis gardé : placer le travail prime ; retirer `_Builder.hinters` (une
   trentaine de lignes) rendrait ce temps au prix de ces placements.
+
+### Refonte U, étape D1 : retouches de la revue (03/12/2026)
+
+- La lumière du jour ne dépend plus de la durée : une série dont on change la durée ne réécrit
+  plus les conditions `daylight` modifiées à la main (`DAYLIGHT_FIELDS` sans
+  `duration_minutes`). Plus de garde « jour polaire » (`astral` sous nos latitudes) ni
+  d'arrondi du lever à la minute supérieure (la grille de 15 min suffit), dans
+  `domain.ops.daylight` comme dans la migration 0025.
+- Migration 0025 (integ non déployée, modifiée) : les temps en plus et les heures d'activité
+  temporaires des jours passés (avant la date courante, fuseau `TEMPO_TIMEZONE`) sont ignorés
+  à la montée comme l'ancien code les ignorait ; la nuit n'est plus découpée en périodes par
+  des données passées et un temps en plus passé ne revient pas à la descente.
+- `update_event start` sur une activité flexible (décision de l'utilisateur du 03/12 : « quand
+  on fixe, dans tous les cas les conditions ne sont pas appliquées, même si elles sont là ») :
+  la place à cette heure et la verrouille (le chemin de `create_event` verrouillé), sans
+  écrire, remplacer ni supprimer de condition ; verrouillée, elle échappe aux conditions
+  (règle existante) et les retrouve à son déverrouillage. Règle du §2, description de l'outil
+  et consigne de Lia mises à jour ; plus aucun appel de `set_conditions` depuis le catalogue.
+  `set_condition` rappelle qu'un remplacement réinitialise les champs non redonnés.
+- Solveur : les conditions souples sont converties une fois (celles de l'étude à la
+  construction, celles d'une activité une fois pour ses débuts candidats) au lieu d'un cache
+  par `id()` ; `_Builder._condition` est scindée en `_wanted` et `_avoided` (forme commune
+  `_Form`) ; le coût d'un début de repli d'une activité sans candidat vaut 0 (elle est
+  absente). Glouton d'étude : sous deux conditions voulues disjointes (« plutôt mardi »,
+  « plutôt jeudi »), aucun temps n'est gratuit et il ne posait aucune séance (test rouge) ;
+  il se replie alors sur le temps d'étude (`_cheap() or study_free`).
+- `ai.apply` : plus de paramètre `suggested_day` (toujours vrai) ni de garde morte après
+  l'insertion.
+- Limite connue : un entraînement dehors créé sans lieu ni résidence n'a pas de condition de
+  lumière, et rien ne la pose quand la résidence est déclarée (jusqu'à la prochaine écriture
+  de cet entraînement).
+- Tests : `{after}` vers une activité supprimée (ignorée, plan valide), heure demandée qui
+  verrouille sans toucher aux conditions (souhait et condition de trajet gardés, plan valide ;
+  `test_lock_and_unlock_activity` adapté), glouton sous deux conditions voulues disjointes ; attentes de
+  0025 relatives à la date courante. Suite backend : 1047 réussis, 28 ignorés.
+- Banc réduit de contrôle (30 s, graines 0-2, 27 calculs, contre T1) : 0 invalide, 0 sans
+  solution, 0 activité non placée ; minutes d'étude non planifiées 120 contre 75
+  (`fenetres-larges` s2 120 contre 45, `lieux` s5-k8 0 contre 30) ; temps moyen du
+  planificateur 23,3 s contre 22,0 s, optimum prouvé 12 fois contre 13. Le repli du glouton
+  ne joue pas sur ce banc (une seule condition voulue d'étude : `_cheap` n'est pas vide) et le
+  modèle construit est le même ; `fenetres-larges` s2 rejoué trois fois donne 45, 90 et 0 min
+  non planifiées avec T1, 0, 0 et 0 avec les retouches, dont un rejeu qui laisse une activité
+  non placée (solution non prouvée à 30 s) : variabilité de cette famille, la plus grande.
 
 ### Refonte U, étape T1 : conditions de trajet (03/12/2026)
 

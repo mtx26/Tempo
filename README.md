@@ -62,7 +62,9 @@ La conversation passe par Gemini : s'il est indisponible, Tempo le dit et ne mod
 Synchronisations, planification, trajets, rappels et contrôle de départ ne dépendent jamais du
 LLM et restent automatiques. Tout ce qui n'est ni fixe, ni commencé, ni verrouillé peut être
 replacé, aujourd'hui compris ; verrouillez un élément (« Verrouille mon entraînement ») pour
-le garder en place, déverrouillez-le pour le libérer. Un conflit avec un élément verrouillé est
+le garder en place, déverrouillez-le pour le libérer. Donner une heure à une activité
+(« Mets la marche jeudi à 15 h ») la fixe à cette heure : elle est verrouillée et ses
+conditions restent sans effet jusqu'à son déverrouillage. Un conflit avec un élément verrouillé est
 notifié, rien ne bouge. Les propositions du coach et des e-mails sont visibles dans le capteur
 « Approbations en attente ».
 
@@ -364,7 +366,8 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    en plus la dépassait) et ses valeurs temporaires, le jour conseillé, l'heure préférée et
    l'ordre du coach par la table des conditions `slot` (ARCHITECTURE.md §5), et crée les
    conditions de lumière du jour des entraînements dehors (fuseau `TEMPO_TIMEZONE`,
-   Europe/Brussels par défaut). La descente rétablit fenêtres, exceptions (sans la
+   Europe/Brussels par défaut ; les temps en plus et heures temporaires des jours passés,
+   déjà ignorés, ne sont pas repris). La descente rétablit fenêtres, exceptions (sans la
    raison d'un temps en plus), jours conseillés, heures préférées, ordre du coach et heures
    d'activité quand la nuit a gardé sa forme simple ; le reste (lumière du jour, nuit réduite
    ou temporaire, autres formes) est perdu. Une demande conversationnelle encore en attente

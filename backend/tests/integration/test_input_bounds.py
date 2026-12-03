@@ -193,7 +193,7 @@ def test_notes_have_one_bound_refused_in_the_conversation_and_cut_when_imported(
     item = ParsedActivity(
         "training", "t" * 400, date(2026, 12, 10), None, 60, None, "n" * (MAX_NOTES_CHARS * 2)
     )
-    values, reason = activity_values(item, TZ, date(2026, 12, 7), set(), suggested_day=False)
+    values, reason = activity_values(item, TZ, date(2026, 12, 7), set())
     assert reason is None and values is not None
     assert (len(values["title"]), len(values["notes"])) == (300, MAX_NOTES_CHARS)
 

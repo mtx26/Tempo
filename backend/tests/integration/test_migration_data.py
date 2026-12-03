@@ -26,7 +26,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -637,20 +637,28 @@ def training_preferences_dropped(engine: Engine, loaded: Snapshot) -> None:
 
 WINDOW_TABLES = {"availability_window", "category_window", "availability_exception"}
 CONDITION_COLUMNS = ("preferred_start_at", "sequence_group", "sequence_index", "preferred_day")
-NIGHT_0025 = [
-    {"to": "2026-10-30", "end": "06:30"},
-    {"to": "2026-10-30", "start": "21:30"},
-    {"from": "2026-11-02", "to": "2026-12-03", "end": "06:30"},
-    {"from": "2026-11-02", "to": "2026-12-03", "start": "21:30"},
-    {"from": "2026-12-04", "to": "2026-12-19", "end": "06:30"},
-    {"from": "2026-12-04", "to": "2026-12-19", "start": "21:00"},
-    {"from": "2026-12-20", "end": "06:30"},
-    {"from": "2026-12-20", "start": "21:30"},
-]
-"""The night of the fixture: outside the activity hours 07:00-21:30, less the training windows
-(06:30-21:00 every day); none on 31/10 and 1/11 (extra study time all day); 08:00-20:30 from
-4/12 to 19/12 (the temporary activity hours, the noon of 20/12 after their end), less the
-training windows."""
+TODAY = datetime.now(TZ).date()
+"""When the migrations run: 0025 ignores the extra time and temporary activity hours of the
+days before."""
+WEEKLY_NIGHT = [{"end": "06:30"}, {"start": "21:30"}]
+"""Outside the fixture's activity hours 07:00-21:30, less its training windows (06:30-21:00
+every day)."""
+
+
+def night_0025() -> list[dict[str, str]]:
+    """The night of the fixture migrated today: ``WEEKLY_NIGHT``, and 08:00-20:30 less the
+    training windows on the days from today of the temporary activity hours (4/12 to 19/12, the
+    noon of 20/12 after their end); its extra study time (31/10, 1/11) is past."""
+    first, last = max(date(2026, 12, 4), TODAY), date(2026, 12, 19)
+    if first > last:
+        return WEEKLY_NIGHT
+    run = {"from": first.isoformat(), "to": last.isoformat()}
+    return [
+        *({**r, "to": (first - timedelta(days=1)).isoformat()} for r in WEEKLY_NIGHT),
+        {**run, "end": "06:30"},
+        {**run, "start": "21:00"},
+        *({**r, "from": "2026-12-20"} for r in WEEKLY_NIGHT),
+    ]
 
 
 def _hm(minutes: int) -> str:
@@ -694,7 +702,7 @@ def window_ranges(loaded: Snapshot, kind: str) -> list[dict[str, Any]]:
     extra = sorted(
         (e["day"], e["start_minute"], str(e["id"]), e["end_minute"])
         for e in loaded["availability_exception"]
-        if e["available"] and e["kind"] in (None, kind)
+        if e["available"] and e["kind"] in (None, kind) and e["day"] >= TODAY
     )
     return [{"days": [w], **_hours(s, e)} for w, s, e in windows] + [
         {"from": d.isoformat(), "to": d.isoformat(), **_hours(s, e)} for d, s, _, e in extra
@@ -717,7 +725,7 @@ def conditions_migrated(engine: Engine, loaded: Snapshot) -> None:
         assert (found["wanted"], found["weight"], found["source"]) == (True, 15_000, "user")
         assert found["ranges"] == window_ranges(loaded, kind) and found["ranges"], kind
     night = general.pop((None, "Nuit"))
-    assert (night["wanted"], night["weight"], night["ranges"]) == (False, None, NIGHT_0025)
+    assert (night["wanted"], night["weight"], night["ranges"]) == (False, None, night_0025())
     unavailable = [e for e in loaded["availability_exception"] if not e["available"]]
     assert {(c["id"], c["note"]) for c in general.values()} == {
         (e["id"], e["reason"]) for e in unavailable
@@ -1397,12 +1405,14 @@ def downgraded_id(condition: uuid.UUID, rank: int) -> uuid.UUID:
 def back_without_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
     """What the downgrade from 0025 gives back: as from 0023, except that
     - the windows come back with ids made from their condition's (``downgraded_id``), and so
-      does the extra time, without its reason (ranges carry no reason);
+      does the extra time to come, without its reason (ranges carry no reason; the past one
+      is dropped at the upgrade);
     - the unavailability, the coach's days, the preferred starts and the coach's order come
       back as they were (the order's group named after the coach's week); the sessions of a
       task lose their ``sequence_index`` (their order is not a condition);
-    - the activity hours do not come back (the night was reduced by the training windows and
-      the temporary hours), nor do the temporary activity hours."""
+    - the activity hours do not come back while temporary hours remain to come (the night
+      is cut into periods), else they come back reduced by the training windows; the
+      temporary activity hours never do."""
     expected = back_without_outage_statuses(loaded, head)
     conditions = {(c["category"], c["note"]): c for c in head["slot"] if c["activity_id"] is None}
     for kind, table in (("study", "availability_window"), ("training", "category_window")):
@@ -1418,7 +1428,7 @@ def back_without_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
         )
     study = conditions[("study", "")]
     extra = sorted(
-        (e for e in loaded["availability_exception"] if e["available"]),
+        (e for e in loaded["availability_exception"] if e["available"] and e["day"] >= TODAY),
         key=lambda e: (e["day"], e["start_minute"], str(e["id"])),
     )
     windows = len(loaded["availability_window"])
@@ -1440,10 +1450,15 @@ def back_without_conditions(loaded: Snapshot, head: Snapshot) -> Snapshot:
     temporary = [
         i for i in setting(loaded, "temporary_preferences")["value"] if i["key"] != "activity_hours"
     ]
+    hours = {"start": "06:30", "end": "21:30"} if night_0025() == WEEKLY_NIGHT else None
     expected["app_setting"] = [
-        {**row, "value": {"value": temporary}} if row["key"] == "temporary_preferences" else row
+        {**row, "value": {"value": temporary}}
+        if row["key"] == "temporary_preferences"
+        else {**row, "value": {"value": hours}}
+        if row["key"] == "activity_hours"
+        else row
         for row in expected["app_setting"]
-        if row["key"] != "activity_hours"
+        if row["key"] != "activity_hours" or hours is not None
     ]
     return expected
 

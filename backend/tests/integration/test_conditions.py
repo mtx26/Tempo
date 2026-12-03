@@ -308,17 +308,38 @@ def test_the_daylight_of_an_outdoor_training_follows_its_writes(session: Session
     assert daylight_of(session, created) == []
 
 
-def test_a_wished_time_keeps_the_conditions_of_the_activity_journeys(session: Session) -> None:
-    """A requested time replaces the activity's wished times (its wanted conditions), never the
-    conditions of its journeys."""
+def test_a_requested_time_locks_the_activity_and_keeps_its_conditions(
+    session: Session,
+) -> None:
+    """``update_event start`` fixes a flexible activity there: placed and locked, its
+    conditions (a wish, the conditions of its journeys) untouched, never applied while it is
+    locked; the plan is valid (decision of 03/12)."""
     seed(session)
     created = outing(session, at(10, 8), at(10, 20))
+    wish = condition(
+        session, wanted=True, activity_id=created, ranges=[{"days": [3], "start": "17:00"}]
+    )
     trip = condition(session, wanted=True, trips=True, activity_id=created, criteria={"line": "7"})
-    ok(session, "update_event", activity_id=created, start=at(10, 14).isoformat())
+    moved = ok(session, "update_event", activity_id=created, start=at(10, 14).isoformat())
+    assert moved["activity"]["locked"] is True
     rows = session.scalars(
         select(ConditionRow).where(ConditionRow.activity_id == uuid.UUID(created))
     ).all()
-    assert {str(r.id) for r in rows if r.trips} == {trip["id"]}
-    assert [r.ranges for r in rows if not r.trips] == [
-        [{"days": [3], "start": "14:00", "end": "15:00"}]
-    ]
+    assert {str(r.id) for r in rows} == {wish["id"], trip["id"]}
+    version = plan(session)
+    assert version.state == "active", version.summary["violations"]
+    assert start_of(session, created) == at(10, 14)
+
+
+def test_an_order_after_a_deleted_activity_is_ignored(session: Session) -> None:
+    """« Never before the end of X » after X was deleted: the planner and the validator ignore
+    it, the plan is valid and the activity placed (its cleaning at the deletion: D2)."""
+    seed(session)
+    gone = outing(session, at(10, 15), at(10, 18), title="Supprimée")
+    kept = outing(session, at(9, 8), at(11, 20), title="Restée")
+    condition(session, wanted=False, strict=True, activity_id=kept, ranges=[{"after": gone}])
+    session.delete(session.get_one(ActivityRow, uuid.UUID(gone)))
+    session.flush()
+    version = plan(session)
+    assert version.state == "active", version.summary["violations"]
+    assert start_of(session, kept) is not None

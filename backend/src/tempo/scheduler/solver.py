@@ -84,6 +84,15 @@ def stability_weight(days_ahead: int) -> int:
     return STABILITY_COST // (max(days_ahead, 0) + 1)
 
 
+type _Form = tuple[
+    cp_model.LinearExpr,
+    int,
+    Callable[[Span | None], tuple[list[tuple[cp_model.IntVar, int]], int]],
+]
+"""The linear form of a soft condition on a study session: what it misses, at most how much,
+and the values of its variables for a session over a span (``_Builder._condition``)."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Soft:
     """A ``SoftCondition`` in minutes of the model: its spans merged, its days (dated)."""
@@ -227,6 +236,7 @@ class _Builder:
         self.clock = _Clock(datetime.combine(self.first_day, time(0), tzinfo=tz), tz)
         self.h_start = self.clock.ceil(problem.horizon.start)
         self.h_end = self.clock.floor(problem.horizon.end)
+        self.study_softs = [self._soft(c) for c in problem.study_conditions]
         self.model = cp_model.CpModel()
         self.penalties: list[cp_model.LinearExprT] = []
         self.blocks: list[_Block] = []
@@ -242,8 +252,6 @@ class _Builder:
         """Factor of the placement weight (``_dominance``)."""
         self.placing: list[cp_model.LinearExprT] = []
         """The placement costs, scaled once all are known."""
-        self.softs: dict[int, _Soft] = {}
-        """The soft conditions in minutes, by the identity of their ``SoftCondition``."""
         self.hinters: dict[int, list[Callable[[Span | None], None]]] = {}
         """By study block: what hints the variables of its soft conditions given its span
         (None: absent), so that a greedy hint is a whole solution (``_condition``)."""
@@ -389,102 +397,104 @@ class _Builder:
         self.placing.append(cost)
 
     def _soft(self, condition: SoftCondition) -> _Soft:
-        found = self.softs.get(id(condition))
-        if found is None:
+        def minutes(intervals: tuple[Interval, ...]) -> list[Span]:
+            return _merge([(self.clock.floor(i.start), self.clock.ceil(i.end)) for i in intervals])
 
-            def minutes(intervals: tuple[Interval, ...]) -> list[Span]:
-                return _merge(
-                    [(self.clock.floor(i.start), self.clock.ceil(i.end)) for i in intervals]
-                )
-
-            days = None if condition.days is None else minutes(condition.days)
-            found = _Soft(condition.weight, condition.wanted, minutes(condition.spans), days)
-            self.softs[id(condition)] = found
-        return found
+        days = None if condition.days is None else minutes(condition.days)
+        return _Soft(condition.weight, condition.wanted, minutes(condition.spans), days)
 
     def _condition(self, soft: _Soft, block: _Block, tag: str) -> None:
         """A soft condition on a study session of variable start and length, the linear form
-        of ``condition_cost``. Wanted: the session picks one candidate span (those of its day,
-        the last before and the first after it), ``early`` and ``late`` cover what it sticks
-        out of it. Avoided: its overlap with each span of the day (exact, by a minimum). Either
-        way ``missed`` is that, and ``outside`` pays the weight as soon as it is not zero."""
+        of ``condition_cost`` (``_wanted``, ``_avoided``): what the session misses of it
+        (``missed``, at most ``most``), and ``outside`` that pays the weight as soon as it is
+        not zero."""
         d0, d1 = self.days[block.day]
         if soft.days is not None and not any(a < d1 and d0 < b for a, b in soft.days):
             return
-        model, present = self.model, block.present
-        if soft.wanted:
-            near = (
-                [s for s in soft.spans if s[1] <= d0][-1:]
-                + [s for s in soft.spans if s[0] < d1 and s[1] > d0]
-                + [s for s in soft.spans if s[0] >= d1][:1]
-            )
-            # The most a session of the day sticks out of its nearest span.
-            most = min((max(0, a - d0) + max(0, d1 - b) for a, b in near), default=0)
-            if most == 0:
-                return
-            early = model.new_int_var(0, most, f"early_{tag}")
-            late = model.new_int_var(0, most, f"late_{tag}")
-            picks = [present] if len(near) == 1 else []
-            if len(near) > 1:
-                picks = [model.new_bool_var(f"pick_{tag}_{k}") for k in range(len(near))]
-                model.add(sum(picks) == present)
-            for pick, (a, b) in zip(picks, near, strict=True):
-                model.add(early >= a - block.start).only_enforce_if(pick)
-                model.add(late >= block.end - b).only_enforce_if(pick)
-            missed = early + late
-
-            def hint(span: Span | None) -> tuple[list[tuple[cp_model.IntVar, int]], int]:
-                """The values of its variables for a session over ``span``, and what it misses."""
-                if span is None:
-                    return [(early, 0), (late, 0)] + [(p, 0) for p in picks if p is not present], 0
-                s, e = span
-                gaps = [(max(0, a - s), max(0, e - b)) for a, b in near]
-                best = min(range(len(near)), key=lambda k: sum(gaps[k]))
-                chosen = [(p, int(k == best)) for k, p in enumerate(picks) if p is not present]
-                return [(early, gaps[best][0]), (late, gaps[best][1]), *chosen], sum(gaps[best])
-
-        else:
-            here = [(max(a, d0), min(b, d1)) for a, b in soft.spans if a < d1 and b > d0]
-            most = min(sum(b - a for a, b in here), self.prefs.max_block_minutes)
-            if most == 0:
-                return
-            overlaps: list[tuple[cp_model.IntVar, cp_model.IntVar, int, int]] = []
-            for k, (a, b) in enumerate(here):
-                inside = model.new_int_var(d0 - d1, b - a, f"in_{tag}_{k}")
-                start, end = block.start, block.end
-                model.add_min_equality(inside, [end - start, end - a, b - start, b - a])
-                overlap = model.new_int_var(0, b - a, f"over_{tag}_{k}")
-                model.add(overlap >= inside).only_enforce_if(present)
-                overlaps.append((inside, overlap, a, b))
-            missed = cp_model.LinearExpr.sum([overlap for _, overlap, _, _ in overlaps])
-
-            def hint(span: Span | None) -> tuple[list[tuple[cp_model.IntVar, int]], int]:
-                """The values of its variables for a session over ``span``, and what it misses."""
-                if span is None:
-                    return [(overlap, 0) for _, overlap, _, _ in overlaps], 0
-                s, e = span
-                inside = [min(e - s, e - a, b - s, b - a) for _, _, a, b in overlaps]
-                values = [(var, v) for (var, _, _, _), v in zip(overlaps, inside, strict=True)]
-                values += [
-                    (overlap, max(0, v))
-                    for (_, overlap, _, _), v in zip(overlaps, inside, strict=True)
-                ]
-                return values, sum(max(0, v) for v in inside)
-
-        outside = model.new_bool_var(f"miss_{tag}")
-        model.add(missed <= most * outside)
+        form = (self._wanted if soft.wanted else self._avoided)(soft, block, tag, d0, d1)
+        if form is None:
+            return
+        missed, most, hint = form
+        outside = self.model.new_bool_var(f"miss_{tag}")
+        self.model.add(missed <= most * outside)
 
         def hints(span: Span | None) -> None:
             values, missing = hint(span)
             for var, value in values:
-                model.add_hint(var, value)
-            model.add_hint(outside, int(missing > 0))
+                self.model.add_hint(var, value)
+            self.model.add_hint(outside, int(missing > 0))
 
         self.hinters.setdefault(id(block), []).append(hints)
         self._prefer(
             soft.weight * outside + CONDITION_PER_MINUTE * missed,
             soft.weight + CONDITION_PER_MINUTE * most,
         )
+
+    def _wanted(self, soft: _Soft, block: _Block, tag: str, d0: int, d1: int) -> _Form | None:
+        """The session picks one candidate span (those of its day, the last before and the
+        first after it); ``early`` and ``late`` cover what it sticks out of it."""
+        model, present = self.model, block.present
+        near = (
+            [s for s in soft.spans if s[1] <= d0][-1:]
+            + [s for s in soft.spans if s[0] < d1 and s[1] > d0]
+            + [s for s in soft.spans if s[0] >= d1][:1]
+        )
+        # The most a session of the day sticks out of its nearest span.
+        most = min((max(0, a - d0) + max(0, d1 - b) for a, b in near), default=0)
+        if most == 0:
+            return None
+        early = model.new_int_var(0, most, f"early_{tag}")
+        late = model.new_int_var(0, most, f"late_{tag}")
+        picks = [present] if len(near) == 1 else []
+        if len(near) > 1:
+            picks = [model.new_bool_var(f"pick_{tag}_{k}") for k in range(len(near))]
+            model.add(sum(picks) == present)
+        for pick, (a, b) in zip(picks, near, strict=True):
+            model.add(early >= a - block.start).only_enforce_if(pick)
+            model.add(late >= block.end - b).only_enforce_if(pick)
+
+        def hint(span: Span | None) -> tuple[list[tuple[cp_model.IntVar, int]], int]:
+            """The values of its variables for a session over ``span``, and what it misses."""
+            if span is None:
+                return [(early, 0), (late, 0)] + [(p, 0) for p in picks if p is not present], 0
+            s, e = span
+            gaps = [(max(0, a - s), max(0, e - b)) for a, b in near]
+            best = min(range(len(near)), key=lambda k: sum(gaps[k]))
+            chosen = [(p, int(k == best)) for k, p in enumerate(picks) if p is not present]
+            return [(early, gaps[best][0]), (late, gaps[best][1]), *chosen], sum(gaps[best])
+
+        return early + late, most, hint
+
+    def _avoided(self, soft: _Soft, block: _Block, tag: str, d0: int, d1: int) -> _Form | None:
+        """Its overlap with each span of the day (exact, by a minimum)."""
+        model = self.model
+        here = [(max(a, d0), min(b, d1)) for a, b in soft.spans if a < d1 and b > d0]
+        most = min(sum(b - a for a, b in here), self.prefs.max_block_minutes)
+        if most == 0:
+            return None
+        overlaps: list[tuple[cp_model.IntVar, cp_model.IntVar, int, int]] = []
+        for k, (a, b) in enumerate(here):
+            inside = model.new_int_var(d0 - d1, b - a, f"in_{tag}_{k}")
+            start, end = block.start, block.end
+            model.add_min_equality(inside, [end - start, end - a, b - start, b - a])
+            overlap = model.new_int_var(0, b - a, f"over_{tag}_{k}")
+            model.add(overlap >= inside).only_enforce_if(block.present)
+            overlaps.append((inside, overlap, a, b))
+
+        def hint(span: Span | None) -> tuple[list[tuple[cp_model.IntVar, int]], int]:
+            """The values of its variables for a session over ``span``, and what it misses."""
+            if span is None:
+                return [(overlap, 0) for _, overlap, _, _ in overlaps], 0
+            s, e = span
+            inside = [min(e - s, e - a, b - s, b - a) for _, _, a, b in overlaps]
+            values = [(var, v) for (var, _, _, _), v in zip(overlaps, inside, strict=True)]
+            values += [
+                (overlap, max(0, v)) for (_, overlap, _, _), v in zip(overlaps, inside, strict=True)
+            ]
+            return values, sum(max(0, v) for v in inside)
+
+        missed = cp_model.LinearExpr.sum([overlap for _, overlap, _, _ in overlaps])
+        return missed, most, hint
 
     def _add_demand(self, demand: StudyDemand) -> None:
         prefs, g, model = self.prefs, self.prefs.granularity_minutes, self.model
@@ -584,8 +594,8 @@ class _Builder:
                 model.add_implication(present, family[-1].present)
                 model.add(start >= family[-1].end).only_enforce_if(present)
             block = _Block(demand, day, present, start, end, effective, slot, size)
-            for c, condition in enumerate(self.p.study_conditions):
-                self._condition(self._soft(condition), block, f"{tag}_{c}")
+            for c, soft in enumerate(self.study_softs):
+                self._condition(soft, block, f"{tag}_{c}")
             family.append(block)
             self.blocks.append(block)
         return family
@@ -605,9 +615,11 @@ class _Builder:
                 )
 
     # -- activities ---------------------------------------------------------------------------
-    def _slot_cost(self, item: FlexibleActivity, start: int, duration: int) -> int:
+    def _slot_cost(
+        self, item: FlexibleActivity, softs: list[_Soft], start: int, duration: int
+    ) -> int:
         tz = self.p.timezone
-        cost = sum(condition_cost(self._soft(c), start, start + duration) for c in item.conditions)
+        cost = sum(condition_cost(soft, start, start + duration) for soft in softs)
         if item.previous_start is not None:
             previous = self.clock.floor(item.previous_start)
             if start != previous:
@@ -642,7 +654,8 @@ class _Builder:
             if any(b < start + duration and start < e for b, e in busy):
                 continue
             starts.append(start)
-        found = (duration, starts, [self._slot_cost(item, s, duration) for s in starts])
+        softs = [self._soft(c) for c in item.conditions]
+        found = (duration, starts, [self._slot_cost(item, softs, s, duration) for s in starts])
         self.candidates[index] = found
         return found
 
@@ -673,8 +686,7 @@ class _Builder:
         self._place(duration * (1 - present), duration, item.due)
         if not starts:
             model.add(present == 0)
-            starts = [max(low, 0) // g * g]
-            costs = [self._slot_cost(item, starts[0], duration)]
+            starts, costs = [max(low, 0) // g * g], [0]  # absent: no cost
         position = model.new_int_var(0, len(starts) - 1, f"a_pos_{index}")
         start_var = model.new_int_var(min(starts), max(starts), f"a_start_{index}")
         model.add_element(position, starts, start_var)
@@ -1251,8 +1263,7 @@ class _Builder:
         it concerns, outside every avoided one): where the greedy places new sessions."""
         free = self.study_free
         everything = [(-(10**9), 10**9)]
-        for condition in self.p.study_conditions:
-            soft = self._soft(condition)
+        for soft in self.study_softs:
             if soft.wanted:
                 others = [] if soft.days is None else _subtract(everything, soft.days)
                 outside = _subtract(everything, _merge(soft.spans + others))
@@ -1263,9 +1274,10 @@ class _Builder:
 
     def _warm_study(self) -> None:
         """Greedy hints: day by day, most urgent tasks first, regular daily shares; new
-        sessions where no soft condition costs (``_cheap``)."""
+        sessions where no soft condition costs (``_cheap``), else (no such time: disjoint
+        wanted conditions) in the study time."""
         prefs, g = self.prefs, self.prefs.granularity_minutes
-        cheap = self._cheap()
+        cheap = self._cheap() or self.study_free
         remaining = dict(self.to_plan)
         placed: list[Span] = []
         families: dict[tuple[str, int], list[_Block]] = {}

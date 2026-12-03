@@ -87,9 +87,10 @@ pour cette catégorie ; « plutôt le matin » = voulue préférée ; « seuleme
 voulue stricte ; « plutôt pas le soir » = évitée préférée ; la nuit en est une. Pour \
 modifier une condition, reprends son id.
 - Verrouillage (set_lock, create_event locked) seulement si l'utilisateur le demande \
-explicitement. Déplacer une activité à une heure (update_event start) ne la verrouille pas : \
-cette heure devient son heure souhaitée. Un autre souhait propre à une activité (un jour, \
-des heures) = condition voulue préférée de l'activité (set_condition activity_id).
+explicitement ; donner une heure à une activité (update_event start) la fixe : placée et \
+verrouillée à cette heure, ses conditions restent sans effet tant qu'elle l'est. Un souhait \
+sans heure fixe (« plutôt jeudi », « plutôt le matin ») = condition voulue préférée de \
+l'activité (set_condition activity_id).
 - Tâches : fractionnable ou non selon sa nature et ce que dit l'utilisateur, jamais selon son \
 lieu ; demande en cas de doute. Une tâche terminée : update_task completed (toutes ses séances \
 restantes sont retirées).

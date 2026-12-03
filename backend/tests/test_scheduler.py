@@ -547,3 +547,20 @@ def test_two_week_realistic_plan_is_complete_in_time() -> None:
     result = run(p, seconds=10)
     assert clock.monotonic() - began < 15
     assert result.status is PlanStatus.COMPLETE, (result.unplanned_minutes, result.unplaced)
+
+
+def test_the_greedy_places_study_under_two_disjoint_wanted_conditions() -> None:
+    """« Plutôt mardi » and « plutôt jeudi », two conditions: no time is free of every cost,
+    yet the greedy hints still place the work (D1 review, M5)."""
+    tuesday = SoftCondition(PREFERRED_WEIGHT, True, (Interval(at(8, 8), at(8, 20)),))
+    thursday = SoftCondition(PREFERRED_WEIGHT, True, (Interval(at(10, 8), at(10, 20)),))
+    p = problem(
+        demands=[StudyDemand("s", "maths", 180, at(11, 23))],
+        study_conditions=[tuesday, thursday],
+    )
+    builder = _Builder(p)
+    builder.build()
+    builder.warm_start()
+    proto = builder.model.proto.solution_hint
+    hinted = dict(zip(proto.vars, proto.values, strict=True))
+    assert sum(hinted.get(b.present.index, 0) for b in builder.blocks) == 2  # 2 x 90 min

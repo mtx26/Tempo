@@ -92,7 +92,6 @@ from tempo.domain.ops import (
     record_work,
     remaining_minutes,
     renew_period,
-    set_conditions,
     sync_task_session,
     update_series,
 )
@@ -949,9 +948,8 @@ class EventUpdateIn(Strict):
     title: str | None = Field(default=None, max_length=column_length(ActivityRow.title))
     start: datetime | None = Field(
         default=None,
-        description="Fixed: new start. Flexible: the time the user asks for, planned there and "
-        "wished there (its wanted condition, replacing its earlier wished times; NOT locked: "
-        "set_lock only on explicit request)",
+        description="Fixed: new start. Flexible: the time the user asks for, placed and locked "
+        "there (its conditions stay, not applied while locked)",
     )
     duration_minutes: int | None = Field(default=None, gt=0)
     window_start: datetime | None = None
@@ -1025,13 +1023,12 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         if row.scheduling == "fixed":
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
         else:
-            # A requested time: planned there and wished there (its own wanted condition,
-            # replacing its earlier ones), never implicitly locked.
+            # A requested time fixes it there: placed and locked (as ``create_event`` locked);
+            # its conditions stay, never applied to a locked activity, again once unlocked.
             if not (row.earliest_start_at <= begin and begin + duration <= row.latest_end_at):
                 raise OpError("heure hors de la fenêtre de l'activité : élargissez la fenêtre")
             row.place(begin)
-            wished = Range.at(begin.astimezone(ctx.tz), row.duration_minutes or 0)
-            set_conditions(ctx.session, row.id, "user", True, [(PREFERRED_WEIGHT, [wished])])
+            row.locked = True
         changed.append("start")
     if "duration_minutes" in changed and row.scheduling == "fixed":
         row.latest_end_at = row.earliest_start_at + duration
@@ -1078,7 +1075,9 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
     "Modify or move an activity (personal event, training, task session). For a recurring "
     "event choose scope occurrence / following / series. Moving a training changes only its "
     "day/time, never its prescribed content. Races are fixed. A cancelled activity is restored "
-    "(restore) rather than recreated, so its content is kept.",
+    "(restore) rather than recreated, so its content is kept. A time (start) given to a "
+    "flexible activity places and locks it there (its conditions stay, not applied while it is "
+    "locked; set_lock frees it).",
     EventUpdateIn,
     mutates=True,
     replan=True,
@@ -1955,7 +1954,8 @@ def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
     "fixed times, locked items or journeys. With trips, a condition of the journeys (transport "
     "preference): every journey or those of one activity, criteria (line, mode, stop, via, "
     "transfers, boarding time, leave after, arrive by, from/to place), ranges = when it "
-    "applies. Read get_rules first.",
+    "applies. Read get_rules first. Give every field back (weight, note...): a replacement "
+    "resets the missing ones.",
     ConditionIn,
     mutates=True,
     replan=True,
