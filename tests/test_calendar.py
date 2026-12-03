@@ -109,6 +109,16 @@ def test_item_mapping_helpers() -> None:
     assert event.uid == "travel-1"
 
 
+def test_every_item_with_a_state_shows_it() -> None:
+    """A task, a training or a class shows its state, not only the study."""
+    task = describe_item({"type": "task", "state": "partial", "fixed": False})
+    assert "Type : Tâche" in task
+    assert "État : fait en partie" in task
+    assert "État : manqué" in describe_item({"type": "training", "state": "missed"})
+    assert "État : planifié" in describe_item({"type": "class", "state": "active", "fixed": True})
+    assert "État" not in describe_item({"type": "travel", "status": "routed"})
+
+
 def test_expired_forecasts_use_the_same_passenger_information_as_the_backend() -> None:
     details = "Prévisions du planning périmées.\nIC 07:15 Mons (quai 4) → 08:00 Bruxelles"
     item = {
