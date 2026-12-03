@@ -4258,6 +4258,50 @@ qu'une forme de demande.
     pause et d'écart), les autres sont des engagements de la chaîne (comme avant) ;
   - l'étude et les tâches sont les seules à porter la durée totale comme estimation ; une
     durée donnée à une tâche « à confirmer » la rend planifiable.
+- Tests : caractérisations existantes gardées et adaptées (répartition régulière, part
+  d'échéance lointaine sans reliquat plus court qu'une séance, reste plus court ni placé ni
+  signalé, tâche située découpée, objectif hebdomadaire désormais en occurrences, journal de
+  travail et corrections, verrou de séance, départage) ; ajoutés : activité découpée située
+  qui suit les règles de séance (`test_engine`), suppression d'une activité qui retire les
+  `{after}` (`test_domain_rules`), échéance passée = échéance manquée, migration 0027
+  synthétique montée et descente (tâches avec et sans échéance, découpable ou non, archivée,
+  objectif récurrent avec travail de deux semaines, tâche située aux séances placées dont une
+  verrouillée, trajet ancré, rappel et condition sur une activité-séance, séances d'étude,
+  journal), aller-retour de la fixture 0012 (vérification 0027, lectures de tête,
+  `back_one_activity`). Suite backend : 1058 réussis, 28 ignorés (contrat HA compris, correction ci-dessous comprise) ;
+  intégration HA : 69 réussis.
+- Mesures `metrics` (`D2-avant` 0ec92f2, `D2-apres` 1c19c8e, retouches de T1 comprises) : SLOC
+  18 839 → 19 319, dont 606 pour la migration 0027 (hors migrations 16 260 → 16 134, −126 :
+  service −109, domaine −90, validateur −51, moteur −50, vues −2, modèle de base −2 ;
+  catalogue +92, solveur +35, modèle du planificateur +27, planificateur +9) ; fonctions 803 →
+  819 ; CC moyenne 5,78 → 5,82, maximale 52 inchangée (`build_input`) ; au-delà de 20 : 40 → 41
+  (montée 35 et descente 40 de 0027 en plus ; `_study_demands`, `validate_schedule`,
+  `_apply_event_changes` en moins) ; complexité cognitive 4 077 → 4 184 (+107, dont 99 pour
+  0027) ; contrats d'import inchangés (6 tenus). L'estimation de la conception (−500 lignes)
+  n'est pas atteinte : la création du travail dans `create_event` (échéance, découpage,
+  objectif récurrent), les règles de séance des séances situées et le partage des trous
+  ajoutent ce que retirent le service et le domaine.
+- Correction après le premier passage complet : une demande découpée sans aucun intervalle
+  permis (conditions strictes qui ne laissent rien, `allowed=()`) était traitée comme sans
+  restriction (`allowed or fenêtre`) ; elle n'est plus placée, comme la disponibilité d'étude
+  vide d'avant D2 (`_Builder._allowed`, `_capacity`, `_deadline_capacity`, test
+  `test_no_study_where_the_strict_conditions_leave_no_time`).
+- Banc complet (1c19c8e, budgets 30 et 20 s, 1 passage, `~/tempo-bench/out/D2.*`) : 2 698 s
+  contre 3 105 s pour R3 (qui avait en plus la famille `panne`, retirée en R4) ; 0 invalide ;
+  sans solution 6 → 0 (30 s) et 8 → 3 (20 s), toutes dans `fenetres-larges` ; tout placé
+  48/56 → 49/54 (30 s) et 45/56 → 48/54 (20 s) ; temps CP-SAT moyen des 108 instances
+  communes 24,6 → 21,7 s, maximum 38,5 → 32,1 s. Minutes non planifiées moyennes à 30 s :
+  3 → 15, toutes dans `fenetres-larges`, où D2 publie 10 plans sur 10 contre 4 pour R3 (dont
+  la moyenne ne compte que ses plans publiés) ; ailleurs, `lieux` s5 (R3 : une activité non
+  placée à 30 s, 60 min à 20 s) et `perturbation` s9 à 20 s (R3 : 330 min) sont entièrement
+  placés. Contre les bancs réduits R5, D1b et T1 (27 instances communes, 30 s) : temps
+  CP-SAT moyen 20,8 / 22,1 / 21,8 → 22,0 s, les instances arrêtées par la borne variant dans
+  les deux sens (`acces` s0 7,5 → 16,8 s, `transferts-souples` s0 26,7 → 14,2 s) ;
+  `fenetres-larges` s0 90 min et s2 165 min (T1 : 0 et 45). Rejeux 3 × 3 de cette famille
+  (graines 0 à 2, `D2base-fl` à ac47cc2, `D2-fl` après la correction ci-dessus) : 48 min en
+  moyenne des deux côtés, tout placé 5/9 avant et 6/9 après (s0 90/0/0 contre 0/90/0, s2
+  120/105/120 contre 165/0/180) : variation connue de la famille (solution réalisable à 30 s),
+  pas un écart de D2.
 
 ## 13. Décisions techniques conservées
 

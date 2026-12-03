@@ -912,7 +912,9 @@ def _capacity(problem: PlanningProblem, outcome: PlanningOutcome) -> None:
     placed, what the plan uses of it, and its weekly average."""
     start, end = problem.horizon.start, problem.horizon.end
     families = _families(problem)
-    allowed = [w for d in families for w in (d.allowed or ())] or [problem.horizon]
+    whole = (problem.horizon,)
+    allowed = [w for d in families for w in (whole if d.allowed is None else d.allowed)]
+    allowed = allowed if families else list(whole)
     mine = {d.id for d in families}
     sessions = [] if outcome.result is None else outcome.result.sessions
     taken = (
@@ -959,7 +961,7 @@ def _deadline_capacity(
         demand = by_id.get(activity_id)
         if demand is None or demand.end is None:
             continue
-        allowed = list(demand.allowed or (problem.horizon,))
+        allowed = [problem.horizon] if demand.allowed is None else list(demand.allowed)
         since = max(problem.horizon.start, demand.start, key=utc)
         until = min(problem.horizon.end, demand.end, key=utc)
         fixed_minutes = sum(

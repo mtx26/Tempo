@@ -503,7 +503,11 @@ class _Builder:
         """Where its sessions may lie (its allowed intervals, else its window, in the horizon),
         busy time excluded; the gaps of a day between two allowed intervals get their own
         no-overlap with its sessions, shared by the demands with the same gaps."""
-        windows = demand.allowed or (Interval(demand.start, demand.end or self.p.horizon.end),)
+        windows = (
+            (Interval(demand.start, demand.end or self.p.horizon.end),)
+            if demand.allowed is None
+            else demand.allowed
+        )
         allowed = _merge(
             [
                 (

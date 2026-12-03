@@ -214,6 +214,15 @@ def test_blocks_stay_in_availability_and_outside_busy_time() -> None:
     assert result.deadline_misses == ["a"]
 
 
+def test_no_study_where_the_strict_conditions_leave_no_time() -> None:
+    """No allowed interval left (``allowed=()``) is not the whole window: nothing is placed,
+    the work is left unplanned (as the empty study availability before D2)."""
+    p = problem(availability=(), demands=[study("a", "a", 120, at(9, 23))])
+    result = run(p)
+    assert result.sessions == []
+    assert result.unplanned_minutes == {"a": 120}
+
+
 def test_no_work_after_a_deadline() -> None:
     """C30: the feasible part is planned, never anything after the deadline."""
     p = problem(demands=[study("a", "a", 30 * 60, at(8, 23, 59))])
