@@ -139,7 +139,6 @@ TASKS: list[dict[str, Any]] = [
         "done_minutes": 90,
         "remaining_minutes": 510,
         "target_date": "2026-12-05",
-        "hard_deadline": False,
         "archived": False,
     },
     {
@@ -149,7 +148,6 @@ TASKS: list[dict[str, Any]] = [
         "done_minutes": 0,
         "remaining_minutes": 120,
         "target_date": "2026-12-10",
-        "hard_deadline": True,
         "archived": False,
     },
     {
@@ -159,7 +157,6 @@ TASKS: list[dict[str, Any]] = [
         "done_minutes": 60,
         "remaining_minutes": 0,
         "target_date": "2026-11-01",
-        "hard_deadline": False,
         "archived": True,
     },
 ]

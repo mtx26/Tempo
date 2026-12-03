@@ -14,7 +14,7 @@ ENTITY = "todo.tempo_tasks"
 
 
 async def test_items(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
-    """Only non-archived tasks are listed, with soft/hard and remaining minutes."""
+    """Only non-archived tasks are listed, with their deadline and remaining minutes."""
     state = hass.states.get(ENTITY)
     assert state is not None
     assert state.state == "2"
@@ -32,8 +32,7 @@ async def test_items(hass: HomeAssistant, init_integration: MockConfigEntry) -> 
     assert [i["summary"] for i in items] == ["Analyse", "Physique"]
     assert items[0]["due"] == "2026-12-05"
     assert "Reste 510 min" in items[0]["description"]
-    assert "souple" in items[0]["description"]
-    assert "stricte" in items[1]["description"]
+    assert "avec échéance" in items[0]["description"]
 
 
 @pytest.mark.parametrize(

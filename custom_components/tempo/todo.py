@@ -31,20 +31,14 @@ async def async_setup_entry(
 
 
 def task_description(task: dict[str, Any]) -> str:
-    """Describe the remaining work and the kind of target of a task."""
+    """Describe the remaining work of a task and whether it has a deadline."""
     effort = task.get("estimated_minutes")
     if effort is None:
         return "Durée inconnue : précisez-la à Tempo pour qu'elle soit planifiée"
-    kind = (
-        "échéance stricte"
-        if task.get("hard_deadline")
-        else "date cible souple"
-        if task.get("target_date")
-        else "sans échéance"
-    )
+    deadline = "avec échéance" if task.get("target_date") else "sans échéance"
     return (
         f"Reste {task.get('remaining_minutes', 0)} min sur {effort} min "
-        f"({task.get('done_minutes', 0)} min faites) — {kind}"
+        f"({task.get('done_minutes', 0)} min faites) — {deadline}"
     )
 
 
