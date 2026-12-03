@@ -4367,6 +4367,32 @@ Comportement observable inchangé (calendrier, alertes, tolérance, présence, t
     ne s'y applique jamais (heure fixe) ; une condition de trajet s'applique à ses trajets ;
   - la valeur par défaut de `late_allowed` d'un cours vient de son titre
     (`db.models._default_late_allowed`), seule façon d'écrire NULL par l'ORM.
+- Tests : caractérisation écrite avant le changement et passée sur l'ancien code
+  (`test_class_characterization` : synchronisation — ajout, inchangé, déplacé en place,
+  retiré, rétabli avec son identité, annulé dans le flux —, présence déclarée et heure de
+  changement de résidence, question « examen » une fois et réponse valable pour la série,
+  occurrence ajoutée ensuite comprise, rappel qui suit son cours, trajet vers un cours,
+  libellés « le cours » / « l'examen » des conflits, exceptions de série gardées à
+  l'expansion) ; les tests existants lisent les cours comme activités (`add_class`,
+  `class_rows` de `tests/integration/conftest.py`) ; migration 0028 : aller-retour de la
+  fixture 0012 (vérification `classes_migrated`, lectures de tête par `activity:<id>`,
+  `back_classes`) et test synthétique (UID de 501 caractères avec RECURRENCE-ID, cours disparu,
+  présence, réponse « examen », titre douteux, rappel, trajet, notification et demande en
+  attente sur un cours, exception annulée, déplacée et non matérialisée). Suite backend :
+  1066 réussis, 28 ignorés (contrat HA compris) ; intégration HA inchangée par D3.
+- Mesures `metrics` (`D3-avant` ace9486, `D3-apres` e0d7903) : SLOC 19 325 → 19 650, dont 455
+  pour la migration 0028 (hors migration −130 : domaine −49, modèle de base −25, magasin −24,
+  vues −14, service −14, worker −10, catalogue −6, modèles du domaine −6, analyseur iCal −3,
+  const −1 ; synchronisation +22) ; fonctions 819 → 835 ; CC moyenne 5,82 → 5,75, maximale
+  52 → 49 (`build_input`) ; au-delà de 20 : 41 → 40 ; complexité cognitive 4 185 → 4 248
+  (migration comprise) ; contrats d'import inchangés (6 tenus).
+- Banc réduit (e0d7903 figé dans un worktree, budget 30 s, graines 0 à 2, 1 passage,
+  `~/tempo-bench/out/D3.*`) contre le banc de revue de D2 (`D2rev`, mêmes paramètres) :
+  27 calculs publiés, 0 invalide, 0 sans solution ; tout placé 26/27 contre 25/27 ; minutes
+  non planifiées moyennes 3,3 contre 7,2 ; temps CP-SAT moyen 19,5 s contre 18,9 s ; durée
+  totale 685 s contre 668 s. Les objectifs diffèrent sur 17 des 27 instances, autant qu'entre
+  deux bancs de D2 (`D2` et `D2rev`, instances communes : 16 sur 27) : la recherche parallèle
+  bornée de CP-SAT, pas un écart de modèle.
 
 ## 13. Décisions techniques conservées
 
