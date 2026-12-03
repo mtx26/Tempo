@@ -14,11 +14,6 @@
       "Edit(**/secrets/**)",
       "Read(**/*.pem)",
       "Read(**/*.key)"
-    ],
-    "ask": [
-      "Bash(git push *)",
-      "Bash(docker service *)",
-      "Bash(docker stack *)"
     ]
   },
   "hooks": {
