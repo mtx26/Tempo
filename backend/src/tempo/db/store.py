@@ -379,7 +379,7 @@ class AttendedClass(NamedTuple):
     location: str | None
     uid: str
     exact: bool
-    """Attendance stated: these times are the user's own (no class tolerance)."""
+    """Attendance stated: these times are the user's own (no lateness tolerated)."""
 
 
 def classes(

@@ -194,34 +194,21 @@ class ClassSlot:
 
 @dataclass(frozen=True, slots=True)
 class Passage:
-    """One way along an arc of the open circuit of located items: the journeys taken one after
-    the other (``spans``: the user travels, nothing else may overlap) and the class tolerance it
-    uses (``early``: leaving the class it starts from before its end, ``late``: arriving at the
-    class it reaches after its start). No span: no journey (same place, or a break in the
-    chain). ``blocks``: the journeys themselves, as published (``spans`` are their times)."""
+    """The way along an arc of the open circuit of located items: the journeys taken one after
+    the other (``spans``: the user travels, nothing else may overlap). No span: no journey (same
+    place, or a break in the chain). ``blocks``: the journeys themselves, as published
+    (``spans`` are their times)."""
 
     spans: tuple[Interval, ...] = ()
-    early: timedelta = timedelta(0)
-    late: timedelta = timedelta(0)
     blocks: tuple[TravelBlock, ...] = ()
 
     @classmethod
-    def of(
-        cls,
-        blocks: Sequence[TravelBlock],
-        early: timedelta = timedelta(0),
-        late: timedelta = timedelta(0),
-    ) -> "Passage":
+    def of(cls, blocks: Sequence[TravelBlock]) -> "Passage":
         spans = tuple(Interval(b.start, b.end) for b in blocks if utc(b.end) > utc(b.start))
-        return cls(spans, early, late, tuple(blocks))
+        return cls(spans, tuple(blocks))
 
     def __add__(self, other: "Passage") -> "Passage":
-        return Passage(
-            self.spans + other.spans,
-            self.early + other.early,
-            self.late + other.late,
-            self.blocks + other.blocks,
-        )
+        return Passage(self.spans + other.spans, self.blocks + other.blocks)
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,8 +247,8 @@ class TravelNetwork(Protocol):
 
     @property
     def avoid(self) -> Sequence[Interval]:
-        """Constant time the journeys of an inserted activity never overlap (commitments as
-        attended, uncertain periods); locked blocks are added by the planner. Journeys between
+        """Constant time the journeys of an inserted activity never overlap (commitments,
+        uncertain periods); locked blocks are added by the planner. Journeys between
         fixed nodes do not avoid them (a mandatory journey is kept)."""
         ...
 
@@ -269,18 +256,18 @@ class TravelNetwork(Protocol):
         """Whether the activity (index in ``PlanningProblem.activities``) has journeys."""
         ...
 
-    def fixed(self, gap: int) -> Sequence[Passage]:
-        """The ways along gap ``gap`` when nothing is inserted (at least one)."""
+    def fixed(self, gap: int) -> Passage:
+        """The way along gap ``gap`` when nothing is inserted."""
         ...
 
-    def arrive(self, gap: int, activity: int, start: datetime) -> Sequence[Passage]:
-        """The ways from fixed node ``gap`` to the activity starting at ``start``, first of its
-        gap; empty: impossible."""
+    def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
+        """From fixed node ``gap`` to the activity starting at ``start``, first of its gap;
+        None: impossible."""
         ...
 
-    def leave(self, activity: int, start: datetime, gap: int) -> Sequence[Passage]:
-        """The ways from the activity starting at ``start`` to the next fixed node of gap
-        ``gap`` (or to the end), last of its gap; empty: impossible."""
+    def leave(self, activity: int, start: datetime, gap: int) -> Passage | None:
+        """From the activity starting at ``start`` to the next fixed node of gap ``gap`` (or to
+        the end), last of its gap; None: impossible."""
         ...
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
@@ -327,9 +314,9 @@ class PlanningProblem:
     classes: list[ClassSlot] = field(default_factory=list)
     sun: Callable[[date], tuple[datetime, datetime]] | None = None
     travel: TravelNetwork | None = None
-    """The journeys inside the model (``TravelNetwork``). Then placing dominates the
-    preferences by construction and a class tolerance is used only when it lets something be
-    placed. None: no journey in the model."""
+    """The journeys inside the model (``TravelNetwork``), always on time (start less the
+    arrival margin). Then placing dominates the preferences by construction. None: no journey
+    in the model."""
 
     def __post_init__(self) -> None:
         ids = [d.task_id for d in self.demands]

@@ -581,6 +581,19 @@ def priority_dropped(engine: Engine, loaded: Snapshot) -> None:
     preferred_length_dropped(engine, without_priority(loaded))
 
 
+def with_late_allowed(loaded: Snapshot) -> Snapshot:
+    """The loaded state where every activity has « retard toléré »: no for the races, yes
+    otherwise."""
+    activities = [{**a, "late_allowed": a["kind"] != "race"} for a in loaded["activity"]]
+    return {**loaded, "activity": activities}
+
+
+def late_allowed_added(engine: Engine, loaded: Snapshot) -> None:
+    """0022: as 0021 from the loaded state with « retard toléré » (``with_late_allowed``)."""
+    assert {a["kind"] for a in loaded["activity"]} > {"race"}
+    priority_dropped(engine, with_late_allowed(loaded))
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -591,6 +604,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0019": planner_proposals_obsolete,
     "0020": preferred_length_dropped,
     "0021": priority_dropped,
+    "0022": late_allowed_added,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -975,7 +989,12 @@ def priority_reads(engine: Engine, loaded: Snapshot) -> None:
     planner_proposals_reads(engine, without_priority(loaded))
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = priority_reads
+def late_allowed_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0022 every activity has « retard toléré »."""
+    priority_reads(engine, with_late_allowed(loaded))
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = late_allowed_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1688,5 +1707,35 @@ def test_0020_drops_the_preferred_session_length(
         assert stored_value() == migrated
         command.downgrade(config, "0019")
         assert stored_value() == restored
+    finally:
+        engine.dispose()
+
+
+def test_0022_the_downgrade_drops_the_key_from_the_series(scratch_url: str) -> None:
+    """0022: « retard toléré » stored in the series templates and the occurrence overrides
+    leaves them on the downgrade (the former code refuses an unknown template key); every other
+    key stays."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    try:
+        load_fixture(engine)
+        command.upgrade(config, "0022")
+        before = snapshot(engine)
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE recurrence_series SET template = template || CAST(:key AS jsonb)"),
+                {"key": json.dumps({"late_allowed": False})},
+            )
+            conn.execute(
+                text(
+                    "UPDATE recurrence_exception SET overrides = overrides || CAST(:key AS jsonb)"
+                ),
+                {"key": json.dumps({"late_allowed": True})},
+            )
+        command.downgrade(config, "0021")
+        after = snapshot(engine)
+        for table in ("recurrence_series", "recurrence_exception"):
+            assert before[table] and after[table] == before[table], table
     finally:
         engine.dispose()

@@ -294,6 +294,7 @@ TEMPLATE_FIELDS = frozenset(
         "busy",
         "remote",
         "indoor",
+        "late_allowed",
     }
 )
 
@@ -378,6 +379,8 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.remote = bool(template.get("remote", False))
     # Absent from templates stored before this field was part of them: keep the row's value.
     row.indoor = bool(template.get("indoor", row.indoor))
+    if "late_allowed" in template:  # else the row's value, or the default of its kind
+        row.late_allowed = bool(template["late_allowed"])
 
 
 def expand_series(

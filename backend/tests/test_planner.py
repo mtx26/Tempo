@@ -1,8 +1,8 @@
 """The planner with the journeys inside the model (``planning.planner``, refonte E step 6),
 without a database: its travel tables choose as the routing does, profiles spare every request,
 an outage keeps the stored timetable unconfirmed, the journeys published are those the model
-reserved (the class tolerance chosen by the 6:1 rule in the free time), placing dominates every
-preference, and the validator's refusal gets one more resolution."""
+reserved on time (the tolerance chosen by the 6:1 rule at publication only), placing dominates
+every preference, and the validator's refusal gets one more resolution."""
 
 import json
 from dataclasses import replace
@@ -266,9 +266,10 @@ def test_a_journey_searched_in_the_calculation_stays_routed_when_the_next_day_fa
 
 
 def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free() -> None:
-    """Decision D1. Trains at 7:05 and 9:28 (30 min): alone, the 9:28, 8 minutes late, rather
-    than 2 h 25 of waiting (the 6:1 rule of ``travel.class_trip``); with two hours of study due
-    in the morning, the model takes the same train to free them (``late`` reserved)."""
+    """Trains at 7:05 and 9:28 (30 min): alone, the 9:28 is published, 8 minutes late, rather
+    than 2 h 25 of waiting (the 6:1 rule of ``travel.class_trip``). The model always plans on
+    time (refonte U, R3): with two hours of study due in the morning, it reserves the 7:05 and
+    the study is not placed then; the published journey is still the 9:28."""
     lesson = lecture(9, 10, 12)
     sparse = Timetable([at(9, 7, 5), at(9, 9, 28), at(9, 12, 30)])
     tolerance = timedelta(minutes=10)
@@ -287,29 +288,7 @@ def test_the_class_tolerance_avoids_a_long_wait_in_the_time_the_plan_leaves_free
     )
     (there,) = [b for b in morning.travel if b.destination == CAMPUS]
     assert there.journey is not None and there.journey.departure == at(9, 9, 28)
-    assert there.end == at(9, 10, 8) and morning.unplanned_minutes == {}
-
-
-def test_the_journey_the_model_reserved_is_the_one_published() -> None:
-    """Swimming at the club 7:00-8:00, a call 8:00-9:15, a class at 10:00 (tolerance 10):
-    only the 9:28 train, 8 minutes late, lets both be placed; the plan publishes that train
-    (decision T1, regression P2: the current planner publishes the 8:50 and drops the call)."""
-    trains = Timetable([at(9, 6), at(9, 8, 50), at(9, 9, 28)])
-    swim = ActivityRequest("x", "Natation", timedelta(minutes=60), at(9, 7), at(9, 8), place=CLUB)
-    call = ActivityRequest("y", "Appel", timedelta(minutes=75), at(9, 8), at(9, 9, 30))
-    outcome = plan(
-        data(
-            now=at(9, 5),
-            horizon_end=at(9, 23, 59),
-            commitments=[lecture(9, 10, 12)],
-            activities=[swim, call],
-            class_tolerance=timedelta(minutes=10),
-        ),
-        trains,
-    )
-    assert outcome.status is OutcomeStatus.COMPLETE and outcome.violations == []
-    (there,) = [b for b in outcome.travel if b.destination == CAMPUS]
-    assert there.journey is not None and there.journey.departure == at(9, 9, 28)
+    assert there.end == at(9, 10, 8) and morning.unplanned_minutes == {"a": 120}
 
 
 def test_no_preference_outweighs_placing_something() -> None:
@@ -339,8 +318,9 @@ def test_no_preference_outweighs_placing_something() -> None:
 @pytest.mark.parametrize("reading", [False, True], ids=["alone", "with-reading"])
 def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None:
     """Decision T4 (regression P5): an evening class ends 20:40; an outing at the club prefers
-    21:15. Leaving 7 minutes early (the 20:33) would meet the preference; the model does not
-    buy tolerance for it, whatever else is in the plan: the 20:45, the outing at 21:30."""
+    21:15. Leaving 7 minutes early (the 20:33) would meet the preference; the model never uses
+    the tolerance and the publication keeps its journey, whatever else is in the plan: the
+    20:45, the outing at 21:30."""
     lesson = Commitment("eve", "Analyse", at(9, 18), at(9, 20, 40), CommitmentKind.CLASS, CAMPUS)
     outing = ActivityRequest(
         "t",
@@ -433,8 +413,8 @@ def test_a_journey_violation_names_the_activity_it_serves(
 
 def test_every_routed_journey_published_is_one_the_model_reserved() -> None:
     """Review m2 (decision T1): each routed journey serving an event is the one the model
-    reserved for that arc (``PlanResult.passages``), the class tolerance (D1) aside; only the
-    changes of base serve nothing."""
+    reserved for that arc (``PlanResult.passages``), the tolerance aside (same arc, another
+    journey); only the changes of base serve nothing."""
     problem = week(
         stays=[DeclaredStay(HOME, at(8, 13), at(8, 15))], class_tolerance=timedelta(minutes=10)
     )

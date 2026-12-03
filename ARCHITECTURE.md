@@ -613,11 +613,13 @@ flowchart TD
   l'horizon ne planifie que sa part proportionnelle à la capacité d'étude (tout le reste quand
   il serait plus court qu'une séance) ; journal de travail
   idempotent, corrections négatives. **Examens** reconnus au titre iCal (« examen »,
-  « partiel », « interrogation »… : `const.EXAM_WORDS`) : pas de tolérance de présence. Titre
+  « partiel », « interrogation »… : `const.EXAM_WORDS`) : retard non toléré. Titre
   ambigu (« test », « évaluation », « contrôle », « épreuve », « QCM », « oral »… :
   `const.EXAM_DOUBT_WORDS`) ⇒ question « est-ce un examen ? » avant le cours, et en attendant
-  toute la marge d'arrivée (côté sûr). La réponse (`set_exam`) vaut pour toute la série iCal
-  (UID, réglage `exam_answers`).
+  retard non toléré (côté sûr). La réponse (`set_exam`) vaut pour toute la série iCal
+  (UID, réglage `exam_answers`) : un cours qui n'est pas un examen tolère le retard. Le
+  planificateur ne lit que `Commitment.late_allowed` (le genre cours ou examen ne sert qu'aux
+  libellés), comme le « retard toléré » des activités (§7).
 - **Personnel** : rendez-vous fixes, sorties/activités flexibles dans une fenêtre ; durée
   inconnue ⇒ question, jamais de durée arbitraire.
 - **Disponibilités** (un seul mécanisme, `planning.service.load_rules`) : fenêtres
@@ -696,9 +698,10 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - un retour vers la base de fin d'un événement qui y arriverait une fois cette base changée
   (lieu prévu terminé à l'arrivée ou avant) va vers la base en vigueur à cette arrivée, par
   exemple du campus à la maison, jamais par le lieu prévu terminé (`engine._late`, dans la
-  chaîne comme dans le modèle, `_Network._back`). L'arrivée est jugée comme un départ à la fin
-  officielle de l'événement : avec la tolérance, un cours quitté plus tôt peut être publié au
-  départ de sa fin. C'est le retour ordinaire à la base, pas un retour implicite : un
+  chaîne comme dans le modèle, `_Network._back`). L'arrivée est jugée comme un départ au plus
+  tôt à la fin officielle de l'événement : le modèle part toujours à l'heure, et la publication
+  qui quitte un cours plus tôt avec la tolérance décide de la même base que lui. C'est le
+  retour ordinaire à la base, pas un retour implicite : un
   événement suivant le même jour garde la chaîne directe. Ce changement de base est un arrêt
   de la chaîne : aucun trajet ne part du lieu prévu à sa fin, même si la base en vigueur est
   atteinte avant ;
@@ -976,19 +979,32 @@ flexibles, le passage de correction réserve le retour calculé à ses horaires 
 chevauchement avec une séance d'étude. Le calendrier iCal et Home Assistant reçoivent les
 horaires publiés du bloc. Le capteur de prochain départ utilise le même départ porte-à-porte.
 
-Tolérance de cours (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en
-conversation) : pour les **cours** seulement, l'utilisateur accepte au plus d'arriver ce nombre
-de minutes après le début et de partir autant avant la fin. Tempo cherche dans une seule
-fenêtre couvrant les bornes tolérées. Le classement ajoute `TOLERANCE_PER_MINUTE`
-(6, `tempo/const.py`) minutes au coût d'attente ou de trajet par minute d'écart à la fin
-officielle ou au début officiel marge comprise. Les horaires officiels priment à coût égal.
-Le trajet publié se termine au début officiel, ou après lui seulement de ce qui est
-réellement consommé.
-Une présence partielle explicite (« j'arrive à 10 h ») remplace les heures et ne reçoit pas de
-tolérance en plus. Les **examens** et les
-autres engagements gardent leurs heures exactes et toute la marge d'arrivée. La tolérance ne
-change jamais l'heure affichée : les trajets publiés portent l'heure officielle de début
-(`event_start`), seule montrée avec l'heure de départ dans les notifications.
+**Retard toléré** (`activity.late_allowed`, « retard toléré » ; décision 7 de la refonte U) :
+oui par défaut, non par défaut pour une compétition ; donné ou changé par `create_event` et
+`update_event` (une occurrence, ou les modèles de séries), montré par `list_activities` et
+`get_schedule`. Pour un cours iCal, il se déduit de l'examen (§6) ; une présence partielle
+explicite (« j'arrive à 10 h ») remplace les heures et ne tolère pas de retard en plus. Règle
+obligatoire : aucun retard sur un engagement dont le retard n'est pas toléré.
+
+Tolérance (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en conversation) :
+pour un engagement à heure fixe ou verrouillé dont le retard est toléré, l'utilisateur accepte
+au plus d'arriver ce nombre de minutes après le début et de partir autant avant la fin. Elle ne
+sert qu'au **choix du trajet publié** (`planner._Legs._publish`) : le modèle CP-SAT réserve
+toujours le trajet à l'heure (début moins la marge), et le trajet publié peut être échangé, sur
+le même arc, contre un trajet qui utilise la tolérance, dans le temps que le modèle lui a gardé
+et celui de l'engagement, sans croiser l'étude ni les activités placées. Tempo cherche dans une
+seule fenêtre couvrant les bornes tolérées ; le classement (`travel.class_trip`) ajoute
+`TOLERANCE_PER_MINUTE` (6, `tempo/const.py`) minutes au coût d'attente ou de trajet par minute
+d'écart à la fin officielle ou au début officiel marge comprise : la tolérance n'est utilisée
+que pour un meilleur trajet (dix minutes contre plus d'une heure). Les horaires officiels
+priment à coût égal. Un arc fixe impossible à l'heure mais faisable avec la tolérance est publié
+avec le trajet toléré (le modèle a gardé le temps du trajet impossible). Le trajet publié se
+termine au début officiel, ou après lui seulement de ce qui est réellement consommé. Le
+validateur n'accepte un trajet sur un engagement qu'en dehors de sa partie suivie (la
+tolérance après son début et avant sa fin, `Stop.tolerance`, nulle si le retard n'est pas
+toléré). La tolérance ne change jamais l'heure affichée : les trajets publiés portent l'heure
+officielle de début (`event_start`), seule montrée avec l'heure de départ dans les
+notifications.
 
 Présence à une séance de cours (`set_class_attendance`, table `class_attendance`, une ligne
 par occurrence, clé étrangère vers `fixed_event`) : « absent » (pas de trajet, le créneau est
@@ -1125,7 +1141,8 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
   trajets en même temps ; chaque trajet part de là où est l'utilisateur (activité ou arrivée
   précédente du jour) et l'engagement suivant est à sa destination ; un trajet ne recouvre un
-  cours que dans la limite de sa tolérance (jamais un examen ni un autre engagement). Deux
+  engagement dont le retard est toléré que dans la limite de sa tolérance, jamais sa partie
+  suivie, et ne recouvre jamais un autre engagement. Deux
   engagements fixes simultanés à des endroits différents sont un conflit de sources (signalé
   pour arbitrage), pas une erreur de trajet ;
 - longueur des séances (30 à 90 min), grille de 15 min ; jamais plus de travail que le reste
@@ -1167,7 +1184,8 @@ utiles avant l'échéance, au moins une séance de la durée maximale (90 min).
 
 **Valeurs par défaut configurables** (`const.py`, `SETTING_DEFAULTS`, modifiables en
 conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 min (examens
-compris), tolérance de cours 10 min (jamais pour un examen), rappels de départ 60 et 15 min,
+compris), tolérance 10 min (seulement si le retard est toléré : jamais pour un examen ni, par
+défaut, une compétition ; au choix du trajet publié), rappels de départ 60 et 15 min,
 trajet maximal 180 min, heures d'activité 06:00–22:00, séances de 30 à 90 min (la plus
 longue préférée), pause 15 min, écart de 60 min entre deux séances d'une même tâche
 (`min_gap_same_subject_minutes`), préférences d'entraînement actives (jours sans cours, `time_of_day`
@@ -1258,15 +1276,15 @@ seul planificateur depuis l'étape 6e) :
   tables des deux jours. Le choix y est celui du routage (départ au plus tard arrivant à temps,
   arrivée au plus tôt pour un retour, préférences de transport).
 - Une seule implémentation d'un trajet (`_Legs`, contrat `engine.Legs`) lit ces tables :
-  la chaîne fixe (`route_outings` sur les engagements, à l'heure et avec la tolérance) et les
+  la chaîne fixe (`route_outings` sur les engagements, toujours à l'heure) et les
   trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
   `first_origin`). Après un engagement de lieu inconnu, l'activité suivante est placée sans
   trajet d'arrivée (« point de départ inconnu »).
 - Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`) : circuit ouvert des nœuds
-  situés fixes, chaque activité située insérée dans un intervalle ou absente. La fin d'un lieu
-  prévu où l'utilisateur se trouve alors dans la chaîne fixe à l'heure (`Outings.starts` de
-  `_Circuit.official`, fin officielle des cours ; la chaîne avec tolérance reprend ces nœuds)
-  est un nœud fixe où la chaîne repart (`_Node.stay`), si son retour est routé : aucun trajet
+  situés fixes, chaque activité située insérée dans un intervalle ou absente, chaque arc pris
+  de sa seule façon (`Passage`, à l'heure). La fin d'un lieu prévu où l'utilisateur se trouve
+  alors dans la chaîne fixe (`Outings.starts` de `_Circuit.outings`) est un nœud fixe où la
+  chaîne repart (`_Node.stay`), si son retour est routé : aucun trajet
   n'y mène (la chaîne s'arrête avant, comme en fin d'horizon), et une activité insérée juste
   avant doit y laisser l'utilisateur avant cette fin (`engine._at_end`), sinon elle n'est pas
   insérée là ; sans activité insérée après lui, son intervalle porte le retour du lieu
@@ -1276,17 +1294,18 @@ seul planificateur depuis l'étape 6e) :
   d'un même intervalle se suivent comme `leaving` les enchaîne : directement, ou par un arrêt
   (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
   vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
-  depuis la base de la seconde. Les trajets d'une activité insérée évitent les engagements
-  tels que suivis, les blocs verrouillés et les périodes incertaines ; ceux entre deux nœuds
-  fixes ne contournent que ce que le modèle place.
-- Tolérance de cours (décision D1) : dans le modèle, une minute utilisée coûte
-  `TOLERANCE_PER_MINUTE` minutes de travail (poids unique), donc seulement pour placer
-  quelque chose. À la publication, sur un arc vers ou depuis un cours, la règle 6:1 de
-  `travel.class_trip` (une minute de tolérance contre six minutes de trajet et d'attente)
-  choisit parmi les trajets qui ne croisent ni l'étude ni les activités placées : la tolérance
-  évite aussi une longue attente dans le temps laissé libre.
-- Placer domine : 5 000 par minute non placée pour tout ce que Tempo place, tolérance de cours
-  comprise (en minutes de travail) ; ce poids est multiplié par le plus petit facteur qui rend
+  depuis la base de la seconde. Les trajets d'une activité insérée évitent les engagements,
+  les blocs verrouillés et les périodes incertaines ; ceux entre deux nœuds fixes ne
+  contournent que ce que le modèle place.
+- Tolérance (refonte U, R3) : hors du modèle, qui vise toujours le début moins la marge. À la
+  publication seulement, sur un arc vers ou depuis un engagement dont le retard est toléré, la
+  règle 6:1 de `travel.class_trip` (une minute de tolérance contre six minutes de trajet et
+  d'attente) choisit parmi les trajets qui restent dans le temps gardé par le modèle et celui
+  de l'engagement, sans croiser l'étude ni les activités placées (§7). Conséquence acceptée :
+  le modèle ne libère jamais de temps avec la tolérance (une activité ou une séance qui ne
+  tient qu'en arrivant en retard n'est pas placée).
+- Placer domine : 5 000 par minute non placée pour tout ce que Tempo place ; ce poids est
+  multiplié par le plus petit facteur qui rend
   toute différence de placement (un multiple de 5 000) plus chère que la somme bornée de toutes
   les préférences et de la stabilité. Plus de plafond de séances par tâche et par jour.
 - Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; au plus
@@ -1574,7 +1593,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : horaires théoriques des profils (`unconfirmed`), plan `partial`, rafraîchissement automatique ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
@@ -2830,15 +2849,17 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Chaîne (`route_outings`) : chaque partie garde son dernier événement et son retour.
   `_at_end` en déduit où est l'utilisateur et depuis quand, seul calcul aussi pour une
   activité insérée (`_Network.leave`), puis décide du nœud de départ. Un retour vers la base
-  de fin d'un événement qui arriverait une fois cette base changée n'est pas fait
-  (`engine._late` ; remplacé par la seconde revue, ci-dessous : retour vers la base en
-  vigueur à l'arrivée) ; une base inconnue à l'arrivée garde le retour, comme avant. La
-  règle vaut dans la chaîne comme dans le modèle (`_Network._back`). Le retour du lieu prévu part alors
-  de la base déclarée, comme tout changement de base hors chaîne. `_base_changes` ne relève
+  de fin d'un événement qui arriverait une fois cette base changée va vers la base en vigueur
+  à l'arrivée (`engine._late`) ; une base inconnue à l'arrivée garde le retour, comme avant.
+  La règle vaut dans la chaîne comme dans le modèle (`_Network._back`). Elle a été fixée par
+  la seconde revue ci-dessous : cette première correction ne faisait aucun retour et faisait
+  partir le retour du lieu prévu de la base déclarée, comme tout changement de base hors
+  chaîne. `_base_changes` ne relève
   une fin que si l'utilisateur y est (partie précédente : la dernière finie avant elle) et que
   son retour est réalisable (P9 : sinon, comportement d'avant C2, retour hors chaîne).
-- Modèle : la chaîne à l'heure (`_Circuit.official`, fin officielle) décide des nœuds de fin,
-  et la chaîne avec tolérance les reprend. Une activité insérée juste avant un tel nœud doit y
+- Modèle : la chaîne à l'heure (fin officielle) décide des nœuds de fin ; depuis l'étape R3 de
+  la refonte U, c'est la seule chaîne (la tolérance n'entre plus dans le modèle). Une activité
+  insérée juste avant un tel nœud doit y
   laisser l'utilisateur avant cette fin, sinon elle n'est pas insérée là. Le nœud reste ainsi
   vrai pour l'activité du soir qui en part.
 - Simplifications : `_left` et `resuming` sont remplacés par une seule question, « de quel
@@ -2848,10 +2869,13 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
 - Effets observables (sondes de la revue) :
   - P7, P8 et P9 rendent le plan d'avant C2 ;
   - P6 (réunion au campus finie à 17:30 ou 17:45, lieu prévu chez l'ami jusqu'à 18:00) : pas
-    de retour chez l'ami ; le retour du lieu prévu part de la base déclarée à 18:00 (depuis
-    la seconde revue : retour du campus à la maison) ;
-  - P5 (activité au club de 16:45 à 17:45, fenêtre exacte) : non placée, son retour
-    n'atteignant pas le lieu prévu avant sa fin ;
+    de retour chez l'ami ; retour du campus à la maison (règle de la seconde revue ; cette
+    première correction faisait partir le retour du lieu prévu de la base déclarée à 18:00) ;
+  - P5 (activité au club de 16:45 à 17:45, fenêtre exacte) : non placée. Son retour vers le
+    lieu prévu arriverait après sa fin et devrait aller à la maison ; mais sans activité
+    insérée, la fin du lieu prévu est un nœud fixe dont le retour reste du temps occupé pour
+    le modèle, qui ne peut donc pas réorienter le retour de l'activité insérée (défaut ouvert,
+    étape G avec P1) ;
   - P5 et P6 avec un retour à temps (fin à 17:15 ou 17:00) sont inchangés ;
   - hors périmètre, P1b (P1 serré) n'est plus invalide : ses deux activités ne sont pas
     placées, l'enchaînement direct club-club relevant du défaut P1.
@@ -2861,7 +2885,9 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   après. Les mêmes 128 plans sont complets. Douze plans valides à cf4dc01 perdent une activité
   finissant avant la fin du lieu prévu (17:30) : ils y revenaient après sa fin (arrivée à
   17:45) puis en repartaient, ce que la règle exclut et que le validateur ne voyait pas. Les
-  placer en allant directement au club relève du défaut P1.
+  placer demanderait de réorienter le retour de l'activité, ce que le modèle ne peut pas faire
+  tant que le retour du lieu prévu reste du temps occupé (cause de P5 ; défaut ouvert, étape G
+  avec P1, qui irait directement au club).
 - Tests (écrits avant, échouaient) :
   - `test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there` (P8, P7) ;
   - `test_no_way_back_to_a_planned_location_that_has_ended_on_arrival` (P6, P5) ;
@@ -2926,9 +2952,14 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
     - 576 cas de l'auteur : 52 plans invalides à cf4dc01, aucun après. Les activités placées
       restent les mêmes qu'avant ce correctif ; les douze pertes valides de la première
       correction, relevées plus haut, sont inchangées.
-  - Reste ouvert : le cas du plantage reste invalide, comme à cf4dc01. Le retour impossible
-    sans délai n'est pas gardé dans le plan, et le trajet du dîner part de la maison alors que
-    l'utilisateur est au campus.
+  - Effet sur la tolérance : avec une tolérance de 15 à 20 min et un lieu prévu finissant juste
+    après le cours (chez l'ami jusqu'à 18:10, cours jusqu'à 18:00, 20 min de trajet), le plan
+    va désormais du campus à la maison à la fin du cours, au lieu de quitter le cours tôt pour
+    repasser chez l'ami (sonde `stayend.py` de R3 : à cc8a123, campus → ami à 17:45 ou 17:40
+    puis ami → maison à 18:10 ; à fe16ce6 et après R3, campus → maison à 18:00).
+  - Reste ouvert : le cas du plantage reste invalide, comme à cf4dc01 (le test vérifie
+    désormais ce statut). Le retour impossible sans délai n'est pas gardé dans le plan, et le
+    trajet du dîner part de la maison alors que l'utilisateur est au campus.
 - Reste ouvert (étape G), une ligne chacun :
   - P1 : une activité pendant le lieu prévu, suivie d'une autre après sa fin le même jour,
     repasse par le lieu prévu au lieu d'aller directement de l'une à l'autre ;
@@ -3387,6 +3418,134 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   identiques (380 min), chaque instance changeant de statut d'un passage à l'autre dans les
   deux versions : pas d'écart mesurable du temps de calcul.
 
+### Refonte U, étape R3 : tolérance hors du modèle, « retard toléré » (03/12/2026)
+
+- Décision 7 de l'utilisateur et compléments du 03/12 : champ `activity.late_allowed`
+  (« retard toléré »), oui par défaut, non par défaut pour une compétition (valeur par défaut
+  du modèle de données, selon le genre, comme `scheduling`) ; donné ou changé par
+  `create_event` et `update_event` (une occurrence, ou une série : clé `late_allowed` des
+  modèles), montré par `list_activities` et `get_schedule`. Cours iCal (dans `fixed_event`
+  jusqu'à l'étape D3) : dérivé comme l'examen l'était, mécanisme inchangé (mots-clés ⇒ non ;
+  doute ⇒ question existante, non en attendant ; réponse `set_exam` ⇒ sa valeur ; présence
+  partielle déclarée ⇒ non). Le planificateur ne lit qu'un critère, `Commitment.late_allowed`
+  (le critère `CommitmentKind.CLASS` et `Commitment.exact_times` disparaissent ; le genre
+  reste pour les libellés).
+- Règles : aucun retard sur un engagement dont le retard n'est pas toléré ; tolérance de
+  10 min (`class_tolerance_minutes`), retard à l'arrivée et départ anticipé, seulement pour un
+  engagement à heure fixe, verrouillé ou en cours dont le retard est toléré, seulement si elle
+  donne un meilleur trajet (règle 6:1 de `travel.class_trip`), et seulement au choix du trajet
+  publié. Le modèle vise toujours le début moins la marge.
+- Supprimé du modèle : la double chaîne (à l'heure et tolérée : `_Circuit.official`,
+  `on_time`, `chain(tolerance=...)`), `_Node.attended` et `tolerant`, les voies multiples par
+  arc (`_into`, `_out_of`, `_early`, `_options`, les choix de `_ways`, remplacé par `_arc`),
+  `Passage.early` et `late`, `_tolerance` du solveur et le prix de la tolérance dans le modèle
+  (30 000 par minute depuis R2). `TravelNetwork.fixed`, `arrive` et `leave` rendent une seule
+  voie (`Passage`, None si impossible). `LocatedEvent` perd `official_start` et
+  `official_end` (ses heures sont toujours officielles) et porte `tolerance`.
+- Publication (`_Legs._publish`) : sur un arc vers ou depuis un engagement à retard toléré, le
+  trajet réservé par le modèle peut être échangé, par la règle 6:1, contre un trajet qui part
+  au plus tôt au départ du modèle (aller ; dès le début de la tolérance de l'événement quitté
+  quand le modèle part à sa fin) ou arrive au plus tard à son arrivée (retour), sans croiser
+  l'étude ni les activités placées. Nouveau : un arc fixe impossible à l'heure mais faisable
+  avec la tolérance est publié avec le trajet toléré (avant, seuls les blocs routés étaient
+  traités).
+- Validateur : `Stop.tolerance` vaut la tolérance si le retard est toléré, 0 sinon. Règle
+  réécrite : un trajet ne recouvre jamais la partie suivie d'un engagement (entre la tolérance
+  après son début et avant sa fin), comme `validate_schedule`, dont les engagements occupent
+  déjà cette partie. L'ancienne formule n'acceptait un départ anticipé que si le trajet
+  finissait après la fin officielle : elle refusait un trajet court parti dans la tolérance et
+  arrivé avant cette fin, ce que la règle 6:1 peut publier.
+- `engine._late` réévalué (sonde `tolby.py` de la revue de C2) : la formule
+  `max(fin, fin officielle + durée)` reste utile. Dans le modèle, le retour part toujours à la
+  fin officielle ou après (le maximum vaut la fin) ; à la publication, un retour échangé qui
+  part plus tôt avec la tolérance doit décider de la même base que le modèle
+  (`test_the_way_back_after_a_class_is_judged_from_its_official_end`). Seule sa docstring
+  change.
+- Effets observables :
+  - défaut antérieur corrigé à la source (sonde `tolby.py` : cours de 16 h à 18 h, lieu prévu
+    chez l'ami dès 18:10, 20 min de trajet) : à fe16ce6, tolérance 30 min, plan invalide
+    (« journey Campus -> Ami overlaps Analyse » : le modèle partait de la fin suivie, 17:30) et
+    tolérance 15 min, départ à 17:45 ; après R3, plan complet et départ à 17:50 dans les deux
+    cas (la règle 6:1 consomme le moins de tolérance possible). Les trois autres cas de la sonde
+    sont inchangés (dont l'activité de 45 min entre 18:00 et 19:00, déjà non placée) ;
+  - une activité ou une séance d'étude qui ne tient qu'en arrivant en retard à un cours ou en le
+    quittant tôt n'est plus placée : le modèle ne libère plus de temps avec la tolérance
+    (conséquence de la cible approuvée) ;
+  - un rendez-vous fixe, une activité verrouillée ou en cours (dont un entraînement à la
+    résidence) tolère désormais le retard par défaut ; avant, seuls les cours ;
+  - le trajet publié d'un cours seul garde la règle 6:1 (le 9:28, 8 min en retard, plutôt que
+    2 h 25 d'attente).
+- Retouche de la revue de R2 traitée ici (point 4) :
+  `test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there`, troisième cas
+  (lieu prévu jusqu'à 17:50, séance de 45 min) : il n'utilisait plus la tolérance ; il passe à
+  tolérance 0 et couvre l'activité avant le dîner, partie de la résidence. Le deuxième cas garde
+  la tolérance de 10 min : la chaîne est jugée à la fin officielle.
+- Migration 0022 : colonne `activity.late_allowed` (défaut serveur vrai, faux pour
+  `kind = 'race'`) ; un modèle de série sans la clé donne à ses occurrences la valeur par
+  défaut de leur genre. Descente : la colonne disparaît, et la clé quitte les modèles de
+  séries et les surcharges d'occurrence (l'ancien code refuse une clé inconnue). Montée,
+  lecture et descente vérifiées sur la base représentative (`test_migration_data.py`, deux
+  compétitions dans la fixture), plus la clé retirée à la descente.
+- Tests : retirés ceux de la tolérance dans le modèle (`test_scheduler_travel.py` : tolérance
+  utilisée seulement pour placer, dominance par la plus petite différence de placement, aucune
+  préférence n'achète de tolérance ; `test_planner.py` : trajet réservé avec la tolérance pour
+  placer deux activités) ; adaptés : la séance du matin non placée et le trajet publié 9:28,
+  l'activité jamais placée en arrivant en retard, le cas « fragile » (train de 9:15, à
+  l'heure) ; nouveaux : arc fixe faisable seulement avec la tolérance (les deux engagements à
+  retard toléré : départ à la fin et 5 min de retard ; seul le cours : départ 5 min plus tôt ;
+  aucun : correspondance impossible), lieu prévu atteint seulement avec la tolérance (15 et
+  30 min, plan complet), trajet court dans la tolérance accepté par le validateur, retard
+  toléré des cours (examen, doute, réponse dans les deux sens, présence partielle), des
+  activités (compétition, rendez-vous, valeur donnée, `update_event` d'une occurrence et d'une
+  série, vue et planificateur), migration 0022. Docstrings de P5 et de la tolérance corrigées ;
+  le test du plantage vérifie aussi le statut du plan (invalide, défaut ouvert). Deux
+  caractérisations suivent le modèle à l'heure : le temps bloqué d'un trajet impossible ou
+  inconnu finit au début officiel du cours (10:00, au lieu du début suivi 10:10), et la
+  panne bloque de 06:50 à 10:00 (07:00 à 10:10 avant).
+- Banc : le champ `tolerance_minutes` compte désormais les minutes des trajets publiés qui
+  recouvrent un engagement (la tolérance consommée à la publication).
+- Décisions techniques prises sans instruction explicite :
+  - `TOLERANCE_PER_MINUTE` est gardée dans `const.py` : elle porte la règle 6:1 de
+    `class_trip` que la consigne garde ; elle sort seulement du modèle ;
+  - la valeur par défaut du retard toléré vit dans le modèle de données (`ActivityRow`, selon
+    le genre) ; le catalogue ne l'écrit que si l'utilisateur la donne ;
+  - `Commitment.late_allowed` vaut faux par défaut (côté sûr) ;
+  - règle du validateur réécrite (ci-dessus) ;
+  - l'entraînement à la résidence passe par la même `_presence` que les autres engagements.
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant) : Ruff, mypy strict, suite
+  complète 935 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage) ; sondes `tolby.py`
+  et `stayend.py` rejouées à fe16ce6, cc8a123 et R3.
+- Bilan : application +314/−405 lignes (migration de 37 lignes comprise ; planificateur
+  +135/−224, solveur +29/−80, modèle +20/−33), tests +272/−196, banc +15/−5. Mesures
+  `metrics` (`R3-avant` fe16ce6, `R3-apres` f6dff3e, arbres propres) : SLOC 18 130 → 18 020,
+  fonctions 757 → 754, complexité cognitive totale 3 891 → 3 826, CC max 59 → 60
+  (`build_input`, le retard toléré des cours), fonctions CC > 20 38 → 39 (`_Legs._publish`
+  15 → 21 : il porte seul la tolérance ; `_Legs.__call__` 23 → 20, `validate_journeys`
+  30 → 25, `_gap_ways` 6 → 3 ; `_into`, `_out_of`, `_early`, `passage`, `_options`,
+  `_ways` et `_tolerance` retirés) ; contrats d'import 6/6.
+- Banc (un passage, `R3`, comparé à `R2`) : à 30 s, 50 calculs publiés sur 56 (51), aucun
+  invalide, 6 sans solution (5), 48 tout placé (48), une activité non placée (0), 150 min
+  d'étude non planifiées (375), 4 optimaux prouvés (4), 4 terminés plus d'une seconde avant
+  le budget (4), temps moyen 29,5 s (29,3), médian 30,5 s (30,5), maximal 38,5 s (31,3) ; à
+  20 s, 48 publiés (48), aucun invalide, 8 sans solution (8), 45 tout placé (44), une activité
+  non placée (0), 420 min non planifiées (465), 4 optimaux (2), temps moyen 19,8 s (20,0),
+  médian 20,5 s (20,5), maximal 21,1 s (21,0). Tolérance consommée à la publication :
+  1 081 et 1 035 min (nouvelle mesure, sans rapport avec les minutes du modèle de R2). Ce
+  passage a tourné en même temps que le harnais d'un autre agent (étude de l'étape D, quatre
+  cœurs, jusqu'à 10:45 environ) : les tables de trajets de `fenetres-larges` ont doublé
+  (s3-k6 7,8 → 18,3 s, s2-k5 5,4 → 11,2 s) alors que leur code n'a pas changé et qu'elles
+  sont moins lues, laissant à CP-SAT 0 s (s3-k6 : 38,5 s au total, la construction du
+  modèle n'étant pas bornée) ou 9,7 s (s2-k5 : sans solution au lieu de 180 min non
+  planifiées). Banc A/B propre ensuite (fe16ce6 contre R3, deux passages, `R3-ab-*`) :
+  à 30 s sur `fenetres-larges`, `tolerance`, `perturbation` (graines 2, 3, 9) et `lieux`
+  s5-k8, mêmes statuts (4 sans solution de part et d'autre), temps égaux instance par
+  instance (maximal 31,1 s et 31,2 s ; tables 3,9 s et 4,0 s en moyenne), seule différence
+  `perturbation` s2-k5, prouvé optimal à 22,6 s dans un passage de fe16ce6 et pas dans l'autre ;
+  330 min non planifiées contre 405, aucune activité non placée des deux côtés : l'activité de
+  `lieux` s5-k8 laissée au banc complet est placée deux fois sur deux. À 20 s, `perturbation`
+  s9-k8 laisse une activité dans un passage sur deux avec fe16ce6 et 525 min dans un passage
+  sur deux avec R3 : variation d'un calcul arrêté par le budget, pas un effet de R3.
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
@@ -3461,8 +3620,8 @@ mesures et prototypes de conception sont conservés hors dépôt.
     budget égal.
   - Placement à 5 000 par minute pour tout ce que Tempo place (poids unique, refonte U R2),
     dominance des préférences vérifiée à la construction du modèle.
-  - Plus de plafond quotidien implicite par tâche ; la tolérance de cours n'est consommée que
-    si elle permet de placer.
+  - Plus de plafond quotidien implicite par tâche ; la tolérance n'entre plus dans le modèle
+    (refonte U, R3) : elle ne sert qu'au choix du trajet publié.
   - Budgets initiaux : 30 s dans le worker, au plus 20 s en conversation, ajustés sur mesure.
     Les plans restent valides sans être identiques d'un calcul à l'autre.
 - **Routage.**

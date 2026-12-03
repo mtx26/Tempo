@@ -757,7 +757,7 @@ class Bench:
             began = clock.perf_counter()
             data = replace(data, solver_seconds=self.budget, profiles=profiles.profile)
             outcome = planner.plan(data, provider)
-            captured.update(outcome=outcome, seconds=clock.perf_counter() - began)
+            captured.update(outcome=outcome, data=data, seconds=clock.perf_counter() - began)
             return outcome
 
         with (
@@ -794,10 +794,20 @@ class Bench:
             "profiles_needed": len(needs),
             "profiles_covered": len(routing.covered),
             "profiles_read": profiles.read - read,
-            "tolerance_minutes": 0
-            if outcome.result is None
-            else sum(
-                int((p.early + p.late).total_seconds() // 60) for _, _, p in outcome.result.passages
+            # Published journeys overlapping a commitment: the tolerance they use.
+            "tolerance_minutes": sum(
+                max(
+                    0,
+                    int(
+                        (
+                            min(utc(b.end), utc(c.end)) - max(utc(b.start), utc(c.start))
+                        ).total_seconds()
+                        // 60
+                    ),
+                )
+                for b in outcome.travel
+                if b.status.feasible
+                for c in captured["data"].commitments
             ),
             "seconds": round(seconds, 2),
             "planner_seconds": round(captured["seconds"], 2),

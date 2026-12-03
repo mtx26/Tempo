@@ -19,8 +19,10 @@ from pathlib import Path
 BUFFER_MINUTES = 10
 """Arrive this long before a commitment (setting ``buffer_minutes``); exams included."""
 TOLERANCE_PER_MINUTE = 6
-"""Cost of each tolerance minute used (late arrival or early departure at a class), in minutes
-of travel and waiting: 10 tolerance minutes are used only to save more than an hour."""
+"""Cost of each tolerance minute (late arrival or early departure at a commitment whose
+lateness is tolerated) in the choice of the published journey (``travel.class_trip``), in
+minutes of travel and waiting: 10 tolerance minutes are used only to save more than an hour.
+Never in the model, which always plans on time."""
 MAX_JOURNEY_MINUTES = 180
 """Longest acceptable door-to-door journey (setting ``max_journey_minutes``)."""
 ACTIVITY_HOURS = (time(6, 0), time(22, 0))
@@ -29,8 +31,9 @@ ACTIVITY_HOURS = (time(6, 0), time(22, 0))
 SETTING_DEFAULTS: dict[str, object] = {
     "horizon_days": 14,  # rolling detailed planning horizon (1-42)
     "buffer_minutes": BUFFER_MINUTES,
-    # Regular classes only, never an exam: the most the user accepts to arrive late / leave
-    # early; a soft allowance, see ``TOLERANCE_PER_MINUTE``.
+    # Commitments whose lateness is tolerated only (``activity.late_allowed``, a class known
+    # not to be an exam): the most the user accepts to arrive late / leave early, for a
+    # better published journey, see ``TOLERANCE_PER_MINUTE``.
     "class_tolerance_minutes": 10,
     "reminder_minutes": [60, 15],  # departure reminders before the advised leave time
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
@@ -64,7 +67,7 @@ SAME_SUBJECT_GAP_MINUTES = 60
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
-"""Words of an iCal title that make it an examination (no attendance tolerance)."""
+"""Words of an iCal title that make it an examination (no lateness tolerated)."""
 EXAM_DOUBT_WORDS = frozenset(
     {
         "test",
@@ -82,7 +85,7 @@ EXAM_DOUBT_WORDS = frozenset(
         "certificatif",
     }
 )
-"""Words that may mean an examination: the user is asked; meanwhile the full margin is kept."""
+"""Words that may mean an examination: the user is asked; meanwhile no lateness tolerated."""
 EXAM_SETTING = "exam_answers"
 """The user's answers per iCal series (UID): examination or not."""
 

@@ -110,9 +110,11 @@ def class_trip(
     avoid: tuple[Interval, ...] = (),
     preferences: TransportPreferences | None = None,
 ) -> tuple[TripQuery, Callable[[Journey], Any] | None]:
-    """The search of one leg and how its journeys rank: the attendance at a class (a tolerance
-    minute costs ``TOLERANCE_PER_MINUTE`` minutes of travel and waiting), the time to avoid
-    (``avoid``) and the transport preferences. None: the plain order of the objective."""
+    """The search of one leg and how its journeys rank: the tolerance used at the commitments
+    it leaves (``official_end``) or reaches (``official_start``) when their lateness is
+    tolerated (a tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of travel and
+    waiting), the time to avoid (``avoid``) and the transport preferences. None: the plain
+    order of the objective."""
     official_deadline = official_start - buffer if official_start is not None else None
     tolerance = (official_end is not None and depart_after != official_end) or (
         official_deadline is not None and arrive_before != official_deadline

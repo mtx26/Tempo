@@ -224,7 +224,8 @@ class Stop:
     place: str
     interval: Interval
     tolerance: timedelta = timedelta(0)
-    """Classes only: how much a journey may overlap its start or end (never an exam)."""
+    """A commitment whose lateness is tolerated: how much a journey may overlap its start or
+    its end (0 otherwise)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,8 +249,9 @@ def validate_journeys(
 ) -> list[str]:
     """The journeys of the final plan are physically possible: no two at once, each leaves
     from where the user is (previous stop or arrival) and leads to the next stop, and a
-    journey overlaps a class only within its attendance tolerance. An uncertain period, an
-    unconfirmed journey or two commitments at once make the user's place unknown."""
+    journey overlaps a stop only within its tolerance (never its attended part, between the
+    tolerance after its start and before its end). An uncertain period, an unconfirmed journey
+    or two commitments at once make the user's place unknown."""
     found: list[str] = []
     ordered = sorted((g for g in legs if g.feasible), key=lambda leg: utc(leg.interval.start))
     for first, second in itertools.pairwise(ordered):
@@ -257,15 +259,10 @@ def validate_journeys(
             found.append(f"journeys overlap: {first.label} / {second.label}")
     for leg in ordered:
         for stop in stops:
-            span, trip = stop.interval, leg.interval
-            if not _overlap(span, trip):
-                continue
-            late = utc(trip.end) - utc(span.start) if utc(trip.start) <= utc(span.start) else None
-            early = utc(span.end) - utc(trip.start) if utc(trip.end) >= utc(span.end) else None
-            within = (late is not None and late <= stop.tolerance) or (
-                early is not None and early <= stop.tolerance
-            )
-            if not within:
+            # Never its attended part: the tolerance at either end only.
+            begins = utc(stop.interval.start) + stop.tolerance
+            ends = utc(stop.interval.end) - stop.tolerance
+            if utc(leg.interval.start) < ends and begins < utc(leg.interval.end):
                 found.append(f"journey {leg.label} overlaps {stop.label}")
     # Two commitments at once (different places) are a source conflict, reported for
     # arbitration: where the user is then is unknown, never a journey error.

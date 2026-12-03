@@ -29,7 +29,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version, propose, set_setting
 from tempo.domain.ops import expand_all_series
 from tempo.planning.proposals import decide
-from tempo.planning.service import replan
+from tempo.planning.service import build_input, replan
 from tempo.transport.motis import AddressMatch
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
@@ -250,8 +250,6 @@ def test_all_day_events_informative_or_busy(session: Session) -> None:
         start="2026-12-08",
         busy=False,
     )
-    from tempo.planning.service import build_input
-
     loaded = build_input(session, NOW, TZ).data
     assert not any(c.title == "Anniversaire" for c in loaded.commitments)  # blocks nothing
     replan(session, FakeRouting(), NOW, TZ, reason="t")
@@ -1075,6 +1073,60 @@ def test_trainings_and_races_are_created_through_the_conversation(session: Sessi
         preferred_start="2026-12-11T17:00",
         duration_minutes=40,
     )
+
+
+def test_lateness_tolerated_is_set_and_changed_through_the_conversation(session: Session) -> None:
+    """Decision 7 (refonte U, R3): « retard toléré », yes by default, no for a race; given at
+    creation, changed by ``update_event`` (one occurrence or a whole series), shown in the
+    schedule and read by the planner (``Commitment.late_allowed``)."""
+    seed(session)
+    fixed: dict[str, Any] = {"scheduling": "fixed", "duration_minutes": 60, "remote": True}
+    race = ok(
+        session, "create_event", kind="race", title="Cross", start="2026-12-12T10:00", **fixed
+    )
+    dentist = ok(session, "create_event", title="Dentiste", start="2026-12-12T08:00", **fixed)
+    interview = ok(
+        session,
+        "create_event",
+        title="Entretien",
+        start="2026-12-12T14:00",
+        late_allowed=False,
+        **fixed,
+    )
+    assert [e["activity"]["late_allowed"] for e in (race, dentist, interview)] == [
+        False,
+        True,
+        False,
+    ]
+    changed = ok(session, "update_event", activity_id=race["activity"]["id"], late_allowed=True)
+    assert changed["activity"]["late_allowed"] is True
+    weekly = ok(
+        session,
+        "create_event",
+        title="Chorale",
+        start="2026-12-08T19:00",
+        rrule="FREQ=WEEKLY;COUNT=3",
+        late_allowed=False,
+        **fixed,
+    )
+    occurrences = session.scalars(
+        select(ActivityRow).where(ActivityRow.series_id == uuid.UUID(weekly["series_id"]))
+    ).all()
+    assert {r.late_allowed for r in occurrences} == {False}
+    ok(
+        session,
+        "update_event",
+        activity_id=weekly["first"]["id"],
+        scope="series",
+        late_allowed=True,
+    )
+    assert {r.late_allowed for r in occurrences} == {True}
+    schedule = ok(session, "get_schedule", start="2026-12-12T00:00", end="2026-12-13T00:00")
+    created = ("Cross", "Dentiste", "Entretien")
+    shown = {i["title"]: i["late_allowed"] for i in schedule["items"] if i["title"] in created}
+    assert shown == {"Cross": True, "Dentiste": True, "Entretien": False}
+    planned = {c.title: c.late_allowed for c in build_input(session, NOW, TZ).data.commitments}
+    assert {k: planned[k] for k in shown} == shown and planned["Chorale"] is True
 
 
 class TransferTimetable(FullWindowTimetable):

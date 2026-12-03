@@ -81,6 +81,7 @@ ALTERNATION = Alternation((HOME, DAD), date(2026, 12, 4), 7, TZ, switches={})
 
 
 def lecture(day: int, start: int, end: int, title: str = "Analyse", **kw: Any) -> Commitment:
+    """A class known not to be an exam: lateness tolerated (``late_allowed``)."""
     return Commitment(
         f"class-{day}-{start}",
         title,
@@ -88,7 +89,7 @@ def lecture(day: int, start: int, end: int, title: str = "Analyse", **kw: Any) -
         at(day, end),
         CommitmentKind.CLASS,
         CAMPUS,
-        **kw,
+        **{"late_allowed": True, **kw},
     )
 
 
@@ -360,14 +361,15 @@ def test_an_activity_the_morning_after_a_planned_location_follows_its_return() -
 
 def test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there() -> None:
     """C2 only applies when the user is at the planned location when it ends: a class until
-    its end, or beyond it with the class tolerance (official end), returns to the residence
-    and the evening dinner, or an activity before it, is reached from there."""
+    its end (whatever the class tolerance: the chain is judged at its official end), or beyond
+    it, returns to the residence and the evening dinner, or an activity before it, is reached
+    from there."""
     dinner = Commitment("d", "Dîner", at(8, 20), at(8, 21), CommitmentKind.OTHER, CLUB)
     swim = ActivityRequest("a", "Club", timedelta(minutes=45), at(8, 18), at(8, 20), place=CLUB)
     for end, tolerance, activities in (
         (at(8, 18), 0, []),
         (at(8, 18), 10, []),
-        (at(8, 17, 50), 15, [swim]),
+        (at(8, 17, 50), 0, [swim]),
     ):
         outcome = plan(
             data(
@@ -394,9 +396,11 @@ def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
     ends or after it: the user goes back to the base in force then, the residence, directly
     from the commitment. That change of base is one of the chain's stops: no journey leaves
     the planned location after it, even when the residence is reached before its end (10
-    minutes away). The class the next day leaves from the residence. An activity whose only
-    slot would keep the user from being back there before its end is not placed: the evening
-    of that day may leave from the planned location (C2)."""
+    minutes away). The class the next day leaves from the residence. An activity (16:45-17:45)
+    whose way back would reach the planned location after it ends is not placed: with nothing
+    inserted, the user is there at its end, a fixed node of the circuit whose return stays
+    taken, so the model cannot send that activity back to the residence instead (open defect,
+    step G with P1)."""
     stays = [DeclaredStay(FRIEND, at(8, 8), at(8, 18), ref="s")]
     for end, routing in (
         (at(8, 17, 30), FakeRouting()),
@@ -425,9 +429,10 @@ def test_no_way_back_to_a_planned_location_that_has_ended_on_arrival() -> None:
 
 
 def test_the_way_back_after_a_class_is_judged_from_its_official_end() -> None:
-    """With the class tolerance the user may leave before the end (17:30) and be back at the
-    planned location before it ends (18:10), but the published journey may leave at the end of
-    the class (18:00) and arrive after it: the way back goes to the residence."""
+    """The model plans on time: leaving at the end of the class (18:00), the way back would
+    reach the planned location after it ends (18:10), so it goes to the residence. The class
+    tolerance (30 min) only chooses the published journey: it never makes the user leave
+    early to be back there in time, and the journey home leaves at 18:00 (nothing to save)."""
     outcome = plan(
         data(
             commitments=[lecture(8, 16, 18), lecture(9, 10, 12)],
@@ -439,6 +444,66 @@ def test_the_way_back_after_a_class_is_judged_from_its_official_end() -> None:
     )
     check(outcome)
     assert trips(outcome, 8) == [("home", "friend"), ("friend", "campus"), ("campus", "home")]
+    (back,) = [b for b in outcome.travel if b.origin == CAMPUS and b.start.day == 8]
+    assert back.start == at(8, 18)
+
+
+def test_a_planned_location_reached_in_time_only_with_the_class_tolerance() -> None:
+    """A planned location at the friend's from 18:10, 20 minutes from the class ending at
+    18:00: on time the way there is impossible (the model keeps that time); with a tolerance
+    of 15 or 30 minutes the published journey leaves the class at 17:50, the 6:1 rule
+    leaving it as late as possible. The plan is valid (review of C2: the model used to leave
+    from the end with the tolerance and the validator refused it)."""
+    for tolerance in (15, 30):
+        outcome = plan(
+            data(
+                commitments=[lecture(8, 16, 18), lecture(9, 10, 12)],
+                stays=[DeclaredStay(FRIEND, at(8, 18, 10), at(9, 7), ref="s")],
+                class_tolerance=timedelta(minutes=tolerance),
+                horizon_end=at(9, 23),
+            ),
+            FakeRouting({frozenset({"friend", "campus"}): 20}),
+        )
+        assert outcome.status is OutcomeStatus.COMPLETE, outcome.violations
+        (back,) = [b for b in outcome.travel if b.origin == CAMPUS and b.start.day == 8]
+        assert (back.destination, back.status) == (FRIEND, TravelStatus.ROUTED)
+        assert (back.start, back.end) == (at(8, 17, 50), at(8, 18, 10))
+
+
+def test_a_fixed_arc_feasible_only_with_the_tolerance_is_published_with_it() -> None:
+    """A class ending 12:00, an appointment at the club at 12:40, 35 minutes away: on time
+    (arriving 12:30) the journey is impossible. Both tolerating lateness, the published
+    journey uses the tolerance, the 6:1 rule choosing between leaving early and arriving late
+    (here: leaving at 12:00, 5 minutes late); only the class: leaving 5 minutes early; neither
+    (an exam, an appointment not tolerating lateness): impossible connection."""
+    exam = replace(lecture(8, 10, 12), kind=CommitmentKind.EXAM, late_allowed=False)
+    found: dict[str, object] = {}
+    for name, first, late_allowed in (
+        ("both", lecture(8, 10, 12), True),
+        ("class", lecture(8, 10, 12), False),
+        ("neither", exam, False),
+    ):
+        meeting = Commitment(
+            "m",
+            "Rendez-vous",
+            at(8, 12, 40),
+            at(8, 14),
+            CommitmentKind.OTHER,
+            CLUB,
+            late_allowed=late_allowed,
+        )
+        outcome = plan(
+            data(commitments=[first, meeting], class_tolerance=timedelta(minutes=10)),
+            FakeRouting({frozenset({"campus", "club"}): 35}),
+        )
+        check(outcome)
+        (way,) = [b for b in outcome.travel if (b.origin, b.destination) == (CAMPUS, CLUB)]
+        found[name] = (way.status, way.start, way.end, [i.code for i in outcome.issues])
+    assert found == {
+        "both": (TravelStatus.ROUTED, at(8, 12), at(8, 12, 45), []),
+        "class": (TravelStatus.ROUTED, at(8, 11, 55), at(8, 12, 40), []),
+        "neither": (TravelStatus.IMPOSSIBLE, at(8, 12), at(8, 12, 40), ["impossible_connection"]),
+    }
 
 
 def test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_class() -> None:
@@ -478,6 +543,9 @@ def test_an_impossible_way_back_from_a_commitment_under_way_is_reported() -> Non
         FakeRouting(),
     )
     assert [i.code for i in outcome.issues] == ["no_return"]
+    # Open defect (step G): the impossible way back of no duration is not kept, and the way to
+    # the dinner leaves the residence while the user is on campus.
+    assert outcome.status is OutcomeStatus.INVALID
 
 
 def test_a_planned_location_without_a_way_back_does_not_block_the_next_days() -> None:
@@ -516,7 +584,8 @@ def test_temporary_stay_has_its_journeys_there_and_back() -> None:
 
 
 def test_exam_keeps_the_full_arrival_margin_classes_get_the_tolerance() -> None:
-    """C4: tolerance for regular classes, never for exams; C18: official start shown."""
+    """C4: lateness tolerated for a class, never for an exam (``late_allowed``); C18: official
+    start shown."""
     exam = Commitment("exam", "Examen d'analyse", at(8, 9), at(8, 12), CommitmentKind.EXAM, CAMPUS)
     lesson = lecture(9, 9, 12)
     outcome = plan(
@@ -658,9 +727,10 @@ def test_presence_obligation_in_conflict_is_asked() -> None:
 
 
 def test_class_tolerance_is_used_only_when_it_saves_real_time() -> None:
-    """Soft tolerance: 8 minutes late (and full margin lost) only to avoid a 2-hour wait;
-    a smaller saving keeps the official arrival; an exam never uses it. Step 6 (decision D1):
-    the same rule chooses the published journey in the time the plan leaves free."""
+    """Soft tolerance, applied to the published journey only (the model reserves the 7:05):
+    8 minutes late (and full margin lost) only to avoid a 2-hour wait; a smaller saving keeps
+    the official arrival; times stated by the user and an exam (lateness not tolerated) never
+    use it."""
     lesson = lecture(9, 10, 12)
     sparse = Timetable([at(9, 7, 5), at(9, 9, 28), at(9, 12, 30)])
     outcome = plan(data(commitments=[lesson], class_tolerance=timedelta(minutes=10)), sparse)
@@ -673,12 +743,12 @@ def test_class_tolerance_is_used_only_when_it_saves_real_time() -> None:
     there = next(b for b in outcome.travel if b.destination == CAMPUS)
     assert there.journey is not None and there.journey.departure == at(9, 8, 50)
     assert there.end == at(9, 10)  # saving 38 minutes is not worth 8 tolerance minutes
-    partial = replace(lesson, exact_times=True)  # « j'arrive à 10 h » : no extra tolerance
+    partial = replace(lesson, late_allowed=False)  # « j'arrive à 10 h » : no extra tolerance
     outcome = plan(data(commitments=[partial], class_tolerance=timedelta(minutes=10)), sparse)
     check(outcome)
     there = next(b for b in outcome.travel if b.destination == CAMPUS)
     assert there.journey is not None and there.journey.departure == at(9, 7, 5)
-    exam = replace(lesson, kind=CommitmentKind.EXAM, title="Examen")
+    exam = replace(lesson, kind=CommitmentKind.EXAM, title="Examen", late_allowed=False)
     outcome = plan(data(commitments=[exam], class_tolerance=timedelta(minutes=10)), sparse)
     there = next(b for b in outcome.travel if b.destination == CAMPUS)
     assert there.journey is not None and there.journey.departure == at(9, 7, 5)

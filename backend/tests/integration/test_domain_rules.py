@@ -329,7 +329,7 @@ def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> 
 
 def test_class_attendance_absent_or_partial(session: Session) -> None:
     """One class occurrence: skipped (no journey, time free) or attended partly (journeys from
-    the stated times, without the general tolerance); 'full' restores it."""
+    the stated times, lateness not tolerated); 'full' restores it."""
     from tempo.db.models import FixedEventRow
     from tempo.planning.service import build_input
 
@@ -351,6 +351,8 @@ def test_class_attendance_absent_or_partial(session: Session) -> None:
     )
     found = commitments()
     assert classes["class-7"] not in found
+    tolerated = {c.ref: c.late_allowed for c in build_input(session, NOW, TZ).data.commitments}
+    assert not tolerated[classes["class-8"]] and tolerated[classes["class-9"]]
     assert found[classes["class-8"]] == (
         datetime(2026, 12, 8, 10, tzinfo=TZ),
         datetime(2026, 12, 8, 11, tzinfo=TZ),

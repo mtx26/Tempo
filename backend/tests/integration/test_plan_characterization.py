@@ -739,7 +739,9 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
     (trip,) = [i for i in schedule(session) if i["type"] == "travel"]
     assert (trip["origin"], trip["destination"], trip["status"]) == ("home", "campus", "impossible")
     assert trip["legs"] == [] and trip["departure"] is None and trip["arrival"] is None
-    assert local(trip["end"]) > at(9, 10)  # the gap before the class is blocked, not dropped
+    # The gap before the class is blocked up to its official start (the model plans on time,
+    # refonte U R3), not dropped.
+    assert local(trip["start"]) < local(trip["end"]) == at(9, 10)
     summary = ok(session, "get_summary")
     assert summary["plan_status"] == "partial"
     assert any(i.startswith("impossible connection Kot -> Campus") for i in summary["issues"])

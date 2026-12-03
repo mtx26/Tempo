@@ -40,7 +40,7 @@ class PhonePosition:
 
 @dataclass(frozen=True, slots=True)
 class LocatedEvent:
-    """Where the user must be, and when (a class with tolerance: the attended part)."""
+    """Where the user must be, and when (official times)."""
 
     start: datetime
     end: datetime
@@ -48,10 +48,9 @@ class LocatedEvent:
     """None: the location text is unknown (asked, never guessed)."""
     ref: str = ""
     title: str = ""
-    official_start: datetime | None = None
-    """The official start shown to the user (the attended part may begin later)."""
-    official_end: datetime | None = None
-    """The official end (a residence change happens after the last class officially ends)."""
+    tolerance: timedelta = timedelta(0)
+    """Lateness tolerated: how late the user may arrive and how early they may leave, used
+    only to choose the published journey (``planner._Legs._publish``)."""
 
     def __post_init__(self) -> None:
         if utc(self.end, "end") <= utc(self.start, "start"):

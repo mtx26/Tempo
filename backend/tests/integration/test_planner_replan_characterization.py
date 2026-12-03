@@ -281,11 +281,11 @@ def test_outage_without_previous_plan_publishes_unknown_journeys_and_one_outage_
     assert version.state == "active"
     trip = class_trip(session)
     assert trip["status"] == "unknown" and trip["legs"] == []
-    # With the default class tolerance (10 min) the blocked gap is measured from the attended
-    # start (10:10), not the official one (10:00): the longest journey (180 min) before it.
+    # The model plans on time whatever the class tolerance (refonte U, R3): the blocked gap
+    # ends at the official start (10:00), the longest journey (180 min) before the margin.
     assert (local(trip["start"]).strftime("%H:%M"), local(trip["end"]).strftime("%H:%M")) == (
-        "07:00",
-        "10:10",
+        "06:50",
+        "10:00",
     )
     summary = ok(session, "get_summary")
     assert summary["plan_status"] == "partial" and summary["unconfirmed_journeys"] == 1

@@ -34,7 +34,7 @@ from tempo.db.store import (
 )
 from tempo.domain.models import EventStatus
 from tempo.domain.ops import remaining_minutes
-from tempo.planning.service import mark_missed_blocks, replan
+from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import replan_due
@@ -657,11 +657,23 @@ def test_a_question_waiting_for_a_proposal_survives_replanning(session: Session)
     assert f"proposal:{proposal}" in [q.dedupe_key for q in open_questions(session)]
 
 
+def tolerated(session: Session, title: str) -> set[bool]:
+    """The ``late_allowed`` of the commitments called ``title`` the planner reads."""
+    return {
+        c.late_allowed for c in build_input(session, NOW, TZ).data.commitments if c.title == title
+    }
+
+
 def test_exam_gets_the_full_margin_and_the_official_start_is_shown(session: Session) -> None:
-    """C4 / C18: no tolerance for exams; the displayed start is always the official one."""
+    """C4 / C18: lateness tolerated for a class, never for an exam (its title); the displayed
+    start is always the official one."""
     seed(session)
     lecture(session, "exam", at(10, 9), at(10, 12), "Examen d'analyse")
     evening_at_home(session)
+    assert (tolerated(session, "Examen d'analyse"), tolerated(session, "Analyse")) == (
+        {False},
+        {True},
+    )
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     trips = [t for t in published_trips(session) if t["event_title"] == "Examen d'analyse"]
     assert trips and datetime.fromisoformat(trips[0]["arrival"]) == at(10, 8, 50)
@@ -760,7 +772,8 @@ def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_
 
 
 def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) -> None:
-    """An ambiguous title keeps the full margin and asks; the answer applies to the series."""
+    """An ambiguous title asks, lateness not tolerated meanwhile; the answer applies to the
+    series (not an exam: tolerated; an exam: not)."""
     seed(session)
     lecture(session, "quiz", at(10, 9), at(10, 11), "Test de chimie")
     lecture(session, "quiz-2", at(11, 9), at(11, 11), "Test de chimie")  # same title again
@@ -770,6 +783,7 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     assert len([q for q in version.summary["questions"] if "Test de chimie" in q]) == 1
     trip = next(t for t in published_trips(session) if t["event_title"] == "Test de chimie")
     assert datetime.fromisoformat(trip["arrival"]) == at(10, 8, 50)  # no tolerance meanwhile
+    assert tolerated(session, "Test de chimie") == {False}
     question = next(
         n for n in session.scalars(select(NotificationRow)) if "Test de chimie" in n.message
     )
@@ -777,6 +791,7 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     for uid in ("quiz", "quiz-2"):
         event = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == uid)).one()
         ok(session, "set_exam", event_id=f"event:{event.id}", exam=False)
+    assert tolerated(session, "Test de chimie") == {True}
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert not any("Test de chimie" in q for q in version.summary["questions"])
     trip = next(t for t in published_trips(session) if t["event_title"] == "Test de chimie")
@@ -784,6 +799,10 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
     assert datetime.fromisoformat(trip["end"]) == at(10, 9)
     session.refresh(question)
     assert question.resolved_at is not None
+    for uid in ("quiz", "quiz-2"):
+        event = session.scalars(select(FixedEventRow).where(FixedEventRow.uid == uid)).one()
+        ok(session, "set_exam", event_id=f"event:{event.id}", exam=True)
+    assert tolerated(session, "Test de chimie") == {False}
 
 
 def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -> None:

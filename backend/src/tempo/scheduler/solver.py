@@ -23,14 +23,13 @@ the same demand within a gap, a break after each session, sessions of the maximu
 
 With a ``TravelNetwork`` (``PlanningProblem.travel``) the journeys are in the model: an open
 circuit (``add_circuit``) through the fixed located nodes, each located activity inserted in
-one gap or absent, every arc taken one way (``Passage``) read at the start of the activity it
-reaches or leaves (``add_element`` on its start index). The journeys of an inserted activity
-avoid every constant (commitments as attended, locked blocks, uncertain periods); the
-journeys between two fixed nodes avoid only what the model places (a mandatory journey is
-kept). A class tolerance costs ``TOLERANCE_PER_MINUTE`` minutes of work per minute used, so it
-is used only when it lets something be placed. Placing an activity is weighed at least above
-every preference it can accumulate: the placement weight is scaled by one global factor, and
-the dominance is asserted. Without a network the model is unchanged.
+one gap or absent, every arc taken its one way (``Passage``, on time: the tolerance only
+chooses the published journey) read at the start of the activity it reaches or leaves
+(``add_element`` on its start index). The journeys of an inserted activity avoid every constant
+(commitments, locked blocks, uncertain periods); the journeys between two fixed nodes avoid
+only what the model places (a mandatory journey is kept). Placing an activity is weighed at
+least above every preference it can accumulate: the placement weight is scaled by one global
+factor, and the dominance is asserted. Without a network the model is unchanged.
 """
 
 import bisect
@@ -61,7 +60,6 @@ from tempo.const import (
     STABILITY_COST,
     TIME_OF_DAY_COST,
     TIMES_OF_DAY,
-    TOLERANCE_PER_MINUTE,
     UNPLANNED_PER_MINUTE,
 )
 from tempo.scheduler.model import (
@@ -115,7 +113,7 @@ class _Activity:
 
 @dataclass(slots=True)
 class _Way:
-    """One way of taking an arc of the circuit: its literal, and its parts, each a passage
+    """How an arc of the circuit is taken: its literal, and its parts, each a passage
     (constant, or one per start of its activity, None where it is impossible), taken one after
     the other."""
 
@@ -219,7 +217,7 @@ class _Builder:
         self.scale = 1
         """Factor of the placement weight (``_dominance``); 1 without a network."""
         self.placing: list[cp_model.LinearExprT] = []
-        """With a network: the placement and tolerance costs, scaled once all are known."""
+        """With a network: the placement costs, scaled once all are known."""
         self.bound = 0
         """The most the other costs (preferences, stability) can add up to."""
         self.candidates: dict[int, tuple[int, list[int], list[int]]] = {}
@@ -356,8 +354,8 @@ class _Builder:
         self.bound += most
 
     def _place(self, minutes: cp_model.LinearExprT) -> None:
-        """Minutes of work left unplaced (or their equivalent in class tolerance), each at
-        ``UNPLANNED_PER_MINUTE``: scaled with a network (``_dominance``)."""
+        """Minutes of work left unplaced, each at ``UNPLANNED_PER_MINUTE``: scaled with a
+        network (``_dominance``)."""
         cost = UNPLANNED_PER_MINUTE * minutes
         (self.penalties if self.travel is None else self.placing).append(cost)
 
@@ -552,10 +550,9 @@ class _Builder:
 
     def _dominance(self) -> int:
         """The smallest factor of the placement weight such that any two plans placing
-        differently, class tolerance included, differ by more than all the preferences and
-        stability costs of the plan together (``bound``): their placement costs differ by a
-        multiple of ``UNPLANNED_PER_MINUTE``. No preference ever leaves something unplaced or
-        buys tolerance."""
+        differently differ by more than all the preferences and stability costs of the plan
+        together (``bound``): their placement costs differ by a multiple of
+        ``UNPLANNED_PER_MINUTE``. No preference ever leaves something unplaced."""
         return self.bound // UNPLANNED_PER_MINUTE + 1
 
     def _add_activity(self, index: int, item: FlexibleActivity) -> None:
@@ -659,8 +656,7 @@ class _Builder:
             taken = model.new_bool_var(f"gap_{gap}")
             arcs.append((gap, gap + 1, taken))
             self.gaps.append(taken)
-            options: list[list[Passage | None]] = [[way] for way in net.fixed(gap)]
-            self._ways(taken, gap, gap + 1, None, options, fixed=True)
+            self._arc(taken, gap, gap + 1, None, [net.fixed(gap)], fixed=True)
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         node_of = {i: n + 1 + j for j, (i, _) in enumerate(located)}
         self.moments = {i: [self._local(s) for s in a.starts] for i, a in located}
@@ -674,22 +670,22 @@ class _Builder:
                     continue
                 moments = self.moments[i]
                 entry = [
-                    list(net.arrive(gap, i, m)) if ok else []
+                    net.arrive(gap, i, m) if ok else None
                     for m, ok in zip(moments, inside, strict=True)
                 ]
                 exits = [
-                    list(net.leave(i, m, gap)) if ok else []
+                    net.leave(i, m, gap) if ok else None
                     for m, ok in zip(moments, inside, strict=True)
                 ]
-                if not any(entry) or not any(exits):
+                if all(p is None for p in entry) or all(p is None for p in exits):
                     continue
                 aid = act.item.activity_id
                 into = model.new_bool_var(f"in_{gap}_{i}")
                 arcs.append((gap, node_of[i], into))
-                self._ways(into, gap, aid, act, self._options(entry))
+                self._arc(into, gap, aid, act, entry)
                 out = model.new_bool_var(f"out_{i}_{gap}")
                 arcs.append((node_of[i], gap + 1, out))
-                self._ways(out, aid, gap + 1, act, self._options(exits))
+                self._arc(out, aid, gap + 1, act, exits)
         starts = [start for start, _ in nodes]
         chains = {i: [net.chain(i, m) for m in self.moments[i]] for i, _ in located}
         stops: _Stops = {}  # shared by the links of an activity
@@ -909,33 +905,19 @@ class _Builder:
         stops[key] = stop
         return stop
 
-    @staticmethod
-    def _options(ways: list[list[Passage]]) -> list[list[Passage | None]]:
-        """The ways of an arc by start transposed: option ``k`` is the ``k``-th way at each
-        start (None where there are fewer)."""
-        width = max(len(w) for w in ways)
-        return [[w[k] if k < len(w) else None for w in ways] for k in range(width)]
-
-    def _ways(
+    def _arc(
         self,
         arc: cp_model.IntVar,
         tail: Step,
         head: Step,
         act: _Activity | None,
-        options: list[list[Passage | None]],
+        passages: list[Passage | None],
         *,
         fixed: bool = False,
     ) -> None:
-        """The ways of taking ``arc``, exactly one when it is taken."""
-        if len(options) == 1:
-            self.ways.append(_Way(tail, head, arc, [(act, options[0])]))
-            self._way(arc, f"{tail}_{head}", act, options[0], fixed=fixed)
-            return
-        choices = [self.model.new_bool_var(f"way_{tail}_{head}_{k}") for k in range(len(options))]
-        self.model.add(sum(choices) == arc)
-        for k, (choice, passages) in enumerate(zip(choices, options, strict=True)):
-            self.ways.append(_Way(tail, head, choice, [(act, passages)]))
-            self._way(choice, f"{tail}_{head}_{k}", act, passages, fixed=fixed)
+        """``arc`` taken its way: ``passages`` (one, or one per start of ``act``)."""
+        self.ways.append(_Way(tail, head, arc, [(act, passages)]))
+        self._way(arc, f"{tail}_{head}", act, passages, fixed=fixed)
 
     def _way(
         self,
@@ -949,10 +931,10 @@ class _Builder:
         not_before: cp_model.LinearExpr | None = None,
     ) -> cp_model.LinearExpr | int | None:
         """One way, taken when ``choice`` holds: its passage (constant without ``act``, else
-        one per start of ``act``) as optional intervals, its class tolerance as a cost. With
-        ``point``: the ``departure`` of its first journey (the activity's start without one) or
-        the ``arrival`` of its last (the activity's end without one). ``not_before``: the
-        earliest departure of its first journey."""
+        one per start of ``act``) as optional intervals. With ``point``: the ``departure`` of
+        its first journey (the activity's start without one) or the ``arrival`` of its last
+        (the activity's end without one). ``not_before``: the earliest departure of its first
+        journey."""
         model = self.model
         if act is None:
             (passage,) = passages
@@ -964,7 +946,6 @@ class _Builder:
                         start, end - start, choice, f"t_{tag}_{k}"
                     )
                     (self.fixed_travel if fixed else self.inserted_travel).append(found)
-            self._tolerance(choice, passage)
             return None
         if not any(passages):
             model.add(choice == 0)
@@ -1012,7 +993,6 @@ class _Builder:
             if k == 0 and not_before is not None:
                 # Its first journey leaves then at the earliest (none: the activity's start).
                 model.add(begin >= not_before).only_enforce_if(present)
-        self._tolerance(choice, (index, passages))
         if point is None:
             return None
         duration = math.ceil(act.item.duration.total_seconds() / 60)
@@ -1059,37 +1039,6 @@ class _Builder:
             self.tables[key] = self.model.new_int_var(min(values), max(values), tag)
             self.model.add_element(index, values, self.tables[key])
         return self.tables[key]
-
-    def _tolerance(
-        self,
-        choice: cp_model.IntVar,
-        per_start: tuple[cp_model.IntVar, list[Passage | None]] | Passage,
-    ) -> None:
-        """A class tolerance minute costs ``TOLERANCE_PER_MINUTE`` minutes of work, at the scale
-        of the placement weight: a constant passage, or one per start (its index, the
-        passages)."""
-
-        def minutes(p: Passage | None) -> int:
-            return 0 if p is None else math.ceil((p.early + p.late).total_seconds() / 60)
-
-        if isinstance(per_start, Passage):
-            if spent := minutes(per_start):
-                self._place(TOLERANCE_PER_MINUTE * spent * choice)
-            return
-        index, passages = per_start
-        # A start where the way is impossible takes a value the table already has (as ``_way``).
-        known = next(minutes(p) for p in passages if p is not None)
-        table = [known if p is None else minutes(p) for p in passages]
-        if not any(table):
-            return
-        if len(set(table)) == 1:
-            self._place(TOLERANCE_PER_MINUTE * known * choice)
-            return
-        used = self._element(index, table, f"tol_{len(self.placing)}")
-        paid = self.model.new_int_var(0, max(table), f"tolp_{len(self.placing)}")
-        self.model.add(paid == used).only_enforce_if(choice)
-        self.model.add(paid == 0).only_enforce_if(~choice)
-        self._place(TOLERANCE_PER_MINUTE * paid)
 
     # -- warm start ---------------------------------------------------------------------------
     def hint(self, previous: PlanResult) -> None:

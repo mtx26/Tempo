@@ -427,6 +427,10 @@ def _default_scheduling(context: Any) -> str:
     return "fixed" if context.get_current_parameters().get("kind") == "race" else "flexible"
 
 
+def _default_late_allowed(context: Any) -> bool:
+    return bool(context.get_current_parameters().get("kind") != "race")
+
+
 class ActivityRow(Base):
     """A planned activity: training (flexible, prescribed content kept), race (fixed), personal
     event (fixed appointment or flexible outing) or a located task session.
@@ -493,6 +497,10 @@ class ActivityRow(Base):
     )
     indoor: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Trainings: darkness only matters outdoors (default)."""
+    late_allowed: Mapped[bool] = mapped_column(default=_default_late_allowed, server_default="true")
+    """Lateness tolerated (« retard toléré »): with a fixed time or locked, its journeys may
+    arrive up to ``class_tolerance_minutes`` late or leave that early when that gives a better
+    journey. Yes by default, never by default for a race."""
     placement: Mapped[PlanItemRow | None] = relationship(
         cascade="all, delete-orphan", lazy="selectin"
     )

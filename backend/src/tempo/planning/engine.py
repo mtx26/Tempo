@@ -88,7 +88,6 @@ the journeys the model chose)."""
 class CommitmentKind(StrEnum):
     CLASS = "class"
     EXAM = "exam"
-    """An examination: no attendance tolerance, the full arrival margin."""
     RACE = "race"
     TRAINING = "training"
     OTHER = "other"
@@ -99,7 +98,8 @@ UNIVERSITY = frozenset({CommitmentKind.CLASS, CommitmentKind.EXAM})
 
 @dataclass(frozen=True, slots=True)
 class Commitment:
-    """A fixed commitment (iCal class or exam, race, fixed, locked or under-way item)."""
+    """A fixed commitment (iCal class or exam, race, fixed, locked or under-way item). The kind
+    only names it (labels); the tolerance depends on ``late_allowed`` alone."""
 
     ref: str
     title: str
@@ -108,8 +108,9 @@ class Commitment:
     kind: CommitmentKind
     place: Place | None = None
     location_text: str | None = None
-    exact_times: bool = False
-    """Times stated by the user for this occurrence (partial attendance): no tolerance."""
+    late_allowed: bool = False
+    """Lateness tolerated: the published journey may arrive up to
+    ``PlanningInput.class_tolerance`` late or leave that early (``_presence``)."""
     at_home: bool = False
     """A training without place: at the residence in force."""
 
@@ -166,7 +167,9 @@ class PlanningInput:
     activity_hours: tuple[time, time] = ACTIVITY_HOURS
     buffer: timedelta = BUFFER
     class_tolerance: timedelta = timedelta(0)
-    """The user may arrive this late at a class and leave it this early (never an exam)."""
+    """How late the user may arrive at a commitment whose lateness is tolerated
+    (``Commitment.late_allowed``) and how early they may leave it: only when that gives a
+    better published journey (``planner._Legs._publish``), never in the model."""
     max_journey: timedelta = MAX_JOURNEY
     solver_seconds: float = WORKER_SOLVER_SECONDS
     expired_tasks: dict[str, int] = field(default_factory=dict)
@@ -296,23 +299,17 @@ def free_minutes(
 
 
 def _presence(commitment: Commitment, tolerance: timedelta) -> LocatedEvent:
-    """Where and when the user must be: a class allows arriving ``tolerance`` late and leaving
-    ``tolerance`` early (never down to nothing); exams and other commitments are exact."""
+    """Where and when the user must be, with the tolerance of a commitment whose lateness is
+    tolerated (never down to nothing: the attended part stays longer than nothing)."""
     start, end = commitment.start, commitment.end
-    if (
-        commitment.kind is CommitmentKind.CLASS
-        and not commitment.exact_times
-        and end - start > 2 * tolerance
-    ):
-        start, end = start + tolerance, end - tolerance
+    allowed = commitment.late_allowed and end - start > 2 * tolerance
     return LocatedEvent(
         start,
         end,
         commitment.place,
         commitment.ref,
         commitment.title,
-        commitment.start,
-        commitment.end,
+        tolerance if allowed else timedelta(0),
     )
 
 
@@ -356,7 +353,7 @@ def activity_event(
     if place is None:
         return None
     ref = f"activity:{request.activity_id}"
-    return LocatedEvent(start, start + request.duration, place, ref, request.title, start)
+    return LocatedEvent(start, start + request.duration, place, ref, request.title)
 
 
 def _base(data: PlanningInput, at: datetime) -> Place | None:
@@ -382,7 +379,7 @@ def _at_end(stay: DeclaredStay, ended: tuple[LocatedEvent, TravelBlock | None] |
     if ended is None:
         return True
     last, back = ended
-    when = last.official_end or last.end if back is None else back.end
+    when = last.end if back is None else back.end
     where = last.place if back is None else back.destination if back.status.feasible else None
     return utc(when) < utc(stay.end) and (
         where == stay.place or (where is not None and utc(when) < utc(stay.start))
@@ -421,9 +418,10 @@ def _leaves_from(
 def _late(data: PlanningInput, block: TravelBlock, by: datetime | None) -> datetime | None:
     """When ``block``, the way back to the base at the end of an event (``leaving``, with no
     time ``by`` to be there), arrives once that base has changed (a planned location ended),
-    judged as leaving at the event's official end (the class tolerance may leave earlier). The
-    user goes back to the base in force then (``_base``) instead, never through the ended
-    planned location; that change of base is one of the chain's stops. None: in time."""
+    judged as leaving no earlier than the event's end: the publication may leave earlier with
+    the tolerance (``planner._Legs._publish``), and then decides as the model did. The user
+    goes back to the base in force then (``_base``) instead, never through the ended planned
+    location; that change of base is one of the chain's stops. None: in time."""
     if by is None and block.status.feasible and block.event_end is not None:
         arrival = max(block.end, block.event_end + (block.end - block.start), key=utc)
         if _base(data, arrival) not in (None, block.destination):
@@ -440,7 +438,7 @@ def leaving(
     chain goes on directly to the next event. A way back to the base at its end that arrives
     once that base has changed goes to the base in force then (``_late``)."""
     tz = data.timezone
-    end = last.official_end or last.end
+    end = last.end
     after = _base(data, end)
     day_end = end_of_day(end.astimezone(tz).date(), tz)
     night = following is None or utc(following) >= utc(day_end)
@@ -814,8 +812,8 @@ def _unknown_places(fixed: list[Commitment]) -> tuple[list[Issue], list[str], di
 
 
 def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
-    """Where the commitments are attended (class tolerance included); a training without place
-    at the residence in force."""
+    """Where the commitments are held (``_presence``); a training without place at the
+    residence in force."""
     located: list[LocatedEvent] = []
     for c in items:
         if c.place is not None or c.location_text:
@@ -823,7 +821,7 @@ def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
         elif c.at_home:
             where = base_at(c.start, data.stays, data.alternation)
             if where is not None:
-                located.append(LocatedEvent(c.start, c.end, where, c.ref, c.title, c.start))
+                located.append(replace(_presence(c, data.class_tolerance), place=where))
     return located
 
 
@@ -962,10 +960,12 @@ def _validate(
         )
 
     sessions = [placed(p) for p in result.activities]
+    held = [_presence(c, data.class_tolerance) for c in fixed]
+    # Its attended part: a journey may use the tolerance at either end.
     occupied = [
-        Occupied(c.title, Interval(e.start, e.end))
-        for c in fixed
-        if utc((e := _presence(c, data.class_tolerance)).end) > utc(e.start)
+        Occupied(e.title, Interval(e.start + e.tolerance, e.end - e.tolerance))
+        for e in held
+        if utc(e.end) > utc(e.start)
     ]
     placed_refs = {f"activity:{p.activity_id}" for p in result.activities}
     journeys = [b for b in final.travel if utc(b.end) > utc(b.start)]
@@ -985,19 +985,13 @@ def _validate(
         if b not in problem.fixed_blocks
     ]
     at_home = frozenset(f"activity:{a}" for a, r in by_id.items() if r.at_home)
-    # The day as the user lives it: every located commitment (official times; a class lets a
-    # journey use its tolerance) and every placed located activity, and the real journeys.
+    # The day as the user lives it: every located commitment (official times; a journey may use
+    # the tolerance of one whose lateness is tolerated) and every placed located activity, and
+    # the real journeys.
     stops = [
-        Stop(
-            c.title,
-            c.place.id,
-            Interval(c.start, c.end),
-            data.class_tolerance
-            if c.kind is CommitmentKind.CLASS and not c.exact_times
-            else timedelta(0),
-        )
-        for c in fixed
-        if c.place is not None
+        Stop(e.title, e.place.id, Interval(e.start, e.end), e.tolerance)
+        for e in held
+        if e.place is not None
     ] + [
         Stop(
             f"{by_id[p.activity_id].title} {p.start.isoformat()}",

@@ -332,6 +332,7 @@ def activity_out(row: ActivityRow) -> dict[str, Any]:
         "all_day": row.all_day,
         "busy": row.busy,
         "remote": row.remote,
+        "late_allowed": row.late_allowed,
         "duration_minutes": row.duration_minutes,
         "window_start": _iso(row.earliest_start_at),
         "window_end": _iso(row.latest_end_at),
@@ -781,6 +782,13 @@ def get_history(ctx: OpContext, body: HistoryIn) -> dict[str, Any]:
 # --- events ---
 
 
+LATE_ALLOWED = (
+    "Lateness tolerated (default: yes, except races): with a fixed or locked time, Tempo may "
+    "plan a journey arriving up to the class tolerance late or leaving that early when that "
+    "gives a better journey. False: always on time"
+)
+
+
 class EventIn(Strict):
     title: str = Field(min_length=1, max_length=column_length(ActivityRow.title))
     kind: Literal["personal", "training", "race"] = Field(
@@ -820,6 +828,7 @@ class EventIn(Strict):
         "preferred_start (the locked time). A fixed event never moves anyway.",
     )
     indoor: bool = Field(default=False, description="Training indoors (darkness then irrelevant)")
+    late_allowed: bool | None = Field(default=None, description=LATE_ALLOWED)
     notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
     rrule: str | None = Field(
         default=None,
@@ -904,6 +913,8 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.locked and scheduling == "flexible" and preferred is None:
         raise OpError("verrouiller une activité flexible : à quelle heure ? (preferred_start)")
     locked = body.locked and scheduling == "flexible"
+    # Not given: the default of its kind (``ActivityRow.late_allowed``).
+    tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
     template = {
         "title": body.title,
         "kind": body.kind,
@@ -916,6 +927,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         "busy": body.busy,
         "remote": remote,
         "indoor": body.indoor,
+        **tolerated,
     }
     if body.rrule:
         try:
@@ -959,6 +971,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         locked=locked,
         indoor=body.indoor,
         source="assistant",
+        **tolerated,
     )
     ctx.session.add(row)
     if locked:
@@ -989,6 +1002,7 @@ class EventUpdateIn(Strict):
     remote: bool | None = None
     busy: bool | None = None
     indoor: bool | None = None
+    late_allowed: bool | None = Field(default=None, description=LATE_ALLOWED)
     restore: bool = Field(
         default=False,
         description="Reactivate this cancelled activity with its content, with the other changes "
@@ -1027,6 +1041,7 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         "remote",
         "busy",
         "indoor",
+        "late_allowed",
         "duration_minutes",
     ):
         if (value := getattr(body, name)) is not None:
@@ -1088,6 +1103,7 @@ def _overrides(body: EventUpdateIn, tz: ZoneInfo) -> dict[str, Any]:
         "remote",
         "busy",
         "indoor",
+        "late_allowed",
         "notes",
         "scheduling",
     ):

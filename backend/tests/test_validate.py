@@ -228,6 +228,12 @@ def test_physically_impossible_journey_sequences_are_rejected() -> None:
     assert any("overlaps Cours 1" in v for v in validate_journeys(too_late, stops))
     exam = [Stop("Examen", "mons", Interval(at(9), at(11)))]  # no tolerance
     assert any("overlaps Examen" in v for v in validate_journeys(tolerated, exam))
+    # Leaving within the tolerance and arriving before the official end: only the attended
+    # part (14:10-15:50 for Cours 2) is never overlapped.
+    short = [*good[:1], Leg("Mons -> LLN", "mons", "lln", Interval(at(15, 52), at(15, 58)))]
+    assert validate_journeys(short, stops) == []
+    early = [*good[:1], Leg("Mons -> LLN", "mons", "lln", Interval(at(15, 45), at(15, 55)))]
+    assert any("overlaps Cours 2" in v for v in validate_journeys(early, stops))
 
 
 def test_two_fixed_commitments_at_once_are_not_a_journey_error() -> None:

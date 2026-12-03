@@ -220,12 +220,11 @@ def test_an_access_point_adds_its_leg_only_while_it_applies(
 # --- class tolerance on an arc with a flexible activity ----
 
 
-def test_a_class_may_be_left_early_towards_a_flexible_activity_only_within_the_tolerance() -> None:
+def test_a_class_is_left_at_its_end_towards_a_flexible_activity() -> None:
     """Way out of a class to a training, with an 11:52 train (8 min before the official end)
-    and a 13:30 one (decision D1): the model spends tolerance only to place something; nothing
-    prefers the earlier training, so it follows the 13:30 train and the class is left at its
-    end (the 6:1 rule then keeps the 13:30: no wait to avoid). Accepted by the user (01/12, no
-    "as early as possible" rule)."""
+    and a 13:30 one: the model plans on time, nothing prefers the earlier training, so it
+    follows the 13:30 train and the class is left at its end (the 6:1 rule then keeps the
+    13:30: no wait to avoid). Accepted by the user (01/12, no "as early as possible" rule)."""
     trains = Timetable([at(8, 9), at(8, 11, 52), at(8, 13, 30)])
     request = ActivityRequest(
         "t", "Footing", timedelta(minutes=60), at(8, 12, 20), at(8, 16), place=CLUB, training=True
@@ -247,9 +246,10 @@ def test_a_class_may_be_left_early_towards_a_flexible_activity_only_within_the_t
     assert local(early[0].journey.departure) == "13:30" and early[0].start >= at(8, 12)
 
 
-def test_a_class_may_be_reached_late_from_a_flexible_activity_only_within_the_tolerance() -> None:
-    """Way into a class from a training: only the 9:28 train (arrival 9:58, 8 min late) works;
-    without the tolerance the training is not placed (the class is never reached late)."""
+def test_a_flexible_activity_is_never_placed_by_reaching_a_class_late() -> None:
+    """Way into a class from a training: only the 9:28 train (arrival 9:58, 8 min late) would
+    work. The model plans on time (refonte U, R3): with or without the tolerance, the training
+    is not placed (the tolerance only chooses the published journey of what is placed)."""
     trains = Timetable([at(8, 7, 5), at(8, 9, 28)])
     request = ActivityRequest(
         "t",
@@ -261,22 +261,13 @@ def test_a_class_may_be_reached_late_from_a_flexible_activity_only_within_the_to
         training=True,
         preferred_start=at(8, 8),
     )
-    with_tolerance = plan(
-        data(commitments=[lecture(8, 10, 12)], activities=[request], class_tolerance=TOLERANCE),
-        trains,
-    )
-    check(with_tolerance)
-    assert with_tolerance.status is OutcomeStatus.COMPLETE
-    (placed,) = with_tolerance.activities
-    assert (local(placed.start), local(placed.end)) == ("08:00", "09:00")
-    arrival = journey_of(with_tolerance, "club", "campus")
-    assert arrival.journey is not None and local(arrival.journey.departure) == "09:28"
-    assert arrival.end == at(8, 10, 8) and arrival.event_start == at(8, 10)
-    strict = plan(
-        data(commitments=[lecture(8, 10, 12)], activities=[request], class_tolerance=timedelta(0)),
-        trains,
-    )
-    assert strict.unplaced_activities == ["t"] and strict.activities == []
+    for tolerance in (TOLERANCE, timedelta(0)):
+        outcome = plan(
+            data(commitments=[lecture(8, 10, 12)], activities=[request], class_tolerance=tolerance),
+            trains,
+        )
+        check(outcome)
+        assert outcome.unplaced_activities == ["t"] and outcome.activities == []
 
 
 # --- a training at the residence across a change of residence ----
@@ -467,12 +458,15 @@ def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPa
 
 
 def _brittle_problem() -> PlanningInput:
-    """A training before a class, reached late with the tolerance: the only train after the
-    training leaves at 9:28. The slot exists (8:00-9:00)."""
+    """A training before a class: the only train after the training leaves at 9:15 (arrival
+    9:45, just in time). The slot exists (8:00-9:00)."""
     request = ActivityRequest(
         "t", "Footing", timedelta(minutes=60), at(8, 7), at(8, 9, 20), place=CLUB, training=True
     )
     return data(commitments=[lecture(8, 10, 12)], activities=[request], class_tolerance=TOLERANCE)
+
+
+BRITTLE_TRAINS = Timetable([at(8, 7, 5), at(8, 9, 15)])
 
 
 def test_a_calculation_without_correction_takes_at_most_two_resolutions(
@@ -490,11 +484,11 @@ def test_a_calculation_without_correction_takes_at_most_two_resolutions(
 def test_a_calculation_needing_real_journeys_takes_at_most_two_resolutions(
     solves: list[int],
 ) -> None:
-    plan(_brittle_problem(), Timetable([at(8, 7, 5), at(8, 9, 28)]))
+    plan(_brittle_problem(), BRITTLE_TRAINS)
     assert len(solves) <= 2
 
 
 def test_a_session_with_a_feasible_slot_and_real_journeys_is_placed() -> None:
-    outcome = plan(_brittle_problem(), Timetable([at(8, 7, 5), at(8, 9, 28)]))
+    outcome = plan(_brittle_problem(), BRITTLE_TRAINS)
     assert outcome.unplaced_activities == []
     assert [i.code for i in outcome.issues] == []

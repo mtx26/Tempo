@@ -328,9 +328,10 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     answers = get_setting(session, EXAM_SETTING, {}) or {}
     questions: dict[str, datetime] = {}
     for ref, title, start, end, location, uid, exact in attended_classes(session, now, horizon_end):
+        # Lateness tolerated only for a class known not to be an exam, at its official times.
         exam = answers.get(uid, exam_status(title))
         if exam is None:  # uncertain: asked once per series (the answer covers all of it);
-            # meanwhile the full arrival margin (safe side). Stable text: never re-notified.
+            # meanwhile no lateness tolerated (safe side). Stable text: never re-notified.
             question = (
                 f"« {title} » est-il un examen ? (réponse valable pour toutes ses séances ; en "
                 "attendant, je garde toute la marge d'arrivée)"
@@ -345,7 +346,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 CommitmentKind.CLASS if exam is False else CommitmentKind.EXAM,
                 directory.resolve(location),
                 location,
-                exact_times=exact,
+                late_allowed=exam is False and not exact,
             )
         )
 
@@ -394,6 +395,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                     fixed_start + duration,
                     ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER),
                     place,
+                    late_allowed=act.late_allowed,
                     at_home=act.kind == "training" and place is None,
                 )
             )

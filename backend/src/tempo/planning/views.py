@@ -205,6 +205,7 @@ def schedule_items(
                 "all_day": act.all_day,
                 "busy": act.busy,
                 "remote": act.remote,
+                "late_allowed": act.late_allowed,
                 "series_id": None if act.series_id is None else str(act.series_id),
                 "task_id": None if act.task_id is None else str(act.task_id),
             }
