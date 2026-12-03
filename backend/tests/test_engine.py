@@ -17,7 +17,7 @@ from tempo.planning.engine import (
     PlanningOutcome,
 )
 from tempo.planning.planner import plan
-from tempo.scheduler.model import StudyDemand, TrainingPreferences
+from tempo.scheduler.model import StudyDemand
 from tempo.timeutil import Interval, utc
 from tempo.transport.location import Alternation, DeclaredStay
 from tempo.transport.places import Coordinates, Place
@@ -103,9 +103,6 @@ def data(**overrides: Any) -> PlanningInput:
         "activities": [],
         "availability": [Interval(at(d, 8), at(d, 20)) for d in range(7, 11)],
         "demands": [],
-        "training_preferences": TrainingPreferences(
-            free_days=False, time_of_day=None, daylight=False
-        ),
         "class_tolerance": timedelta(0),
         "solver_seconds": 5.0,
     }
@@ -220,23 +217,9 @@ def test_study_between_classes_happens_where_the_user_is() -> None:
     assert sum(int(b.duration.total_seconds() // 60) for b in outcome.result.blocks) == 180
 
 
-def test_training_at_the_residence_avoids_the_time_between_classes() -> None:
-    """C1: avoided between two classes when another slot exists."""
-    request = ActivityRequest(
-        "t", "Renforcement", timedelta(minutes=60), at(8, 6), at(8, 22), training=True
-    )
-    outcome = plan(
-        data(commitments=[lecture(8, 8, 10), lecture(8, 16, 18)], activities=[request]),
-        FakeRouting(),
-    )
-    check(outcome)
-    (placed,) = outcome.activities
-    assert utc(placed.start) >= utc(at(8, 18, 30)) or utc(placed.end) <= utc(at(8, 7, 20))
-
-
-def test_training_between_classes_is_allowed_when_nothing_else_fits() -> None:
-    """C1 is a preference: the only slot is between the classes; the journeys home and back
-    are planned for it (an explicit reason to go home), never an impossible plan."""
+def test_a_training_at_the_residence_between_classes_goes_home_and_back() -> None:
+    """The only slot is between the classes: the journeys home and back are planned for it (an
+    explicit reason to go home), never an impossible plan."""
     request = ActivityRequest(
         "t", "Renforcement", timedelta(minutes=60), at(8, 11), at(8, 15), training=True
     )
@@ -254,8 +237,9 @@ def test_training_between_classes_is_allowed_when_nothing_else_fits() -> None:
     ]
 
 
-def test_stay_elsewhere_excludes_residence_trainings_not_study() -> None:
-    """C2: study follows the user; trainings at the residence do not happen at a friend's."""
+def test_a_training_at_the_residence_happens_at_the_planned_location() -> None:
+    """Study follows the user; a training at the residence happens at the base in force, a
+    planned location included: at the friend's, without a journey for it."""
     stay = DeclaredStay(FRIEND, at(8, 0), at(9, 0))
     request = ActivityRequest(
         "t", "Gainage", timedelta(minutes=60), at(8, 6), at(8, 22), training=True
@@ -270,7 +254,8 @@ def test_stay_elsewhere_excludes_residence_trainings_not_study() -> None:
         FakeRouting(),
     )
     check(outcome)
-    assert outcome.unplaced_activities == ["t"]
+    assert [a.activity_id for a in outcome.activities] == ["t"]
+    assert not any("activity:t" in b.serves for b in outcome.travel)
     assert outcome.result is not None and len(outcome.result.blocks) == 1
 
 
@@ -759,14 +744,15 @@ def test_study_can_use_time_before_return_from_a_flexible_activity() -> None:
     assert outcome.deadline_capacity["maths"]["free_minutes_before_deadline"] == 75
 
 
-def test_presence_obligation_in_conflict_is_asked() -> None:
-    """A short planned location overlapping a class elsewhere may be an obligation: asked;
-    meanwhile a base (the class keeps its journeys, no forced return)."""
+def test_a_planned_location_overlapping_a_class_is_a_base() -> None:
+    """A short planned location overlapping a class elsewhere is a base, never asked as an
+    obligation (one is declared by an activity at a fixed time): the class keeps its journeys,
+    no forced return."""
     stay = DeclaredStay(DAD, at(8, 9), at(8, 12))
     outcome = plan(data(commitments=[lecture(8, 10, 12)], stays=[stay]), FakeRouting())
     check(outcome)
-    assert any("Papa" in q and "rester" in q for q in outcome.questions)
-    assert outcome.status is OutcomeStatus.PARTIAL
+    assert outcome.questions == []
+    assert outcome.status is OutcomeStatus.COMPLETE
     assert trips(outcome, 8) == [("home", "dad"), ("dad", "campus"), ("campus", "home")]
 
 

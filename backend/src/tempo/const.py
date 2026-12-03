@@ -108,19 +108,11 @@ leaves more minutes unplanned overall (``solver._Builder._dominance``)."""
 OUTSIDE_HOURS_COST = 40_000
 DARK_COST = 30_000
 """Outdoor training before sunrise or after sunset: strongly avoided, never forbidden."""
-BETWEEN_CLASSES_COST = 10_000
-"""Training between two classes of the same day."""
-CLASS_DAY_COST = 8_000
-TIME_OF_DAY_COST = 1_000
-"""Trainings, per period away from the preferred time of day (morning by default; afternoon or
-evening when asked): morning preferred, the afternoon costs one period and the evening two."""
-TIMES_OF_DAY = ("morning", "afternoon", "evening")
-"""Periods by the middle of the session: before 12:00, before 18:00, from 18:00."""
 COACH_DAY_COST = 500
 """Per day away from the coach's suggested day."""
 PREFERRED_START_COST = 15_000
-"""Away from a time the user (or coach) gave for THIS activity: above the general day / time
-preferences (at most 11 000 together), below the dark (an explicit time is kept unless dark)."""
+"""Away from a time the user (or coach) gave for THIS activity: below the dark (an explicit
+time is kept unless dark)."""
 PREFERRED_START_PER_MINUTE = 10
 STABILITY_COST = 4_000
 """Moving an item of the published plan costs this / (days ahead + 1) (tomorrow 2 000, in a

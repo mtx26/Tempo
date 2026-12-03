@@ -73,7 +73,7 @@ seule une demande de changement modifie. Pour un résultat inattendu \
 - Ponctuel ou permanent : déduis la durée voulue du contexte quand elle est claire (« cette \
 semaine », « demain » = temporaire ; « toujours », « désormais » = permanent), sinon demande. \
 Temporaire : lieu prévu, point d'accès pour une période, exceptions de disponibilité datées, \
-update_settings avec period_start/period_end (entraînement, transport, heures d'activité) ; \
+update_settings avec period_start/period_end (transport, heures d'activité) ; \
 ils expirent seuls sans toucher au permanent.
 - Préférence de transport : lis get_rules, puis utilise update_settings.transport_preferences \
 avec un nom stable. « Privilégie » est souple. N'utilise strict=true que si l'utilisateur \

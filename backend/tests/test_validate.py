@@ -147,14 +147,14 @@ def test_activity_rules_are_checked_on_the_final_plan() -> None:
     infeasible = Trip("Campus -> Club", Interval(at(10), at(10, 45)), False, "activity:t")
     found = validate_schedule([session(at(11), at(12))], fixed, [infeasible])
     assert any("not feasible" in v for v in found)
-    away = validate_schedule(
+    unknown = validate_schedule(
         [session(at(11), at(12))],
         [],
         [],
-        away=[Interval(at(10), at(14))],
+        unknown_base=[Interval(at(10), at(14))],
         at_home=frozenset({"activity:t"}),
     )
-    assert any("away" in v for v in away)
+    assert any("base is unknown" in v for v in unknown)
     late = validate_schedule([session(at(11), at(12), deadline=at(11, 30))], [], [])
     assert any("deadline" in v for v in late)
     study = validate_schedule(

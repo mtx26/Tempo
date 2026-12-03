@@ -381,7 +381,7 @@ def test_impossible_connection_issue_is_identified_by_the_places_and_the_arrival
 
 def test_no_return_issue() -> None:
     """A declared presence at home 15:00-18:00 and no train after the class: the way back is
-    reported (``no_return``), the gap is blocked and the presence is asked."""
+    reported (``no_return``) and the gap is blocked."""
     outcome = plan(
         data(commitments=[lecture(9, 10, 12)], stays=[DeclaredStay(HOME, at(9, 15), at(9, 18))]),
         Timetable([at(9, 9)]),
@@ -392,16 +392,17 @@ def test_no_return_issue() -> None:
     back = journey_of(outcome, "campus", "home")
     assert back.status is TravelStatus.IMPOSSIBLE and back.returning
     assert back.anchor.startswith("stay-in:")
-    assert any("n'est pas faisable" in q for q in outcome.questions)
 
 
 def test_unplaced_issue_names_the_session() -> None:
-    stay = DeclaredStay(FRIEND, at(8, 0), at(9, 0))
+    """A training at the residence on a change day without stated time (base unknown)."""
     request = ActivityRequest(
-        "t", "Gainage", timedelta(minutes=60), at(8, 6), at(8, 22), training=True
+        "t", "Gainage", timedelta(minutes=60), at(11, 6), at(11, 22), training=True
     )
-    outcome = plan(data(stays=[stay], activities=[request]), FakeRouting())
-    (issue,) = outcome.issues
+    outcome = plan(
+        data(activities=[request], now=at(10, 20), horizon_end=at(11, 23, 59)), FakeRouting()
+    )
+    (issue,) = [i for i in outcome.issues if i.code == "unplaced"]
     assert (issue.code, issue.subject) == ("unplaced", "Gainage")
     assert issue.text.startswith("« Gainage » : aucun créneau libre à la résidence dans sa période")
 
@@ -445,7 +446,7 @@ def _brittle_problem() -> PlanningInput:
 BRITTLE_TRAINS = Timetable([at(8, 7, 5), at(8, 9, 15)])
 
 
-def test_a_calculation_without_correction_takes_at_most_two_resolutions(
+def test_a_calculation_takes_one_resolution(
     solves: list[int],
 ) -> None:
     plan(
@@ -454,14 +455,14 @@ def test_a_calculation_without_correction_takes_at_most_two_resolutions(
         ),
         FakeRouting(),
     )
-    assert 1 <= len(solves) <= 2
+    assert len(solves) == 1
 
 
-def test_a_calculation_needing_real_journeys_takes_at_most_two_resolutions(
+def test_a_calculation_needing_real_journeys_takes_one_resolution(
     solves: list[int],
 ) -> None:
     plan(_brittle_problem(), BRITTLE_TRAINS)
-    assert len(solves) <= 2
+    assert len(solves) == 1
 
 
 def test_a_session_with_a_feasible_slot_and_real_journeys_is_placed() -> None:

@@ -116,29 +116,13 @@ STUDY_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
 
 
 @dataclass(frozen=True, slots=True)
-class TrainingPreferences:
-    """The user's soft preferences for trainings (setting ``training_preferences``). Defaults
-    are the user's validated choices: days without classes first, then mornings, then
-    afternoons, evenings as a fallback; avoid the dark for outdoor sessions."""
-
-    free_days: bool = True
-    time_of_day: str | None = "morning"
-    """Preferred period (``const.TIMES_OF_DAY``); None: no preference."""
-    daylight: bool = True
-
-
-TRAINING_PREFERENCE_KEYS = frozenset(TrainingPreferences.__dataclass_fields__)
-
-
-@dataclass(frozen=True, slots=True)
 class TemporaryPreference:
-    """A preference that holds only in ``[start, end)`` and then expires by itself, without
-    touching the permanent one (same mechanism for every category)."""
+    """Activity hours that hold only in ``[start, end)`` and then expire by themselves, without
+    touching the permanent ones."""
 
     start: datetime
     end: datetime
-    training: TrainingPreferences | None = None
-    activity_hours: tuple[time, time] | None = None
+    activity_hours: tuple[time, time]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,9 +144,9 @@ class FlexibleActivity:
     sequence_index: int = 0
     allowed: tuple[Interval, ...] | None = None
     """When set, the session must lie inside one of these intervals (category windows,
-    unavailability, presence at the residence): a hard rule."""
+    unavailability, known base for a training at the residence): a hard rule."""
     training: bool = False
-    """A training session: the user's training preferences apply to it."""
+    """A training session: outdoors, the dark is avoided."""
     outdoor: bool = True
     """Trainings only: the dark is avoided for outdoor sessions."""
     due: bool = False
@@ -184,15 +168,6 @@ class PlacedActivity:
     activity_id: str
     start: datetime
     end: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class ClassSlot:
-    """A university class or exam (training preferences)."""
-
-    start: datetime
-    end: datetime
-    title: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,10 +286,8 @@ class PlanningProblem:
     previous_blocks: list[PlannedBlock] = field(default_factory=list)
     """Movable blocks of the published plan: moving one costs a stability penalty that
     decreases with its distance in time."""
-    training: TrainingPreferences = field(default_factory=TrainingPreferences)
     temporary: list[TemporaryPreference] = field(default_factory=list)
     activity_hours: tuple[time, time] = ACTIVITY_HOURS
-    classes: list[ClassSlot] = field(default_factory=list)
     sun: Callable[[date], tuple[datetime, datetime]] | None = None
     travel: TravelNetwork | None = None
     """The journeys inside the model (``TravelNetwork``), always on time (start less the
@@ -326,16 +299,10 @@ class PlanningProblem:
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate task_id in demands")
 
-    def training_at(self, at: datetime) -> TrainingPreferences:
-        for item in reversed(self.temporary):
-            if item.training is not None and utc(item.start) <= utc(at) < utc(item.end):
-                return item.training
-        return self.training
-
     def hours_on(self, day: date) -> tuple[time, time]:
         noon = datetime.combine(day, time(12), tzinfo=self.timezone)
         for item in reversed(self.temporary):
-            if item.activity_hours is not None and utc(item.start) <= utc(noon) < utc(item.end):
+            if utc(item.start) <= utc(noon) < utc(item.end):
                 return item.activity_hours
         return self.activity_hours
 

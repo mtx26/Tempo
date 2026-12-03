@@ -78,13 +78,11 @@ from tempo.planning.profiles import reader
 from tempo.planning.views import last_planned_place, schedule_items, task_label
 from tempo.scheduler.model import (
     STUDY_PREFERENCE_KEYS,
-    TRAINING_PREFERENCE_KEYS,
     PlannedBlock,
     PlanResult,
     Preferences,
     StudyDemand,
     TemporaryPreference,
-    TrainingPreferences,
 )
 from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.itinerary import journey_payload
@@ -493,19 +491,14 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     ]
     previous = [b for b in current if utc(b.start) > utc(now)]
 
-    training = _training(get_setting(session, "training_preferences", {}) or {})
     temporary = [
         TemporaryPreference(
             datetime.fromisoformat(item["start"]),
             datetime.fromisoformat(item["end"]),
-            training=_training(
-                {**(get_setting(session, "training_preferences", {}) or {}), **item["value"]}
-            )
-            if item["key"] == "training_preferences"
-            else None,
-            activity_hours=_hours(item["value"]) if item["key"] == "activity_hours" else None,
+            _hours(item["value"]),
         )
         for item in temporary_preferences(session, now)
+        if item["key"] == "activity_hours"
     ]
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)
@@ -547,7 +540,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
         transport_preferences=transport_preferences(session, now, tz),
         preferences=preferences,
-        training_preferences=training,
         temporary=temporary,
         activity_hours=_hours(get_setting(session, "activity_hours")),
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),
@@ -565,10 +557,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         expired_tasks=expired,
     )
     return LoadedInput(data, task_ids, spread, warnings, questions)
-
-
-def _training(raw: dict[str, Any]) -> TrainingPreferences:
-    return TrainingPreferences(**{k: v for k, v in raw.items() if k in TRAINING_PREFERENCE_KEYS})
 
 
 def _hours(value: dict[str, str]) -> tuple[time, time]:

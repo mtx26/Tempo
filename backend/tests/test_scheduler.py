@@ -12,8 +12,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tempo.const import (
-    BETWEEN_CLASSES_COST,
-    CLASS_DAY_COST,
     COACH_DAY_COST,
     DARK_COST,
     DISTRIBUTION_PER_MINUTE,
@@ -23,11 +21,9 @@ from tempo.const import (
     SAME_SUBJECT_COST,
     SHORT_BLOCK_COST,
     STABILITY_COST,
-    TIME_OF_DAY_COST,
     UNPLANNED_PER_MINUTE,
 )
 from tempo.scheduler.model import (
-    ClassSlot,
     FlexibleActivity,
     PlannedBlock,
     PlanningProblem,
@@ -35,7 +31,6 @@ from tempo.scheduler.model import (
     PlanStatus,
     StudyDemand,
     TemporaryPreference,
-    TrainingPreferences,
 )
 from tempo.scheduler.solver import objective_lower_bound, solve, stability_weight
 from tempo.scheduler.validate import validate_plan
@@ -58,7 +53,6 @@ def problem(**overrides: Any) -> PlanningProblem:
         "timezone": TZ,
         "availability": windows(7, 13),
         "busy": [],
-        "training": TrainingPreferences(free_days=False, time_of_day=None, daylight=False),
     }
     values.update(overrides)
     return PlanningProblem(**values)
@@ -363,60 +357,16 @@ def test_coach_order_survives_absent_middle_session() -> None:
     assert len(result.activities) == 1
 
 
-def test_training_prefers_days_without_classes_then_mornings() -> None:
-    """C11: free days first, then mornings, then afternoons, evenings last."""
-    week = training(earliest_start=at(7, 6), latest_end=at(9, 22))
-    prefs = TrainingPreferences(free_days=True, time_of_day="morning", daylight=False)
-    classes = [ClassSlot(at(d, 10), at(d, 12), "Cours") for d in (7, 9)]
-    result = run(problem(activities=[week], training=prefs, classes=classes))
-    start = result.activities[0].start.astimezone(TZ)
-    assert start.date() == date(2026, 12, 8) and start.hour < 12
-
-
-def test_evening_preference_is_supported() -> None:
-    """A user who prefers evenings gets the evening (same mechanism, other period)."""
-    week = training(earliest_start=at(8, 6), latest_end=at(8, 22))
-    prefs = TrainingPreferences(free_days=False, time_of_day="evening", daylight=False)
-    start = run(problem(activities=[week], training=prefs)).activities[0].start.astimezone(TZ)
-    assert start.hour >= 17
-
-
-def test_time_of_day_order_morning_afternoon_evening() -> None:
-    assert (
-        0
-        < TIME_OF_DAY_COST
-        < 2 * TIME_OF_DAY_COST
-        < CLASS_DAY_COST
-        < BETWEEN_CLASSES_COST
-        < DARK_COST
-    )
-
-
 def test_training_avoids_the_dark_but_is_not_forbidden_there() -> None:
     sun = lambda _day: (at(8, 8, 30), at(8, 16, 40))  # noqa: E731 - test double
-    prefs = TrainingPreferences(free_days=False, time_of_day=None, daylight=True)
-    day = run(problem(activities=[training()], training=prefs, sun=sun))
+    day = run(problem(activities=[training()], sun=sun))
     start = day.activities[0].start
     assert at(8, 8, 30) <= start and utc(day.activities[0].end) <= utc(at(8, 16, 40))
     night = training(earliest_start=at(8, 18), latest_end=at(8, 21))
-    dark = run(problem(activities=[night], training=prefs, sun=sun))
+    dark = run(problem(activities=[night], sun=sun))
     assert dark.unplaced == []
-    indoor = run(problem(activities=[replace(night, outdoor=False)], training=prefs, sun=sun))
+    indoor = run(problem(activities=[replace(night, outdoor=False)], sun=sun))
     assert indoor.unplaced == []
-
-
-def test_training_between_two_classes_is_avoided() -> None:
-    """C1: not between two classes, even when there would be time."""
-    classes = [ClassSlot(at(8, 8), at(8, 10), "A"), ClassSlot(at(8, 16), at(8, 18), "B")]
-    result = run(
-        problem(
-            activities=[training()],
-            classes=classes,
-            busy=[Interval(c.start, c.end) for c in classes],
-        )
-    )
-    start = result.activities[0].start
-    assert utc(start) >= utc(at(8, 18)) or utc(start) < utc(at(8, 8))
 
 
 def test_temporary_preference_holds_then_expires() -> None:
@@ -449,16 +399,12 @@ def test_no_category_is_planned_before_another() -> None:
 
 
 def test_preferences_never_outweigh_placing_work() -> None:
-    """Every soft cost one item can accumulate stays below leaving it unplanned (C9, C11, C24)."""
-    general = CLASS_DAY_COST + 2 * TIME_OF_DAY_COST
-    assert general < PREFERRED_START_COST < DARK_COST  # an explicit time beats general prefs
+    """Every soft cost one item can accumulate stays below leaving it unplanned (C9, C24)."""
+    assert PREFERRED_START_COST < DARK_COST  # an explicit time is kept unless dark
     activity_worst = (
         PREFERRED_START_COST
         + OUTSIDE_HOURS_COST
         + DARK_COST
-        + BETWEEN_CLASSES_COST
-        + CLASS_DAY_COST
-        + 2 * TIME_OF_DAY_COST
         + COACH_DAY_COST * 6
         + 2 * STABILITY_COST
     )
@@ -476,22 +422,18 @@ def test_lower_bound() -> None:
 def test_two_week_realistic_plan_is_complete_in_time() -> None:
     subjects = [f"s{i}" for i in range(6)]
     classes = [
-        ClassSlot(at(d, 10), at(d, 12), "Analyse")
-        for d in range(7, 21)
-        if date(2026, 12, d).weekday() < 5
+        Interval(at(d, 10), at(d, 12)) for d in range(7, 21) if date(2026, 12, d).weekday() < 5
     ]
     p = PlanningProblem(
         horizon=Interval(at(7, 0), at(20, 23, 59)),
         timezone=TZ,
         availability=windows(7, 20),
-        busy=[Interval(c.start, c.end) for c in classes],
+        busy=classes,
         demands=[StudyDemand(s, s, 600, at(20, 23, 59)) for s in subjects],
         activities=[
             training(f"t{d}", earliest_start=at(d, 6), latest_end=at(d + 2, 22))
             for d in (7, 10, 14, 17)
         ],
-        classes=classes,
-        training=TrainingPreferences(),
     )
     began = clock.monotonic()
     result = run(p, seconds=10)

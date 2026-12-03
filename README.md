@@ -349,7 +349,12 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    activités et des modèles de séries) ; la descente les rétablit à leurs valeurs par défaut
    (`soft`, 2), les valeurs d'avant sont perdues. Une demande conversationnelle encore en
    attente qui contient `priority` ou `hard_deadline` échoue proprement au rejeu (« arguments
-   invalides »).
+   invalides »). La montée vers 0024 supprime le réglage `training_preferences` (jours sans
+   cours, moment de la journée, obscurité) et les préférences temporaires d'entraînement ; les
+   préférences temporaires de transport et d'heures d'activité restent. La descente ne les
+   rétablit pas (l'ancien code lit les valeurs par défaut). Une demande conversationnelle
+   encore en attente qui contient `training_preferences` échoue proprement au rejeu
+   (« arguments invalides »).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

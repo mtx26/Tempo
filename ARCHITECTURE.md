@@ -674,15 +674,13 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   La résidence habituelle donne un point de départ en l'absence d'une présence
   plus précise. Un événement de lieu inconnu suspend la continuité et déclenche une
   question. Une présence déduite de cette chaîne est affichée comme telle ;
-- base ou obligation : un lieu prévu court (dans une journée) qui chevauche un engagement
-  ailleurs, ou une présence demandée que les trajets ne peuvent pas honorer, ⇒ question
-  (« seulement votre point de départ, ou devez-vous rester à cet endroit ? ») ; en attendant,
-  il est traité comme base, jamais comme obligation décidée par Tempo ;
-- un entraînement sans lieu (« à la résidence ») n'a jamais lieu pendant un séjour hors des
-  résidences ni pendant une période incertaine ; pendant une sortie, il reste possible mais
-  fortement évité entre deux cours (préférence, C1) : s'il n'y a pas d'autre créneau, les
-  trajets vers la maison et retour sont planifiés pour lui. L'étude se fait là où est
-  l'utilisateur (résidence, université, séjour) ;
+- un lieu prévu est toujours une base, jamais une obligation : Tempo ne pose aucune question
+  « base ou obligation » ; une obligation se déclare par une activité à heure fixe ;
+- un entraînement sans lieu (« à la résidence ») a lieu à la base en vigueur, lieu prévu
+  compris ; il n'est jamais placé quand cette base est inconnue (période incertaine, jour de
+  changement de résidence sans heure connue). Pendant une sortie, il reste possible : les
+  trajets vers la base et retour sont alors planifiés pour lui. L'étude se fait là où est
+  l'utilisateur (résidence, université, lieu prévu) ;
 - une chaîne part de la base juste avant son premier événement : un événement au début exact
   d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois) ;
 - la fin d'un lieu prévu est un point de départ seulement si l'utilisateur y est à cette fin
@@ -762,15 +760,12 @@ Résidences multiples (générique, rien de personnel dans le code) :
   l'utilisateur habite.
 - **Trajets** : automatiques pour les cours et examens ; pour un autre événement avec un lieu,
   l'assistant demande s'il faut planifier l'aller et le retour (`create_event.remote`).
-- **Préférences d'entraînement** (réglage `training_preferences`, actives par défaut, permanentes
-  ou temporaires) : jours sans cours ; moment de la journée `time_of_day` (matin par défaut,
-  puis après-midi, soir en dernier ; `afternoon` ou `evening` quand l'utilisateur préfère
-  l'après-midi ou le soir, `none` sans préférence ; une séance compte selon son milieu :
-  avant 12:00, avant 18:00, après) ;
-  éviter fortement le noir pour une séance extérieure (`indoor` sinon ; lever et coucher du
-  soleil à la résidence de référence, la première de l'alternance, les résidences étant proches ;
-  bibliothèque `astral`) ; éviter l'entre-deux-cours. Préférences, jamais interdictions (§8). Les
-  lieux autorisés, l'ordre du coach et la semaine restent des contraintes dures.
+- **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
+  entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
+  Seul le noir reste fortement évité pour une séance extérieure (`indoor` sinon ; lever et
+  coucher du soleil à la résidence de référence, la première de l'alternance, les résidences
+  étant proches ; bibliothèque `astral`), sans réglage : préférence, jamais interdiction (§8).
+  Les lieux autorisés, l'ordre du coach et la semaine restent des contraintes dures.
 - **Heures transmises au modèle** : les horodatages des résultats d'outils sont convertis
   dans le fuseau configuré avant d'être donnés à Gemini (constaté en production : le modèle
   lisait des heures UTC comme locales, cours de l'après-midi et bus annoncés une heure trop
@@ -1095,7 +1090,6 @@ flowchart TD
  TAB --> FIX[Chaîne des engagements fixes, verrouillés et commencés]
  FIX --> CP[UN modèle CP-SAT : étude + activités flexibles + leurs trajets]
  CP --> VALID{Validateur indépendant}
- VALID -->|Activités en faute| CP
  VALID -->|Valide| PUB[Publication atomique + questions + conflits]
  VALID -->|Violations| REJ[Version rejetée, plan précédent conservé]
 ```
@@ -1133,8 +1127,8 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
 - aucun chevauchement entre engagements, trajets, périodes incertaines, séances et activités ;
 - chaque séance d'étude tient dans une plage de disponibilité continue. Les fenêtres et plages
   autorisées des activités restent obligatoires
-  (fenêtres de catégorie, indisponibilités générales ou par catégorie, séjour ailleurs ou période
-  incertaine pour un entraînement sans lieu) ;
+  (fenêtres de catégorie, indisponibilités générales ou par catégorie, base inconnue pour un
+  entraînement sans lieu : période incertaine, jour de changement sans heure connue) ;
 - échéances (une seule sorte) : aucun travail après sans l'accord de l'utilisateur ;
 - éléments verrouillés et en cours gardés tels quels ;
 - ordre de la semaine du coach entre toutes les séances placées ;
@@ -1152,8 +1146,7 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   planifié, ni échéance non couverte, ni alerte de rythme).
 
 **Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : heures
-d'activité ; obscurité pour un entraînement extérieur ; entraînement entre deux cours ; jours
-de cours, puis après-midi, puis soir pour un entraînement ; heure préférée d'une activité ; jour
+d'activité ; obscurité pour un entraînement extérieur ; heure préférée d'une activité ; jour
 suggéré du coach ; stabilité ; répartition régulière jusqu'à l'échéance ; règles de séance
 de chaque demande découpée (une tâche, jamais une matière devinée par les titres) : pas deux
 séances de la même tâche à moins de 60 min, pause de 15 min après chaque séance, séances de la
@@ -1179,10 +1172,7 @@ minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 |---|---|---|
 | Hors heures d'activité | 40 000 | fortement évité |
 | Noir, entraînement extérieur | 30 000 | fortement évité, jamais interdit |
-| Écart à l'heure préférée d'une activité | 15 000 + 10/min | bat les préférences générales, pas le noir |
-| Entraînement entre deux cours | 10 000 | C1 |
-| Jour de cours (entraînement) | 8 000 | jours sans cours d'abord |
-| Moment de la journée (entraînement) | 1 000 par période d'écart | matin par défaut ; après-midi ou soir sur demande |
+| Écart à l'heure préférée d'une activité | 15 000 + 10/min | gardée sauf dans le noir |
 | Jour suggéré du coach | 500 par jour d'écart | |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
 | Au-delà de la part quotidienne régulière | 5 par minute | répartition jusqu'à l'échéance |
@@ -1198,8 +1188,7 @@ compris), tolérance 10 min (seulement si le retard est toléré : jamais pour u
 défaut, une compétition ; au choix du trajet publié), rappels de départ 60 et 15 min,
 trajet maximal 180 min, heures d'activité 06:00–22:00, séances de 30 à 90 min (la plus
 longue préférée), pause 15 min, écart de 60 min entre deux séances d'une même tâche
-(`min_gap_same_subject_minutes`), préférences d'entraînement actives (jours sans cours, `time_of_day`
-matin, éviter le noir).
+(`min_gap_same_subject_minutes`).
 
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`), que
 suivent aussi les séances d'une tâche située. Une échéance plus lointaine planifie
@@ -1269,7 +1258,8 @@ avec du travail restant (séance de tâche comprise) est signalée (`deadline_pa
 
 **Pannes et informations manquantes** : lieu iCal inconnu ⇒ question, temps bloqué autour du
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
-cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence ;
+cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence
+(base inconnue) ;
 panne MOTIS (sonde au début du calcul, ou première recherche en échec) ⇒ aucun nouveau plan :
 le plan publié reste inchangé (aucune version enregistrée, demande de recalcul non acquittée),
 la notification `routing_outage` l'annonce (« ancien planning gardé jusqu'au retour du calcul
@@ -1319,21 +1309,21 @@ seul planificateur depuis l'étape 6e) :
   multiplié par le plus petit facteur qui rend
   toute différence de placement (un multiple de 5 000) plus chère que la somme bornée de toutes
   les préférences et de la stabilité. Plus de plafond de séances par tâche et par jour.
-- Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; au plus
-  deux résolutions.
+- Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; une
+  seule résolution.
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
   porte ses `TravelBlock`), jamais recalculés ; `route_outings` ne fait que les ancrer et en
-  tirer problèmes et questions. Le validateur indépendant décide en dernier : s'il nomme des
-  activités placées (référence, ou titre et début), une seconde résolution dans le budget
-  restant exclut leur créneau (solution précédente en indication) ; sinon, ou si des
-  violations restent, elles sortent du plan (non placées).
+  tirer problèmes et questions. Le validateur indépendant décide en dernier : un plan qu'il
+  refuse est `invalid`, rien n'est publié et le plan publié reste (notification
+  `plan_rejected`, mécanisme commun à toute violation ; plus de seconde résolution ni de
+  retrait des activités en faute depuis l'étape R5).
 - Panne MOTIS (sonde `check` du service de routage au début du calcul, ou recherche en
   échec, publication comprise) : `RoutingUnavailableError`, le calcul s'arrête sans résultat ;
   aucun trajet n'est lu d'un profil à la place de MOTIS.
 
 **Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
 20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
-depuis son début, pour au plus deux résolutions (démarrage glouton, arrêt sur borne prouvée).
+depuis son début, pour une seule résolution (démarrage glouton, arrêt sur borne prouvée).
 Ces valeurs initiales seront ajustées sur mesure.
 
 ### D11 — Diagnostic des résultats
@@ -1602,7 +1592,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
@@ -3693,6 +3683,57 @@ aussi les débuts impossibles y change le créneau choisi entre ex aequo : un te
   présent avant R3 (lieu prévu chez l'ami jusqu'au lendemain 7:00, un seul train le matin : le
   retour du lieu prévu et le trajet vers le cours prennent tous deux le train de 9:00).
 
+### Refonte U, étape R5 : règles hors de la liste fermée retirées (03/12/2026)
+
+- Préférences sportives automatiques supprimées (liste fermée de la refonte U) : jour sans
+  cours (`CLASS_DAY_COST`), entre deux cours (`BETWEEN_CLASSES_COST`), moment de la journée
+  (`TIME_OF_DAY_COST`, `TIMES_OF_DAY`), avec `TrainingPreferences`,
+  `TRAINING_PREFERENCE_KEYS`, `ClassSlot`, `PlanningProblem.training`, `classes` et
+  `training_at`, `PlanningInput.training_preferences`, le réglage `training_preferences`
+  (`update_settings`, `get_rules`, consigne de Lia) et les préférences temporaires
+  d'entraînement (`TemporaryPreference` ne porte plus que des heures d'activité). Le noir reste
+  évité pour un entraînement extérieur, désormais sans réglage (l'option `daylight` disparaît
+  avec le réglage) ; le jour conseillé du coach, l'heure préférée et les heures d'activité
+  restent tels quels (étape D1).
+- Question « base ou obligation » supprimée (`engine._presence_questions`, ses deux questions :
+  lieu prévu court qui chevauche un engagement ailleurs, présence que les trajets ne peuvent pas
+  honorer) : un lieu prévu est une base ; une obligation se déclare par une activité à heure
+  fixe. Un trajet impossible reste signalé comme avant (plan partiel).
+- Entraînement « à la résidence » : il a lieu à la base en vigueur, lieu prévu compris ; plus
+  d'interdiction pendant un séjour hors des résidences (`Outings.away` devient
+  `Outings.unknown_base`, sans les séjours). Il reste exclu quand la base est inconnue (période
+  incertaine, jour de changement sans heure connue : règle « lieu inconnu » gardée), et le
+  validateur le vérifie (`validate_schedule(unknown_base=...)`).
+- Seconde résolution supprimée (`planner._faulty`, `_excluded`, la boucle de réparation,
+  paramètres `removed` et `route` de `engine._conclude`) : un plan refusé par le validateur est
+  `invalid` et le plan publié reste (notification `plan_rejected`, mécanisme existant). Une
+  seule résolution par calcul. Les simulations d'alternatives n'existaient déjà plus dans le
+  code (seul `deadline_capacity` reste ; Lia simule par `plan_now` `dry_run`).
+- Migration 0024 : le réglage `training_preferences` est supprimé, ainsi que les préférences
+  temporaires dont la clé est `training_preferences` ; les préférences temporaires de transport
+  et d'heures d'activité restent, dans leur ordre. Descente : rien ne revient (demandé).
+- Tests : retirés ceux des préférences retirées (solveur : jours sans cours, soir, ordre des
+  périodes, entre deux cours ; moteur : entre deux cours ; seconde résolution et violation d'un
+  trajet nommant l'activité) ; adaptés : l'entraînement pendant un lieu prévu chez l'ami y est
+  placé sans trajet, le lieu prévu qui chevauche un cours est une base sans question, une
+  violation rend le plan `invalid` en une résolution, l'activité non placée à la résidence est
+  celle d'un jour de changement sans heure, le noir est évité sans réglage au point d'entrée du
+  service ; migration (contrôle 0024 et test dédié). Suite backend : 926 réussis, 28 ignorés
+  (931 avant) ; intégration HA non touchée (son test de contrat passe dans la suite backend).
+- Banc réduit (30 s, graines 0-2, 27 calculs) contre les mêmes instances de R3 et R3b : 0
+  invalide, 0 sans solution (R3 : 1), toutes les activités placées (R3 : 1 non placée, R3b : 3).
+  Temps moyen du planificateur 21,0 s contre 28,7 s : 10 instances prouvent l'optimum en 4 à
+  12 s au lieu d'atteindre la limite (moins de coûts à départager). Écarts : `fenetres-larges`
+  s2-k5, instance difficile qui atteint la limite dans les trois passages, laisse 180 min d'étude
+  non planifiées mais place toutes les activités (R3 : aucun plan ; R3b : 3 activités non
+  placées) ; `perturbation` s0-k3 a pris 13,6 s contre 8,9 s, pendant quelques secondes de
+  contrôles locaux simultanés ; relancée seule : 3,2 s (optimum prouvé).
+- Bilan : application +129/−310 (migration 0024 comprise), tests +93/−153. Mesures `metrics`
+  (`R5-avant` 9e6b1a5 ; `R5-apres` sur le code applicatif de ce commit, mesuré avant l'ajout de
+  ces chiffres) : SLOC 17 933 → 17 769, fonctions 751 → 748, CC moyenne 5,76 → 5,71, CC
+  maximale 60 → 57 (`build_input`), fonctions au-delà de 20 : 39 → 37, complexité cognitive
+  totale 3 804 → 3 745 ; contrats d'import inchangés (6 tenus).
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
@@ -3760,7 +3801,8 @@ mesures et prototypes de conception sont conservés hors dépôt.
     (`travel_profile`). Ces profils sont construits la nuit dans l'ordre de classement du
     routage, avec les préférences de transport.
   - L'origine GPS et les paires sans profil sont routées en direct.
-  - Une seule réparation bornée, puis plan partiel ou proposition. Le validateur reste
+  - Une seule réparation bornée, puis plan partiel ou proposition (réparation retirée à
+    l'étape R5 de la refonte U : un plan refusé laisse le plan publié). Le validateur reste
     indépendant.
 - **Objectif.**
   - Un objectif pondéré unique : la hiérarchie lexicographique a été mesurée moins bonne à

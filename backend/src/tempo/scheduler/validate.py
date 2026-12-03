@@ -10,7 +10,7 @@ Checked: study blocks (``validate_plan``): horizon, grid, length bounds, study a
 no overlap with busy time or activities, deadlines (never exceeded without the user's
 approval), kept fixed blocks, volume (``Preferences.to_plan``). Everything else
 (``validate_schedule``): flexible activities inside their window and allowed intervals, before
-their deadline, not where the user cannot be (stay elsewhere, unknown location), coach order, no
+their deadline, not at the residence while its base is unknown, coach order, no
 overlap with commitments, journeys, other activities or study; every journey to or from a
 flexible activity is routed and does not overlap a commitment.
 """
@@ -156,7 +156,7 @@ def validate_schedule(
     trips: Sequence[Trip],
     *,
     study: Sequence[Occupied] = (),
-    away: Sequence[Interval] = (),
+    unknown_base: Sequence[Interval] = (),
     at_home: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Hard rules of everything that is not a study block (module docstring).
@@ -173,8 +173,8 @@ def validate_schedule(
             found.append(f"activity outside its allowed periods: {label}")
         if s.deadline is not None and utc(s.end) > utc(s.deadline):
             found.append(f"activity after its deadline: {label}")
-        if s.ref in at_home and any(_overlap(span, a) for a in away):
-            found.append(f"activity at the residence while the user is away: {label}")
+        if s.ref in at_home and any(_overlap(span, u) for u in unknown_base):
+            found.append(f"activity at the residence while its base is unknown: {label}")
         for item in [*fixed, *study]:
             if _overlap(span, item.interval):
                 found.append(f"activity overlaps {item.label}: {label}")

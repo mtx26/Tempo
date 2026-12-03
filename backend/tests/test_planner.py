@@ -2,7 +2,7 @@
 without a database: its travel tables choose as the routing does, profiles spare every request,
 an outage stops the calculation, the journeys published are those the model
 reserved on time (the tolerance chosen by the 6:1 rule at publication only), placing dominates
-every preference, and the validator's refusal gets one more resolution."""
+every preference, and a plan the validator refuses is invalid (one resolution)."""
 
 import json
 from dataclasses import replace
@@ -23,7 +23,6 @@ from tempo.planning.engine import (
 from tempo.planning.planner import _best, _Day, _key, plan
 from tempo.scheduler.model import PlanningProblem, PlanResult, StudyDemand
 from tempo.scheduler.solver import solve
-from tempo.scheduler.validate import validate_journeys
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
@@ -342,12 +341,11 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
     assert {p.activity_id: p.start for p in outcome.activities}["t"] == at(9, 21, 30)
 
 
-def test_a_violation_gets_one_more_resolution_within_the_budget(
+def test_a_violation_makes_the_plan_invalid_after_one_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The independent validator decides last (decision T5): when it names a placed activity,
-    the model is solved once more, its slot excluded, within what is left of the budget; the
-    new plan is valid and nothing else is lost. Two resolutions at most."""
+    """The independent validator decides last: a plan it refuses is ``invalid`` (the published
+    plan stays, ``planning.service.replan``), without another resolution."""
     solves: list[float] = []
     real_solve = solve
 
@@ -370,32 +368,9 @@ def test_a_violation_gets_one_more_resolution_within_the_budget(
     monkeypatch.setattr(planner, "solve", counted)
     monkeypatch.setattr(engine, "_validate", validate)
     outcome = plan(week(), FakeRouting())
-    assert len(solves) == 2 and outcome.violations == []
-    assert outcome.status is OutcomeStatus.COMPLETE
-    (training,) = outcome.activities
-    assert training.start != refused[0]
-
-
-def test_a_journey_violation_names_the_activity_it_serves(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A violation of a journey (only places in its label) names the placed activity it
-    serves: the plan gets its second resolution instead of being invalid."""
-    real = validate_journeys
-    refused: list[str] = []
-
-    def validate(legs: Any, stops: Any, uncertain: Any = ()) -> list[str]:
-        found = real(legs, stops, uncertain)
-        served = [g.label for g in legs if "activity:t" in g.label]
-        if not refused and served:
-            refused.append(served[0])
-            return [*found, f"journey {served[0]} leaves somewhere else"]
-        return found
-
-    monkeypatch.setattr("tempo.planning.engine.validate_journeys", validate)
-    outcome = plan(week(), FakeRouting())
-    assert refused and outcome.violations == []
-    assert outcome.status is OutcomeStatus.COMPLETE
+    assert len(solves) == 1 and refused
+    assert outcome.status is OutcomeStatus.INVALID
+    assert outcome.violations == [f"activity overlaps something: Footing {refused[0].isoformat()}"]
 
 
 def test_every_routed_journey_published_is_one_the_model_reserved() -> None:

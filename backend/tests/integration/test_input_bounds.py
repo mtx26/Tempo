@@ -66,7 +66,7 @@ def test_dated_periods_and_durations_have_no_upper_bound(session: Session) -> No
 def test_temporary_preferences_have_no_maximum_length(session: Session) -> None:
     seed(session)
     args: dict[str, Any] = {
-        "training_preferences": {"daylight": True},
+        "transport_preferences": {"bus": {"line": "12"}},
         "period_start": "2026-12-08T00:00",
     }
     ok(session, "update_settings", **args, period_end="2027-12-08T00:00")

@@ -10,16 +10,16 @@ widened, availability narrowed).
 
 Hard rules (never relaxed): busy time (commitments, journeys, uncertain periods), fixed blocks,
 study availability, activity windows and allowed intervals (category windows, unavailability,
-presence at the residence), deadlines (no work after a deadline without the user's approval),
-the coach's order, block length bounds and the 15-min grid, no more work than the remaining
-work rounded up to the grid (``Preferences.to_plan``: a remainder shorter than one session is
-not planned).
+known base for a training at the residence), deadlines (no work after a deadline without the
+user's approval), the coach's order, block length bounds and the 15-min grid, no more work than
+the remaining work rounded up to the grid (``Preferences.to_plan``: a remainder shorter than one
+session is not planned).
 
 Soft preferences (objective, weights below): placing work beats every preference; then
-activity hours, darkness for outdoor trainings, trainings between classes, class days, time of
-day, the coach's suggested day, stability (decreasing with the distance in time), regular
-distribution until the deadline, and the session rules of each demand: no second session of
-the same demand within a gap, a break after each session, sessions of the maximum length.
+activity hours, darkness for outdoor trainings, a time given for the activity, the coach's
+suggested day, stability (decreasing with the distance in time), regular distribution until the
+deadline, and the session rules of each demand: no second session of the same demand within a
+gap, a break after each session, sessions of the maximum length.
 
 With a ``TravelNetwork`` (``PlanningProblem.travel``) the journeys are in the model: an open
 circuit (``add_circuit``) through the fixed located nodes, each located activity inserted in
@@ -45,8 +45,6 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 from tempo.const import (
-    BETWEEN_CLASSES_COST,
-    CLASS_DAY_COST,
     COACH_DAY_COST,
     DARK_COST,
     DISTRIBUTION_PER_MINUTE,
@@ -58,8 +56,6 @@ from tempo.const import (
     SAME_SUBJECT_COST,
     SHORT_BLOCK_COST,
     STABILITY_COST,
-    TIME_OF_DAY_COST,
-    TIMES_OF_DAY,
     UNPLANNED_DUE_PER_MINUTE,
     UNPLANNED_PER_MINUTE,
 )
@@ -491,24 +487,10 @@ class _Builder:
             day, closes, tzinfo=tz
         ):
             cost += OUTSIDE_HOURS_COST
-        if item.training:
-            prefs = p.training_at(begins)
-            classes = [c for c in p.classes if c.start.astimezone(tz).date() == day]
-            if classes and prefs.free_days:
-                cost += CLASS_DAY_COST
-            if any(utc(c.end) <= utc(begins) for c in classes) and any(
-                utc(c.start) >= utc(ends) for c in classes
-            ):
-                cost += BETWEEN_CLASSES_COST
-            if prefs.time_of_day in TIMES_OF_DAY:
-                middle = (begins + (ends - begins) / 2).time()
-                period = 0 if middle < time(12) else 1 if middle < time(18) else 2
-                steps = abs(period - TIMES_OF_DAY.index(prefs.time_of_day))
-                cost += TIME_OF_DAY_COST * steps
-            if prefs.daylight and item.outdoor and p.sun is not None:
-                sunrise, sunset = p.sun(day)
-                if utc(begins) < utc(sunrise) or utc(ends) > utc(sunset):
-                    cost += DARK_COST
+        if item.training and item.outdoor and p.sun is not None:
+            sunrise, sunset = p.sun(day)
+            if utc(begins) < utc(sunrise) or utc(ends) > utc(sunset):
+                cost += DARK_COST
         if item.preferred_day is not None:
             cost += COACH_DAY_COST * abs((day - item.preferred_day).days)
         if item.preferred_start is not None:

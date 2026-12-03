@@ -106,7 +106,7 @@ from tempo.planning.views import (
     summary,
     task_label,
 )
-from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences, TrainingPreferences
+from tempo.scheduler.model import STUDY_PREFERENCE_KEYS, Preferences
 from tempo.timeutil import utc
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
@@ -581,10 +581,6 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             **(get_setting(ctx.session, "study_preferences") or {}),
         },
         "activity_hours": get_setting(ctx.session, "activity_hours"),
-        "training_preferences": {
-            **asdict(TrainingPreferences()),
-            **(get_setting(ctx.session, "training_preferences") or {}),
-        },
         "temporary_preferences": temporary_preferences(ctx.session, ctx.now),
         "transport_preferences": get_setting(ctx.session, "transport_preferences"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
@@ -1812,16 +1808,6 @@ class ActivityHoursIn(Strict):
     end: str = Field(pattern=r"^\d{2}:\d{2}$")
 
 
-class TrainingPreferencesIn(Strict):
-    free_days: bool | None = Field(default=None, description="Prefer days without classes")
-    time_of_day: Literal["morning", "afternoon", "evening", "none"] | None = Field(
-        default=None,
-        description="Preferred time of day for trainings (default morning, then afternoon, "
-        "evening last); evening = prefer evenings; none = no preference",
-    )
-    daylight: bool | None = Field(default=None, description="Avoid the dark outdoors (soft)")
-
-
 class SettingsChangeIn(Strict):
     tracker_entity_id: str | None = Field(
         default=None, pattern=r"^device_tracker\.[a-z0-9_]{1,200}$"
@@ -1858,35 +1844,30 @@ class SettingsChangeIn(Strict):
         default=None,
         description="Preferred hours of flexible activities (soft; default 06:00-22:00)",
     )
-    training_preferences: TrainingPreferencesIn | None = Field(
-        default=None,
-        description="Soft preferences of training sessions only; omitted keys are unchanged",
-    )
     transport_preferences: dict[str, TransportPreference | None] | None = Field(
         default=None,
         description="Named transport preferences: add or replace by name; null removes a name",
     )
     period_start: datetime | None = Field(
         default=None,
-        description="With period_end: training, transport and activity hours "
+        description="With period_end: transport preferences and activity hours "
         "hold ONLY for this period, then expire (the permanent ones are unchanged). Omit both "
         "for a permanent change; ask when the intended duration is unclear",
     )
     period_end: datetime | None = None
 
 
-TEMPORARY_KEYS = ("training_preferences", "activity_hours", "transport_preferences")
+TEMPORARY_KEYS = ("activity_hours", "transport_preferences")
 
 
 @operation(
     "update_settings",
-    "Preferences, permanent or for a period (period_start/period_end: training, transport "
-    "preferences and activity hours): phone tracker, planning horizon, safety margin before "
+    "Preferences, permanent or for a period (period_start/period_end: transport preferences "
+    "and activity hours): phone tracker, planning horizon, safety margin before "
     "appointments, tolerance to arrive late / leave early where lateness is tolerated "
     "(late_allowed), departure reminders "
     "(minutes before leaving, several allowed), study "
     "preferences (90-minute blocks...), preferred hours of flexible activities, "
-    "training preferences (days without classes, time of day, avoid the dark), "
     "transport preferences by name (line, mode, stop, boarding time, transfers).",
     SettingsChangeIn,
     mutates=True,
@@ -1926,9 +1907,6 @@ def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
             )
         set_setting(ctx.session, TEMPORARY_SETTING, items)
         return {"temporary": sorted(values), "start": start.isoformat(), "end": end.isoformat()}
-    if "training_preferences" in values:
-        current = get_setting(ctx.session, "training_preferences") or {}
-        values["training_preferences"] = {**current, **values["training_preferences"]}
     if "study_preferences" in values:
         current = get_setting(ctx.session, "study_preferences") or {}
         merged = {**current, **values["study_preferences"]}

@@ -264,6 +264,6 @@ def test_worker_week_of_autonomous_operation(
     durations.sort()
     p95 = durations[int(len(durations) * 0.95)]
     print(f"\nsoak: {len(durations)} ticks, p95 {p95:.2f}s, max {durations[-1]:.2f}s")
-    # The planner shares one solver budget per tick (both resolutions); the margin covers the
-    # rest of the tick.
+    # The planner has one solver budget per tick (one resolution); the margin covers the rest
+    # of the tick.
     assert durations[-1] < 2 * WORKER_SOLVER_SECONDS

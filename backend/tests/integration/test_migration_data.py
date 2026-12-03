@@ -622,6 +622,15 @@ def outage_statuses_replaced(engine: Engine, loaded: Snapshot) -> None:
     late_allowed_added(engine, without_outage_statuses(loaded))
 
 
+def training_preferences_dropped(engine: Engine, loaded: Snapshot) -> None:
+    """0024: as 0023 (the fixture holds no training preference, permanent or temporary)."""
+    assert "training_preferences" not in {row["key"] for row in loaded["app_setting"]}
+    assert {p["key"] for p in setting(loaded, "temporary_preferences")["value"]} == {
+        "activity_hours"
+    }
+    outage_statuses_replaced(engine, loaded)
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -634,6 +643,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0021": priority_dropped,
     "0022": late_allowed_added,
     "0023": outage_statuses_replaced,
+    "0024": training_preferences_dropped,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1810,5 +1820,38 @@ def test_0023_every_journey_of_an_outage_takes_a_remaining_status(scratch_url: s
         assert (states["home:unconfirmed"], states["home:unknown"]) == ("routed", "impossible")
         command.downgrade(config, "0022")
         assert {i["anchor"]: i["state"] for i in snapshot(engine)["plan_item"]} == states
+    finally:
+        engine.dispose()
+
+
+def test_0024_drops_the_training_preferences(scratch_url: str) -> None:
+    """0024 only (the fixture holds no training preference): the permanent training preferences
+    and the temporary ones are deleted; the other temporary preferences stay, in their order.
+    The downgrade gives nothing back."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0023")
+    engine = create_engine(scratch_url)
+    period = {"start": "2026-12-14T00:00:00+01:00", "end": "2026-12-21T00:00:00+01:00"}
+    hours = {**period, "key": "activity_hours", "value": {"start": "08:00", "end": "20:30"}}
+    training = {**period, "key": "training_preferences", "value": {"time_of_day": "evening"}}
+    transport = {**period, "key": "transport_preferences", "value": {"bus": {"line": "12"}}}
+    stored = {
+        "training_preferences": {"daylight": False, "free_days": False},
+        "temporary_preferences": [hours, training, transport],
+    }
+    try:
+        with engine.begin() as conn:
+            for key, value in stored.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"
+                    ),
+                    {"key": key, "value": json.dumps({"value": value})},
+                )
+        command.upgrade(config, "0024")
+        migrated = {row["key"]: row["value"] for row in snapshot(engine)["app_setting"]}
+        assert migrated == {"temporary_preferences": {"value": [hours, transport]}}
+        command.downgrade(config, "0023")
+        assert {row["key"]: row["value"] for row in snapshot(engine)["app_setting"]} == migrated
     finally:
         engine.dispose()

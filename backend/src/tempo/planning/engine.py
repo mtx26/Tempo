@@ -46,7 +46,6 @@ from tempo.scheduler.model import (
     Preferences,
     StudyDemand,
     TemporaryPreference,
-    TrainingPreferences,
 )
 from tempo.scheduler.validate import (
     Leg,
@@ -91,9 +90,6 @@ class CommitmentKind(StrEnum):
     RACE = "race"
     TRAINING = "training"
     OTHER = "other"
-
-
-UNIVERSITY = frozenset({CommitmentKind.CLASS, CommitmentKind.EXAM})
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +159,6 @@ class PlanningInput:
     previous_blocks: list[PlannedBlock] = field(default_factory=list)
     stays: list[DeclaredStay] = field(default_factory=list)
     preferences: Preferences = field(default_factory=Preferences)
-    training_preferences: TrainingPreferences = field(default_factory=TrainingPreferences)
     temporary: list[TemporaryPreference] = field(default_factory=list)
     activity_hours: tuple[time, time] = ACTIVITY_HOURS
     buffer: timedelta = BUFFER
@@ -335,10 +330,11 @@ class Outings:
     """When each answer is needed (urgency order of the questions)."""
     uncertain: list[Interval] = field(default_factory=list)
     """Periods around a commitment whose place or origin is unknown: nothing is planned."""
-    away: list[Interval] = field(default_factory=list)
-    """When the user cannot be at the residence at all: stays elsewhere, unknown periods.
-    During an outing a training at the residence stays possible (the journeys home and back
-    are then planned), only avoided between two classes (soft, C1)."""
+    unknown_base: list[Interval] = field(default_factory=list)
+    """When the base in force is unknown: uncertain periods, change days of the residence
+    without known moment. A training at the residence happens at the base in force (a planned
+    location included), so it is not placed then; during an outing it stays possible (the
+    journeys home and back are then planned)."""
     starts: list[DeclaredStay] = field(default_factory=list)
     """Planned locations the user is at when they end (``_at_end``), between two parts of the
     chain: where the chain starts again (``route_outings``; the circuit takes those of the chain
@@ -624,16 +620,13 @@ def route_outings(
         last = max(chain, key=lambda e: utc(e.end))
         route(chain, start_base, start_known, depart_after, leaving(data, last, None))
     _base_changes(data, parts, out, legs)
-    _presence_questions(data, events, out)
-    residences = {p.id for p in data.alternation.residences}
-    out.away += [Interval(s.start, s.end) for s in data.stays if s.place.id not in residences]
-    out.away += out.uncertain
+    out.unknown_base += out.uncertain
     for day in data.alternation.unknown_days(data.now, data.horizon_end):
         start = datetime.combine(day, time(0), tzinfo=tz)
         end = datetime.combine(day + timedelta(days=1), time(0), tzinfo=tz)
         if any(utc(s.start) <= utc(start) and utc(end) <= utc(s.end) for s in data.stays):
             continue  # a planned location covers the whole day: its change time is irrelevant
-        out.away.append(Interval(start, end))
+        out.unknown_base.append(Interval(start, end))
         question = (
             f"Le {day.strftime('%d/%m')} est un jour de changement de résidence sans cours : "
             "à quelle heure changez-vous de résidence ?"
@@ -642,58 +635,6 @@ def route_outings(
             out.questions.append(question)
             out.question_due[question] = start
     return out
-
-
-def _presence_questions(data: PlanningInput, events: list[LocatedEvent], out: Outings) -> None:
-    """Planned locations that may be an obligation rather than a base, and are not
-    compatible with the day: asked, never decided.
-
-    - A short planned location (within one day) overlapping a commitment elsewhere: is it
-      only where the user leaves from, or must they stay there? Meanwhile it is a base.
-    - An explicit presence between two activities that the journeys cannot honour."""
-    tz = data.timezone
-    for stay in data.stays:
-        local_start, local_end = stay.start.astimezone(tz), stay.end.astimezone(tz)
-        if local_start.date() != (local_end - timedelta(minutes=1)).date():
-            continue  # several days: the base of those days
-        clash = next(
-            (
-                e
-                for e in events
-                if e.place is not None
-                and e.place != stay.place
-                and Interval(e.start, e.end).overlaps(Interval(stay.start, stay.end))
-            ),
-            None,
-        )
-        unreachable = any(
-            b.status is TravelStatus.IMPOSSIBLE
-            and stay.place in (b.origin, b.destination)
-            and Interval(b.start, max(b.end, b.start + timedelta(minutes=1), key=utc)).overlaps(
-                Interval(stay.start - data.max_journey, stay.end + data.max_journey)
-            )
-            for b in out.travel
-        )
-        when = (
-            f"le {local_start.strftime('%d/%m')} de {local_start.strftime('%H:%M')} à "
-            f"{local_end.strftime('%H:%M')}"
-        )
-        if clash is not None:
-            question = (
-                f"Vous serez à {stay.place.name} {when}, pendant « {clash.title} » à "
-                f"{clash.place.name if clash.place else '?'} : est-ce seulement votre point de "
-                "départ, ou devez-vous rester à cet endroit ?"
-            )
-        elif unreachable:
-            question = (
-                f"Être à {stay.place.name} {when} n'est pas faisable avec les trajets entre vos "
-                "activités : voulez-vous rester sur place, ou changer cette période ?"
-            )
-        else:
-            continue
-        if question not in out.questions:
-            out.questions.append(question)
-            out.question_due[question] = stay.start
 
 
 def _base_changes(
@@ -837,11 +778,12 @@ def _study_windows(data: PlanningInput) -> list[Interval]:
 
 
 def _flexible(request: ActivityRequest, outings: Outings) -> FlexibleActivity:
-    """The activity as the solver places it: its windows less the unavailability, the periods
-    away (a training at the residence) or uncertain; never after its deadline."""
+    """The activity as the solver places it: its windows less the unavailability and the
+    uncertain periods (for a training at the residence, every period whose base is unknown);
+    never after its deadline."""
     blocked = list(request.blocked)
     windows = list(request.allowed or (Interval(request.earliest_start, request.latest_end),))
-    removed = blocked + (outings.away if request.at_home else outings.uncertain)
+    removed = blocked + (outings.unknown_base if request.at_home else outings.uncertain)
     allowed = tuple(p for w in windows for p in subtract(w, removed))
     latest = request.latest_end
     if request.deadline is not None:
@@ -870,29 +812,23 @@ def _conclude(
     result: PlanResult,
     fixed: list[Commitment],
     by_id: dict[str, ActivityRequest],
-    route: Callable[[set[str], PlanResult], Outings],
+    final: Outings,
     *,
     issues: list[Issue],
     questions: list[str],
     due: dict[str, datetime],
     conflicts: list[Conflict],
-    removed: set[str],
     fixed_travel: list[Interval],
 ) -> PlanningOutcome:
-    """The outcome of a solved plan: the ``removed`` activities left unplaced, the journeys of
-    the published plan (``route``: the kept activities, the plan), then the diagnostics, the
-    independent validation of the final plan and the status. ``fixed_travel``: the journeys of
-    the fixed chain, not in the problem's busy time (the capacity of a deadline)."""
-    activities = [p for p in result.activities if p.activity_id not in removed]
-    unplaced = [*result.unplaced, *removed]
-    result = replace(result, activities=activities, unplaced=unplaced)
-    final = route({p.activity_id for p in activities}, result)  # only what is placed
-
+    """The outcome of a solved plan whose journeys are ``final``: the diagnostics, the
+    independent validation of the final plan and the status (``invalid`` on violations: nothing
+    is published). ``fixed_travel``: the journeys of the fixed chain, not in the problem's busy
+    time (the capacity of a deadline)."""
     outcome = PlanningOutcome(
         status=OutcomeStatus.COMPLETE,
         result=result,
-        activities=activities,
-        unplaced_activities=unplaced,
+        activities=list(result.activities),
+        unplaced_activities=list(result.unplaced),
         travel=final.travel,
         issues=issues + final.issues,
         warnings=final.warnings,
@@ -904,7 +840,7 @@ def _conclude(
         questions=questions + [q for q in final.questions if q not in questions],
         question_due={**due, **final.question_due},
     )
-    for missing in unplaced:
+    for missing in result.unplaced:
         request = by_id[missing]
         at_home = " à la résidence" if request.at_home else ""
         outcome.issues.append(
@@ -1019,7 +955,7 @@ def _validate(
             occupied,
             trips,
             study=study,
-            away=final.away,
+            unknown_base=final.unknown_base,
             at_home=at_home,
         )
         + validate_journeys(legs, stops, final.uncertain)

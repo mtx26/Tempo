@@ -840,7 +840,7 @@ def test_migrations_0008_0009_round_trip_keeps_user_data(database_url: str) -> N
             )
         assert rows["residence_alternation"]["switch_at"] == "12:00"
         assert rows["training_preferences"] == {"mornings": False}
-        upgrade_to_head(url)
+        command.upgrade(alembic_config(url), "0023")  # 0024 deletes the setting
         with engine.connect() as conn:
             prefs = conn.execute(
                 text("SELECT value->'value' FROM app_setting WHERE key = 'training_preferences'")

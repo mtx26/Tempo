@@ -26,10 +26,8 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    and waiting), for one arriving up to the tolerance late or leaving that early, in the time
    the model kept for it and the commitment, crossing neither the study nor the placed
    activities; an arc impossible on time may so become feasible (``_Legs._publish``).
-5. The independent validator decides last: when it names placed activities, one more
-   resolution within the remaining budget, their slots excluded (the solution as a hint);
-   otherwise, or if violations remain, they leave the plan (unplaced). At most two
-   resolutions; a solution found is never lost.
+5. The independent validator decides last: a plan with violations is ``invalid``, nothing is
+   published and the published plan stays (``planning.service.replan``). One resolution.
 """
 
 import itertools
@@ -43,13 +41,11 @@ from typing import Any
 from tempo.const import (
     BUFFER,
     DEPARTURE_LOOKAHEAD,
-    GRID_MINUTES,
     JOURNEY_ALTERNATIVES,
     MAX_JOURNEY,
     MAX_TRAVEL,
 )
 from tempo.planning.engine import (
-    UNIVERSITY,
     ActivityRequest,
     Commitment,
     OutcomeStatus,
@@ -78,15 +74,12 @@ from tempo.planning.engine import (
 from tempo.planning.profiles import day_query
 from tempo.scheduler.model import (
     Chain,
-    ClassSlot,
-    FlexibleActivity,
     Passage,
     PlanningProblem,
-    PlanResult,
     PlanStatus,
 )
 from tempo.scheduler.solver import solve
-from tempo.timeutil import Interval, end_of_day, subtract, utc
+from tempo.timeutil import Interval, end_of_day, utc
 from tempo.transport.access import AccessRouting, Routing
 from tempo.transport.itinerary import (
     Answer,
@@ -989,10 +982,8 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         fixed_blocks=[b for b in data.fixed_blocks if utc(b.end) > now],
         preferences=data.preferences,
         previous_blocks=[b for b in data.previous_blocks if utc(b.start) >= now],
-        training=data.training_preferences,
         temporary=data.temporary,
         activity_hours=data.activity_hours,
-        classes=[ClassSlot(c.start, c.end, c.title) for c in fixed if c.kind in UNIVERSITY],
         sun=_daylight(data.alternation.residences[0]),
         travel=network,
     )
@@ -1015,95 +1006,38 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             question_due={**due, **outings.question_due},
         )
 
-    def publish(kept: set[str], final: PlanResult) -> Outings:
-        """The journeys of the final plan: those the model reserved (the tolerance aside)."""
-        chosen = {_key(b): b for _, _, passage in final.passages for b in passage.blocks}
-        placed = [p for p in final.activities if p.activity_id in kept]
-        events = _events(data, items) + [
-            event
-            for p in placed
-            if (event := activity_event(data, by_id[p.activity_id], p.start)) is not None
-        ]
-        avoid = tuple(b.interval for b in final.blocks) + tuple(
-            Interval(p.start, p.end) for p in placed
-        )
-        return route_outings(
-            events,
-            data,
-            avoid=avoid,
-            legs=_Legs(data, tables, chosen),
-            starts=circuit.outings.starts,
-        )
-
-    def conclude(placed: PlanResult, removed: set[str]) -> PlanningOutcome:
-        return _conclude(
-            data,
-            problem,
-            placed,
-            items,
-            by_id,
-            publish,
-            issues=[*issues],
-            questions=[*questions],
-            due=dict(due),
-            conflicts=conflicts,
-            removed=removed,
-            fixed_travel=[
-                Interval(b.start, b.end)
-                for b in outings.travel
-                if utc(b.end) > utc(b.start) and circuit.fixed(b)
-            ],
-        )
-
-    outcome = conclude(result, set())
-    if not outcome.violations:
-        return outcome
-    # The validator decides last: the placed activities it names get one more resolution
-    # within the remaining budget, their slots excluded, the solution as a hint.
-    faulty = _faulty(outcome, result, by_id)
-    if faulty and clock.perf_counter() - began < data.solver_seconds:
-        slots = {p.activity_id: Interval(p.start, p.end) for p in result.activities}
-        again = solve(
-            replace(
-                problem,
-                activities=[
-                    _excluded(a, slots[a.activity_id]) if a.activity_id in faulty else a
-                    for a in problem.activities
-                ],
-            ),
-            time_limit_seconds=data.solver_seconds,
-            started=began,
-            hint=result,
-        )
-        if again.status is not PlanStatus.NO_SOLUTION:
-            repaired = conclude(again, set())
-            if not repaired.violations:
-                return repaired
-            result, faulty = again, _faulty(repaired, again, by_id) or faulty
-    return conclude(result, faulty)  # the faulty activities leave the plan
-
-
-def _excluded(activity: FlexibleActivity, slot: Interval) -> FlexibleActivity:
-    """The activity without the slot the validator refused."""
-    windows = activity.allowed or (Interval(activity.earliest_start, activity.latest_end),)
-    hole = Interval(slot.start, slot.start + timedelta(minutes=GRID_MINUTES))
-    return replace(activity, allowed=tuple(p for w in windows for p in subtract(w, [hole])))
-
-
-def _faulty(
-    outcome: PlanningOutcome, result: PlanResult, by_id: dict[str, ActivityRequest]
-) -> set[str]:
-    """Placed activities a violation names, by their identifiers (ref, or the validator's
-    label: title and start)."""
-    found: set[str] = set()
-    for placed in result.activities:
-        names = (
-            f"activity:{placed.activity_id}",
-            f"{by_id[placed.activity_id].title} {placed.start.isoformat()}",
-        )
-        if any(name in violation for violation in outcome.violations for name in names):
-            found.add(placed.activity_id)
-    return found
+    # The journeys of the plan: those the model reserved (the tolerance aside).
+    chosen = {_key(b): b for _, _, passage in result.passages for b in passage.blocks}
+    events = _events(data, items) + [
+        event
+        for p in result.activities
+        if (event := activity_event(data, by_id[p.activity_id], p.start)) is not None
+    ]
+    avoid = tuple(b.interval for b in result.blocks) + tuple(
+        Interval(p.start, p.end) for p in result.activities
+    )
+    final = route_outings(
+        events, data, avoid=avoid, legs=_Legs(data, tables, chosen), starts=outings.starts
+    )
+    # The validator decides last: with violations the outcome is ``invalid`` and the published
+    # plan stays (``planning.service.replan``).
+    return _conclude(
+        data,
+        problem,
+        result,
+        items,
+        by_id,
+        final,
+        issues=issues,
+        questions=questions,
+        due=due,
+        conflicts=conflicts,
+        fixed_travel=[
+            Interval(b.start, b.end)
+            for b in outings.travel
+            if utc(b.end) > utc(b.start) and circuit.fixed(b)
+        ],
+    )
 
 
 __all__ = ["Tables", "plan"]

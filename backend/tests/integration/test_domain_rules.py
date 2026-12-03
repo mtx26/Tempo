@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import run_operation
 from tempo.db.models import ActivityRow, AuditEntry, PlaceAliasRow, PlanItemRow, StudyTaskRow
-from tempo.db.store import active_version, get_setting
+from tempo.db.store import active_version
 from tempo.planning.service import replan
 from tests.integration.test_operations import ctx, err, ok
 from tests.integration.test_planning_service import NOW, TZ, seed
@@ -269,14 +269,8 @@ def test_coach_mail_day_is_a_suggestion_within_its_week(session: Session) -> Non
     assert row.latest_end_at == datetime(2026, 12, 14, tzinfo=TZ)
 
 
-def test_training_preferences_are_set_in_conversation_and_used(session: Session) -> None:
+def test_an_outdoor_training_avoids_the_dark(session: Session) -> None:
     seed(session)
-    ok(session, "update_settings", training_preferences={"daylight": True})
-    ok(session, "update_settings", training_preferences={"time_of_day": "morning"})  # merged
-    assert get_setting(session, "training_preferences") == {
-        "daylight": True,
-        "time_of_day": "morning",
-    }
     created = ok(
         session,
         "create_event",
@@ -293,8 +287,7 @@ def test_training_preferences_are_set_in_conversation_and_used(session: Session)
     assert row is not None and row.start_at is not None
     start = row.start_at.astimezone(TZ)
     assert (start.hour, start.minute) >= (8, 30)  # after sunrise (about 08:35)
-    # Morning = the middle of the session before noon (C11).
-    assert start + timedelta(minutes=30) < start.replace(hour=12, minute=0)
+    assert start + timedelta(minutes=60) <= start.replace(hour=16, minute=40)  # before sunset
 
 
 def test_the_assistant_asks_before_routing_a_personal_event(session: Session) -> None:
