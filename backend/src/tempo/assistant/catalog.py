@@ -1994,7 +1994,8 @@ def _replace_aliases(ctx: OpContext, place_id: str, aliases: list[str]) -> list[
     for alias in stored:
         existing = ctx.session.get(PlaceAliasRow, alias)
         if existing is not None and existing.place_id != place_id:
-            raise OpError(f"alias « {alias} » déjà utilisé par {existing.place_id}")
+            owner = ctx.session.get_one(PlaceRow, existing.place_id).name
+            raise OpError(f"alias « {alias} » déjà utilisé par {owner}")
         ctx.session.add(PlaceAliasRow(alias=alias, place_id=place_id))
     return stored
 

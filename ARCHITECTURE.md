@@ -1720,10 +1720,12 @@ flowchart TD
   l'identifiant pour toute autre notification) et que Home Assistant utilise comme identifiant
   de la notification persistante et `tag` du téléphone : la dernière remplace la précédente,
   remise normalement, avec le son. Chaque contrôle remet au plus une nouvelle notification du
-  trajet, l'alerte d'abord, le rappel au contrôle suivant (`store.notify_trip`) ; celles qui
-  restent ouvertes gardent leur texte à jour sans être renvoyées. Remplacées, les autres
-  alertes du trajet sont acquittées (jamais remises après la nouvelle) et celles que le
-  contrôle ne lève plus sont résolues : levée de nouveau, l'une d'elles est remise.
+  trajet, la plus urgente (`store.notify_trip`) : une alerte et un rappel nouveaux au même
+  contrôle, seule l'alerte est remise et reste visible, le rappel est compté comme remis
+  (décision de l'utilisateur du 04/12) ; celles qui restent ouvertes gardent leur texte à
+  jour sans être renvoyées. Remplacées, les autres notifications du trajet sont acquittées
+  (jamais remises après la nouvelle) et celles que le contrôle ne lève plus sont résolues :
+  levée de nouveau, l'une d'elles est remise.
 - Profils de trajet (`travel_profiles`, §7), quand MOTIS est configuré : dernier job de chaque
   tour, après la replanification, les rappels, le contrôle de départ et les rétentions. La
   construction ne retarde donc jamais ces jobs, et la replanification lit au tour suivant les
@@ -5615,6 +5617,39 @@ NiDeVinci.Vaughan dans la migration »).
 - Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris :
   1074 réussis, 25 ignorés (MOTIS réel, passerelle réelle, redémarrage du conteneur d'audit) ;
   rejeu isolé des 11 fichiers d'intégration sans `reset` : 226 réussis.
+
+### Lot du 04/12 : retouches de la revue des points 1 à 3 (04/12/2026)
+
+- Alerte et rappel nouveaux au même contrôle (décision de l'utilisateur du 04/12) : seule
+  l'alerte est remise et reste visible ; le rappel est compté comme remis (acquitté, jamais
+  livré, pas de second son). `store.notify_trip` enregistre tout ce que le contrôle lève, puis
+  acquitte toutes les notifications ouvertes du trajet sauf la plus urgente des nouvelles
+  (une seule boucle pour les anciennes et les autres nouvelles) ; l'attente du contrôle
+  suivant disparaît. Une alerte qui revient sonne de nouveau (décision : inchangé).
+- README de l'intégration : le backend qui sert `tag` se déploie avant l'intégration
+  (`notify_bridge` le lit ; sans lui, plus aucune notification relayée). Aucun mécanisme de
+  secours.
+- Alias déjà pris (`upsert_place`) : l'erreur nomme le lieu qui le porte (son nom, plus son
+  identifiant). Docstring de `PlaceAliasRow` à jour (code de bâtiment pour l'iCal, texte tel
+  quel en conversation).
+- Recherche de trajet sans résultat : le fait commence par une majuscule et finit par un
+  point (`_sentence`). « lot interrompu » s'écrit en minuscule à la source et `_sentence`
+  donne la majuscule partout : le détail d'une simulation impossible (« Simulation
+  impossible. … ») y passe aussi, si bien que toute erreur y commence par une majuscule.
+- `requests._journeys` : les clés à décrire d'abord (écarts au défaut pour une création,
+  `changed` pour une modification), puis une seule boucle ; textes inchangés.
+- Tests : `test_worker` (alerte et rappel nouveaux ensemble : l'alerte seule, le rappel
+  jamais remis ensuite ; rappel de 15 min qui remplace l'alerte non remise), rappel sans
+  position et itinéraire refusé revenus à un seul contrôle ; `test_api_planning` (nom du lieu
+  de l'alias) ; `test_assistant_characterization` (recherche sans résultat). Simulation du
+  relecteur : alerte et rappel ensemble, l'alerte seule puis rien ; oscillation inchangée.
+- Mesures `metrics` (`apres-lot3` → `apres-retouches-lot`, arbre modifié) : SLOC 19 405 →
+  19 406, fonctions 824 → 824, au-dessus de 10 : 134 → 133 (`notify_trip` 12 → 9),
+  complexité cognitive totale 4 078 → 4 076 (`notify_trip` 11 → 8, `_journeys` 9 → 9),
+  contrats d'import 6/6.
+- Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris :
+  1 074 réussis, 25 ignorés (MOTIS réel, passerelle réelle, redémarrage du conteneur d'audit) ;
+  intégration : Ruff, mypy strict, pytest (71 réussis).
 
 ## 13. Décisions techniques conservées
 

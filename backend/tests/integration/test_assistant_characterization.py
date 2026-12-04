@@ -722,7 +722,8 @@ def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
 
 def test_a_reason_starts_a_sentence(session: Session) -> None:
     """Review of 04/12 (point 1b): a reason told on its own (the change of journeys of a
-    preview, a request stopped, a decision that cannot be applied) starts with a capital."""
+    preview, a request stopped, a decision that cannot be applied, a journey search that
+    finds nothing) starts with a capital."""
     seed(session)
     ctx = lia_context(session)
     visit = {**SIMPLE_EVENT, "title": "Visite", "travel_to": True, "travel_back": True}
@@ -757,6 +758,11 @@ def test_a_reason_starts_a_sentence(session: Session) -> None:
     assert early.text.startswith(
         "Ce brouillon attend une précision avant de pouvoir être confirmé. Aucune modification."
     ), early.text
+    search = {"origin": "gps", "destination": "place:club"}
+    unknown = assistant(
+        ScriptedModels(response(tool_use("search_journey", search)), response(say("Voilà.")))
+    ).reply(ctx, "comment aller au club ?", [])
+    assert unknown.text.startswith("Position du téléphone indisponible"), unknown.text
 
 
 # --- the conversation through its route ----

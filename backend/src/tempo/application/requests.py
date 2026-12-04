@@ -306,7 +306,7 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
     ]
     if turn.steps and failed:
-        return abort(turn, f"Lot interrompu : {failed[0]['error']}")
+        return abort(turn, f"lot interrompu : {failed[0]['error']}")
     if turn.simulated or turn.plan != PlanIn() or _requires_approval(turn.steps):
         try:
             return _propose(turn, [], [], None)
@@ -399,11 +399,11 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
         for index, step in enumerate(steps, start=1):
             outcome = _run(turn, step["name"], step["arguments"], step["ids"])
             if not outcome["ok"]:
-                raise OpError(f"Lot interrompu à l'étape {index} : {outcome['error']}")
+                raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         return _propose(turn, kept, keep, draft)
     except (OpError, ValidationError) as exc:
         failed = Reply(
-            _nothing(f"Simulation impossible. {validation_detail(exc)}"),
+            _nothing(f"Simulation impossible. {_sentence(validation_detail(exc))}"),
             turn.operations,
             status="interrupted",
         )
@@ -431,7 +431,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> None:
         execution.replay = [uuid.UUID(value) for value in step["ids"]]
         outcome = run_operation(execution, step["name"], step["arguments"])
         if not outcome["ok"]:
-            raise OpError(f"Lot interrompu à l'étape {index} : {outcome['error']}")
+            raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
     execution.replay = []
     if plan_now(execution, PlanIn.model_validate(details["plan"])).get("state") != "active":
         raise OpError("le recalcul n'a pas abouti, le lot est annulé")
@@ -697,7 +697,8 @@ def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[
         }
     if name == "search_journey":
         if result.get("status") != "ok":
-            return {**fact, "summary": result.get("detail", "Recherche sans résultat.")}
+            detail = _sentence(result.get("detail", "recherche sans résultat")).rstrip(".")
+            return {**fact, "summary": f"{detail}."}
         lines = []
         for route in (result, result.get("return")):
             if not route:
@@ -788,22 +789,27 @@ def _journeys(
     name: str, entity: dict[str, Any], changed: Collection[str], session: Session
 ) -> list[str]:
     """The journeys of a change to an activity, when not the default ones: those a creation
-    leaves out, those an update (``changed``: the fields it changes) removes or brings back,
-    and the place the journey leaves from (``session``: to name it)."""
+    leaves out and the place it leaves from, or those an update (``changed``: the fields it
+    changes) removes or brings back and its new place of departure (``session``: to name
+    it)."""
     label, ways = entity.get("title"), {"travel_to": "aller", "travel_back": "retour"}
+    created, told = name == "create_event", set(changed)
+    if created:  # what departs from the default journeys
+        told = {key for key in ways if entity.get(key) is False}
+        if entity.get("depart_from"):
+            told.add("depart_place_id")
     lines = []
-    if name == "create_event":
-        own = [way for key, way in ways.items() if entity.get(key) is False]
-        if len(own) == 2:
-            lines.append(f"Aucun trajet ajouté pour « {label} »")
-        elif own:
-            lines.append(f"Pas de trajet {own[0]} ajouté pour « {label} »")
-        changed = ["depart_place_id"] if entity.get("depart_from") else []
     for key, way in ways.items():
-        if key in changed:
-            done = "retiré" if entity.get(key) is False else "rétabli"
-            lines.append(f"Trajet {way} {done} pour « {label} »")
-    if "depart_place_id" not in changed:
+        done = "retiré" if entity.get(key) is False else "rétabli"
+        if key in told:
+            lines.append(
+                f"Pas de trajet {way} ajouté pour « {label} »"
+                if created
+                else f"Trajet {way} {done} pour « {label} »"
+            )
+    if created and len(lines) == 2:
+        lines = [f"Aucun trajet ajouté pour « {label} »"]
+    if "depart_place_id" not in told:
         return lines
     if origin := entity.get("depart_from"):
         place = session.get(PlaceRow, origin)

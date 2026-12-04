@@ -218,7 +218,9 @@ class PlaceRow(Base):
 
 
 class PlaceAliasRow(Base):
-    """Exact location text (e.g. iCal LOCATION) mapped to a place; normalised (casefold)."""
+    """Another name of a place, normalised (spaces collapsed, casefold): for an iCal LOCATION,
+    the code of a building (``sync.ics_repository.buildings``); in the conversation, the text
+    as the user says it."""
 
     __tablename__ = "place_alias"
     alias: Mapped[str] = mapped_column(String(500), primary_key=True)

@@ -276,28 +276,24 @@ def notify_trip(
     ``departure:<trip>:<alert>``) that a departure check raises, most urgent first, as (kind,
     title, message, alert). One is shown at a time, under the trip's tag
     (``notification_tag``): one still open keeps its text current without being delivered
-    again; the first one that is not replaces the others of the trip and is delivered; another
-    new one waits for the next check."""
+    again; only the most urgent new one is delivered and it replaces the others of the trip,
+    marked delivered (a reminder new with an alert never is); those the check no longer
+    raises are resolved, so that raised again they are delivered anew."""
     group = f"departure:{trip}:"
     keys = [f"{group}{alert}" for *_, alert in raised]
-    opened = {
-        row.dedupe_key: row
-        for row in session.scalars(
-            select(NotificationRow).where(
-                NotificationRow.dedupe_key.startswith(group, autoescape=True),
-                NotificationRow.resolved_at.is_(None),
-            )
-        )
-    }
-    new = next((key for key in keys if key not in opened), None)
-    if new is not None:  # it replaces the others
-        for key, row in opened.items():
-            row.acknowledged_at = row.acknowledged_at or now  # never delivered after it
-            if key not in keys:
-                row.resolved_at = now  # raised again, delivered anew
+    trip_open = select(NotificationRow).where(
+        NotificationRow.dedupe_key.startswith(group, autoescape=True),
+        NotificationRow.resolved_at.is_(None),
+    )
+    opened = set(session.scalars(trip_open.with_only_columns(NotificationRow.dedupe_key)))
+    new = [key for key in keys if key not in opened]
     for (kind, title, message, _), key in zip(raised, keys, strict=True):
-        if key in opened or key == new:
-            notify(session, kind, title, message, key)
+        notify(session, kind, title, message, key)
+    if new:  # the most urgent one replaces the others
+        for row in session.scalars(trip_open.where(NotificationRow.dedupe_key != new[0])):
+            row.acknowledged_at = row.acknowledged_at or now  # never delivered after it
+            if row.dedupe_key not in keys:
+                row.resolved_at = now
 
 
 def notification_tag(row: NotificationRow) -> str:

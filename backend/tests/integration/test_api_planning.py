@@ -150,7 +150,8 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     settings = done(api, "get_context")
     assert settings["residences"] == ["home"] and settings["horizon_days"] == 6
     bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A"]}
-    assert "déjà utilisé" in op(api, "upsert_place", place_id="other", **bad).json()["detail"]
+    conflict = op(api, "upsert_place", place_id="other", **bad).json()["detail"]
+    assert "alias « auditoire a » déjà utilisé par Campus" in conflict
     assert op(api, "upsert_place", place_id="Bad-Id", **bad).status_code == 422
     assert "résidence" in op(api, "delete_place", place_id="home").json()["detail"]
     prefs = {"granularity_minutes": 7}
