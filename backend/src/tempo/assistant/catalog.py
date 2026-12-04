@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, object_session
 
 from tempo.const import (
     ALTERNATION_SETTING,
+    CALENDAR_FUTURE,
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
@@ -791,6 +792,9 @@ DEPART_FROM = (
     "activity, instead of where the user is (« je pars de chez X »)"
 )
 
+DAY_MINUTES = 24 * 60
+"""The longest session: a session never crosses midnight (the model's days)."""
+
 
 SPLITTABLE = (
     "Study or task: can the work be done in several sessions? Decide from its nature and the "
@@ -866,14 +870,14 @@ class EventIn(Strict):
     splittable: bool | None = Field(default=None, description=SPLITTABLE)
     session_min_minutes: int | None = Field(
         default=None,
-        ge=15,
-        le=240,
+        ge=1,
+        le=DAY_MINUTES,
         description=f"Split work: shortest session ({MIN_SESSION_MINUTES})",
     )
     session_max_minutes: int | None = Field(
         default=None,
-        ge=15,
-        le=240,
+        ge=1,
+        le=DAY_MINUTES,
         description=f"Split work: longest session, also the preferred one ({SESSION_MINUTES})",
     )
     per: Literal["day", "week", "month"] | None = Field(
@@ -902,6 +906,7 @@ class EventIn(Strict):
     notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
     rrule: str | None = Field(
         default=None,
+        max_length=column_length(RecurrenceSeriesRow.rrule),
         description="RFC 5545 RRULE for a recurring event, e.g. FREQ=WEEKLY;BYDAY=TU;COUNT=10",
     )
     source: Source | None = None
@@ -1239,8 +1244,8 @@ class EventUpdateIn(Strict):
     )
     clear_deadline: bool = Field(default=False, description="Study and tasks: no deadline")
     splittable: bool | None = Field(default=None, description=SPLITTABLE)
-    session_min_minutes: int | None = Field(default=None, ge=15, le=240)
-    session_max_minutes: int | None = Field(default=None, ge=15, le=240)
+    session_min_minutes: int | None = Field(default=None, ge=1, le=DAY_MINUTES)
+    session_max_minutes: int | None = Field(default=None, ge=1, le=DAY_MINUTES)
     completed: bool | None = Field(
         default=None,
         description="Study and tasks: True = the user says the work is fully done (or "
@@ -1935,7 +1940,7 @@ def _not_a_duplicate(
 
 
 class AddressIn(Strict):
-    text: str = Field(min_length=3, description="Address or place exactly as the user said it")
+    text: str = Field(min_length=1, description="Address or place exactly as the user said it")
     near_place_id: str | None = Field(
         default=None, description="Known place to favour nearby matches (default: home)"
     )
@@ -2090,25 +2095,25 @@ class SettingsChangeIn(Strict):
     tracker_entity_id: str | None = Field(
         default=None, pattern=r"^device_tracker\.[a-z0-9_]{1,200}$"
     )
-    horizon_days: int | None = Field(default=None, ge=1, le=42)
+    # The calendar is known that far ahead (iCal, recurrences); MOTIS refuses a longer search.
+    horizon_days: int | None = Field(default=None, ge=1, le=CALENDAR_FUTURE.days)
     max_journey_minutes: int | None = Field(
         default=None,
-        ge=30,
-        le=600,
+        ge=1,
+        le=MAX_SEARCH_WINDOW // timedelta(minutes=1),
         description="Longest acceptable door-to-door journey; longer itineraries are rejected "
         "as unrealistic (default 180)",
     )
-    buffer_minutes: int | None = Field(default=None, ge=0, le=120)
+    buffer_minutes: int | None = Field(default=None, ge=0)
     class_tolerance_minutes: int | None = Field(
         default=None,
         ge=0,
-        le=30,
         description="Commitments at a fixed time, locked or under way whose lateness is tolerated "
         "(late_allowed: classes other than exams, appointments, locked activities; not races "
         "by default): the user accepts arriving this many minutes after the start and leaving "
         "this many minutes before the end, used only for a better journey (default 10)",
     )
-    departure_reminder_minutes: list[Annotated[int, Field(ge=0, le=240)]] | None = Field(
+    departure_reminder_minutes: list[Annotated[int, Field(ge=0)]] | None = Field(
         default=None, description="Minutes before the advised leave time"
     )
     session_preferences: dict[str, int] | None = Field(
@@ -2727,10 +2732,12 @@ class ReminderIn(Strict):
     message: str = Field(min_length=1, max_length=column_length(ReminderRow.message))
     at: datetime | None = Field(default=None, description="Absolute time")
     target_id: str | None = Field(default=None, description="activity:<id> (a class too)")
-    offset_minutes: int = Field(
-        default=0, ge=0, le=7 * 24 * 60, description="Before the target start"
+    offset_minutes: int = Field(default=0, ge=0, description="Before the target start")
+    rrule: str | None = Field(
+        default=None,
+        max_length=column_length(ReminderRow.rrule),
+        description="Recurring absolute reminder (RRULE)",
     )
-    rrule: str | None = Field(default=None, description="Recurring absolute reminder (RRULE)")
 
 
 @operation(
@@ -2939,8 +2946,8 @@ ENDPOINT = (
 
 
 class JourneyIn(Strict):
-    origin: str = Field(default="planned", min_length=3, description=ENDPOINT)
-    destination: str = Field(min_length=3, description=ENDPOINT)
+    origin: str = Field(default="planned", min_length=1, description=ENDPOINT)
+    destination: str = Field(min_length=1, description=ENDPOINT)
     depart_after: datetime | None = Field(
         default=None, description="Default: end of the origin activity, if any"
     )
@@ -2949,20 +2956,21 @@ class JourneyIn(Strict):
     )
     window_minutes: int = Field(
         default=SEARCH_SPAN // timedelta(minutes=1),
-        ge=15,
-        le=1440,
+        ge=1,
+        le=MAX_SEARCH_WINDOW // timedelta(minutes=1),
         description="Search window around a single bound",
     )
-    max_alternatives: int = Field(default=JOURNEY_ALTERNATIVES, ge=0, le=10)
+    max_alternatives: int = Field(default=JOURNEY_ALTERNATIVES, ge=0)
     objective: Literal["shortest", "earliest_arrival", "latest_departure"] = "shortest"
-    max_transfers: int | None = Field(default=None, ge=0, le=10)
-    max_walk_minutes: int | None = Field(default=None, ge=0, le=180, description="Walking total")
+    max_transfers: int | None = Field(default=None, ge=0)
+    max_walk_minutes: int | None = Field(default=None, ge=0, description="Walking total")
+    # MOTIS's own limits of the walks before, after and instead of public transport.
     max_pre_walk_minutes: int | None = Field(default=None, ge=0, le=60)
     max_post_walk_minutes: int | None = Field(default=None, ge=0, le=60)
     max_direct_walk_minutes: int | None = Field(default=None, ge=0, le=360)
-    min_transfer_minutes: int | None = Field(default=None, ge=0, le=60)
-    additional_transfer_minutes: int | None = Field(default=None, ge=0, le=60)
-    transfer_time_factor: float | None = Field(default=None, ge=1, le=10)
+    min_transfer_minutes: int | None = Field(default=None, ge=0)
+    additional_transfer_minutes: int | None = Field(default=None, ge=0)
+    transfer_time_factor: float | None = Field(default=None, ge=1)
     pedestrian_profile: Literal["FOOT", "WHEELCHAIR"] | None = None
     return_depart_after: datetime | None = Field(
         default=None, description="Also search the way back, leaving the destination after"

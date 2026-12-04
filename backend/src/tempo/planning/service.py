@@ -434,7 +434,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     preferences = Preferences(
         **{
             k: v
-            for k, v in (get_setting(session, SESSION_SETTING, {}) or {}).items()
+            for k, v in (get_setting(session, SESSION_SETTING) or {}).items()
             if k in SESSION_PREFERENCE_KEYS
         }
     )

@@ -561,23 +561,6 @@ class TravelProfile:
     ) -> TripResult:
         return _choose(self.answers, query, rank, query.bounds(self.max_journey))
 
-    def reserve(
-        self,
-        arrive_before: datetime,
-        preference: Scorer | None = None,
-    ) -> Journey | None:
-        """The journey the routing takes to arrive by ``arrive_before`` whatever ends before:
-        latest departure within the door-to-door limit, trip conditions applied."""
-        query = TripQuery(
-            self.origin,
-            self.destination,
-            depart_after=arrive_before - self.max_journey,
-            arrive_before=arrive_before,
-            objective=Objective.LATEST_DEPARTURE,
-            preference=preference,
-        )
-        return self.trips(query).best
-
 
 @dataclass(frozen=True, slots=True)
 class JourneyNotes:

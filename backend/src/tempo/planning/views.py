@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tempo.const import TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE, WORK_CATEGORIES
+from tempo.const import LEAVE_NOW_WINDOW, TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE, WORK_CATEGORIES
 from tempo.db.models import (
     SHOWN,
     ActivityRow,
@@ -306,7 +306,7 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             for i in upcoming
             if i["type"] == "travel"
             and utc(datetime.fromisoformat(i["departure"] or i["start"]))
-            >= utc(now) - timedelta(minutes=5)
+            >= utc(now) - LEAVE_NOW_WINDOW
         ),
         None,
     )

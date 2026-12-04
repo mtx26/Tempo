@@ -20,7 +20,6 @@ from urllib.parse import urlsplit
 
 import httpx2
 
-from tempo.const import MOTIS_DIRECT_SECONDS
 from tempo.timeutil import utc
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import (
@@ -44,6 +43,10 @@ TIMETABLE_METRICS = "nigiri_timetable_"
 MAX_ADDRESS_MATCHES = 5
 MAX_SEARCH_WINDOW = timedelta(minutes=5759)
 """MOTIS rejects a ``searchWindow`` of ``plan_max_search_window_minutes`` (5760) or more."""
+DIRECT_SECONDS = 1800
+"""MOTIS's native default of ``maxDirectTime``: sent only for a tighter journey limit."""
+TIMEOUT_SECONDS = 30.0
+"""Wait for one answer of MOTIS (API and worker)."""
 logger = logging.getLogger(__name__)
 
 
@@ -65,9 +68,6 @@ class ServedTimetable:
     """Digest of its timetable gauges: changes with every imported graph."""
     last_day: date
     """Last service day of its datasets (UTC): later days cannot be routed."""
-
-
-DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
 def _time(value: Any) -> datetime:
@@ -101,7 +101,6 @@ def _alert(raw: dict[str, Any]) -> ServiceAlert:
     return ServiceAlert(
         header=header or description[:120] or effect,
         description=description,
-        cause=str(raw.get("cause") or "UNKNOWN_CAUSE"),
         effect=effect,
         impact_periods=periods,
     )
@@ -227,7 +226,7 @@ class MotisClient:
         base_url: str,
         *,
         http_client: httpx2.Client | None = None,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout_seconds: float = TIMEOUT_SECONDS,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
@@ -329,7 +328,7 @@ class MotisClient:
             direct_limit = params.get("maxDirectTime")
             if direct_limit is not None:
                 params["maxDirectTime"] = str(min(seconds, int(direct_limit)))
-            elif seconds < MOTIS_DIRECT_SECONDS:
+            elif seconds < DIRECT_SECONDS:
                 params["maxDirectTime"] = str(seconds)
         # A refused request (``_call``): no journey for it, with its cause.
         try:

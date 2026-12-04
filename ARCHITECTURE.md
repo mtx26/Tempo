@@ -1088,8 +1088,8 @@ critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`ma
   - La prolongation native n'y est pas soumise.
   - Rien n'est tronqué : une requête de toute la plage plus longue serait refusée par MOTIS,
     donc signalée comme une panne.
-  - Les trajets du planning restent en deçà : `max_journey` (au plus 600 min) à l'aller, 6 h
-    ou la journée au retour.
+  - Les trajets du planning restent en deçà : `max_journey` (réglage borné par cette limite)
+    à l'aller, 6 h ou la journée au retour.
   - Seule la recherche de faisabilité d'un trajet impossible vers une activité flexible
     s'étend jusqu'à la fin de sa fenêtre (arrivée au plus tôt). Sur une plage plus longue
     dont la requête native revient vide, elle est traitée comme une panne.

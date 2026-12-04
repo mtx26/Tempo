@@ -48,11 +48,10 @@ def test_real_alerts_are_parsed_on_transit_legs() -> None:
 def test_alerts_outside_their_impact_period_are_not_relevant() -> None:
     """MOTIS attached the 23 November strike notices to legs on 24 November."""
     tec_legs = [leg for j in real_journeys() for leg in j.legs if leg.agency == "LETEC"]
-    strike = [a for leg in tec_legs for a in leg.alerts if a.cause == "STRIKE"]
+    strike = [a for leg in tec_legs for a in leg.alerts if a.impact_periods]  # the dated ones
     assert strike
-    assert all(a.impact_periods for a in strike)
     for leg in tec_legs:
-        assert not [a for a in leg.relevant_alerts if a.cause == "STRIKE"]
+        assert not [a for a in leg.relevant_alerts if a.impact_periods]
 
 
 def test_alerts_without_period_stay_relevant_and_are_deduplicated() -> None:

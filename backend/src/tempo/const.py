@@ -27,7 +27,7 @@ MAX_JOURNEY_MINUTES = 180
 """Longest acceptable door-to-door journey (setting ``max_journey_minutes``)."""
 
 SETTING_DEFAULTS: dict[str, object] = {
-    "horizon_days": 14,  # rolling detailed planning horizon (1-42)
+    "horizon_days": 14,  # rolling detailed planning horizon (at most CALENDAR_FUTURE)
     "buffer_minutes": BUFFER_MINUTES,
     # Commitments whose lateness is tolerated only (``activity.late_allowed``, a class known
     # not to be an exam): the most the user accepts to arrive late / leave early, for a
@@ -127,7 +127,6 @@ SHORT_BLOCK_COST = 100
 
 MAX_TRAVEL = timedelta(hours=6)
 """Search span of one journey request; bound of a return without known next commitment."""
-MOTIS_DIRECT_SECONDS = 1800  # Only override the native direct default for a tighter budget.
 JOURNEY_ALTERNATIVES = 3
 """Alternatives shown with the best journey: conversation default and planned trips."""
 SEARCH_SPAN = timedelta(hours=2)
@@ -157,7 +156,8 @@ ACCESS_SNAP_RADIUS_M = 300.0
 DEPARTURE_LOOKAHEAD = timedelta(hours=2)
 """The next departure is checked live, and the phone position used, this long before it."""
 LEAVE_NOW_WINDOW = timedelta(minutes=5)
-"""A departure advised this close to now is announced as « partez maintenant »."""
+"""A departure advised this close to now is announced as « partez maintenant »; one just past
+by this much is still the next departure of the summary (``views.summary``)."""
 REPORTED_DELAY = timedelta(minutes=2)
 """A real-time delay of a transit leg is reported from this much."""
 TO_CONFIRM_PAST = timedelta(days=7)

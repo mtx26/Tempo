@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tempo.const import BUFFER
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.location import LocatedEvent, PhonePosition
 from tempo.transport.places import Coordinates, Place
@@ -65,21 +66,23 @@ class Provider:
 def test_stale_inaccurate_or_missing_position_is_never_used() -> None:
     provider = Provider([trip(NOW.replace(hour=8))])
     for position in (None, fresh(age=30), fresh(accuracy=900.0)):
-        advice = check_departure(LECTURE, position, provider, now=NOW)
+        advice = check_departure(LECTURE, position, provider, now=NOW, buffer=BUFFER)
         assert advice.status is DepartureStatus.UNKNOWN_POSITION
     assert not provider.calls
 
 
 def test_already_at_the_event_place() -> None:
     near = Coordinates(50.8505, 4.3505)
-    advice = check_departure(LECTURE, fresh(near), Provider([]), now=NOW)
+    advice = check_departure(LECTURE, fresh(near), Provider([]), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.ALREADY_THERE
 
 
 def test_on_time_picks_the_latest_departure_keeping_the_buffer() -> None:
     early, late = trip(NOW.replace(hour=7, minute=50)), trip(NOW.replace(hour=8, minute=5))
     too_late = trip(NOW.replace(hour=8, minute=15))  # arrives 08:55 > 08:50
-    advice = check_departure(LECTURE, fresh(), Provider([early, late, too_late]), now=NOW)
+    advice = check_departure(
+        LECTURE, fresh(), Provider([early, late, too_late]), now=NOW, buffer=BUFFER
+    )
     assert advice.status is DepartureStatus.ON_TIME
     assert advice.journey is late
     assert advice.leave_at == NOW.replace(hour=8, minute=5)
@@ -88,7 +91,7 @@ def test_on_time_picks_the_latest_departure_keeping_the_buffer() -> None:
 def test_journeys_leaving_in_the_past_are_ignored() -> None:
     gone = trip(NOW - timedelta(minutes=5))
     soon = trip(NOW + timedelta(minutes=3))
-    advice = check_departure(LECTURE, fresh(), Provider([gone, soon]), now=NOW)
+    advice = check_departure(LECTURE, fresh(), Provider([gone, soon]), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.LEAVE_NOW
     assert advice.journey is soon
 
@@ -102,6 +105,7 @@ def test_leave_earlier_than_planned_because_of_a_live_delay() -> None:
         Provider([delayed, earlier]),
         now=NOW,
         planned_departure=NOW.replace(hour=8, minute=5),
+        buffer=BUFFER,
     )
     assert advice.status is DepartureStatus.LEAVE_EARLIER
     assert advice.leave_at == NOW.replace(hour=7, minute=45)
@@ -109,26 +113,30 @@ def test_leave_earlier_than_planned_because_of_a_live_delay() -> None:
 
 def test_at_risk_when_only_the_margin_is_lost() -> None:
     late_arrival = trip(NOW.replace(hour=8, minute=15))  # arrives 08:55, start 09:00
-    advice = check_departure(LECTURE, fresh(), Provider([], [late_arrival]), now=NOW)
+    advice = check_departure(LECTURE, fresh(), Provider([], [late_arrival]), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.AT_RISK
     assert "5 min before the start" in advice.reason
 
 
 def test_late_with_minutes() -> None:
     advice = check_departure(
-        LECTURE, fresh(), Provider([], [trip(NOW.replace(hour=8, minute=30))]), now=NOW
+        LECTURE,
+        fresh(),
+        Provider([], [trip(NOW.replace(hour=8, minute=30))]),
+        now=NOW,
+        buffer=BUFFER,
     )
     assert advice.status is DepartureStatus.LATE
     assert advice.minutes_late == 10
 
 
 def test_impossible_when_no_journey_at_all() -> None:
-    advice = check_departure(LECTURE, fresh(), Provider([], []), now=NOW)
+    advice = check_departure(LECTURE, fresh(), Provider([], []), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.IMPOSSIBLE
 
 
 def test_routing_outage_is_unknown_not_impossible() -> None:
-    advice = check_departure(LECTURE, fresh(), Provider([], fail=True), now=NOW)
+    advice = check_departure(LECTURE, fresh(), Provider([], fail=True), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.UNKNOWN_ROUTING
     assert "MOTIS down" in advice.reason
 
@@ -143,7 +151,7 @@ class Refusing:
 def test_a_refused_search_is_unknown_routing_with_its_cause() -> None:
     """Review of R5 (M2): a request the routing refuses is « itinéraire indisponible » (never
     « aucun trajet »), with its cause."""
-    advice = check_departure(LECTURE, fresh(), Refusing(), now=NOW)
+    advice = check_departure(LECTURE, fresh(), Refusing(), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.UNKNOWN_ROUTING
     assert advice.reason == "MOTIS returned HTTP 429: too many requests"
 
@@ -151,7 +159,7 @@ def test_a_refused_search_is_unknown_routing_with_its_cause() -> None:
 def test_event_already_started() -> None:
     later = NOW.replace(hour=9, minute=20)
     position = PhonePosition(HERE, 20.0, later, "device_tracker.phone")
-    advice = check_departure(LECTURE, position, Provider([]), now=later)
+    advice = check_departure(LECTURE, position, Provider([]), now=later, buffer=BUFFER)
     assert advice.status is DepartureStatus.LATE
     assert advice.minutes_late == 20
 
@@ -160,7 +168,7 @@ def test_inside_the_buffer_skips_arrive_by_and_checks_asap() -> None:
     now = NOW.replace(hour=8, minute=55)
     position = PhonePosition(HERE, 20.0, now, "device_tracker.phone")
     provider = Provider([], [])
-    check_departure(LECTURE, position, provider, now=now)
+    check_departure(LECTURE, position, provider, now=now, buffer=BUFFER)
     assert provider.calls == [(now, False)]
 
 
@@ -171,7 +179,7 @@ def test_warnings_report_delay_and_timed_disruption() -> None:
         impact_periods=((NOW, NOW + timedelta(hours=4)),),
     )
     journey = trip(NOW.replace(hour=7, minute=50), delay=4, alerts=[alert])
-    advice = check_departure(LECTURE, fresh(), Provider([journey]), now=NOW)
+    advice = check_departure(LECTURE, fresh(), Provider([journey]), now=NOW, buffer=BUFFER)
     assert advice.warnings == [
         "retard indiqué par MOTIS +4 min sur IC",
         "avis associé par MOTIS (DETOUR) — Travaux IC",
@@ -180,7 +188,7 @@ def test_warnings_report_delay_and_timed_disruption() -> None:
 
 def test_naive_now_is_refused() -> None:
     with pytest.raises(ValueError, match="aware"):
-        check_departure(LECTURE, fresh(), Provider([]), now=NOW.replace(tzinfo=None))
+        check_departure(LECTURE, fresh(), Provider([]), now=NOW.replace(tzinfo=None), buffer=BUFFER)
 
 
 def test_distance() -> None:
@@ -196,7 +204,11 @@ def test_the_trip_conditions_apply_to_the_advice() -> None:
     other = replace(early, legs=(replace(early.legs[0], line="4"),))
     train = trip(NOW.replace(hour=8, minute=5))
     never = conditions(condition({"line": "IC"}, wanted=False, weight=None)).scorer(None, "campus")
-    advice = check_departure(LECTURE, fresh(), Provider([other, train]), now=NOW, preference=never)
+    advice = check_departure(
+        LECTURE, fresh(), Provider([other, train]), now=NOW, preference=never, buffer=BUFFER
+    )
     assert advice.status is DepartureStatus.ON_TIME and advice.journey == other
-    alone = check_departure(LECTURE, fresh(), Provider([train], [train]), now=NOW, preference=never)
+    alone = check_departure(
+        LECTURE, fresh(), Provider([train], [train]), now=NOW, preference=never, buffer=BUFFER
+    )
     assert alone.status is DepartureStatus.IMPOSSIBLE

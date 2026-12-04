@@ -71,6 +71,7 @@ from tests.test_travel_profile import (
     STRICT,
     Network,
     day_profile,
+    latest,
 )
 from tests.test_travel_profile import at as profile_at
 
@@ -87,7 +88,7 @@ def test_the_tables_choose_as_the_routing_does(
 ) -> None:
     """Every 5 minutes of the day, the latest departure arriving by then (also not before a
     given departure) and the earliest arrival leaving from then (within 3 h) are those
-    ``TravelProfile`` reads (``reserve``, ``trips``): same acceptance, same ranking, access
+    ``TravelProfile`` reads (``trips``): same acceptance, same ranking, access
     regimes and walks included, also from a stored profile (its payload decoded)."""
     accesses = (
         [Access(PROFILE_HOME, STOP, timedelta(minutes=10), profile_at(9), profile_at(15))]
@@ -106,12 +107,12 @@ def test_the_tables_choose_as_the_routing_does(
     table = _Day(profile, preference)  # type: ignore[arg-type]
     for minutes in range(0, 24 * 60, 5):
         instant = profile_at(0) + timedelta(minutes=minutes)
-        reserve = profile.reserve(instant, preference)  # type: ignore[arg-type]
-        expected = None if reserve is None else (utc(reserve.departure), utc(reserve.arrival))
+        first = latest(profile, instant, preference)  # type: ignore[arg-type]
+        expected = None if first is None else (utc(first.departure), utc(first.arrival))
         assert times(_best([table.latest(instant)])) == expected, instant
         # Not before a departure: from the later of it and the journey limit.
         not_before = instant - timedelta(minutes=50)
-        latest = profile.trips(
+        bounded = profile.trips(
             TripQuery(
                 profile.origin,
                 profile.destination,
@@ -121,7 +122,7 @@ def test_the_tables_choose_as_the_routing_does(
                 preference=preference,  # type: ignore[arg-type]
             )
         ).best
-        expected = None if latest is None else (utc(latest.departure), utc(latest.arrival))
+        expected = None if bounded is None else (utc(bounded.departure), utc(bounded.arrival))
         assert times(_best([table.latest(instant, not_before)])) == expected, instant
         until = instant + timedelta(hours=3)
         best = profile.trips(

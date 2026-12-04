@@ -89,12 +89,11 @@ def job_statuses(session: Session) -> list[dict[str, Any]]:
     return statuses
 
 
-def get_setting(session: Session, key: str, default: Any = None) -> Any:
-    """A setting, else ``default``, else its documented default (``SETTING_DEFAULTS``)."""
-    fallback = SETTING_DEFAULTS.get(key) if default is None else default
+def get_setting(session: Session, key: str) -> Any:
+    """A setting, else its documented default (``SETTING_DEFAULTS``), else None."""
     row = session.get(SettingRow, key)
     value = None if row is None else row.value.get("value")
-    return fallback if value is None else value
+    return SETTING_DEFAULTS.get(key) if value is None else value
 
 
 def set_setting(session: Session, key: str, value: Any) -> None:

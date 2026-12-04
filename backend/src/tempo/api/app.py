@@ -218,9 +218,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.gemini = build_gemini_client(settings)
     app.state.llm_default = settings.llm_model
     app.state.assistant = build_assistant(app.state.gemini, settings.llm_model)
-    app.state.routing = (
-        MotisClient(settings.motis_url, timeout_seconds=30) if settings.motis_url else None
-    )
+    app.state.routing = MotisClient(settings.motis_url) if settings.motis_url else None
 
     @app.middleware("http")
     async def log_response(request: Request, call_next: RequestResponseEndpoint) -> Response:

@@ -179,7 +179,7 @@ def main() -> None:  # pragma: no cover - process loop, jobs are tested individu
     engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     sessions = sessionmaker(engine, expire_on_commit=False)
     routing: RoutingProvider = (
-        MotisClient(settings.motis_url, timeout_seconds=30) if settings.motis_url else NoRouting()
+        MotisClient(settings.motis_url) if settings.motis_url else NoRouting()
     )
     interpreter = build_interpreter(settings)
     mail = mail_source(settings)

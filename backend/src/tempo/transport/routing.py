@@ -54,7 +54,6 @@ class ServiceAlert:
 
     header: str
     description: str = ""
-    cause: str = "UNKNOWN_CAUSE"
     effect: str = "UNKNOWN_EFFECT"
     impact_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()
     """Empty: no period published (unbounded)."""

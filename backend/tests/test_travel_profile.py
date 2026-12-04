@@ -12,6 +12,7 @@ from tempo.transport.access import ACCESS_MODE, Access, AccessRouting
 from tempo.transport.itinerary import (
     STATIC_LEG,
     Objective,
+    Scorer,
     TravelProfile,
     TripQuery,
     answer_from_payload,
@@ -36,6 +37,23 @@ LIMIT = timedelta(minutes=180)
 
 def at(hour: int, minute: int = 0, day: date = DAY) -> datetime:
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ)
+
+
+def latest(
+    profile: TravelProfile, arrive_before: datetime, preference: Scorer | None = None
+) -> Journey | None:
+    """The journey the routing takes from ``profile`` to arrive by ``arrive_before`` whatever
+    ends before: latest departure within the door-to-door limit, trip conditions applied (what
+    the planner's tables choose, ``planner._Day.latest``)."""
+    query = TripQuery(
+        profile.origin,
+        profile.destination,
+        depart_after=arrive_before - profile.max_journey,
+        arrive_before=arrive_before,
+        objective=Objective.LATEST_DEPARTURE,
+        preference=preference,
+    )
+    return profile.trips(query).best
 
 
 def leg(mode: str, line: str | None, start: datetime, end: datetime, **kw: object) -> Leg:
@@ -170,18 +188,18 @@ def test_one_whole_window_request_per_access_regime() -> None:
     assert {r.time for r in network.calls} == {at(0) + timedelta(minutes=10)}
 
 
-def test_the_reserve_follows_the_routing_order_with_preferences() -> None:
+def test_the_latest_departure_follows_the_routing_order_with_preferences() -> None:
     profile = day_profile(AccessRouting(Network(), [], LIMIT))
     deadline = at(9)
-    plain = profile.reserve(deadline)
+    plain = latest(profile, deadline)
     assert plain is not None and plain.departure == at(8, 20) and plain.legs[0].line == "1"
-    soft = profile.reserve(deadline, PREFERENCES)
+    soft = latest(profile, deadline, PREFERENCES)
     # the soft rule wins over a later departure: the latest train arriving by 9:00
     assert soft is not None and soft.departure == at(8, 10) and soft.legs[0].line == "2"
     strict = conditions(condition({"line": "2"}, weight=None)).scorer(HOME.id, CAMPUS.id)
-    only = profile.reserve(at(8, 40), strict)
+    only = latest(profile, at(8, 40), strict)
     assert only is not None and only.legs[0].line == "2" and only.departure == at(7, 10)
-    assert profile.reserve(at(0, 30)) is None  # nothing arrives this early in the day
+    assert latest(profile, at(0, 30)) is None  # nothing arrives this early in the day
 
 
 def test_a_direct_walk_is_placed_by_the_reading_query() -> None:
@@ -201,7 +219,7 @@ def test_a_direct_walk_is_placed_by_the_reading_query() -> None:
 
 def test_access_legs_are_part_of_the_stored_journeys() -> None:
     profile = day_profile(AccessRouting(Network(), ACCESSES, LIMIT))
-    best = profile.reserve(at(12))
+    best = latest(profile, at(12))
     assert best is not None
     assert best.legs[0].mode == best.legs[-1].mode == ACCESS_MODE  # temporary one at the campus
 

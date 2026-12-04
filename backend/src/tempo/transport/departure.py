@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from tempo.const import ARRIVED_RADIUS_M, BUFFER, LEAVE_NOW_WINDOW
+from tempo.const import ARRIVED_RADIUS_M, LEAVE_NOW_WINDOW
 from tempo.timeutil import utc
 from tempo.transport.access import Routing
 from tempo.transport.itinerary import Objective, Scorer, TripQuery, find_trips, journey_notes
@@ -63,7 +63,7 @@ def check_departure(
     provider: Routing,
     *,
     now: datetime,
-    buffer: timedelta = BUFFER,
+    buffer: timedelta,
     planned_departure: datetime | None = None,
     preference: Scorer | None = None,
 ) -> DepartureAdvice:

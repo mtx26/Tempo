@@ -34,7 +34,7 @@ from tempo.worker import jobs
 from tempo.worker.jobs import PROFILES_JOB, run_job, travel_profile_job, travel_profiles_due
 from tests.integration.conftest import add_class, reset
 from tests.test_itinerary import condition, conditions
-from tests.test_travel_profile import Network
+from tests.test_travel_profile import Network, latest
 
 pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
@@ -191,7 +191,7 @@ def test_one_whole_day_search_per_pair_of_places_used_each_day(
         access = access_routing(s, routing)
         read = reader(s, date(2026, 12, 7), date(2026, 12, 7), TZ)
         monday = read(access, places["home"], places["campus"], date(2026, 12, 7))
-        assert monday is not None and monday.reserve(at(7, 9, 50)) is not None
+        assert monday is not None and latest(monday, at(7, 9, 50)) is not None
         assert read(access, places["home"], places["gym"], date(2026, 12, 7)) is None
 
 
@@ -216,15 +216,15 @@ def test_reading_applies_strict_and_soft_trip_conditions(
         return conditions(rule).scorer("home", "campus")
 
     deadline = at(7, 9, 40)
-    plain = found.reserve(deadline)
-    soft = found.reserve(deadline, rules(line="2"))
-    strict = found.reserve(deadline, rules(max_transfers=0, strict=True))
+    plain = latest(found, deadline)
+    soft = latest(found, deadline, rules(line="2"))
+    strict = latest(found, deadline, rules(max_transfers=0, strict=True))
     # bus 9:00 -> 9:40 leaves last; the train arriving in time leaves at 8:10, the walk at 8:45
     assert plain is not None and plain.legs[0].line == "1" and plain.departure == at(7, 9)
     assert soft is not None and soft.legs[0].line == "2" and soft.departure == at(7, 8, 10)
     assert strict is not None and strict.transfers == 0 and strict.departure == plain.departure
-    assert found.reserve(deadline, rules(max_transfers=0)) == plain
-    assert found.reserve(deadline, rules(line="9", strict=True)) is None
+    assert latest(found, deadline, rules(max_transfers=0)) == plain
+    assert latest(found, deadline, rules(line="9", strict=True)) is None
 
 
 @pytest.mark.parametrize(
@@ -339,7 +339,7 @@ def read(sessions: sessionmaker[Session], day: int = 7) -> bool | None:
         origin, destination = (Place(p.id, p.name, p.coordinates) for p in (home, campus))
         when = date(2026, 12, day)
         found = reader(s, when, when, TZ)(access_routing(s, Motis()), origin, destination, when)
-    return None if found is None else found.reserve(at(day, 9, 50)) is not None
+    return None if found is None else latest(found, at(day, 9, 50)) is not None
 
 
 def test_a_new_timetable_replaces_the_previous_one_at_the_start_of_a_round(

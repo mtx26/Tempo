@@ -19,6 +19,7 @@ from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import Objective, TripQuery, find_trips
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import Journey, PlanRequest
+from tests.test_travel_profile import latest
 
 TUESDAY, SATURDAY = date(2026, 12, 8), date(2026, 12, 12)
 R1, ULB = PLACE["r1"], PLACE["ulb"]
@@ -132,7 +133,7 @@ def test_profiles_are_built_and_read_in_the_step_4_format(timetable: Timetable) 
                 objective=Objective.LATEST_DEPARTURE,
             ),
         ).best
-        reserved = again.reserve(deadline)
+        reserved = latest(again, deadline)
         assert live is not None and reserved is not None
         assert (reserved.departure, reserved.arrival) == (live.departure, live.arrival)
 

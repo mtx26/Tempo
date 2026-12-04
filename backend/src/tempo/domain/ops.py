@@ -257,7 +257,7 @@ def occurrences(series: RecurrenceSeriesRow, start: datetime, end: datetime) -> 
 
 def validate_rrule(rule: str) -> str:
     text = rule.strip().upper().removeprefix("RRULE:")
-    if not text or len(text) > 400 or "\n" in text or "\r" in text:
+    if not text or "\n" in text or "\r" in text:
         raise DomainError("règle de récurrence invalide")
     _recurrence_rule(text, datetime(2026, 1, 1, tzinfo=UTC))
     if {"FREQ=SECONDLY", "FREQ=MINUTELY", "FREQ=HOURLY"}.intersection(text.split(";")):
