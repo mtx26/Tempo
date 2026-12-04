@@ -220,11 +220,6 @@ Les lieux et alias enregistrés sont recherchés avant le géocodeur local.
 L'identifiant de l'arrêt confirmé sert directement au routage ; pour un point d'accès, le
 transport part de ses quais ou y arrive. Un homonyme demande une clarification.
 
-Le benchmark CP-SAT s'exécute depuis `backend/` avec
-`uv run python -m benchmarks.scheduler_bench 2 --json` (budget de 2 s par scénario).
-Ajoutez `--compare-hints` pour comparer les deux modes avec un ancien planning et des
-contraintes nouvelles.
-
 Le banc de rejeu du planificateur (`benchmarks/replay_bench.py`, ARCHITECTURE.md §12) se lance
 depuis `backend/` et exécute `replan` comme en production. Il utilise une base jetable du
 serveur PostgreSQL de test et des réponses MOTIS enregistrées, gardées hors dépôt :

@@ -26,15 +26,14 @@ time), regular distribution until the deadline, and the session rules of every s
 (located ones included): no second session of the same demand within a gap, a break after each
 session, sessions of the maximum length.
 
-With a ``TravelNetwork`` (``PlanningProblem.travel``) the journeys are in the model: an open
-circuit (``add_circuit``) through the fixed located nodes, each located activity inserted in
-one gap or absent, every arc taken its one way (``Passage``, on time: the tolerance only
-chooses the published journey) read at the start of the activity it reaches or leaves
-(``add_element`` on its start index). The journeys of an inserted activity avoid every constant
-(commitments, locked blocks, uncertain periods); the journeys between two fixed nodes avoid
-only what the model places (a mandatory journey is kept). Placing is weighed above every
-preference and stability cost together: the placement weight is scaled by one global factor
-(``_Builder._dominance``), with or without a network.
+The journeys are in the model (``PlanningProblem.travel``): an open circuit (``add_circuit``)
+through the fixed located nodes, each located activity inserted in one gap or absent, every arc
+taken its one way (``Passage``, on time: the tolerance only chooses the published journey) read
+at the start of the activity it reaches or leaves (``add_element`` on its start index). The
+journeys of an inserted activity avoid every constant (commitments, locked blocks, uncertain
+periods); the journeys between two fixed nodes avoid only what the model places (a mandatory
+journey is kept). Placing is weighed above every preference and stability cost together: the
+placement weight is scaled by one global factor (``_Builder._dominance``).
 """
 
 import bisect
@@ -258,7 +257,7 @@ class _Builder:
         self.same_demand: dict[str, list[cp_model.IntervalVar]] = {}
         """Each session of a split demand with the gap after it, by demand."""
         self.softs: dict[SoftCondition, _Soft] = {}
-        self.travel: TravelNetwork | None = problem.travel
+        self.travel: TravelNetwork = problem.travel
         self.scale = 1
         """Factor of the placement weight (``_dominance``)."""
         self.placing: list[cp_model.LinearExprT] = []
@@ -349,25 +348,18 @@ class _Builder:
         self._add_stability()
         model = self.model
         model.add_no_overlap(self.global_intervals)
-        if self.travel is not None:
-            self._add_travel(self.travel)
-            avoid = [
-                self.model.new_fixed_size_interval_var(s, e - s, f"avoid_{i}")
-                for i, (s, e) in enumerate(
-                    _merge(
-                        [
-                            (self.clock.floor(w.start), self.clock.ceil(w.end))
-                            for w in self.travel.avoid
-                        ]
-                        + [
-                            (self.clock.floor(b.start), self.clock.ceil(b.end))
-                            for b in self.p.fixed
-                        ]
-                    )
+        self._add_travel(self.travel)
+        avoid = [
+            self.model.new_fixed_size_interval_var(s, e - s, f"avoid_{i}")
+            for i, (s, e) in enumerate(
+                _merge(
+                    [(self.clock.floor(w.start), self.clock.ceil(w.end)) for w in self.travel.avoid]
+                    + [(self.clock.floor(b.start), self.clock.ceil(b.end)) for b in self.p.fixed]
                 )
-            ]
-            model.add_no_overlap(avoid + self.inserted_travel + self.own_intervals)
-            model.add_no_overlap(self.fixed_travel + self.own_intervals)
+            )
+        ]
+        model.add_no_overlap(avoid + self.inserted_travel + self.own_intervals)
+        model.add_no_overlap(self.fixed_travel + self.own_intervals)
         for days in self.gaps.values():
             for intervals in days.values():
                 model.add_no_overlap(intervals)
@@ -674,9 +666,7 @@ class _Builder:
             return self.candidates[index]
         g, demand = self.prefs.granularity_minutes, piece.demand
         duration = piece.minutes
-        # With a network, the starts it cannot take in the constant busy time (the global
-        # no-overlap); the model without one is kept as it is.
-        busy = [] if self.travel is None else self._busy()
+        busy = self._busy()  # the starts it cannot take (the global no-overlap)
         low = max(self.clock.ceil(demand.start), self.h_start)
         high = self.clock.floor(demand.end or self.p.horizon.end) - duration
         windows = [(self.clock.ceil(w.start), self.clock.floor(w.end)) for w in demand.allowed]
@@ -1201,24 +1191,9 @@ class _Builder:
         return self.tables[key]
 
     # -- warm start ---------------------------------------------------------------------------
-    def hint(self, previous: PlanResult) -> None:
-        """A previous solution as the first hints: its sessions at enumerated starts."""
-        placed = {s.ref: self.clock.floor(s.start) for s in previous.sessions if s.ref}
-        self.model.clear_hints()  # type: ignore[no-untyped-call]
-        for act in self.activities:
-            start = placed.get(act.item.ref)
-            if start is not None and start in act.starts:
-                self.model.add_hint(act.present, 1)
-                self.model.add_hint(act.index, act.starts.index(start))
-            else:
-                self.model.add_hint(act.present, 0)
-
     def warm_start(self) -> None:
-        """Greedy hints: with a network, the located sessions first (``_travel_hints``), the
-        families around them and the journeys; then each variable keeps its first hint."""
-        if self.travel is None:
-            self._warm_study([])
-            return
+        """Greedy hints: the located sessions first (``_travel_hints``), the families around
+        them and the journeys; then each variable keeps its first hint."""
         self._warm_study(_merge(self._travel_hints(self.travel)))
         proto = self.model.proto.solution_hint
         first: dict[int, int] = {}
@@ -1438,33 +1413,24 @@ def solve(
     *,
     time_limit_seconds: float,
     workers: int = 8,
-    warm_start: bool = True,
     started: float | None = None,
-    hint: PlanResult | None = None,
 ) -> PlanResult:
     """Plan the sessions of every demand together (one CP-SAT run). ``started``: the
-    ``time.perf_counter`` the time limit counts from (building the model included); ``hint``:
-    a previous solution, hinted first (its sessions at enumerated starts)."""
+    ``time.perf_counter`` the time limit counts from (building the model included)."""
     builder = _Builder(problem)
     builder.build()
-    if hint is not None:
-        builder.hint(hint)
-    if warm_start:
-        builder.warm_start()
-    else:
-        builder.model.clear_hints()  # type: ignore[no-untyped-call]
+    builder.warm_start()
     solver = cp_model.CpSolver()
     limit = time_limit_seconds
     if started is not None:
         limit = max(0.0, time_limit_seconds - (perf_counter() - started))
     solver.parameters.max_time_in_seconds = limit
     solver.parameters.num_workers = workers
-    if problem.travel is not None:
-        # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget
-        # on a 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one
-        # round finding a first solution 10 s earlier and a better plan.
-        solver.parameters.cp_model_probing_level = 0
-        solver.parameters.max_presolve_iterations = 1
+    # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget on a
+    # 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one round
+    # finding a first solution 10 s earlier and a better plan.
+    solver.parameters.cp_model_probing_level = 0
+    solver.parameters.max_presolve_iterations = 1
     prefs = problem.preferences
     families = [d for d in problem.demands if d.id in builder.to_plan]
     stopper = _StopAtBound(

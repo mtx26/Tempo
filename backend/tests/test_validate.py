@@ -15,6 +15,7 @@ from tempo.scheduler.model import (
 )
 from tempo.scheduler.validate import Occupied, Trip, validate_plan
 from tempo.timeutil import Interval
+from tests.test_scheduler_travel import still
 
 TZ = ZoneInfo("Europe/Brussels")
 
@@ -34,6 +35,7 @@ def make_problem(*demands: Demand, **kw: Any) -> PlanningProblem:
         busy=[Interval(at(12), at(13))],
         demands=list(demands) or [study()],
         preferences=Preferences(),
+        travel=still(at(0)),
         **kw,
     )
 

@@ -39,6 +39,7 @@ from tempo.scheduler.solver import (
 )
 from tempo.scheduler.validate import validate_plan
 from tempo.timeutil import Interval, utc
+from tests.test_scheduler_travel import still
 
 TZ = ZoneInfo("Europe/Brussels")
 
@@ -89,7 +90,7 @@ def block(
 def problem(**overrides: Any) -> PlanningProblem:
     """The problem of a week: the study demands (``demands``) in ``availability`` (8:00-20:00
     by default) with the ``study_conditions`` and their ``previous_blocks``, the other
-    demands (``activities``), the sessions kept (``fixed_blocks``)."""
+    demands (``activities``), the sessions kept (``fixed_blocks``); no journey (``still``)."""
     availability = tuple(overrides.pop("availability", windows(7, 13)))
     softs = tuple(overrides.pop("study_conditions", ()))
     previous = overrides.pop("previous_blocks", [])
@@ -110,6 +111,7 @@ def problem(**overrides: Any) -> PlanningProblem:
         "fixed": overrides.pop("fixed_blocks", []),
     }
     values.update(overrides)
+    values.setdefault("travel", still(values["horizon"].start))
     return PlanningProblem(**values)
 
 
@@ -354,6 +356,7 @@ def test_dst_change_keeps_the_local_quarter_hour_grid() -> None:
         timezone=TZ,
         busy=[],
         demands=[study("a", "a", 360, datetime(2027, 3, 28, 23, tzinfo=TZ), start, allowed=hours)],
+        travel=still(start),
     )
     for block in blocks(run(p)):
         local = block.start.astimezone(TZ)
@@ -381,6 +384,35 @@ def test_a_new_commitment_moves_only_the_affected_block() -> None:
         (b.demand, b.start) for b in blocks(second)
     }
     assert len(kept) == len(blocks(first)) - 1
+
+
+@pytest.mark.parametrize("change", ["commitment", "disjoint windows", "new activity"])
+def test_a_published_plan_replanned_after_a_change_stays_valid_and_complete(change: str) -> None:
+    """The replanning cases of the former scheduler benchmark: from a published plan of three
+    subjects around the classes, a commitment over its first session, study windows split in
+    two each day, or a new activity: the plan is valid (``run``) and places all the work."""
+    classes = [Interval(at(d, 10), at(d, 12)) for d in range(7, 12)]
+    p = problem(
+        busy=classes,
+        demands=[
+            study("a", "a", 360, at(11, 23)),
+            study("b", "b", 270, at(12, 23)),
+            study("c", "c", 180, at(13, 23)),
+        ],
+    )
+    published = again(p, run(p))
+    split = tuple(
+        part for d in range(7, 14) for part in (windows(d, d, 8, 11)[0], windows(d, d, 16, 20)[0])
+    )
+    if change == "commitment":
+        hit = min((i for d in published.demands for i in d.previous), key=lambda i: utc(i.start))
+        changed = replace(published, busy=[*classes, hit])
+    elif change == "disjoint windows":
+        changed = replace(published, demands=[replace(d, allowed=split) for d in published.demands])
+    else:
+        changed = replace(published, demands=[*published.demands, training()])
+    result = run(changed)
+    assert result.unplanned_minutes == {} and result.unplaced == []
 
 
 def test_moving_is_cheaper_further_in_time() -> None:

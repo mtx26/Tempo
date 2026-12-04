@@ -1355,9 +1355,8 @@ minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 
 La somme des préférences et de la stabilité reste inférieure au coût de laisser une minute
 de plus non planifiée, quels que soient les poids des conditions : le poids du placement est
-multiplié par le plus petit facteur qui la domine (`solver._Builder._dominance`, avec ou sans
-trajets ; un poids énorme peut dépasser les entiers de 64 bits de CP-SAT, aucune borne
-ajoutée). Une séance à début énuméré lit le coût de chaque condition à chaque début candidat
+multiplié par le plus petit facteur qui la domine (`solver._Builder._dominance` ; un poids
+énorme peut dépasser les entiers de 64 bits de CP-SAT, aucune borne ajoutée). Une séance à début énuméré lit le coût de chaque condition à chaque début candidat
 (`solver.condition_cost`, la seule implémentation) ; une séance d'une famille, de début et de
 durée variables, en suit la forme linéaire (voulue : une plage candidate parmi celles du jour, la
 dernière avant et la première après, avec l'avance et le retard à y rentrer ; évitée : le
@@ -1483,7 +1482,8 @@ seul planificateur depuis l'étape 6e) :
   rejointe depuis la base (`_Network.resume`, que `_Network.link` partage, parti après sa
   fin), et
   cette activité n'a ni retour ni arrêt (`Chain` neutre).
-- Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`) : circuit ouvert des nœuds
+- Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`, toujours présent : un plan
+  sans activité située a un circuit réduit à la position de départ) : circuit ouvert des nœuds
   situés fixes, chaque activité située insérée dans un intervalle ou absente, chaque arc pris
   de sa seule façon (`Passage`, à l'heure). La fin d'un lieu prévu où l'utilisateur se trouve
   alors dans la chaîne fixe (`Outings.starts` de `_Circuit.outings`) est un nœud fixe où la

@@ -1,5 +1,7 @@
 """The journeys inside the single CP-SAT model (``PlanningProblem.travel``, ARCHITECTURE.md §8):
-invariants of the open circuit, with a hand-made network (constant journey durations)."""
+invariants of the open circuit, with a hand-made network (constant journey durations). The
+network of a plan without journey (``still``) serves the tests of the sessions
+(``test_scheduler``, ``test_validate``)."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -86,6 +88,11 @@ class Network:
         return None
 
 
+def still(start: datetime) -> Network:
+    """The network of a plan without located activity: the user stays where they are."""
+    return Network([((start, start), "home")], {}, {})
+
+
 DEPOT = ((at(7), at(7)), "home")
 MORNING = ((at(10), at(12)), "campus")
 EVENING = ((at(16), at(18)), "campus")
@@ -97,7 +104,7 @@ def activity(name: str, minutes: int, start: datetime, end: datetime, **kw: obje
     return Demand(name, name, minutes, minutes, minutes, start, end, **kw)  # type: ignore[arg-type]
 
 
-def problem(network: Network | None, activities: list[Demand], **kw: object) -> PlanningProblem:
+def problem(network: Network, activities: list[Demand], **kw: object) -> PlanningProblem:
     values: dict[str, object] = {
         "horizon": Interval(at(7), at(23)),
         "timezone": TZ,
@@ -208,20 +215,11 @@ def test_an_inserted_journey_avoids_what_is_held() -> None:
     assert utc(session.start) >= utc(at(13, 30))
 
 
-def test_placing_dominates_every_preference_with_or_without_a_network() -> None:
+def test_placing_dominates_every_preference() -> None:
     """A 10-minute task session possible only at 5:00, in the dark and against a heavy wanted
     condition elsewhere: placed, its placement weight scaled above every preference together
-    (``_dominance``), with or without a network."""
+    (``_dominance``)."""
     away = SoftCondition(10**8, True, (Interval(at(14), at(15)),))
     early = activity("task", 10, at(5), at(6), conditions=(away,))
-    base = problem(None, [early], horizon=Interval(at(0), at(23)), busy=[])
-    assert [a.demand for a in placed(solve(base, time_limit_seconds=5, workers=1))] == ["task"]
-    with_network = problem(
-        Network([((at(0), at(0)), "home")], {}, {0: timedelta(minutes=early.minutes)}),
-        [early],
-        horizon=Interval(at(0), at(23)),
-        busy=[],
-    )
-    assert [a.demand for a in placed(solve(with_network, time_limit_seconds=5, workers=1))] == [
-        "task"
-    ]
+    p = problem(still(at(0)), [early], horizon=Interval(at(0), at(23)), busy=[])
+    assert [a.demand for a in placed(solve(p, time_limit_seconds=5, workers=1))] == ["task"]

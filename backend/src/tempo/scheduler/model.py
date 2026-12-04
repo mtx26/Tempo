@@ -331,10 +331,9 @@ class PlanningProblem:
     """Sessions kept as they are (locked or under way) of demands without journeys; the
     others are commitments (``busy``)."""
     preferences: Preferences = field(default_factory=Preferences)
-    travel: TravelNetwork | None = None
+    travel: TravelNetwork = field(kw_only=True)
     """The journeys inside the model (``TravelNetwork``), always on time (start less the
-    arrival margin). Then placing dominates the preferences by construction. None: no journey
-    in the model."""
+    arrival margin): one model, a network without located item when nothing has a journey."""
 
     def __post_init__(self) -> None:
         ids = [d.id for d in self.demands]
@@ -408,4 +407,4 @@ class PlanResult:
     objective: float | None = None
     effort: dict[str, Effort] = field(default_factory=dict)
     passages: list[tuple[Step, Step, Passage]] = field(default_factory=list)
-    """With a ``TravelNetwork``: the arcs of the circuit taken, in order (from, to, how)."""
+    """The arcs of the circuit taken, in order (from, to, how)."""
