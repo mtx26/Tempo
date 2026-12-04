@@ -5312,8 +5312,9 @@ la somme réelle (fonction, fonctions internes et fonctions extraites, radon).
   solution précédente, comme entre deux passages de la référence (variance du solveur).
 - **Seul écart de comportement** (décision prise seul) : une recherche dont l'origine ne se
   résout pas (position absente, lieu prévu inconnu, lieu inconnu) et dont la destination est
-  une activité inexistante répond désormais `origin_unknown` au lieu de l'erreur de la
-  destination ; corrigée l'origine, l'erreur de la destination suit. Toute autre combinaison
+  une erreur de saisie (activité inexistante, coordonnées hors limites) répond désormais
+  `origin_unknown` (ou `place_unknown`) au lieu de l'erreur de la destination : la
+  destination n'est plus résolue ; corrigée l'origine, l'erreur de la destination suit. Toute autre combinaison
   est inchangée.
 - **Durée d'accès sans borne haute** (décision 11, revue de G) : migration 0032, les
   contraintes `access_minutes BETWEEN 1 AND 240` de `place` et `temporary_access` deviennent
@@ -5332,6 +5333,26 @@ la somme réelle (fonction, fonctions internes et fonctions extraites, radon).
 - Contrôles : Ruff, mypy, contrats d'import 6/6, pytest sur PostgreSQL 16 avec le contrat
   Home Assistant : 1 058 réussis, 25 ignorés (après M2 : 1 057 et 25 ; en plus : la descente
   de 0032).
+- Mesures `metrics` (`avant-G2` à 5d9f4c6, `apres-G2` à 1abe151, arbres propres ; l'écart
+  comprend les retouches de M2, dont `text.py` retiré) : SLOC 19 096 → 19 070, fonctions
+  816 → 814, modules 59 → 58, au-dessus de 10 : 131 → 130, au-dessus de 20 : 42 → 38 ;
+  complexité maximale 43 → 46 : `build_input` (46, sa partie flexible réintégrée) dépasse la
+  migration 0027 (43) ; complexité cognitive totale 4 039 → 4 028 (`catalog.py` 600 → 588,
+  `rt_relay.py` 104 → 97, `motis.py` 70 → 64, `solver.py` 336 → 336, mais `service.py`
+  144 → 155 et `departure.py` 20 → 21 : la complexité cognitive compte l'imbrication, que la
+  réintégration augmente, `build_input` 24 + 10 + 1 → 44, `replan` 15 + 0 + 1 → 17) ;
+  au-dessus de 15 : 64 → 65 (`replan`) ; code mort signalé 18 → 18 ; contrats d'import 6/6.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, `G2`) : 27 calculs, 27 publiés,
+  0 invalide, 0 sans solution, 23 tout placés, 0 activité non placée, 29 minutes non
+  planifiées en moyenne globale (`acces` s5-k8 135, `epingles` s5-k8 390, `fenetres-larges`
+  90 en moyenne) ; temps p50/p95/max 30,4/30,8/31,1 s (G : 25 tout placés, 9 min,
+  26,5/30,6/31,5 s). Les modèles du banc sont ceux de la référence : empreinte des 27
+  modèles (budget 1 s), 24 à 26 identiques selon les passages, comme entre deux passages de
+  la référence (25), et chaque modèle de G2 se retrouve dans une passe de la référence (trois
+  calculs, `epingles`, `gps` et `fenetres-larges`, changent d'un passage à l'autre quel que
+  soit le code). Rejoués (`G2-ae`, deux passages), `acces` et `epingles` sont tout placés,
+  0 minute non planifiée (20,7/30,5/30,5 et 30,4/30,8/30,9 s) : les écarts du banc sont la
+  variance du solveur.
 
 ## 13. Décisions techniques conservées
 
