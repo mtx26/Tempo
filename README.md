@@ -469,8 +469,10 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    faire une sauvegarde, puis *Update the stack* avec le nouveau `deploy/stack.yml` et la
    nouvelle `TEMPO_VERSION`. Rien d'autre n'est requis : le volume `pgdata` est repris tel quel
    par `postgres:16.16-alpine3.24` (base de l'ancienne image, même PostgreSQL 16 et même bibliothèque
-   C, donc mêmes collations), aucune migration ne touche aux données, et `migrate`, `api` et
-   `worker` se connectent avec le rôle propriétaire par le secret existant
+   C, donc mêmes collations), le passage lui-même ne migre aucune donnée (enchaîné à
+   l'étape 12 avec la nouvelle `TEMPO_VERSION`, `migrate` monte en revanche de 0017 à la
+   dernière révision, 0032, migrations de données comprises : d'où la sauvegarde), et
+   `migrate`, `api` et `worker` se connectent avec le rôle propriétaire par le secret existant
    `tempo_owner_database_url`. Après vérification (`tempo_api` sain, sauvegarde du jour
    « backup ok »), les secrets `tempo_app_db_password` et `tempo_database_url` ne servent plus
    (`docker secret rm tempo_app_db_password tempo_database_url`) ; le rôle `tempo_app` peut

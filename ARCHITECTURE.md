@@ -251,8 +251,10 @@ Contrat (implémenté) :
   `MAX_NOTES_CHARS` (refusées au-delà, dans la conversation comme pour un service).
   L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
   affichées plafonnés. Les réglages et options gardent seulement une borne technique :
-  horizon au plus `CALENDAR_FUTURE` (le calendrier n'est connu que jusque-là), trajet maximal
-  et fenêtre de recherche sous la fenêtre de MOTIS (`motis.MAX_SEARCH_WINDOW`), séances d'une
+  horizon au plus `CALENDAR_FUTURE` (le calendrier n'est connu que jusque-là), fenêtre de
+  recherche sous la fenêtre de MOTIS (`motis.MAX_SEARCH_WINDOW`), trajet maximal d'au plus
+  7 200 min (`maxTravelTime`, que MOTIS v2.11.4 transmet tel quel : nigiri, version épinglée,
+  ne cherche jamais au-delà de `kMaxTravelTime`, 5 jours, `routing/limits.h`), séances d'une
   minute à une journée (une séance ne passe pas minuit), marches avant, après et à la place
   du transport aux plafonds de MOTIS (60, 60 et 360 min : `street_routing_max_prepost_transit_seconds`
   et `street_routing_max_direct_seconds` de sa configuration, valeurs par défaut de v2.11.4
@@ -1092,8 +1094,9 @@ tard) ; critères (correspondances, marche, profil piéton) ; nombre d'alternati
   - La prolongation native n'y est pas soumise.
   - Rien n'est tronqué : une requête de toute la plage plus longue serait refusée par MOTIS,
     donc signalée comme une panne.
-  - Les trajets du planning restent en deçà : `max_journey` (réglage borné par cette limite)
-    à l'aller, 6 h ou la journée au retour.
+  - Les requêtes du planning restent en deçà : une journée locale par table de trajets
+    (`day_query`), `DEPARTURE_LOOKAHEAD` depuis la position GPS. `max_journey` borne la durée
+    du trajet (`maxTravelTime`), pas la fenêtre.
   - Seule la recherche de faisabilité d'un trajet impossible vers une activité flexible
     s'étend jusqu'à la fin de sa fenêtre (arrivée au plus tôt). Sur une plage plus longue
     dont la requête native revient vide, elle est traitée comme une panne.
@@ -5353,6 +5356,13 @@ la somme réelle (fonction, fonctions internes et fonctions extraites, radon).
   soit le code). Rejoués (`G2-ae`, deux passages), `acces` et `epingles` sont tout placés,
   0 minute non planifiée (20,7/30,5/30,5 et 30,4/30,8/30,9 s) : les écarts du banc sont la
   variance du solveur.
+- Revue de G2 : `max_journey_minutes` borné à 7 200 min au lieu de 5 759 (`maxTravelTime`
+  ne dépend pas de la fenêtre de recherche ; plafond `kMaxTravelTime` de nigiri, 5 jours,
+  §4) ; statut des flux du relais par accès typés (plus de `getattr`) ;
+  `test_block_report_with_impossible_minutes_is_refused` vise une séance de l'étude (la
+  première séance trouvée pouvait être l'entraînement) ; la descente de 0032 recrée mot
+  pour mot les contraintes de 0007 et 0013 ; README, étape 11 : les migrations de données
+  enchaînées par l'étape 12.
 
 ## 13. Décisions techniques conservées
 

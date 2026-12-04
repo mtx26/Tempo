@@ -136,9 +136,11 @@ def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
 
 
 def test_block_report_with_impossible_minutes_is_refused(session: Session) -> None:
-    seed(session)
+    task = seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    block = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")).first()
+    block = session.scalars(
+        select(PlanItemRow).where(PlanItemRow.kind == "session", PlanItemRow.activity_id == task.id)
+    ).first()
     assert block is not None
     assert "durée invalide" in err(session, "log_work", block_id=str(block.id), minutes=-5)
 

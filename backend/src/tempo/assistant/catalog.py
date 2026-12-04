@@ -2097,12 +2097,12 @@ class SettingsChangeIn(Strict):
     )
     # The calendar is known that far ahead (iCal, recurrences).
     horizon_days: int | None = Field(default=None, ge=1, le=CALENDAR_FUTURE.days)
-    # Bounded like the search window of search_journey: MOTIS refuses a ``searchWindow`` of
-    # ``MAX_SEARCH_WINDOW`` or more (its ``maxTravelTime`` itself has no limit in v2.11.4).
+    # Sent as ``maxTravelTime``, which MOTIS v2.11.4 passes on as is: nigiri (pinned by it)
+    # never searches beyond ``kMaxTravelTime``, 5 days (``routing/limits.h``).
     max_journey_minutes: int | None = Field(
         default=None,
         ge=1,
-        le=MAX_SEARCH_WINDOW // timedelta(minutes=1),
+        le=7200,
         description="Longest acceptable door-to-door journey; longer itineraries are rejected "
         "as unrealistic (default 180)",
     )
