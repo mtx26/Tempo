@@ -1,14 +1,15 @@
 """Apply a parsed coach plan (``coach_plan.WeeklyPlan``) to the database.
 
-Update rules (ARCHITECTURE.md):
-- one row per (week, suggested weekday): ``source='coach_plan'``, ``source_ref='<monday>:<wd>'``;
+Update rules (ARCHITECTURE.md §6), each session written by ``domain.ops.upsert_from_source``
+(the path of the services of the API too):
+- one row per (week, suggested weekday): ``source='coach_plan'``, ``source_ref='<monday>:<wd>'``,
+  placed in its week;
 - the suggested day and the order of the week are conditions of the coach (``slot``): a wanted
-  soft condition on that weekday, and never before the end of the earlier sessions of the
-  week; they replace the coach's conditions of the session (``domain.ops.set_conditions``);
+  soft condition on that weekday, and never before the end of the earlier sessions of the week;
 - a re-sent plan updates rows in place (same id, so the planned position stays stable when the
   content did not change), adds new days and removes days the coach dropped;
 - rows the user locked, edited, completed or cancelled are never overwritten or removed
-  silently: the user is notified of the coach's change instead;
+  silently: the coach's change becomes a proposal, a removal is told;
 - sessions without an explicit total duration are stored ``status='to_confirm'`` (never
   scheduled until the user gives the duration); races always need confirmation (fixed
   commitment, start time required), even with a duration;
@@ -17,22 +18,19 @@ Update rules (ARCHITECTURE.md):
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import ActivityRow
-from tempo.db.store import notify, propose
-from tempo.domain.models import Range
-from tempo.domain.ops import daylight, delete_activity, set_conditions
+from tempo.db.store import notify
+from tempo.domain.ops import delete_activity, protected, upsert_from_source
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 from tempo.timeutil import local_midnight
 
 SOURCE = "coach_plan"
-PROTECTED_STATUSES = frozenset({"done", "cancelled"})
 
 
 @dataclass(slots=True)
@@ -44,16 +42,11 @@ class PlanImport:
     protected_changes: list[str] = field(default_factory=list)
 
 
-def _protected(row: ActivityRow) -> bool:
-    return row.locked or row.user_modified or row.status in PROTECTED_STATUSES
-
-
-def _values(
-    session_: PlanSession, plan: WeeklyPlan, tz: ZoneInfo, today: date
-) -> dict[str, object]:
+def _values(session_: PlanSession, plan: WeeklyPlan, tz: ZoneInfo) -> dict[str, object]:
+    """The columns of a session: in its week (a race: on its day, its time to confirm)."""
     needs_confirmation = session_.duration_minutes is None or session_.is_race
     day = plan.day(session_.weekday)
-    earliest = max(local_midnight(plan.day(0), tz), local_midnight(today, tz))
+    earliest = local_midnight(plan.day(0), tz)
     latest = local_midnight(plan.sunday + timedelta(days=1), tz)
     if session_.is_race:  # the race day is fixed; its start time is confirmed by the user
         earliest = local_midnight(day, tz)
@@ -67,17 +60,6 @@ def _values(
         "latest_end_at": latest,
         "status": "to_confirm" if needs_confirmation else "active",
     }
-
-
-def coach_day(session: Session, activity_id: uuid.UUID, day: date) -> None:
-    """The coach's suggested day: a wanted soft condition on its weekday (replacing the coach's
-    wanted conditions of the session)."""
-    days = [(PREFERRED_WEIGHT, [Range(days=[day.weekday()])])]
-    set_conditions(session, activity_id, "coach", True, days)
-
-
-def _json_value(value: object) -> object:
-    return value.isoformat() if isinstance(value, (date, datetime)) else value
 
 
 def apply_weekly_plan(
@@ -98,57 +80,37 @@ def apply_weekly_plan(
     for item in plan.sessions:
         day = plan.day(item.weekday)
         ref = f"{prefix}{item.weekday}"
-        row = existing.get(ref)
         if day < today:
-            earlier += [] if row is None else [row.id]
+            earlier += [] if (row := existing.get(ref)) is None else [row.id]
             continue
         wanted.add(ref)
-        values = _values(item, plan, tz, today)
         label = f"{item.title} ({day.strftime('%d/%m')})"
-        if row is None:
-            row = ActivityRow(id=uuid.uuid4(), source=SOURCE, source_ref=ref, **values)
-            session.add(row)
-            report.created.append(label)
-        elif _protected(row):
-            if (row.title, row.notes, row.duration_minutes) != (
-                values["title"],
-                values["notes"],
-                values["duration_minutes"],
-            ):
-                report.protected_changes.append(label)
-                propose(
-                    session,
-                    "coach_plan_change",
-                    f"Le coach a modifié « {item.title} » ({day.strftime('%d/%m')})",
-                    {
-                        "activity_id": str(row.id),
-                        "values": {
-                            **{k: _json_value(v) for k, v in values.items()},
-                            "preferred_day": day.isoformat(),
-                        },
-                        "previous": {"title": row.title, "notes": row.notes},
-                    },
-                    f"coach_plan_change:{row.id}:{origin}",
-                )
-            earlier.append(row.id)
-            continue
-        elif any(getattr(row, key) != value for key, value in values.items()):
-            for key, value in values.items():
-                setattr(row, key, value)
-            report.updated.append(label)
-        coach_day(session, row.id, day)
-        order = [(None, [Range(after=str(before)) for before in earlier])] if earlier else []
-        set_conditions(session, row.id, "coach", False, order)
-        daylight(session, row, tz)
+        row, outcome = upsert_from_source(
+            session,
+            SOURCE,
+            ref,
+            _values(item, plan, tz),
+            tz=tz,
+            origin=origin,
+            who="Le coach",
+            day=day,
+            after=earlier,
+        )
         earlier.append(row.id)
-        if values["status"] == "to_confirm":
+        if outcome == "proposed":
+            report.protected_changes.append(label)
+        elif outcome == "created":
+            report.created.append(label)
+        elif outcome == "updated":
+            report.updated.append(label)
+        if not protected(row) and row.status == "to_confirm":
             report.to_confirm.append(label)
     for existing_ref, row in existing.items():
         if existing_ref in wanted:
             continue
         if plan.day(int(existing_ref.removeprefix(prefix))) < today:
             continue  # history of past days is kept
-        if _protected(row):
+        if protected(row):
             report.protected_changes.append(f"{row.title} (retirée du plan)")
             continue
         delete_activity(session, row)

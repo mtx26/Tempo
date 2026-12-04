@@ -16,13 +16,16 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   from one occurrence keeps the bounds of its rule); a recurring goal is a series whose
   occurrences last their period (``per``);
 - conditions written for an activity by a source (the coach's day and order, the daylight of
-  an outdoor training) replace only that source's conditions of the activity.
+  an outdoor training) replace only that source's conditions of the activity;
+- an element of a source (an import, a service of the API: ``source`` + ``source_ref``) is
+  written by ``upsert_from_source`` only: created, updated in place, never overwritten once the
+  user protected it (a proposal instead).
 """
 
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,7 +36,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from tempo.const import CALENDAR_FUTURE, DAYLIGHT_WEIGHT
+from tempo.const import CALENDAR_FUTURE, DAYLIGHT_WEIGHT, PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -43,7 +46,7 @@ from tempo.db.models import (
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import reference_residence
+from tempo.db.store import propose, reference_residence
 from tempo.domain.models import Range
 from tempo.timeutil import local_midnight, utc
 
@@ -504,3 +507,96 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
             conditions.append((DAYLIGHT_WEIGHT, [light]))
             day += timedelta(days=1)
     set_conditions(session, row.id, "daylight", True, conditions)
+
+
+# --- elements of a source ------------------------------------------------------------------------
+
+PROTECTED_STATUSES = frozenset({"done", "cancelled"})
+
+
+def protected(row: ActivityRow) -> bool:
+    """Locked, edited by the user, done or cancelled: its source never overwrites nor removes
+    it."""
+    return row.locked or row.user_modified or row.status in PROTECTED_STATUSES
+
+
+def suggested(
+    day: date | None, at: time | None = None, minutes: int | None = None
+) -> list[tuple[int | None, list[Range]]]:
+    """The conditions of the day a source suggests (wanted soft, on its weekday) and of its
+    time (those hours for ``minutes``; unknown: until midnight)."""
+    if day is None:
+        return []
+    found: list[tuple[int | None, list[Range]]] = [
+        (PREFERRED_WEIGHT, [Range(days=[day.weekday()])])
+    ]
+    if at is not None:
+        found.append((PREFERRED_WEIGHT, [Range.at(datetime.combine(day, at), minutes or 0)]))
+    return found
+
+
+def upsert_from_source(
+    session: Session,
+    source: str,
+    ref: str,
+    values: dict[str, Any],
+    *,
+    tz: ZoneInfo,
+    origin: str,
+    who: str,
+    day: date | None = None,
+    at: time | None = None,
+    after: Sequence[uuid.UUID] = (),
+    new_id: Callable[[], uuid.UUID] = uuid.uuid4,
+) -> tuple[ActivityRow, str]:
+    """Write the element ``ref`` of ``source`` (``values``: its columns) as the source sends
+    it: created, or updated in place (same id: its place in the plan stays). One the user
+    protected (``protected``) is never overwritten: when it differs from the source's version,
+    a proposal ``coach_plan_change`` (once per ``origin``) carries that version, applied on
+    approval. The day and time the source suggests (``suggested``) and its order (never before
+    the end of the activities ``after``) are its conditions of source ``coach``.
+
+    Returns the row and what happened: ``created``, ``updated``, ``unchanged`` or
+    ``proposed``."""
+    row = session.scalars(
+        select(ActivityRow).where(ActivityRow.source == source, ActivityRow.source_ref == ref)
+    ).one_or_none()
+    outcome = "unchanged"
+    if row is None:
+        row = ActivityRow(id=new_id(), source=source, source_ref=ref, **values)
+        session.add(row)
+        outcome = "created"
+    elif protected(row):
+        if any(getattr(row, key) != value for key, value in values.items() if key != "status"):
+            version = {
+                key: value.isoformat() if isinstance(value, date) else value
+                for key, value in values.items()
+            }
+            title = f"{who} a modifié « {values['title']} »"
+            if day is not None:
+                version["preferred_day"] = day.isoformat()
+                title += f" ({day:%d/%m})"
+            if at is not None:
+                version["preferred_time"] = at.isoformat()
+            propose(
+                session,
+                "coach_plan_change",
+                title,
+                {
+                    "activity_id": str(row.id),
+                    "values": version,
+                    "previous": {"title": row.title, "notes": row.notes},
+                },
+                f"coach_plan_change:{row.id}:{origin}",
+            )
+            outcome = "proposed"
+        return row, outcome
+    elif any(getattr(row, key) != value for key, value in values.items()):
+        for key, value in values.items():
+            setattr(row, key, value)
+        outcome = "updated"
+    set_conditions(session, row.id, "coach", True, suggested(day, at, row.duration_minutes))
+    order = [(None, [Range(after=str(before)) for before in after])] if after else []
+    set_conditions(session, row.id, "coach", False, order)
+    daylight(session, row, tz)
+    return row, outcome

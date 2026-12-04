@@ -21,7 +21,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement, delete, inspect, or_, select
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, object_session
@@ -43,6 +43,7 @@ from tempo.const import (
     WORK_CATEGORIES,
 )
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
     AuditEntry,
     ClassAttendanceRow,
@@ -66,8 +67,10 @@ from tempo.db.store import (
     active_version,
     audit,
     declared_stays,
+    digest,
     get_setting,
     job_statuses,
+    notify,
     open_questions,
     pending_proposals,
     phone_position,
@@ -89,12 +92,15 @@ from tempo.domain.ops import (
     continuation_rule,
     create_series,
     daylight,
+    delete_activity,
     end_series_before,
     logged,
     period_start,
+    protected,
     record_work,
     remaining,
     update_series,
+    upsert_from_source,
 )
 from tempo.planning.proposals import proposal_out
 from tempo.planning.service import PlanningNotConfiguredError, lock_replan, replan
@@ -792,6 +798,32 @@ SPLITTABLE = (
 )
 
 
+def _not_classes(source: str) -> str:
+    if source == ICAL:
+        raise ValueError("ical : la source des cours, écrits par la synchronisation seulement")
+    return source
+
+
+Source = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=column_length(ActivityRow.source),
+        description="API services only, never in conversation: the service that sends the "
+        "element (e.g. coach); with external_id, its own element",
+    ),
+    AfterValidator(_not_classes),
+]
+ExternalId = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=column_length(ActivityRow.source_ref),
+        description="With source: the stable identifier of the element in that service",
+    ),
+]
+
+
 class EventIn(Strict):
     title: str | None = Field(
         default=None,
@@ -871,9 +903,46 @@ class EventIn(Strict):
         default=None,
         description="RFC 5545 RRULE for a recurring event, e.g. FREQ=WEEKLY;BYDAY=TU;COUNT=10",
     )
+    source: Source | None = None
+    external_id: ExternalId | None = Field(
+        default=None,
+        description="With source: the element's identifier in that service. Sent again, it is "
+        "updated in place, never duplicated; one the user locked, edited, completed or "
+        "cancelled is kept and the change becomes a proposal. A flexible one without duration "
+        "waits to be confirmed (to_confirm)",
+    )
+    suggested_day: date | None = Field(
+        default=None,
+        description="With source: the day the service suggests (a wanted soft condition on its "
+        "weekday; Tempo may move it)",
+    )
+    suggested_time: str | None = Field(
+        default=None,
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description="With suggested_day: the time it suggests (HH:MM), for its duration",
+    )
+    after: list[str] = Field(
+        default=[],
+        description="With source: the external ids of its elements this one never starts before "
+        "the end of (the service's order; sent before this one)",
+    )
 
 
-def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int]:
+def _check_source(body: EventIn) -> None:
+    """The fields of a service's element come together, on one activity it does not lock."""
+    if (body.source is None) != (body.external_id is None):
+        raise OpError("source et external_id vont ensemble")
+    if body.source is None and (body.suggested_day or body.after):
+        raise OpError("suggested_day, after : pour l'élément d'un service (source, external_id)")
+    if body.suggested_time and body.suggested_day is None:
+        raise OpError("suggested_time : avec suggested_day")
+    if body.source is not None and (body.rrule or body.per or body.locked):
+        raise OpError(
+            "élément d'un service : une seule activité (ni rrule, ni per), non verrouillée"
+        )
+
+
+def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int | None]:
     if body.all_day:
         if body.start is None:
             raise OpError("un événement journée entière a besoin d'un jour (start)")
@@ -896,12 +965,12 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
         if finish <= begin:
             raise OpError("la fin doit être après le début")
         return begin, finish, int((finish - begin).total_seconds() // 60)
-    if body.duration_minutes is None:
+    if body.duration_minutes is None and body.source is None:
         raise OpError("durée inconnue : demandez-la à l'utilisateur (jamais inventée)")
     if body.window_start is None or body.window_end is None:
         raise OpError("un événement flexible a besoin d'une fenêtre (window_start, window_end)")
     begin, finish = _local(body.window_start, ctx.tz), _local(body.window_end, ctx.tz)
-    if finish - begin < timedelta(minutes=body.duration_minutes):
+    if finish - begin < timedelta(minutes=body.duration_minutes or 0) or finish <= begin:
         raise OpError("fenêtre plus courte que la durée")
     return begin, finish, body.duration_minutes
 
@@ -962,20 +1031,20 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.per is not None and (body.deadline or body.window_end):
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
     bounds = _bounds(body)
+    values = {
+        "title": body.title,
+        "kind": body.kind,
+        "scheduling": "flexible",
+        "duration_minutes": body.duration_minutes,
+        "session_min": bounds[0],
+        "session_max": bounds[1],
+        "place_id": body.place_id,
+        "notes": body.notes,
+        **_travel(ctx, body),
+    }
     if body.per is not None:
         start = period_start(body.per, ctx.now, ctx.tz)
-        template = {
-            "title": body.title,
-            "kind": body.kind,
-            "scheduling": "flexible",
-            "duration_minutes": body.duration_minutes,
-            "session_min": bounds[0],
-            "session_max": bounds[1],
-            "per": body.per,
-            "place_id": body.place_id,
-            "notes": body.notes,
-            **_travel(ctx, body),
-        }
+        template = {**values, "per": body.per}
         series, rows = _series(ctx, RULES[body.per], start, template, now=start)  # this period
         return {
             "series_id": str(series.id),
@@ -991,25 +1060,56 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     )
     if end is not None and end <= begin:
         raise OpError("échéance avant le début du travail")
-    row = ActivityRow(
-        id=ctx.new_id(),
-        kind=body.kind,
-        title=body.title,
-        notes=body.notes,
-        scheduling="flexible",
-        duration_minutes=body.duration_minutes,
-        session_min=bounds[0],
-        session_max=bounds[1],
-        earliest_start_at=begin,
-        latest_end_at=end,
-        place_id=body.place_id,
-        **_travel(ctx, body),
-        status="active" if body.duration_minutes is not None else "to_confirm",
-        source="assistant",
+    row, written = _put(
+        ctx,
+        body,
+        {
+            **values,
+            "earliest_start_at": begin,
+            "latest_end_at": end,
+            "status": "active" if body.duration_minutes is not None else "to_confirm",
+        },
     )
-    ctx.session.add(row)
     ctx.session.flush()
-    return {"activity": activity_out(row)}
+    return {"activity": activity_out(row), **written}
+
+
+def _put(
+    ctx: OpContext, body: EventIn, values: dict[str, Any]
+) -> tuple[ActivityRow, dict[str, Any]]:
+    """Write the activity ``values`` describe: a new one, or the element of a service
+    (``source`` + ``external_id``) created or updated in place (``upsert_from_source``, with
+    its suggested day and time and its order ``after``). Returns it and, for a service, what
+    happened (``outcome``: created, updated, unchanged, proposed)."""
+    if body.source is None or body.external_id is None:
+        row = ActivityRow(id=ctx.new_id(), source="assistant", **values)
+        ctx.session.add(row)
+        daylight(ctx.session, row, ctx.tz)
+        return row, {}
+    earlier = {
+        str(ref): id_
+        for ref, id_ in ctx.session.execute(
+            select(ActivityRow.source_ref, ActivityRow.id).where(
+                ActivityRow.source == body.source, ActivityRow.source_ref.in_(body.after)
+            )
+        )
+    }
+    if unknown := [ref for ref in body.after if ref not in earlier]:
+        raise OpError(f"after : élément inconnu de {body.source} : {', '.join(unknown)}")
+    row, outcome = upsert_from_source(
+        ctx.session,
+        body.source,
+        body.external_id,
+        values,
+        tz=ctx.tz,
+        origin=digest(body.model_dump_json()),
+        who=f"« {body.source} »",
+        day=body.suggested_day,
+        at=None if body.suggested_time is None else time.fromisoformat(body.suggested_time),
+        after=[earlier[ref] for ref in body.after],
+        new_id=ctx.new_id,
+    )
+    return row, {"outcome": outcome}
 
 
 def _simple_event(arguments: dict[str, Any]) -> bool:
@@ -1037,6 +1137,7 @@ def _simple_event(arguments: dict[str, Any]) -> bool:
     direct=_simple_event,
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
+    _check_source(body)
     if body.place_id:
         body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
     if body.title is None:
@@ -1062,16 +1163,15 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         if body.start is None:
             raise OpError("verrouiller une activité flexible : à quelle heure ? (start)")
         at = _local(body.start, ctx.tz)
-        if not begin <= at <= finish - timedelta(minutes=duration):
+        if not begin <= at <= finish - timedelta(minutes=duration or 0):
             raise OpError("heure de verrouillage hors de la fenêtre")
     # Not given: the default of its kind (``ActivityRow.late_allowed``).
     tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
-    template = {
+    values = {
         "title": body.title,
         "kind": body.kind,
         "scheduling": scheduling,
         "duration_minutes": duration,
-        "window_minutes": int((finish - begin).total_seconds() // 60),
         "place_id": body.place_id,
         "notes": body.notes,
         "all_day": body.all_day,
@@ -1081,35 +1181,27 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         **tolerated,
     }
     if body.rrule:
+        template = {**values, "window_minutes": int((finish - begin).total_seconds() // 60)}
         series, rows = _series(ctx, body.rrule, begin, template, now=ctx.now)
         return {
             "series_id": str(series.id),
             "occurrences_created": len(rows),
             "first": activity_out(rows[0]) if rows else None,
         }
-    row = ActivityRow(
-        id=ctx.new_id(),
-        kind=body.kind,
-        title=body.title,
-        notes=body.notes,
-        scheduling=scheduling,
-        duration_minutes=duration,
-        earliest_start_at=begin,
-        latest_end_at=finish,
-        place_id=body.place_id,
-        all_day=body.all_day,
-        busy=body.busy,
-        **travel,
-        indoor=body.indoor,
-        source="assistant",
-        **tolerated,
+    row, written = _put(
+        ctx,
+        body,
+        {
+            **values,
+            "earliest_start_at": begin,
+            "latest_end_at": finish,
+            "status": "active" if duration is not None else "to_confirm",
+        },
     )
-    ctx.session.add(row)
     if at is not None:
         row.place(at, locked=True)  # locked at the asked time: placed there right away
-    daylight(ctx.session, row, ctx.tz)
     ctx.session.flush()
-    return {"activity": activity_out(row)}
+    return {"activity": activity_out(row), **written}
 
 
 class EventUpdateIn(Strict):
@@ -1475,6 +1567,45 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
         )
     )
     return {"cancelled": after - before}
+
+
+class SourceElementIn(Strict):
+    source: Source
+    external_id: ExternalId
+
+
+@operation(
+    "delete_event",
+    "API services only, never in conversation: delete the element a service sent (source + "
+    "external_id) with its sessions; the order of its other elements no longer refers to it. "
+    "One the user locked, edited, completed or cancelled is kept (kept: true) and the user is "
+    "told.",
+    SourceElementIn,
+    mutates=True,
+    replan=True,
+    label="suppression de",
+)
+def delete_event(ctx: OpContext, body: SourceElementIn) -> dict[str, Any]:
+    row = ctx.session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.source == body.source, ActivityRow.source_ref == body.external_id)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise OpError(f"élément inconnu de {body.source} : {body.external_id}")
+    if protected(row):
+        notify(
+            ctx.session,
+            "coach_plan_conflict",
+            "Élément protégé gardé",
+            f"« {body.source} » a retiré « {row.title} » : gardé, car vous l'avez verrouillé, "
+            "modifié, terminé ou annulé.",
+            f"source_removed:{row.id}",
+        )
+        return {"activity": activity_out(row), "kept": True}
+    deleted = {"deleted": str(row.id), "title": row.title}
+    delete_activity(ctx.session, row)
+    return deleted
 
 
 class LockIn(Strict):

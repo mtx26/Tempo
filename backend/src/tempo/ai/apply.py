@@ -2,9 +2,10 @@
 
 Every item is re-validated here exactly like an API request (positive durations, dates not in
 the past, races with a fixed start, known places only). Invalid items are reported, never
-"fixed". Insertions are idempotent through ``activity(source, source_ref)``. A training's day
-(and time) are the coach's conditions: wanted soft conditions of the session on that weekday
-(and from that time for its duration).
+"fixed". Each item is an element of its source (``activity(source, source_ref)``), written by
+``domain.ops.upsert_from_source``: imported once. A training's day (and time) are the coach's
+conditions: wanted soft conditions of the session on that weekday (and from that time for its
+duration).
 """
 
 from dataclasses import dataclass, field
@@ -13,15 +14,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.ai.llm import Extraction
 from tempo.ai.text_parser import ParsedActivity, ParsedTask, ParseResult
-from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS, PREFERRED_WEIGHT
+from tempo.const import CALENDAR_FUTURE, MAX_NOTES_CHARS
 from tempo.db.models import ActivityRow, PlaceRow, column_length
-from tempo.domain.models import Range
-from tempo.domain.ops import daylight, set_conditions
+from tempo.domain.ops import upsert_from_source
 from tempo.timeutil import local_midnight
 
 
@@ -39,7 +38,7 @@ def activity_values(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validated column values for an ``activity`` row, or a rejection reason. A training's
     day is a coach suggestion (like the weekly plan, the session may move within its week and
-    the suggested day is a soft preference, ``coach_conditions``)."""
+    the suggested day is a soft preference, ``domain.ops.suggested``)."""
     if item.day < today:
         return None, f"{item.title} : date passée ({item.day.isoformat()})"
     if item.day > today + CALENDAR_FUTURE:
@@ -69,18 +68,6 @@ def activity_values(
     return values, None
 
 
-def coach_conditions(item: ParsedActivity) -> list[tuple[int | None, list[Range]]]:
-    """The coach's wanted conditions of a training: its weekday, and that time for its
-    duration when given."""
-    found: list[tuple[int | None, list[Range]]] = [
-        (PREFERRED_WEIGHT, [Range(days=[item.day.weekday()])])
-    ]
-    if item.start is not None:
-        local = datetime.combine(item.day, item.start)
-        found.append((PREFERRED_WEIGHT, [Range.at(local, item.duration_minutes)]))
-    return found
-
-
 def known_places(session: Session) -> set[str]:
     return set(session.scalars(select(PlaceRow.id)))
 
@@ -92,7 +79,7 @@ def apply_result(
     tz: ZoneInfo,
     today: date,
     source: str,
-    source_ref: str | None = None,
+    source_ref: str,
 ) -> Applied:
     outcome = Applied()
     places = known_places(session)
@@ -104,18 +91,21 @@ def apply_result(
         if values is None:
             outcome.rejected.append(reason or "activité invalide")
             continue
-        ref = None if source_ref is None else f"{source_ref}#{index}"
-        stmt = insert(ActivityRow).values(**values, source=source, source_ref=ref)
-        inserted = session.execute(
-            stmt.on_conflict_do_nothing(index_elements=["source", "source_ref"]).returning(
-                ActivityRow.id
-            )
-        ).first()
-        if inserted is None:
+        training = activity.kind == "training"
+        ref = f"{source_ref}#{index}"
+        _, written = upsert_from_source(
+            session,
+            source,
+            ref,
+            values,
+            tz=tz,
+            origin=ref,
+            who="Le coach",
+            day=activity.day if training else None,
+            at=activity.start if training else None,
+        )
+        if written != "created":
             continue  # already imported (same e-mail line)
-        if activity.kind == "training":
-            set_conditions(session, inserted.id, "coach", True, coach_conditions(activity))
-        daylight(session, session.get_one(ActivityRow, inserted.id), tz)
         label = "course" if activity.kind == "race" else "entraînement"
         where = " (lieu inconnu)" if activity.place_id and not values["place_id"] else ""
         outcome.created.append(

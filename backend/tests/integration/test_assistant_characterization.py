@@ -353,6 +353,7 @@ LABELS = {
     "create_event": "Ajout de l'activité",
     "update_event": "Modification de l'activité",
     "cancel_event": "Annulation de",
+    "delete_event": "Suppression de",
     "set_lock": "Verrouillage de",
     "report_activity": "Compte rendu de",
     "confirm_activity": "Confirmation de",

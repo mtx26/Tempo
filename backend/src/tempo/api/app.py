@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import cache
 from time import monotonic
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
@@ -19,6 +20,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from tempo import __version__
 from tempo.ai.llm import build_gemini_client
+from tempo.api.assistant import document_operations
 from tempo.api.assistant import router as assistant_router
 from tempo.api.calendar_feed import calendar_router
 from tempo.api.llm import router as llm_router
@@ -285,6 +287,12 @@ def create_app(settings: Settings) -> FastAPI:
             "gtfs_realtime": relay,
             "gemini_configured": app.state.assistant is not None,
         }
+
+    @app.get("/v1/openapi.json", include_in_schema=False, dependencies=[Depends(require_token)])
+    @cache
+    def openapi() -> dict[str, Any]:
+        """The OpenAPI schema of the API (behind the token): each operation with its input."""
+        return document_operations(app.openapi())
 
     app.include_router(location_router, dependencies=[Depends(require_token)])
     app.include_router(assistant_router, dependencies=[Depends(require_token)])

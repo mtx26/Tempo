@@ -25,7 +25,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
-from tempo.sync.coach_import import apply_weekly_plan
+from tempo.sync.coach_import import PlanImport, apply_weekly_plan
 from tempo.sync.coach_plan import parse_plan_docx
 from tempo.sync.training_mail import MailMessage
 from tempo.worker.jobs import training_mail_job
@@ -55,7 +55,7 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
 
 def import_plan(
     sessions: sessionmaker[Session], data: bytes, origin: str, today: date = TODAY
-) -> object:
+) -> PlanImport:
     with sessions() as s:
         report = apply_weekly_plan(
             s, parse_plan_docx(data, today), tz=TZ, today=today, origin=origin
@@ -106,8 +106,10 @@ def test_import_then_resend_unchanged_modified_and_shortened(
         (True, [{"days": [6]}]),
     ]
 
-    import_plan(sessions, plan_docx(), "m2")  # identical re-send: nothing duplicated
+    # Identical re-send, later in the week: nothing duplicated, nothing changed (its week).
+    resent = import_plan(sessions, plan_docx(), "m2", today=date(2026, 11, 24))
     assert [r.id for r in rows(sessions)] == [r.id for r in first]
+    assert (resent.created, resent.updated) == ([], [])
 
     week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
     week[THEME][4] = "Endurance fondamentale 1h05'"
@@ -136,6 +138,37 @@ def test_user_edits_are_never_overwritten(sessions: sessionmaker[Session]) -> No
     assert edited.notes == "ma version" and edited.duration_minutes == 75
     with sessions() as s:
         assert any(n.kind == "coach_plan_conflict" for n in s.scalars(select(NotificationRow)))
+
+
+def test_protected_sessions_are_never_overwritten_nor_removed(
+    sessions: sessionmaker[Session],
+) -> None:
+    """A session the user edited or completed keeps its version: a change of the coach becomes
+    a proposal (the coach's version and day), a removal is only told."""
+    import_plan(sessions, plan_docx(), "m1")
+    vma, ef, long = rows(sessions)
+    with sessions() as s:
+        s.get_one(ActivityRow, ef.id).user_modified = True
+        s.get_one(ActivityRow, long.id).status = "done"
+        s.commit()
+    week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
+    week[THEME][4] = "Endurance fondamentale 1h05'"
+    for cells in week.values():
+        cells[6] = ""  # Sunday dropped
+    import_plan(sessions, plan_docx(week=week), "m2")
+    after = {r.id: r for r in rows(sessions)}
+    assert set(after) == {vma.id, ef.id, long.id}
+    assert after[ef.id].duration_minutes == 75
+    with sessions() as s:
+        proposal = s.scalars(select(ProposalRow)).one()
+        told = {n.kind: n.message for n in s.scalars(select(NotificationRow))}
+    assert proposal.kind == "coach_plan_change"
+    assert proposal.title == "Le coach a modifié « Endurance fondamentale 1h05' » (27/11)"
+    assert proposal.details["activity_id"] == str(ef.id)
+    assert proposal.details["values"]["duration_minutes"] == 65
+    assert proposal.details["values"]["preferred_day"] == "2026-11-27"
+    assert proposal.details["previous"] == {"title": ef.title, "notes": ef.notes}
+    assert "Sortie Longue (retirée du plan)" in told["coach_plan_conflict"]
 
 
 def test_past_days_are_skipped(sessions: sessionmaker[Session]) -> None:

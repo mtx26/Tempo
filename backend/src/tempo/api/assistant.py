@@ -7,7 +7,9 @@
   conversational path. Planning and background jobs never depend on it.
 - ``GET /v1/operations`` / ``POST /v1/operations/{name}``: the typed operation catalogue for
   authenticated clients (same validation and rules as the assistant). An ``Idempotency-Key``
-  header makes a mutation safe to retry.
+  header makes a mutation safe to retry. The services the token authorises write their own
+  elements (``source`` + ``external_id``) through the same operations; the OpenAPI schema
+  (``GET /v1/openapi.json``, ``api.app``) documents each operation with its input.
 """
 
 import hashlib
@@ -18,6 +20,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import models_json_schema
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -57,6 +60,36 @@ def list_operations() -> list[dict[str, Any]]:
         }
         for tool in tool_definitions()
     ]
+
+
+def document_operations(schema: dict[str, Any]) -> dict[str, Any]:
+    """``schema`` (FastAPI's OpenAPI) with one path per catalogue operation, its input model as
+    the request body, in place of the generic ``/v1/operations/{name}``."""
+    models = sorted({op.model for op in CATALOG.values()}, key=lambda model: model.__name__)
+    refs, definitions = models_json_schema(
+        [(model, "validation") for model in models], ref_template="#/components/schemas/{model}"
+    )
+    schema.setdefault("components", {}).setdefault("schemas", {}).update(definitions["$defs"])
+    generic = schema["paths"].pop("/v1/operations/{name}")["post"]
+    for op in sorted(CATALOG.values(), key=lambda op: op.name):
+        body = {"application/json": {"schema": refs[(op.model, "validation")]}}
+        schema["paths"][f"/v1/operations/{op.name}"] = {
+            "post": {
+                **generic,
+                "summary": op.name,
+                "description": op.description,
+                "operationId": op.name,
+                "parameters": [
+                    p for p in generic["parameters"] if p["in"] == "header" and op.mutates
+                ],
+                "requestBody": {"required": True, "content": body},
+                "responses": {
+                    **generic["responses"],
+                    "422": {"description": 'Refused: {"detail": "<the reason, in French>"}'},
+                },
+            }
+        }
+    return schema
 
 
 @router.post("/operations/{name}")

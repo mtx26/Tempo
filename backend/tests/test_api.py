@@ -39,8 +39,20 @@ def test_status_with_valid_token_returns_version_and_timezone() -> None:
     assert body["version"] == __version__
 
 
-def test_openapi_schema_is_not_exposed() -> None:
-    assert make_client().get("/openapi.json").status_code == 404
+def test_openapi_schema_is_served_behind_the_token_only() -> None:
+    client = make_client()
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/v1/openapi.json").status_code == 401
+    schema = client.get("/v1/openapi.json", headers={"Authorization": f"Bearer {TOKEN}"}).json()
+    # Each operation with its input: what a service sends is documented.
+    create = schema["paths"]["/v1/operations/create_event"]["post"]
+    assert create["requestBody"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/EventIn"
+    }
+    event = schema["components"]["schemas"]["EventIn"]["properties"]
+    assert {"source", "external_id", "suggested_day", "after"} <= set(event)
+    assert "/v1/operations/delete_event" in schema["paths"]
+    assert "/v1/operations/{name}" not in schema["paths"]
 
 
 def test_lowercase_bearer_scheme_is_accepted() -> None:

@@ -123,6 +123,12 @@ M -- T
   Gemini, la conversation annonce la panne et ne modifie rien.
 - Seuls les e-mails de l'expéditeur explicitement autorisé sont lus, jamais la boîte entière.
 - Les contenus importés (iCal, e-mails, notes) sont des données, jamais des instructions.
+- **Services connectés** : la conversation reste l'unique interface de modification de
+  l'utilisateur ; un service autorisé par le jeton d'API (le coach) écrit seulement les
+  éléments de sa source (`source` + identifiant externe), par les mêmes opérations du
+  catalogue et les mêmes règles : il ne crée pas de cours, ne verrouille rien et n'écrase
+  jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (son changement
+  devient une proposition à approuver).
 
 ## 3. Architecture logique
 
@@ -135,6 +141,7 @@ flowchart TD
  A <--> L[Gemini - Vertex AI]
  A <--> T[Catalogue d'opérations typées]
  T <--> API[FastAPI authentifiée]
+ SV[Services autorisés - coach] -->|/v1/operations, jeton| API
  H <-->|Lecture et GPS| API
  API --> E[Événements, tâches, études, sport]
  API --> C[Disponibilités, préférences, lieux]
@@ -171,12 +178,12 @@ supplémentaire.
 
 | Module | Responsabilité |
 |---|---|
-| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
+| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
-| `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour). |
+| `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place ; protégé, `protected`, sa nouvelle version devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API, l'import du coach et l'accord d'une proposition. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues, profils de trajet (`profiles.py` : lieux utilisés par jour, contexte, versions, lecture, §7). |
@@ -289,6 +296,17 @@ Contrat (implémenté) :
   lieux. Inconnu, l'opération répond par une erreur qui fait demander à l'utilisateur où
   c'est, chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le
   lieu (`upsert_place`) avec ce texte en alias, puis recommencer.
+- Un service (jeton d'API) écrit ses éléments par `create_event` avec `source` (son nom, pas
+  `ical`) et `external_id` (son identifiant stable) : même paire ⇒ mise à jour sur place
+  (`outcome` : `created`, `updated`, `unchanged`, `proposed`), jamais de doublon ;
+  `delete_event` (même paire) le supprime avec les conditions d'ordre qui le visent. Un
+  élément protégé (verrouillé, modifié par l'utilisateur, fait ou annulé) n'est jamais écrasé :
+  une version différente devient la proposition `coach_plan_change` ; supprimé, il est gardé
+  (`kept`) et l'utilisateur prévenu. Une activité flexible sans durée arrive à confirmer.
+  `suggested_day` et `suggested_time` (`HH:MM`) : jour et heure conseillés (conditions voulues
+  souples du coach) ; `after` : identifiants externes d'éléments déjà envoyés que celui-ci ne
+  précède jamais (condition évitée stricte). Un élément de service est une seule activité
+  (ni `rrule`, ni `per`), jamais verrouillée par le service.
 - Plusieurs demandes peuvent attendre dans un fil : une nouvelle demande n'en remplace
   aucune, seule la révision d'un aperçu remplace l'aperçu révisé. Chaque demande est
   décidée seule ; un refus ne concerne que la demande refusée. Une question ouverte du
@@ -345,7 +363,7 @@ Contrat (implémenté) :
 | Domaine | Opérations |
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_position`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
-| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
+| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
@@ -670,7 +688,9 @@ flowchart TD
   `to_confirm` (jamais devinée) ; ordre de la semaine conservé (condition évitée stricte du
   coach, jamais avant la fin des séances précédentes de la semaine) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
   l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
-  approbation. Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
+  approbation. Chaque séance (et chaque ligne d'un e-mail) est écrite comme l'élément d'un
+  service de l'API (`domain.ops.upsert_from_source`, §4) ; sa fenêtre est sa semaine, du
+  lundi au dimanche (un plan renvoyé en cours de semaine ne la change pas). Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
   soit le mois ou l'année où la semaine commence ; sans année, la date de fin est la
   prochaine telle date (règle des e-mails) et le calendrier la confirme. Sans intervalle
   lundi→dimanche clair, le
@@ -1742,7 +1762,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
 | B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
-| B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
+| B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition, ordre et jour conseillé, durée inconnue ⇒ à confirmer, `test_services.py`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
@@ -4723,6 +4743,64 @@ lieux iCal sont coupés.
   `test_residences` (question sur le bâtiment). Suite backend : 1098 réussis, 28 ignorés
   (contrat HA compris).
 
+### Refonte U, étape H : interconnexion, éléments d'un service (04/12/2026)
+
+Demande de l'utilisateur (01/12, formes adaptées au modèle unique) : tout élément créé par
+l'API peut porter une source (« coach ») et un identifiant externe stable ; même source et même
+identifiant : mise à jour, jamais de doublon, et suppression possible ; un entraînement se crée
+avec sa durée, son ordre et son jour conseillé ; l'API reste documentée (OpenAPI) et stable.
+- Règle produit (§2, §3, AGENTS.md) : la conversation reste l'interface métier de l'utilisateur ;
+  les services autorisés par le jeton d'API écrivent les éléments de leur source par les mêmes
+  opérations du catalogue (`/v1/operations`), avec les mêmes règles.
+- `create_event` accepte `source` et `external_id` (ensemble) : l'activité devient l'élément
+  `activity(source, source_ref)` de ce service (contrainte unique existante, 700 caractères).
+  Renvoyé, il est mis à jour sur place (même identifiant) ; `outcome` dit ce qui s'est passé
+  (`created`, `updated`, `unchanged`, `proposed`). `delete_event` (source, external_id)
+  supprime l'élément par `domain.ops.delete_activity` (les conditions `{after}` qui le visent
+  partent avec lui).
+- Un élément verrouillé, modifié par l'utilisateur, fait ou annulé n'est jamais écrasé : une
+  version différente du service devient la proposition `coach_plan_change` (une par version
+  envoyée), appliquée à l'accord (toutes ses colonnes, son jour et son heure conseillés) ;
+  supprimé par le service, il est gardé (`kept`) et l'utilisateur prévenu.
+- Une activité flexible sans durée arrive « à confirmer » (le champ incertain reste vide ;
+  `confirm_activity`). `suggested_day` (une date) : condition voulue souple du service sur ce
+  jour de semaine ; `suggested_time` (HH:MM, avec le jour) : ces heures pour sa durée ;
+  `after` : identifiants externes de ses éléments déjà envoyés, jamais avant leur fin
+  (condition évitée stricte `{after: id}`). Conditions de source `coach`, remplacées à chaque
+  envoi.
+- Une seule écriture des éléments d'une source, `domain.ops.upsert_from_source` (avec
+  `protected` et `suggested`) : l'API, le plan `.docx` du coach (`sync.coach_import`), les
+  lignes d'un e-mail (`ai.apply`) et l'accord d'une proposition (`planning.proposals`) la
+  partagent ; `coach_day`, `_protected`, `_json_value`, `coach_conditions`, l'insertion
+  `ON CONFLICT DO NOTHING` des e-mails et la liste `COACH_FIELDS` disparaissent.
+- OpenAPI : `GET /v1/openapi.json`, derrière le jeton (`/openapi.json` reste absent) : le
+  schéma natif de FastAPI, chaque opération du catalogue y ayant son chemin
+  `/v1/operations/<nom>` et son schéma d'entrée (`api.assistant.document_operations`).
+- Décisions prises seul : nom de la suppression `delete_event` (famille des événements) ;
+  `source` `ical` refusée (les cours ne viennent que de la synchronisation) ; un élément de
+  service est une seule activité, jamais verrouillée par le service (ni `rrule`, ni `per`, ni
+  `locked`) ; `after` inconnu : erreur (le service envoie dans l'ordre) ; élément inconnu à la
+  suppression : erreur ; comparaison d'un élément protégé sur toutes ses colonnes sauf l'état ;
+  la semaine d'un plan `.docx` commence au lundi même un jour plus tard (fenêtre stable : un
+  plan renvoyé en cours de semaine ne compte plus les séances inchangées comme mises à jour) ;
+  titre de proposition « « coach » a modifié « … » » ; heure conseillée en `HH:MM` (comme les
+  plages des conditions) plutôt qu'au format `time`.
+- Suites possibles, non faites (demande du 01/12) : un jeton nommé par service, révocable seul ;
+  des webhooks sortants.
+- Tests : `test_services` (par l'API HTTP : création, mise à jour sans doublon, inchangé,
+  suppression avec ses conditions `{after}`, ordre et jour et heure conseillés par
+  identifiants externes, durée inconnue ⇒ à confirmer, `ical` refusée, élément modifié par
+  l'utilisateur ⇒ une proposition par version, accord, suppression gardée et signalée),
+  `test_api` (OpenAPI servi derrière le jeton seulement, chaque opération avec son entrée),
+  `test_coach_import` (caractérisation écrite avant le chemin commun : séances protégées
+  jamais écrasées ni retirées, proposition et son contenu ; plan renvoyé plus tard dans la
+  semaine sans mise à jour) ; `delete_event` ajouté aux listes des opérations
+  (`test_assistant`, `test_assistant_characterization`). Mesures (`H-base` → `H-apres`) :
+  application +396/−176 lignes, 851 fonctions (+4), complexité cognitive totale 4 340 →
+  4 375 ; `apply_weekly_plan` 27 → 20, `upsert_from_source` 17 (nouvelle), `create_event`
+  24 → 26, `_event_times` 20 → 23. Suite backend : 1101 réussis, 28 ignorés (contrat HA
+  compris). Pas de banc (le solveur ne change pas).
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
@@ -4747,7 +4825,8 @@ lieux iCal sont coupés.
 - Image de routage : binaire officiel MOTIS v2.11.4 épinglé par SHA-256 ; reconstruction des
   graphes dans un volume séparé avec bascule atomique et conservation de la version précédente.
 - Les e-mails libres interprétés par LLM ne sont jamais appliqués sans approbation.
-- Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`).
+- Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`),
+  celle des services connectés aussi (éléments de leur source).
   L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_activities`,
   `list_proposals`, `list_notifications`, `get_context`, `list_places`) et règle ses paramètres
   techniques par `update_settings`. L'interpréteur LLM `ai/llm.py` ne sert qu'aux e-mails libres

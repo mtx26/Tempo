@@ -111,6 +111,22 @@ coupure de la connexion. Les autres clients HTTP peuvent également fournir cett
 Mettez à jour le backend avant l'intégration Home Assistant pour que l'API accepte le champ
 `user_id` envoyé par Assist.
 
+### Services connectés (API)
+
+Un service de confiance (le coach, par exemple) écrit ses propres éléments par l'API, avec le
+jeton d'API (`Authorization: Bearer …`) et les mêmes opérations que la conversation :
+`POST /v1/operations/create_event` avec `source` (le nom du service, par exemple `coach`, pas
+`ical`) et `external_id` (son identifiant stable de l'élément). Renvoyé avec la même paire,
+l'élément est mis à jour (le résultat dit `created`, `updated`, `unchanged` ou `proposed`) ;
+`POST /v1/operations/delete_event` avec la même paire le supprime. Un élément que vous avez
+verrouillé, modifié, terminé ou annulé n'est jamais écrasé : le changement du service devient
+une proposition à approuver, une suppression est seulement signalée. Une activité flexible
+envoyée sans durée attend votre confirmation. `suggested_day` (une date) et `suggested_time`
+(`HH:MM`) donnent le jour et l'heure conseillés (préférences, Tempo peut déplacer la séance),
+`after` les identifiants externes des éléments déjà envoyés qu'il ne doit jamais précéder.
+Le schéma OpenAPI de l'API, chaque opération avec ses champs, est servi derrière le jeton :
+`GET /v1/openapi.json`. Un `Idempotency-Key` rend un envoi sûr à répéter.
+
 ## Développement local
 
 Prérequis : Python 3.13 et [`uv`](https://docs.astral.sh/uv/) ; Docker Desktop pour MOTIS et la
