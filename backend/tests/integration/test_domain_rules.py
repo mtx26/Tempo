@@ -75,7 +75,7 @@ def test_place_in_use_is_never_deleted_silently(session: Session) -> None:
 def test_upsert_without_aliases_keeps_them(session: Session) -> None:
     seed(session)
     place(session, "campus", "Campus")
-    assert session.get(PlaceAliasRow, "auditoire a.1") is not None
+    assert session.get(PlaceAliasRow, "auditoire a") is not None
 
 
 def test_planned_locations_are_not_capped(session: Session) -> None:

@@ -57,7 +57,7 @@ def done(api: TestClient, operation: str, /, **arguments: object) -> dict[str, A
 def configure(api: TestClient) -> None:
     for pid, name, lat, lon, aliases in (
         ("home", "Kot", 50.668, 4.612, []),
-        ("campus", "Campus", 50.85, 4.35, ["Auditoire A.1"]),
+        ("campus", "Campus", 50.85, 4.35, ["Auditoire A"]),
         ("club", "Club", 50.70, 4.60, []),
     ):
         done(
@@ -144,12 +144,12 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     configure(api)
     places = done(api, "list_places")["places"]
     assert [p["id"] for p in places] == ["campus", "club", "home"]
-    assert places[0]["aliases"] == ["auditoire a.1"]
+    assert places[0]["aliases"] == ["auditoire a"]
     conditions = done(api, "get_rules")["conditions"]
     assert [c["category"] for c in conditions] == [None, "study"]  # the night, the study
     settings = done(api, "get_context")
     assert settings["residences"] == ["home"] and settings["horizon_days"] == 6
-    bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A.1"]}
+    bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A"]}
     assert "déjà utilisé" in op(api, "upsert_place", place_id="other", **bad).json()["detail"]
     assert op(api, "upsert_place", place_id="Bad-Id", **bad).status_code == 422
     assert "résidence" in op(api, "delete_place", place_id="home").json()["detail"]

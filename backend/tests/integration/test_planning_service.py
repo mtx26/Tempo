@@ -63,7 +63,7 @@ def seed(session: Session) -> ActivityRow:
         ]
     )
     session.flush()
-    session.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+    session.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
     set_setting(
         session,
         "residence_alternation",

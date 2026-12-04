@@ -103,8 +103,9 @@ horaires dans le même fil après l'avoir reçu. Tempo
 édite les étapes préparées et calcule un nouvel aperçu. Un lieu se donne par son nom ou un
 alias ; si Tempo ne le connaît pas, il vous demande où c'est, vous fait confirmer l'adresse
 trouvée et l'enregistre avec ce nom. Le lieu d'un cours est traduit de la même façon à la
-synchronisation : un lieu inconnu est demandé une fois, et le cours est placé à la
-synchronisation suivante (au plus 30 minutes) après l'ajout de l'alias.
+synchronisation, chaque salle par son bâtiment, la partie avant le premier point
+(« NiDeVinci.Vaughan » : l'alias « NiDeVinci ») : un bâtiment inconnu est demandé une fois, et
+le cours est placé à la synchronisation suivante (au plus 30 minutes) après l'ajout de l'alias.
 Home Assistant envoie une clé `Idempotency-Key` par tour et réutilise la même clé après une
 coupure de la connexion. Les autres clients HTTP peuvent également fournir cette clé.
 Mettez à jour le backend avant l'intégration Home Assistant pour que l'API accepte le champ

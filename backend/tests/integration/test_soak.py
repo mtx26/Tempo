@@ -108,7 +108,7 @@ def setup(sessions: sessionmaker[Session]) -> str:
             ]
         )
         s.flush()
-        s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+        s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
         study_hours(s)
         set_setting(
             s,

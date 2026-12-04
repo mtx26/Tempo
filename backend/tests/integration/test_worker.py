@@ -106,7 +106,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
             ]
         )
         s.flush()
-        s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+        s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
         set_setting(
             s,
             "residence_alternation",
@@ -125,7 +125,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
 def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     sessions: sessionmaker[Session],
 ) -> None:
-    configure(sessions)  # « Auditoire A.1 » is an alias of the campus
+    configure(sessions)  # « Auditoire A » (building of A.1) is an alias of the campus
     counts = ics_sync(sessions, FEED, NOW, TZ)
     assert counts["added"] == 3
     with sessions() as s:

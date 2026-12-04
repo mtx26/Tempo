@@ -1693,8 +1693,8 @@ class PlaceIn(Strict):
     aliases: list[str] | None = Field(
         default=None,
         description="Full alias list (list_places gives the current ones); omitted = keep "
-        "them. A location listing several rooms resolves when each room is an alias: give each "
-        "room separately",
+        "them. For a university room (« NiDeVinci.Vaughan »), give its building code, the part "
+        "before the dot (« NiDeVinci »): the synchronisation places the classes by their building",
     )
     access_place_id: str | None = Field(
         default=None,

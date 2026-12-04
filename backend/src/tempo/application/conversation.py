@@ -116,7 +116,10 @@ pour un cours, update_event ne change qu'eux (scope series : toutes ses séances
 (place_id, depart_from, lieu prévu...) se donne par son identifiant, son nom ou un alias : \
 Tempo le traduit avant de l'enregistrer. Inconnu, l'opération le dit : demande où c'est, \
 cherche l'adresse (find_address) et fais confirmer le résultat, enregistre le lieu \
-(upsert_place) avec ce texte en alias, puis recommence. Pour enregistrer une présence, \
+(upsert_place) avec ce texte en alias, puis recommence. Pour une salle de cours \
+(« NiDeVinci.Vaughan »), donne en alias son code de bâtiment, la partie avant le point \
+(« NiDeVinci ») : la synchronisation place les cours par leur bâtiment. Pour enregistrer une \
+présence, \
 utilise set_planned_location pour sa période. Une présence déduite ne confirme pas un \
 hébergement.
 - Résidences : l'alternance change de résidence après le dernier cours du jour de changement ; \

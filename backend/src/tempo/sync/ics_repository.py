@@ -5,7 +5,8 @@ activity of the source ``ical`` (ARCHITECTURE.md §5, §6).
   (``db.models.occurrence_ref``); changes update rows in place.
 - The location (iCal LOCATION) is translated by the place aliases when written, never stored
   as text: ``place_id``, NULL when nothing translates it (``worker.jobs.ics_sync`` asks where
-  it is); an alias added or changed updates the classes at the next sync.
+  it is); an alias added or changed updates the classes at the next sync. A room is known by
+  its building, the text before its first dot (``buildings``): the aliases are building codes.
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
@@ -42,7 +43,7 @@ from tempo.db.models import (
 from tempo.db.store import place_directory
 from tempo.domain.models import FixedEvent, class_late_allowed
 from tempo.sync.ics import IcsImport, Window
-from tempo.transport.places import PlaceDirectory
+from tempo.transport.places import ROOMS, PlaceDirectory
 
 type OccurrenceKey = tuple[str, str | None]
 
@@ -63,6 +64,15 @@ def _view(row: ActivityRow) -> dict[str, Any]:
     }
 
 
+def buildings(location: str | None) -> str | None:
+    """An iCal LOCATION as the aliases name it: the buildings of its rooms, each the text before
+    its first dot (« NiDeVinci.Vaughan, NiDeVinci.Russel » → « NiDeVinci »)."""
+    if location is None:
+        return None
+    rooms = (room.split(".", 1)[0].strip() for room in ROOMS.split(location))
+    return ", ".join(dict.fromkeys(room for room in rooms if room))
+
+
 def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[str]:
     """Write ``event`` on its row, its location translated by ``places``; the fields of the
     occurrence it changes."""
@@ -70,7 +80,7 @@ def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[
     row.earliest_start_at, row.latest_end_at = event.start, event.end
     row.duration_minutes = ceil(event.duration / timedelta(minutes=1))
     row.title = event.summary[: column_length(ActivityRow.title)]
-    place = places.resolve(event.location)
+    place = places.resolve(buildings(event.location))
     row.place_id = None if place is None else place.id
     if not row.user_modified:  # else the user's answer about an exam
         row.late_allowed = class_late_allowed(row.title)

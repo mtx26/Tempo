@@ -40,7 +40,7 @@ class Place:
     coordinates: Coordinates
 
 
-_ROOMS = re.compile(r"[,;\n]")
+ROOMS = re.compile(r"[,;\n]")
 """Separators of a list of rooms in one location text."""
 
 
@@ -86,7 +86,7 @@ class PlaceDirectory:
             return ()
         if (exact := self._by_alias.get(_normalise(text))) is not None:
             return tuple(exact)
-        rooms = [self._by_alias.get(_normalise(r), []) for r in _ROOMS.split(text) if r.strip()]
+        rooms = [self._by_alias.get(_normalise(r), []) for r in ROOMS.split(text) if r.strip()]
         if len(rooms) < 2 or not all(len(places) == 1 for places in rooms):
             return ()  # a single unknown text, or an unknown room: asked, never guessed
         return tuple(dict.fromkeys(places[0] for places in rooms))

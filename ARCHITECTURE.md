@@ -634,7 +634,9 @@ flowchart TD
   activité fixe de catégorie `class`, de source `ical` (même identifiant d'une synchronisation à
   l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
   SUMMARY (300 caractères au plus), lieu = LOCATION traduit par les alias avant l'écriture
-  (`place_id` ; aucun texte n'est gardé). Une LOCATION qu'aucun alias ne traduit laisse le cours
+  (`place_id` ; aucun texte n'est gardé) ; chaque salle n'y compte que par son bâtiment, la
+  partie avant son premier point (« NiDeVinci.Vaughan, NiDeVinci.Russel » → « NiDeVinci »,
+  `ics_repository.buildings`), les alias des cours étant des codes de bâtiment. Une LOCATION qu'aucun alias ne traduit laisse le cours
   sans lieu (temps bloqué, pas de trajet) et la synchronisation demande où il a lieu, une fois
   par texte (le premier cours qui le porte, échéance à son début, clé
   `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
@@ -4695,6 +4697,31 @@ Revue indépendante de T2, du lieu traduit avant l'écriture et de la catégorie
   condition de trajet traduits ou inconnus), `test_class_characterization` (alias ajouté :
   aucun avis d'horaire ; portée `series` d'un cours et propagation des trois champs de trajet
   aux occurrences ajoutées). Suite backend : 1097 réussis, 28 ignorés (contrat HA compris).
+
+### Refonte U : lieu d'une salle par son code de bâtiment (04/12/2026)
+
+Demande de l'utilisateur (04/12) : dans un lieu iCal comme « NiDeVinci.Vaughan », seule la
+partie avant le premier point compte, la salle étant toujours dans le même bâtiment ; seuls les
+lieux iCal sont coupés.
+- La synchronisation réduit chaque salle de LOCATION (séparateurs `,` `;` retour à la ligne) à
+  sa partie avant le premier point, sans doublon (`ics_repository.buildings`), avant la
+  traduction habituelle `PlaceDirectory.resolve` : un bâtiment, ou plusieurs salles d'un même
+  bâtiment, donnent le lieu de son alias ; deux bâtiments de lieux différents restent
+  inconnus. La question d'un lieu inconnu porte sur ce texte réduit (« lieu indiqué :
+  « NiDeVinci » ») : une question par bâtiment.
+- Le catalogue traduit le texte tel quel (identifiant, nom, alias, liste de salles d'un même
+  lieu), sans coupure ; `upsert_place` n'impose rien aux alias. Sa description et la consigne
+  de Lia demandent, pour une salle de cours, le code de bâtiment en alias. Rien de propre à
+  une université dans le code (pas de liste de bâtiments).
+- Décisions de l'utilisateur (04/12, après deux versions intermédiaires) : pas de vérification
+  des alias, pas de migration des alias existants. Un alias de salle complet déjà enregistré
+  (« auditoire a.1 ») ne traduit donc plus les cours : la question est posée de nouveau pour
+  le bâtiment.
+- Tests : `test_class_characterization` (une salle, deux salles d'un bâtiment, deux bâtiments
+  ⇒ question, texte non coupé en conversation) ; alias des jeux d'essai passés au code de
+  bâtiment (« auditoire a », textes de conversation « Auditoire A ») ; `test_decisions`,
+  `test_residences` (question sur le bâtiment). Suite backend : 1098 réussis, 28 ignorés
+  (contrat HA compris).
 
 ## 13. Décisions techniques conservées
 

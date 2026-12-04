@@ -96,7 +96,7 @@ from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
-from tempo.sync.ics_repository import apply_ics_sync
+from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.sync.training_mail import MailSource, import_messages
 from tempo.timeutil import utc
 from tempo.transport.departure import DepartureStatus, check_departure
@@ -300,14 +300,16 @@ def ics_sync(
 
 
 def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: datetime) -> None:
-    """Where a location no alias translates is: asked once per text (the first class to come
-    named, due at its start), until an alias translates it and the next sync places the
-    classes; the question goes once no class of the feed names it."""
+    """Where a location no alias translates is: asked once per text of its buildings
+    (``buildings``: the first class to come named, due at its start), until an alias translates
+    it and the next sync places the classes; the question goes once no class of the feed names
+    it."""
     places = place_directory(session)
     unknown: dict[str, FixedEvent] = {}
     for event in sorted(events, key=lambda e: utc(e.start)):
-        if event.location and utc(event.end) > utc(now) and places.resolve(event.location) is None:
-            unknown.setdefault(event.location, event)
+        written = buildings(event.location)
+        if written and utc(event.end) > utc(now) and places.resolve(written) is None:
+            unknown.setdefault(written, event)
     asked: set[str] = set()
     for written, event in unknown.items():
         key = f"location:{feed}:{digest(written)}"

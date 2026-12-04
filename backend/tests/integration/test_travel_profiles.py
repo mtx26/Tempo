@@ -82,7 +82,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
             ]
         )
         s.flush()
-        s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+        s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
         for day, start in ((7, 10), (9, 14)):
             add_class(s, f"c{day}", at(day, start), at(day, start + 2), "Analyse", "Auditoire A.1")
         s.add_all(

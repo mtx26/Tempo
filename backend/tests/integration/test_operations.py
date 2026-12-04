@@ -209,7 +209,7 @@ def test_sessions_are_matched_by_closest_start_then_duration() -> None:
 
 def test_address_search_reuses_locations_and_reports_ambiguity(session: Session) -> None:
     seed(session)
-    saved = ok(session, "find_address", text="Auditoire A.1")
+    saved = ok(session, "find_address", text="Auditoire A")
     assert saved["matches"][0]["place_id"] == "campus" and not saved["ambiguous"]
     ok(session, "upsert_place", place_id="campus_b", name="Campus", latitude=50, longitude=4)
     ambiguous = ok(session, "find_address", text="Campus")
@@ -775,7 +775,7 @@ def test_journey_search_needs_no_saved_place(session: Session) -> None:
     assert (journey["status"], journey["to"]) == ("ok", "Erquelinnes")
     assert journey["from"] == "Campus"  # planned: after Wednesday's class on campus
     assert datetime.fromisoformat(journey["best"]["arrival"]) <= at(10, 14, 30)
-    for origin in ("50.85, 4.35", "Auditoire A.1", "place:campus"):
+    for origin in ("50.85, 4.35", "Auditoire A", "place:campus"):
         alias = run_operation(
             context,
             "search_journey",
@@ -1638,7 +1638,7 @@ def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Sess
     that text as an alias, after which the same operation succeeds."""
     seed(session)
     event: dict[str, Any] = {"title": "Visite", "scheduling": "fixed", "start": "2026-12-09T15:00"}
-    made = ok(session, "create_event", duration_minutes=60, place_id="Auditoire A.1", **event)
+    made = ok(session, "create_event", duration_minutes=60, place_id="Auditoire A", **event)
     assert made["activity"]["place_id"] == "campus"
     unknown: dict[str, Any] = {**event, "duration_minutes": 30, "place_id": "Chez Léa"}
     unknown["depart_from"] = "Kot"

@@ -899,8 +899,9 @@ def test_migrations_0008_0009_round_trip_keeps_user_data(database_url: str) -> N
 def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases(
     session: Session,
 ) -> None:
-    """A location naming several rooms resolves when each room is an alias of one place; an
-    alias is added without re-sending coordinates and the same place is never created twice."""
+    """A location naming several rooms resolves by their building, the code before the dot,
+    an alias of one place; an alias is added without re-sending coordinates and the same place
+    is never created twice."""
     seed(session)
     nimy = {"place_id": "nimy", "name": "Plaine de Nimy", "latitude": 50.47, "longitude": 3.96}
     assert run_operation(ctx(session), "upsert_place", nimy)["ok"]
@@ -908,7 +909,7 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     lecture(session, "rooms", at(10, 14), at(10, 16), "Cours", rooms, feed="salles")
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert "nimy" not in [t["destination"] for t in published_trips(session)]
-    ok(session, "upsert_place", place_id="nimy", aliases=["NiDeVinci.Vaughan", "NiDeVinci.Russel"])
+    ok(session, "upsert_place", place_id="nimy", aliases=["NiDeVinci"])
     # The next sync of the feed translates the location again: the class has its place.
     imported = IcsImport([FixedEvent("rooms", at(10, 14), at(10, 16), "Cours", rooms)])
     apply_ics_sync(session, "salles", imported, (NOW, at(14, 0)), now=NOW)
@@ -916,7 +917,7 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     assert [t["origin"] for t in published_trips(session) if t["destination"] == "nimy"] == [
         "campus"
     ]
-    for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "aliases": ["NiDeVinci.Vaughan"]}):
+    for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "aliases": ["NiDeVinci"]}):
         again = run_operation(
             ctx(session),
             "upsert_place",

@@ -51,7 +51,7 @@ def week(session: Session) -> None:
         ]
     )
     session.flush()
-    session.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+    session.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
     set_setting(
         session,
         "residence_alternation",
@@ -229,7 +229,7 @@ def test_every_field_of_place_names_a_place_and_it_stays_in_use(session: Session
         "set_condition",
         wanted=False,
         trips=True,
-        criteria={"mode": "BUS", "from_place": "Chez Léa", "to_place": "auditoire a.1"},
+        criteria={"mode": "BUS", "from_place": "Chez Léa", "to_place": "auditoire a"},
     )["condition"]
     assert condition["criteria"] == {"mode": "BUS", "from_place": "friend", "to_place": "campus"}
     unknown = run_operation(

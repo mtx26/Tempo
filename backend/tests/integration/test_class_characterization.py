@@ -215,6 +215,68 @@ def changes_told(sessions: sessionmaker[Session]) -> int:
         return len(found.all())
 
 
+def test_a_room_is_placed_by_its_building(sessions: sessionmaker[Session]) -> None:
+    """Only the building of an iCal room counts, its code before the first dot (an alias): one
+    room, or several of one building, give its place; two buildings, a question. In
+    conversation a place's text is translated as it is, never cut."""
+    configure(sessions)  # « Auditoire A » is an alias of the campus
+    rooms = [
+        vevent(
+            "r1@u",
+            "20261210T080000",
+            "20261210T100000",
+            summary="Algo",
+            location="NiDeVinci.Vaughan",
+        ),
+        vevent(
+            "r2@u",
+            "20261210T140000",
+            "20261210T160000",
+            summary="Réseaux",
+            location="NiDeVinci.Vaughan, NiDeVinci.Russel",
+        ),
+        vevent(
+            "r3@u",
+            "20261211T080000",
+            "20261211T100000",
+            summary="Labo",
+            location="NiDeVinci.Vaughan; Auditoire A.1",
+        ),
+    ]
+    with sessions() as s:
+        op(
+            s,
+            "upsert_place",
+            place_id="nimy",
+            name="Nimy",
+            latitude=50.47,
+            longitude=3.96,
+            aliases=["NiDeVinci"],
+        )
+        s.commit()
+    ics_sync(sessions, feed(*rooms), NOW, TZ)
+    with sessions() as s:
+        assert {i["title"]: i["place_id"] for i in classes(s)} == {
+            "Algo": "nimy",
+            "Réseaux": "nimy",
+            "Labo": None,
+        }
+        (asked,) = s.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
+        assert "« Labo » (lieu indiqué : « NiDeVinci, Auditoire A »)" in asked.message
+        context = OpContext(session=s, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
+        for place, made in (("NiDeVinci", True), ("NiDeVinci.Vaughan", False)):
+            meeting = {
+                "title": "Réunion",
+                "scheduling": "fixed",
+                "start": "2026-12-12T10:00",
+                "duration_minutes": 60,
+                "place_id": place,
+            }
+            outcome = run_operation(context, "create_event", meeting)
+            assert outcome["ok"] is made, outcome
+        assert "lieu inconnu" in outcome["error"]
+
+
 def test_declared_attendance_shapes_the_class_and_the_residence_change(
     sessions: sessionmaker[Session],
 ) -> None:

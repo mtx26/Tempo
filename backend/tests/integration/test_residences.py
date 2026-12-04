@@ -321,13 +321,13 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
     questions = list(
         session.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
     )
-    assert questions and "NiInconnu.42" in questions[0].message
+    assert questions and "(lieu indiqué : « NiInconnu »)" in questions[0].message
     kinds = {n.kind for n in session.scalars(select(NotificationRow))}
     assert "plan_rejected" not in kinds
     run_operation(
         OpContext(session=session, now=NOW, tz=TZ, actor="t"),
         "upsert_place",
-        {"place_id": "campus", "aliases": ["Auditoire A.1", "NiInconnu.42"]},
+        {"place_id": "campus", "aliases": ["Auditoire A", "NiInconnu"]},
     )
     ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
     lesson = session.scalars(select(ActivityRow).where(ActivityRow.title == "Cours mystère")).one()
