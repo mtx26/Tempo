@@ -597,8 +597,11 @@ def test_preferences_never_outweigh_placing_work() -> None:
 
 
 def test_lower_bound() -> None:
-    assert objective_lower_bound([(180, 90), (0, 90)]) == 0
-    assert objective_lower_bound([(210, 90), (165, 90)]) == 2 * SHORT_BLOCK_COST
+    """The cost no plan avoids (minutes to place, shortest and longest session): one shorter
+    session for a rest, two when the rest is shorter than one session (105 = 75 + 30)."""
+    assert objective_lower_bound([(180, 30, 90), (0, 30, 90)]) == 0
+    assert objective_lower_bound([(210, 30, 90), (165, 30, 90)]) == 2 * SHORT_BLOCK_COST
+    assert objective_lower_bound([(105, 30, 90)]) == 2 * SHORT_BLOCK_COST
 
 
 def test_two_week_realistic_plan_is_complete_in_time() -> None:

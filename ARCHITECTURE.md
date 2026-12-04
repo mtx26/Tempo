@@ -5217,6 +5217,12 @@ inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, ro
   Le surcroît vient des règles qui manquaient (alerte d'un lieu prévu perdu, question des lieux
   prévus simultanés, heure où la chaîne libère l'utilisateur dans le modèle, fenêtres de
   tolérance des engagements simultanés).
+- Intégré de l'étape G (travail mis de côté sur ces fichiers, commits séparés) : borne d'arrêt
+  du solveur plus serrée (`objective_lower_bound` : deux séances courtes quand le reste d'une
+  famille est plus court qu'une séance, 0 < besoin mod max < min ; borne toujours valide,
+  laisser du travail non planifié coûtant plus que toutes les préférences) ; test de la sonde
+  `stayin.py` (retour du lieu prévu et trajet vers le cours jamais dans le même train) ;
+  assertions du retour impossible sans durée.
 - Reste ouvert (signalé par l'étape G, aucun plan invalide sur cette branche, sonde
   `p1p5.py`) : P1, une activité pendant un lieu prévu suivie d'une autre après sa fin le même
   jour, ou un engagement pendant le lieu prévu suivi d'une activité le soir, repasse par le

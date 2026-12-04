@@ -683,7 +683,10 @@ def test_an_impossible_way_back_from_a_commitment_under_way_is_reported() -> Non
         FakeRouting(),
     )
     assert [i.code for i in outcome.issues] == ["no_return"]
+    check(outcome)
     assert outcome.status is OutcomeStatus.PARTIAL
+    back = next(b for b in outcome.travel if b.returning)
+    assert (back.status, back.start, back.end) == (TravelStatus.IMPOSSIBLE, at(8, 17), at(8, 17))
 
 
 def test_a_planned_location_without_a_way_back_does_not_block_the_next_days() -> None:
@@ -863,6 +866,30 @@ def test_a_journey_from_a_new_planned_location_leaves_once_the_user_is_there() -
         assert outcome.status is OutcomeStatus.PARTIAL
         move = next(b for b in outcome.travel if b.anchor == "stay-in:s")
         assert (move.origin, move.destination, move.end) == (HOME, FRIEND, at(10, 10))
+
+
+def test_the_way_back_from_a_planned_location_and_the_next_journey_never_share_a_train() -> None:
+    """A night at the friend's until 7:00, a class at 10:00 and one morning train (9:00, 30
+    minutes): its return home takes that train, so the class is out of reach from home
+    (reported), never a plan where the journey to the class takes the same train (review of R3,
+    probe ``stayin.py``; corrected by the chain fix)."""
+    stay = DeclaredStay(FRIEND, at(8, 18, 30), at(9, 7), ref="s")
+    for tolerance in (0, 10):
+        outcome = plan(
+            data(
+                commitments=[lecture(8, 16, 18), lecture(9, 10, 12)],
+                stays=[stay],
+                class_tolerance=timedelta(minutes=tolerance),
+                horizon_end=at(9, 23),
+            ),
+            Timetable([at(8, 15), at(8, 17, 52), at(8, 18, 10), at(9, 9)]),
+        )
+        check(outcome)
+        back = next(b for b in outcome.travel if b.anchor == "stay-out:s")
+        there = next(b for b in outcome.travel if b.anchor == "to:class-9-10")
+        assert (back.status, back.start) == (TravelStatus.ROUTED, at(9, 9))
+        assert there.status is TravelStatus.IMPOSSIBLE
+        assert utc(there.start) >= utc(back.end)
 
 
 def test_a_journey_from_a_new_residence_leaves_once_the_user_is_there() -> None:
