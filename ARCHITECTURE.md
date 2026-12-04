@@ -5333,6 +5333,33 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   de changement n'est émis. `_at_end` reçoit l'heure où la partie est finie (fin de son étendue,
   `_Network._back` dans le modèle) et exige qu'elle précède le changement.
   `test_an_activity_never_leaves_the_user_where_a_change_no_longer_takes_them`.
+- Fuzz : les variantes du relecteur (`variants`, tirages identiques à son `fuzz3.py`) entrent
+  dans le test (150 graines) et dans `benchmarks/chain_fuzz.py` (3000 par défaut), qui sort son
+  avancement par tranches et arrête une graine au-delà d'un délai (le passage précédent, sans
+  sortie, avait tourné des heures sur la boucle ci-dessus). Sur 8000 graines étendues, 3000
+  variantes et les 550 du test : 0 invalide, 0 plan complet faux au contrôle strict, 0 ancre
+  répétée, aucun délai dépassé (passage final, état committé : étendues 2017 complets, 5983
+  partiels ; variantes 494 complets, 2506 partiels ; deux graines sans solution sous la charge,
+  résolues rejouées seules).
+  Fuzz forcé hors dépôt sur 200 variantes (chaque activité à chaque début de sa fenêtre, toutes
+  les heures) : 2 842 placements, 0 problème. Statuts changés sur les 550 depuis 3f649b6 :
+  5 complets devenus partiels (`stay_unreachable` : lieu prévu compris dans un engagement
+  ailleurs, ou rejoint après un engagement une fois fini), 9 partiels devenus complets (8 par la
+  décision 1, dont 308 et 1080 ; 1 par m-2).
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, machine libre) : 27 calculs, 27
+  publiés, 0 invalide, 0 sans solution, 26 tout placés, statuts identiques instance par
+  instance au passage de 3f649b6 ; temps p50/p95/max 30,3/30,6/30,6 s ; `fenetres-larges` 50
+  minutes non planifiées en moyenne. Rejeux `lieux` s5 : 6 complets sur 6, 0 invalide.
+- Bilan depuis 3f649b6 : application +227/−109 lignes (SLOC radon des quatre modules 2 147 →
+  2 209 : moteur 868 → 925, planificateur 957 → 959, localisation 120 → 123), tests +440/−54
+  (onze tests rouges sur 3f649b6, cinq adaptés à la décision 1, la famille `variants`), banc
+  +57/−26, documentation +135. Complexité cognitive (complexipy) : moteur 228 → 242,
+  planificateur 252 → 253, localisation 31 → 32, validateur 91. `route_outings` 54 → 58,
+  `leaving` 10 → 12, `_made_later` 14 → 15, `_base_changes` 11 → 12, `index_at` 4 → 6,
+  `_changes` 6 → 2 ; ajoutés `_switches` 3, `_leaves` 3, `_joined_after` 2, `_declared` 2,
+  `_within` 2, `_overlaps` 1, `_until` et `unreachable` 0 ; `joined` 3 → 0. Le surcroît vient
+  des règles demandées (décisions 1 et 2, ancres uniques, fin du calcul) et des deux défauts
+  trouvés par le fuzz relancé.
 - Conception : la suggestion de dériver `_last_change` de `_changes` a été examinée ; `_since`
   l'appelle environ 3 500 fois par calcul et `_changes` parcourt tous les lieux prévus et
   bascules, d'où le parcours en arrière de `last_change` gardé. Les deux lisent désormais les
