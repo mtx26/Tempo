@@ -40,6 +40,7 @@ import bisect
 import functools
 import itertools
 import math
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -530,19 +531,14 @@ class _Builder:
         self.to_plan[demand.id] = need
         if not need:
             return
-        free = self.free[demand.id] = self._allowed(demand, busy)
-        target = None if demand.end is None else self.clock.floor(demand.end)
-        not_before = max(self.h_start, self.clock.ceil(demand.start))
+        # Its window: from its start, until its deadline.
+        target = 10**9 if demand.end is None else self.clock.floor(demand.end)
+        outside = [(-(10**9), self.clock.ceil(demand.start)), (target, 10**9)]
+        free = self.free[demand.id] = _subtract(self._allowed(demand, busy), outside)
         softs = [self._soft(c) for c in demand.conditions]
         families: list[tuple[int, list[Span]]] = []
         for index, (d_start, d_end) in enumerate(self.days):
-            begin, finish = (
-                max(d_start, not_before),
-                d_end if target is None else min(d_end, target),
-            )
-            if finish - begin < low:
-                continue
-            spans = _subtract(free, [(-(10**9), begin), (finish, 10**9)])
+            spans = _subtract(free, [(-(10**9), d_start), (d_end, 10**9)])
             if sum(e - s for s, e in spans) >= low:
                 families.append((index, spans))
         # Regular share per day, never below one session of the maximum (preferred) length.
@@ -661,23 +657,20 @@ class _Builder:
         return cost
 
     def _candidates(self, index: int, piece: Piece) -> tuple[int, list[int], list[int]]:
-        """Duration, candidate starts (grid, windows) and their preference costs."""
-        if index in self.candidates:
-            return self.candidates[index]
+        """Duration, candidate starts (grid, windows, outside the busy time: the global
+        no-overlap) and their preference costs (kept for the greedy hints)."""
         g, demand = self.prefs.granularity_minutes, piece.demand
         duration = piece.minutes
-        busy = self._busy()  # the starts it cannot take (the global no-overlap)
+        busy = self._busy()
         low = max(self.clock.ceil(demand.start), self.h_start)
         high = self.clock.floor(demand.end or self.p.horizon.end) - duration
         windows = [(self.clock.ceil(w.start), self.clock.floor(w.end)) for w in demand.allowed]
-        starts: list[int] = []
-        for slot in range(math.ceil(low / g), high // g + 1):
-            start = slot * g
-            if not any(s <= start and start + duration <= e for s, e in windows):
-                continue
-            if any(b < start + duration and start < e for b, e in busy):
-                continue
-            starts.append(start)
+        starts = [
+            start
+            for start in range(math.ceil(low / g) * g, high + 1, g)
+            if any(s <= start and start + duration <= e for s, e in windows)
+            and not any(b < start + duration and start < e for b, e in busy)
+        ]
         softs = [self._soft(c) for c in demand.conditions]
         found = (duration, starts, [self._slot_cost(piece, softs, s, duration) for s in starts])
         self.candidates[index] = found
@@ -755,13 +748,18 @@ class _Builder:
                     for placed, end in ends.get(ref, []):
                         self.model.add(start >= end).only_enforce_if([placed, present])
 
+    def _families(self) -> dict[tuple[str, int], list[_Block]]:
+        """The sessions of each family, by demand and day."""
+        families: dict[tuple[str, int], list[_Block]] = {}
+        for block in self.blocks:
+            families.setdefault((block.demand.id, block.day), []).append(block)
+        return families
+
     def _add_stability(self) -> None:
         """Published sessions of the families: kept, shifted (cost grows with the shift) or
         dropped (full cost), the cost decreasing with the distance in time."""
         model, tz = self.model, self.p.timezone
-        families: dict[tuple[str, int], list[_Block]] = {}
-        for block in self.blocks:
-            families.setdefault((block.demand.id, block.day), []).append(block)
+        families = self._families()
         by_block: dict[int, list[cp_model.IntVar]] = {}
         published = [(d.id, p) for d in self.p.demands if d.id in self.to_plan for p in d.previous]
         for index, (demand, previous) in enumerate(published):
@@ -806,7 +804,8 @@ class _Builder:
             taken = model.new_bool_var(f"gap_{gap}")
             arcs.append((gap, gap + 1, taken))
             self.circuit.append(taken)
-            self._arc(taken, gap, gap + 1, None, [net.fixed(gap)], fixed=True)
+            self.ways.append(_Way(gap, gap + 1, taken, [(None, [net.fixed(gap)])]))
+            self._fixed_way(taken, f"{gap}_{gap + 1}", net.fixed(gap))
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         node_of = {i: n + 1 + j for j, (i, _) in enumerate(located)}
         self.moments = {i: [self._local(s) for s in a.starts] for i, a in located}
@@ -1055,48 +1054,46 @@ class _Builder:
         stops[key] = stop
         return stop
 
+    def _fixed_way(self, choice: cp_model.IntVar, tag: str, passage: Passage) -> None:
+        """A fixed gap taken (``choice``) its way: constant journeys, which avoid only what the
+        model places (``fixed_travel``)."""
+        for k, span in enumerate(passage.spans):
+            start, end = self.clock.floor(span.start), self.clock.ceil(span.end)
+            if end > start:
+                self.fixed_travel.append(
+                    self.model.new_optional_fixed_size_interval_var(
+                        start, end - start, choice, f"t_{tag}_{k}"
+                    )
+                )
+
     def _arc(
         self,
         arc: cp_model.IntVar,
         tail: Step,
         head: Step,
-        act: _Activity | None,
+        act: _Activity,
         passages: list[Passage | None],
-        *,
-        fixed: bool = False,
     ) -> None:
-        """``arc`` taken its way: ``passages`` (one, or one per start of ``act``)."""
+        """``arc`` taken its way: ``passages``, one per start of ``act``."""
         self.ways.append(_Way(tail, head, arc, [(act, passages)]))
-        self._way(arc, f"{tail}_{head}", act, passages, fixed=fixed)
+        self._way(arc, f"{tail}_{head}", act, passages)
 
     def _way(
         self,
         choice: cp_model.IntVar,
         tag: str,
-        act: _Activity | None,
+        act: _Activity,
         passages: list[Passage | None],
         *,
-        fixed: bool = False,
         point: str | None = None,
         not_before: cp_model.LinearExpr | None = None,
     ) -> cp_model.LinearExpr | int | None:
-        """One way, taken when ``choice`` holds: its passage (constant without ``act``, else
-        one per start of ``act``) as optional intervals. With ``point``: the ``departure`` of
-        its first journey (the activity's start without one) or the ``arrival`` of its last
-        (the activity's end without one). ``not_before``: the earliest departure of its first
+        """One way of ``act``, taken when ``choice`` holds: its passage at each start (None:
+        impossible there) as optional intervals. With ``point``: the ``departure`` of its first
+        journey (the activity's start without one) or the ``arrival`` of its last (the
+        activity's end without one). ``not_before``: the earliest departure of its first
         journey."""
         model = self.model
-        if act is None:
-            (passage,) = passages
-            assert passage is not None  # noqa: S101 - a fixed gap is always passable
-            for k, span in enumerate(passage.spans):
-                start, end = self.clock.floor(span.start), self.clock.ceil(span.end)
-                if end > start:
-                    found = model.new_optional_fixed_size_interval_var(
-                        start, end - start, choice, f"t_{tag}_{k}"
-                    )
-                    (self.fixed_travel if fixed else self.inserted_travel).append(found)
-            return None
         if not any(passages):
             model.add(choice == 0)
             return None
@@ -1223,45 +1220,49 @@ class _Builder:
         }
         held: list[Span] = list(self._busy())
         used: set[int] = set()
+
+        def fit(act: _Activity, k: int, gap: int) -> tuple[_Way, _Way, list[Span]] | None:
+            """Its ways into and out of ``gap`` at its start ``k``, and the time they take with
+            it, when that overlaps nothing held and no other gap kept as it is."""
+            aid = act.item.ref
+            into = next((w for w in by_arc.get((gap, aid), []) if w.at(k) is not None), None)
+            out = next((w for w in by_arc.get((aid, gap + 1), []) if w.at(k) is not None), None)
+            if into is None or out is None:
+                return None
+            start = act.starts[k]
+            taken = [
+                *spans(into.at(k) or Passage()),
+                (start, start + act.item.minutes),
+                *spans(out.at(k) or Passage()),
+            ]
+            others = held + [s for g, d in default.items() if g != gap for s in d]
+            if any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
+                return None
+            return into, out, taken
+
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         for index, act in sorted(located, key=lambda ia: len(ia[1].starts)):
-            item, aid = act.item, act.item.ref
-            duration = item.minutes
             _, _, costs = self.candidates[index]
-            previous = None if item.previous is None else self.clock.floor(item.previous)
+            previous = None if act.item.previous is None else self.clock.floor(act.item.previous)
             order = sorted(
                 range(len(act.starts)),
                 key=lambda k: (act.starts[k] != previous, costs[k] if k < len(costs) else 0),
             )
-            chosen = None
-            for k in order:
-                for gap in range(n):
-                    if gap in used:
-                        continue
-                    entry = [w for w in by_arc.get((gap, aid), []) if w.at(k) is not None]
-                    exits = [w for w in by_arc.get((aid, gap + 1), []) if w.at(k) is not None]
-                    if not entry or not exits:
-                        continue
-                    start = act.starts[k]
-                    taken = [
-                        *spans(entry[0].at(k) or Passage()),
-                        (start, start + duration),
-                        *spans(exits[0].at(k) or Passage()),
-                    ]
-                    others = held + [s for g, d in default.items() if g != gap for s in d]
-                    if any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
-                        continue
-                    chosen = (k, gap, entry[0], exits[0], taken)
-                    break
-                if chosen is not None:
-                    break
-            if chosen is None:
-                model.add_hint(act.present, 0)
+            found = next(
+                (
+                    (k, gap, fitted)
+                    for k in order
+                    for gap in range(n)
+                    if gap not in used and (fitted := fit(act, k, gap)) is not None
+                ),
+                None,
+            )
+            model.add_hint(act.present, int(found is not None))
+            if found is None:
                 continue
-            k, gap, arrival, departure, taken = chosen
+            k, gap, (arrival, departure, taken) = found
             used.add(gap)
             held += taken
-            model.add_hint(act.present, 1)
             model.add_hint(act.index, k)
             model.add_hint(self.circuit[gap], 0)
             for way in (arrival, departure):
@@ -1287,90 +1288,44 @@ class _Builder:
         return free
 
     def _warm_study(self, taken: list[Span]) -> None:
-        """Greedy hints of the families: day by day, earliest deadlines first, regular daily
+        """Greedy hints of the families: the published sessions they can keep
+        (``_published_hints``), then day by day, earliest deadlines first, regular daily
         shares, sessions as ``split`` cuts the rest; new sessions where no soft condition of
         the demand costs (``_cheap``), else (no such time: disjoint wanted conditions) in its
         free time; never in ``taken`` (the located sessions and their journeys)."""
-        prefs, g = self.prefs, self.prefs.granularity_minutes
-        remaining = dict(self.to_plan)
-        placed: list[Span] = []
-        families: dict[tuple[str, int], list[_Block]] = {}
-        for block in self.blocks:
-            families.setdefault((block.demand.id, block.day), []).append(block)
+        g, gap = self.prefs.granularity_minutes, self.prefs.break_minutes
+        families = self._families()
         demands = [d for d in self.p.demands if d.id in self.free]
         free = {d.id: _subtract(self.free[d.id], taken) for d in demands}
-        preserved: dict[tuple[str, int], list[tuple[int, int]]] = {}
-        published = sorted(
-            ((d, p) for d in demands for p in d.previous), key=lambda item: utc(item[1].start)
-        )
-        for demand, previous in published:
-            start, end = self.clock.ceil(previous.start), self.clock.floor(previous.end)
-            length = end - start
-            day = self._day_of(start)
-            key = (demand.id, day)
-            family = families.get(key)
-            low, high = prefs.lengths(demand)
-            if not family or not (low <= length <= high):
-                continue
-            hints = preserved.setdefault(key, [])
-            if (
-                start % g
-                or length % g
-                or len(hints) >= len(family)
-                or remaining[demand.id] < length
-                or end > self.days[day][1]
-                or (demand.end is not None and end > self.clock.floor(demand.end))
-                or start < self.clock.ceil(demand.start)
-                or not any(s <= start and end <= e for s, e in free[demand.id])
-                or any(start < e and s < end for s, e in placed)
-            ):
-                continue
-            hints.append((start, length))
-            placed.append((start, end + prefs.break_minutes))
-            remaining[demand.id] -= length
-        days_of: dict[str, int] = {}
-        for demand_id, _ in families:
-            days_of[demand_id] = days_of.get(demand_id, 0) + 1
-        chosen: dict[int, tuple[int, int]] = {}
-        order = sorted(
-            demands,
-            key=lambda d: (
-                d.end is None,
-                utc(d.end) if d.end else datetime.max.replace(tzinfo=UTC),
-            ),
-        )
+        remaining = dict(self.to_plan)
+        placed: list[Span] = []
+        slots = self._published_hints(families, demands, free, remaining, placed)
+        days = Counter(demand for demand, _ in families)
         cheap = {d.id: self._cheap(d, free[d.id]) or free[d.id] for d in demands}
-        for day in range(len(self.days)):
-            for demand in order:
-                family = families.get((demand.id, day), [])
-                if not family:
-                    continue
-                low, high = prefs.lengths(demand)
-                share = max(math.ceil(self.to_plan[demand.id] / days_of[demand.id] / g) * g, high)
-                slots = preserved.get((demand.id, day), [])
-                used = sum(length for _, length in slots)
-                for _ in range(len(family) - len(slots)):
-                    need = remaining.get(demand.id, 0)
-                    if need <= 0 or used >= share:
-                        break
-                    lengths = split(need, low, high)
-                    if not lengths:
-                        break
-                    length = lengths[0]
-                    d_start, d_end = self.days[day]
-                    spans = _subtract(cheap[demand.id], [(-(10**9), d_start), (d_end, 10**9)])
-                    spans = _subtract(spans, [(-(10**9), self.clock.ceil(demand.start))])
-                    spot = _first_fit(spans, placed, length, g)
+        order = sorted(demands, key=lambda d: utc(d.end or datetime.max.replace(tzinfo=UTC)))
+        for day, (d_start, d_end) in enumerate(self.days):
+            for demand in (d for d in order if (d.id, day) in families):
+                low, high = self.prefs.lengths(demand)
+                share = max(math.ceil(self.to_plan[demand.id] / days[demand.id] / g) * g, high)
+                mine = slots.setdefault((demand.id, day), [])
+                spans = _subtract(cheap[demand.id], [(-(10**9), d_start), (d_end, 10**9)])
+                while (
+                    len(mine) < len(families[demand.id, day])
+                    and remaining[demand.id] > 0
+                    and sum(length for _, length in mine) < share
+                ):
+                    length = next(iter(split(remaining[demand.id], low, high)), 0)
+                    spot = _first_fit(spans, placed, length, g) if length else None
                     if spot is None:
                         break
-                    if demand.end is not None and spot + length > self.clock.floor(demand.end):
-                        break
-                    slots.append((spot, length))
-                    placed.append((spot, spot + length + prefs.break_minutes))
-                    used += length
-                    remaining[demand.id] = need - length
-                for block, (spot, length) in zip(family, sorted(slots), strict=False):
-                    chosen[id(block)] = (spot // g, length // g)
+                    mine.append((spot, length))
+                    placed.append((spot, spot + length + gap))
+                    remaining[demand.id] -= length
+        chosen = {
+            id(block): (spot // g, length // g)
+            for key, family in families.items()
+            for block, (spot, length) in zip(family, sorted(slots.get(key, [])), strict=False)
+        }
         for block in self.blocks:
             hint = chosen.get(id(block))
             self.model.add_hint(block.present, 1 if hint else 0)
@@ -1379,6 +1334,44 @@ class _Builder:
                 self.model.add_hint(block.size, hint[1])
             for hinter in self.hinters.get(id(block), []):
                 hinter(None if hint is None else (hint[0] * g, (hint[0] + hint[1]) * g))
+
+    def _published_hints(
+        self,
+        families: dict[tuple[str, int], list[_Block]],
+        demands: list[Demand],
+        free: dict[str, list[Span]],
+        remaining: dict[str, int],
+        placed: list[Span],
+    ) -> dict[tuple[str, int], list[Span]]:
+        """The published sessions the families keep as they are, in time order (by demand and
+        day: start, length): on the grid, of an allowed length, inside the free time of their
+        demand (its window) and their day, overlapping no session kept before nor its break,
+        while the work and the sessions of the family last. ``remaining`` and ``placed`` follow."""
+        g, prefs = self.prefs.granularity_minutes, self.prefs
+        kept: dict[tuple[str, int], list[Span]] = {}
+        published = sorted(
+            ((d, p) for d in demands for p in d.previous), key=lambda i: utc(i[1].start)
+        )
+        for demand, previous in published:
+            start, end = self.clock.ceil(previous.start), self.clock.floor(previous.end)
+            length, day = end - start, self._day_of(start)
+            low, high = prefs.lengths(demand)
+            hints = kept.setdefault((demand.id, day), [])
+            if (
+                not low <= length <= high
+                or start % g
+                or length % g
+                or len(hints) >= len(families.get((demand.id, day), []))
+                or remaining[demand.id] < length
+                or end > self.days[day][1]
+                or not any(s <= start and end <= e for s, e in free[demand.id])
+                or any(start < e and s < end for s, e in placed)
+            ):
+                continue
+            hints.append((start, length))
+            placed.append((start, end + prefs.break_minutes))
+            remaining[demand.id] -= length
+        return kept
 
 
 def _first_fit(free: list[Span], placed: list[Span], length: int, g: int) -> int | None:
