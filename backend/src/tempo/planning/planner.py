@@ -40,13 +40,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from tempo.const import (
-    BUFFER,
-    DEPARTURE_LOOKAHEAD,
-    JOURNEY_ALTERNATIVES,
-    MAX_JOURNEY,
-    MAX_TRAVEL,
-)
+from tempo.const import DEPARTURE_LOOKAHEAD, JOURNEY_ALTERNATIVES, MAX_TRAVEL
 from tempo.planning.engine import (
     MINUTE,
     ActivityRequest,
@@ -220,7 +214,7 @@ class _Day:
 
     def latest(self, deadline: datetime, not_before: datetime | None = None) -> Ranked | None:
         """The latest departure arriving by ``deadline`` within the door-to-door limit, not
-        before ``not_before``, with its ranking key (without it: ``TravelProfile.reserve``)."""
+        before ``not_before``, with its ranking key."""
         deadline = utc(deadline)
         low = deadline - self.profile.max_journey
         if not_before is not None:
@@ -514,16 +508,14 @@ class _Legs:
         *,
         after: str = "",
         buffer: timedelta | None = None,
-        max_journey: timedelta | None = None,
         anchor: str = "",
     ) -> TravelBlock:
         """To ``target`` (``after``: the ref of the event it leaves): the latest departure
-        arriving ``buffer`` before its start, not before ``not_before``. Impossible, the block
-        keeps the time it may take."""
+        arriving ``buffer`` (by default ``PlanningInput.buffer``) before its start, not before
+        ``not_before``. Impossible, the block keeps the time it may take."""
         place = target.place
         assert place is not None  # noqa: S101 - unknown places are never routed
         buffer = self.data.buffer if buffer is None else buffer
-        max_journey = self.data.max_journey if max_journey is None else max_journey
         deadline = target.start - buffer
         serves = _toward(after, target)
 
@@ -543,7 +535,7 @@ class _Legs:
                 anchor=f"to:{target.ref}" if target.ref else anchor,
             )
 
-        worst = deadline - max_journey
+        worst = deadline - self.data.max_journey
         gap_start = worst if not_before is None else max(not_before, worst, key=utc)
         if not_before is not None and utc(not_before) >= utc(deadline):
             return block(not_before, target.start, TravelStatus.IMPOSSIBLE)
@@ -563,14 +555,11 @@ class _Legs:
         where: Place,
         by: datetime,
         anchor: str,
-        *,
-        max_journey: timedelta | None = None,
     ) -> TravelBlock:
         """From ``last`` to its stop ``where``: the earliest arrival by ``by`` leaving after its
         end. Impossible, the block keeps the time it may take (none: no time left)."""
         origin = last.place
         assert origin is not None  # noqa: S101 - unknown places are never routed
-        max_journey = self.data.max_journey if max_journey is None else max_journey
         start = last.end
         journey = None
         status = TravelStatus.IMPOSSIBLE
@@ -580,7 +569,7 @@ class _Legs:
             if journey is not None:
                 start, end, status = journey.departure, journey.arrival, TravelStatus.ROUTED
             else:
-                end = min(by, last.end + max_journey, key=utc)
+                end = min(by, last.end + self.data.max_journey, key=utc)
         return TravelBlock(
             start,
             end,
@@ -598,18 +587,20 @@ class _Legs:
         self,
         events: Iterable[LocatedEvent],
         *,
-        buffer: timedelta = BUFFER,
+        buffer: timedelta | None = None,
         start_place: Place | None = None,
         end_place: Place | None = None,
         return_by: datetime | None = None,
-        max_journey: timedelta = MAX_JOURNEY,
         avoid: tuple[Interval, ...] = (),
         earliest_departure: datetime | None = None,
         anchor: str = "",
     ) -> TravelPlan:
         """The journeys of one part of the chain (``engine.Legs``): from ``start_place`` through
-        ``events`` to ``end_place``, by ``return_by``; read in the tables, nothing published
+        ``events`` to ``end_place``, by ``return_by``, arriving ``buffer`` (by default
+        ``PlanningInput.buffer``) before each event; read in the tables, nothing published
         before is kept."""
+        buffer = self.data.buffer if buffer is None else buffer
+        max_journey = self.data.max_journey
         plan = TravelPlan()
         ordered = sorted((e for e in events if e.place is not None), key=lambda e: utc(e.start))
         if not ordered:
@@ -629,7 +620,6 @@ class _Legs:
                     not_before,
                     after=after,
                     buffer=buffer,
-                    max_journey=max_journey,
                     anchor=anchor,
                 )
             label = journey_label(origin, target.place, target.start - buffer)
@@ -700,9 +690,7 @@ class _Legs:
         until = return_by or last.end + MAX_TRAVEL
         origin, serves = last.place, _serves(last)
         key = (True, anchor, serves, origin.id, end_place.id)
-        block = self._taken(key) or self.back(
-            last, end_place, until, anchor, max_journey=max_journey
-        )
+        block = self._taken(key) or self.back(last, end_place, until, anchor)
         label = journey_label(last.place, end_place, last.end)
         if self.chosen is not None:
             # With the tolerance: leaving ``last`` that early, arriving no later than the model.

@@ -156,6 +156,11 @@ class ActivityRequest:
         return self.place is not None or self.at_home
 
 
+type ProfileReader = Callable[[AccessRouting, Place, Place, date], TravelProfile | None]
+"""The travel profile of a pair of places and a date in the current context, or None (absent:
+the pair is routed directly). The routing gives the access points and the journey limit."""
+
+
 @dataclass(frozen=True, slots=True)
 class PlanningInput:
     now: datetime
@@ -182,13 +187,8 @@ class PlanningInput:
     """Fresh and accurate phone position: the origin of the next journey when away."""
     trips: TripConditions = field(default_factory=TripConditions)
     """The conditions of the journeys (``slot.trips``), read by the travel tables."""
-    profiles: "ProfileReader | None" = None
-    """The stored travel profiles (``planning.profiles.profile``), read by ``plan`` only."""
-
-
-type ProfileReader = Callable[[AccessRouting, Place, Place, date], TravelProfile | None]
-"""The travel profile of a pair of places and a date in the current context, or None (absent:
-the pair is routed directly). The routing gives the access points and the journey limit."""
+    profiles: ProfileReader | None = None
+    """The stored travel profiles (``planning.profiles.reader``), read by ``plan`` only."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -660,10 +660,8 @@ def route_outings(
         way = functools.partial(
             legs,
             outing,
-            buffer=data.buffer,
             start_place=start_place,
             return_by=return_by,
-            max_journey=data.max_journey,
             avoid=avoid,
             earliest_departure=depart_after,
             anchor=anchor,
@@ -919,12 +917,11 @@ def _move(
             [target],
             buffer=timedelta(0),
             start_place=before,
-            max_journey=data.max_journey,
             earliest_departure=free,
             anchor=anchor,
         )
     leave = LocatedEvent(moment - MINUTE, moment, before, "", title)
-    return legs([leave], end_place=after, max_journey=data.max_journey, anchor=anchor)
+    return legs([leave], end_place=after, anchor=anchor)
 
 
 def _change_anchor(data: PlanningInput, moment: datetime) -> str:
