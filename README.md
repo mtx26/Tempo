@@ -16,7 +16,7 @@ Licence: to be chosen by the owner.
 | Liste `todo.tempo_tasks` | Lecture seule : travail restant (activités d'étude et de tâche ouvertes, lues par `list_activities`). |
 | Capteurs | Prochain événement, prochain départ, état du départ, étude du jour, travail restant, état du plan, points à vérifier, propositions en attente, entraînements à confirmer. |
 | Position | Pousse la position GPS réelle du `device_tracker` configuré (throttling 60 s / 100 m). |
-| Notifications | Chaque notification du backend (alertes et rappels de départ compris) devient une notification persistante. Si un service mobile est configuré, l'intégration attend son retour avant d'acquitter la notification. Une remise en échec est retentée au prochain relevé. Les décisions se prennent dans la conversation. |
+| Notifications | Chaque notification du backend (alertes et rappels de départ compris) devient une notification persistante. Si un service mobile est configuré, l'intégration attend son retour avant d'acquitter la notification. Une remise en échec est retentée au prochain relevé. Les deux portent l'étiquette donnée par le backend (`tag`) : les alertes et rappels d'un même trajet la partagent, la dernière remplace la précédente dans Home Assistant et sur le téléphone. Les décisions se prennent dans la conversation. |
 
 Aucun service métier, bouton, formulaire ou tableau de bord de modification : tout passe par la
 conversation. Seule la configuration technique (URL, jeton, traceur, intervalle, service de

@@ -179,6 +179,7 @@ NOTIFICATIONS: list[dict[str, Any]] = [
         "title": "Cours modifié",
         "message": "Algèbre commence maintenant à 10:00.",
         "created_at": "2026-11-23T06:00:00+01:00",
+        "tag": "notif-1",
         "acknowledged": False,
     }
 ]

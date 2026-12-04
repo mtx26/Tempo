@@ -54,6 +54,51 @@ async def test_departure_state_never_creates_a_second_notification(
     assert set(notifications) == {"tempo_notif-1"}
 
 
+async def test_a_trip_alert_replaces_the_previous_one(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """The alerts and reminders of one trip share the backend's tag: the new one replaces the
+    one shown, as a persistent notification and on the phone, where it is pushed as usual."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+    )
+    trip = "departure:2026-11-23T10:00:00+01:00"
+    alert = {
+        "id": "alert-1",
+        "kind": "departure",
+        "title": "Partez plus tôt pour Analyse",
+        "message": "Début : 10:00 — Départ : 09:10",
+        "created_at": "2026-11-23T08:30:00+01:00",
+        "tag": trip,
+    }
+    mock_backend(aioclient_mock, notifications=[alert])
+    await setup_entry(hass, entry)
+    shown = persistent_notification._async_get_or_create_notifications(hass)
+    tag = f"tempo_{trip}"
+    assert shown[tag]["title"] == "Partez plus tôt pour Analyse"
+
+    reminder = {
+        **alert,
+        "id": "reminder-2",
+        "kind": "departure_reminder",
+        "title": "Départ à 09:10 pour Analyse",
+        "message": "Analyse : début 10:00, départ conseillé 09:10.",
+    }
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, notifications=[reminder])  # the alert acknowledged
+    await poll(hass)
+    assert [key for key in shown if key.startswith("tempo_departure")] == [tag]
+    assert shown[tag]["title"] == "Départ à 09:10 pour Analyse"
+    pushed = [c.data["title"] for c in notify_calls if c.data["data"]["tag"] == tag]
+    assert pushed == ["Partez plus tôt pour Analyse", "Départ à 09:10 pour Analyse"]
+    acks = calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
+    assert [a[2] for a in acks] == [{"id": "reminder-2"}]
+
+
 async def test_proposal_pushed_once_without_actions(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
