@@ -21,12 +21,7 @@ from tempo.db.models import (
     PlanItemRow,
     ProposalRow,
 )
-from tempo.db.store import (
-    notify,
-    open_questions,
-    propose,
-    set_setting,
-)
+from tempo.db.store import set_setting
 from tempo.domain.models import FixedEvent
 from tempo.domain.ops import logged, remaining
 from tempo.planning.service import build_input, mark_missed_blocks, replan
@@ -678,15 +673,6 @@ def test_a_deadline_problem_is_notified_once_closed_when_solved_and_reopened(
     replan(session, FakeRouting(), at(8, 7), TZ, **later)
     (again,) = deadlines()
     assert again.resolved_at is None and again.acknowledged_at is None
-
-
-def test_a_question_waiting_for_a_proposal_survives_replanning(session: Session) -> None:
-    seed(session)
-    details = {"timezone": "Europe/Brussels", "origin": "m", "sessions": []}
-    proposal = propose(session, "coach_plan", "Plan : semaine à préciser", details, "coach_plan:m")
-    notify(session, "question", "Semaine", "Quel lundi ?", f"proposal:{proposal}")
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert f"proposal:{proposal}" in [q.dedupe_key for q in open_questions(session)]
 
 
 def tolerated(session: Session, title: str) -> set[bool]:

@@ -15,7 +15,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -95,11 +95,6 @@ class DecideIn(Strict):
         description="Exact id of one request listed as waiting for the user's decision."
     )
     approve: bool = Field(description="True: the user agrees; False: the user refuses.")
-    week_start: date | None = Field(
-        default=None,
-        description="Coach plan whose week the document left unclear: a day of that week as "
-        "the user gives it (its Monday is used)",
-    )
 
 
 CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
@@ -452,11 +447,6 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
     lock_replan(ctx.session)
     try:
         with ctx.session.begin_nested():
-            if body.week_start is not None:
-                if row.kind != "coach_plan":
-                    raise OpError("week_start ne concerne qu'un plan d'entraînement en attente")
-                monday = body.week_start - timedelta(days=body.week_start.weekday())
-                row.details = {**row.details, "week_start": monday.isoformat()}
             state = decide_proposal(
                 ctx.session,
                 row.id,

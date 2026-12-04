@@ -273,16 +273,15 @@ def resolve_absent(
 ) -> None:
     """Points of ``kinds`` the latest computation no longer raises are resolved: those whose
     key starts with ``prefix`` when given. Otherwise, questions asked in the conversation
-    (``ask:``), waiting for a proposal (``proposal:``) or by a synchronisation (``location:``,
-    the place of a class) are resolved by the conversation, the decision or that
-    synchronisation itself."""
+    (``ask:``) or by a synchronisation (``location:``, the place of a class) are resolved by the
+    conversation or that synchronisation itself."""
     query = select(NotificationRow).where(
         NotificationRow.resolved_at.is_(None), NotificationRow.kind.in_(kinds)
     )
     if prefix:
         query = query.where(NotificationRow.dedupe_key.startswith(prefix, autoescape=True))
     else:
-        for other in ("ask:", "proposal:", "location:"):
+        for other in ("ask:", "location:"):
             query = query.where(~NotificationRow.dedupe_key.startswith(other))
     for row in session.scalars(query):
         if row.dedupe_key not in raised:

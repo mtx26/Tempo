@@ -1010,6 +1010,54 @@ def received_added(engine: Engine, loaded: Snapshot) -> None:
     assert all(a["received"] is None for a in snapshot(engine)["activity"])
 
 
+MAIL_PROPOSALS = ("coach_plan", "training_import")
+
+
+def without_mail_import(loaded: Snapshot) -> Snapshot:
+    """The loaded state without the e-mail import of Tempo: its pending proposals obsolete and
+    the questions waiting for one resolved, at the upgrade (``AnyInstant``); its job and the
+    messages it had read gone."""
+    return {
+        **loaded,
+        "proposal": [
+            {**p, "status": "obsolete", "decided_at": AnyInstant()}
+            if p["kind"] in MAIL_PROPOSALS and p["status"] == "pending"
+            else p
+            for p in loaded["proposal"]
+        ],
+        "notification": [
+            {**n, "resolved_at": AnyInstant()}
+            if n["dedupe_key"].startswith("proposal:") and n["resolved_at"] is None
+            else n
+            for n in loaded["notification"]
+        ],
+        "job_run": [j for j in loaded["job_run"] if j["name"] != "training_mail"],
+        "app_setting": [s for s in loaded["app_setting"] if s["key"] != "training_mail_seen"],
+    }
+
+
+def mail_import_retired(engine: Engine, loaded: Snapshot) -> None:
+    """0031: the pending proposals of the e-mail import are obsolete and the questions waiting
+    for one resolved; its job and the messages it had read are gone (the fixture holds each)."""
+    pending = {
+        p["id"]
+        for p in loaded["proposal"]
+        if p["kind"] in MAIL_PROPOSALS and p["status"] == "pending"
+    }
+    assert {p["kind"] for p in loaded["proposal"] if p["id"] in pending} == set(MAIL_PROPOSALS)
+    migrated = snapshot(engine)
+    statuses = {p["id"]: (p["status"], p["decided_at"]) for p in migrated["proposal"]}
+    assert all(statuses[i][0] == "obsolete" and statuses[i][1] for i in pending)
+    waiting = [n for n in loaded["notification"] if n["dedupe_key"].startswith("proposal:")]
+    assert any(n["resolved_at"] is None for n in waiting)
+    resolved = {n["id"]: n["resolved_at"] for n in migrated["notification"]}
+    assert all(resolved[n["id"]] is not None for n in waiting)
+    assert "training_mail" in {j["name"] for j in loaded["job_run"]}
+    assert "training_mail" not in {j["name"] for j in migrated["job_run"]}
+    assert "training_mail_seen" in {r["key"] for r in loaded["app_setting"]}
+    assert "training_mail_seen" not in {r["key"] for r in migrated["app_setting"]}
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1029,6 +1077,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0028": classes_migrated,
     "0029": travel_fields_migrated,
     "0030": received_added,
+    "0031": mail_import_retired,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1515,7 +1564,12 @@ def classes_reads(engine: Engine, loaded: Snapshot) -> None:
     trip_conditions_reads(engine, with_class_activities(loaded))
 
 
-HEAD_READS: Callable[[Engine, Snapshot], None] = classes_reads
+def mail_import_reads(engine: Engine, loaded: Snapshot) -> None:
+    """From 0031 the pending proposals of the e-mail import are listed as obsolete."""
+    classes_reads(engine, without_mail_import(loaded))
+
+
+HEAD_READS: Callable[[Engine, Snapshot], None] = mail_import_reads
 """Replace the function (or wrap it) when a step changes what the operations return."""
 
 
@@ -1803,7 +1857,14 @@ def back_classes(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return expected
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_classes
+def back_without_mail_import(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0031 gives back: as from 0028, except that the pending proposals
+    of the e-mail import stay obsolete, the questions waiting for one resolved, and its job and
+    the messages it had read gone."""
+    return back_classes(without_mail_import(loaded), head)
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_mail_import
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -2000,7 +2061,7 @@ def test_0014_keys_open_notifications_by_identity_and_keeps_observations(
         assert keys[pace] == f"pace:{digest(pace)}"
         assert keys[homely] == f"issue:{digest(homely)}"
         assert keys[anywhere] == f"issue:{digest(anywhere)}"
-        assert restored["notification"] == loaded["notification"]
+        assert restored["notification"] == without_mail_import(loaded)["notification"]  # 0031
         (trip,) = [
             t
             for v in restored["schedule_version"]

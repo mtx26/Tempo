@@ -278,35 +278,6 @@ def test_the_night_is_strict_and_a_wanted_condition_a_preference(session: Sessio
     assert late["id"] in version.summary["unplaced_activities"]
 
 
-def test_coach_mail_day_is_a_suggestion_within_its_week(session: Session) -> None:
-    from datetime import date, time
-
-    from tempo.ai.apply import apply_result
-    from tempo.ai.text_parser import ParsedActivity, ParseResult
-
-    seed(session)
-    wednesday = date(2026, 12, 9)
-    parsed = ParseResult(
-        activities=[ParsedActivity("training", "Fractionné", wednesday, time(18), 60, None, "")]
-    )
-    applied = apply_result(
-        session, parsed, tz=TZ, today=NOW.date(), source="email", source_ref="m1"
-    )
-    assert applied.created
-    row = session.scalars(select(ActivityRow).where(ActivityRow.source == "email")).one()
-    coach = session.scalars(
-        select(ConditionRow).where(
-            ConditionRow.activity_id == row.id, ConditionRow.source == "coach"
-        )
-    )
-    assert sorted((c.ranges for c in coach), key=lambda r: len(r[0])) == [
-        [{"days": [2]}],
-        [{"days": [2], "start": "18:00", "end": "19:00"}],
-    ]
-    assert row.earliest_start_at == datetime(2026, 12, 7, tzinfo=TZ)  # Monday of that week
-    assert row.latest_end_at == datetime(2026, 12, 14, tzinfo=TZ)
-
-
 def test_an_outdoor_training_avoids_the_dark(session: Session) -> None:
     seed(session)
     created = ok(

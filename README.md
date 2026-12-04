@@ -67,8 +67,8 @@ replacé, aujourd'hui compris ; verrouillez un élément (« Verrouille mon entr
 le garder en place, déverrouillez-le pour le libérer. Donner une heure à une activité
 (« Mets la marche jeudi à 15 h ») la fixe à cette heure : elle est verrouillée et ses
 conditions restent sans effet jusqu'à son déverrouillage. Un conflit avec un élément verrouillé est
-notifié, rien ne bouge. Les propositions du coach et des e-mails sont visibles dans le capteur
-« Approbations en attente ».
+notifié, rien ne bouge. Les propositions du coach (sa nouvelle version d'une séance que vous
+avez protégée) sont visibles dans le capteur « Approbations en attente ».
 
 Tempo relie le dernier lieu connu à l'engagement suivant, y compris le lendemain, tant que
 votre résidence ou votre lieu prévu ne change pas ; après un changement, le trajet suivant
@@ -132,6 +132,12 @@ Le schéma OpenAPI de l'API, chaque opération avec ses champs, est servi derri�
 commun : qu'un service n'écrive que les éléments de sa source est une convention de confiance,
 non vérifiée.
 
+Les e-mails du coach ne sont plus lus par Tempo : le service indépendant **coachbox** (dépôt
+séparé `coachbox`, image `ghcr.io/mtx26/coachbox`) lit la boîte e-mail, fait lire chaque
+e-mail par Gemini et envoie les séances par cette API (source `coach`, identifiant externe
+`<Message-ID>#<n>`). Sa configuration, ses secrets et son exploitation sont dans son README ;
+la pile Swarm de Tempo le fait tourner (ci-dessous).
+
 ## Développement local
 
 Prérequis : Python 3.13 et [`uv`](https://docs.astral.sh/uv/) ; Docker Desktop pour MOTIS et la
@@ -151,14 +157,12 @@ TEMPO_TEST_DATABASE_URL=... uv run pytest -q --cov=tempo
 Variables de test facultatives (sinon les tests concernés sont **ignorés avec leur raison**,
 jamais réussis en silence) : `TEMPO_TEST_MOTIS_URL` (MOTIS Bruxelles),
 `TEMPO_TEST_MOTIS_BE_URL` (MOTIS national), `TEMPO_TEST_HA_REPO=../../tempo-homeassistant`
-(contrat avec le vrai client HA), `TEMPO_TEST_IMAP=127.0.0.1` (serveur IMAP GreenMail),
-`TEMPO_TEST_BMC_KEY` (passerelle Belgian Mobility réelle, 3 requêtes).
+(contrat avec le vrai client HA), `TEMPO_TEST_BMC_KEY` (passerelle Belgian Mobility réelle, 3 requêtes).
 Le test de redémarrage PostgreSQL utilise `TEMPO_TEST_POSTGRES_CONTAINER` avec un conteneur
 Docker jetable nommé `tempo-audit-…`, publié sur un port local fixe. Il redémarre ce conteneur.
 
 Si `dev_postgres.py` expire après un arrêt brutal, PostgreSQL démarre souvent quand même sur le
-port affiché (voir `.pgdata/log`). Serveur IMAP de test :
-`docker run -d --name tempo-greenmail -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled" -p 127.0.0.1:3025:3025 -p 127.0.0.1:3993:3993 greenmail/standalone:2.1.2`.
+port affiché (voir `.pgdata/log`).
 
 Intégration Home Assistant (Linux ou WSL uniquement) : voir le README de `tempo-homeassistant`
 (`uv sync && uv run pytest && uv run mypy && uv run ruff check .`).
@@ -279,12 +283,12 @@ Toute la configuration passe par des secrets Docker (`/run/secrets/<nom>`) ou de
 | `tempo_api_token` (secret) | api | Jeton de service saisi dans Home Assistant : `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
 | `tempo_calendar_token` (secret) | api | Jeton du flux iCalendar en lecture seule `/calendar/<jeton>.ics` (agenda du téléphone) ; distinct de `tempo_api_token`. Sans lui, pas de flux. |
 | `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<rôle>:<mdp>@postgres:5432/tempo`, un seul rôle propriétaire du schéma ; la pile Swarm y monte le secret `tempo_owner_database_url`. |
-| `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (`gemini-3.5-flash-lite` par défaut, remplaçable depuis Home Assistant : réglages de l'intégration), `TEMPO_VERTEX_REGION` (`global` par défaut) | api, worker | LLM facultatif (assistant conversationnel et e-mails du coach) : Gemini sur Google Cloud Vertex AI. Projet Google Cloud (API Vertex AI / Agent Platform activée) et clé JSON d'un compte de service ayant le rôle Vertex AI User ; le modèle doit être accessible au projet. Sans projet ou sans clé : mode déterministe. Chaque appel journalise une ligne `llm usage` (usage, modèle, latence, jetons d'entrée dont servis par le cache implicite, de sortie, de réflexion), jamais le contenu. |
+| `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (`gemini-3.5-flash-lite` par défaut, remplaçable depuis Home Assistant : réglages de l'intégration), `TEMPO_VERTEX_REGION` (`global` par défaut) | api | LLM de l'assistant conversationnel : Gemini sur Google Cloud Vertex AI. Projet Google Cloud (API Vertex AI / Agent Platform activée) et clé JSON d'un compte de service ayant le rôle Vertex AI User ; le modèle doit être accessible au projet. Sans projet ou sans clé, la conversation annonce que Gemini est indisponible. La pile Swarm passe aussi le projet et la clé à coachbox. Chaque appel journalise une ligne `llm usage` (usage, modèle, latence, jetons d'entrée dont servis par le cache implicite, de sortie, de réflexion), jamais le contenu. |
 | `TEMPO_MOTIS_URL` | api, worker | `http://routing:8080`. |
 | `TEMPO_RT_RELAY_URL` | api | URL interne facultative du relais pour les diagnostics, `http://tempo-rt-relay:8090` dans les piles fournies. |
 | `TEMPO_TIMEZONE` | api, worker | `Europe/Brussels` par défaut. |
 | `tempo_ics_url` (secret) | worker | URL iCal de l'université (contient souvent un jeton personnel). |
-| `TEMPO_TRAINING_IMAP_HOST`, `TEMPO_TRAINING_IMAP_USER`, `TEMPO_TRAINING_ALLOWED_SENDER`, `TEMPO_TRAINING_AUTHSERV_ID`, secret `tempo_training_imap_password` | worker | Import du programme du coach : seule l'adresse exacte autorisée est lue, et seulement si le serveur de réception désigné par `TEMPO_TRAINING_AUTHSERV_ID` (premier mot de son en-tête `Authentication-Results`, ex. `mx.google.com`) a validé DMARC ou DKIM pour le domaine de l'expéditeur. Désactivé tant que tout n'est pas défini. |
+| `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, secret `coachbox_imap_password` | coachbox | Service des e-mails du coach (README de coachbox) : version de son image, boîte IMAP lue en lecture seule, adresse exacte du coach, serveur de réception dont seul le verdict DMARC/DKIM est cru (premier mot de son en-tête `Authentication-Results`, ex. `mx.google.com`), mot de passe d'application de la boîte. La pile lui donne aussi `COACHBOX_TEMPO_URL` (`http://api:8000`), `tempo_api_token` monté comme `coachbox_tempo_token`, `TEMPO_VERTEX_PROJECT_ID` et `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials`. |
 | `tempo_bmc_partner_key` (secret, **obligatoire**) | relais / mise à jour des données | Clé Belgian Mobility Standard (data.belgianmobility.io), envoyée uniquement à `api-management-opendata-production.azure-api.net` dans l'en-tête `bmc-partner-key` : horaires statiques et temps réel SNCB, TEC et De Lijn (trajets chaque minute, alertes toutes les 5 min, 43 % du quota de 12 000/jour). Sans clé, le relais refuse de démarrer et la mise à jour s'arrête avec un message explicite ; une clé refusée (401/403) est signalée comme telle. État et pause éventuelle après un 429 : `GET /health` du relais (`paused_until`, `requests_last_24h`, `last_error`). |
 
 Côté Home Assistant (intégration) : URL interne du backend, jeton, `device_tracker` du
@@ -327,15 +331,16 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    fois, clés validées recopiées), puis `sh deploy/push_secrets.sh <hôte ssh>` les crée sur le
    serveur par l'entrée standard de SSH (aucune valeur affichée ; secrets existants gardés) :
    `tempo_owner_db_password`, `tempo_owner_database_url`, `tempo_api_token`,
-   `tempo_calendar_token`, `tempo_ics_url`, `tempo_bmc_partner_key`, `tempo_gcp_credentials`,
-   `tempo_training_imap_password`. Un seul rôle PostgreSQL, `tempo_owner`, propriétaire du
+   `tempo_calendar_token`, `tempo_ics_url`, `tempo_bmc_partner_key`, `tempo_gcp_credentials`
+   et `coachbox_imap_password` (mot de passe de la boîte lue par coachbox ; à mettre d'abord dans
+   `deploy/secrets/` sous ce nom). Un seul rôle PostgreSQL, `tempo_owner`, propriétaire du
    schéma : `migrate`, `api` et `worker` reçoivent `tempo_owner_database_url` sous le nom
    `tempo_database_url`. Ce rôle est superutilisateur dans l'image officielle (choix assumé,
    décision 13 : usage personnel, base jamais publiée).
 5. **Pile** : *Stacks > Add stack*, nom `tempo`, *Web editor* = contenu de `deploy/stack.yml`,
    *Environment variables* (valeurs dans `deploy/.env`, ignoré par git) : `TEMPO_VERSION`
-   (`0.1.0`), `TEMPO_VERTEX_PROJECT_ID`, `TEMPO_TRAINING_IMAP_HOST`, `TEMPO_TRAINING_IMAP_USER`,
-   `TEMPO_TRAINING_ALLOWED_SENDER`, `TEMPO_TRAINING_AUTHSERV_ID` ; facultatif
+   (`0.1.0`), `TEMPO_VERTEX_PROJECT_ID`, `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`,
+   `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID` ; facultatif
    `TEMPO_REGISTRY` (défaut `ghcr.io/mtx26`), `TEMPO_API_PORT` (défaut `18000`). Une valeur manquante bloque
    le déploiement avec son nom. *Deploy the stack*.
 6. **Premier démarrage** : `migrate` crée le schéma ;
@@ -440,6 +445,13 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    place pendant l'activité puis à sa base, là où `remote` la laissait hors de la chaîne), y
    compris dans les gabarits de série et les propositions (arguments et résultats des étapes).
    La descente rétablit `remote` (ni aller ni retour) ; le lieu de départ est perdu.
+   La montée vers 0031 (Tempo ne lit plus les e-mails) rend obsolètes les propositions d'un
+   plan dont la semaine était à préciser et du contenu d'un e-mail interprété encore en attente
+   (historique gardé), résout leurs questions et retire le job `training_mail` et les e-mails
+   déjà lus (`training_mail_seen`) ; les séances déjà importées gardent leur source
+   (`coach_plan`, `email`, `email_llm`) et un changement du coach en attente sur une séance
+   protégée reste à décider. La descente ne rétablit rien (l'ancien worker relirait ses
+   14 jours d'e-mails, sans doublon).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur
@@ -448,8 +460,9 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    Ajouter un compte > Autre > Ajouter un calendrier avec abonnement*). L'URL est le secret :
    la régénérer = nouveau secret et nouvel abonnement.
 10. **Changer de jeton d'API** : un seul jeton est accepté. Créer le nouveau secret, le monter
-   comme `tempo_api_token` dans `api` (*Update the stack*), puis le saisir dans Home Assistant
-   (réauthentification) ; l'ancien cesse aussitôt de fonctionner.
+   comme `tempo_api_token` dans `api` et comme `coachbox_tempo_token` dans `coachbox` (*Update
+   the stack*), puis le saisir dans Home Assistant (réauthentification) ; l'ancien cesse
+   aussitôt de fonctionner.
 11. **Passage d'une pile à deux rôles** (image `tempo-postgres`, rôle applicatif `tempo_app`) :
    faire une sauvegarde, puis *Update the stack* avec le nouveau `deploy/stack.yml` et la
    nouvelle `TEMPO_VERSION`. Rien d'autre n'est requis : le volume `pgdata` est repris tel quel
@@ -463,6 +476,24 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    `docker exec -i <conteneur postgres> psql -U tempo_owner -d tempo -c 'REASSIGN OWNED BY tempo_app TO tempo_owner' -c 'DROP OWNED BY tempo_app' -c 'DROP ROLE tempo_app'`
    (le rôle ne possède aucun objet : seules ses permissions disparaissent). Tant que ce nettoyage
    n'est pas fait, l'ancienne pile reste utilisable pour un retour arrière.
+12. **Passage à coachbox** (Tempo ne lit plus les e-mails du coach) : Tempo d'abord, coachbox
+   ensuite, pour que coachbox ne parle jamais à une API qui ignore les sources (un refus n'est
+   renvoyé qu'au changement suivant de la séance). Faire une sauvegarde, puis *Update the
+   stack* avec l'**ancien** `deploy/stack.yml` et la nouvelle `TEMPO_VERSION` : `migrate` monte
+   en 0031 et le worker ne lit plus la boîte (il ignore les anciennes variables
+   `TEMPO_TRAINING_*` et le secret `tempo_training_imap_password`). Une fois `tempo_api` sain,
+   créer le secret `coachbox_imap_password` (le même mot de passe : renommer
+   `deploy/secrets/tempo_training_imap_password`, puis `make_swarm_secrets.py` et
+   `push_secrets.sh`), puis *Update the stack* avec le nouveau `deploy/stack.yml` et les
+   variables `COACHBOX_*` (les valeurs des anciennes `TEMPO_TRAINING_IMAP_HOST`,
+   `TEMPO_TRAINING_IMAP_USER`, `TEMPO_TRAINING_ALLOWED_SENDER` et `TEMPO_TRAINING_AUTHSERV_ID`),
+   les quatre variables `TEMPO_TRAINING_*` retirées. Le secret `tempo_training_imap_password`
+   ne sert plus (`docker secret rm tempo_training_imap_password`). À sa première passe,
+   coachbox relit les e-mails des 14 derniers jours : les séances encore à venir qu'ils
+   contiennent arrivent sous la source `coach` avec ses propres identifiants, à côté de celles
+   que Tempo avait importées (source `coach_plan`, `email`) : supprimer les doublons dans la
+   conversation (« supprime l'ancienne sortie longue de dimanche »). Les séances importées avant
+   restent dans l'historique ; le coach ne les met plus à jour.
 
 Exploitation :
 - Santé du relais GTFS-RT : `GET /health` rapporte par flux son état, la validation

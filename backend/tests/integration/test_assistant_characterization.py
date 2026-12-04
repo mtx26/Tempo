@@ -49,9 +49,7 @@ from tempo.db.models import (
     ReminderRow,
     WorkLogRow,
 )
-from tempo.sync.training_mail import MailMessage
-from tempo.worker.jobs import conversation_retention_job, retention_job, training_mail_job
-from tests.docx_fixtures import plan_docx
+from tempo.worker.jobs import conversation_retention_job, retention_job
 from tests.integration.conftest import add_class, reset
 from tests.integration.test_assistant import (
     AUTH,
@@ -619,43 +617,6 @@ def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session
     assert reply.text == "Rien de prévu la semaine du 14."
 
 
-def test_the_week_of_a_coach_plan_can_be_given_in_the_conversation(
-    sessions: sessionmaker[Session], database_url: str
-) -> None:
-    now = datetime(2026, 11, 20, 8, tzinfo=UTC)
-    message = MailMessage(
-        "<unclear@coach>",
-        "coach@club.be",
-        "plan",
-        "",
-        (("Plan.docx", plan_docx(week_range="Programme de la semaine")),),
-    )
-
-    class Mail:
-        def fetch(self, since: Any) -> list[MailMessage]:
-            return [message]
-
-    assert training_mail_job(sessions, Mail(), now, TZ, None)["proposals"] == 1
-    with sessions() as s:
-        waiting = s.scalars(select(ProposalRow).where(ProposalRow.kind == "coach_plan")).one()
-        waiting_id = str(waiting.id)
-    models = ScriptedModels(
-        response(
-            tool_use(
-                "decide_proposal",
-                {"proposal_id": waiting_id, "approve": True, "week_start": "2026-11-25"},
-            )
-        ),
-        response(say("Plan importé pour la semaine du 23 novembre.")),
-    )
-    with TestClient(app_with(database_url, models, now)) as api:
-        reply = talk(api, "c'est la semaine du 25 novembre")
-    with sessions() as s:
-        imported = list(s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")))
-    assert reply["operations"][0]["ok"] is True, reply["operations"]
-    assert len(imported) == 3
-
-
 def test_only_the_users_answer_after_the_presentation_decides_a_request(
     sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -673,7 +634,7 @@ def test_only_the_users_answer_after_the_presentation_decides_a_request(
         """Stands for whatever prepares a request during the turn (a re-plan, for instance)."""
         ctx.session.add(
             ProposalRow(
-                id=made, kind="training_import", title="Préparée", dedupe_key="t", created_at=NOW
+                id=made, kind="coach_plan_change", title="Préparée", dedupe_key="t", created_at=NOW
             )
         )
         ctx.session.flush()

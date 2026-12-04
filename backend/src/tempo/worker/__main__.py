@@ -1,7 +1,7 @@
 """Worker process: ``python -m tempo.worker`` (one replica).
 
-Runs without Home Assistant or any LLM. Missing optional configuration (iCal URL, MOTIS URL,
-training mailbox) disables the matching job with a logged reason; nothing is invented.
+Runs without Home Assistant or any LLM. Missing optional configuration (iCal URL, MOTIS URL)
+disables the matching job with a logged reason; nothing is invented.
 """
 
 import logging
@@ -13,19 +13,16 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 from pydantic import SecretStr
-from pydantic_settings import SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from tempo.ai.llm import GeminiInterpreter, Interpreter, build_interpreter, selected_model
-from tempo.config import LlmSettings
 from tempo.const import (
     DEPARTURE_INTERVAL_MINUTES,
     DOCKER_SECRETS_DIR,
     ICS_INTERVAL_MINUTES,
     TICK_SECONDS,
 )
-from tempo.sync.training_mail import ImapSource, MailSource
 from tempo.transport.motis import MotisClient
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, RoutingUnavailableError
 from tempo.worker.jobs import (
@@ -41,7 +38,6 @@ from tempo.worker.jobs import (
     retention_job,
     run_job,
     series_job,
-    training_mail_job,
     travel_profile_job,
     travel_profiles_due,
 )
@@ -51,7 +47,7 @@ HEARTBEAT = Path("/tmp/tempo-worker.alive")  # noqa: S108 - tmpfs of the read-on
 """Touched after every round: the container health check fails when it gets old."""
 
 
-class WorkerSettings(LlmSettings):
+class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="TEMPO_",
         extra="ignore",
@@ -65,16 +61,6 @@ class WorkerSettings(LlmSettings):
     motis_url: str | None = None
     timezone: str = "Europe/Brussels"
     ics_interval_minutes: int = ICS_INTERVAL_MINUTES
-    training_imap_host: str | None = None
-    training_imap_user: str | None = None
-    training_imap_password: SecretStr | None = None
-    """Docker secret ``tempo_training_imap_password`` (prefer an app-specific password)."""
-    training_imap_mailbox: str = "INBOX"
-    training_allowed_sender: str | None = None
-    """The ONLY sender whose e-mails are read (exact address)."""
-    training_authserv_id: str | None = None
-    """authserv-id of the user's receiving mail server (first word of its
-    ``Authentication-Results`` header, e.g. ``mx.google.com``): only its verdict is trusted."""
     departure_interval_minutes: int = DEPARTURE_INTERVAL_MINUTES
 
 
@@ -94,8 +80,6 @@ def tick(
     now: datetime,
     due_ics: bool,
     due_departure: bool,
-    mail: MailSource | None = None,
-    interpreter: Interpreter | None = None,
 ) -> None:
     """One scheduling round; each job records its own outcome in ``job_run``."""
     ics_url = settings.ics_url
@@ -128,12 +112,6 @@ def tick(
         lambda: conversation_retention_job(sessions, now),
         due=lambda: retention_due(sessions, now, tz, "conversation_retention"),
     )
-    if mail is not None and due_ics:
-        run_job(
-            sessions,
-            "training_mail",
-            lambda: training_mail_job(sessions, mail, now, tz, interpreter),
-        )
     if isinstance(routing, MotisClient):
         # Last: building profiles never delays the other jobs; the next re-plan reads them.
         run_job(
@@ -142,32 +120,6 @@ def tick(
             lambda: travel_profile_job(sessions, routing, routing.timetable, now, tz),
             due=lambda: travel_profiles_due(sessions, now),
         )
-
-
-def mail_source(settings: WorkerSettings) -> MailSource | None:
-    required = (
-        settings.training_imap_host,
-        settings.training_imap_user,
-        settings.training_imap_password,
-        settings.training_allowed_sender,
-        settings.training_authserv_id,
-    )
-    if not all(required):
-        logger.warning(
-            "training e-mail import disabled (IMAP host/user/password/sender or "
-            "TEMPO_TRAINING_AUTHSERV_ID, the receiving server that authenticates the coach, "
-            "not set)"
-        )
-        return None
-    assert settings.training_imap_password is not None  # noqa: S101 - narrowed above
-    return ImapSource(
-        settings.training_imap_host or "",
-        settings.training_imap_user or "",
-        settings.training_imap_password.get_secret_value(),
-        settings.training_allowed_sender or "",
-        settings.training_authserv_id or "",
-        mailbox=settings.training_imap_mailbox,
-    )
 
 
 def main() -> None:  # pragma: no cover - process loop, jobs are tested individually
@@ -181,8 +133,6 @@ def main() -> None:  # pragma: no cover - process loop, jobs are tested individu
     routing: RoutingProvider = (
         MotisClient(settings.motis_url) if settings.motis_url else NoRouting()
     )
-    interpreter = build_interpreter(settings)
-    mail = mail_source(settings)
     if settings.ics_url is None:
         logger.warning("TEMPO_ICS_URL not set: university timetable sync disabled")
     stop = threading.Event()
@@ -196,21 +146,7 @@ def main() -> None:  # pragma: no cover - process loop, jobs are tested individu
             due_departure = now - last_departure >= timedelta(
                 minutes=settings.departure_interval_minutes
             )
-            if isinstance(interpreter, GeminiInterpreter):
-                with sessions() as session:  # model chosen in Home Assistant, no restart
-                    interpreter.model = selected_model(session, settings.llm_model)
-            tick(
-                sessions,
-                http,
-                routing,
-                settings,
-                tz,
-                now,
-                due_ics,
-                due_departure,
-                mail,
-                interpreter,
-            )
+            tick(sessions, http, routing, settings, tz, now, due_ics, due_departure)
             last_ics = now if due_ics else last_ics
             last_departure = now if due_departure else last_departure
             HEARTBEAT.touch()

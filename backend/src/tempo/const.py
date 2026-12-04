@@ -173,20 +173,19 @@ LATE_REMINDER = timedelta(minutes=5)
 # --- synchronisation ----------------------------------------------------------------------------
 
 CALENDAR_FUTURE = timedelta(days=60)
-"""How far ahead the calendar is known: iCal reconciled, recurrences materialised, trainings
-imported by e-mail and the calendar feed exported. Not a bound of what the user states."""
+"""How far ahead the calendar is known: iCal reconciled, recurrences materialised and the
+calendar feed exported. Not a bound of what the user states."""
 ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""
 MAX_ICS_BYTES = 10 * 1024 * 1024
-MAIL_LOOKBACK = timedelta(days=14)
 
 # --- worker and retention -----------------------------------------------------------------------
 
 TICK_SECONDS = 30
 """Pace of the worker rounds; also the most one round spends completing travel profiles."""
 ICS_INTERVAL_MINUTES = 30
-"""Pace of the iCal and e-mail synchronisation (``TEMPO_ICS_INTERVAL_MINUTES``)."""
+"""Pace of the iCal synchronisation (``TEMPO_ICS_INTERVAL_MINUTES``)."""
 DEPARTURE_INTERVAL_MINUTES = 2
 """Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
 NIGHTLY_REPLAN = time(3, 0)

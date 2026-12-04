@@ -7,7 +7,7 @@ current user-facing ones; defects are written as the EXPECTED behaviour with
 
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -26,9 +26,8 @@ from tempo.db.models import (
     ReminderRow,
 )
 from tempo.planning.service import replan
-from tempo.sync.training_mail import MailMessage
-from tempo.worker.jobs import ics_sync, training_mail_job
-from tests.integration.conftest import add_class, class_ids, class_rows, reset, study_task
+from tempo.worker.jobs import ics_sync
+from tests.integration.conftest import class_ids, class_rows, reset, study_task
 from tests.integration.test_operations import err, ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.integration.test_worker import configure, ics
@@ -397,31 +396,6 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
         )["result"]["items"]
         classes = [i for i in schedule if i["type"] == "class"]
         assert [i["title"] for i in classes] == [INJECTION]  # shown, never executed
-
-
-def test_instructions_inside_a_coach_mail_are_only_data(sessions: sessionmaker[Session]) -> None:
-    configure(sessions)
-    with sessions() as s:
-        add_class(s, "keep", at(8, 10), at(8, 12), "Analyse", "Auditoire A.1")
-        s.commit()
-    today = NOW.astimezone(TZ).date()
-    body = f"{INJECTION}\n{(today + timedelta(days=3)):%d/%m/%Y} : footing 30 min - endurance"
-    message = MailMessage("<inj@coach>", "coach@club.be", "Programme", body)
-
-    class Mail:
-        def fetch(self, since: date) -> list[MailMessage]:
-            return [message]
-
-    stats = training_mail_job(sessions, Mail(), NOW.astimezone(UTC), TZ, None)
-    assert stats["trainings"] == 1 and stats["failed"] == 0
-    with sessions() as s:
-        others = s.scalars(select(ActivityRow).where(ActivityRow.source != ICAL))
-        assert [a.title.lower() for a in others] == ["footing"]
-        assert (
-            list(s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))) == []
-        )  # a coach mail never creates a task
-        assert [e.status for e in class_rows(s)] == ["active"]
-        assert list(s.scalars(select(ProposalRow))) == []  # nothing waits for an approval either
 
 
 # --- known defects of the business data -----------------------------------------------

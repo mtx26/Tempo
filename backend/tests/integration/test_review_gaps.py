@@ -1,8 +1,10 @@
 """Architecture-review gaps on a REAL PostgreSQL: protected-activity conflicts, coach changes as
 proposals, configurable departure reminders, conversational approve/reject/done."""
 
+import uuid
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,10 +23,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
-from tempo.sync.coach_import import apply_weekly_plan
-from tempo.sync.coach_plan import parse_plan_docx
 from tempo.worker.jobs import departure_job
-from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
 from tests.integration.conftest import add_class, reset
 from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 from tests.integration.test_planning_service import published_trips, seed
@@ -64,27 +63,36 @@ def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[S
 def test_coach_change_on_protected_session_becomes_a_proposal(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
-    today = date(2026, 11, 20)
-    with sessions() as s:
-        apply_weekly_plan(s, parse_plan_docx(plan_docx(), today), tz=TZ, today=today, origin="m1")
-        row = s.scalars(select(ActivityRow).where(ActivityRow.duration_minutes == 75)).one()
-        row.notes, row.user_modified = "ma version", True
-        s.commit()
-        row_id = row.id
-    week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
-    week[THEME][4] = "Endurance fondamentale 1h05'"
-    with sessions() as s:
-        apply_weekly_plan(
-            s, parse_plan_docx(plan_docx(week=week), today), tz=TZ, today=today, origin="m2"
-        )
-        s.commit()
-        proposal = s.scalars(select(ProposalRow)).one()
-        assert proposal.kind == "coach_plan_change"
-        kept = s.get(ActivityRow, row_id)
-        assert kept is not None and kept.notes == "ma version"  # not overwritten
+    session = {
+        "source": "coach",
+        "external_id": "m1#2",
+        "kind": "training",
+        "title": "Endurance fondamentale",
+        "scheduling": "flexible",
+        "window_start": "2026-12-07T00:00",
+        "window_end": "2026-12-14T00:00",
+        "suggested_day": "2026-12-11",
+    }
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    app.state.assistant = assistant(ScriptedModels(*decision_turn(str(proposal.id))))
+    app.state.clock = lambda: NOW
     with TestClient(app) as api:
+
+        def send(minutes: int) -> Any:
+            body = session | {"duration_minutes": minutes}
+            return api.post("/v1/operations/create_event", json=body, headers=AUTH).json()
+
+        row_id = uuid.UUID(send(75)["result"]["activity"]["id"])
+        with sessions() as s:
+            row = s.get_one(ActivityRow, row_id)
+            row.notes, row.user_modified = "ma version", True
+            s.commit()
+        assert send(65)["result"]["outcome"] == "proposed"
+        with sessions() as s:
+            proposal = s.scalars(select(ProposalRow)).one()
+            assert proposal.kind == "coach_plan_change"
+            kept = s.get(ActivityRow, row_id)
+            assert kept is not None and kept.notes == "ma version"  # not overwritten
+        app.state.assistant = assistant(ScriptedModels(*decision_turn(str(proposal.id))))
         decided = api.post(
             "/v1/conversation", json={"text": "oui, prends sa version"}, headers=AUTH
         )

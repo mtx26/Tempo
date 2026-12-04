@@ -16,7 +16,6 @@ dependencies = [
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
     "python-dateutil>=2.9",
-    "python-docx>=1.2.0",
     "recurring-ical-events>=3.8.2",
     "sqlalchemy>=2.0",
     "tzdata>=2026.6",
@@ -155,7 +154,5 @@ forbidden_modules = ["tempo.application", "tempo.assistant"]
 [[tool.importlinter.contracts]]
 name = "La conversation ne dépend pas de Gemini (seul application.gemini le connaît, §3)"
 type = "forbidden"
-# Direct imports: planning reaches tempo.ai for the coach's e-mails, never for the conversation.
 source_modules = ["tempo.application.conversation", "tempo.application.requests"]
 forbidden_modules = ["tempo.application.gemini", "tempo.ai", "google"]
-allow_indirect_imports = true

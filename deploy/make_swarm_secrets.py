@@ -1,5 +1,8 @@
 """Prepare the eight Docker secrets of the Swarm stack in deploy/secrets/swarm/ (git-ignored).
 
+Seven are Tempo's; ``coachbox_imap_password`` is the mailbox password of coachbox (formerly
+``tempo_training_imap_password``: rename the file in deploy/secrets/).
+
 One file per secret, named like the secret: create each in Portainer (Secrets > Add secret,
 paste the file content) or with ``docker secret create <name> <file>``. Generated values
 (database password and URL, API and calendar tokens) are written once and never rotated by
@@ -18,7 +21,7 @@ COPIED = (
     "tempo_ics_url",
     "tempo_bmc_partner_key",
     "tempo_gcp_credentials",
-    "tempo_training_imap_password",
+    "coachbox_imap_password",
 )
 
 

@@ -723,8 +723,8 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 @operation(
     "get_sources_status",
-    "Health and freshness of automatic jobs (iCal sync, re-plan, departure checks, coach "
-    "e-mails), last iCal sync result and latest errors.",
+    "Health and freshness of automatic jobs (iCal sync, re-plan, departure checks), last iCal "
+    "sync result and latest errors.",
     NoInput,
     mutates=False,
 )

@@ -35,7 +35,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from tempo.ai.llm import Interpreter
 from tempo.const import (
     ARRIVED_RADIUS_M,
     CALENDAR_FUTURE,
@@ -46,7 +45,6 @@ from tempo.const import (
     ICS_PAST,
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
-    MAIL_LOOKBACK,
     MAX_ICS_BYTES,
     NEAR_TERM_CHANGE,
     NIGHTLY_REPLAN,
@@ -97,7 +95,6 @@ from tempo.planning import profiles
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
-from tempo.sync.training_mail import MailSource, import_messages
 from tempo.timeutil import utc
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.itinerary import journey_payload, search
@@ -804,25 +801,6 @@ def _departure_message(state: dict[str, Any], tz: ZoneInfo) -> str:
         parts.append(state["reason"])
     parts += state["warnings"]
     return " — ".join(parts) or "Vérifiez votre trajet."
-
-
-# --- training e-mails ---
-
-
-def training_mail_job(
-    sessions: Sessions,
-    source: MailSource,
-    now: datetime,
-    tz: ZoneInfo,
-    interpreter: Interpreter | None,
-) -> dict[str, int]:
-    today = now.astimezone(tz).date()
-    messages = source.fetch(today - MAIL_LOOKBACK)
-    with sessions() as session:
-        lock_replan(session)
-        stats = import_messages(session, messages, tz=tz, today=today, interpreter=interpreter)
-        session.commit()
-        return stats
 
 
 # --- retention ---

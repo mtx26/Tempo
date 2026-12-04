@@ -1,7 +1,8 @@
 # Tempo production stack for Docker Swarm, deployed by the user through Portainer
 # (Stacks > Add stack > Web editor: paste this file). Self-contained: images from GHCR, no file
 # from the repository. Environment variables, secrets and networks: README.md "Déploiement
-# Swarm (Portainer)". Local check:
+# Swarm (Portainer)". It also runs coachbox, an independent service (its own repository) that
+# reads the coach's e-mails and writes the sessions through the API. Local check:
 #   set -a; . deploy/.env; set +a; docker stack config -c deploy/stack.yml
 #
 # Network model (Home Assistant is the only UI):
@@ -9,8 +10,8 @@
 #            Assistant running with host networking; bearer token required
 #   backend  internal: api, worker, migrate, postgres, backup
 #   routing  internal: api, worker, rt-relay, routing (MOTIS)
-#   egress   outbound Internet: api (LLM), worker (iCal, IMAP, LLM), rt-relay (Belgian Mobility
-#            gateway), routing-update (GTFS and OSM downloads)
+#   egress   outbound Internet: api (LLM), worker (iCal), rt-relay (Belgian Mobility gateway),
+#            routing-update (GTFS and OSM downloads), coachbox (IMAP, LLM; reaches api there)
 
 x-hardening: &hardening
   cap_drop: [ALL]
@@ -85,7 +86,7 @@ services:
     # Home Assistant (host network) calls http://<server IP>:${TEMPO_API_PORT:-18000}.
     ports:
       - {target: 8000, published: "${TEMPO_API_PORT:-18000}", protocol: tcp, mode: host}
-    # egress: only needed for the LLM (Vertex AI).
+    # egress: for the LLM (Vertex AI); coachbox reaches the API there (http://api:8000).
     networks: [backend, routing, egress]
     deploy:
       replicas: 1
@@ -99,17 +100,9 @@ services:
     command: ["python", "-m", "tempo.worker"]
     environment:
       TEMPO_MOTIS_URL: http://routing:8080
-      TEMPO_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
-      # Coach e-mails (read-only, one sender, DMARC/DKIM verified by TEMPO_TRAINING_AUTHSERV_ID).
-      TEMPO_TRAINING_IMAP_HOST: ${TEMPO_TRAINING_IMAP_HOST:?set TEMPO_TRAINING_IMAP_HOST}
-      TEMPO_TRAINING_IMAP_USER: ${TEMPO_TRAINING_IMAP_USER:?set TEMPO_TRAINING_IMAP_USER}
-      TEMPO_TRAINING_ALLOWED_SENDER: ${TEMPO_TRAINING_ALLOWED_SENDER:?set TEMPO_TRAINING_ALLOWED_SENDER}
-      TEMPO_TRAINING_AUTHSERV_ID: ${TEMPO_TRAINING_AUTHSERV_ID:?set TEMPO_TRAINING_AUTHSERV_ID}
     secrets:
       - {source: tempo_owner_database_url, target: tempo_database_url}
       - tempo_ics_url
-      - tempo_gcp_credentials
-      - tempo_training_imap_password
     # Alive = one scheduling round finished in the last 5 minutes (a round includes a re-plan).
     healthcheck:
       test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/tempo-worker.alive') > 300)"]
@@ -121,6 +114,28 @@ services:
       replicas: 1  # jobs are not designed for concurrent workers
       resources: {limits: {memory: 2G}}
       update_config: {order: stop-first, failure_action: rollback}
+
+  coachbox:
+    <<: *hardening
+    # Independent service (repository coachbox): reads the coach's e-mails (read-only, one
+    # sender, DMARC/DKIM verified by COACHBOX_AUTHSERV_ID), Gemini reads them, the sessions go
+    # to the API with the API token (source coach). Its state: the volume /state.
+    image: ghcr.io/mtx26/coachbox:${COACHBOX_VERSION:?set COACHBOX_VERSION}
+    environment:
+      COACHBOX_IMAP_HOST: ${COACHBOX_IMAP_HOST:?set COACHBOX_IMAP_HOST}
+      COACHBOX_IMAP_USER: ${COACHBOX_IMAP_USER:?set COACHBOX_IMAP_USER}
+      COACHBOX_SENDER: ${COACHBOX_SENDER:?set COACHBOX_SENDER}
+      COACHBOX_AUTHSERV_ID: ${COACHBOX_AUTHSERV_ID:?set COACHBOX_AUTHSERV_ID}
+      COACHBOX_TEMPO_URL: http://api:8000
+      COACHBOX_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
+    secrets:
+      - coachbox_imap_password
+      - {source: tempo_api_token, target: coachbox_tempo_token}
+      - {source: tempo_gcp_credentials, target: coachbox_gcp_credentials}
+    volumes: [coachbox-state:/state, {type: tmpfs, target: /tmp}]
+    networks: [egress]
+    deploy:
+      replicas: 1
 
   rt-relay:
     <<: *hardening
@@ -228,7 +243,7 @@ secrets:
   tempo_ics_url: {external: true}
   tempo_bmc_partner_key: {external: true}
   tempo_gcp_credentials: {external: true}
-  tempo_training_imap_password: {external: true}
+  coachbox_imap_password: {external: true}
 
 volumes:
   pgdata: {}
@@ -236,6 +251,7 @@ volumes:
   backups: {}
   routing-data: {}
   routing-input: {}
+  coachbox-state: {}
 
 networks:
   backend: {driver: overlay, internal: true}

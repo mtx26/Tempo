@@ -17,10 +17,10 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   occurrences last their period (``per``);
 - conditions written for an activity by a source (the coach's day and order, the daylight of
   an outdoor training) replace only that source's conditions of the activity;
-- an element of the coach's imports or of a service of the API (``source`` + ``source_ref``)
-  is written by ``upsert_from_source`` only: created, updated in place, never overwritten once
-  the user protected it (a proposal when its source changed it); the classes of the iCal
-  synchronisation are written by it alone (``sync.ics_repository``).
+- an element of a service of the API (``source`` + ``source_ref``, e.g. the coach's sessions
+  sent by coachbox) is written by ``upsert_from_source`` only: created, updated in place,
+  never overwritten once the user protected it (a proposal when its source changed it); the
+  classes of the iCal synchronisation are written by it alone (``sync.ics_repository``).
 """
 
 import uuid
@@ -590,11 +590,7 @@ def upsert_from_source(
         session.add(row)
         outcome = "created"
     elif protected(row):
-        changed = (
-            version != row.received
-            if row.received is not None  # received before 0030: compared with its columns
-            else any(getattr(row, key) != value for key, value in values.items() if key != "status")
-        )
+        changed = version != row.received
         row.received = version
         if changed:
             title = f"{who} a modifié « {values['title']} »"
