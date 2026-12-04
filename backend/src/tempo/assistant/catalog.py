@@ -1855,7 +1855,6 @@ class PlaceIn(Strict):
     access_minutes: int | None = Field(
         default=None,
         ge=1,
-        le=240,
         description="Duration to reach the access place, as stated by the user (never guessed)",
     )
 
@@ -2492,7 +2491,7 @@ def clear_planned_location(ctx: OpContext, body: ClearLocationIn) -> dict[str, A
 class TemporaryAccessIn(Strict):
     place_id: str = Field(description="Place left from / reached (e.g. a residence)")
     access_place_id: str = Field(description="Known place where transport is reached instead")
-    access_minutes: int = Field(ge=1, le=240, description="As stated by the user, never guessed")
+    access_minutes: int = Field(ge=1, description="As stated by the user, never guessed")
     start: datetime
     end: datetime
 
@@ -2990,7 +2989,7 @@ class JourneyIn(Strict):
         "reached instead of the default access point of access_side",
     )
     access_minutes: int | None = Field(
-        default=None, ge=1, le=240, description="Duration to reach it, as stated (never guessed)"
+        default=None, ge=1, description="Duration to reach it, as stated (never guessed)"
     )
     access_side: Literal["origin", "destination"] = "origin"
 

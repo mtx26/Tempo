@@ -1058,6 +1058,18 @@ def mail_import_retired(engine: Engine, loaded: Snapshot) -> None:
     assert "training_mail_seen" not in {r["key"] for r in migrated["app_setting"]}
 
 
+def access_minutes_unbounded(engine: Engine, loaded: Snapshot) -> None:
+    """0032: an access duration has no upper bound any more (accepted above 240 min, in a
+    transaction rolled back)."""
+    with engine.connect() as conn:
+        for table in ("place", "temporary_access"):
+            changed = conn.execute(
+                text(f"UPDATE {table} SET access_minutes = 300 WHERE access_minutes IS NOT NULL")  # noqa: S608 - constant
+            )
+            assert changed.rowcount, table
+        conn.rollback()
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1078,6 +1090,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0029": travel_fields_migrated,
     "0030": received_added,
     "0031": mail_import_retired,
+    "0032": access_minutes_unbounded,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -3456,5 +3469,24 @@ def test_0029_a_remote_activity_goes_there_and_back_by_own_means_and_back(
         assert not {"travel_to", "travel_back", "depart_place_id"} & rows[remote].keys()
         assert down["recurrence_series"][0]["template"] == template
         assert down["proposal"][0]["details"] == {"plan_changes": [step]}
+    finally:
+        engine.dispose()
+
+
+def test_0032_the_downgrade_brings_a_longer_access_back_to_240_min(scratch_url: str) -> None:
+    config = alembic_config(scratch_url)
+    command.upgrade(config, BASE_REVISION)
+    engine = create_engine(scratch_url)
+    try:
+        load_fixture(engine)
+        command.upgrade(config, "0032")
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE place SET access_minutes = 300 WHERE id = 'res_sud'"))
+            conn.execute(text("UPDATE temporary_access SET access_minutes = 241"))
+        command.downgrade(config, "0031")
+        with engine.connect() as conn:
+            place = conn.scalar(text("SELECT access_minutes FROM place WHERE id = 'res_sud'"))
+            temporary = set(conn.scalars(text("SELECT access_minutes FROM temporary_access")))
+        assert (place, temporary) == (240, {240})
     finally:
         engine.dispose()

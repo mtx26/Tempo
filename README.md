@@ -451,7 +451,9 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    déjà lus (`training_mail_seen`) ; les séances déjà importées gardent leur source
    (`coach_plan`, `email`, `email_llm`) et un changement du coach en attente sur une séance
    protégée reste à décider. La descente ne rétablit rien (l'ancien worker relirait ses
-   14 jours d'e-mails, sans doublon).
+   14 jours d'e-mails, sans doublon). La montée vers 0032 retire la borne haute de 240 min
+   d'une durée d'accès (aucune donnée ne change) ; la descente ramène à 240 min une durée
+   plus longue.
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur

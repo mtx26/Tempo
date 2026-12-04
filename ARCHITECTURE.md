@@ -254,9 +254,12 @@ Contrat (implémenté) :
   horizon au plus `CALENDAR_FUTURE` (le calendrier n'est connu que jusque-là), trajet maximal
   et fenêtre de recherche sous la fenêtre de MOTIS (`motis.MAX_SEARCH_WINDOW`), séances d'une
   minute à une journée (une séance ne passe pas minuit), marches avant, après et à la place
-  du transport aux limites de MOTIS (60, 60 et 360 min), durée d'accès comme sa colonne (1 à
-  240 min), RRULE comme sa colonne ; marge, tolérance, rappels de départ, décalage d'un
-  rappel, alternatives, correspondances et options de correspondance n'ont pas de borne
+  du transport aux plafonds de MOTIS (60, 60 et 360 min : `street_routing_max_prepost_transit_seconds`
+  et `street_routing_max_direct_seconds` de sa configuration, valeurs par défaut de v2.11.4
+  que Tempo garde ; MOTIS les applique en silence, `std::min` de `routing.cc` : refuser une
+  marche plus longue vaut mieux que la raccourcir sans le dire), RRULE comme sa colonne ;
+  durée d'accès (positive, migration 0032), marge, tolérance, rappels de départ, décalage
+  d'un rappel, alternatives, correspondances et options de correspondance n'ont pas de borne
   haute.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
   le planning, demande une replanification (nouvelle révision dans `replan_state`) ; l'assistant appelle
@@ -1198,15 +1201,14 @@ production) :
   résidences, des lieux du dernier jour antérieur qui en utilisait (un week-end sans
   engagement) : le premier trajet du jour part du dernier lieu atteint, aucun retour n'étant
   inventé.
-- **Lecture** (`reader`, `TravelProfile.trips`, `TravelProfile.reserve`) : `build_input` lit en
+- **Lecture** (`reader`, `TravelProfile.trips`) : `build_input` lit en
   une requête les profils des dates de l'horizon (et de la veille), en texte, et n'en décode
   un qu'à sa première lecture par le planificateur. La même acceptation
   et le même classement que `find_trips` (`Answer.acceptable`) : bornes de la requête, trajet
   direct placé dans ces bornes, critères, conditions de trajet strictes filtrées, moindre
   poids des souples manquées, puis l'objectif. Les conditions de trajet sont évaluées à la
-  lecture : en changer ne demande aucune requête. `reserve(T)` donne le trajet que le routage prend pour
-  arriver avant T, départ au plus tard dans la fenêtre du trajet maximal. Une lecture se fait
-  dans la journée du profil. Une absence de profil n'est jamais une erreur : le trajet est
+  lecture : en changer ne demande aucune requête. Une lecture se fait dans la journée du
+  profil. Une absence de profil n'est jamais une erreur : le trajet est
   routé en direct.
 - **Clé et invalidation.** La clé comprend la version du graphe servi (`feed_version`), les deux
   lieux (clés étrangères supprimées en cascade), la date et `context_hash`. Ce dernier condense
@@ -2407,7 +2409,12 @@ autorisation de déploiement Swarm.
   | Horizon | Profils (requêtes) | Construction (tours, sans pause) | Avec les pauses du worker | Requête p50 / p95 / max | Stockage (format initial) |
   |---|---:|---:|---:|---:|---:|
   | 14 jours (défaut) | 76 | 326 s en 10 tours | ≈ 10 min | 3,5 / 8,7 / 10,0 s | 24,2 Mio (312 Kio par profil, 269 itinéraires) |
-  | 42 jours (maximum) | 212 | 779 s en 24 tours | ≈ 25 min | 2,6 / 9,8 / 24,9 s | 44,4 Mio (206 Kio par profil, 164 itinéraires) |
+  | 42 jours (maximum d'alors) | 212 | 779 s en 24 tours | ≈ 25 min | 2,6 / 9,8 / 24,9 s | 44,4 Mio (206 Kio par profil, 164 itinéraires) |
+
+  L'horizon va désormais jusqu'à 60 jours (`CALENDAR_FUTURE`, étape G). À 60 jours, la
+  construction n'est pas mesurée : estimation par extrapolation linéaire des deux mesures,
+  non vérifiée, environ 300 profils, 18 min de construction sans pause et 35 min avec les
+  pauses du worker.
 
   Un tour a duré de 30 à 42 s : le budget d'un tour, plus la dernière recherche commencée.
   Après le 21/12, sans STIB, un profil compte moins d'itinéraires. `/metrics` répond en 69 à
@@ -5122,25 +5129,32 @@ côté pour elle.
     laissait passer 350 caractères qu'un rappel, colonne de 300, refusait en base) ; le test
     qui exigeait le refus d'une tolérance de 45 min exige son acceptation (et le refus d'une
     valeur négative).
-- **Complexité**, sans changement de comportement : le modèle CP-SAT et ses indications sont
-  identiques avant et après (empreinte du texte du modèle, indications comprises, sur les 78
-  modèles des tests du planificateur et 80 tirages du fuzz de chaîne). Fonctions traitées
-  (complexité cyclomatique, radon) :
-  - `solver._Builder._warm_study` 45 → 25, plus `_published_hints` 16 : la fenêtre de la
-    demande (début, échéance) est appliquée une fois à son temps libre dans `_add_demand`
-    (14 → 12), quatre conditions du démarrage glouton en moins ; `Counter` pour les jours
-    d'une demande ; `_families` partagé avec `_add_stability` (12 → 11) ;
-  - `_travel_hints` 34 → 18 (l'essai d'une insertion, `fit`, remplace la double boucle et
-    ses drapeaux) ; `_way` 36 → 31 (le trajet constant d'un intervalle fixe, `_fixed_way`) ;
-    `_candidates` 14 → 12 (cache sans second appel retiré) ; `solve` 30 → 27 et `build`
-    13 → 12 (branches sans réseau) ;
-  - `service.build_input` 48 → 27 (activité flexible : `_flexible`, 23 ; une seule
-    construction d'engagement : `_commitment`) ; `replan` 36 → 30 (`_news`,
-    `_notify_deadlines`).
+- **Complexité**, sans changement du modèle : les contraintes et l'objectif CP-SAT sont
+  identiques avant et après (empreinte du texte du modèle sur les 78 modèles des tests du
+  planificateur et 80 tirages du fuzz de chaîne), les indications de départ aussi sur ces
+  cas. Hors de ces cas, la revue a trouvé une différence : une condition préférée hors de la
+  fenêtre de la demande ne donnait aucune indication à ses séances avant G ; depuis que la
+  fenêtre est appliquée au temps libre, le démarrage glouton les place dans la fenêtre, hors
+  de la condition (même solution dans la sonde de la revue). Fonctions traitées (complexité
+  cyclomatique, radon ; somme réelle : fonctions internes et fonctions extraites comprises) :
+  - `solver._Builder._warm_study` 45 → 25, plus `_published_hints` 16 et `_families` 2
+    (somme 43) : la fenêtre de la demande (début, échéance) est appliquée une fois à son temps
+    libre dans `_add_demand` (14 → 12), quatre conditions du démarrage glouton en moins ;
+    `Counter` pour les jours d'une demande ; `_families` partagé avec `_add_stability`
+    (12 → 11) ;
+  - `_travel_hints` 34 → 18, mais 36 → 37 en somme réelle (fonctions internes `spans` 2 et
+    `fit` 17) ; `_way` 36 → 31, plus `_fixed_way` 3 (somme 34) ; `_candidates` 14 → 12 (cache
+    sans second appel retiré) ; `solve` 30 → 27 et `build` 13 → 12 (branches sans réseau) ;
+  - `service.build_input` 48 → 27, mais 52 en somme réelle (`_flexible` 23, `_commitment`
+    2) ; `replan` 36 → 30, mais 38 en somme réelle (`_news` 5, `_notify_deadlines` 3).
 
-  Mesures `metrics` (`avant-G` à 6b14378, `apres-G` à 337167f, arbres propres) : fonctions
-  au-dessus de 10 : 137 → 139 (122 après 6e) : les découpages laissent deux fonctions de plus
-  au-dessus du seuil ; complexité maximale 48 → 43 ; complexité cognitive totale
+  Les découpages de `build_input`, `replan` et `_travel_hints` déplaçaient la complexité sans
+  la réduire : annulés à l'étape G2 (ci-dessous). Mesures `metrics` (`avant-G` à 6b14378,
+  `apres-G` à 337167f, arbres propres) : fonctions au-dessus de 10 : 137 → 139 (122 après
+  6e) : les découpages laissent deux fonctions de plus au-dessus du seuil ; complexité
+  maximale 48 → 43, mais 43 est une migration (`0027_one_activity.downgrade`) : dans le code
+  applicatif, fonctions internes comprises, 48 (`build_input`) → 47
+  (`engine.route_outings`, 22 + 25 de fonctions internes, inchangée) ; complexité cognitive totale
   4 384 → 4 306 (`solver.py` 402 → 341, `service.py` 154 → 144) ; SLOC 20 256 → 20 211 ;
   code mort signalé 24 → 22 ; contrats d'import 6/6. Le reste des fonctions au-dessus de 10
   (catalogue, transport, migrations, chaîne gelée) n'est pas traité.
@@ -5157,8 +5171,8 @@ côté pour elle.
 - Décisions prises seul : `LEAVE_NOW_WINDOW` sert aussi au résumé (même valeur, même sens :
   un départ à moins de 5 min de maintenant est le départ courant) ; horizon au plus
   `CALENDAR_FUTURE` (60 jours, au lieu de 42) ; séances d'une minute à une journée (au lieu
-  de 15 à 240 min) ; limites de marche de la recherche gardées (60, 60, 360 min : limites
-  par défaut de MOTIS, supposées, non vérifiées sur sa configuration).
+  de 15 à 240 min) ; limites de marche de la recherche gardées (60, 60, 360 min : plafonds
+  par défaut de la configuration de MOTIS v2.11.4, vérifiés à la revue, voir §4).
 
 ### Refonte U, étape M2 : e-mails du coach hors de Tempo (04/12/2026)
 
@@ -5255,6 +5269,69 @@ l'étape H. Tempo n'est qu'un de ses destinataires.
 - §3 : `/v1/llm` n'est plus lu par le worker (il ne lit plus le modèle choisi).
 - Décision prise seul : limite mémoire de coachbox à 512 Mio, comme les autres petits
   services de la pile (`rt-relay`, `backup`) ; non mesurée (aucun déploiement).
+
+### Refonte U, étape G2 : retouches de la revue de G (04/12/2026)
+
+Revue de G acceptée avec réserves. Règle appliquée : un découpage n'est gardé que s'il réduit
+la somme réelle (fonction, fonctions internes et fonctions extraites, radon).
+- **Découpages annulés**, simplifications réelles gardées :
+  - `service.build_input` : `_flexible` réintégré (somme 52 → 48 : `build_input` 46,
+    `_commitment` 2, une seule construction d'un engagement) ; `journeys` calculé une fois,
+    l'assertion inutile sur la durée retirée (la requête la sélectionne et rien ne la lit) ;
+  - `replan` : `_news` et `_notify_deadlines` réintégrés (38 → 36) ;
+  - `_travel_hints` : `fit` réintégré dans une seule boucle (`itertools.product` des débuts
+    et des écarts libres, `else` quand aucun ne convient) au lieu de la double boucle et de
+    ses drapeaux (36 avant G, 37 après G, 32 maintenant, `spans` compris) ;
+  - gardés : `_warm_study` (45 → 43 en somme réelle), `_way` et `_fixed_way` (36 → 34).
+- **Vraies réductions**, sans changement de comportement (somme réelle avant → après) :
+  - `rt_relay.FeedRelay._feed_status` 24 → 19 : l'âge d'une copie servie n'est plus
+    retesté (jamais absent), ses compteurs lus par `getattr(summary, nom, None)` ;
+  - `catalog._apply_time_changes` 32 → 26 : fenêtre donnée calculée une fois, changement de
+    mode et heure demandée exclusifs (`elif`), comparaisons chaînées ;
+  - `catalog.search_journey` 23 → 19, `_search` 24 → 19, `_endpoint` 21 → 21 : une extrémité
+    se résout en un seul passage (`planned` devient `gps` ou un lieu connu, une adresse un
+    lieu connu ou un point, sans appel récursif) et ce qui l'empêche est levé avec son statut
+    (`_UnresolvedError`) au lieu d'un texte reclassé par son préfixe ; la vérification
+    « au moins une borne » de `_search`, déjà faite par ses deux appelants, est retirée ;
+  - `motis.MotisClient.plan` 21 → 17 : points d'accès par dictionnaire filtré, une seule
+    expression pour la fenêtre native ou entière, limite du trajet direct en une comparaison ;
+  - `departure.check_departure` 20 → 16 : la recherche à l'heure n'a lieu que si la marge
+    laisse du temps, puis le refus et l'absence de trajet sont distingués une fois.
+  Le reste des fonctions au-dessus de 10 du catalogue et du transport n'est pas touché : leur
+  complexité vient de chaînes de priorité, de validations distinctes ou d'opérateurs
+  booléens, ou elles servent la chaîne de trajets en reprise. Somme réelle des six fichiers
+  touchés 1 636 → 1 597 (`catalog.py` 685 → 670, `solver.py` 469 → 464, `service.py`
+  228 → 222, `rt_relay.py` 123 → 118, `motis.py` 111 → 107, `departure.py` 20 → 16) ;
+  fonctions au-dessus de 10 hors migrations, fonctions internes comprises, 122 → 121.
+- Vérification : sonde différentielle de l'ancien code contre le nouveau (3 840 états d'un
+  flux, 13 836 requêtes MOTIS avec leurs paramètres et leur corps, 3 528 contrôles de départ
+  couvrant tous les statuts : identiques) ; empreinte du texte des modèles CP-SAT,
+  indications comprises et identifiants aléatoires renommés, sur les tests du solveur, du
+  planificateur et de la planification (214 tests, 1 125 modèles) : le premier modèle de
+  chaque test est identique ; 12 tests diffèrent sur un modèle suivant, qui dépend de la
+  solution précédente, comme entre deux passages de la référence (variance du solveur).
+- **Seul écart de comportement** (décision prise seul) : une recherche dont l'origine ne se
+  résout pas (position absente, lieu prévu inconnu, lieu inconnu) et dont la destination est
+  une activité inexistante répond désormais `origin_unknown` au lieu de l'erreur de la
+  destination ; corrigée l'origine, l'erreur de la destination suit. Toute autre combinaison
+  est inchangée.
+- **Durée d'accès sans borne haute** (décision 11, revue de G) : migration 0032, les
+  contraintes `access_minutes BETWEEN 1 AND 240` de `place` et `temporary_access` deviennent
+  `access_minutes > 0` ; la descente ramène à 240 min une durée plus longue (décision prise
+  seul : l'ancienne contrainte ne l'accepterait pas). Les entrées `upsert_place`,
+  `set_temporary_access` et `search_journey` perdent leur borne de 240 (gardent `ge=1`) :
+  `test_input_bounds` (300 min accepté, 0 refusé), `test_migration_data` (contrôle de 0032 et
+  descente).
+- **Bornes de marche de la recherche** (60, 60, 360 min) gardées : ce sont les plafonds de
+  la configuration de MOTIS, qui les applique en silence (§4).
+- Documentation : README (montée et descente de 0032), §4, §7 (`TravelProfile.reserve`
+  retiré), horizon de 60 jours (temps de construction estimé, non mesuré), §12 « étape G »
+  (sommes réelles, maximum = migration, indications de départ) ; commentaires de `SettingsChangeIn` (la limite de MOTIS porte sur
+  `searchWindow`, pas sur l'horizon ; `maxTravelTime` n'a pas de limite chez MOTIS) et de
+  `JourneyIn`.
+- Contrôles : Ruff, mypy, contrats d'import 6/6, pytest sur PostgreSQL 16 avec le contrat
+  Home Assistant : 1 058 réussis, 25 ignorés (après M2 : 1 057 et 25 ; en plus : la descente
+  de 0032).
 
 ## 13. Décisions techniques conservées
 

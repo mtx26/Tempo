@@ -201,10 +201,7 @@ class PlaceRow(Base):
         CheckConstraint(
             "(access_place_id IS NULL) = (access_minutes IS NULL)", name="access_complete"
         ),
-        CheckConstraint(
-            "access_minutes IS NULL OR access_minutes BETWEEN 1 AND 240",
-            name="access_minutes_range",
-        ),
+        CheckConstraint("access_minutes > 0", name="access_minutes_positive"),
         CheckConstraint("access_place_id IS NULL OR access_place_id <> id", name="access_other"),
     )
     id: Mapped[str] = mapped_column(String(50), primary_key=True)
@@ -249,7 +246,7 @@ class TemporaryAccessRow(Base):
     __tablename__ = "temporary_access"
     __table_args__ = (
         CheckConstraint("end_at > start_at", name="positive_duration"),
-        CheckConstraint("access_minutes BETWEEN 1 AND 240", name="access_minutes_range"),
+        CheckConstraint("access_minutes > 0", name="access_minutes_positive"),
         CheckConstraint("access_place_id <> place_id", name="access_other"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
