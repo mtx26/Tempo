@@ -316,7 +316,9 @@ Contrat (implémenté) :
   lieux. Inconnu, l'opération répond par une erreur écrite pour l'utilisateur (« lieu
   inconnu : « X ». Où est-ce ? … ») ; la consigne de Lia donne la suite : demander où c'est,
   chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le lieu
-  (`upsert_place`) avec ce texte en alias, puis recommencer.
+  (`upsert_place`) avec ce texte en alias, puis recommencer. Les bâtiments de l'UMONS sont
+  déjà des lieux connus, leur code en alias (« NiDeVinci », « Wa »…), chargés par la migration
+  0033 (§6) ; ils se modifient ou se suppriment en conversation comme tout lieu.
 - Un service (jeton d'API) écrit ses éléments par `create_event` avec `source` (son nom, pas
   `ical`) et `external_id` (son identifiant stable) : même paire ⇒ mise à jour sur place
   (`outcome` : `created`, `updated`, `unchanged`, `proposed`), jamais de doublon ;
@@ -673,7 +675,13 @@ flowchart TD
   SUMMARY (300 caractères au plus), lieu = LOCATION traduit par les alias avant l'écriture
   (`place_id` ; aucun texte n'est gardé) ; chaque salle n'y compte que par son bâtiment, la
   partie avant son premier point (« NiDeVinci.Vaughan, NiDeVinci.Russel » → « NiDeVinci »,
-  `ics_repository.buildings`), les alias des cours étant des codes de bâtiment. Une LOCATION qu'aucun alias ne traduit laisse le cours
+  `ics_repository.buildings`), les alias des cours étant des codes de bâtiment. Les
+  26 bâtiments de l'UMONS sont des lieux dès la migration 0033 (données dans la migration,
+  rien dans le code : un lieu par bâtiment, ses codes en alias, sans doublon avec un lieu qui
+  nommait déjà le bâtiment ; les alias de salle, avec un point, supprimés ; §12, « Lot du
+  04/12, point 3 ») : un cours dans l'un d'eux trouve son lieu sans question ;
+  « Cha.BioPark.* » est « Cha », le campus de Charleroi (le Biopark de Gosselies, à ~6,5 km,
+  n'a pas de code propre). Une LOCATION qu'aucun alias ne traduit laisse le cours
   sans lieu (temps bloqué, pas de trajet) et la synchronisation demande où il a lieu, une fois
   par texte (le premier cours qui le porte, échéance à son début, clé
   `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
@@ -1840,7 +1848,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé ; non déployé.** |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
-| B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
+| B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par la migration 0033, sans doublon (`test_migration_data.py`). |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
@@ -4817,7 +4825,8 @@ lieux iCal sont coupés.
 - Décisions de l'utilisateur (04/12, après deux versions intermédiaires) : pas de vérification
   des alias, pas de migration des alias existants. Un alias de salle complet déjà enregistré
   (« auditoire a.1 ») ne traduit donc plus les cours : la question est posée de nouveau pour
-  le bâtiment.
+  le bâtiment. (Remplacé ensuite pour les alias : la migration 0033 supprime les alias de
+  salle et donne le code de bâtiment de l'UMONS à leur lieu ; « Lot du 04/12, point 3 ».)
 - Tests : `test_class_characterization` (une salle, deux salles d'un bâtiment, deux bâtiments
   ⇒ question, texte non coupé en conversation) ; alias des jeux d'essai passés au code de
   bâtiment (« auditoire a », textes de conversation « Auditoire A ») ; `test_decisions`,
@@ -5542,6 +5551,70 @@ normalement, avec le son. »
   tests du départ, des rappels et du contrat (`test_worker`, `test_review_gaps`,
   `test_ha_contract`, `test_travel_fields` : 19 réussis) ; intégration : Ruff, mypy strict,
   pytest (71 réussis). La suite complète attend la fin du banc de la reprise de la chaîne.
+
+### Lot du 04/12, point 3 : bâtiments de l'UMONS en lieux (04/12/2026)
+
+Demande de l'utilisateur (lot du 04/12, point 3) : « un lieu par bâtiment avec son code en
+alias, sans doublon avec les lieux existants. Supprime les alias de salle (NiDeVinci.Vaughan) »
+(décisions du 04/12 : « dans la migration ajoute tous les bâtiments », « supprime ceux comme
+NiDeVinci.Vaughan dans la migration »).
+- Migration de données 0033 (`0033_umons_buildings.py`), ses données en elle-même
+  (`BUILDINGS`) : 26 bâtiments (identifiant `umons_…`, nom, coordonnées ; ni arrêt MOTIS ni
+  point d'accès) et leurs 36 codes en alias, normalisés comme tout alias (espaces réduits,
+  casse repliée). Source : liste des salles de l'Hyperplanning de l'UMONS et légende de ses
+  plans, entrée du bâtiment dans OpenStreetMap, sinon son centroïde (relevé du 04/12/2026) ;
+  `Pa`, `Pa19` et `Pa26` sont supposés (absents de la légende, rattachés aux autres locaux de
+  la place du Parc), les sous-bâtiments `EpB01`…`EpB12` partagent le point du site Épargne.
+  Aucune liste de bâtiments dans le code de l'application : seule la migration la porte.
+- Sans doublon ni écrasement, à la montée : un code va au lieu qui le nomme déjà (son nom,
+  un alias, ou le bâtiment d'un alias de salle : « nidevinci.vaughan » nomme « nidevinci »),
+  le premier par identifiant ; un alias déjà enregistré reste à son lieu. Les autres codes
+  d'un bâtiment vont à son lieu connu : celui de son identifiant (identifiant déjà pris :
+  réutilisé, ni nom ni coordonnées changés), sinon un lieu qui nomme un de ses codes, sinon un
+  lieu à ses coordonnées (même règle que `upsert_place`, qui refuse un second lieu au même
+  endroit). Un bâtiment sans lieu connu est ajouté.
+- Les alias de salle (tout alias qui contient un point) sont supprimés : le lieu qui portait
+  une salle de l'UMONS porte désormais le code de son bâtiment, que la synchronisation iCal
+  trouve (un cours « NiDeVinci.Vaughan » retrouve ce lieu). Un alias à point qui ne nomme pas
+  un bâtiment de l'UMONS (« auditoire a.1 », ou une adresse abrégée « av. … ») perd son lien :
+  la synchronisation ne le trouvait déjà plus depuis la coupure au premier point.
+- Biopark (Gosselies) n'est pas ajouté : sans code propre (« Cha.BioPark.GrandTP » est
+  « Cha »), aucun cours ne le trouverait ; ses cours vont au campus de Charleroi, à ~6,5 km
+  (limite connue de la règle du premier point, décidée par l'utilisateur).
+- Descente : un bâtiment ajouté et resté tel quel (nom, coordonnées, sans arrêt ni point
+  d'accès, aucun alias que ses codes) est supprimé avec ses alias, sauf si son identifiant
+  figure dans une autre ligne de la base (cours, série, condition, réglage, plan,
+  historique…) : il reste alors. Les codes donnés à des lieux existants restent (valides avant,
+  impossibles à distinguer d'un code donné par l'utilisateur) ; les alias de salle supprimés
+  sont perdus.
+- Tests (`test_migration_data`) : jeu représentatif 0012 → tête → 0012 (bâtiments ajoutés,
+  lieux et alias chargés intacts, retirés à la descente) ; base vide (26 lieux et 36 alias,
+  rien après la descente, puis un cours « NiDeVinci.Vaughan », « NiVésale.LaFontaine » et
+  « Cha.BioPark.GrandTP » placés par la synchronisation) ; lieux existants : alias de salle
+  « nidevinci.vaughan » et « nidevinci.russel » sur deux lieux, salle d'un autre bâtiment,
+  identifiant pris, lieu aux coordonnées d'un bâtiment, nom égal à un code, code déjà alias,
+  site à trois codes, alias à point hors UMONS ; synchronisation iCal après la montée ;
+  descente qui garde un bâtiment lieu d'un cours, un autre nommé par une série (JSON
+  seulement) et un renommé. La base partagée des tests d'intégration part de l'état de
+  `reset` dès sa création (`conftest.engine`), sans les bâtiments : un test qui crée
+  l'alias « NiDeVinci » (`test_decisions`) échouait s'il tournait avant le premier `reset`
+  (rejeu isolé des fichiers sans `reset`) ; aucun test ne dépend plus de l'ordre pour ces
+  données.
+- Décisions prises seul : le nom d'un lieu compte comme un alias pour reconnaître un
+  bâtiment déjà connu (la traduction le lit au même titre) ; un code nommé par deux lieux va
+  au premier par identifiant (la clé d'alias est unique) ; la règle des mêmes coordonnées
+  s'applique aux bâtiments ; « utilisé » à la descente = identifiant présent dans une autre
+  ligne (recherche textuelle sur toutes les tables, profils de trajet et alias exceptés, qui
+  partent avec le lieu) ; tiret demi-cadratin des noms relevés remplacé par un trait d'union
+  (règle Ruff RUF001).
+- Mesures `metrics` (`avant-lot3` sur l'arbre de 46405ae, `apres-lot3` sur l'arbre modifié) :
+  un fichier (la migration : 184 SLOC, dont 100 de données), fonctions 821 → 824
+  (`upgrade` CC 13, cognitive 16 ; `downgrade` 9 et 6 ; `_normalise`), au-dessus de 10 :
+  133 → 134 (`upgrade`), complexité cognitive totale 4 056 → 4 078, contrats d'import 6/6 ;
+  code de l'application inchangé.
+- Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris :
+  1074 réussis, 25 ignorés (MOTIS réel, passerelle réelle, redémarrage du conteneur d'audit) ;
+  rejeu isolé des 11 fichiers d'intégration sans `reset` : 226 réussis.
 
 ## 13. Décisions techniques conservées
 

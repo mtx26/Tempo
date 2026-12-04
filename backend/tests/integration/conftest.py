@@ -59,6 +59,7 @@ def database_url() -> Iterator[str]:
 def engine(database_url: str) -> Iterator[Engine]:
     upgrade_to_head(database_url)
     eng = create_engine(database_url)
+    reset(eng)  # whatever the order, a test starts from this state (see ``reset``)
     yield eng
     eng.dispose()
 
@@ -74,7 +75,8 @@ def session(engine: Engine) -> Iterator[Session]:
 
 
 def reset(engine: Engine) -> None:
-    """Every table emptied, as the migrations leave a new database: only the night stays."""
+    """Every table emptied: only the night stays, as the migrations leave a new database but
+    for the data they load (the UMONS buildings of 0033: ``test_migration_data``)."""
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} CASCADE"))

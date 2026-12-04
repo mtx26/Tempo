@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.application.requests import active_requests
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.migrations import alembic_config
-from tempo.db.models import RecurrenceSeriesRow, TravelProfileRow
+from tempo.db.models import ActivityRow, RecurrenceSeriesRow, TravelProfileRow
 from tempo.db.store import (
     access_routing,
     digest,
@@ -50,10 +50,13 @@ from tempo.db.store import (
     replan_request,
     trip_conditions,
 )
+from tempo.domain.models import FixedEvent
 from tempo.domain.ops import DomainError
 from tempo.planning.profiles import reader
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input
+from tempo.sync.ics import IcsImport
+from tempo.sync.ics_repository import apply_ics_sync
 from tempo.timeutil import Interval, end_of_day
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.places import Coordinates, Place, PlaceDirectory
@@ -1070,6 +1073,47 @@ def access_minutes_unbounded(engine: Engine, loaded: Snapshot) -> None:
         conn.rollback()
 
 
+Building = tuple[str, str, float, float, tuple[str, ...]]
+
+
+def umons_buildings(engine: Engine) -> list[Building]:
+    """The buildings migration 0033 loads (identifier, name, latitude, longitude, codes), read
+    from the migration itself."""
+    url = engine.url.render_as_string(hide_password=False)
+    revision = ScriptDirectory.from_config(alembic_config(url)).get_revision("0033")
+    assert revision is not None
+    return list(revision.module.BUILDINGS)
+
+
+def as_added(building: Building) -> dict[str, Any]:
+    """The row of a building place as 0033 adds it."""
+    place_id, name, latitude, longitude, _ = building
+    return {
+        "id": place_id,
+        "name": name,
+        "latitude": latitude,
+        "longitude": longitude,
+        "access_place_id": None,
+        "access_minutes": None,
+        "motis_stop_id": None,
+    }
+
+
+def umons_buildings_added(engine: Engine, loaded: Snapshot) -> None:
+    """0033: no loaded place names a UMONS building, so each is added with its codes as aliases
+    (case folded); the loaded places and aliases are untouched (none names a room)."""
+    buildings = umons_buildings(engine)
+    migrated = snapshot(engine)
+    assert {p["id"]: p for p in migrated["place"]} == {
+        **{p["id"]: p for p in loaded["place"]},
+        **{b[0]: as_added(b) for b in buildings},
+    }
+    assert {a["alias"]: a["place_id"] for a in migrated["place_alias"]} == {
+        **{a["alias"]: a["place_id"] for a in loaded["place_alias"]},
+        **{code.casefold(): b[0] for b in buildings for code in b[4]},
+    }
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1091,6 +1135,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0030": received_added,
     "0031": mail_import_retired,
     "0032": access_minutes_unbounded,
+    "0033": umons_buildings_added,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1873,7 +1918,7 @@ def back_classes(loaded: Snapshot, head: Snapshot) -> Snapshot:
 def back_without_mail_import(loaded: Snapshot, head: Snapshot) -> Snapshot:
     """What the downgrade from 0031 gives back: as from 0028, except that the pending proposals
     of the e-mail import stay obsolete, the questions waiting for one resolved, and its job and
-    the messages it had read gone."""
+    the messages it had read gone. (The UMONS buildings 0033 added go back: none is used.)"""
     return back_classes(without_mail_import(loaded), head)
 
 
@@ -3488,5 +3533,171 @@ def test_0032_the_downgrade_brings_a_longer_access_back_to_240_min(scratch_url: 
             place = conn.scalar(text("SELECT access_minutes FROM place WHERE id = 'res_sud'"))
             temporary = set(conn.scalars(text("SELECT access_minutes FROM temporary_access")))
         assert (place, temporary) == (240, {240})
+    finally:
+        engine.dispose()
+
+
+def places_and_aliases(
+    engine: Engine,
+) -> tuple[dict[str, tuple[str, float, float]], dict[str, str]]:
+    """The places (name, coordinates) and the aliases stored."""
+    with engine.connect() as conn:
+        places = {
+            row.id: (row.name, row.latitude, row.longitude)
+            for row in conn.execute(text("SELECT id, name, latitude, longitude FROM place"))
+        }
+        aliases = {
+            row.alias: row.place_id for row in conn.execute(text("SELECT * FROM place_alias"))
+        }
+    return places, aliases
+
+
+def class_places(engine: Engine, *locations: str) -> dict[str, str | None]:
+    """Where the iCal sync of the application at the head puts a class held at each location
+    (its title)."""
+    start = NOW + timedelta(days=1)
+    events = [
+        FixedEvent(f"{rank}@umons", start, start + timedelta(hours=2), location, location)
+        for rank, location in enumerate(locations)
+    ]
+    with Session(engine) as session:
+        window = (NOW, NOW + timedelta(days=30))
+        apply_ics_sync(session, "umons", IcsImport(events), window, now=NOW)
+        session.commit()
+        rows = session.execute(select(ActivityRow.title, ActivityRow.place_id))
+        return {row.title: row.place_id for row in rows}
+
+
+def test_0033_an_empty_database_gets_every_umons_building_and_back(scratch_url: str) -> None:
+    """0033 on a new database: a place per building, its codes as aliases; a room of iCal finds
+    its building by the code (« Cha.BioPark » is « Cha »: Biopark has no code of its own, its
+    classes go to the Charleroi campus). Down: every building goes, as none is used."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0032")
+    engine = create_engine(scratch_url)
+    try:
+        buildings = umons_buildings(engine)
+        assert len(buildings) == 26 and len({b[0] for b in buildings}) == 26
+        command.upgrade(config, "0033")
+        assert places_and_aliases(engine) == (
+            {b[0]: (b[1], b[2], b[3]) for b in buildings},
+            {code.casefold(): b[0] for b in buildings for code in b[4]},
+        )
+        command.downgrade(config, "0032")
+        assert places_and_aliases(engine) == ({}, {})
+        command.upgrade(config, "0033")
+        assert class_places(
+            engine, "NiDeVinci.Vaughan", "NiVésale.LaFontaine", "Cha.BioPark.GrandTP"
+        ) == {
+            "NiDeVinci.Vaughan": "umons_nimy_de_vinci",
+            "NiVésale.LaFontaine": "umons_nimy_vesale",
+            "Cha.BioPark.GrandTP": "umons_charleroi",
+        }
+    finally:
+        engine.dispose()
+
+
+def test_0033_a_known_place_takes_its_building_code_and_keeps_it_down(scratch_url: str) -> None:
+    """0033 overwrites nothing: a code goes to the place that already names it (an alias, the
+    building of a room alias, its name; the first by identifier), the other codes of a building
+    to its known place (its identifier taken, else one naming one of its codes, else one at its
+    coordinates); only the buildings without a known place are added. Every alias of a room
+    (with a dot) goes: the place of « nidevinci.vaughan » now carries « nidevinci », which the
+    iCal sync finds; « auditoire a.1 » names no building, its link is lost. Down: a building
+    added goes unless used (a class, a series) or changed by the user; the codes given to known
+    places stay, the aliases of rooms do not come back."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0032")
+    engine = create_engine(scratch_url)
+    try:
+        buildings = {b[0]: b for b in umons_buildings(engine)}
+        parc_22 = buildings["umons_parc_22"]
+        known = {
+            "nimy": ("Campus de Nimy (exemple)", 50.47, 3.96),
+            "vinci": ("Labo De Vinci (exemple)", 50.48, 3.97),
+            "umons_warocque": ("Chez Léa (exemple)", 50.4, 3.9),  # an identifier taken
+            "parc": ("Parc (exemple)", parc_22[2], parc_22[3]),  # at a building's coordinates
+            "cerf": ("Cerf Blanc (exemple)", 50.459, 3.951),
+            "bsm": ("NiBSM", 50.6, 4.1),  # named by a code
+            "pentagone": ("Pentagone (exemple)", 50.61, 4.11),
+            "labo": ("Labo (exemple)", 50.5, 4.0),
+        }
+        rooms = {
+            "nidevinci.vaughan": "nimy",
+            "niga.curie": "nimy",
+            "campus nimy": "nimy",
+            "nidevinci.russel": "vinci",
+            "pa.cerfblanc.3-4": "cerf",
+            "nip": "pentagone",  # the code itself
+            "auditoire a.1": "labo",
+        }
+        with engine.begin() as conn:
+            for place_id, (name, latitude, longitude) in known.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO place (id, name, latitude, longitude) "
+                        "VALUES (:id, :name, :latitude, :longitude)"
+                    ),
+                    {"id": place_id, "name": name, "latitude": latitude, "longitude": longitude},
+                )
+            for alias, place_id in rooms.items():
+                conn.execute(
+                    text("INSERT INTO place_alias (alias, place_id) VALUES (:alias, :place_id)"),
+                    {"alias": alias, "place_id": place_id},
+                )
+        command.upgrade(config, "0033")
+        reused = {
+            "umons_nimy_de_vinci",
+            "umons_nimy_grands_amphis",
+            "umons_warocque",
+            "umons_parc_22",
+            "umons_parc_autres",
+            "umons_nimy_bsm",
+            "umons_nimy_pentagone",
+        }
+        added = {i: (b[1], b[2], b[3]) for i, b in buildings.items() if i not in reused}
+        given = {
+            "campus nimy": "nimy",
+            "nidevinci": "nimy",
+            "niga": "nimy",
+            "wa": "umons_warocque",
+            "pa22": "parc",
+            "pa": "cerf",
+            "pa19": "cerf",
+            "pa26": "cerf",
+            "nibsm": "bsm",
+            "nip": "pentagone",
+        }
+        codes = {code.casefold(): i for i in added for code in buildings[i][4]}
+        assert places_and_aliases(engine) == (known | added, given | codes)
+        assert class_places(
+            engine, "NiDeVinci.Vaughan", "NiDeVinci.Russel", "NiB4.R1", "Wa.211W", "Auditoire A.1"
+        ) == {
+            "NiDeVinci.Vaughan": "nimy",
+            "NiDeVinci.Russel": "nimy",
+            "NiB4.R1": "umons_nimy_b4",
+            "Wa.211W": "umons_warocque",
+            "Auditoire A.1": None,
+        }
+        weekly = {"title": "Sport", "kind": "training", "place_id": "umons_joncquois"}
+        with engine.begin() as conn:  # a use known by JSON only, a building changed
+            conn.execute(
+                text(
+                    "INSERT INTO recurrence_series (id, rrule, dtstart, timezone, template) VALUES "
+                    "(:id, 'FREQ=WEEKLY', :start, 'Europe/Brussels', CAST(:template AS jsonb))"
+                ),
+                {"id": uuid.uuid4(), "start": NOW, "template": json.dumps(weekly)},
+            )
+            conn.execute(text("UPDATE place SET name = 'Congrès' WHERE id = 'umons_pcm'"))
+        command.downgrade(config, "0032")
+        kept = {
+            "umons_nimy_b4": added["umons_nimy_b4"],  # a class's place
+            "umons_joncquois": added["umons_joncquois"],
+            "umons_pcm": ("Congrès", *added["umons_pcm"][1:]),
+        }
+        assert places_and_aliases(engine) == (
+            known | kept,
+            given | {"nib4": "umons_nimy_b4", "jo": "umons_joncquois", "pcm": "umons_pcm"},
+        )
     finally:
         engine.dispose()

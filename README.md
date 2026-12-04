@@ -453,7 +453,13 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    protégée reste à décider. La descente ne rétablit rien (l'ancien worker relirait ses
    14 jours d'e-mails, sans doublon). La montée vers 0032 retire la borne haute de 240 min
    d'une durée d'accès (aucune donnée ne change) ; la descente ramène à 240 min une durée
-   plus longue.
+   plus longue. La montée vers 0033 ajoute les 26 bâtiments de l'UMONS comme lieux, leur
+   code de bâtiment en alias (« NiDeVinci »…) : un lieu qui nommait déjà un bâtiment (par son
+   nom, un alias ou un alias de salle comme « nidevinci.vaughan »), en porte l'identifiant ou
+   se trouve à ses coordonnées reçoit le code au lieu d'un doublon, rien n'est écrasé ; tous
+   les alias de salle (avec un point) sont supprimés. La descente retire les bâtiments ajoutés
+   restés tels quels et utilisés nulle part ; les codes donnés aux lieux existants restent,
+   les alias de salle sont perdus (ARCHITECTURE.md §12, « Lot du 04/12, point 3 »).
 9. **Agenda du téléphone** (facultatif) : publier uniquement le chemin `/calendar/` par un
    tunnel Cloudflare (*Zero Trust > Networks > Tunnels > Public Hostname* : chemin
    `^/calendar/`, service `http://localhost:18000`, sans application Cloudflare Access sur
@@ -471,7 +477,7 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    par `postgres:16.16-alpine3.24` (base de l'ancienne image, même PostgreSQL 16 et même bibliothèque
    C, donc mêmes collations), le passage lui-même ne migre aucune donnée (enchaîné à
    l'étape 12 avec la nouvelle `TEMPO_VERSION`, `migrate` monte en revanche de 0017 à la
-   dernière révision, 0032, migrations de données comprises : d'où la sauvegarde), et
+   dernière révision, 0033, migrations de données comprises : d'où la sauvegarde), et
    `migrate`, `api` et `worker` se connectent avec le rôle propriétaire par le secret existant
    `tempo_owner_database_url`. Après vérification (`tempo_api` sain, sauvegarde du jour
    « backup ok »), les secrets `tempo_app_db_password` et `tempo_database_url` ne servent plus
