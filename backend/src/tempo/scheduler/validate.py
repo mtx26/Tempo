@@ -215,44 +215,50 @@ def validate_journeys(
         for b in stops
         if a is not b and a.place != b.place and _overlap(a.interval, b.interval)
     }
-    # (start, place or origin, destination of a journey, label, place unknown?, from anywhere?,
-    # where the user is after it)
-    items: list[tuple[datetime, str, str | None, str, bool, bool, str | None]] = [
-        (
+    steps = [
+        _Step(s.interval.start, s.place, f"{s.label} at {s.place}", True, None)
+        if id(s) in conflicted
+        else _Step(
             s.interval.start,
             s.place,
-            None,
-            s.label,
-            id(s) in conflicted,
+            f"{s.label} at {s.place}",
             not s.travel_to,
             s.place if s.travel_back else s.base,
         )
         for s in stops
     ]
-    items.extend(
-        (
+    steps += [
+        _Step(
             g.interval.start,
             g.origin,
-            g.destination,
-            g.label,
-            not g.feasible,
-            g.from_base,
-            g.destination,
+            f"journey {g.label} leaves {g.origin}",
+            not g.feasible or g.from_base,
+            g.destination if g.feasible else None,
+            journey=True,
         )
         for g in legs
-    )
-    items.extend((span.start, "", None, "", True, False, None) for span in uncertain)
-    items.sort(key=lambda item: (utc(item[0]), item[2] is None))
+    ]
+    steps += [_Step(span.start, "", "", True, None) for span in uncertain]
     where: str | None = None
-    for _, place, destination, label, unknown, anywhere, then in items:
-        if unknown:
-            where = None
-            continue
-        if where is not None and where != place and not anywhere:
-            found.append(
-                f"{label} at {place} but the user is at {where}"
-                if destination is None
-                else f"journey {label} leaves {place} but the user is at {where}"
-            )
-        where = then
+    for step in sorted(steps, key=lambda s: (utc(s.at), not s.journey)):
+        if where is not None and where != step.place and not step.anywhere:
+            found.append(f"{step.told} but the user is at {where}")
+        where = step.then
     return found
+
+
+@dataclass(frozen=True, slots=True)
+class _Step:
+    """A moment of the user's day for ``validate_journeys``: a stop, a journey (first at the
+    same instant) or an uncertain period, beginning at ``at`` from ``place``."""
+
+    at: datetime
+    place: str
+    told: str
+    """How it is named when the user is elsewhere."""
+    anywhere: bool
+    """It may begin wherever the user is: by their own means, from the base, or with the
+    user's place unknown from then (uncertain period, impossible journey, conflict)."""
+    then: str | None
+    """Where the user is after it (None: unknown)."""
+    journey: bool = False

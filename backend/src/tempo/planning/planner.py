@@ -14,9 +14,9 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    on time (official times). The fixed chain (``engine.route_outings`` on the commitments)
    gives, for each gap between two fixed nodes, its journeys; the circuit (``_Network``) gives
    those of a located activity at each start, by the chain rules of ``route_outings``
-   (``engine.leaving``, ``engine.first_origin``). The end of a planned location the user is at
-   then is a fixed node where the chain starts again (``_Node.stay``): an activity inserted
-   before it leaves the user there by then (``engine._at_end``).
+   (``engine.leaving``, ``engine._start``, ``engine._since``). The end of a planned location
+   the user is at then is a fixed node where the chain starts again (``_Node.stay``): an
+   activity inserted before it leaves the user there by then (``engine._at_end``).
 3. One CP-SAT resolution (``scheduler.solver``, budget ``PlanningInput.solver_seconds`` from the
    start of the calculation).
 4. Publication from the model's choices: ``route_outings`` on the final events gives the
@@ -63,9 +63,10 @@ from tempo.planning.engine import (
     _late,
     _leaves_from,
     _origin,
+    _since,
+    _start,
     activity_event,
     find_conflicts,
-    first_origin,
     leaving,
     route_outings,
 )
@@ -828,6 +829,8 @@ class _Network:
         self._segments: dict[datetime, int] = {}
         self._chains: dict[tuple[int, datetime], Chain | None] = {}
         self._events: dict[tuple[int, datetime], LocatedEvent | None] = {}
+        self._resumed: dict[tuple[int, datetime], Passage | None] = {}
+        """Ways from the base by activity and start (``resume``)."""
         self._links: dict[tuple[str, int, datetime, tuple[str, ...]], Passage | None] = {}
         """Direct ways by place left, activity, start and the trip conditions of the activity
         left (``link``)."""
@@ -864,17 +867,21 @@ class _Network:
     def _into(
         self,
         target: LocatedEvent,
-        origin: Place | None,
         not_before: datetime | None,
+        origin: Place | None = None,
         after: str = "",
     ) -> list[TravelBlock] | None:
-        """The way into ``target`` from ``origin`` (``after``: the event it leaves), its own
-        way first (``route_outings``): none when the user goes there by their own means, from
-        its departure place when it has one. None: impossible."""
+        """The way into ``target``, its own way first (``route_outings``): none when the user
+        goes there by their own means, from its departure place when it has one, else from
+        ``origin`` (``after``: the event it leaves), by default from the declared base before it
+        (``engine._origin``) once the user is there (``engine._since``). None: impossible."""
         if not target.travel_to:
             return []
         if target.depart_from is not None:
             origin, after = target.depart_from, ""
+        elif origin is None:
+            origin = _origin(self.data, target.start)
+            not_before = _since(self.data, target.start, not_before, self.legs)
         return None if origin is None else self._reach(origin, target, not_before, after)
 
     def _back(
@@ -897,12 +904,10 @@ class _Network:
         event = self._event(activity, start)
         if event is None:
             return None
-        if gap == 0:
-            if not event.travel_to:
+        if gap == 0:  # the first journey of the plan, as the chain's first part
+            origin, known, after = _start(self.data, event, [], None, self.legs)
+            if not known:
                 return Passage()
-            origin, after = first_origin(
-                self.data, start, _origin(self.data, start), event.depart_from
-            )
             legs = None if origin is None else self._reach(origin, event, after)
             return None if legs is None else Passage.of(legs)
         node = self.fixed_nodes[gap - 1]
@@ -915,14 +920,10 @@ class _Network:
         else:  # its return (``engine._base_changes``), then from the base
             stop = (_base(self.data, node.stay.end), None, f"stay-out:{node.stay.ref}")
         if stop is None:
-            legs = self._into(event, node.place, node.event.end, node.event.ref)
+            legs = self._into(event, node.event.end, node.place, node.event.ref)
             return None if legs is None else Passage.of(legs)
         back = self._back(node.event, stop)
-        out = (
-            None
-            if back is None
-            else self._into(event, _origin(self.data, start), _after(stop[1], back))
-        )
+        out = None if back is None else self._into(event, _after(stop[1], back))
         return None if back is None or out is None else Passage.of(back + out)
 
     def leave(self, activity: int, start: datetime, gap: int) -> Passage | None:
@@ -945,10 +946,9 @@ class _Network:
         if following is None:
             return Passage.of(before)
         if stop is None:
-            into = self._into(following.event, event.place, event.end, event.ref)
+            into = self._into(following.event, event.end, event.place, event.ref)
         else:
-            origin = _origin(self.data, following.event.start)
-            into = self._into(following.event, origin, _after(stop[1], before))
+            into = self._into(following.event, _after(stop[1], before))
         return None if into is None else Passage.of(before + into)
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
@@ -960,11 +960,7 @@ class _Network:
         if not (request.travel_back and event.travel_to and event.depart_from is None):
             # Not from ``before``: from its base once it ends (back by the user's own means),
             # none, or from the departure place of ``after``: the same way from every activity.
-            common: tuple[str, int, datetime, tuple[str, ...]] = ("", after, start, ())
-            if common not in self._links:
-                legs = self._into(event, _origin(self.data, start), None)
-                self._links[common] = None if legs is None else Passage.of(legs)
-            return self._links[common]
+            return self.resume(after, start)
         ref = piece.ref
         own = self.data.trips.scope((ref,))  # its own trip conditions: its way only
         key = (origin.id, after, start, own)
@@ -991,9 +987,12 @@ class _Network:
         return None if legs is None else Passage.of(legs)
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
-        event = self._event(activity, start)
-        legs = None if event is None else self._into(event, _origin(self.data, start), None)
-        return None if legs is None else Passage.of(legs)
+        key = (activity, start)
+        if key not in self._resumed:
+            event = self._event(activity, start)
+            legs = None if event is None else self._into(event, None)
+            self._resumed[key] = None if legs is None else Passage.of(legs)
+        return self._resumed[key]
 
     def chain(self, activity: int, start: datetime) -> Chain | None:
         key = (activity, start)
@@ -1013,20 +1012,19 @@ class _Network:
             moment = last_change(at, data.stays, data.alternation)
             return self._segments.setdefault(utc(moment), len(self._segments))
 
+        if not request.travel_back:  # nothing after it but its base (``engine.leaving``)
+            return Chain(segment(start), segment(end), False, False, None, request.at_home)
         day_end = end_of_day(end.astimezone(tz).date(), tz)
-        back = request.travel_back  # else nothing after it but its base (``engine.leaving``)
         return Chain(
             segment(start),
             segment(end),
-            back and after != base,
-            back and any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays),
+            after != base,
+            any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays),
             min(
                 (s.start for s in data.stays if utc(end) <= utc(s.start) < utc(day_end)),
                 key=utc,
                 default=None,
-            )
-            if back
-            else None,
+            ),
             request.at_home,
         )
 
