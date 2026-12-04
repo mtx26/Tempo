@@ -560,8 +560,9 @@ Règles du modèle :
   Le calendrier montre chaque séance par `block:<séance>` (une activité fixe par
   `activity:<activité>`) ; la raison d'une séance sans trajet est gardée sous cet identifiant
   à la publication. Un trajet (`travel`) est identifié par son ancre : ce qu'il
-  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `switch:<jour>` pour le
-  changement de résidence, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
+  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `back:<lieu prévu>` pour le
+  retour vers un lieu prévu avant sa fin dans la journée, `switch:<jour>` pour le changement de
+  résidence de ce jour de changement, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
@@ -779,18 +780,23 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   segments du modèle). Un lieu prévu pour la nuit est rejoint après le dernier
   engagement du jour, un changement de base pendant un engagement (changement de résidence
   après le dernier cours) juste après celui-ci. Cette règle s'étend à la durée du trajet de
-  changement : si ce trajet (hors chaîne, ou vers la nouvelle base après un engagement)
-  arrive après le début de l'engagement suivant, l'utilisateur part de l'ancienne base (ou de
-  l'engagement) vers celui-ci et rejoint la nouvelle base juste après ; un engagement qui
-  commence à l'arrivée même se rejoint depuis la nouvelle base (sur place, ou trajet impossible
-  signalé). S'il arrive après le départ du trajet du changement suivant, les deux changements se
+  changement : si le trajet vers l'engagement suivant (depuis la nouvelle base, ou son lieu de
+  départ) doit partir avant que ce trajet (hors chaîne, ou vers la nouvelle base après un
+  engagement) arrive, l'utilisateur part de l'ancienne base (ou de l'engagement) vers celui-ci
+  et rejoint la nouvelle base juste après ; un engagement à la nouvelle base même qui commence
+  à l'arrivée s'y tient. À la publication, une activité insérée qui coupe la chaîne là où la
+  chaîne fixe passait un changement (rejointe par les moyens de l'utilisateur) ne fait pas
+  apparaître le trajet de ce changement : il reste joint après la partie, comme sur la chaîne
+  fixe (`engine._joined_after`). S'il arrive après le départ du trajet du changement suivant, les deux changements se
   font ensemble, de l'ancienne base à la dernière, que l'utilisateur soit en sortie ou non
   (`engine._made_later`, `_defer`). Le calcul fixe ces changements sur la chaîne des
   engagements (`Outings.later`, `engine.joined`) et planifie tout avec eux, modèle compris ; la
-  publication ne les cherche plus. Un lieu prévu que ces changements laissent sans durée (base
-  intermédiaire d'un changement fait avec le suivant, ou lieu prévu rejoint après un engagement
-  qui finit après lui) ne peut pas être rejoint : il est signalé (`stay_unreachable`, plan
-  partiel), jamais écarté en silence ; une base intermédiaire qui est une résidence n'a rien à
+  publication ne les cherche plus. Un lieu prévu où l'utilisateur n'est jamais est signalé
+  (`stay_unreachable` avec ses heures déclarées, plan partiel), jamais écarté en silence : laissé
+  sans durée par ces changements (base intermédiaire d'un changement fait avec le suivant, ou
+  lieu prévu rejoint après un engagement qui finit après lui), compris tout entier dans un
+  engagement ou une séance ailleurs, ou commencé pendant une partie de la chaîne dont le retour
+  y arrive une fois fini (`_late`). Une base intermédiaire qui est une résidence n'a rien à
   signaler. Deux engagements simultanés (un conflit, `find_conflicts`) se suivent dans la
   chaîne sans arrêt entre eux, même quand le second est rejoint par les moyens de l'utilisateur
   ou depuis un lieu de départ (l'utilisateur est au premier) ; le trajet suivant part une fois
@@ -867,11 +873,14 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   changement par instant : quand un lieu prévu en suit un autre, un seul trajet de l'un à
   l'autre, arrivé à son début (`_change_anchor`), et la fin du premier n'est pas un point de
   départ ;
-- deux lieux prévus qui se chevauchent (toujours, qu'un trajet en dépende ou non), un lieu
+- deux lieux prévus qui se chevauchent à des endroits différents (toujours, qu'un trajet en
+  dépende ou non ; au même endroit, aucune ambiguïté), un lieu
   iCal inconnu ou un jour de changement de résidence sans heure connue ⇒ question ; seule la
   période concernée est incertaine (base inconnue, `Outings.unknown_base` : là où `base_at`
   n'a pas de lieu, chevauchement ou jour de changement hors des lieux prévus de ce jour, et
-  périodes d'origine inconnue). La position de l'utilisateur devient inconnue à la fin de cette
+  périodes d'origine inconnue ; jusqu'à la fin du calcul, horizon ou dernière échéance d'une
+  activité, une séance pouvant être placée après l'horizon ; la question seulement jusqu'au
+  dernier événement). La position de l'utilisateur devient inconnue à la fin de cette
   période (il est à la base de nouveau connue, par un moyen inconnu) : après un jour de
   changement sans heure, à la résidence suivante (`last_change` rend la fin de ce jour une
   fois passé). Le validateur n'accepte une position inconnue que pour une raison que le plan
@@ -2357,7 +2366,8 @@ autorisation de déploiement Swarm.
   sur une base dédiée chargée avec la fixture.
 - Ancres : une ancre répétée ne vient que d'engagements simultanés autour d'un changement de
   base, que le validateur refuse (rien n'est publié) ; l'index unique signalerait toute autre
-  répétition.
+  répétition. (Depuis le correctif de chaîne, les ancres sont uniques par construction : voir
+  §12, « reprise après la seconde revue ».)
 - Le planificateur actuel garde son fonctionnement ; seules la publication, la lecture du plan
   et l'identité des trajets changent. `key_of` (rattachement d'une séance à la période d'un
   objectif récurrent) reste : la période se déduit de la tâche et du début de la séance.
@@ -5251,6 +5261,85 @@ inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, ro
   (campus → club) ; certaines paires ne sont pas placées. La décision dépend du prédécesseur et
   du successeur du nœud de fin de lieu prévu ; il faudrait des arcs qui le contournent et une
   contrainte entre arc entrant et arc sortant dans le modèle.
+
+### Correctif de chaîne : reprise après la seconde revue (04/12/2026)
+
+Revue de 3f649b6 refusée. Validés : B1, B2, B3, les cas D et E, le chemin `joined`, la borne
+d'arrêt (vérifiée sur 246 256 cas) et l'absence de plan faux complet sur 5800 tirages. Le fuzz
+de variantes du relecteur (quatre jours, alternance de 1, 2 ou 7 jours entre 2 ou 3
+résidences, lieux prévus autour des bascules, fenêtres d'activité à la frontière d'un
+changement, « aller », « retour » et « départ depuis » combinés, GPS frais) trouvait une
+régression et des ancres répétées. Chaque constat a son test, rouge sur 3f649b6.
+- **B-1 (régression) : activité rejointe par les moyens de l'utilisateur entre deux
+  engagements d'une journée où la résidence change.** Sur la chaîne fixe, le changement de
+  12:00 est couvert (on va d'un engagement à l'autre) ; à la publication, la séance coupe la
+  chaîne, le changement n'est plus couvert et son trajet (12:00-12:30) chevauchait la séance de
+  12:15. Correctif (option a du relecteur, sous la forme de la décision 1) : un changement dont
+  la partie suivante doit partir avant l'arrivée de son trajet est joint après le premier
+  événement de cette partie (`_joined_after`) ; sur la chaîne fixe il est reporté (`_defer`), à
+  la publication il n'a pas de trajet, la chaîne continuant comme sur la chaîne fixe. B1 tient :
+  un événement à la nouvelle base qui commence à l'arrivée s'y tient.
+  `test_an_activity_reached_by_own_means_after_a_change_between_commitments`.
+- **Décision 1 : le report dépend du départ du trajet vers l'engagement suivant**, plus de son
+  heure de début (`_leaves` : départ au plus tard depuis la nouvelle base ou le lieu de départ ;
+  son début s'il n'a pas de trajet). Un rendez-vous au club à 10:45 après une bascule de 10:00
+  (arrivée chez Papa à 10:30, trajet de 30 min qui doit partir à 10:05) est rejoint depuis
+  l'ancienne base, Papa juste après ; avant, trajet impossible. Les graines 308 et 1080 (550
+  actuelles) redeviennent complètes. Trois tests adaptés (`…new_planned_location_leaves…`,
+  `…new_residence_leaves…`, `…departure_place_waits…`) et le test de la sonde `stayin.py` (le
+  cours, rejoint de chez l'ami par le train de 9:00, n'est plus impossible ; le retour se fait
+  après lui, impossible faute de train). La règle d'une activité placée par le modèle est
+  inchangée : elle part de la nouvelle base une fois l'utilisateur arrivé.
+- **M-a : ancres répétées.** `switch:` prenait la date de l'instant : avec une alternance
+  quotidienne, la fin d'un jour de changement sans heure (le lendemain 00:00) et la bascule du
+  lendemain avaient la même ancre. L'ancre d'un changement de résidence est son jour de
+  changement (`_switches`). `home:<jour>` se répétait quand la chaîne s'arrête avant la fin
+  d'un lieu prévu au milieu de la journée (graine étendue 5399, selon la solution) : ce retour
+  est ancré au lieu prévu (`back:<ref>`), le retour du soir garde `home:`. Le modèle garde
+  `home:` pour ce retour : la publication ne trouve pas la réservation par sa clé et le recalcule
+  (même fonction, même trajet). `test_the_anchors_of_residence_changes_are_their_change_days`,
+  `test_a_way_back_to_a_planned_location_before_its_end_has_its_own_anchor`.
+- **M-b et décision 2 : lieu prévu écarté en silence hors de `joined`.** Signalé maintenant
+  (`Outings.unreachable`, alerte `stay_unreachable`, plan partiel) : tout entier pendant un
+  événement ailleurs, ou commencé pendant une partie de la chaîne dont le retour y arriverait
+  une fois fini (`_late`), sans événement de la partie à ce lieu pendant lui.
+  `test_a_planned_location_the_user_never_reaches_is_reported`.
+- **m-1 : heures de l'alerte.** `joined` ne crée plus l'alerte ; `planner.plan` la crée pour
+  chaque lieu prévu perdu ou jamais rejoint à partir des lieux prévus déclarés
+  (`engine.unreachable`), jamais des heures reportées.
+- **m-2 : lieux prévus simultanés au même endroit** : aucune ambiguïté (`planned_place`), aucune
+  question. `test_planned_locations_at_once_in_the_same_place_are_not_asked`.
+- **m-3 : séance après l'horizon.** Une activité dont l'échéance dépasse l'horizon peut y être
+  placée (comportement existant du solveur) ; ses changements de base ne l'étaient pas
+  (`_changes` borné à l'horizon, `_since` non). Les changements, les périodes sans base et les
+  bascules vont jusqu'à la fin du calcul (`_until` : horizon, fin des engagements, échéances) ;
+  les trajets de changement jusqu'à la fin de la chaîne, les questions jusqu'au dernier
+  événement (aucune question pour un jour lointain où rien ne se passe).
+  `test_a_change_after_the_horizon_has_its_journey_for_a_session_there`.
+- **Boucle sans fin (variantes 629, 2026, 2147, trouvée en relançant le fuzz par tranches avec
+  un délai par graine).** Un changement de résidence reporté après minuit (fin d'un engagement
+  de nuit) : `Alternation.index_at` ne reculait que d'un changement, et pour un instant du
+  lendemain avant ce moment reporté `last_change` rendait un instant postérieur à celui demandé ;
+  `_last_change` ne reculait plus. `index_at` recule d'un changement de plus quand celui de la
+  veille n'est pas encore fait (un report ne dépasse jamais le changement suivant, `_defer`).
+  Le report d'un changement pendant un engagement exige aussi un changement déclaré
+  (`_declared` : début ou fin de lieu prévu, bascule à heure connue) : `joined` ne sait pas
+  déplacer la fin d'un jour de changement sans heure.
+  `test_a_change_made_after_midnight_is_never_after_the_instant_asked`.
+- **Activité qui laisse l'utilisateur là où plus aucun changement ne l'amène (variante 2699).**
+  `_at_end` jugeait l'utilisateur au lieu prévu à sa fin s'il était « ailleurs avant son
+  début », le changement l'y amenant ; mais une partie de la chaîne qui finit après ce
+  changement (retour allongé jusqu'à l'arrivée tardive, `_late`) le couvre, et aucun trajet
+  de changement n'est émis. `_at_end` reçoit l'heure où la partie est finie (fin de son étendue,
+  `_Network._back` dans le modèle) et exige qu'elle précède le changement.
+  `test_an_activity_never_leaves_the_user_where_a_change_no_longer_takes_them`.
+- Conception : la suggestion de dériver `_last_change` de `_changes` a été examinée ; `_since`
+  l'appelle environ 3 500 fois par calcul et `_changes` parcourt tous les lieux prévus et
+  bascules, d'où le parcours en arrière de `last_change` gardé. Les deux lisent désormais les
+  mêmes instants jusqu'à la fin du calcul, ce qui supprime l'écart de m-3. Le calcul des trajets
+  de changement une fois dans `_made_later` puis avec `free` dans `_base_changes` est gardé
+  (tables de trajets en cache). Le validateur garde sa propre règle de fin d'arrêt à fin égale
+  (indépendant du moteur, il n'en importe rien).
 
 ## 13. Décisions techniques conservées
 

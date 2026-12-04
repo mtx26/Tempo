@@ -117,13 +117,17 @@ class Alternation:
     def index_at(self, at: datetime) -> int | None:
         """Number of changes since the declared one (negative before it); None when ``at``
         falls on a change day whose moment is unknown. A moment may fall after its change day
-        (a change made after an event that ends past midnight, ``engine.joined``)."""
+        (a change made after an event that ends past midnight, ``engine.joined``): before it,
+        the change before is in force."""
         local = utc(at, "at").astimezone(self.timezone)
         index = (local.date() - self.first_day).days // self.period_days
         moment = self.switch_moment(index)
         if moment is None:
             return None if local.date() == self.change_day(index) else index
-        return index - 1 if utc(at) < utc(moment) else index
+        if utc(at) >= utc(moment):
+            return index
+        previous = self.switch_moment(index - 1)
+        return index - 2 if previous is not None and utc(at) < utc(previous) else index - 1
 
     def residences_on(self, day: date) -> tuple[Place, ...]:
         """Residences the user is based at during ``day``: both on a change day, whatever the
@@ -171,12 +175,13 @@ class AmbiguousLocationError(Exception):
 def planned_place(at: datetime, stays: list[DeclaredStay]) -> Place | None:
     """The planned location covering ``at`` (None if none).
 
-    Raises ``AmbiguousLocationError`` when several planned locations overlap."""
+    Raises ``AmbiguousLocationError`` when planned locations at different places overlap (at
+    the same place there is no ambiguity)."""
     instant = utc(at, "at")
-    covering = [s for s in stays if utc(s.start, "start") <= instant < utc(s.end, "end")]
+    covering = {s.place for s in stays if utc(s.start, "start") <= instant < utc(s.end, "end")}
     if len(covering) > 1:
         raise AmbiguousLocationError
-    return covering[0].place if covering else None
+    return next(iter(covering), None)
 
 
 def last_change(

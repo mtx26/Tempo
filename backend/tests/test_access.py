@@ -14,7 +14,7 @@ from tempo.transport.itinerary import (
     find_trips,
     journey_payload,
 )
-from tempo.transport.location import Alternation, DeclaredStay, base_at
+from tempo.transport.location import Alternation, DeclaredStay, base_at, last_change
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 
@@ -247,6 +247,29 @@ def test_change_day_without_known_moment_is_unknown_and_asked() -> None:
         single.residence_at(local(27, 9)) == HOUSE
         and single.changes(local(26, 0), local(5, 0, 12)) == []
     )
+
+
+def test_a_change_made_after_midnight_is_never_after_the_instant_asked() -> None:
+    """A residence changing every day: Saturday's change made at 1:50 on Sunday (after a night
+    event, ``engine.joined``), Sunday's at 9:10. At 1:49 on Sunday Saturday's change is not
+    made yet: the residence is Friday's, the last change Friday's. Before, the last change
+    returned was Saturday's, after the instant asked: the chain looped forever (review of
+    3f649b6, variant 629)."""
+    daily = Alternation(
+        (HOUSE, OTHER),
+        date(2026, 12, 10),
+        1,
+        TZ,
+        switches={
+            date(2026, 12, 11): local(11, 18, 12),
+            date(2026, 12, 12): datetime(2026, 12, 13, 1, 50, tzinfo=TZ),
+            date(2026, 12, 13): datetime(2026, 12, 13, 9, 10, tzinfo=TZ),
+        },
+    )
+    at = datetime(2026, 12, 13, 1, 49, tzinfo=TZ)
+    assert last_change(at, [], daily) == local(11, 18, 12)
+    assert daily.residence_at(at) == daily.residence_at(local(12, 12, 12))
+    assert daily.residence_at(at + timedelta(minutes=1)) != daily.residence_at(at)
 
 
 def test_a_stated_time_for_every_change_keeps_local_time_across_daylight_saving() -> None:

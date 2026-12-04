@@ -67,6 +67,7 @@ from tempo.planning.engine import (
     joined,
     leaving,
     route_outings,
+    unreachable,
 )
 from tempo.planning.profiles import day_query
 from tempo.scheduler.model import (
@@ -949,7 +950,7 @@ class _Network:
             return None
         before, free = back
         if stay is not None:  # the user is there when it ends (the node), or not inserted here
-            ended = (event, before[-1] if before else None)
+            ended = (event, before[-1] if before else None, free)
             return Passage.of(before) if _at_end(self.data, stay, ended) else None
         if following is None:
             return Passage.of(before)
@@ -1071,8 +1072,6 @@ class _Circuit:
     data: PlanningInput
     """The input with the changes of base made when the user can make them (``engine.joined``):
     the whole calculation plans with it."""
-    lost: list[Issue]
-    """The planned locations those changes leave with no time (``engine.joined``)."""
     items: list[Commitment]
     outings: Outings
     """Its journeys, and where it starts again (``Outings.starts``, the nodes
@@ -1111,16 +1110,14 @@ def _circuit(data: PlanningInput, legs: _Legs, items: list[Commitment]) -> _Circ
     made when they can (``Outings.later``). Each one moved changes what the chain reads of the
     bases (``leaving``, ``_start``), so the chain is routed again with it; each is made later,
     at the end of a commitment or with the next change, so this ends."""
-    lost: list[Issue] = []
     while (outings := route_outings(events := _events(data, items), data, legs=legs)).later:
-        data, dropped = joined(data, outings.later)
-        lost += dropped
+        data = joined(data, outings.later)
     nodes = [_Node(e) for e in events] + [
         _Node(LocatedEvent(s.end - MINUTE, s.end, s.place), stay=s) for s in outings.starts
     ]
     nodes.sort(key=lambda n: utc(n.event.start))
     avoid = [Interval(c.start, c.end) for c in items] + outings.uncertain
-    return _Circuit(data, lost, items, outings, nodes, _gap_ways(nodes, outings), avoid)
+    return _Circuit(data, items, outings, nodes, _gap_ways(nodes, outings), avoid)
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -1134,6 +1131,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         check()
     tables = Tables(data, routing)
     legs = _Legs(data, tables)
+    declared = data.stays
     fixed = _current(data)
     kept = [k for k in data.kept if utc(k.end) > now]
     conflicts = find_conflicts(fixed, kept, data.now)
@@ -1185,7 +1183,12 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     final = route_outings(
         events, data, avoid=avoid, legs=_Legs(data, tables, chosen), starts=outings.starts
     )
-    final.issues += circuit.lost
+    # The planned locations the user is never at, those the changes made later leave with no
+    # time among them: reported with their declared hours.
+    planned = {s.ref for s in data.stays}
+    final.issues += unreachable(
+        data, [s for s in declared if s.ref not in planned or s.ref in final.unreachable]
+    )
     # The validator decides last: with violations the outcome is ``invalid`` and the published
     # plan stays (``planning.service.replan``).
     return _conclude(

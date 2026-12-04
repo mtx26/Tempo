@@ -338,6 +338,10 @@ class Outings:
     """Changes of base (UTC instant) the user cannot make on time on the fixed chain, and when
     they are made instead (``_defer``): the whole calculation plans with them so made
     (``joined``), the publication never again."""
+    unreachable: list[str] = field(default_factory=list)
+    """The planned locations (refs) the user is never at: within an event elsewhere, or left
+    for the base in force when the way there arrives once they are over (``_late``); reported
+    with those the changes made later leave with no time (``planner.plan``)."""
 
 
 def activity_event(
@@ -384,20 +388,34 @@ def _last_change(data: PlanningInput, at: datetime) -> datetime:
     return moment
 
 
-def _changes(data: PlanningInput) -> list[datetime]:
-    """Every change of base after now in the horizon, in order (``_last_change``): the planned
-    locations that begin or end and the residence changes (a change day without known moment:
-    its start and its end, the base unknown in between)."""
-    tz = data.timezone
-    found = {utc(m): m for s in data.stays for m in (s.start, s.end)}
-    for day, moment in data.alternation.changes(data.now, data.horizon_end):
+def _until(data: PlanningInput) -> datetime:
+    """The end of the calculation: the horizon, or later the end of a commitment begun before
+    it or the deadline of an activity (a session may lie after the horizon)."""
+    ends = [c.end for c in _current(data)] + [r.latest_end for r in data.activities]
+    return max([data.horizon_end, *(e for e in ends if e is not None)], key=utc)
+
+
+def _switches(data: PlanningInput) -> dict[datetime, date]:
+    """The residence changes of the calculation by UTC instant, with their change day (a
+    change day without known moment: its start and its end, the base unknown in between)."""
+    tz, found = data.timezone, {}
+    for day, moment in data.alternation.changes(data.now, _until(data)):
         days = (day, day + timedelta(days=1))
         bounds = (
             [datetime.combine(d, time(0), tzinfo=tz) for d in days] if moment is None else [moment]
         )
-        for bound in bounds:
-            found.setdefault(utc(bound), bound)
-    now, end = utc(data.now), utc(data.horizon_end)
+        found.update({utc(m): day for m in bounds})
+    return found
+
+
+def _changes(data: PlanningInput) -> list[datetime]:
+    """Every change of base after now in the calculation (``_until``), in order
+    (``_last_change``): the planned locations that begin or end and the residence changes
+    (``_switches``)."""
+    found = {utc(m): m for s in data.stays for m in (s.start, s.end)}
+    for instant in _switches(data):
+        found.setdefault(instant, instant.astimezone(data.timezone))
+    now, end = utc(data.now), utc(_until(data))
     return [
         m
         for instant, m in sorted(found.items())
@@ -428,21 +446,22 @@ def _changed(data: PlanningInput, after: datetime, before: datetime) -> bool:
     return utc(_last_change(data, before)) > utc(after)
 
 
-def _at_end(
-    data: PlanningInput,
-    stay: DeclaredStay,
-    ended: tuple[LocatedEvent, TravelBlock | None] | None,
-) -> bool:
+type _Ended = tuple[LocatedEvent, TravelBlock | None, datetime]
+"""How a part of the chain ended: its last event, its way back and when it is over (the end of
+its span: ``route_outings``, ``planner._Network._back``)."""
+
+
+def _at_end(data: PlanningInput, stay: DeclaredStay, ended: _Ended | None) -> bool:
     """Whether the user is at planned location ``stay`` when it ends, the part of the chain
-    before having ended with an event and its way back (``ended``; None: no part before, the
-    declared bases): there strictly before that end (on site at the event's official end, at
-    their base after an event they go back from by their own means, or arrived), or elsewhere
-    before the base became that place (that change of base takes them there; the start of a
-    planned location in a row at the same place is none: ``_last_change``). A way back not
-    routed leaves the place unknown."""
+    before having ended as ``ended`` (None: no part before, the declared bases): there strictly
+    before that end (on site at the event's official end, at their base after an event they go
+    back from by their own means, or arrived), or elsewhere with the part over before the base
+    became that place (that change of base takes them there, the part covering it otherwise;
+    the start of a planned location in a row at the same place is none: ``_last_change``). A
+    way back not routed leaves the place unknown."""
     if ended is None:
         return True
-    last, back = ended
+    last, back, over = ended
     when = last.end if back is None else back.end
     routed = back is not None and back.status is TravelStatus.ROUTED
     if back is None:
@@ -451,15 +470,12 @@ def _at_end(
         where = back.destination if routed else None
     return utc(when) < utc(stay.end) and (
         where == stay.place
-        or (where is not None and utc(when) < utc(_last_change(data, stay.start)))
+        or (where is not None and utc(over) < utc(_last_change(data, stay.start)))
     )
 
 
 def _leaves_from(
-    data: PlanningInput,
-    start: datetime,
-    ended: tuple[LocatedEvent, TravelBlock | None] | None,
-    stays: list[DeclaredStay],
+    data: PlanningInput, start: datetime, ended: _Ended | None, stays: list[DeclaredStay]
 ) -> DeclaredStay | None:
     """The planned location among ``stays`` the part of the chain whose first event starts at
     ``start`` leaves from, after its end: the user is there then (``_at_end``, ``ended``),
@@ -502,10 +518,16 @@ def _late(data: PlanningInput, block: TravelBlock, by: datetime | None) -> datet
 
 
 def leaving(
-    data: PlanningInput, last: LocatedEvent, following: datetime | None
+    data: PlanningInput,
+    last: LocatedEvent,
+    following: datetime | None,
+    ending: DeclaredStay | None = None,
 ) -> tuple[Place | None, datetime | None, str] | None:
     """Where the user goes after ``last``, by when, and the anchor of that journey, the next
-    event starting at ``following`` (None: end of the chain). ``(None, by, "")``: nowhere, the
+    event starting at ``following`` (None: end of the chain; ``ending``: the chain stops before
+    the end of that planned location with an event later that day, the way back to it then is
+    anchored to it, ``back:``, the evening return of the day being ``home:``). ``(None, by,
+    "")``: nowhere, the
     next journey leaves from the declared base after ``by``: the base changed between two days
     (``by`` None), or the user goes back from ``last`` by their own means (``by``: its end,
     whatever else). None: the chain goes on directly to the next event. A way back to the base
@@ -522,7 +544,8 @@ def leaving(
     if after is not None and after != _base(data, last.start):
         return after, None, _change_anchor(data, _last_change(data, end))
     if after is not None and night and covered:
-        return after, None, f"home:{end.astimezone(tz).date().isoformat()}"
+        day = end.astimezone(tz).date().isoformat()
+        return after, None, f"home:{day}" if ending is None else f"back:{ending.ref}"
     limit = min(following or day_end, day_end, key=utc)  # a planned location of that day
     stay = min(
         (s for s in data.stays if utc(end) <= utc(s.start) < utc(limit)),
@@ -616,8 +639,12 @@ def route_outings(
     (``Outings.later``), never sought again at the publication.
 
     Each journey is anchored to what it serves (``TravelBlock.anchor``): the event it reaches,
-    else the planned location it reaches or leaves, the residence change of the day, or the
-    evening return of the day (``home:``)."""
+    else the planned location it reaches, leaves or goes back to before its end (``back:``),
+    the residence change of its change day, or the evening return of the day (``home:``).
+
+    A planned location the user is never at (``Outings.unreachable``): within an event
+    elsewhere, or begun during a part of the chain whose way back to it arrives once it is
+    over (``_late``)."""
     tz, now = data.timezone, utc(data.now)
     out = Outings()
     # Each part of the chain: its span (from its first journey, or just before its first event
@@ -672,6 +699,13 @@ def route_outings(
         late = next((_late(data, b, return_by) for b in plan.blocks if b.returning), None)
         if late is not None:  # that base has changed on arrival: back to the one in force then
             plan = way(end_place=_base(data, late))
+            out.unreachable += [  # one begun during this part: the user is never there
+                s.ref
+                for s in data.stays
+                if s.place == end_place
+                and utc(first.start) <= utc(s.start) <= utc(last.end) < utc(s.end)
+                and not any(e.place == s.place and _overlaps(e, s) for e in outing)
+            ]
         back = next((b for b in plan.blocks if b.returning), None)
         out.travel += plan.blocks
         out.issues += plan.issues
@@ -690,19 +724,25 @@ def route_outings(
         if chain:
             last = _last(chain)
             # A planned location of ``starts`` ending in between: the chain stops before it.
-            ended = any(utc(last.end) <= utc(s.end) <= utc(event.start) for s in starts or ())
+            ending = next(
+                (s for s in starts or () if utc(last.end) <= utc(s.end) <= utc(event.start)),
+                None,
+            )
             # Two commitments at once (a conflict, ``find_conflicts``): no stop between them,
             # whatever the way to the second (the user is at the first).
             overlap = utc(event.start) < utc(last.end)
-            stop = None if overlap else leaving(data, last, None if ended else event.start)
-            if overlap or (stop is None and not ended and not own):
+            following = None if ending else event.start
+            evening = utc(event.start) >= utc(end_of_day(last.end.astimezone(tz).date(), tz))
+            back_to = None if evening else ending  # the evening return stays ``home:``
+            stop = None if overlap else leaving(data, last, following, back_to)
+            if overlap or (stop is None and ending is None and not own):
                 chain.append(event)
                 continue
             route(chain, *departure, stop)
             chain = []
         # A new part: from a planned location the user is at when it ends (once each; the
         # circuit's ``starts``: ``_Network.leave``), else as ``_start`` says.
-        previous = None if starts is not None or not parts else parts[-1][2]
+        previous = None if starts is not None or not parts else (*parts[-1][2], parts[-1][0].end)
         unused = [s for s in (data.stays if starts is None else starts) if s not in out.starts]
         stay = _leaves_from(data, event.start, previous, unused)
         if stay is not None:  # the chain starts at its end, from there
@@ -719,8 +759,29 @@ def route_outings(
         last = _last(chain)
         route(chain, *departure, leaving(data, last, None))
     _base_changes(data, parts, out, legs, defer=starts is None)
-    _unknown_bases(data, out)
+    last_end = max([data.now, *(e.end for e in events)], key=utc)
+    _unknown_bases(data, out, last_end)
+    out.unreachable += _within(data, events)
     return out
+
+
+def _within(data: PlanningInput, events: list[LocatedEvent]) -> list[str]:
+    """The planned locations (refs) wholly within an event elsewhere: the user is never there
+    (``Outings.unreachable``)."""
+    return [
+        s.ref
+        for s in data.stays
+        if utc(s.end) > utc(data.now)
+        and any(
+            e.place not in (None, s.place)
+            and utc(e.start) <= utc(s.start) < utc(s.end) <= utc(e.end)
+            for e in events
+        )
+    ]
+
+
+def _overlaps(event: LocatedEvent, stay: DeclaredStay) -> bool:
+    return utc(event.start) < utc(stay.end) and utc(stay.start) < utc(event.end)
 
 
 def _ask(out: Outings, question: str, when: datetime) -> None:
@@ -736,18 +797,20 @@ def _last(events: list[LocatedEvent]) -> LocatedEvent:
     return max(events, key=lambda e: (utc(e.end), e.travel_back))
 
 
-def _unknown_bases(data: PlanningInput, out: Outings) -> None:
-    """When the base in force is unknown (``Outings.unknown_base``), each period asked: the
-    uncertain periods (``route_outings``) and, from now on, those with no base (``base_at``):
-    two planned locations at once, a change day of the residence without known time outside
-    the planned locations."""
+def _unknown_bases(data: PlanningInput, out: Outings, last: datetime) -> None:
+    """When the base in force is unknown (``Outings.unknown_base``): the uncertain periods
+    (``route_outings``) and, from now on, those with no base (``base_at``): two planned
+    locations at once at different places, a change day of the residence without known time
+    outside the planned locations. Each is asked up to the horizon or the end of the last
+    event (``last``); after it nothing happens."""
     tz = data.timezone
-    instants = [data.now, *_changes(data), data.horizon_end]
+    instants = [data.now, *_changes(data), _until(data)]
     unknown = [Interval(a, b) for a, b in itertools.pairwise(instants) if _base(data, a) is None]
     out.unknown_base += out.uncertain + unknown
+    until = max(data.horizon_end, last, key=utc)
 
     def asked(start: datetime, end: datetime) -> bool:
-        return utc(start) < utc(end) and any(
+        return utc(start) < min(utc(end), utc(until)) and any(
             utc(u.start) < utc(end) and utc(start) < utc(u.end) for u in unknown
         )
 
@@ -761,7 +824,7 @@ def _unknown_bases(data: PlanningInput, out: Outings) -> None:
                 f"{since:%d/%m %H:%M} au {until:%d/%m %H:%M} : où serez-vous ?",
                 start,
             )
-    for day, moment in data.alternation.changes(data.now, data.horizon_end):
+    for day, moment in data.alternation.changes(data.now, _until(data)):
         start = datetime.combine(day, time(0), tzinfo=tz)
         if moment is None and asked(
             start, datetime.combine(day + timedelta(days=1), time(0), tzinfo=tz)
@@ -782,27 +845,33 @@ def _base_changes(
     data: PlanningInput, parts: _Parts, out: Outings, legs: Legs, *, defer: bool
 ) -> None:
     """Journeys of a change of base outside the chain, from the declared base (no return is
-    invented), one per change (``_changes``, ``_move``), the user free once the part of the
-    chain before it is over. A change the chain is under way at (``_covered``) is already one
-    of its stops, joined after the part's last event; a part leaving the new base after it
-    leaves once its journey has arrived (``_since``). With ``defer`` (the fixed chain), the
-    changes the user cannot make on time are found (``_made_later``) and none is routed here.
-    The end of a planned location the user is at then (``_at_end``), its return routed, is
-    where the chain starts again."""
+    invented), one per change (``_changes``, ``_move``) up to the horizon or the end of the
+    chain, the user free once the part of the chain before it is over. A change the chain is
+    under way at (``_covered``) is already one of its stops, joined after the part's last
+    event; a part leaving the new base after it leaves once its journey has arrived
+    (``_since``). A change whose next part has to leave before the user is at the new base
+    (``_joined_after``) is joined after the first event of that part: with ``defer`` (the
+    fixed chain) it is made later (``_made_later``), at the publication it has no journey, the
+    chain going on as on the fixed chain (an activity reached by the user's own means may cut
+    it there). The end of a planned location the user is at then (``_at_end``), its return
+    routed, is where the chain starts again."""
     changes = _changes(data)
     if defer:
         _made_later(data, parts, changes, out, legs)
+    until = max([data.horizon_end, *(span.end for span, _, _ in parts)], key=utc)
     for moment in changes:
-        if utc(moment) in out.later or _covered(parts, moment):
+        if utc(moment) in out.later or utc(moment) >= utc(until) or _covered(parts, moment):
             continue
         free = max((s.end for s, _, _ in parts if utc(s.end) < utc(moment)), key=utc, default=None)
         plan = _move(data, moment, legs, free)
-        if not plan.blocks:
+        if not plan.blocks or _joined_after(data, parts, moment, plan, legs) is not None:
             continue
         out.travel += plan.blocks
         out.issues += plan.issues
         out.warnings += [w for w in plan.warnings if w not in out.warnings]
-        ended = next((e for span, _, e in reversed(parts) if utc(span.end) < utc(moment)), None)
+        ended = next(
+            ((*e, span.end) for span, _, e in reversed(parts) if utc(span.end) < utc(moment)), None
+        )
         move = plan.blocks[-1]
         stay = next(
             (
@@ -827,33 +896,73 @@ def _covered(parts: _Parts, moment: datetime) -> bool:
     return any(utc(span.start) < utc(moment) <= utc(span.end) for span, _, _ in parts)
 
 
+def _leaves(data: PlanningInput, event: LocatedEvent, legs: Legs) -> datetime:
+    """When the journey to ``event`` has to leave to be there on time, from its departure
+    place, else from the declared base before it (``_origin``); its start when it has none
+    (already there, or by the user's own means)."""
+    origin = event.depart_from or _origin(data, event.start, None)
+    if not event.travel_to or origin is None or origin == event.place:
+        return event.start
+    return next((b.start for b in legs([event], start_place=origin).blocks), event.start)
+
+
+def _joined_after(
+    data: PlanningInput, parts: _Parts, moment: datetime, move: TravelPlan, legs: Legs
+) -> LocatedEvent | None:
+    """The first event of the next part when its journey has to leave before the user is at
+    the new base of the change at ``moment`` (its own journey ``move``): the change is joined
+    after that event (decision 1 of the review of 3f649b6). None: the change is made on time."""
+    event = next((e for _, e, _ in parts if utc(moment) < utc(e.start)), None)
+    if event is None or utc(_leaves(data, event, legs)) >= utc(_arrival(moment, move)):
+        return None
+    return event
+
+
 def _made_later(
     data: PlanningInput, parts: _Parts, changes: list[datetime], out: Outings, legs: Legs
 ) -> None:
     """The changes of base the user cannot make on time on the fixed chain, made later
     (``_defer``; the whole calculation plans with them so made: ``joined``): after the first
-    event of the next part when the way to the new base arrives after it begins (the way after
-    the event the change happens during, or the change's own journey), else with the next
-    change when its journey leaves before the user is at the new base, the chain out then or
-    not (from the base before the first to the one after the second)."""
+    event of the next part when its journey has to leave before the user is at the new base
+    (after the way back from the event the change happens during, or the change's own journey:
+    ``_joined_after``), else with the next change when its journey leaves before the user is
+    at the new base, the chain out then or not (from the base before the first to the one
+    after the second)."""
     for (_, _, (last, back)), (_, following, _) in itertools.pairwise(parts):
+        moment = _last_change(data, last.end)
         if (
             back is not None
             and _base(data, last.end) not in (None, _base(data, last.start))
-            and utc(last.end) <= utc(following.start) < utc(back.end)
-        ):  # its way to the new base (``leaving``) arrives too late
-            _defer(out, changes, _last_change(data, last.end), following.end)
+            and _declared(data, moment)
+            and utc(last.end) <= utc(following.start)
+            and utc(_leaves(data, following, legs)) < utc(back.end)
+        ):  # the journey to ``following`` leaves before the way to the new base arrives
+            _defer(out, changes, moment, following.end)
     moves = [(m, plan) for m in changes if (plan := _move(data, m, legs)).blocks]
     for (moment, plan), after in itertools.zip_longest(moves, moves[1:]):
-        arrival = _arrival(moment, plan)
-        event = next((e for _, e, _ in parts if utc(moment) < utc(e.start)), None)
-        leaves = None if after is None else after[1].blocks[0]
         if utc(moment) in out.later:
             continue
-        if not _covered(parts, moment) and event and utc(event.start) < utc(arrival):
+        event = None if _covered(parts, moment) else _joined_after(data, parts, moment, plan, legs)
+        leaves = None if after is None else after[1].blocks[0]
+        if event is not None:
             _defer(out, changes, moment, event.end)
-        elif leaves and leaves.status is TravelStatus.ROUTED and utc(leaves.start) < utc(arrival):
+        elif (
+            leaves is not None
+            and leaves.status is TravelStatus.ROUTED
+            and utc(leaves.start) < utc(_arrival(moment, plan))
+        ):
             _defer(out, changes, moment, after[0])
+
+
+def _declared(data: PlanningInput, moment: datetime) -> bool:
+    """Whether the change at ``moment`` is declared, a planned location that begins or ends or
+    a residence change at its known time: ``joined`` makes it later. The end of a change day
+    without known time is none."""
+    instant = utc(moment)
+    switches = data.alternation.changes(data.now, _until(data))
+    return any(instant in (utc(s.start), utc(s.end)) for s in data.stays) or any(
+        m is not None and utc(m) == instant for _, m in switches
+    )
 
 
 def _defer(out: Outings, changes: list[datetime], moment: datetime, until: datetime) -> None:
@@ -865,40 +974,39 @@ def _defer(out: Outings, changes: list[datetime], moment: datetime, until: datet
     out.later[utc(moment)] = min(until, following, key=utc)
 
 
-def joined(
-    data: PlanningInput, later: dict[datetime, datetime]
-) -> tuple[PlanningInput, list[Issue]]:
+def joined(data: PlanningInput, later: dict[datetime, datetime]) -> PlanningInput:
     """``data`` with the changes of base of ``later`` made then (``Outings.later``). A planned
-    location they leave with no time cannot be reached: reported, and planned without."""
+    location they leave with no time is planned without (reported: ``unreachable``)."""
 
     def moved(moment: datetime) -> datetime:
         return later.get(utc(moment), moment)
 
-    tz = data.timezone
-    stays: list[DeclaredStay] = []
-    lost: list[Issue] = []
-    for stay in data.stays:
-        start, end = moved(stay.start), moved(stay.end)
-        if utc(start) < utc(end):
-            stays.append(replace(stay, start=start, end=end))
-            continue
-        since, until = stay.start.astimezone(tz), stay.end.astimezone(tz)
-        lost.append(
-            Issue(
-                "stay_unreachable",
-                f"stay:{stay.ref}",
-                f"Lieu prévu {stay.place.name} du {since:%d/%m %H:%M} au {until:%d/%m %H:%M} : "
-                "impossible à rejoindre à temps (engagement, trajet ou autre changement juste "
-                "avant) ; planifié sans lui, à revoir avec l'utilisateur",
-            )
-        )
+    stays = [
+        replace(stay, start=moved(stay.start), end=moved(stay.end))
+        for stay in data.stays
+        if utc(moved(stay.start)) < utc(moved(stay.end))
+    ]
     alternation = data.alternation
-    moments = alternation.changes(data.now, data.horizon_end)
+    moments = alternation.changes(data.now, _until(data))
     switches = {**alternation.switches, **{d: moved(m) for d, m in moments if m is not None}}
-    return (
-        replace(data, stays=stays, alternation=replace(alternation, switches=switches)),
-        lost,
-    )
+    return replace(data, stays=stays, alternation=replace(alternation, switches=switches))
+
+
+def unreachable(data: PlanningInput, stays: list[DeclaredStay]) -> list[Issue]:
+    """The alert of each planned location of ``stays`` the user cannot be at, with its declared
+    hours: the plan is partial (``_conclude``)."""
+    tz = data.timezone
+    return [
+        Issue(
+            "stay_unreachable",
+            f"stay:{stay.ref}",
+            f"Lieu prévu {stay.place.name} du {stay.start.astimezone(tz):%d/%m %H:%M} au "
+            f"{stay.end.astimezone(tz):%d/%m %H:%M} : l'utilisateur n'y est jamais (engagement "
+            "ailleurs pendant, trajet ou autre changement juste avant) ; planifié sans lui, à "
+            "revoir avec l'utilisateur",
+        )
+        for stay in stays
+    ]
 
 
 def _move(
@@ -928,14 +1036,16 @@ def _move(
 
 def _change_anchor(data: PlanningInput, moment: datetime) -> str:
     """Anchor of the journey a change of base at ``moment`` brings: the planned location that
-    begins, else the one that ends then, else the residence change of that day."""
+    begins, else the one that ends then, else the residence change of its change day (one
+    without known moment ends the next day, ``last_change``)."""
     starting = next((s for s in data.stays if utc(s.start) == utc(moment)), None)
     if starting is not None:
         return f"stay-in:{starting.ref}"
     ending = next((s for s in data.stays if utc(s.end) == utc(moment)), None)
     if ending is not None:
         return f"stay-out:{ending.ref}"
-    return f"switch:{moment.astimezone(data.timezone).date().isoformat()}"
+    day = _switches(data).get(utc(moment), moment.astimezone(data.timezone).date())
+    return f"switch:{day.isoformat()}"
 
 
 def _busy(blocks: list[TravelBlock]) -> list[Interval]:
