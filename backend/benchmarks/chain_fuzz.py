@@ -7,7 +7,8 @@ complete valid with no place unknown), in parallel. Run from backend/:
     uv run python -m benchmarks.chain_fuzz --seeds 156,2237 # extended draws of those seeds
 
 Prints the statuses of each family and every seed with a problem. A seed without solution (the
-solver's budget under the load of the other processes) is played again alone.
+solver's budget under the load of the other processes) is played again alone; those still
+without solution are listed.
 """
 
 import argparse
@@ -51,7 +52,11 @@ def main() -> int:
             print(f"{family} {seed} {status.value}: {wrong[:3]}")
     for family, counts in statuses.items():
         print(family, dict(counts))
-    print(f"played again alone: {len(again)}; seeds with a problem: {wrong_seeds}")
+    still = [
+        f"{f}:{s}" for (f, s), (status, _) in alone.items() if status is OutcomeStatus.NO_SOLUTION
+    ]
+    print(f"played again alone: {len(again)}, still without solution: {' '.join(still) or 0}")
+    print(f"seeds with a problem: {wrong_seeds}")
     return 1 if wrong_seeds else 0
 
 

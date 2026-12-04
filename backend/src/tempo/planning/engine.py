@@ -437,8 +437,9 @@ def _at_end(
     before having ended with an event and its way back (``ended``; None: no part before, the
     declared bases): there strictly before that end (on site at the event's official end, at
     their base after an event they go back from by their own means, or arrived), or elsewhere
-    before it began (its change of base takes them there). A way back not routed leaves the
-    place unknown."""
+    before the base became that place (that change of base takes them there; the start of a
+    planned location in a row at the same place is none: ``_last_change``). A way back not
+    routed leaves the place unknown."""
     if ended is None:
         return True
     last, back = ended
@@ -449,7 +450,8 @@ def _at_end(
     else:
         where = back.destination if routed else None
     return utc(when) < utc(stay.end) and (
-        where == stay.place or (where is not None and utc(when) < utc(stay.start))
+        where == stay.place
+        or (where is not None and utc(when) < utc(_last_change(data, stay.start)))
     )
 
 

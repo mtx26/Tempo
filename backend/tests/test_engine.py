@@ -1405,6 +1405,44 @@ def test_an_activity_at_the_moment_a_change_is_made_is_reached_from_the_new_base
     assert outcome.unplaced_activities == ["a"]
 
 
+def test_an_activity_never_leaves_the_user_away_from_planned_locations_in_a_row() -> None:
+    """At the father's from 19:15 to 19:30 and from 19:30 to 20:00 (two planned locations in a
+    row), a meeting at the club before and after. A training at home from 18:30 by the user's
+    own means would leave them at home: the father's (45 minutes away) is reached only at
+    20:00, when it ends, and the meeting at 20:30 is reached from there. The start of the second
+    planned location is no change of base: the user is not taken there. Before, the training
+    was placed and the meeting reached from the father's: plan refused."""
+    stays = [
+        DeclaredStay(DAD, at(10, 19, 15), at(10, 19, 30), ref="s0"),
+        DeclaredStay(DAD, at(10, 19, 30), at(10, 20), ref="s1"),
+    ]
+    window = Interval(at(10, 18, 30), at(10, 19, 15))
+    training = ActivityRequest(
+        "a",
+        "Sport",
+        timedelta(minutes=45),
+        window.start,
+        window.end,
+        training=True,
+        travel_to=False,
+        allowed=(window,),
+    )
+    outcome = plan(
+        data(
+            commitments=[
+                replace(MEETING, ref="c4", start=at(10, 16, 45), end=at(10, 17, 30)),
+                replace(MEETING, ref="c1", start=at(10, 20, 30), end=at(10, 20, 45)),
+            ],
+            activities=[training],
+            stays=stays,
+            now=at(9, 6),
+        ),
+        FakeRouting({frozenset({"dad", "home"}): 45, frozenset({"club", "dad"}): 20}),
+    )
+    check(outcome)
+    assert outcome.unplaced_activities == ["a"]
+
+
 def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:
     demand = study("maths", "Maths", 90, target=at(8, 16, 45))
     route = Timetable([at(8, 13), at(8, 16), at(8, 17)])

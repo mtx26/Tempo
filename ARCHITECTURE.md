@@ -5167,6 +5167,12 @@ inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, ro
     conduit l'utilisateur à la nouvelle base (graine 3575, solution du solveur sous charge) :
     `_origin` prend la base en vigueur quand l'utilisateur n'est libre qu'à cet instant.
     `test_an_activity_at_the_moment_a_change_is_made_is_reached_from_the_new_base` ;
+  - une activité insérée avant deux lieux prévus de suite au même endroit laissait
+    l'utilisateur ailleurs (retour vers le premier arrivé à sa fin, `_late`) alors que le
+    modèle le jugeait au second à sa fin, « ailleurs avant son début » : le début d'un lieu
+    prévu au même endroit que le précédent n'est pas un changement, `_at_end` compare au
+    dernier changement réel (graine 7864, solution du solveur sous charge).
+    `test_an_activity_never_leaves_the_user_away_from_planned_locations_in_a_row` ;
   - le retour impossible sans durée n'était pas gardé : le validateur ignorait que la position
     devenait inconnue (graines 1413, 2878 ; cas du plantage de C2, épinglé invalide depuis R3
     par `test_an_impossible_way_back_from_a_commitment_under_way_is_reported`, partiel
@@ -5196,7 +5202,8 @@ inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, ro
   violations masquées sur 1200 autres dont 6 dans des plans complets. Maintenant, sur 8000
   graines étendues (0 à 7999, dont 4000 jamais utilisées pendant la mise au point) et les 550
   du test : 0 invalide, 0 violation masquée, 0 ancre répétée (étendues : 1947 complets, 6053
-  partiels ; 15 sans solution sous la charge de quatre processus, tous résolus rejoués seuls).
+  partiels ; les graines sans solution sous la charge de quatre processus, rejouées seules, se
+  résolvent toutes, les trois dernières sur machine libre).
   Statuts changés sur les 550 (149 complets et 251 partiels au lieu de 160 et 240 ; 44 et 106
   au lieu de 47 et 103) : 14 complets devenus partiels, 9 par la question des lieux prévus
   simultanés, 3 par deux engagements simultanés en deux lieux dont le second est rejoint par
@@ -5206,17 +5213,31 @@ inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, ro
   comme 15 ou 29 minutes après ; avant, compté « pendant » le trajet et rejoint depuis
   l'ancienne base). Durée de la variante étendue du test : 124 s, mesurée pendant les calculs
   d'autres arbres de travail.
-- Bilan : application +336/−221 lignes (SLOC radon des quatre modules 2 103 → 2 162), tests
-  +370/−26 (huit tests du moteur rouges sur 6b14378, le fuzz étendu), banc +59, documentation
-  +150. Complexité cognitive (complexipy) : moteur 219 → 228, planificateur 251 → 253,
+- Bilan de la branche sur 6b14378, travail de G compris : application +369/−264 lignes (SLOC
+  radon des quatre modules 2 103 → 2 147 : moteur 828 → 868, planificateur 963 → 957,
+  validateur 192 → 202, localisation 120 → 120 ; solveur +8/−5 par G), tests +440/−28 (neuf
+  tests du moteur rouges sur 6b14378, deux de G, le fuzz étendu), banc +64, documentation
+  +200. Complexité cognitive (complexipy) : moteur 219 → 228, planificateur 251 → 252,
   validateur 91 → 91, localisation 31 → 31. `_base_changes` 18 → 11 (la recherche des reports
   passe dans `_made_later`, 14), `_since` 5 → 3, `_move` 4 → 3, `_circuit` 3 → 1,
-  `route_outings` 55 → 54 ; ajoutés `_last_change` 2, `_changes` 6 (1 avant, `_switches` 6
-  retiré), `_unknown_bases` 7 → 9, `_origin` 0 → 2, `_Network._back` 7 → 9, `_reach` 1 → 4,
-  `last_change` 7 → 9 ; retirés `Alternation.unknown_days`, `_switches`, `planner._after`.
-  Le surcroît vient des règles qui manquaient (alerte d'un lieu prévu perdu, question des lieux
-  prévus simultanés, heure où la chaîne libère l'utilisateur dans le modèle, fenêtres de
-  tolérance des engagements simultanés).
+  `route_outings` 55 → 54, `_Legs.back` 5 → 4 et `outbound` 8 → 7 (G) ; ajoutés
+  `_last_change` 2, `_changes` 6 (1 avant, `_switches` 6 retiré), `_unknown_bases` 7 → 9,
+  `_origin` 0 → 2, `_Network._back` 7 → 9, `_reach` 1 → 4, `last_change` 7 → 9 ; retirés
+  `Alternation.unknown_days`, `_switches`, `planner._after`. Le surcroît vient des règles qui
+  manquaient (alerte d'un lieu prévu perdu, question des lieux prévus simultanés, heure où la
+  chaîne libère l'utilisateur dans le modèle, fenêtres de tolérance des engagements
+  simultanés).
+- Fuzz forcé (hors dépôt : chaque activité placée tour à tour à chaque début de sa fenêtre,
+  toutes les 30 minutes, pour éprouver le modèle et la chaîne hors des choix du solveur) :
+  23 503 placements sur les graines étendues 0 à 399 et 4000 à 4399, 0 problème.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, état final, machine libre) : 27
+  calculs, 27 publiés, 0 invalide, 0 sans solution, 26 tout placés (24 pour 4e710b4) ;
+  statuts complet ou partiel identiques instance par instance à 4e710b4 ; temps p50/p95/max
+  30,2/30,5/30,6 s ; `fenetres-larges` 50 minutes non planifiées en moyenne (90 pour 4e710b4,
+  variance connue). Rejeux `lieux` s5 (budget 30 s, machine libre) : 6 rejeux, 6 complets,
+  0 invalide (4e710b4 : 10 complets sur 12). Un premier passage du correctif, pendant les
+  tests d'un autre arbre de travail, donnait 4 complets sur 6 (120 et 180 minutes d'étude non
+  planifiées) : effet de la charge, sans invalide.
 - Intégré de l'étape G (travail mis de côté sur ces fichiers, commits séparés) : borne d'arrêt
   du solveur plus serrée (`objective_lower_bound` : deux séances courtes quand le reste d'une
   famille est plus court qu'une séance, 0 < besoin mod max < min ; borne toujours valide,
