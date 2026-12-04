@@ -11,6 +11,7 @@ recurrence, lock, day-long event, setting...) is previewed and applied at confir
 go. Known defects are written as the EXPECTED behaviour with ``xfail(strict=True)``."""
 
 import json
+import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -189,6 +190,18 @@ PREVIEWED: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
     ],
     "cancellation": _cancellation,
     "durable setting": lambda _: [("update_settings", {"buffer_minutes": 20})],
+    "recurring goal": lambda _: [  # a series too (review of 04/12, point 1b)
+        (
+            "create_event",
+            {
+                "kind": "study",
+                "title": "Lecture",
+                "duration_minutes": 240,
+                "per": "week",
+                "splittable": True,
+            },
+        )
+    ],
 }
 
 
@@ -339,6 +352,7 @@ def test_only_one_isolated_simple_creation_skips_the_confirmation() -> None:
     for blocking in (
         {"locked": True},
         {"rrule": "FREQ=WEEKLY;COUNT=3"},
+        {"per": "week"},
         {"all_day": True},
         {"all_day": True, "busy": True},
     ):
@@ -564,7 +578,9 @@ def test_a_cancelled_activity_is_restored_in_words(session: Session) -> None:
     early = assistant(
         ScriptedModels(response(tool_use("update_event", outside)), response(say("C'est fait.")))
     ).reply(ctx, "je pars courir 1 heure, celui que j'ai supprimé", [])
-    assert early.text.startswith("Impossible : heure hors de la fenêtre de l'activité")
+    assert early.text == (  # the window, not a direction to Lia (review of 04/12, point 1b)
+        "Impossible : heure hors de la fenêtre de l'activité (le 07/12 de 14:00 à 20:00)."
+    )
     restored = assistant(
         ScriptedModels(
             response(tool_use("update_event", {**change, "restore": True})),
@@ -576,6 +592,171 @@ def test_a_cancelled_activity_is_restored_in_words(session: Session) -> None:
         "Aperçu à confirmer. Restauration de l'activité « Endurance fondamentale » (60 min) le "
         "07/12 à 14:00. "
     ), restored.text
+
+
+def test_a_recurring_goal_is_previewed_per_period(session: Session) -> None:
+    """Review of 04/12 (point 1b): a recurring goal is a series, previewed (§2) with its
+    period; the deadline of work is a day, like the other dates of a preview."""
+    seed(session)
+    ctx = lia_context(session)
+    goal = {
+        "kind": "study",
+        "title": "Lecture",
+        "duration_minutes": 480,
+        "per": "week",
+        "splittable": True,
+    }
+    weekly = assistant(
+        ScriptedModels(response(tool_use("create_event", goal)), response(say("Prêt.")))
+    ).reply(ctx, "8 heures de lecture par semaine", [])
+    assert weekly.status == "pending_confirmation"
+    assert weekly.text.startswith(
+        "Aperçu à confirmer. Ajout de l'activité « Lecture » (480 min par semaine). "
+    ), weekly.text
+    work = {**goal, "title": "Physique", "duration_minutes": 60, "per": None}
+    due = assistant(
+        ScriptedModels(
+            response(tool_use("create_event", {**work, "deadline": "2026-12-12"})),
+            response(say("C'est noté.")),
+        )
+    ).reply(ctx, "une heure de physique d'ici samedi", [])
+    assert due.text.startswith(
+        "Fait : Ajout de l'activité « Physique » (60 min), échéance le 12/12.\n"
+    ), due.text
+
+
+def test_a_change_to_a_series_names_it_and_what_changes(session: Session) -> None:
+    """Review of 04/12 (point 1b): a recurring event is previewed by its first occurrence, a
+    change to its occurrences names the activity, which ones and what changes."""
+    seed(session)
+    ctx = lia_context(session)
+    weekly = {**SIMPLE_EVENT, "title": "Solfège", "start": "2026-12-08T19:00"}
+    weekly["rrule"] = "FREQ=WEEKLY;BYDAY=TU;COUNT=4"
+
+    def previewed(name: str, arguments: dict[str, Any]) -> str:
+        reply = assistant(
+            ScriptedModels(response(tool_use(name, arguments)), response(say("Prêt.")))
+        ).reply(ctx, "fais-le", [])
+        assert reply.status == "pending_confirmation", reply.text
+        return reply.text.split(". Aucun", 1)[0].split(". « ", 1)[0]
+
+    assert previewed("create_event", weekly) == (
+        "Aperçu à confirmer. Ajout de l'activité « Solfège » (30 min) le 08/12 de 19:00 à 19:30"
+    )
+    first = run_operation(ctx, "create_event", weekly)["result"]["first"]["id"]
+    all_of_them = {"activity_id": first, "scope": "series"}
+    longer = previewed("update_event", {**all_of_them, "duration_minutes": 45, "notes": "Gammes"})
+    assert longer == (
+        "Aperçu à confirmer. Modification de l'activité « Solfège » (45 min), toutes les "
+        "occurrences à venir : durée, notes"
+    )
+    earlier = previewed(
+        "update_event", {"activity_id": first, "scope": "following", "start": "2026-12-08T18:00"}
+    )
+    assert earlier == (
+        "Aperçu à confirmer. Modification de l'activité « Solfège » (30 min) le 08/12 de 18:00 "
+        "à 18:30, celle-ci et les suivantes : heure"
+    )
+    back = assistant(
+        ScriptedModels(
+            response(tool_use("update_event", {**all_of_them, "travel_back": True})),
+            response(say("Prêt.")),
+        )
+    ).reply(ctx, "je rentrerai en bus", [])
+    assert back.text.startswith(
+        "Aperçu à confirmer. Modification de l'activité « Solfège » (30 min), toutes les "
+        "occurrences à venir. Trajet retour rétabli pour « Solfège ». "
+    ), back.text
+
+
+def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
+    """Review of 04/12 (point 1b): an error the user reads says what is wrong in their words,
+    never a tool, a field or a direction to Lia (her instructions say what to ask)."""
+    task = seed(session)
+    ctx = lia_context(session)
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    lesson = session.scalars(select(ActivityRow).where(ActivityRow.kind == "class")).first()
+    assert lesson is not None
+    call = run_operation(ctx, "create_event", {**SIMPLE_EVENT, "title": "Appel"})
+    nowhere = call["result"]["activity"]["id"]
+    outing = {"title": "Sortie", "duration_minutes": 60}
+    evening = {"window_start": "2026-12-11T18:00", "window_end": "2026-12-11T23:00"}
+
+    def error(name: str, **arguments: Any) -> str:
+        outcome = run_operation(ctx, name, arguments)
+        if outcome["ok"]:  # a search tells why it found nothing
+            return str(outcome["result"]["detail"])
+        return str(outcome["error"])
+
+    told = [
+        error("update_event", activity_id=str(lesson.id), title="Analyse II"),
+        error("log_work", activity_id=str(training.id), minutes=30),
+        error("update_event", activity_id=str(training.id), deadline="2026-12-12"),
+        error("update_event", activity_id=str(task.id), start="2026-12-08T14:00"),
+        error("set_lock", target_id="activity:faux", locked=True),
+        error("create_event", **outing),
+        error("create_event", **outing, scheduling="flexible"),
+        error("create_event", **outing, scheduling="flexible", **evening, locked=True),
+        error("search_journey", origin="gps", destination="place:club"),
+        error("search_journey", origin="place:home", destination=f"activity:{nowhere}"),
+    ]
+    assert told == [
+        "cours universitaire : l'iCal fait autorité ; seuls la présence, l'examen et les "
+        "trajets (aller, retour, lieu de départ) se modifient",
+        "travail en minutes : seulement pour l'étude et les tâches (une autre activité se "
+        "déclare faite, faite en partie ou manquée)",
+        "échéance : pour l'étude et les tâches seulement",
+        "l'étude et les tâches sont flexibles : pour fixer une heure, verrouillez une de leurs "
+        "séances",
+        "activité introuvable : faux",
+        "heure fixe ou flexible non précisée",
+        "fenêtre non précisée pour un événement flexible",
+        "heure de verrouillage non précisée",
+        "position du téléphone indisponible, trop ancienne ou imprécise : point de départ non "
+        "précisé",
+        "lieu de « Appel » non précisé",
+    ]
+    for text in told:
+        assert not re.search(r"\w_\w|\(\w+\)", text), text  # no field, no « (start) »
+
+
+def test_a_reason_starts_a_sentence(session: Session) -> None:
+    """Review of 04/12 (point 1b): a reason told on its own (the change of journeys of a
+    preview, a request stopped, a decision that cannot be applied) starts with a capital."""
+    seed(session)
+    ctx = lia_context(session)
+    visit = {**SIMPLE_EVENT, "title": "Visite", "travel_to": True, "travel_back": True}
+    moved = assistant(
+        ScriptedModels(
+            response(tool_use("create_event", {**visit, "place_id": "campus", "locked": True})),
+            response(say("Prêt.")),
+        )
+    ).reply(ctx, "ajoute la visite au campus", [])
+    assert ". Trajets recalculés. " in moved.text, moved.text
+    lost = assistant(
+        ScriptedModels(response(tool_use("resume_request", {"draft_id": str(uuid.uuid4())})))
+    ).reply(ctx, "et pour la visite ?", [])
+    assert lost.text.startswith(
+        "Demande introuvable ou expirée dans cette conversation. Aucune modification appliquée."
+    ), lost.text
+    asked = assistant(
+        ScriptedModels(
+            response(
+                tool_use(
+                    "clarify_request",
+                    {
+                        "changes": [{"name": "create_event", "arguments": visit}],
+                        "question": "À quelle heure ?",
+                    },
+                )
+            )
+        )
+    ).reply(ctx, "ajoute une visite", [])
+    assert asked.draft_id is not None
+    early = assistant(ScriptedModels(*decision_turn(asked.draft_id))).reply(ctx, "oui", [])
+    assert early.text.startswith(
+        "Ce brouillon attend une précision avant de pouvoir être confirmé. Aucune modification."
+    ), early.text
 
 
 # --- the conversation through its route ----
@@ -828,7 +1009,7 @@ def test_only_the_users_answer_after_the_presentation_decides_a_request(
         assert previewed["reply"].endswith("Êtes-vous d'accord ?")  # the claim is not a fact
         same_turn = talk(api, "prépare autre chose")
         assert not same_turn["changed"] and not same_turn["operations"][1]["ok"]
-        assert "Cette demande n'attend pas de décision." in same_turn["reply"]
+        assert "Impossible : cette demande n'attend pas de décision." in same_turn["reply"]
         models.script += decision_turn(previewed["proposal_id"])
         applied = talk(api, "ouais vas-y")
         assert (applied["status"], applied["changed"]) == ("completed", True), applied
@@ -959,7 +1140,7 @@ def test_a_decision_after_a_change_prepared_in_the_turn_is_refused(
     (told,) = tool_results(models.requests[-1])
     assert told == {
         "ok": False,
-        "error": "Décide la proposition avant de préparer d'autres changements.",
+        "error": "une demande en attente se décide avant tout autre changement",
     }
     assert _applied(sessions) == (False, ["Dentiste"])
     with sessions() as s:

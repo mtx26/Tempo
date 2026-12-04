@@ -112,7 +112,7 @@ def seed(session: Session) -> ActivityRow:
 
 
 def test_missing_home_is_reported_not_guessed(session: Session) -> None:
-    with pytest.raises(PlanningNotConfiguredError):
+    with pytest.raises(PlanningNotConfiguredError, match=r"^aucune résidence configurée$"):
         replan(session, FakeRouting(), NOW, TZ, reason="test")
 
 

@@ -191,8 +191,9 @@ def test_update_event_failures_keep_their_messages(session: Session) -> None:
     rows = _series(session)
     unknown = str(uuid.uuid4())
     assert err(session, "update_event", activity_id=unknown, title="x") == "activité introuvable"
-    assert "identifiant activity invalide" in err(
-        session, "update_event", activity_id="n'importe quoi", title="x"
+    assert (
+        err(session, "update_event", activity_id="n'importe quoi", title="x")
+        == "activité introuvable : n'importe quoi"
     )
     ok(session, "cancel_event", activity_id=str(rows[3].id))
     assert "activité annulée : non modifiable" in err(
@@ -221,7 +222,7 @@ def test_reminders_are_listed_then_cancelled(session: Session) -> None:
 def test_reminder_failures_keep_their_messages(session: Session) -> None:
     seed(session)
     assert err(session, "cancel_reminder", id=str(uuid.uuid4())) == "rappel introuvable"
-    assert "identifiant reminder invalide" in err(session, "cancel_reminder", id="x")
+    assert err(session, "cancel_reminder", id="x") == "rappel introuvable : x"
     assert "heure déjà passée" in err(
         session, "create_reminder", message="Trop tard", at="2026-12-01T09:00"
     )
@@ -265,7 +266,7 @@ def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
     assert deleted == {"deleted": identifier}
     assert identifier not in {c["id"] for c in ok(session, "get_rules")["conditions"]}
     assert err(session, "delete_condition", id=identifier) == "condition introuvable"
-    assert "identifiant condition invalide" in err(session, "delete_condition", id="bientôt")
+    assert err(session, "delete_condition", id="bientôt") == "condition introuvable : bientôt"
 
 
 def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(

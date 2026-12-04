@@ -112,6 +112,7 @@ from tempo.planning.views import (
     last_planned_place,
     no_journey,
     schedule_items,
+    span_words,
     summary,
     travel_out,
 )
@@ -236,23 +237,34 @@ def _iso(value: datetime | None) -> str | None:
     return None if value is None else value.isoformat()
 
 
+_NOUNS = {
+    "activity": "activité",
+    "block": "séance",
+    "condition": "condition",
+    "reminder": "rappel",
+    "notification": "notification",
+}
+"""What an identifier names (``activity:<id>``...), in the words of an error the user reads."""
+
+
 def _uuid(value: str, what: str) -> uuid.UUID:
     try:
         return uuid.UUID(value.removeprefix(f"{what}:"))
     except ValueError as exc:
-        raise OpError(f"identifiant {what} invalide : {value}") from exc
+        raise OpError(f"{_NOUNS[what]} introuvable : {value}") from exc
 
 
 def _place(ctx: OpContext, text: str) -> str:
     """The id of the place a field names, translated before anything is written
     (``PlaceDirectory.resolve``, as the iCal sync does: its id, name or alias, or rooms of one
-    place). Unknown: the user says where it is, then it is saved with this text as an alias."""
+    place). Unknown: the user says where it is; the address found and confirmed, the place is
+    saved with this text as an alias and the change made again (the steps are in Lia's
+    instructions, the error tells the user)."""
     place = place_directory(ctx.session).resolve(text)
     if place is None:
         raise OpError(
-            f"lieu inconnu : « {text} ». Demande à l'utilisateur où c'est (adresse), cherche-le "
-            "avec find_address et fais confirmer le résultat, enregistre-le avec upsert_place en "
-            f"ajoutant « {text} » comme alias, puis recommence"
+            f"lieu inconnu : « {text} ». Où est-ce ? Son adresse, une fois trouvée et confirmée, "
+            f"sera enregistrée avec « {text} » comme alias, puis la demande reprendra"
         )
     return place.id
 
@@ -952,7 +964,7 @@ def _check_source(body: EventIn) -> None:
 def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int | None]:
     if body.all_day:
         if body.start is None:
-            raise OpError("un événement journée entière a besoin d'un jour (start)")
+            raise OpError("jour de l'événement journée entière non précisé")
         first = _local(body.start, ctx.tz).astimezone(ctx.tz).date()
         last = body.all_day_last_day or first
         if last < first:
@@ -979,7 +991,7 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
         raise OpError("durée non précisée")
     if body.window_start is None or body.window_end is None:
         what = "une compétition sans départ" if waiting else "un événement flexible"
-        raise OpError(f"{what} a besoin d'une fenêtre (window_start, window_end)")
+        raise OpError(f"fenêtre non précisée pour {what}")
     begin, finish = _local(body.window_start, ctx.tz), _local(body.window_end, ctx.tz)
     if finish - begin < timedelta(minutes=body.duration_minutes or 0) or finish <= begin:
         raise OpError("fenêtre plus courte que la durée")
@@ -1032,7 +1044,10 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.splittable is None:
         raise OpError("découpage en séances non précisé")
     if body.scheduling == "fixed" or body.all_day or body.rrule:
-        raise OpError("l'étude et les tâches sont flexibles (pour une récurrence : per)")
+        raise OpError(
+            "l'étude et les tâches sont flexibles (pour une récurrence : un objectif par jour, "
+            "semaine ou mois)"
+        )
     today = ctx.now.astimezone(ctx.tz).date()
     if body.deadline is not None and body.deadline < today:
         raise OpError("échéance déjà passée")
@@ -1056,6 +1071,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         series, rows = _series(ctx, RULES[body.per], start, template, now=start)  # this period
         return {
             "series_id": str(series.id),
+            "per": body.per,
             "activity": activity_out(rows[0]) if rows else None,
         }
     begin = ctx.now if body.window_start is None else _local(body.window_start, ctx.tz)
@@ -1126,10 +1142,12 @@ def _put(
 
 
 def _simple_event(arguments: dict[str, Any]) -> bool:
-    """One event is a simple creation unless locked, recurring or blocking whole days."""
+    """One event is a simple creation unless locked, recurring (an RRULE or a recurring goal)
+    or blocking whole days."""
     return not (
         arguments.get("locked")
         or arguments.get("rrule")
+        or arguments.get("per")
         or (arguments.get("all_day") and arguments.get("busy", True))
     )
 
@@ -1160,9 +1178,12 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.kind in WORK_CATEGORIES:
         return _create_work(ctx, body)
     if body.per or body.deadline or body.splittable is not None:
-        raise OpError("per, deadline, splittable : pour l'étude et les tâches seulement")
+        raise OpError(
+            "objectif récurrent, échéance et découpage en séances : pour l'étude et les tâches "
+            "seulement"
+        )
     if body.scheduling is None:
-        raise OpError("fixe ou flexible ? (scheduling)")
+        raise OpError("heure fixe ou flexible non précisée")
     travel = _travel(ctx, body)
     if body.kind == "race" and (body.scheduling != "fixed" or body.all_day):
         raise OpError("une compétition est toujours fixe : son heure de départ est nécessaire")
@@ -1174,7 +1195,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     at: datetime | None = None
     if locked:
         if body.start is None:
-            raise OpError("verrouiller une activité flexible : à quelle heure ? (start)")
+            raise OpError("heure de verrouillage non précisée")
         at = _local(body.start, ctx.tz)
         if not begin <= at <= finish - timedelta(minutes=duration or 0):
             raise OpError("heure de verrouillage hors de la fenêtre")
@@ -1276,13 +1297,15 @@ _STATUS_WORDS = {
     "active": "active",
     "to_confirm": "à confirmer",
     "done": "terminée",
+    "partial": "faite en partie",
+    "missed": "manquée",
     "cancelled": "annulée",
 }
-"""An activity's status in the words of an error the user reads."""
+"""An activity's status or a session's state in the words of an error the user reads."""
 
 CLASS_CHANGES = (
-    "cours universitaire : l'iCal fait autorité (présence : set_class_attendance ; examen : "
-    "set_exam ; trajets : update_event travel_to, travel_back, depart_from)"
+    "cours universitaire : l'iCal fait autorité ; seuls la présence, l'examen et les trajets "
+    "(aller, retour, lieu de départ) se modifient"
 )
 
 
@@ -1309,7 +1332,8 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     changed: list[str] = []
     if body.scheduling == "fixed" or body.start is not None:
         raise OpError(
-            "l'étude et les tâches sont flexibles : pour fixer une séance, set_lock sur la séance"
+            "l'étude et les tâches sont flexibles : pour fixer une heure, verrouillez une de "
+            "leurs séances"
         )
     if body.clear_deadline:
         row.latest_end_at = None
@@ -1357,7 +1381,7 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     changed: list[str] = []
     assert row.latest_end_at is not None  # noqa: S101 - an event has its window
     if row.latest_end_at <= ctx.now and not body.restore:
-        raise OpError("activité terminée : plus modifiable (déclarez-la avec report_activity)")
+        raise OpError("activité terminée : plus modifiable (seul son compte rendu reste possible)")
     if row.kind == "race" and body.scheduling == "flexible":
         raise OpError("une compétition est toujours fixe")
     duration = timedelta(minutes=row.duration_minutes or 0)
@@ -1383,7 +1407,8 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
             # A requested time fixes it there: placed and locked (as ``create_event`` locked);
             # its conditions stay, never applied to a locked activity, again once unlocked.
             if not row.earliest_start_at <= begin <= row.latest_end_at - duration:
-                raise OpError("heure hors de la fenêtre de l'activité : élargissez la fenêtre")
+                span = span_words(row.earliest_start_at, row.latest_end_at, ctx.tz)
+                raise OpError(f"heure hors de la fenêtre de l'activité ({span})")
             row.place(begin, locked=True)
         changed.append("start")
     if body.duration_minutes is not None and row.scheduling == "fixed":
@@ -1455,9 +1480,9 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     work_only = [
         name
         for name, given in (
-            ("deadline", body.deadline is not None or body.clear_deadline),
-            ("splittable", split),
-            ("completed", body.completed is not None),
+            ("échéance", body.deadline is not None or body.clear_deadline),
+            ("découpage en séances", split),
+            ("travail terminé", body.completed is not None),
         )
         if given
     ]
@@ -1508,16 +1533,29 @@ def _update_class(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> d
 
 
 def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
-    """A change to a whole series, or to this and the following occurrences."""
+    """A change to a whole series, or to this and the following occurrences, told by what
+    they share (``series``, ``_shared``), the fields it changes (``changed``, ``start`` for
+    the time) and its ``scope``."""
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
         raise OpError("série introuvable")
+    changes = _template_changes(ctx, body, row)
+    told = {
+        "scope": body.scope,
+        "changed": [*changes, *(["start"] if body.start is not None else [])],
+        "per": series.template.get("per"),
+    }
     if body.scope == "series" and body.start is None:
-        updated = update_series(ctx.session, series, _template_changes(ctx, body, row), ctx.now)
-        return {"series_id": str(series.id), "occurrences_updated": updated}
+        updated = update_series(ctx.session, series, changes, ctx.now)
+        return {
+            "series_id": str(series.id),
+            "occurrences_updated": updated,
+            "series": _shared(series.template),
+            **told,
+        }
     # Time change of the series, or "this and following": split the series.
     key = row.occurrence_key or ""
-    template = {**series.template, **_template_changes(ctx, body, row)}
+    template = {**series.template, **changes}
     first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
     if body.scope == "series":
         key = min(
@@ -1544,7 +1582,31 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
         now=ctx.now,
         new_id=ctx.new_id,
     )
-    return {"previous_series_id": str(series.id), "series_id": str(new.id)}
+    return {
+        "previous_series_id": str(series.id),
+        "series_id": str(new.id),
+        "series": _shared(template, first),
+        **told,
+    }
+
+
+def _shared(template: dict[str, Any], first: datetime | None = None) -> dict[str, Any]:
+    """What the occurrences of a series share, in the fields of ``activity_out``: title, kind,
+    duration, journeys and, from ``first`` when they move, their window."""
+    duration = template.get("duration_minutes") or 0
+    shared = {
+        "title": template.get("title"),
+        "kind": template.get("kind"),
+        "scheduling": template.get("scheduling"),
+        "duration_minutes": duration,
+        "travel_to": template.get("travel_to", True),
+        "travel_back": template.get("travel_back", True),
+        "depart_from": template.get("depart_place_id"),
+    }
+    if first is not None:
+        shared["window_start"] = first.isoformat()
+        shared["window_end"] = (first + timedelta(minutes=duration)).isoformat()
+    return shared
 
 
 class CancelEventIn(Strict):
@@ -1658,14 +1720,15 @@ def set_lock(ctx: OpContext, body: LockIn) -> dict[str, Any]:
         if block is None:
             raise OpError("séance introuvable")
         if block.state != "planned" or block.end_at <= ctx.now:
-            raise OpError(f"séance {block.state} ou passée : rien à verrouiller")
+            state = _STATUS_WORDS.get(str(block.state), "passée")  # planned: already past
+            raise OpError(f"séance {state} : rien à verrouiller")
         block.locked = body.locked  # protected in place; unlocked, the next plan may move it
         return {"block_id": str(block.id), "locked": body.locked}
     row = _activity(ctx, target.removeprefix("activity:"))
     if row.scheduling == "fixed":
         raise OpError("activité fixe : elle ne bouge jamais, rien à verrouiller")
     if row.split:
-        raise OpError("activité en plusieurs séances : verrouillez une séance (block:<id>)")
+        raise OpError("activité en plusieurs séances : verrouillez une de ses séances")
     planned = [s for s in row.sessions if s.state == "planned"]
     if body.locked and not planned:
         raise OpError("activité pas encore placée : rien à verrouiller")
@@ -1703,7 +1766,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     if row.status not in ("active", "to_confirm"):
         raise OpError(
             f"activité déjà {_STATUS_WORDS[row.status]} : "
-            "pour corriger du travail, utilisez log_work"
+            "pour corriger le travail fait, déclarez-le en minutes"
         )
     started = sorted(
         (s for s in row.sessions if s.state == "planned" and s.start_at <= ctx.now),
@@ -1712,10 +1775,11 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     if row.kind in WORK_CATEGORIES:
         if not started:
             raise OpError(
-                "séance pas encore commencée : rien à déclarer (log_work pour des minutes)"
+                "séance pas encore commencée : rien à déclarer (du travail déjà fait se déclare "
+                "en minutes)"
             )
         if body.outcome == "partial" and body.actual_minutes is None:
-            raise OpError("travail partiel : combien de minutes ? (jamais deviné)")
+            raise OpError("travail partiel : minutes faites non précisées")
         current = started[-1]
         if body.outcome == "missed":
             current.state = "missed"
@@ -1802,7 +1866,7 @@ def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
             if block is None:
                 raise OpError("séance introuvable")
             if block.state in ("done", "partial"):
-                raise OpError(f"séance déjà déclarée ({block.state})")
+                raise OpError(f"séance déjà déclarée ({_STATUS_WORDS[block.state]})")
             row = _work(ctx, str(block.activity_id))
             worked = complete_block(ctx.session, block, ctx.now, body.minutes)
             return {"logged_minutes": worked, "activity": activity_out(row)}
@@ -1823,7 +1887,10 @@ def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
 def _work(ctx: OpContext, activity_id: str) -> ActivityRow:
     row = _activity(ctx, activity_id)
     if row.kind not in WORK_CATEGORIES:
-        raise OpError("travail : seulement pour l'étude et les tâches (report_activity sinon)")
+        raise OpError(
+            "travail en minutes : seulement pour l'étude et les tâches (une autre activité se "
+            "déclare faite, faite en partie ou manquée)"
+        )
     return row
 
 
@@ -2016,7 +2083,7 @@ def find_address(ctx: OpContext, body: AddressIn) -> dict[str, Any]:
     if not matches:
         return {
             "status": "not_found",
-            "detail": "aucune correspondance : demandez une adresse plus précise",
+            "detail": "aucune adresse correspondante",
         }
     return {
         "status": "ok",
@@ -2392,7 +2459,7 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
         row = ClassAttendanceRow(absent=True, arrive_at=None, leave_at=None)
     elif body.attendance == "partial":
         if body.arrive_at is None and body.leave_at is None:
-            raise OpError("présence partielle : donne arrive_at ou leave_at")
+            raise OpError("présence partielle : heure d'arrivée ou de départ non précisée")
         arrive = start if body.arrive_at is None else _local(body.arrive_at, ctx.tz)
         leave = end if body.leave_at is None else _local(body.leave_at, ctx.tz)
         if not start <= arrive < leave <= end:
@@ -3125,24 +3192,28 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> _E
     kind, _, key = ref.partition(":")
     if kind == "planned":  # where the user is then: the phone position, or a known place
         if departure is None:
-            raise _UnresolvedError("origin_unknown", "planned : indiquez l'heure de départ prévue")
+            raise _UnresolvedError("origin_unknown", "heure de départ non précisée")
         where = get_location(ctx, LocationIn(at=departure))
         if where["source"] == "gps":
             kind = "gps"
         elif where.get("place_id") is None:
             raise _UnresolvedError(
-                "origin_unknown", "planned : lieu inconnu à l'heure de départ, précisez l'origine"
+                "origin_unknown",
+                "lieu prévu inconnu à l'heure de départ : point de départ non précisé",
             )
         else:
             kind, key = "place", where["place_id"]
     if kind == "gps":
         if departure is not None and abs(departure - ctx.now) > MAX_POSITION_AGE:
-            raise _UnresolvedError("origin_unknown", "gps : indiquez un départ immédiat")
+            raise _UnresolvedError(
+                "origin_unknown", "la position du téléphone ne sert qu'à un départ immédiat"
+            )
         position = phone_position(ctx.session)
         if position is None or assess_position(position, ctx.now) is not PositionStatus.FRESH:
             raise _UnresolvedError(
                 "origin_unknown",
-                "gps: position absente, périmée ou imprécise : demandez le point de départ",
+                "position du téléphone indisponible, trop ancienne ou imprécise : point de départ "
+                "non précisé",
             )
         return _Endpoint("position actuelle", position.coordinates)
     directory = place_directory(ctx.session)
@@ -3152,9 +3223,7 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> _E
             raise OpError("activité introuvable")
         located = directory.get(row.place_id)
         if located is None:
-            raise _UnresolvedError(
-                "place_unknown", f"« {row.title} » n'a pas de lieu : demandez où elle a lieu"
-            )
+            raise _UnresolvedError("place_unknown", f"lieu de « {row.title} » non précisé")
         start = row.start_at
         end = (
             row.latest_end_at

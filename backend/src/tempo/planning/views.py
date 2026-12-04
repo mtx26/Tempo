@@ -84,6 +84,14 @@ def describe_changes(
     return changes, problems + list(diff.get("new_conflicts", []))
 
 
+def span_words(begin: datetime, end: datetime, tz: ZoneInfo) -> str:
+    """A time span in the user's words: « le 08/12 de 19:00 à 02:00 le 09/12 » (its last day
+    only when it is another one)."""
+    begin, end = begin.astimezone(tz), end.astimezone(tz)
+    words = f"le {begin:%d/%m} de {begin:%H:%M} à {end:%H:%M}"
+    return words if end.date() == begin.date() else f"{words} le {end:%d/%m}"
+
+
 def travel_out(act: ActivityRow) -> dict[str, Any]:
     """The journeys of an activity as shown, when they are not the default ones (there and
     back): ``travel_to`` or ``travel_back`` false, ``depart_from`` (a place id)."""

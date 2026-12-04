@@ -374,8 +374,9 @@ def test_class_attendance_absent_or_partial(session: Session) -> None:
         attendance="partial",
         leave_at="2026-12-09T13:00",
     )
-    assert "arrive_at ou leave_at" in err(
-        session, "set_class_attendance", activity_id=classes["class-9"], attendance="partial"
+    assert (
+        err(session, "set_class_attendance", activity_id=classes["class-9"], attendance="partial")
+        == "présence partielle : heure d'arrivée ou de départ non précisée"
     )
     schedule = ok(session, "get_schedule", start="2026-12-07T00:00", end="2026-12-09T00:00")
     marks = {i["id"]: i.get("attendance") for i in schedule["items"] if i["type"] == "class"}

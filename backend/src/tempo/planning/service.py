@@ -326,9 +326,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     directory = place_directory(session)
     alternation = residence_alternation(session, directory, tz, now)
     if alternation is None:
-        raise PlanningNotConfiguredError(
-            "no residence configured (say where you live: set_residence_alternation)"
-        )
+        raise PlanningNotConfiguredError("aucune résidence configurée")
     horizon_days = int(get_setting(session, "horizon_days"))
     horizon_end = end_of_day((now + timedelta(days=horizon_days)).astimezone(tz).date(), tz)
     rules = load_rules(session, now, horizon_end, tz)

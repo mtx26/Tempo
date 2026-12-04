@@ -554,7 +554,7 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
     reply = assistant(llm).reply(ctx, "ajoute le dentiste et passe la tâche à une heure", [])
     assert reply.status == "interrupted" and reply.text.startswith("Lot interrompu : ")
     assert "update_event" not in reply.text, reply.text  # never a tool name (review of 04/12)
-    assert "invalide" in reply.text and "Aucune modification appliquée" in reply.text
+    assert "introuvable" in reply.text and "Aucune modification appliquée" in reply.text
     assert "Fait :" not in reply.text and "C'est fait" not in reply.text
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Dentiste")) is None
     assert ctx.changed == [] and replan_request(session) is None
@@ -588,7 +588,10 @@ def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:
     declared = {"changes": [{"name": "plan_now", "arguments": {}}], "question": "Quand ?"}
     llm = ScriptedModels(response(tool_use("clarify_request", declared)))
     reply = assistant(llm).reply(ctx, "réorganise plus tard", [])
-    assert reply.status == "interrupted" and "plan_now" in reply.text and not reply.draft_id
+    assert reply.status == "interrupted" and not reply.draft_id
+    assert reply.text.startswith(  # never a tool name (review of 04/12, point 1b)
+        "Étape impossible dans une demande : une consultation ou un recalcul n'en est pas une."
+    ), reply.text
 
 
 @pytest.fixture
@@ -1044,7 +1047,7 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
     monkeypatch.setitem(CATALOG, "create_event", replace(CATALOG["create_event"], handler=invalid))
     outcome = assistant(ScriptedModels(*decision_turn(proposal))).reply(ctx, "oui", [])
     assert outcome.status == "interrupted" and "étape 2" in outcome.text
-    assert outcome.text.count("Impossible") == 1, outcome.text
+    assert outcome.text.count("Lot interrompu") == 1, outcome.text  # told once, as a sentence
     assert session.scalar(select(ReminderRow).where(ReminderRow.message == "Préfixe")) is None
     row = session.get(ProposalRow, uuid.UUID(proposal))
     assert row is not None and row.status == "pending"

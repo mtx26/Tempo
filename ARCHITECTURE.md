@@ -108,8 +108,8 @@ M -- T
   automatique.
 - **Confirmation** : en conversation, une modification du planning est présentée en aperçu et
   appliquée seulement après confirmation ; un ensemble cohérent de changements se confirme en
-  une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série ni
-  journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
+  une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série
+  — récurrence ou objectif récurrent — ni journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
   notification) s'applique directement. Une demande confirmée ne redemande pas d'accord pour
   les éléments qu'elle couvre.
 - Verrouillage sur demande explicite, porté par la séance ; donner une heure à une activité
@@ -313,9 +313,10 @@ Contrat (implémenté) :
   départ et d'arrivée d'une condition de trajet) reçoit
   l'identifiant, le nom ou un alias d'un lieu connu, traduit avant toute écriture
   (`PlaceDirectory.resolve`, comme la synchronisation iCal) : la base ne contient que des
-  lieux. Inconnu, l'opération répond par une erreur qui fait demander à l'utilisateur où
-  c'est, chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le
-  lieu (`upsert_place`) avec ce texte en alias, puis recommencer.
+  lieux. Inconnu, l'opération répond par une erreur écrite pour l'utilisateur (« lieu
+  inconnu : « X ». Où est-ce ? … ») ; la consigne de Lia donne la suite : demander où c'est,
+  chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le lieu
+  (`upsert_place`) avec ce texte en alias, puis recommencer.
 - Un service (jeton d'API) écrit ses éléments par `create_event` avec `source` (son nom, pas
   `ical`) et `external_id` (son identifiant stable) : même paire ⇒ mise à jour sur place
   (`outcome` : `created`, `updated`, `unchanged`, `proposed`), jamais de doublon ;
@@ -5402,11 +5403,9 @@ Demande de l'utilisateur (lot du 04/12, point 1), sur les reproductions de la re
   nouveaux messages : `test_catalog_characterization`, `test_decisions` (découpage non
   précisé), `test_residences` (le point d'accès inconnu est maintenant vraiment testé : la
   durée manquante masquait l'erreur du lieu).
-- Restent rédigés pour Lia, hors de la liste de la revue : le lieu inconnu (procédure de
-  `_place`, voulue au §4 et testée), les détails de `search_journey` (« demandez le point de
-  départ », « demandez où elle a lieu »), « élargissez la fenêtre », les noms d'outils et de
-  champs de certaines erreurs (`log_work`, `report_activity`, `set_lock`, `scheduling`,
-  `window_start`) et « identifiant activity invalide ».
+- Restaient rédigés pour Lia, hors de la liste de la revue : le lieu inconnu, les détails de
+  `search_journey`, « élargissez la fenêtre », les noms d'outils et de champs de certaines
+  erreurs et « identifiant activity invalide » ; réécrits au point 1b (ci-dessous).
 - Décisions prises seul : « non précisé » pour ce qui manque (lisible par l'utilisateur et par
   Lia) ; un lot interrompu ne nomme plus l'opération (ses libellés finissant par « de » ne se
   lisent pas seuls, l'erreur dit ce qui bloque) ; statut d'une proposition décidée : acceptée,
@@ -5420,6 +5419,75 @@ Demande de l'utilisateur (lot du 04/12, point 1), sur les reproductions de la re
 - Contrôles : Ruff, mypy, pytest sur PostgreSQL 16 avec le contrat Home Assistant : 1 065
   réussis, 25 ignorés, 1 échec (`test_decisions`, assertion sur l'ancien message, adaptée puis
   fichier relancé : 32 réussis).
+
+### Lot du 04/12, point 1b : messages lisibles par l'utilisateur (04/12/2026)
+
+Défauts relevés au point 1 (lot du 04/12, point 1b) :
+- **Objectif récurrent** (`per`) : une série, donc un aperçu (§2 « sans série ») ;
+  `_simple_event` le traite comme une récurrence. Son aperçu dit la période (« Ajout de
+  l'activité « Lecture » (480 min par semaine) ») ; le résultat de `create_event` porte `per`.
+  L'échéance d'un travail est un jour comme les autres dates (« échéance le 12/12 »), plus une
+  date ISO ; un objectif récurrent n'en affiche pas (il n'en a pas).
+- **Heure hors de la fenêtre** (activité flexible, restauration comprise) : l'erreur donne la
+  fenêtre (« heure hors de la fenêtre de l'activité (le 07/12 de 14:00 à 20:00) ») au lieu de
+  « élargissez la fenêtre ». La fenêtre s'écrit comme dans un aperçu (`views.span_words`,
+  partagé avec `requests._effect`).
+- **Erreurs sans nom d'outil ni de champ, sans consigne à Lia** (Lia lit les mêmes textes ; sa
+  consigne dit quoi demander) : lieu inconnu (« Où est-ce ? Son adresse, une fois trouvée et
+  confirmée, sera enregistrée avec « X » comme alias, puis la demande reprendra » ; la
+  procédure reste dans la consigne de Lia, §4), détails de `search_journey` (« position du
+  téléphone indisponible, trop ancienne ou imprécise : point de départ non précisé », « lieu de
+  « X » non précisé », « heure de départ non précisée », « la position du téléphone ne sert
+  qu'à un départ immédiat », « aucune adresse correspondante »), cours (« seuls la présence,
+  l'examen et les trajets (aller, retour, lieu de départ) se modifient »), identifiant mal
+  formé (« activité introuvable : x », « séance », « rappel », « condition »,
+  « notification »), travail et compte rendu (« déclarez-le en minutes », « une autre activité
+  se déclare faite, faite en partie ou manquée »), verrouillage (« verrouillez une de ses
+  séances », état d'une séance en français : terminée, faite en partie, manquée, annulée,
+  passée), champs d'une création (« heure fixe ou flexible non précisée », « fenêtre non
+  précisée pour un événement flexible », « jour de l'événement journée entière non précisé »,
+  « heure de verrouillage non précisée », « objectif récurrent, échéance et découpage en
+  séances : pour l'étude et les tâches seulement »), présence partielle (« heure d'arrivée ou
+  de départ non précisée »), planification sans résidence (« aucune résidence configurée »,
+  plus d'anglais), étape d'une demande (« une consultation ou un recalcul n'en est pas une »),
+  décision (« une demande en attente se décide avant tout autre changement », « cette demande
+  n'attend pas de décision »).
+- **Majuscule** : chaque phrase d'un aperçu (dont « Trajets recalculés ») et la raison d'une
+  demande arrêtée (`_nothing`) ou d'une décision qui n'aboutit pas (`decide_request`)
+  commencent par une majuscule (`requests._sentence`) ; une décision qui n'aboutit pas se dit
+  seule (« Ce brouillon attend une précision… Aucune modification. »), sans « Impossible : ».
+  « trajets recalculés » reste en minuscule dans « Planning mis à jour : … ».
+- **Modification d'une série** (portée `series` ou `following`) : l'aperçu nomme l'activité,
+  ce qu'ont en commun ses occurrences (durée, heure quand elles bougent), lesquelles
+  (« toutes les occurrences à venir », « celle-ci et les suivantes ») et ce qui change
+  (« durée, notes », « heure »), puis ses trajets ; `update_event` rend `series` (modèle
+  partagé, `catalog._shared`), `scope`, `changed` et `per`. La création d'une récurrence (RRULE)
+  est décrite par sa première occurrence (`first`), plus « Ajout de l'activité » seul.
+- Restent techniques, hors de la conversation de l'utilisateur : les erreurs réservées aux
+  services connectés (`source`, `external_id`, `suggested_day`, `after`), les erreurs de
+  validation des arguments (« arguments invalides : champ : message » de Pydantic) et les
+  détails de `get_location` (lus par Lia seule).
+- Tests : `test_assistant_characterization` (objectif récurrent en aperçu, par période ;
+  échéance en jour ; fenêtre d'une restauration ; aperçu d'une série ; erreurs sans outil ni
+  champ ; majuscules), adaptés aux nouveaux textes : `test_catalog_characterization`
+  (identifiants), `test_operations` (lieu inconnu, recherche depuis le téléphone, activité sans
+  lieu), `test_domain_rules` (présence partielle), `test_assistant` (étape d'une demande, lot
+  interrompu à l'accord), `test_planning_service` (sans résidence),
+  `test_class_characterization` (cours), `test_review_d2` (découpage d'un entraînement).
+- Décisions prises seul : « introuvable » pour un identifiant mal formé (même mot qu'un
+  identifiant inconnu, la valeur reçue en plus) ; pas d'échéance affichée pour un objectif
+  récurrent ; la création d'une récurrence nommée par sa première occurrence (même défaut
+  d'aperçu muet) ; une décision qui n'aboutit pas sans « Impossible : » (sa raison et
+  « Aucune modification. » forment la phrase) ; la phrase d'erreur du lieu inconnu.
+- Mesures `metrics` (`avant-lot1b` à 5f8e2fe, `apres-lot1b` sur l'arbre modifié) : SLOC
+  19 108 → 19 195, fonctions 815 → 819 (`_sentence`, `_occurrences`, `_shared`, `span_words`),
+  au-dessus de 10 : 131 → 132 (`_propose` 10 → 11, la majuscule de chaque phrase), complexité
+  cognitive totale 4 041 → 4 043 (`_effect` 24 → 21, cyclomatique 22 → 24), contrats d'import
+  6/6.
+- Contrôles : Ruff, mypy, pytest sur PostgreSQL 16 avec le contrat Home Assistant : 1 069
+  réussis, 25 ignorés, 2 échecs (`test_class_characterization`, `test_review_d2` : assertions
+  sur les anciens messages, adaptées puis relancées avec `test_assistant_characterization` et
+  le test sans résidence : 40 réussis).
 
 ## 13. Décisions techniques conservées
 

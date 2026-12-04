@@ -1416,7 +1416,7 @@ def test_direct_journey_between_two_activities_without_going_home(session: Sessi
         destination="place:home",
         depart_after="2026-12-08T19:30",
     )
-    assert nowhere["status"] == "place_unknown" and "pas de lieu" in nowhere["detail"]
+    assert nowhere == {"status": "place_unknown", "detail": "lieu de « Visio » non précisé"}
     bare = ok(  # a place id without its prefix is still the saved place
         session,
         "search_journey",
@@ -1514,7 +1514,10 @@ def test_journey_from_the_planned_location(session: Session) -> None:
         destination="place:club",
         depart_after="2026-12-08T10:30",
     )
-    assert later == {"status": "origin_unknown", "detail": "gps : indiquez un départ immédiat"}
+    assert later == {
+        "status": "origin_unknown",
+        "detail": "la position du téléphone ne sert qu'à un départ immédiat",
+    }
 
 
 def test_transport_preference_round_trip_and_feasible_fallback(session: Session) -> None:
@@ -1636,8 +1639,9 @@ def test_history_stays_in_base_but_lists_start_with_what_is_current(session: Ses
 
 def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Session) -> None:
     """Every place field takes a place's id, name or alias (rooms of one place included) and
-    stores its id; an unknown text is an error that has Lia ask where it is and save it with
-    that text as an alias, after which the same operation succeeds."""
+    stores its id; an unknown text is an error that asks the user where it is and says it
+    will be saved with that text as an alias (Lia's instructions give the steps), after which
+    the same operation succeeds."""
     seed(session)
     event: dict[str, Any] = {"title": "Visite", "scheduling": "fixed", "start": "2026-12-09T15:00"}
     made = ok(session, "create_event", duration_minutes=60, place_id="Auditoire A", **event)
@@ -1645,7 +1649,10 @@ def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Sess
     unknown: dict[str, Any] = {**event, "duration_minutes": 30, "place_id": "Chez Léa"}
     unknown["depart_from"] = "Kot"
     error = err(session, "create_event", **unknown)
-    assert "lieu inconnu : « Chez Léa »" in error and "upsert_place" in error
+    assert error == (
+        "lieu inconnu : « Chez Léa ». Où est-ce ? Son adresse, une fois trouvée et confirmée, "
+        "sera enregistrée avec « Chez Léa » comme alias, puis la demande reprendra"
+    )
     ok(
         session,
         "upsert_place",

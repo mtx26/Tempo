@@ -133,7 +133,9 @@ def test_an_update_applies_what_it_is_given(session: Session) -> None:
     training_id = str(
         session.scalars(select(ActivityRow.id).where(ActivityRow.kind == "training")).one()
     )
-    assert "splittable" in err(session, "update_event", activity_id=training_id, splittable=True)
+    assert err(session, "update_event", activity_id=training_id, splittable=True) == (
+        "découpage en séances : pour l'étude et les tâches seulement"
+    )
 
 
 def test_a_series_is_cancelled_as_an_occurrence_is(session: Session) -> None:
