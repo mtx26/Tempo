@@ -138,17 +138,17 @@ class Alternation:
         index = self.index_at(at)
         return None if index is None else self.residences[index % len(self.residences)]
 
-    def unknown_days(self, start: datetime, end: datetime) -> list[date]:
-        """Change days in ``[start, end)`` whose moment is unknown (to ask the user)."""
+    def changes(self, start: datetime, end: datetime) -> list[tuple[date, datetime | None]]:
+        """The residence changes from the one in force at ``start`` to the day of ``end``:
+        each change day with its moment (None: unknown, asked). None with one residence."""
         if len(self.residences) == 1:
             return []
         first = utc(start).astimezone(self.timezone).date()
         last = utc(end).astimezone(self.timezone).date()
-        index = -(-(first - self.first_day).days // self.period_days)
-        found: list[date] = []
+        index = (first - self.first_day).days // self.period_days
+        found: list[tuple[date, datetime | None]] = []
         while (day := self.change_day(index)) <= last:
-            if self.switch_moment(index) is None:
-                found.append(day)
+            found.append((day, self.switch_moment(index)))
             index += 1
         return found
 
@@ -183,14 +183,18 @@ def last_change(
     at: datetime, stays: list[DeclaredStay], alternation: Alternation | None
 ) -> datetime:
     """The latest declared change of base up to ``at``: a planned location that begins or ends,
-    or a residence change (from the start of its day when its moment is unknown). Until then
-    the last place reached stays the origin, however long ago; ``datetime.min`` when none."""
+    or a residence change (a change day without known moment: its start while on it, the base
+    being unknown during it, else its end, the user at the next residence). Until then the
+    last place reached stays the origin, however long ago; ``datetime.min`` when none. Every
+    declared change counts, one that leaves the base in the same place too (the planner skips
+    those: ``engine._last_change``)."""
     moments = [moment for s in stays for moment in (s.start, s.end) if utc(moment) <= utc(at)]
     if alternation is not None and len(alternation.residences) > 1:
         index, tz = alternation.index_at(at), alternation.timezone
         day = utc(at).astimezone(tz).date() if index is None else alternation.change_day(index)
         moment = None if index is None else alternation.switch_moment(index)
-        moments.append(moment or datetime.combine(day, time(0), tzinfo=tz))
+        after = timedelta(days=0 if index is None else 1)  # its end once the day is over
+        moments.append(moment or datetime.combine(day + after, time(0), tzinfo=tz))
     return max(moments, key=utc, default=datetime.min.replace(tzinfo=UTC))
 
 

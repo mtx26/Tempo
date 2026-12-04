@@ -773,17 +773,29 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   sinon (fin d'un lieu prévu, résidence suivante à l'heure donnée), quel qu'ait été l'arrêt
   précédent (veille, retour non, aucun) ; un changement qui laisse l'utilisateur au même
   endroit (lieu prévu à la résidence, deux lieux prévus de suite au même endroit) n'a pas de
-  trajet et ne retarde rien. Un lieu prévu pour la nuit est rejoint après le dernier
+  trajet, ne retarde rien et n'en est pas un pour la chaîne ni pour le modèle : la chaîne
+  continue d'un jour à l'autre comme sans lui (`engine._last_change`, seule notion de
+  changement : départ entre deux jours, premier trajet du plan, attente, trajets hors chaîne,
+  segments du modèle). Un lieu prévu pour la nuit est rejoint après le dernier
   engagement du jour, un changement de base pendant un engagement (changement de résidence
   après le dernier cours) juste après celui-ci. Cette règle s'étend à la durée du trajet de
-  changement : si ce trajet (hors chaîne, ou vers la nouvelle base après un engagement) ne
-  peut pas arriver avant le début de l'engagement suivant, l'utilisateur part de l'ancienne
-  base (ou de l'engagement) vers celui-ci et rejoint la nouvelle base juste après ; s'il ne
-  peut pas arriver avant le départ du trajet du changement suivant, les deux changements se
-  font ensemble, de l'ancienne base à la dernière (`engine._base_changes`, `_defer`). Le
-  calcul fixe ces changements une fois sur la chaîne des engagements (`Outings.later`,
-  `engine.joined`) et planifie tout avec eux, modèle compris. Deux engagements simultanés (un
-  conflit, `find_conflicts`) se suivent dans la chaîne sans arrêt entre eux. Aucun seuil horaire n'intervient : à chaque replanification,
+  changement : si ce trajet (hors chaîne, ou vers la nouvelle base après un engagement)
+  arrive après le début de l'engagement suivant, l'utilisateur part de l'ancienne base (ou de
+  l'engagement) vers celui-ci et rejoint la nouvelle base juste après ; un engagement qui
+  commence à l'arrivée même se rejoint depuis la nouvelle base (sur place, ou trajet impossible
+  signalé). S'il arrive après le départ du trajet du changement suivant, les deux changements se
+  font ensemble, de l'ancienne base à la dernière, que l'utilisateur soit en sortie ou non
+  (`engine._made_later`, `_defer`). Le calcul fixe ces changements sur la chaîne des
+  engagements (`Outings.later`, `engine.joined`) et planifie tout avec eux, modèle compris ; la
+  publication ne les cherche plus. Un lieu prévu que ces changements laissent sans durée (base
+  intermédiaire d'un changement fait avec le suivant, ou lieu prévu rejoint après un engagement
+  qui finit après lui) ne peut pas être rejoint : il est signalé (`stay_unreachable`, plan
+  partiel), jamais écarté en silence ; une base intermédiaire qui est une résidence n'a rien à
+  signaler. Deux engagements simultanés (un conflit, `find_conflicts`) se suivent dans la
+  chaîne sans arrêt entre eux, même quand le second est rejoint par les moyens de l'utilisateur
+  ou depuis un lieu de départ (l'utilisateur est au premier) ; le trajet suivant part une fois
+  fini celui qui finit le dernier et, à fin égale, celui dont Tempo planifie le retour clôt la
+  partie (`engine._last`, la règle du validateur). Aucun seuil horaire n'intervient : à chaque replanification,
   l'origine prévisionnelle est le dernier lieu atteint depuis le dernier changement de base
   déclaré (`last_change`), quel que soit le nombre de jours écoulés, sauf position réelle
   plus fiable. Ce lieu est la destination d'un trajet terminé du plan, ou le lieu d'un cours
@@ -798,7 +810,8 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - aller, retour et départ d'une activité (§5, étape T2), valables pour les cours : par défaut
   les trajets sont automatiques et directs selon la continuité de présence. Retour non :
   aucun temps n'est réservé pour rentrer, l'utilisateur est à sa base dès la fin de
-  l'activité (`engine.leaving` rend `(None, fin, "")`) ; le trajet suivant part de la base
+  l'activité, sauf si un autre arrêt au même lieu continue ou finit en même temps avec son
+  retour planifié (`engine.leaving` rend `(None, fin, "")`) ; le trajet suivant part de la base
   après cette fin, et la fin d'un lieu prévu le juge à sa base (`_at_end`). Aller non : la
   chaîne est coupée avant l'activité comme devant un début inconnu, sans question ni trajet ;
   le validateur n'exige aucune continuité avant elle. Départ depuis un lieu : la chaîne est
@@ -811,11 +824,13 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   « base ou obligation » ; une obligation se déclare par une activité à heure fixe ;
 - un entraînement sans lieu (« à la résidence ») a lieu à la base en vigueur, lieu prévu
   compris ; il n'est jamais placé quand cette base est inconnue (période incertaine, jour de
-  changement de résidence sans heure connue). Pendant une sortie, il reste possible : les
+  changement de résidence sans heure connue hors des lieux prévus de ce jour). Pendant une sortie, il reste possible : les
   trajets vers la base et retour sont alors planifiés pour lui. L'étude se fait là où est
   l'utilisateur (résidence, université, lieu prévu) ;
 - une chaîne part de la base juste avant son premier événement : un événement au début exact
-  d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois).
+  d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois) ;
+  quand la partie d'avant ne finit qu'à cet instant (changement fait à la fin d'un engagement),
+  depuis la base alors en vigueur, où son arrêt a conduit l'utilisateur (`engine._origin`).
   Chaque partie de la chaîne part une fois la précédente finie, son dernier trajet arrivé
   (`engine._start`, seul calcul du début d'une partie : lieu de départ, aller propre, base
   déclarée, premier trajet du plan) ;
@@ -839,7 +854,9 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   événement suivant le même jour garde la chaîne directe. Ce changement de base est un arrêt
   de la chaîne : aucun trajet ne part du lieu prévu à sa fin, même si la base en vigueur est
   atteinte avant ;
-- **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
+- **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début, départ une
+  fois finie la partie de chaîne d'avant, par exemple un engagement en « retour non » : sinon
+  trajet impossible, signalé), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
   cette heure) sont des trajets obligatoires qui partent de la base active (`engine._move`).
   Le validateur accepte ce départ sans trajet inventé depuis le dernier lieu. Un changement
@@ -850,9 +867,15 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   changement par instant : quand un lieu prévu en suit un autre, un seul trajet de l'un à
   l'autre, arrivé à son début (`_change_anchor`), et la fin du premier n'est pas un point de
   départ ;
-- deux lieux prévus qui se chevauchent, un lieu iCal inconnu ou un jour de changement de
-  résidence sans heure connue ⇒ question ; seule la période concernée est incertaine (base
-  inconnue : `Outings.unknown_base`, chevauchement des lieux prévus compris).
+- deux lieux prévus qui se chevauchent (toujours, qu'un trajet en dépende ou non), un lieu
+  iCal inconnu ou un jour de changement de résidence sans heure connue ⇒ question ; seule la
+  période concernée est incertaine (base inconnue, `Outings.unknown_base` : là où `base_at`
+  n'a pas de lieu, chevauchement ou jour de changement hors des lieux prévus de ce jour, et
+  périodes d'origine inconnue). La position de l'utilisateur devient inconnue à la fin de cette
+  période (il est à la base de nouveau connue, par un moyen inconnu) : après un jour de
+  changement sans heure, à la résidence suivante (`last_change` rend la fin de ce jour une
+  fois passé). Le validateur n'accepte une position inconnue que pour une raison que le plan
+  signale : question, alerte (trajet impossible) ou conflit.
 `get_location` donne à l'assistant où l'utilisateur est ou sera à un instant (GPS réel
 maintenant, sinon trajet ou activité située, présence déclarée, dernier arrêt connu
 ou résidence de l'alternance), avec la source utilisée et sa nature (`position`) :
@@ -1477,7 +1500,11 @@ seul planificateur depuis l'étape 6e) :
   `_start`, `_since`). Le trajet d'arrivée d'une activité passe
   par `_Network._into` : aucun pour un aller propre, depuis son lieu de départ s'il en a un,
   sinon depuis la base déclarée avant elle, une fois l'utilisateur arrivé à cette base dans
-  les deux cas (`engine._since`, la règle de la chaîne) ; le premier trajet du plan se décide comme la première partie de la
+  les deux cas (`engine._since`, la règle de la chaîne ; une activité au lieu même de cette
+  base commence au plus tôt à cette arrivée) ; après un nœud fixe, la chaîne repart de celui
+  qui finit le dernier (engagements simultanés) et le trajet suivant attend la fin de la partie
+  comme dans la chaîne (`_Network._back` : arrivée du retour, ou retour vers la base en
+  vigueur à l'arrivée, `engine._late`) ; le premier trajet du plan se décide comme la première partie de la
   chaîne (`engine._start`) ;
   après une activité dont l'utilisateur rentre par ses propres moyens, l'activité suivante est
   rejointe depuis la base (`_Network.resume`, que `_Network.link` partage, parti après sa
@@ -1493,7 +1520,8 @@ seul planificateur depuis l'étape 6e) :
   insérée là ; sans activité insérée après lui, son intervalle porte le retour du lieu
   prévu (reconnu par son ancre `stay-out:`) ; une activité insérée part du lieu prévu après
   sa fin, le même jour, à la place de ce retour (`engine._leaves_from`). La publication arrête la
-  chaîne aux mêmes nœuds (`route_outings(starts=...)`). Deux activités
+  chaîne aux mêmes nœuds (`route_outings(starts=...)`) et planifie avec les changements de base
+  de la chaîne fixe, sans en reporter aucun (`engine.joined`, une fois). Deux activités
   d'un même intervalle se suivent comme `leaving` les enchaîne : directement, ou par un arrêt
   (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
   vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
@@ -5039,7 +5067,9 @@ absolue : un plan n'est jamais invalide ; un trajet impossible ou un conflit est
   factice de 30 min) : ae9093c, 35 invalides et 1 sans solution sur 400 graines de chaîne
   fixe, 15 invalides et 2 sans solution sur 150 avec activités ; maintenant 0 invalide,
   0 sans solution, 0 ancre répétée (400 : 160 complets, 240 partiels ; 150 : 47 complets, 103
-  partiels). Statuts changés hors invalides : 1 complet devenu partiel (graine 261, deux
+  partiels). Ce « 0 invalide » ne valait que pour ces tirages : le fuzz étendu de la revue
+  suivante trouvait 98 plans invalides sur 4000 graines et des plans faux publiés complets
+  (section suivante). Statuts changés hors invalides : 1 complet devenu partiel (graine 261, deux
   engagements simultanés en deux lieux), 2 partiels devenus complets. 22 s par variante ;
   trois passages de la variante avec activités, stables.
 - Test instable `test_located_splittable_task_gets_several_sessions` : il exigeait au moins
@@ -5070,6 +5100,130 @@ absolue : un plan n'est jamais invalide ; un trajet impossible ou un conflit est
   localisation 30 → 31. Le surcroît vient des règles nouvelles (reports, changements faits
   ensemble, base inconnue des lieux prévus simultanés) ; `Leg.feasible` et le second calcul
   « arriver ou partir » sont retirés.
+
+### Correctif de chaîne : reprise après la revue refusée (04/12/2026)
+
+Revue de 4e710b4 refusée. Le fuzz étendu du relecteur (lieux prévus imbriqués, adjacents ou
+simultanés sur trois jours, heure donnée pour un changement ou pour tous, engagements de nuit,
+position GPS, dernier arrêt, tolérance, trajets de 10 à 90 minutes par paire) trouvait 98 plans
+invalides sur 4000 graines et, sur 1200 autres, 14 violations masquées par une position
+inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, rouge sur 6b14378.
+- **B1, régression : trajet de bascule perdu à la publication** (une activité qui commence à
+  l'arrivée du changement, par exemple le sport à la maison en arrivant). Le report comptait
+  l'arrivée comme « pendant le trajet » (`<=`) et la publication recalculait les reports sans
+  les appliquer : le trajet de bascule disparaissait. Un report exige maintenant un début
+  strictement avant l'arrivée, la publication n'en cherche plus aucun (`route_outings` les
+  cherche seulement sur la chaîne fixe, `starts` absent) et le modèle ne place pas une activité
+  au lieu même de la nouvelle base avant cette arrivée (`_Network._reach`).
+  `test_an_activity_at_the_arrival_of_a_change_of_base_keeps_its_journey`.
+- **B2, régression : « retour non » à l'intérieur d'un autre engagement au même lieu.** Rejoint
+  par les moyens de l'utilisateur, le court coupait la chaîne et le retour du long disparaissait
+  (dîner rejoint depuis la maison, utilisateur au club). Deux engagements simultanés restent
+  dans la même partie quelle que soit la façon de rejoindre le second ; le trajet suivant part
+  de celui qui finit le dernier (`_Legs.__call__`) ; le validateur place l'utilisateur à sa base
+  à la fin d'un arrêt en « retour non », non plus dès son début, sauf si un autre arrêt au même
+  lieu continue ou finit en même temps avec son retour planifié, ce que la chaîne suit aussi
+  (`engine._last`). `test_a_commitment_inside_another_at_the_same_place_keeps_the_chain`.
+- **B3 : lieux prévus simultanés, plans faux publiés complets.** Leur période commune rendait
+  la position inconnue sans question : une position inconnue excusait des trajets faux. Ils
+  donnent toujours une question (plan partiel), comme le disait le §7 ; la position devient
+  inconnue à la fin de la période sans base, quand la base est de nouveau connue, et le
+  validateur n'accepte une position inconnue que pour une raison que le plan signale : question,
+  alerte (trajet impossible) ou conflit. `test_planned_locations_at_once_are_asked`.
+- **B4 : jour de changement sans heure.** La position devenait inconnue au début du jour alors
+  que la chaîne repartait ensuite de la base déclarée. `last_change` rend la fin du jour une
+  fois passé (l'utilisateur à la résidence suivante), les périodes sans base sont exactes
+  (`base_at` sans lieu ; un lieu prévu ce jour-là a sa base) et la position devient inconnue à
+  leur fin. `test_the_day_after_a_change_day_without_time_starts_at_the_new_residence`.
+- **B4 : « même lieu = pas de changement »** n'était appliqué que dans `_since`. Une seule
+  notion, `engine._last_change` (changement après maintenant qui déplace la base), sert à
+  `_since`, `_changed` (donc `leaving` et `first_origin`), `_leaves_from`, l'ancre d'un
+  changement pendant un engagement, les trajets hors chaîne (`_changes`) et les segments du
+  modèle. `test_a_planned_location_at_the_residence_does_not_break_the_chain` (cas D).
+- **B4 : trajet vers un lieu prévu pendant un engagement en « retour non »** (cas E). Il part
+  une fois finie la partie de chaîne d'avant (`_move`, paramètre `free`) ; trop tard, il est
+  impossible et signalé, comme le retour direct vers ce lieu prévu quand l'engagement a un
+  retour. `test_the_journey_of_a_change_of_base_leaves_once_the_user_is_free`.
+- **M1 et décisions 1 et 2 : lieu prévu écarté en silence.** `joined` retirait un lieu prévu
+  dont le début reporté atteignait la fin. Il rend une alerte `stay_unreachable` par lieu
+  prévu (plan partiel : toute alerte rend le plan partiel, `_conclude`), qu'il s'agisse d'un
+  report après un engagement ou d'une base intermédiaire plus courte que le trajet vers la
+  suivante ; une base intermédiaire qui est une résidence n'a rien à signaler.
+  `test_a_planned_location_that_cannot_be_reached_is_reported`.
+- **Autres défauts trouvés par le fuzz étendu**, sans règle métier nouvelle :
+  - deux changements à moins d'un trajet n'étaient faits ensemble que hors chaîne ; une
+    activité insérée qui découvrait l'un d'eux à la publication rendait deux trajets
+    simultanés (graine 133). La règle s'applique à tous les changements, chaîne en sortie ou
+    non (`_made_later`) ;
+  - le modèle repartait du dernier nœud commencé, la chaîne de celui qui finit le dernier
+    (engagements simultanés, graine 507), et ignorait l'heure où la chaîne libère
+    l'utilisateur quand le retour va vers la base en vigueur à l'arrivée (`_late`) :
+    `_Network._back` rend cette heure (graine 1223) ;
+  - la tolérance d'un engagement servait à arriver en retard dans un autre, simultané et sans
+    tolérance (graine 2522) : la fenêtre de publication tient compte de tous les événements de
+    la partie (`_left`, `_reached`) ;
+  - une activité au début exact d'un changement fait à la fin d'un engagement (reporté après
+    lui) partait de la base d'avant, sans trajet, alors que l'arrêt de l'engagement avait
+    conduit l'utilisateur à la nouvelle base (graine 3575, solution du solveur sous charge) :
+    `_origin` prend la base en vigueur quand l'utilisateur n'est libre qu'à cet instant.
+    `test_an_activity_at_the_moment_a_change_is_made_is_reached_from_the_new_base` ;
+  - le retour impossible sans durée n'était pas gardé : le validateur ignorait que la position
+    devenait inconnue (graines 1413, 2878 ; cas du plantage de C2, épinglé invalide depuis R3
+    par `test_an_impossible_way_back_from_a_commitment_under_way_is_reported`, partiel
+    désormais ; même correctif mis de côté par l'étape G).
+- Conception. La suggestion du relecteur (instants des changements calculés une fois, sans
+  boucle) a été examinée : reporter un changement modifie les bases que lisent `leaving`,
+  `_start`, `_since` et `_late` pour toute la chaîne ; un calcul en une passe devrait refaire
+  ces décisions. La chaîne fixe est donc encore routée jusqu'à ne plus rien reporter
+  (`_circuit`), une fois par calcul et jamais à la publication ; chaque report est plus tardif
+  (fin d'un engagement, changement suivant), la boucle s'arrête. Retenu de la suggestion : une
+  seule notion de changement (`_last_change`, `_changes`), une seule énumération des bascules
+  (`Alternation.changes`, à la place de `unknown_days` et de `_switches`), la recherche des
+  reports séparée de l'émission des trajets (`_made_later`).
+- Décisions prises seul : les lieux prévus simultanés donnent toujours une question (rares :
+  `set_planned_location` découpe les lignes existantes) ; le cas E est un trajet impossible
+  plutôt qu'un lieu prévu rejoint en retard, comme le même cas avec retour ; après un jour de
+  changement sans heure, l'utilisateur est à la résidence suivante, ce que lisent aussi
+  `planning.service` (lieu de départ initial) et `get_location` (dernier arrêt cherché depuis
+  la fin de ce jour) ; le filtre « même lieu » reste dans le moteur, borné à maintenant, et
+  `location.last_change` garde chaque changement déclaré pour ces deux lectures ; un
+  entraînement « à la résidence » peut être placé pendant un lieu prévu d'un jour de
+  changement sans heure (avant : tout le jour exclu sauf lieu prévu couvrant tout le jour).
+- Fuzz (`tests/test_chain_fuzz.py` : 400 graines de chaîne fixe, 150 avec activités, 400
+  étendues ; `benchmarks/chain_fuzz.py` pour plus). Contrôle ajouté : un plan dit complet est
+  validé une seconde fois sans aucune position inconnue (`problems`), ce qui démasque toute
+  excuse. 6b14378 (relevés du relecteur) : 98 invalides sur 4000 graines étendues, 14
+  violations masquées sur 1200 autres dont 6 dans des plans complets. Maintenant, sur 8000
+  graines étendues (0 à 7999, dont 4000 jamais utilisées pendant la mise au point) et les 550
+  du test : 0 invalide, 0 violation masquée, 0 ancre répétée (étendues : 1947 complets, 6053
+  partiels ; 15 sans solution sous la charge de quatre processus, tous résolus rejoués seuls).
+  Statuts changés sur les 550 (149 complets et 251 partiels au lieu de 160 et 240 ; 44 et 106
+  au lieu de 47 et 103) : 14 complets devenus partiels, 9 par la question des lieux prévus
+  simultanés, 3 par deux engagements simultanés en deux lieux dont le second est rejoint par
+  les moyens de l'utilisateur (trajet impossible signalé ; avant, plan complet malgré le
+  conflit), 2 par un engagement ailleurs qui commence à l'instant même où le trajet de
+  changement arrive (décision prise seul : rejoint depuis la nouvelle base, donc impossible,
+  comme 15 ou 29 minutes après ; avant, compté « pendant » le trajet et rejoint depuis
+  l'ancienne base). Durée de la variante étendue du test : 124 s, mesurée pendant les calculs
+  d'autres arbres de travail.
+- Bilan : application +336/−221 lignes (SLOC radon des quatre modules 2 103 → 2 162), tests
+  +370/−26 (huit tests du moteur rouges sur 6b14378, le fuzz étendu), banc +59, documentation
+  +150. Complexité cognitive (complexipy) : moteur 219 → 228, planificateur 251 → 253,
+  validateur 91 → 91, localisation 31 → 31. `_base_changes` 18 → 11 (la recherche des reports
+  passe dans `_made_later`, 14), `_since` 5 → 3, `_move` 4 → 3, `_circuit` 3 → 1,
+  `route_outings` 55 → 54 ; ajoutés `_last_change` 2, `_changes` 6 (1 avant, `_switches` 6
+  retiré), `_unknown_bases` 7 → 9, `_origin` 0 → 2, `_Network._back` 7 → 9, `_reach` 1 → 4,
+  `last_change` 7 → 9 ; retirés `Alternation.unknown_days`, `_switches`, `planner._after`.
+  Le surcroît vient des règles qui manquaient (alerte d'un lieu prévu perdu, question des lieux
+  prévus simultanés, heure où la chaîne libère l'utilisateur dans le modèle, fenêtres de
+  tolérance des engagements simultanés).
+- Reste ouvert (signalé par l'étape G, aucun plan invalide sur cette branche, sonde
+  `p1p5.py`) : P1, une activité pendant un lieu prévu suivie d'une autre après sa fin le même
+  jour, ou un engagement pendant le lieu prévu suivi d'une activité le soir, repasse par le
+  lieu prévu (campus → ami → club) là où la chaîne d'engagements seuls va directement
+  (campus → club) ; certaines paires ne sont pas placées. La décision dépend du prédécesseur et
+  du successeur du nœud de fin de lieu prévu ; il faudrait des arcs qui le contournent et une
+  contrainte entre arc entrant et arc sortant dans le modèle.
 
 ## 13. Décisions techniques conservées
 

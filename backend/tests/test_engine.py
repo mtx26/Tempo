@@ -663,8 +663,10 @@ def test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_cla
 
 def test_an_impossible_way_back_from_a_commitment_under_way_is_reported() -> None:
     """A planned location at the residence begins when the meeting under way ends, a dinner
-    later that day: being there by then is impossible, reported as such (no journey published
-    before it)."""
+    later that day: being there by then is impossible, reported as such. That way back, with no
+    time left, is kept: the user's place is unknown from then and the plan partial (before, it
+    was dropped and the way to the dinner left the residence while the user was on campus: plan
+    refused, a defect left open since R3)."""
     meeting = Commitment(
         "m", "Réunion", at(8, 15), at(8, 17), CommitmentKind.OTHER, CAMPUS, late_allowed=True
     )
@@ -681,9 +683,7 @@ def test_an_impossible_way_back_from_a_commitment_under_way_is_reported() -> Non
         FakeRouting(),
     )
     assert [i.code for i in outcome.issues] == ["no_return"]
-    # Open defect (step G): the impossible way back of no duration is not kept, and the way to
-    # the dinner leaves the residence while the user is on campus.
-    assert outcome.status is OutcomeStatus.INVALID
+    assert outcome.status is OutcomeStatus.PARTIAL
 
 
 def test_a_planned_location_without_a_way_back_does_not_block_the_next_days() -> None:
@@ -1177,6 +1177,205 @@ def test_the_end_of_a_planned_location_is_left_once() -> None:
     assert [a.demand for a in placed(outcome)] == ["a"]
     there = next(b for b in outcome.travel if b.anchor == "to:rdv")
     assert there.origin == HOME
+
+
+def test_an_activity_at_the_arrival_of_a_change_of_base_keeps_its_journey() -> None:
+    """The residence changes Friday at 10:00, the journey to the father's arriving at 10:30: a
+    training at the residence, or an activity at the father's, from 10:30 is held there, after
+    that journey. Before, the publication made the change after the activity (one beginning at
+    the arrival counted as during the journey) and dropped the journey: plan refused."""
+    for place in (None, DAD):
+        window = Interval(at(11, 10, 30), at(11, 11, 15))
+        sport = ActivityRequest(
+            "t",
+            "Sport",
+            timedelta(minutes=45),
+            window.start,
+            window.end,
+            place=place,
+            training=place is None,
+            allowed=(window,),
+        )
+        outcome = plan(
+            data(
+                alternation=SWITCH,
+                commitments=[lecture(10, 16, 18)],
+                activities=[sport],
+                now=at(10, 6),
+                horizon_end=at(11, 23, 59),
+                solver_seconds=2.0,
+            ),
+            FakeRouting(),
+        )
+        check(outcome)
+        assert outcome.status is OutcomeStatus.COMPLETE, outcome.issues
+        moves = [(b.origin, b.destination) for b in outcome.travel if b.anchor.startswith("sw")]
+        assert moves == [(HOME, DAD)]
+
+
+def test_a_commitment_inside_another_at_the_same_place_keeps_the_chain() -> None:
+    """A meeting at the club from 9:00 to 14:00 and, inside it, a short one there the user goes
+    to and comes back from by their own means: the user stays at the club until 14:00 and goes
+    from there to the dinner at the friend's. Before, the short one cut the chain and the
+    dinner was reached from home: plan refused."""
+    long = replace(MEETING, ref="long", title="Long", start=at(10, 9), end=at(10, 14))
+    short = replace(
+        MEETING,
+        ref="short",
+        title="Court",
+        start=at(10, 11),
+        end=at(10, 11, 30),
+        travel_to=False,
+        travel_back=False,
+    )
+    dinner = replace(
+        MEETING, ref="eve", title="Dîner", start=at(10, 19), end=at(10, 20), place=FRIEND
+    )
+    outcome = plan(
+        data(commitments=[long, short, dinner], now=at(9, 6)),
+        FakeRouting(),
+    )
+    check(outcome)
+    there = next(b for b in outcome.travel if b.anchor == "to:eve")
+    assert (there.origin, there.status) == (CLUB, TravelStatus.ROUTED)
+
+
+def test_planned_locations_at_once_are_asked() -> None:
+    """The friend's from 10:00 to 18:00 and the club from 12:00 to 14:00 the same day: where the
+    user is then is unknown. Tempo asks and the plan is partial. Before, nothing depended on it
+    in the chain: the plan was complete, the club silently left out."""
+    stays = [
+        DeclaredStay(FRIEND, at(10, 10), at(10, 18), ref="s1"),
+        DeclaredStay(CLUB, at(10, 12), at(10, 14), ref="s2"),
+    ]
+    outcome = plan(
+        data(commitments=[lecture(10, 8, 9)], stays=stays, now=at(9, 6)),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert any("se chevauchent" in q for q in outcome.questions), outcome.questions
+    assert outcome.status is OutcomeStatus.PARTIAL
+
+
+def test_the_day_after_a_change_day_without_time_starts_at_the_new_residence() -> None:
+    """Friday is a change day without class nor stated time (asked), with a meeting at home
+    that morning. On Saturday, at the father's (a planned location there, in his week), a class
+    on campus is reached from the father's, where the user is once Friday is over, by whatever
+    way (the question). Before, the user's place was unknown only from the start of Friday and
+    still at home on Saturday: plan refused."""
+    outcome = plan(
+        data(
+            commitments=[
+                replace(MEETING, start=at(11, 9, 30), end=at(11, 11, 30), place=HOME),
+                lecture(12, 9, 11),
+            ],
+            stays=[DeclaredStay(DAD, at(12, 7), at(12, 20), ref="s")],
+            now=at(10, 6),
+            horizon_end=at(12, 23, 59),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    there = next(b for b in outcome.travel if b.anchor == "to:class-12-9")
+    assert (there.origin, there.status) == (DAD, TravelStatus.ROUTED)
+    assert outcome.questions
+
+
+def test_a_planned_location_at_the_residence_does_not_break_the_chain() -> None:
+    """A class on campus Wednesday evening, then a planned location at home (the residence) on
+    Thursday morning and a meeting at the club: the base does not move, so the user goes from
+    the campus, where they stayed, to the club. Before, the journey left from home while the
+    user was on campus: plan refused."""
+    outcome = plan(
+        data(
+            commitments=[lecture(9, 16, 18), replace(MEETING, start=at(10, 9, 30))],
+            stays=[DeclaredStay(HOME, at(10, 8, 30), at(10, 12), ref="s")],
+            now=at(9, 6),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    there = next(b for b in outcome.travel if b.anchor == "to:rdv")
+    assert (there.origin, there.status) == (CAMPUS, TravelStatus.ROUTED)
+    assert outcome.status is OutcomeStatus.COMPLETE
+
+
+def test_the_journey_of_a_change_of_base_leaves_once_the_user_is_free() -> None:
+    """A meeting at the club until 10:30 the user comes back from by their own means, then the
+    planned location at the friend's from 10:40 (30 minutes from home): its journey cannot leave
+    home before the user is back. Too late: impossible, reported. Before, it left at 10:10,
+    during the meeting: plan refused."""
+    meeting = replace(MEETING, start=at(10, 9), end=at(10, 10, 30), travel_back=False)
+    outcome = plan(
+        data(
+            commitments=[meeting],
+            stays=[DeclaredStay(FRIEND, at(10, 10, 40), at(10, 18), ref="s")],
+            now=at(9, 6),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    move = next(b for b in outcome.travel if b.anchor == "stay-in:s")
+    assert move.status is TravelStatus.IMPOSSIBLE
+    assert outcome.status is OutcomeStatus.PARTIAL
+
+
+def test_a_planned_location_that_cannot_be_reached_is_reported() -> None:
+    """A planned location that cannot be reached is reported, never left out silently: at the
+    friend's from 10:00 to 10:10 then at the club from 10:20 (an hour away), or at the friend's
+    from 10:00 to 11:00 during a class on campus until 10:30 followed by a meeting at the club
+    until 12:00. The plan is partial and says which one."""
+    short = [
+        DeclaredStay(FRIEND, at(10, 10), at(10, 10, 10), ref="s"),
+        DeclaredStay(CLUB, at(10, 10, 20), at(10, 18), ref="c"),
+    ]
+    busy = [
+        replace(MEETING, ref="c", start=at(10, 9), end=at(10, 10, 30), place=CAMPUS),
+        replace(MEETING, start=at(10, 10, 45), end=at(10, 12)),
+    ]
+    hour = {frozenset({"friend", "club"}): 60, frozenset({"home", "club"}): 60}
+    for commitments, stays, routing in (
+        ([lecture(9, 16, 18)], short, FakeRouting(hour)),
+        (busy, [DeclaredStay(FRIEND, at(10, 10), at(10, 11), ref="s")], FakeRouting()),
+    ):
+        outcome = plan(
+            data(commitments=commitments, stays=stays, now=at(9, 6), horizon_end=at(10, 23)),
+            routing,
+        )
+        check(outcome)
+        assert [i.subject for i in outcome.issues if i.code == "stay_unreachable"] == ["stay:s"]
+        assert outcome.status is OutcomeStatus.PARTIAL
+
+
+def test_an_activity_at_the_moment_a_change_is_made_is_reached_from_the_new_base() -> None:
+    """The residence changes Friday at 17:00, while the journey to a meeting at the father's
+    (17:15 to 19:15) is under way: the change is made at its end (§7), the user staying at the
+    father's. A visit at home from 19:15 cannot be reached then. Before, it was reached from
+    home, the base just before it, with no journey: plan refused."""
+    switch = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 17)})
+    meeting = replace(MEETING, start=at(11, 17, 15), end=at(11, 19, 15), place=DAD)
+    window = Interval(at(11, 19, 15), at(11, 20, 45))
+    visit = ActivityRequest(
+        "a",
+        "Visite",
+        timedelta(minutes=90),
+        window.start,
+        window.end,
+        place=HOME,
+        allowed=(window,),
+    )
+    outcome = plan(
+        data(
+            alternation=switch,
+            commitments=[lecture(10, 16, 18), meeting],
+            activities=[visit],
+            now=at(10, 6),
+            horizon_end=at(11, 23, 59),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert outcome.unplaced_activities == ["a"]
 
 
 def test_study_and_deadline_capacity_use_the_free_time_before_return() -> None:

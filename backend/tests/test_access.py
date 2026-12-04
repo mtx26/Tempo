@@ -236,14 +236,16 @@ def test_change_day_without_known_moment_is_unknown_and_asked() -> None:
     alt = friday_alternation()
     assert alt.residence_at(local(27, 9)) is None
     assert alt.residence_at(local(28, 9)) == OTHER and alt.residence_at(local(26, 9)) == HOUSE
-    assert alt.unknown_days(local(26, 0), local(5, 0, 12)) == [
-        date(2026, 11, 27),
-        date(2026, 12, 4),
+    # From the change in force (20/11) to the last day: their moments unknown.
+    assert alt.changes(local(26, 0), local(5, 0, 12)) == [
+        (date(2026, 11, 20), None),
+        (date(2026, 11, 27), None),
+        (date(2026, 12, 4), None),
     ]
     single = Alternation((HOUSE,), date(2026, 11, 27), 7, TZ)
     assert (
         single.residence_at(local(27, 9)) == HOUSE
-        and single.unknown_days(local(26, 0), local(5, 0, 12)) == []
+        and single.changes(local(26, 0), local(5, 0, 12)) == []
     )
 
 
