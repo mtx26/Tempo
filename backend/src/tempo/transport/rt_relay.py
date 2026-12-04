@@ -365,11 +365,10 @@ class FeedRelay:
         entities, relayed = _qualify(entry.message, now, item.kind)
         produced_at = entry.rejected_produced_at if summary is None else summary.produced_at
         age = None if produced_at is None else now - produced_at
-        state = "unavailable"
-        if summary is None:
-            if entry.validation in ("stale", "invalid"):
-                state = entry.validation
-        else:
+        # Without a copy: unavailable, or why the last one was refused.
+        refused = entry.validation in ("stale", "invalid")
+        state = entry.validation if refused else "unavailable"
+        if summary is not None:
             try:
                 check_fresh(summary, now, _max_age(item.kind))
             except StaleFeedError:
@@ -377,11 +376,8 @@ class FeedRelay:
             except InvalidFeedError:
                 state = "invalid"
             else:
-                state = (
-                    "degraded"
-                    if entry.last_error or (age and age > interval + item.publisher_interval)
-                    else "operational"
-                )
+                late = now - summary.produced_at > interval + item.publisher_interval
+                state = "degraded" if entry.last_error or late else "operational"
                 if item.kind is FeedKind.TRIP_UPDATES and entities:
                     if not relayed:
                         state = "stale"
@@ -393,11 +389,12 @@ class FeedRelay:
             "last_success_at": None if entry.fetched_at is None else entry.fetched_at.isoformat(),
             "produced_at": None if produced_at is None else produced_at.isoformat(),
             "age_seconds": None if age is None else int(age.total_seconds()),
-            "entities": None if summary is None else summary.entities,
-            "trip_updates": None if summary is None else summary.trip_updates,
-            "cancelled_trips": None if summary is None else summary.cancelled_trips,
+            # The counts of the copy served (None without one).
+            "entities": getattr(summary, "entities", None),
+            "trip_updates": getattr(summary, "trip_updates", None),
+            "cancelled_trips": getattr(summary, "cancelled_trips", None),
             "usable_trip_updates": len(relayed) if item.kind is FeedKind.TRIP_UPDATES else None,
-            "alerts": None if summary is None else summary.alerts,
+            "alerts": getattr(summary, "alerts", None),
             "response_ms": entry.response_ms,
             "consecutive_errors": entry.failures,
             "last_error": entry.last_error,

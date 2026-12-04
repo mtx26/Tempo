@@ -1220,53 +1220,40 @@ class _Builder:
         }
         held: list[Span] = list(self._busy())
         used: set[int] = set()
-
-        def fit(act: _Activity, k: int, gap: int) -> tuple[_Way, _Way, list[Span]] | None:
-            """Its ways into and out of ``gap`` at its start ``k``, and the time they take with
-            it, when that overlaps nothing held and no other gap kept as it is."""
-            aid = act.item.ref
-            into = next((w for w in by_arc.get((gap, aid), []) if w.at(k) is not None), None)
-            out = next((w for w in by_arc.get((aid, gap + 1), []) if w.at(k) is not None), None)
-            if into is None or out is None:
-                return None
-            start = act.starts[k]
-            taken = [
-                *spans(into.at(k) or Passage()),
-                (start, start + act.item.minutes),
-                *spans(out.at(k) or Passage()),
-            ]
-            others = held + [s for g, d in default.items() if g != gap for s in d]
-            if any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
-                return None
-            return into, out, taken
-
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         for index, act in sorted(located, key=lambda ia: len(ia[1].starts)):
-            _, _, costs = self.candidates[index]
+            aid, (_, _, costs) = act.item.ref, self.candidates[index]
             previous = None if act.item.previous is None else self.clock.floor(act.item.previous)
             order = sorted(
                 range(len(act.starts)),
                 key=lambda k: (act.starts[k] != previous, costs[k] if k < len(costs) else 0),
             )
-            found = next(
-                (
-                    (k, gap, fitted)
-                    for k in order
-                    for gap in range(n)
-                    if gap not in used and (fitted := fit(act, k, gap)) is not None
-                ),
-                None,
-            )
-            model.add_hint(act.present, int(found is not None))
-            if found is None:
+            # Its first start and free gap with a way into and out of the gap there, when the
+            # time they take with it overlaps nothing held and no other gap kept as it is.
+            for k, gap in itertools.product(order, sorted(set(range(n)) - used)):
+                into = next((w for w in by_arc.get((gap, aid), []) if w.at(k) is not None), None)
+                out = next((w for w in by_arc.get((aid, gap + 1), []) if w.at(k) is not None), None)
+                if into is None or out is None:
+                    continue
+                start = act.starts[k]
+                taken = [
+                    *spans(into.at(k) or Passage()),
+                    (start, start + act.item.minutes),
+                    *spans(out.at(k) or Passage()),
+                ]
+                others = held + [s for g, d in default.items() if g != gap for s in d]
+                if not any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
+                    break
+            else:
+                model.add_hint(act.present, 0)
                 continue
-            k, gap, (arrival, departure, taken) = found
             used.add(gap)
             held += taken
+            model.add_hint(act.present, 1)
             model.add_hint(act.index, k)
             model.add_hint(self.circuit[gap], 0)
-            for way in (arrival, departure):
-                model.add_hint(way.choice, 1)
+            model.add_hint(into.choice, 1)
+            model.add_hint(out.choice, 1)
         for gap in range(n):
             if gap not in used:
                 model.add_hint(self.circuit[gap], 1)

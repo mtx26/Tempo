@@ -1356,7 +1356,8 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     if row.kind == "race" and body.scheduling == "flexible":
         raise OpError("une compétition est toujours fixe")
     duration = timedelta(minutes=row.duration_minutes or 0)
-    if body.scheduling is not None and body.scheduling != row.scheduling:
+    window = {body.window_start, body.window_end} != {None}
+    if body.scheduling not in (None, row.scheduling):
         if body.scheduling == "fixed":
             # A fixed activity needs its imposed time: given now, or the one already planned.
             chosen = body.start or row.start_at
@@ -1365,24 +1366,24 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
             begin = _local(chosen, ctx.tz)
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
             row.place(None)
-        elif body.window_start is None and body.window_end is None:
+        elif not window:
             raise OpError("indiquez la fenêtre dans laquelle Tempo peut la placer")
         row.scheduling = body.scheduling
         changed.append("scheduling")
-    if body.start is not None and "scheduling" not in changed:
+    elif body.start is not None:
         begin = _local(body.start, ctx.tz)
         if row.scheduling == "fixed":
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
         else:
             # A requested time fixes it there: placed and locked (as ``create_event`` locked);
             # its conditions stay, never applied to a locked activity, again once unlocked.
-            if not (row.earliest_start_at <= begin and begin + duration <= row.latest_end_at):
+            if not row.earliest_start_at <= begin <= row.latest_end_at - duration:
                 raise OpError("heure hors de la fenêtre de l'activité : élargissez la fenêtre")
             row.place(begin, locked=True)
         changed.append("start")
     if body.duration_minutes is not None and row.scheduling == "fixed":
         row.latest_end_at = row.earliest_start_at + duration
-    if body.window_start is not None or body.window_end is not None:
+    if window:
         begin = _local(body.window_start or row.earliest_start_at, ctx.tz)
         finish = _local(body.window_end or row.latest_end_at, ctx.tz)
         if finish - begin < duration:
@@ -1394,7 +1395,7 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     if row.latest_end_at <= ctx.now:
         raise OpError("horaire déjà passé : donnez un jour ou une fenêtre à venir")
     moved = {"scheduling", "window"} & set(changed)
-    if body.restore or body.place_id is not None or body.indoor is not None or moved:
+    if body.restore or moved or {body.place_id, body.indoor} != {None}:
         daylight(ctx.session, row, ctx.tz)
     return changed
 
@@ -2095,8 +2096,10 @@ class SettingsChangeIn(Strict):
     tracker_entity_id: str | None = Field(
         default=None, pattern=r"^device_tracker\.[a-z0-9_]{1,200}$"
     )
-    # The calendar is known that far ahead (iCal, recurrences); MOTIS refuses a longer search.
+    # The calendar is known that far ahead (iCal, recurrences).
     horizon_days: int | None = Field(default=None, ge=1, le=CALENDAR_FUTURE.days)
+    # Bounded like the search window of search_journey: MOTIS refuses a ``searchWindow`` of
+    # ``MAX_SEARCH_WINDOW`` or more (its ``maxTravelTime`` itself has no limit in v2.11.4).
     max_journey_minutes: int | None = Field(
         default=None,
         ge=1,
@@ -2964,7 +2967,10 @@ class JourneyIn(Strict):
     objective: Literal["shortest", "earliest_arrival", "latest_departure"] = "shortest"
     max_transfers: int | None = Field(default=None, ge=0)
     max_walk_minutes: int | None = Field(default=None, ge=0, description="Walking total")
-    # MOTIS's own limits of the walks before, after and instead of public transport.
+    # The walks before, after and instead of public transport within MOTIS's limits (defaults
+    # of v2.11.4, kept by Tempo's configuration: street_routing_max_prepost_transit_seconds
+    # 3600, street_routing_max_direct_seconds 21600), which it applies silently (std::min in
+    # routing.cc): a longer walk is refused rather than shortened without a word.
     max_pre_walk_minutes: int | None = Field(default=None, ge=0, le=60)
     max_post_walk_minutes: int | None = Field(default=None, ge=0, le=60)
     max_direct_walk_minutes: int | None = Field(default=None, ge=0, le=360)
@@ -3018,13 +3024,12 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
     # Leaving at the latest when arriving before a time: the start of the search window.
     span = timedelta(minutes=body.window_minutes)
     leaving = body.depart_after or (body.arrive_before and body.arrive_before - span)
-    origin = _endpoint(ctx, body.origin, None if leaving is None else _local(leaving, ctx.tz))
-    destination = _endpoint(ctx, body.destination)
-    for end in (origin, destination):
-        if isinstance(end, str):
-            unknown = end.startswith(("gps", "planned"))
-            return {"status": "origin_unknown" if unknown else "place_unknown", "detail": end}
-    assert not isinstance(origin, str) and not isinstance(destination, str)  # noqa: S101
+    try:
+        origin = _endpoint(ctx, body.origin, None if leaving is None else _local(leaving, ctx.tz))
+        destination = _endpoint(ctx, body.destination)
+    except _UnresolvedError as exc:
+        status, detail = exc.args
+        return {"status": status, "detail": detail}
     depart_after = body.depart_after or origin.end or (ctx.now if body.origin == "gps" else None)
     arrive_before = body.arrive_before or destination.start
     if depart_after is None and arrive_before is None:
@@ -3043,8 +3048,11 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
         best = result.get("best")
         if body.origin != "planned" or best is None:
             break
-        there = _endpoint(ctx, "planned", datetime.fromisoformat(best["departure"]))
-        if isinstance(there, str) or there.coordinates == origin.coordinates:
+        try:
+            there = _endpoint(ctx, "planned", datetime.fromisoformat(best["departure"]))
+        except _UnresolvedError:
+            break
+        if there.coordinates == origin.coordinates:
             break
         origin = there
     else:
@@ -3054,7 +3062,7 @@ def search_journey(ctx: OpContext, body: JourneyIn) -> dict[str, Any]:
             "l'origine ou l'heure de départ",
         }
     result["from"], result["to"] = origin.name, destination.name
-    if body.return_depart_after is not None or body.return_arrive_before is not None:
+    if {body.return_depart_after, body.return_arrive_before} != {None}:
         result["return"] = _search(
             routing,
             destination,
@@ -3096,33 +3104,47 @@ class _Endpoint:
     """The activity it is (``activity:<id>``): its trip conditions apply."""
 
 
-def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_Endpoint | str":
-    """Resolve a journey endpoint, or explain (as a string) why it cannot be used.
+class _UnresolvedError(Exception):
+    """A journey endpoint that cannot be used: ``args`` are the answer of the search (status,
+    detail)."""
+
+
+def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> _Endpoint:
+    """Resolve a journey endpoint, else ``_UnresolvedError`` says why it cannot be used.
     ``departure``: when the journey leaves (the phone position is for immediate trips only)."""
     kind, _, key = ref.partition(":")
-    if kind == "planned":
+    if kind == "planned":  # where the user is then: the phone position, or a known place
         if departure is None:
-            return "planned : indiquez l'heure de départ prévue"
+            raise _UnresolvedError("origin_unknown", "planned : indiquez l'heure de départ prévue")
         where = get_location(ctx, LocationIn(at=departure))
         if where["source"] == "gps":
-            return _endpoint(ctx, "gps", departure)
-        if where.get("place_id") is None:
-            return "planned : lieu inconnu à l'heure de départ, précisez l'origine"
-        return _endpoint(ctx, f"place:{where['place_id']}")
+            kind = "gps"
+        elif where.get("place_id") is None:
+            raise _UnresolvedError(
+                "origin_unknown", "planned : lieu inconnu à l'heure de départ, précisez l'origine"
+            )
+        else:
+            kind, key = "place", where["place_id"]
     if kind == "gps":
         if departure is not None and abs(departure - ctx.now) > MAX_POSITION_AGE:
-            return "gps : indiquez un départ immédiat"
+            raise _UnresolvedError("origin_unknown", "gps : indiquez un départ immédiat")
         position = phone_position(ctx.session)
         if position is None or assess_position(position, ctx.now) is not PositionStatus.FRESH:
-            return "gps: position absente, périmée ou imprécise : demandez le point de départ"
+            raise _UnresolvedError(
+                "origin_unknown",
+                "gps: position absente, périmée ou imprécise : demandez le point de départ",
+            )
         return _Endpoint("position actuelle", position.coordinates)
+    directory = place_directory(ctx.session)
     if kind == "activity":
         row = ctx.session.get(ActivityRow, _uuid(key, "activity"))
         if row is None:
             raise OpError("activité introuvable")
-        located = place_directory(ctx.session).get(row.place_id)
+        located = directory.get(row.place_id)
         if located is None:
-            return f"« {row.title} » n'a pas de lieu : demandez où elle a lieu"
+            raise _UnresolvedError(
+                "place_unknown", f"« {row.title} » n'a pas de lieu : demandez où elle a lieu"
+            )
         start = row.start_at
         end = (
             row.latest_end_at
@@ -3134,18 +3156,19 @@ def _endpoint(ctx: OpContext, ref: str, departure: datetime | None = None) -> "_
         return _Endpoint(
             located.name, located.coordinates, start, end, located.id, f"activity:{row.id}"
         )
-    # A known place (``_place``: id, name, alias), else an address found like find_address.
+    # A known place (``_place``: id, name, alias), else an address found like find_address: a
+    # known place it matches, or a point.
     text = key if kind == "place" else ref
-    if (place := place_directory(ctx.session).resolve(text)) is not None:
-        return _Endpoint(place.name, place.coordinates, place_id=place.id)
-    found = find_address(ctx, AddressIn(text=text)) if len(text) >= 3 else {}
-    if found.get("status") != "ok":
-        return f"« {text} » : {found.get('detail', 'lieu introuvable')}"
-    best = found["matches"][0]
-    if "place_id" in best:
-        return _endpoint(ctx, f"place:{best['place_id']}")
-    point = Coordinates(best["latitude"], best["longitude"], best.get("motis_stop_id"))
-    return _Endpoint(best["label"], point)
+    if (place := directory.resolve(text)) is None:
+        found = find_address(ctx, AddressIn(text=text)) if len(text) >= 3 else {}
+        if found.get("status") != "ok":
+            detail = found.get("detail", "lieu introuvable")
+            raise _UnresolvedError("place_unknown", f"« {text} » : {detail}")
+        best = found["matches"][0]
+        if (place := directory.get(best.get("place_id"))) is None:
+            point = Coordinates(best["latitude"], best["longitude"], best.get("motis_stop_id"))
+            return _Endpoint(best["label"], point)
+    return _Endpoint(place.name, place.coordinates, place_id=place.id)
 
 
 def _search(
@@ -3158,32 +3181,26 @@ def _search(
     tz: ZoneInfo,
     trips: TripConditions,
 ) -> dict[str, Any]:
-    """One direction through the itinerary service, reported for the conversation."""
-    if depart_after is None and arrive_before is None:
-        raise OpError("indiquez au moins un départ minimal ou une arrivée maximale")
+    """One direction through the itinerary service, reported for the conversation (at least
+    one bound: the callers check it)."""
     lower = None if depart_after is None else _local(depart_after, tz)
     upper = None if arrive_before is None else _local(arrive_before, tz)
-    if lower is not None and upper is not None and upper <= lower:
-        raise OpError("plage horaire vide")
-    if lower is not None and upper is not None and upper - lower > MAX_SEARCH_WINDOW:
-        limit = int(MAX_SEARCH_WINDOW.total_seconds() // 60)
-        raise OpError(
-            f"plage trop longue : le moteur d'itinéraires couvre au plus {limit // 60} h "
-            f"{limit % 60} min, réduisez la plage"
-        )
+    if lower is not None and upper is not None:
+        if upper <= lower:
+            raise OpError("plage horaire vide")
+        if upper - lower > MAX_SEARCH_WINDOW:
+            limit = int(MAX_SEARCH_WINDOW.total_seconds() // 60)
+            raise OpError(
+                f"plage trop longue : le moteur d'itinéraires couvre au plus {limit // 60} h "
+                f"{limit % 60} min, réduisez la plage"
+            )
+    walks = (  # in seconds for MOTIS
+        ("maxPreTransitTime", body.max_pre_walk_minutes),
+        ("maxPostTransitTime", body.max_post_walk_minutes),
+        ("maxDirectTime", body.max_direct_walk_minutes),
+    )
     options = (
-        (
-            "maxPreTransitTime",
-            None if body.max_pre_walk_minutes is None else body.max_pre_walk_minutes * 60,
-        ),
-        (
-            "maxPostTransitTime",
-            None if body.max_post_walk_minutes is None else body.max_post_walk_minutes * 60,
-        ),
-        (
-            "maxDirectTime",
-            None if body.max_direct_walk_minutes is None else body.max_direct_walk_minutes * 60,
-        ),
+        *((name, minutes * 60) for name, minutes in walks if minutes is not None),
         ("minTransferTime", body.min_transfer_minutes),
         ("additionalTransferTime", body.additional_transfer_minutes),
         ("transferTimeFactor", body.transfer_time_factor),

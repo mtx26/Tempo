@@ -88,8 +88,8 @@ def check_departure(
 
     deadline = start - buffer
     try:
-        on_time = (
-            find_trips(
+        if deadline > now_u:
+            on_time = find_trips(
                 provider,
                 TripQuery(
                     here,
@@ -100,21 +100,17 @@ def check_departure(
                     preference=preference,
                 ),
             )
-            if deadline > now_u
-            else None
-        )
-        best = on_time.best if on_time else None
-        if best is None and on_time is not None and on_time.refused:
-            return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=on_time.refused)
-        if best is not None:
-            leave_at = utc(best.departure)
-            if planned_departure is not None and leave_at < utc(planned_departure):
-                advice = DepartureStatus.LEAVE_EARLIER
-            elif leave_at - now_u <= LEAVE_NOW_WINDOW:
-                advice = DepartureStatus.LEAVE_NOW
-            else:
-                advice = DepartureStatus.ON_TIME
-            return DepartureAdvice(advice, best, leave_at, warnings=journey_notes(best).all)
+            if (best := on_time.best) is not None:
+                leave_at = utc(best.departure)
+                if planned_departure is not None and leave_at < utc(planned_departure):
+                    advice = DepartureStatus.LEAVE_EARLIER
+                elif leave_at - now_u <= LEAVE_NOW_WINDOW:
+                    advice = DepartureStatus.LEAVE_NOW
+                else:
+                    advice = DepartureStatus.ON_TIME
+                return DepartureAdvice(advice, best, leave_at, warnings=journey_notes(best).all)
+            if on_time.refused:
+                return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=on_time.refused)
 
         fallback = find_trips(
             provider,
@@ -130,9 +126,9 @@ def check_departure(
         return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=str(exc))
 
     earliest = fallback.best
-    if earliest is None and fallback.refused:
-        return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=fallback.refused)
     if earliest is None:
+        if fallback.refused:
+            return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=fallback.refused)
         return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")
     arrival = utc(earliest.arrival)
     if arrival <= start:

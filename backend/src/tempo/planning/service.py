@@ -319,72 +319,6 @@ def _commitment(
     )
 
 
-def _flexible(
-    act: ActivityRow,
-    done: dict[uuid.UUID, int],
-    rules: Rules,
-    place: Place | None,
-    departure: Place | None,
-    now: datetime,
-    horizon_end: datetime,
-) -> tuple[list[Commitment], list[PlannedSession], ActivityRequest | None]:
-    """A flexible activity: its sessions locked, and those under way, which never move
-    (commitments with their journeys, or kept as they are without journeys), and the rest of
-    its work to place (None: nothing left)."""
-    key = str(act.id)
-    planned = [s for s in act.sessions if s.state == "planned"]
-    held = [s for s in planned if s.end_at > now and (s.locked or s.start_at <= now)]
-    journeys = place is not None or act.kind == "training" or not act.split
-    commitments = [
-        _commitment(
-            act,
-            f"block:{item.id}" if act.split else f"activity:{key}",
-            item.start_at,
-            item.end_at,
-            place,
-            departure,
-            late=bool(act.late_allowed),
-        )
-        for item in held
-        if journeys
-    ]
-    kept = [
-        PlannedSession(key, act.title, s.start_at, s.end_at, locked=True, ref=f"block:{s.id}")
-        for s in held
-        if not journeys
-    ]
-    minutes = (remaining(act, done) or 0) - sum(
-        int((s.end_at - s.start_at).total_seconds() // 60) for s in held
-    )
-    if minutes <= 0 and not kept:
-        return commitments, kept, None  # nothing left (its kept sessions without journeys aside)
-    window = Interval(act.earliest_start_at, act.latest_end_at or horizon_end)
-    return (
-        commitments,
-        kept,
-        ActivityRequest(
-            key,
-            act.title,
-            timedelta(minutes=max(0, minutes)),
-            act.earliest_start_at,
-            act.latest_end_at,
-            place=place,
-            sessions=None
-            if act.session_min is None or act.session_max is None
-            else (act.session_min, act.session_max),
-            previous=tuple(Interval(s.start_at, s.end_at) for s in planned if s not in held),
-            allowed=tuple(rules.allowed(window, act.kind, key)),
-            conditions=rules.soft(act.kind, key),
-            after=rules.after(key),
-            training=act.kind == "training",
-            work=act.kind in WORK_CATEGORIES,
-            travel_to=act.travel_to,
-            travel_back=act.travel_back,
-            depart_from=departure,
-        ),
-    )
-
-
 def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     """The input of a calculation: the commitments (classes, fixed activities, sessions kept
     as they are with journeys), and the rest of every flexible activity to place
@@ -422,7 +356,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     for act in rows:
         if act.all_day and not act.busy:
             continue  # informative all-day event: shown, blocks nothing
-        assert act.duration_minutes is not None  # noqa: S101 - selected above
         ref = f"activity:{act.id}"
         place = None if act.all_day else directory.get(act.place_id)
         departure = directory.get(act.depart_place_id)
@@ -442,12 +375,59 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             late = bool(act.late_allowed) and act.attendance is None
             commitments.append(_commitment(act, ref, *times, place, departure, late=late))
             continue
-        fixed, kept_now, request = _flexible(act, done, rules, place, departure, now, horizon_end)
-        commitments += fixed
-        kept += kept_now
-        if request is not None:
-            kinds[request.activity_id] = act.kind
-            requests.append(request)
+        # Its sessions locked, and those under way, never move: commitments (with their
+        # journeys), or kept as they are without journeys.
+        key = str(act.id)
+        planned = [s for s in act.sessions if s.state == "planned"]
+        held = [s for s in planned if s.end_at > now and (s.locked or s.start_at <= now)]
+        journeys = place is not None or act.kind == "training" or not act.split
+        for item in held:
+            if journeys:
+                block = f"block:{item.id}" if act.split else ref
+                late = bool(act.late_allowed)
+                commitments.append(
+                    _commitment(act, block, item.start_at, item.end_at, place, departure, late=late)
+                )
+            else:
+                kept.append(
+                    PlannedSession(
+                        key,
+                        act.title,
+                        item.start_at,
+                        item.end_at,
+                        locked=True,
+                        ref=f"block:{item.id}",
+                    )
+                )
+        minutes = (remaining(act, done) or 0) - sum(
+            int((s.end_at - s.start_at).total_seconds() // 60) for s in held
+        )
+        if minutes <= 0 and (journeys or not held):
+            continue  # nothing left to place, and no session kept as it is without journeys
+        window = Interval(act.earliest_start_at, act.latest_end_at or horizon_end)
+        kinds[key] = act.kind
+        requests.append(
+            ActivityRequest(
+                key,
+                act.title,
+                timedelta(minutes=max(0, minutes)),
+                act.earliest_start_at,
+                act.latest_end_at,
+                place=place,
+                sessions=None
+                if act.session_min is None or act.session_max is None
+                else (act.session_min, act.session_max),
+                previous=tuple(Interval(s.start_at, s.end_at) for s in planned if s not in held),
+                allowed=tuple(rules.allowed(window, act.kind, key)),
+                conditions=rules.soft(act.kind, key),
+                after=rules.after(key),
+                training=act.kind == "training",
+                work=act.kind in WORK_CATEGORIES,
+                travel_to=act.travel_to,
+                travel_back=act.travel_back,
+                depart_from=departure,
+            )
+        )
     spread, warnings = _spread(session, requests, kinds, now, horizon_end, tz)
     requests = [
         r
@@ -976,12 +956,48 @@ def replan(
             **_publish_sessions(session, loaded, result, version, now),
             **_publish_journeys(session, outcome, version),
         }
-        diff.update(_news(summary, previous_summary, outcome.conflicts, tz))
+        # What this re-plan makes worse (earlier problems are not repeated), and the deadlines
+        # it no longer misses.
+        missed_before = set(previous_summary.get("deadline_misses", []))
+        unplanned_before = previous_summary.get("unplanned_minutes", {})
+        diff.update(
+            new_deadline_misses=sorted(set(misses) - missed_before),
+            resolved_deadline_misses=sorted(missed_before - set(misses)),
+            new_unplanned={
+                activity: minutes
+                for activity, minutes in summary["unplanned_minutes"].items()
+                if minutes > unplanned_before.get(activity, 0)
+            },
+            new_unplaced_activities=sorted(
+                set(summary["unplaced_activities"])
+                - set(previous_summary.get("unplaced_activities", []))
+            ),
+            new_conflicts=[
+                f"« {c.subject_title} » chevauche « {c.other.title} » le "
+                f"{c.subject_start.astimezone(tz):%d/%m à %H:%M}"
+                for c in outcome.conflicts
+                if c.describe() not in previous_summary.get("conflicts", [])
+            ],
+        )
         version.summary = {**summary, "diff": diff}
         conflicts = _publish_conflicts(session, outcome.conflicts, tz)
         resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
         _publish_issues(session, outcome, loaded.warnings, now)
-        _notify_deadlines(session, outcome, misses, now)
+        titles = activity_titles(session, misses)
+        for activity in misses:
+            minutes = outcome.deadline_capacity.get(activity, {}).get(
+                "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(activity, 0)
+            )
+            notify(
+                session,
+                "deadline",
+                "Échéance non couverte par le planning",
+                f"« {titles.get(activity, activity)} » : {minutes} min restent non couvertes "
+                "avant l'échéance dans ce calcul. Demandez à Tempo de simuler une nouvelle "
+                "échéance.",
+                f"deadline:{activity}",
+            )
+        resolve_absent(session, ("deadline",), {f"deadline:{a}" for a in misses}, now)
     else:
         reason_text = "; ".join(outcome.violations) or (
             "calcul inconclusif dans le temps imparti (ce n'est pas une impossibilité)"
@@ -1007,58 +1023,6 @@ def replan(
     if usable and requested is not None:
         acknowledge_replan(session, requested)
     return version
-
-
-def _news(
-    summary: dict[str, Any],
-    previous: dict[str, Any],
-    conflicts: list[Conflict],
-    tz: ZoneInfo,
-) -> dict[str, Any]:
-    """What this re-plan makes worse than the previous one (``previous``, its summary; earlier
-    problems are not repeated), and the deadlines it no longer misses."""
-    misses, missed = set(summary["deadline_misses"]), set(previous.get("deadline_misses", []))
-    unplanned = previous.get("unplanned_minutes", {})
-    return {
-        "new_deadline_misses": sorted(misses - missed),
-        "resolved_deadline_misses": sorted(missed - misses),
-        "new_unplanned": {
-            activity: minutes
-            for activity, minutes in summary["unplanned_minutes"].items()
-            if minutes > unplanned.get(activity, 0)
-        },
-        "new_unplaced_activities": sorted(
-            set(summary["unplaced_activities"]) - set(previous.get("unplaced_activities", []))
-        ),
-        "new_conflicts": [
-            f"« {c.subject_title} » chevauche « {c.other.title} » le "
-            f"{c.subject_start.astimezone(tz):%d/%m à %H:%M}"
-            for c in conflicts
-            if c.describe() not in previous.get("conflicts", [])
-        ],
-    }
-
-
-def _notify_deadlines(
-    session: Session, outcome: PlanningOutcome, misses: list[str], now: datetime
-) -> None:
-    """One notification per deadline the plan misses, with the minutes it leaves uncovered;
-    the others are resolved."""
-    titles = activity_titles(session, misses)
-    for activity in misses:
-        minutes = outcome.deadline_capacity.get(activity, {}).get(
-            "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(activity, 0)
-        )
-        notify(
-            session,
-            "deadline",
-            "Échéance non couverte par le planning",
-            f"« {titles.get(activity, activity)} » : {minutes} min restent non couvertes "
-            "avant l'échéance dans ce calcul. Demandez à Tempo de simuler une nouvelle "
-            "échéance.",
-            f"deadline:{activity}",
-        )
-    resolve_absent(session, ("deadline",), {f"deadline:{a}" for a in misses}, now)
 
 
 def activity_titles(session: Session, ids: Any) -> dict[str, str]:

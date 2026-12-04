@@ -303,32 +303,34 @@ class MotisClient:
         # journeys, nigiri (pinned by v2.11.4) widens the window by N + 1 hours before
         # searching, then extends it natively until it has N: a range no wider than that costs
         # less searched whole.
-        native = (
-            request.first is not None
-            and request.window is not None
-            and request.window > timedelta(hours=request.first + 1)
-        )
+        native = False
         if request.window is not None:
+            native = request.first is not None and request.window > timedelta(
+                hours=request.first + 1
+            )
+            whole = str(int(request.window.total_seconds()))
             params["algorithm"] = "RAPTOR"
-            params["numItineraries"] = str(request.first) if native else "0"
-            params["searchWindow"] = "0" if native else str(int(request.window.total_seconds()))
+            params["numItineraries"], params["searchWindow"] = (
+                (str(request.first), "0") if native else ("0", whole)
+            )
         # A personal access point with a stop id: transit starts or ends at its platforms
         # rather than after a walk from its position. The offset lasts 0 s because Tempo adds
         # the access leg of the declared duration (``AccessRouting.door_to_door``).
-        offsets: dict[str, Any] = {}
-        if request.origin_access and request.origin.stop_id:
-            offsets["fromOffsets"] = [{"stopId": request.origin.stop_id, "duration": 0}]
-        if request.destination_access and request.destination.stop_id:
-            offsets["toOffsets"] = [{"stopId": request.destination.stop_id, "duration": 0}]
+        offsets = {
+            name: [{"stopId": place.stop_id, "duration": 0}]
+            for name, place, access in (
+                ("fromOffsets", request.origin, request.origin_access),
+                ("toOffsets", request.destination, request.destination_access),
+            )
+            if access and place.stop_id
+        }
         if request.max_transfers is not None:
             params["maxTransfers"] = str(request.max_transfers)
         if request.max_travel is not None:
             seconds = int(request.max_travel.total_seconds())
             params["maxTravelTime"] = str(seconds // 60)
-            direct_limit = params.get("maxDirectTime")
-            if direct_limit is not None:
-                params["maxDirectTime"] = str(min(seconds, int(direct_limit)))
-            elif seconds < DIRECT_SECONDS:
+            # The direct journey is never longer either (MOTIS's limit: asked, else its own).
+            if seconds < int(params.get("maxDirectTime", DIRECT_SECONDS)):
                 params["maxDirectTime"] = str(seconds)
         # A refused request (``_call``): no journey for it, with its cause.
         try:
