@@ -185,7 +185,7 @@ supplémentaire.
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client Vertex AI de `ai/llm.py` ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Accès Vertex AI (`llm.py`) partagé par l'adaptateur de la conversation et l'API : client (`build_gemini_client`), modèles du projet, modèle choisi dans Home Assistant, ligne d'usage de chaque appel. Tempo n'interprète plus aucun e-mail (coachbox, §6). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -697,7 +697,11 @@ flowchart TD
   (proposition `coach_plan_change` quand le coach l'a changé depuis la version reçue) ni
   supprimé (gardé, signalé). Les séances importées par Tempo avant l'étape M2 (sources
   `coach_plan`, `email`, `email_llm`) restent telles quelles : historique, le coach ne les met
-  plus à jour (§12, étape M2).
+  plus à jour (§12, étape M2). coachbox ne lit pas les e-mails envoyés avant la bascule
+  (`COACHBOX_SINCE`, l'heure du déploiement de Tempo sans e-mails), déjà importés par Tempo.
+  Limite : une correction ou une annulation du coach envoyée après la bascule sur une séance
+  importée par l'ancien Tempo crée une séance `coach` en double, ou n'annule rien (aucun
+  identifiant commun) : nettoyage à la main dans la conversation.
 - **Études** : une étude peut être sans matière (« Étude ») ; un objectif récurrent (`per` :
   jour, semaine ou mois, par exemple 8 h par semaine) est dû à chaque période de l'horizon,
   chacune à partir de son début ; la période courante ne compte que son travail, l'objectif
@@ -5195,7 +5199,9 @@ l'étape H. Tempo n'est qu'un de ses destinataires.
   ensuite avec `COACHBOX_SINCE` à l'heure de ce déploiement (coachbox 472d8ec : un e-mail
   envoyé avant n'est jamais lu), donc sans doublon ; un e-mail arrivé dans la demi-heure avant
   le déploiement de Tempo est à vérifier dans la boîte (l'ancien worker la lisait toutes les
-  30 minutes).
+  30 minutes). Limite : une correction ou une annulation du coach envoyée après la bascule sur
+  une séance importée par l'ancien Tempo (`coach_plan`, `email`) crée une séance `coach` en
+  double ou n'annule rien : nettoyage à la main dans la conversation.
 - Déploiement (`deploy/stack.yml`) : service `coachbox` (image
   `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`, durci, une réplique, réseau `egress` où il
   joint `http://api:8000`, volume nommé `coachbox-state` sur `/state`) ; variables
@@ -5234,6 +5240,21 @@ l'étape H. Tempo n'est qu'un de ses destinataires.
   compris) : 1 057 réussis, 25 ignorés (avant : 1 136 et 28 ; partis : 79 tests des e-mails
   et les 3 tests IMAP réels ignorés). Pas de banc (le planificateur ne change pas). coachbox
   réel contre Tempo : non vérifié (aucun déploiement).
+
+### Refonte U, étape M2 : retouches de la revue (04/12/2026)
+
+- Bascule sans doublon : `COACHBOX_SINCE` (coachbox 472d8ec) est obligatoire dans la pile
+  (`${COACHBOX_SINCE:?…}`) ; README, « Passage à coachbox » : la production, encore sur la
+  pile de `main` (deux rôles, migration 0017), passe d'abord par l'étape 11 avec le
+  `deploy/stack.yml` d'avant M2 (921a7cc), et ce déploiement de Tempo sans e-mails donne
+  l'heure de `COACHBOX_SINCE`. Limite restante (§6, « Sport ») : une correction ou une
+  annulation du coach envoyée après la bascule sur une séance importée par l'ancien Tempo
+  crée une séance `coach` en double ou n'annule rien, nettoyée à la main dans la conversation.
+- `tempo/text.py` (`plain`) supprimé : plus aucun importeur depuis M2 ; retiré des deux
+  contrats `forbidden` de `backend/pyproject.toml`.
+- §3 : `/v1/llm` n'est plus lu par le worker (il ne lit plus le modèle choisi).
+- Décision prise seul : limite mémoire de coachbox à 512 Mio, comme les autres petits
+  services de la pile (`rt-relay`, `backup`) ; non mesurée (aucun déploiement).
 
 ## 13. Décisions techniques conservées
 

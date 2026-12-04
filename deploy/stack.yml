@@ -140,6 +140,7 @@ services:
     networks: [egress]
     deploy:
       replicas: 1
+      resources: {limits: {memory: 512M}}
 
   rt-relay:
     <<: *hardening

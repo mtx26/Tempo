@@ -113,7 +113,7 @@ type = "forbidden"
 source_modules = ["tempo.const"]
 forbidden_modules = [
     "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
-    "tempo.domain", "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text",
+    "tempo.domain", "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync",
     "tempo.timeutil", "tempo.transport", "tempo.worker",
 ]
 
@@ -123,7 +123,7 @@ type = "forbidden"
 source_modules = ["tempo.transport"]
 forbidden_modules = [
     "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
-    "tempo.domain", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text", "tempo.worker",
+    "tempo.domain", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.worker",
 ]
 
 [[tool.importlinter.contracts]]

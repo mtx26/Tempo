@@ -478,13 +478,15 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    n'est pas fait, l'ancienne pile reste utilisable pour un retour arrière.
 12. **Passage à coachbox** (Tempo ne lit plus les e-mails du coach) : Tempo d'abord, coachbox
    ensuite, pour que coachbox ne parle jamais à une API qui ignore les sources (un refus n'est
-   renvoyé qu'au changement suivant de la séance). Faire une sauvegarde, puis *Update the
-   stack* avec l'**ancien** `deploy/stack.yml` et la nouvelle `TEMPO_VERSION` : `migrate` monte
-   en 0031 et le worker ne lit plus la boîte (il ignore les anciennes variables
-   `TEMPO_TRAINING_*` et le secret `tempo_training_imap_password`). Noter l'heure de ce
-   déploiement, fuseau compris. Une fois `tempo_api` sain, créer le secret
-   `coachbox_imap_password` (le même mot de passe : renommer
-   `deploy/secrets/tempo_training_imap_password`, puis `make_swarm_secrets.py` et
+   renvoyé qu'au changement suivant de la séance). Faire une sauvegarde. La production tourne
+   encore sur la pile de `main` (deux rôles, `grant-runtime` dans `migrate`, migration 0017) :
+   enchaîner d'abord l'étape 11 avec le `deploy/stack.yml` d'avant M2 (commit `921a7cc` :
+   `git show 921a7cc:deploy/stack.yml`) et la nouvelle `TEMPO_VERSION`, puis la suite de cette
+   étape. Ce déploiement est celui de Tempo sans e-mails : `migrate` monte en 0031 (ou au-delà)
+   et le worker ne lit plus la boîte (il ignore les anciennes variables `TEMPO_TRAINING_*` et
+   le secret `tempo_training_imap_password`). Noter l'heure de ce déploiement, fuseau compris.
+   Une fois `tempo_api` sain, créer le secret `coachbox_imap_password` (le même mot de passe :
+   renommer `deploy/secrets/tempo_training_imap_password`, puis `make_swarm_secrets.py` et
    `push_secrets.sh`), puis *Update the stack* avec le nouveau `deploy/stack.yml` et les
    variables `COACHBOX_*` (les valeurs des anciennes `TEMPO_TRAINING_IMAP_HOST`,
    `TEMPO_TRAINING_IMAP_USER`, `TEMPO_TRAINING_ALLOWED_SENDER` et `TEMPO_TRAINING_AUTHSERV_ID`),
@@ -497,7 +499,9 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    les 30 minutes : un e-mail du coach arrivé dans la demi-heure avant le déploiement de
    Tempo peut n'avoir été lu par aucun des deux ; vérifier la boîte et, au besoin, en donner
    les séances dans la conversation. Les séances importées avant restent dans l'historique ;
-   le coach ne les met plus à jour.
+   le coach ne les met plus à jour : une correction ou une annulation du coach envoyée après
+   la bascule sur l'une d'elles (sources `coach_plan`, `email`) crée une séance `coach` en
+   double ou n'annule rien ; la nettoyer à la main dans la conversation.
 
 Exploitation :
 - Santé du relais GTFS-RT : `GET /health` rapporte par flux son état, la validation
