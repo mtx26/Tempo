@@ -288,7 +288,7 @@ Toute la configuration passe par des secrets Docker (`/run/secrets/<nom>`) ou de
 | `TEMPO_RT_RELAY_URL` | api | URL interne facultative du relais pour les diagnostics, `http://tempo-rt-relay:8090` dans les piles fournies. |
 | `TEMPO_TIMEZONE` | api, worker | `Europe/Brussels` par défaut. |
 | `tempo_ics_url` (secret) | worker | URL iCal de l'université (contient souvent un jeton personnel). |
-| `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, secret `coachbox_imap_password` | coachbox | Service des e-mails du coach (README de coachbox) : version de son image, boîte IMAP lue en lecture seule, adresse exacte du coach, serveur de réception dont seul le verdict DMARC/DKIM est cru (premier mot de son en-tête `Authentication-Results`, ex. `mx.google.com`), mot de passe d'application de la boîte. La pile lui donne aussi `COACHBOX_TEMPO_URL` (`http://api:8000`), `tempo_api_token` monté comme `coachbox_tempo_token`, `TEMPO_VERTEX_PROJECT_ID` et `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials`. |
+| `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE`, secret `coachbox_imap_password` | coachbox | Service des e-mails du coach (README de coachbox) : version de son image, boîte IMAP lue en lecture seule, adresse exacte du coach, serveur de réception dont seul le verdict DMARC/DKIM est cru (premier mot de son en-tête `Authentication-Results`, ex. `mx.google.com`), date-heure ISO 8601 avec fuseau avant laquelle aucun e-mail envoyé n'est lu (obligatoire dans la pile : l'heure du déploiement de Tempo sans e-mails, « Passage à coachbox » ; une valeur vide empêche coachbox de démarrer), mot de passe d'application de la boîte. La pile lui donne aussi `COACHBOX_TEMPO_URL` (`http://api:8000`), `tempo_api_token` monté comme `coachbox_tempo_token`, `TEMPO_VERTEX_PROJECT_ID` et `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials`. |
 | `tempo_bmc_partner_key` (secret, **obligatoire**) | relais / mise à jour des données | Clé Belgian Mobility Standard (data.belgianmobility.io), envoyée uniquement à `api-management-opendata-production.azure-api.net` dans l'en-tête `bmc-partner-key` : horaires statiques et temps réel SNCB, TEC et De Lijn (trajets chaque minute, alertes toutes les 5 min, 43 % du quota de 12 000/jour). Sans clé, le relais refuse de démarrer et la mise à jour s'arrête avec un message explicite ; une clé refusée (401/403) est signalée comme telle. État et pause éventuelle après un 429 : `GET /health` du relais (`paused_until`, `requests_last_24h`, `last_error`). |
 
 Côté Home Assistant (intégration) : URL interne du backend, jeton, `device_tracker` du
@@ -340,7 +340,7 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
 5. **Pile** : *Stacks > Add stack*, nom `tempo`, *Web editor* = contenu de `deploy/stack.yml`,
    *Environment variables* (valeurs dans `deploy/.env`, ignoré par git) : `TEMPO_VERSION`
    (`0.1.0`), `TEMPO_VERTEX_PROJECT_ID`, `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`,
-   `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID` ; facultatif
+   `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE` ; facultatif
    `TEMPO_REGISTRY` (défaut `ghcr.io/mtx26`), `TEMPO_API_PORT` (défaut `18000`). Une valeur manquante bloque
    le déploiement avec son nom. *Deploy the stack*.
 6. **Premier démarrage** : `migrate` crée le schéma ;
@@ -481,19 +481,23 @@ Déploiement manuel par l'utilisateur via Portainer sur le serveur Debian (Swarm
    renvoyé qu'au changement suivant de la séance). Faire une sauvegarde, puis *Update the
    stack* avec l'**ancien** `deploy/stack.yml` et la nouvelle `TEMPO_VERSION` : `migrate` monte
    en 0031 et le worker ne lit plus la boîte (il ignore les anciennes variables
-   `TEMPO_TRAINING_*` et le secret `tempo_training_imap_password`). Une fois `tempo_api` sain,
-   créer le secret `coachbox_imap_password` (le même mot de passe : renommer
+   `TEMPO_TRAINING_*` et le secret `tempo_training_imap_password`). Noter l'heure de ce
+   déploiement, fuseau compris. Une fois `tempo_api` sain, créer le secret
+   `coachbox_imap_password` (le même mot de passe : renommer
    `deploy/secrets/tempo_training_imap_password`, puis `make_swarm_secrets.py` et
    `push_secrets.sh`), puis *Update the stack* avec le nouveau `deploy/stack.yml` et les
    variables `COACHBOX_*` (les valeurs des anciennes `TEMPO_TRAINING_IMAP_HOST`,
    `TEMPO_TRAINING_IMAP_USER`, `TEMPO_TRAINING_ALLOWED_SENDER` et `TEMPO_TRAINING_AUTHSERV_ID`),
-   les quatre variables `TEMPO_TRAINING_*` retirées. Le secret `tempo_training_imap_password`
-   ne sert plus (`docker secret rm tempo_training_imap_password`). À sa première passe,
-   coachbox relit les e-mails des 14 derniers jours : les séances encore à venir qu'ils
-   contiennent arrivent sous la source `coach` avec ses propres identifiants, à côté de celles
-   que Tempo avait importées (source `coach_plan`, `email`) : supprimer les doublons dans la
-   conversation (« supprime l'ancienne sortie longue de dimanche »). Les séances importées avant
-   restent dans l'historique ; le coach ne les met plus à jour.
+   dont `COACHBOX_SINCE` à l'heure notée (ISO 8601 avec fuseau, ex.
+   `2026-12-04T10:00:00+01:00`), les quatre variables `TEMPO_TRAINING_*` retirées. coachbox ne
+   lit jamais les e-mails envoyés avant cette heure, déjà importés par Tempo (sources
+   `coach_plan`, `email`) : aucun doublon. Le réglage peut rester : au bout de 14 jours, il
+   n'écarte plus rien. Le secret `tempo_training_imap_password` ne sert plus
+   (`docker secret rm tempo_training_imap_password`). L'ancien Tempo lisait la boîte toutes
+   les 30 minutes : un e-mail du coach arrivé dans la demi-heure avant le déploiement de
+   Tempo peut n'avoir été lu par aucun des deux ; vérifier la boîte et, au besoin, en donner
+   les séances dans la conversation. Les séances importées avant restent dans l'historique ;
+   le coach ne les met plus à jour.
 
 Exploitation :
 - Santé du relais GTFS-RT : `GET /health` rapporte par flux son état, la validation

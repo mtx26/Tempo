@@ -126,6 +126,10 @@ services:
       COACHBOX_IMAP_USER: ${COACHBOX_IMAP_USER:?set COACHBOX_IMAP_USER}
       COACHBOX_SENDER: ${COACHBOX_SENDER:?set COACHBOX_SENDER}
       COACHBOX_AUTHSERV_ID: ${COACHBOX_AUTHSERV_ID:?set COACHBOX_AUTHSERV_ID}
+      # E-mails sent before this ISO 8601 date-time (with its offset) are never read: the
+      # deployment of Tempo without e-mails (README, "Passage à coachbox"). Mandatory: an empty
+      # value would keep coachbox from starting.
+      COACHBOX_SINCE: ${COACHBOX_SINCE:?set COACHBOX_SINCE}
       COACHBOX_TEMPO_URL: http://api:8000
       COACHBOX_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
     secrets:

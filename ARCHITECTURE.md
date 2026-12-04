@@ -1789,12 +1789,14 @@ flowchart TD
 - coachbox (dépôt séparé, image `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`) tourne dans la
   pile de Tempo, une réplique, durci comme les autres services (racine en lecture seule, /tmp
   en mémoire) : variables `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`,
-  `COACHBOX_AUTHSERV_ID`, `COACHBOX_TEMPO_URL` (`http://api:8000`), `COACHBOX_VERTEX_PROJECT_ID`
-  (celui de Tempo) ; secrets `coachbox_imap_password` (l'ancien
+  `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE` (obligatoire : les e-mails envoyés avant cette
+  date-heure ne sont jamais lus), `COACHBOX_TEMPO_URL` (`http://api:8000`),
+  `COACHBOX_VERTEX_PROJECT_ID` (celui de Tempo) ; secrets `coachbox_imap_password` (l'ancien
   `tempo_training_imap_password`), `tempo_api_token` monté comme `coachbox_tempo_token` et
   `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials` (clé partagée) ; son état
-  dans le volume nommé `coachbox-state` (`/state`). Tempo se déploie avant coachbox
-  (README, « Passage à coachbox »).
+  dans le volume nommé `coachbox-state` (`/state`). Tempo se déploie avant coachbox, qui
+  reçoit l'heure de ce déploiement dans `COACHBOX_SINCE` : les e-mails déjà importés par Tempo
+  ne sont pas relus (README, « Passage à coachbox »).
 - Pas de dépendance à Claude Code en production.
 
 ## 12. État réel et recette
@@ -5190,13 +5192,15 @@ l'étape H. Tempo n'est qu'un de ses destinataires.
   `<empreinte>#<n>`, `email_llm`) : coachbox envoie `coach` avec `<Message-ID>#<n>`, aucun
   identifiant ne coïncide, une réécriture de la source n'éviterait donc aucun doublon et n'est
   pas faite. Transition (README, « Passage à coachbox ») : Tempo mis à jour d'abord, coachbox
-  ensuite ; sa première passe relit 14 jours d'e-mails, les séances encore à venir arrivent sous
-  `coach` à côté de celles importées par Tempo, doublons supprimés dans la conversation.
+  ensuite avec `COACHBOX_SINCE` à l'heure de ce déploiement (coachbox 472d8ec : un e-mail
+  envoyé avant n'est jamais lu), donc sans doublon ; un e-mail arrivé dans la demi-heure avant
+  le déploiement de Tempo est à vérifier dans la boîte (l'ancien worker la lisait toutes les
+  30 minutes).
 - Déploiement (`deploy/stack.yml`) : service `coachbox` (image
   `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`, durci, une réplique, réseau `egress` où il
   joint `http://api:8000`, volume nommé `coachbox-state` sur `/state`) ; variables
-  `COACHBOX_*` ; secrets `coachbox_imap_password` (ancien `tempo_training_imap_password`),
-  `tempo_api_token` monté comme `coachbox_tempo_token`, `tempo_gcp_credentials` comme
+  `COACHBOX_*` (dont `COACHBOX_SINCE`, obligatoire) ; secrets `coachbox_imap_password`
+  (ancien `tempo_training_imap_password`), `tempo_api_token` monté comme `coachbox_tempo_token`, `tempo_gcp_credentials` comme
   `coachbox_gcp_credentials`. Scripts de secrets : `coachbox_imap_password` remplace l'ancien
   nom (le compte affiché ne compte que les huit secrets de la pile). Aucun déploiement.
 - Textes : description de `get_sources_status` sans « coach e-mails » ; consigne de Lia :
