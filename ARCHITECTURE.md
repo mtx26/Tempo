@@ -248,7 +248,14 @@ Contrat (implémenté) :
   enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
   `MAX_NOTES_CHARS` (refusées au-delà dans la conversation, coupées dans un contenu importé).
   L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
-  affichées plafonnés.
+  affichées plafonnés. Les réglages et options gardent seulement une borne technique :
+  horizon au plus `CALENDAR_FUTURE` (le calendrier n'est connu que jusque-là), trajet maximal
+  et fenêtre de recherche sous la fenêtre de MOTIS (`motis.MAX_SEARCH_WINDOW`), séances d'une
+  minute à une journée (une séance ne passe pas minuit), marches avant, après et à la place
+  du transport aux limites de MOTIS (60, 60 et 360 min), durée d'accès comme sa colonne (1 à
+  240 min), RRULE comme sa colonne ; marge, tolérance, rappels de départ, décalage d'un
+  rappel, alternatives, correspondances et options de correspondance n'ont pas de borne
+  haute.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
   le planning, demande une replanification (nouvelle révision dans `replan_state`) ; l'assistant appelle
   `plan_now` pour obtenir le résultat réel.
@@ -1065,10 +1072,10 @@ immédiate, sinon prévisionnelle, réévaluée à l'heure de départ du trajet 
 position qui change encore est demandée). Une recherche ne modifie rien : l'ajout au planning reste
 un changement distinct et confirmé. Bornes : arrivée
 avant, départ après ou plage, par défaut déduites des activités (fin de l'origine, début de la
-destination) ; une borne seule ⇒ fenêtre réglable (`window_minutes`, 2 h par défaut, jusqu'à
-24 h) ; objectif (durée minimale par défaut, arrivée au plus tôt, départ au plus tard) ;
-critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`max_alternatives`,
-3 par défaut, jusqu'à 10) ; retour facultatif. Une recherche envoie une ou deux requêtes
+destination) ; une borne seule ⇒ fenêtre réglable (`window_minutes`, 2 h par défaut, sous la
+fenêtre de MOTIS) ; objectif (durée minimale par défaut, arrivée au plus tôt, départ au plus
+tard) ; critères (correspondances, marche, profil piéton) ; nombre d'alternatives
+(`max_alternatives`, 3 par défaut) ; retour facultatif. Une recherche envoie une ou deux requêtes
 `POST /api/v6/plan` avec RAPTOR, sans pagination :
 - **Toute la plage** pour le plus court trajet, un objectif opposé au sens de recherche, un
   classement propre au contexte ou une limite de marche totale. `searchWindow` et
@@ -5070,6 +5077,79 @@ absolue : un plan n'est jamais invalide ; un trajet impossible ou un conflit est
   localisation 30 → 31. Le surcroît vient des règles nouvelles (reports, changements faits
   ensemble, base inconnue des lieux prévus simultanés) ; `Leg.feasible` et le second calcul
   « arriver ou partir » sont retirés.
+
+### Refonte U, étape G : simplification finale (04/12/2026)
+
+Réalisé : un seul modèle, restes de l'étape 9b, une partie de la complexité. Les défauts
+reportés des revues (sonde `stayin.py`, borne d'arrêt, P1 et retour tardif d'une activité
+insérée, retour impossible sans durée) et les défauts de fonction de `planner._Legs` (marge
+et trajet maximal) passent à la reprise de la chaîne (`engine.py`, `planner.py`,
+`validate.py` gelés pendant cette étape) : leurs tests et correctifs écrits ici sont mis de
+côté pour elle.
+- **Un seul modèle** (demande de l'utilisateur, 01/12) : `PlanningProblem.travel` est
+  obligatoire. Les branches sans réseau du solveur (contraintes de trajet, débuts candidats,
+  démarrage glouton, paramètres CP-SAT) sont retirées, avec `_Builder.hint` et les
+  paramètres `hint` et `warm_start` de `solve`, sans appelant hors du banc. Les tests du
+  solveur passent par un réseau factice sans activité située (`test_scheduler_travel.still`) :
+  chaque règle garde son test, la domination du placement comprise. Le banc
+  `benchmarks/scheduler_bench.py` est supprimé ; ses cas de replanification (engagement
+  nouveau, fenêtres disjointes, activité ajoutée à un plan publié) deviennent
+  `test_a_published_plan_replanned_after_a_change_stays_valid_and_complete`. Tests :
+  `test_scheduler` 51 → 54, `test_scheduler_travel` 6, `test_validate` 20 ; suite complète
+  1 133 → 1 136 réussis (28 ignorés). Couverture (lignes et branches, suite complète) :
+  `scheduler/solver.py` 97 % → 99 % (980 → 962 instructions, 19 → 9 manquées), `scheduler/`
+  et `planning/` 97 % → 98 % ; les autres fichiers inchangés (`model.py` 93 %,
+  `validate.py` 96 %, `engine.py` 99 %, `planner.py` 98 %, `service.py` 99 %). Au terme de
+  l'étape : `solver.py` 921 instructions, 6 manquées (99 %), `scheduler/` et `planning/`
+  98 % ; suite complète 1 136 réussis, 28 ignorés.
+- **Restes de 9b** :
+  - `get_setting` sans défaut en ligne (`SETTING_DEFAULTS` seul) ;
+  - constantes MOTIS dans `motis.py` (`DIRECT_SECONDS`, un seul délai d'attente : celui de
+    la production, 30 s) ;
+  - `check_departure` reçoit la marge (plus de défaut `BUFFER`) ;
+  - les 5 min du prochain départ du résumé sont `LEAVE_NOW_WINDOW` ;
+  - code mort : `TravelProfile.reserve` (tests seulement), `ServiceAlert.cause` ;
+  - bornes de saisie (décision 11) : voir §4 ; RRULE bornée par sa colonne (la borne de 400
+    laissait passer 350 caractères qu'un rappel, colonne de 300, refusait en base) ; le test
+    qui exigeait le refus d'une tolérance de 45 min exige son acceptation (et le refus d'une
+    valeur négative).
+- **Complexité**, sans changement de comportement : le modèle CP-SAT et ses indications sont
+  identiques avant et après (empreinte du texte du modèle, indications comprises, sur les 78
+  modèles des tests du planificateur et 80 tirages du fuzz de chaîne). Fonctions traitées
+  (complexité cyclomatique, radon) :
+  - `solver._Builder._warm_study` 45 → 25, plus `_published_hints` 16 : la fenêtre de la
+    demande (début, échéance) est appliquée une fois à son temps libre dans `_add_demand`
+    (14 → 12), quatre conditions du démarrage glouton en moins ; `Counter` pour les jours
+    d'une demande ; `_families` partagé avec `_add_stability` (12 → 11) ;
+  - `_travel_hints` 34 → 18 (l'essai d'une insertion, `fit`, remplace la double boucle et
+    ses drapeaux) ; `_way` 36 → 31 (le trajet constant d'un intervalle fixe, `_fixed_way`) ;
+    `_candidates` 14 → 12 (cache sans second appel retiré) ; `solve` 30 → 27 et `build`
+    13 → 12 (branches sans réseau) ;
+  - `service.build_input` 48 → 27 (activité flexible : `_flexible`, 23 ; une seule
+    construction d'engagement : `_commitment`) ; `replan` 36 → 30 (`_news`,
+    `_notify_deadlines`).
+
+  Mesures `metrics` (`avant-G` à 6b14378, `apres-G` à 337167f, arbres propres) : fonctions
+  au-dessus de 10 : 137 → 139 (122 après 6e) : les découpages laissent deux fonctions de plus
+  au-dessus du seuil ; complexité maximale 48 → 43 ; complexité cognitive totale
+  4 384 → 4 306 (`solver.py` 402 → 341, `service.py` 154 → 144) ; SLOC 20 256 → 20 211 ;
+  code mort signalé 24 → 22 ; contrats d'import 6/6. Le reste des fonctions au-dessus de 10
+  (catalogue, transport, migrations, chaîne gelée) n'est pas traité.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, `G`) : 27 calculs, 27 publiés,
+  0 invalide, 0 sans solution, 25 tout placés, 0 activité non placée, 9 minutes non
+  planifiées en moyenne globale (`fenetres-larges` 80 : s0 60, s2 180) ; temps p50/p95/max
+  26,5/30,6/31,5 s. T2b : 26 tout placés, 4 minutes (`fenetres-larges` 40),
+  30,3/30,5/30,6 s ; dernier banc de la chaîne (CHAIN2b) : 24 tout placés, 12 minutes
+  (`fenetres-larges` 90), 24,1/30,5/30,7 s. Le modèle étant identique, les écarts de
+  `fenetres-larges` sont la variance connue du solveur. Le maximum (`epingles` s5-k8,
+  31,5 s) : rejoué deux fois (`G-epingles`), 30,4 s et 0 minute non planifiée sur la machine
+  libre (T2b 30,5 s), 32,8 s avec une activité non placée pendant une suite de tests
+  lancée en parallèle (passage écarté).
+- Décisions prises seul : `LEAVE_NOW_WINDOW` sert aussi au résumé (même valeur, même sens :
+  un départ à moins de 5 min de maintenant est le départ courant) ; horizon au plus
+  `CALENDAR_FUTURE` (60 jours, au lieu de 42) ; séances d'une minute à une journée (au lieu
+  de 15 à 240 min) ; limites de marche de la recherche gardées (60, 60, 360 min : limites
+  par défaut de MOTIS, supposées, non vérifiées sur sa configuration).
 
 ## 13. Décisions techniques conservées
 

@@ -361,7 +361,8 @@ def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> 
     ok(session, "update_settings", class_tolerance_minutes=5)
     assert ok(session, "get_context")["class_tolerance_minutes"] == 5
     assert build_input(session, NOW, TZ).data.class_tolerance == timedelta(minutes=5)
-    assert "class_tolerance_minutes" in err(session, "update_settings", class_tolerance_minutes=45)
+    ok(session, "update_settings", class_tolerance_minutes=45)  # no upper bound (decision 11)
+    assert "class_tolerance_minutes" in err(session, "update_settings", class_tolerance_minutes=-1)
 
 
 def test_class_attendance_absent_or_partial(session: Session) -> None:
