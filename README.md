@@ -34,6 +34,10 @@ d'intégration.
 de contrat du dépôt backend exécute le vrai client de cette intégration contre le vrai backend.
 L'installation dans une instance HACS reste à vérifier. Depuis la version 0.7.1 de
 l'intégration, mettez à jour le backend vers Tempo 0.8.3 avant de mettre à jour Home Assistant.
+De même, l'intégration lit l'étiquette (`tag`) de chaque notification servie par
+`list_notifications` : déployez le backend qui la sert (alertes de départ d'un même trajet,
+lot du 04/12/2026) avant cette version de l'intégration, sinon les notifications ne sont plus
+relayées.
 La conversation attend jusqu'à 150 s la réponse du backend (budget de 60 s de l'assistant
 plus une replanification).
 
