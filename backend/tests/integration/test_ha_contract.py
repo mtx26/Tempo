@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
+from tempo.db.store import notify
 from tempo.planning.service import replan
 from tests.integration.conftest import reset
 from tests.test_engine import Timetable
@@ -162,7 +163,15 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             summary = await client.summary()
             assert summary["remaining_study_minutes"] == 90
             assert await client.proposals() == []
-            assert isinstance(await client.notifications(), list)
+            # The tag the integration relays: one per trip for its alerts, the id otherwise.
+            trip = f"departure:{start.isoformat()}"
+            with Session(engine) as session:
+                notify(session, "departure", "Partez pour Concert", "Départ", f"{trip}:leave_now")
+                notify(session, "plan_issue", "Point du plan", "À vérifier", "issue:contrat")
+                session.commit()
+            tags = {n["title"]: (n["tag"], n["id"]) for n in await client.notifications()}
+            assert tags["Partez pour Concert"][0] == trip
+            assert tags["Point du plan"][0] == tags["Point du plan"][1]
             assert summary["to_confirm"] == []
 
             # The HA calendar and departure sensor consume these same published bounds. Journeys

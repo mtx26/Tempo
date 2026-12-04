@@ -1689,8 +1689,8 @@ flowchart TD
 - Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; le
   message ne donne que l'heure officielle de début et l'heure de départ ; sur le
   prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
-  clé de notification : fin du trajet en heure locale et seuil), recalculés avec la position
-  réelle et le temps réel ; sans position fiable, sans routage ou quand le routage refuse la
+  clé de notification : `departure:<fin du trajet en heure locale>:<seuil>`), recalculés avec
+  la position réelle et le temps réel ; sans position fiable, sans routage ou quand le routage refuse la
   requête (HTTP 4xx, réponse mal formée : « itinéraire indisponible » avec sa cause, aucun
   recalcul demandé pour ce seul motif), l'utilisateur est averti et les rappels suivent le
   départ du planning publié, en le disant. La raison d'une alerte de départ est en français
@@ -1706,6 +1706,16 @@ flowchart TD
   panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
   au prochain relevé. La proposition se décide dans la conversation.
+- Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
+  rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent
+  l'étiquette du trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ;
+  l'identifiant pour toute autre notification) et que Home Assistant utilise comme identifiant
+  de la notification persistante et `tag` du téléphone : la dernière remplace la précédente,
+  remise normalement, avec le son. Chaque contrôle remet au plus une nouvelle notification du
+  trajet, l'alerte d'abord, le rappel au contrôle suivant (`store.notify_trip`) ; celles qui
+  restent ouvertes gardent leur texte à jour sans être renvoyées. Remplacées, les autres
+  alertes du trajet sont acquittées (jamais remises après la nouvelle) et celles que le
+  contrôle ne lève plus sont résolues : levée de nouveau, l'une d'elles est remise.
 - Profils de trajet (`travel_profiles`, §7), quand MOTIS est configuré : dernier job de chaque
   tour, après la replanification, les rappels, le contrôle de départ et les rétentions. La
   construction ne retarde donc jamais ces jobs, et la replanification lit au tour suivant les
@@ -5488,6 +5498,50 @@ Défauts relevés au point 1 (lot du 04/12, point 1b) :
   réussis, 25 ignorés, 2 échecs (`test_class_characterization`, `test_review_d2` : assertions
   sur les anciens messages, adaptées puis relancées avec `test_assistant_characterization` et
   le test sans résidence : 40 réussis).
+
+### Lot du 04/12, point 2 : une seule alerte de départ visible par trajet (04/12/2026)
+
+Demande de l'utilisateur (lot du 04/12, point 2) : « pour un même trajet (rappels compris),
+seule la dernière reste visible dans Home Assistant et sur le téléphone. La nouvelle est remise
+normalement, avec le son. »
+- Une identité par trajet : les clés des alertes et rappels de départ deviennent
+  `departure:<fin du trajet en heure locale>:<statut ou seuil>` (les rappels étaient
+  `reminder:…`) ; `store.notification_tag` en tire l'étiquette du trajet, `departure:<trajet>`
+  (l'identifiant pour toute autre notification), que `list_notifications` sert (`tag`).
+  L'intégration s'en sert, sans autre règle, comme identifiant de la notification persistante
+  (`tempo_<tag>`) et `tag` du téléphone : la nouvelle remplace la précédente. L'application
+  compagnon remplace une notification de même `tag` et, sans `alert_once` (Android), la
+  présente de nouveau avec le son ; non vérifié sur un téléphone réel (aucun appareil de test).
+- Une seule remise par contrôle (`store.notify_trip`, appelé par `departure_job`) : parmi
+  l'alerte puis le rappel levés, la première qui n'est pas ouverte est remise et remplace les
+  autres du trajet ; ces autres sont acquittées (une alerte remplacée avant d'être remise ne
+  l'est jamais : Home Assistant lit les notifications non lues de la plus récente à la plus
+  ancienne) et celles que le contrôle ne lève plus sont résolues, si bien qu'une alerte qui
+  revient (« Partez plus tôt », puis « Arrivée juste », puis « Partez plus tôt ») est remise de
+  nouveau malgré son acquittement (`notify` rouvre une clé résolue). Une alerte ou un rappel
+  toujours levé garde son texte à jour sans être renvoyé, comme avant. L'autre levée en même
+  temps (un rappel atteint pendant une alerte nouvelle) attend le contrôle suivant, deux
+  minutes plus tard.
+- Tests : `test_worker` (une alerte puis le rappel au contrôle suivant, rien de nouveau,
+  une autre alerte, la première de nouveau ; une alerte remplacée avant sa remise ne l'est
+  jamais ; étiquette du trajet) et adaptés : le rappel du départ prévu sans position et
+  celui d'un itinéraire refusé arrivent au contrôle suivant l'alerte ; `test_ha_contract`
+  (étiquette servie au client de l'intégration) ; intégration : `test_notify_bridge` (la
+  nouvelle alerte d'un trajet remplace la précédente, notification persistante et téléphone,
+  et elle est poussée), données simulées avec `tag`.
+- Décisions prises seul : l'alerte passe avant le rappel quand les deux sont nouveaux au même
+  contrôle (elle porte le statut ; le rappel suit deux minutes plus tard) ; l'étiquette est
+  tirée de la clé (aucune colonne ni migration) ; les clés de rappel changent de préfixe (un
+  rappel déjà remis avant la mise à jour peut l'être une fois de plus) ; un statut qui oscille
+  entre deux alertes sonne à chaque changement (c'est une nouvelle alerte).
+- Mesures `metrics` (`apres-lot1b`, arbre de 1a14e69, `apres-lot2` sur l'arbre modifié) :
+  SLOC 19 195 → 19 221, fonctions 819 → 821 (`notify_trip`, `notification_tag`), au-dessus de
+  10 : 132 → 133 (`notify_trip`, 12), complexité cognitive totale 4 043 → 4 056
+  (`notify_trip` 11, `departure_job` 7 → 8), contrats d'import 6/6.
+- Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris, des
+  tests du départ, des rappels et du contrat (`test_worker`, `test_review_gaps`,
+  `test_ha_contract`, `test_travel_fields` : 19 réussis) ; intégration : Ruff, mypy strict,
+  pytest (71 réussis). La suite complète attend la fin du banc de la reprise de la chaîne.
 
 ## 13. Décisions techniques conservées
 

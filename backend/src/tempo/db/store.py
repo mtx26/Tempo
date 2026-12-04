@@ -5,14 +5,15 @@ interpretation code never depends on the planning pipeline:
 - settings (``app_setting``): ``get_setting`` / ``set_setting``;
 - the re-plan request and attempt (``replan_state``);
 - audit trail (``audit_entry``): ``audit``;
-- notifications, created by ONE function, de-duplicated by key: ``notify``;
+- notifications, created by ONE function, de-duplicated by key: ``notify``; the alerts
+  of one trip shown one at a time (``notify_trip``, ``notification_tag``);
 - proposals for protected changes, stamped with their input revision: ``propose``;
 - read helpers: the active schedule version, the place directory.
 """
 
 import hashlib
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -266,6 +267,45 @@ def notify(
             },
         )
     )
+
+
+def notify_trip(
+    session: Session, trip: str, raised: Sequence[tuple[str, str, str, str]], now: datetime
+) -> None:
+    """The alerts and reminders of one trip (``trip``: its identity; keys
+    ``departure:<trip>:<alert>``) that a departure check raises, most urgent first, as (kind,
+    title, message, alert). One is shown at a time, under the trip's tag
+    (``notification_tag``): one still open keeps its text current without being delivered
+    again; the first one that is not replaces the others of the trip and is delivered; another
+    new one waits for the next check."""
+    group = f"departure:{trip}:"
+    keys = [f"{group}{alert}" for *_, alert in raised]
+    opened = {
+        row.dedupe_key: row
+        for row in session.scalars(
+            select(NotificationRow).where(
+                NotificationRow.dedupe_key.startswith(group, autoescape=True),
+                NotificationRow.resolved_at.is_(None),
+            )
+        )
+    }
+    new = next((key for key in keys if key not in opened), None)
+    if new is not None:  # it replaces the others
+        for key, row in opened.items():
+            row.acknowledged_at = row.acknowledged_at or now  # never delivered after it
+            if key not in keys:
+                row.resolved_at = now  # raised again, delivered anew
+    for (kind, title, message, _), key in zip(raised, keys, strict=True):
+        if key in opened or key == new:
+            notify(session, kind, title, message, key)
+
+
+def notification_tag(row: NotificationRow) -> str:
+    """What a notification replaces where it is shown (Home Assistant, the phone): the alerts
+    and reminders of one trip replace each other (``departure:<trip>``), any other notification
+    is its own (its id)."""
+    key = row.dedupe_key
+    return key.rpartition(":")[0] if key.startswith("departure:") else str(row.id)
 
 
 def resolve_absent(

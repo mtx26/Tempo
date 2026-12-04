@@ -71,6 +71,7 @@ from tempo.db.store import (
     digest,
     get_setting,
     job_statuses,
+    notification_tag,
     notify,
     open_questions,
     pending_proposals,
@@ -658,6 +659,7 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 "title": n.title,
                 "message": n.message,
                 "created_at": _iso(n.created_at),
+                "tag": notification_tag(n),
             }
             for n in ctx.session.scalars(query)
         ]

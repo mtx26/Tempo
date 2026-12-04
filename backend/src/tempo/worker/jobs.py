@@ -79,6 +79,7 @@ from tempo.db.store import (
     digest,
     get_setting,
     notify,
+    notify_trip,
     phone_position,
     place_directory,
     record_replan_attempt,
@@ -713,21 +714,20 @@ def departure_job(
         ):
             request_replan(session, now)
         set_setting(session, "departure_check", state)
+        raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         if advice.status in ALERT_STATUSES:
-            notify(
-                session,
-                "departure",
-                _departure_title(advice.status, trip.title),
-                _departure_message(state, tz),
-                f"departure:{trip.end.astimezone(tz).isoformat()}:{advice.status.value}",
-            )
+            title = _departure_title(advice.status, trip.title)
+            message = _departure_message(state, tz)
+            raised.append(("departure", title, message, advice.status.value))
         # Without a usable live answer, reminders still follow the PLANNED departure.
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
             DepartureStatus.UNKNOWN_ROUTING,
         )
         leave_at = trip.departure if unknown else advice.leave_at
-        _reminder(session, advice.status, leave_at, trip, now, tz, planned=unknown)
+        if reminder := _reminder(session, advice.status, leave_at, trip, now, tz, planned=unknown):
+            raised.append(reminder)
+        notify_trip(session, trip.end.astimezone(tz).isoformat(), raised, now)
         session.commit()
         return advice.status.value
 
@@ -752,27 +752,26 @@ def _reminder(
     tz: ZoneInfo,
     *,
     planned: bool = False,
-) -> None:
+) -> tuple[str, str, str, str] | None:
     """Configurable departure reminders (setting ``reminder_minutes``, default 60 and 15): the
-    smallest threshold already reached fires once per trip. ``planned``: the live check was
-    not possible, the reminder uses the departure of the published plan and says so."""
+    smallest threshold already reached, as ``notify_trip`` takes it (its alert: the
+    threshold). ``planned``: the live check was not possible, the reminder uses the departure
+    of the published plan and says so."""
     if leave_at is None or status not in REMINDER_STATUSES:
-        return
+        return None
     left = (leave_at - now).total_seconds() / 60
     thresholds = sorted(get_setting(session, "reminder_minutes") or [])
     reached = [m for m in thresholds if 0 <= left <= m]
     if not reached:
-        return
-    minutes = reached[0]
+        return None
     local = leave_at.astimezone(tz).strftime("%H:%M")
     starts = trip.event_start.astimezone(tz).strftime("%H:%M")
-    notify(
-        session,
+    return (
         "departure_reminder",
         f"Départ à {local} pour {trip.title}",
         f"{trip.title} : début {starts}, départ {'prévu' if planned else 'conseillé'} {local}"
         + (" (position ou itinéraire en temps réel indisponible)." if planned else "."),
-        f"reminder:{trip.end.astimezone(tz).isoformat()}:{minutes}",
+        str(reached[0]),
     )
 
 

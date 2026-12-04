@@ -762,12 +762,16 @@ def test_phone_away_from_the_planned_origin_requests_a_replan(
 def test_departure_reminder_follows_the_plan_without_gps(
     sessions: sessionmaker[Session],
 ) -> None:
+    """The reminder follows the planned departure, at the check after the alert (one new
+    notification of a trip per check)."""
     configure(sessions)
     exact_class_times(sessions)
     ics_sync(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)  # planned departure 09:20, no phone position
-    assert departure_job(sessions, FakeRouting(), now, TZ) == "unknown_position"
+    for minutes in (0, 2):
+        status = departure_job(sessions, FakeRouting(), now + timedelta(minutes=minutes), TZ)
+        assert status == "unknown_position"
     with sessions() as s:
         reminders = [
             n for n in s.scalars(select(NotificationRow)) if n.kind == "departure_reminder"
@@ -775,6 +779,60 @@ def test_departure_reminder_follows_the_plan_without_gps(
         assert len(reminders) == 1
         assert "début 10:00, départ prévu 09:20" in reminders[0].message
         assert not any(t["returning"] for t in published_trips(s))
+
+
+def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) -> None:
+    """Lot du 04/12, point 2: the alerts and reminders of one trip share its tag (the new one
+    replaces the previous one in Home Assistant and on the phone); only the new one is to be
+    delivered (one replaced before its delivery never is), one per check, the alert first; an
+    alert raised again after another one is delivered anew. Any other notification is tagged
+    by its id (``test_ha_contract``)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    trip = "departure:2026-12-07T10:00:00+01:00"  # the outbound block, to the 10:00 class
+
+    def check(hour: int, minute: int, delivered: bool = True) -> list[tuple[str, str]]:
+        """A departure check, then what Home Assistant lists to deliver (and acknowledges once
+        ``delivered``)."""
+        now = datetime(2026, 12, 7, hour, minute, tzinfo=TZ)
+        departure_job(sessions, FakeRouting(), now, TZ)
+        with sessions() as s:
+            ctx = OpContext(s, now, TZ, "home_assistant")
+            listed = run_operation(ctx, "list_notifications", {})["result"]["notifications"]
+            for note in listed if delivered else ():
+                assert run_operation(ctx, "acknowledge_notification", {"id": note["id"]})["ok"]
+            s.commit()
+        return [(n["title"], n["tag"]) for n in listed if n["kind"].startswith("departure")]
+
+    # No phone position: the alert, then the reminder of the planned departure (09:20); the
+    # alert, replaced before Home Assistant delivered it, never is.
+    assert check(9, 0, delivered=False) == [("Position inconnue avant Analyse", trip)]
+    assert check(9, 2) == [("Départ à 09:20 pour Analyse", trip)]
+    assert check(9, 4) == []  # nothing new: the reminder stays shown
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=datetime(2026, 12, 7, 9, 20, tzinfo=TZ),
+                received_at=datetime(2026, 12, 7, 9, 20, tzinfo=TZ),
+            )
+        )
+        s.commit()
+    assert check(9, 21) == [("Arrivée juste pour Analyse", trip)]
+    # The position grows old: the first alert again, delivered anew though acknowledged.
+    assert check(9, 32) == [("Position inconnue avant Analyse", trip)]
+    with sessions() as s:
+        alerts = {
+            n.dedupe_key.removeprefix(f"{trip}:"): n.resolved_at is None
+            for n in s.scalars(select(NotificationRow))
+            if n.kind in ("departure", "departure_reminder")
+        }
+    assert alerts == {"unknown_position": True, "60": False, "at_risk": False}
 
 
 class Refusing(FakeRouting):
@@ -807,7 +865,9 @@ def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
             )
         )
         s.commit()
-    assert departure_job(sessions, Refusing(), now, TZ) == "unknown_routing"
+    for minutes in (0, 2):  # the alert, then the reminder (one new per check)
+        status = departure_job(sessions, Refusing(), now + timedelta(minutes=minutes), TZ)
+        assert status == "unknown_routing"
     with sessions() as s:
         assert replan_request(s) is None
         notes = list(s.scalars(select(NotificationRow)))
