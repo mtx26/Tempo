@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from tempo.db.models import ActivityRow
 from tempo.db.store import notify
-from tempo.domain.ops import delete_activity, protected, upsert_from_source
+from tempo.domain.ops import ask_to_confirm, delete_activity, protected, upsert_from_source
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 from tempo.timeutil import local_midnight
 
@@ -139,14 +139,7 @@ def _notify(session: Session, plan: WeeklyPlan, report: PlanImport, origin: str)
             f"coach_plan:{origin}",
         )
     if report.to_confirm:
-        notify(
-            session,
-            "coach_plan_confirm",
-            "Séances à confirmer",
-            "Durée (et heure de départ pour une compétition) à préciser avant planification : "
-            + ", ".join(report.to_confirm),
-            f"coach_plan_confirm:{origin}",
-        )
+        ask_to_confirm(session, report.to_confirm, origin)
     if report.protected_changes:
         notify(
             session,

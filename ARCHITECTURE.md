@@ -127,8 +127,10 @@ M -- T
   l'utilisateur ; un service autorisé par le jeton d'API (le coach) écrit seulement les
   éléments de sa source (`source` + identifiant externe), par les mêmes opérations du
   catalogue et les mêmes règles : il ne crée pas de cours, ne verrouille rien et n'écrase
-  jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (son changement
-  devient une proposition à approuver).
+  jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (une nouvelle
+  version du service devient une proposition à approuver). Le jeton d'API étant commun, la
+  limite aux éléments de sa source est une convention de confiance, non vérifiée, tant qu'il
+  n'y a pas de jeton par service (suite possible, §12).
 
 ## 3. Architecture logique
 
@@ -183,7 +185,7 @@ supplémentaire.
 | `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
-| `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place ; protégé, `protected`, sa nouvelle version devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API, l'import du coach et l'accord d'une proposition. |
+| `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API, l'import du coach et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues, profils de trajet (`profiles.py` : lieux utilisés par jour, contexte, versions, lecture, §7). |
@@ -687,7 +689,8 @@ flowchart TD
   seconde condition, ces heures) ; contenu conservé ; durée absente ⇒
   `to_confirm` (jamais devinée) ; ordre de la semaine conservé (condition évitée stricte du
   coach, jamais avant la fin des séances précédentes de la semaine) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
-  l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
+  l'utilisateur jamais écrasées (proposition `coach_plan_change` quand le coach a changé la
+  séance depuis la version reçue, jamais pour les changements de l'utilisateur) ; compétitions fixes avec
   approbation. Chaque séance (et chaque ligne d'un e-mail) est écrite comme l'élément d'un
   service de l'API (`domain.ops.upsert_from_source`, §4) ; sa fenêtre est sa semaine, du
   lundi au dimanche (un plan renvoyé en cours de semaine ne la change pas). Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
@@ -717,7 +720,8 @@ flowchart TD
   (`activity.late_allowed`, écrit à la synchronisation : non pour un examen, NULL en cas de
   doute, oui sinon). La réponse (`set_exam`) est écrite sur toutes les occurrences de la
   série iCal (même flux et même UID, `user_modified`) et reprise par une occurrence ajoutée
-  ensuite : un cours qui n'est pas un examen tolère le retard. Le planificateur ne lit que
+  ensuite, depuis l'occurrence enregistrée de la série qui commence le plus tard : un cours qui
+  n'est pas un examen tolère le retard. Le planificateur ne lit que
   `Commitment.late_allowed` (le genre cours ou examen ne sert qu'aux libellés), comme le
   « retard toléré » des activités (§7).
 - **Personnel** : rendez-vous fixes, sorties/activités flexibles dans une fenêtre ; durée
@@ -4757,13 +4761,15 @@ avec sa durée, son ordre et son jour conseillé ; l'API reste documentée (Open
   Renvoyé, il est mis à jour sur place (même identifiant) ; `outcome` dit ce qui s'est passé
   (`created`, `updated`, `unchanged`, `proposed`). `delete_event` (source, external_id)
   supprime l'élément par `domain.ops.delete_activity` (les conditions `{after}` qui le visent
-  partent avec lui).
+  partent avec lui) ; inconnu ou déjà supprimé : `outcome: "absent"` (retouches de la revue).
 - Un élément verrouillé, modifié par l'utilisateur, fait ou annulé n'est jamais écrasé : une
-  version différente du service devient la proposition `coach_plan_change` (une par version
-  envoyée), appliquée à l'accord (toutes ses colonnes, son jour et son heure conseillés) ;
+  version différente de la dernière reçue du service (`activity.received`, retouches de la
+  revue) devient la proposition `coach_plan_change` (une par version), appliquée à l'accord
+  par `upsert_from_source` (toutes ses colonnes, son jour et son heure conseillés, son ordre) ;
   supprimé par le service, il est gardé (`kept`) et l'utilisateur prévenu.
-- Une activité flexible sans durée arrive « à confirmer » (le champ incertain reste vide ;
-  `confirm_activity`). `suggested_day` (une date) : condition voulue souple du service sur ce
+- Une activité flexible sans durée, ou une compétition sans départ (fixe, dans la fenêtre de
+  son jour), arrive « à confirmer » (le champ incertain reste vide ; `confirm_activity`), et
+  l'utilisateur en est prévenu (retouches de la revue). `suggested_day` (une date) : condition voulue souple du service sur ce
   jour de semaine ; `suggested_time` (HH:MM, avec le jour) : ces heures pour sa durée ;
   `after` : identifiants externes de ses éléments déjà envoyés, jamais avant leur fin
   (condition évitée stricte `{after: id}`). Conditions de source `coach`, remplacées à chaque
@@ -4779,9 +4785,7 @@ avec sa durée, son ordre et son jour conseillé ; l'API reste documentée (Open
 - Décisions prises seul : nom de la suppression `delete_event` (famille des événements) ;
   `source` `ical` refusée (les cours ne viennent que de la synchronisation) ; un élément de
   service est une seule activité, jamais verrouillée par le service (ni `rrule`, ni `per`, ni
-  `locked`) ; `after` inconnu : erreur (le service envoie dans l'ordre) ; élément inconnu à la
-  suppression : erreur ; comparaison d'un élément protégé sur toutes ses colonnes sauf l'état ;
-  la semaine d'un plan `.docx` commence au lundi même un jour plus tard (fenêtre stable : un
+  `locked`) ; `after` inconnu : erreur (le service envoie dans l'ordre) ; la semaine d'un plan `.docx` commence au lundi même un jour plus tard (fenêtre stable : un
   plan renvoyé en cours de semaine ne compte plus les séances inchangées comme mises à jour) ;
   titre de proposition « « coach » a modifié « … » » ; heure conseillée en `HH:MM` (comme les
   plages des conditions) plutôt qu'au format `time`.
@@ -4793,13 +4797,66 @@ avec sa durée, son ordre et son jour conseillé ; l'API reste documentée (Open
   l'utilisateur ⇒ une proposition par version, accord, suppression gardée et signalée),
   `test_api` (OpenAPI servi derrière le jeton seulement, chaque opération avec son entrée),
   `test_coach_import` (caractérisation écrite avant le chemin commun : séances protégées
-  jamais écrasées ni retirées, proposition et son contenu ; plan renvoyé plus tard dans la
-  semaine sans mise à jour) ; `delete_event` ajouté aux listes des opérations
+  jamais écrasées ni retirées, proposition et son contenu ; et, comportement nouveau de H et
+  non caractérisation, un plan renvoyé plus tard dans la semaine ne met rien à jour, la
+  fenêtre d'une séance partant du lundi) ; `delete_event` ajouté aux listes des opérations
   (`test_assistant`, `test_assistant_characterization`). Mesures (`H-base` → `H-apres`) :
   application +396/−176 lignes, 851 fonctions (+4), complexité cognitive totale 4 340 →
   4 375 ; `apply_weekly_plan` 27 → 20, `upsert_from_source` 17 (nouvelle), `create_event`
   24 → 26, `_event_times` 20 → 23. Suite backend : 1101 réussis, 28 ignorés (contrat HA
   compris). Pas de banc (le solveur ne change pas).
+
+### Refonte U, étape H : retouches de la revue (04/12/2026)
+
+Revue indépendante de H ; décisions de l'agent principal (questions non bloquantes posées à
+l'utilisateur) :
+- Seul un changement du service est proposé : `activity.received` garde la dernière version
+  reçue d'un élément (ses colonnes, son jour et son heure conseillés, son ordre ; migration
+  0030). Un élément protégé reçu de nouveau dans la même version ne donne rien (`unchanged`),
+  dans une autre version une proposition ; un élément non protégé est mis à jour et sa version
+  gardée. Avant, la version était comparée aux colonnes : une course confirmée par
+  l'utilisateur, ou toute colonne qu'il avait changée, donnait une proposition à chaque renvoi
+  inchangé, et l'accepter remettait la course « à confirmer » sans son heure.
+- Migration 0030 : colonne `received` nullable, NULL partout (la version reçue avant n'est pas
+  connue : les colonnes portent les changements de l'utilisateur, le jour et l'ordre sont des
+  conditions). Au premier renvoi, un élément protégé sans version gardée est comparé à ses
+  colonnes comme avant (une proposition si elles diffèrent, une seule fois), puis à la version
+  gardée. Cette branche peut partir quand plus aucun élément antérieur à 0030 ne peut être
+  renvoyé (les semaines de plan déjà passées). Une proposition antérieure, sans ordre, l'efface
+  à l'accord ; le renvoi suivant du plan le réécrit.
+- L'accord d'une proposition `coach_plan_change` lève la protection (plus modifié par
+  l'utilisateur, déverrouillé, un élément annulé rétabli) puis écrit la version par
+  `upsert_from_source`, ordre `{after}` compris : un seul chemin d'écriture.
+- Un élément « à confirmer » reçu par l'API (créé ou mis à jour) est signalé par la même
+  notification que le plan `.docx` (« Séances à confirmer », `domain.ops.ask_to_confirm`).
+- Une compétition d'un service sans heure de départ est créée « à confirmer » dans la fenêtre
+  donnée (le jour : `window_start` `<jour>T00:00`, `window_end` le lendemain), comme l'ancien
+  import la créait, et signalée ; avec départ et durée (ou fin), elle est fixe tout de suite.
+  Forme envoyée par coachbox (`coach.element`) ; un départ sans durée ni fin reste refusé (le
+  service envoie la fenêtre). Hors services, rien ne change.
+- Supprimer un élément inconnu ou déjà supprimé réussit sans effet (`outcome: "absent"`).
+- La limite « un service n'écrit que les éléments de sa source » est une convention de
+  confiance (§2, AGENTS.md) : le jeton d'API est commun ; un jeton par service reste une suite
+  possible (étape H), aucune garde ajoutée.
+- Synchronisation iCal : la dernière occurrence de chaque série est lue avec une condition par
+  série (préfixes dédupliqués), plus une par occurrence ajoutée ; la réponse d'examen d'une
+  occurrence ajoutée vient de l'occurrence enregistrée qui commence le plus tard (§6).
+- Simplifications : `PROTECTED_STATUSES` en ligne ; `_effect` reçoit toujours la session.
+  `body.external_id is None` reste dans `_put` : sans lui, mypy ne restreint pas le type de
+  l'identifiant passé à `upsert_from_source` (`_check_source` garantit déjà la paire).
+- Décisions sans changement : coupure au premier point de toute LOCATION iCal (demande de
+  l'utilisateur ; une adresse « Av. … » serait coupée, accepté : les lieux iCal de l'UMONS sont
+  des codes) ; champs de service visibles par Gemini ; concurrence de deux envois.
+- Tests : `test_coach_import` (course confirmée renvoyée inchangée : aucune proposition, puis
+  une seule pour une version changée renvoyée deux fois ; élément d'avant 0030 comparé une fois
+  à ses colonnes) ; `test_services` (élément confirmé renvoyé inchangé, accord qui écrit
+  l'ordre, accord sans jour conseillé, élément verrouillé, fait ou annulé gardé, tâche d'un
+  service et notification « à confirmer », événement fixe et compétition dont le corps exact
+  de coachbox, refus de `_check_source`, suppression d'un élément absent) ; migration 0030
+  (`test_migration_data`). Mesures (`H-apres` → `H-fix`) : +38 lignes d'application, 854
+  fonctions (+3), complexité cognitive totale 4 375 → 4 378 ; `_apply_coach_change` 11 → 7,
+  `upsert_from_source` 17 → 17, `_event_times` 23 → 27, `create_event` 26 → 28. Suite
+  backend : 1119 réussis, 28 ignorés (contrat HA compris).
 
 ## 13. Décisions techniques conservées
 

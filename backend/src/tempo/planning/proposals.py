@@ -14,7 +14,7 @@ from tempo.ai.apply import apply_result, result_from_json
 from tempo.const import CONVERSATION_DRAFT_KIND
 from tempo.db.models import ActivityRow, NotificationRow, ProposalRow
 from tempo.db.store import audit, notify, proposal_revision, request_replan
-from tempo.domain.ops import DomainError, daylight, set_conditions, suggested
+from tempo.domain.ops import DomainError, upsert_from_source
 from tempo.sync.coach_import import apply_weekly_plan
 from tempo.sync.coach_plan import PlanSession, WeeklyPlan
 
@@ -55,30 +55,37 @@ def _apply_training_import(session: Session, row: ProposalRow, tz: ZoneInfo) -> 
 
 
 def _apply_coach_change(session: Session, row: ProposalRow, tz: ZoneInfo) -> None:
-    """Approved change of a source on a protected element: take the source's version (its
-    columns, its suggested day and time as the coach's conditions); the element then follows
-    its source again (``user_modified`` cleared, unlocked)."""
+    """Approved change of a source on a protected element: its protection lifted (no longer
+    edited by the user, unlocked, a cancelled one back), the source's version is written like
+    any other (``upsert_from_source``): its columns, its suggested day and time, its order."""
     activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
     if activity is None or activity.status == "done":
         return
-    values = row.details["values"]
-    for key, value in values.items():
-        if key not in ActivityRow.__table__.columns:
-            continue  # its suggested day and time, or a field of an older version
-        if key in ("earliest_start_at", "latest_end_at") and value is not None:
-            value = datetime.fromisoformat(value)
-        setattr(activity, key, value)
-    day, at = values.get("preferred_day"), values.get("preferred_time")
-    when = suggested(
-        None if day is None else date.fromisoformat(day),
-        None if at is None else time.fromisoformat(at),
-        activity.duration_minutes,
-    )
-    set_conditions(session, activity.id, "coach", True, when)
+    version = row.details["values"]
+    values: dict[str, Any] = {
+        key: datetime.fromisoformat(value)
+        if key in ("earliest_start_at", "latest_end_at") and value is not None
+        else value
+        for key, value in version.items()
+        if key in ActivityRow.__table__.columns  # not its day, time and order
+    }
     activity.user_modified = False
+    activity.status = values.get("status", "active")
     for item in activity.sessions:
         item.locked = False
-    daylight(session, activity, tz)
+    day, at = version.get("preferred_day"), version.get("preferred_time")
+    upsert_from_source(  # no longer protected: written, never proposed (origin, who unused)
+        session,
+        activity.source,
+        str(activity.source_ref),
+        values,
+        tz=tz,
+        origin=str(row.id),
+        who="",
+        day=None if day is None else date.fromisoformat(day),
+        at=None if at is None else time.fromisoformat(at),
+        after=[uuid.UUID(before) for before in version.get("after", [])],
+    )
 
 
 def _apply_coach_plan(session: Session, row: ProposalRow, tz: ZoneInfo) -> None:

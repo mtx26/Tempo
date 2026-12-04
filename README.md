@@ -118,14 +118,19 @@ jeton d'API (`Authorization: Bearer …`) et les mêmes opérations que la conve
 `POST /v1/operations/create_event` avec `source` (le nom du service, par exemple `coach`, pas
 `ical`) et `external_id` (son identifiant stable de l'élément). Renvoyé avec la même paire,
 l'élément est mis à jour (le résultat dit `created`, `updated`, `unchanged` ou `proposed`) ;
-`POST /v1/operations/delete_event` avec la même paire le supprime. Un élément que vous avez
-verrouillé, modifié, terminé ou annulé n'est jamais écrasé : le changement du service devient
-une proposition à approuver, une suppression est seulement signalée. Une activité flexible
-envoyée sans durée attend votre confirmation. `suggested_day` (une date) et `suggested_time`
+`POST /v1/operations/delete_event` avec la même paire le supprime (élément inconnu ou déjà
+supprimé : `outcome: "absent"`, sans erreur). Un élément que vous avez verrouillé, modifié,
+terminé ou annulé n'est jamais écrasé : une nouvelle version du service devient une proposition
+à approuver (la même version renvoyée ne propose rien), une suppression est seulement signalée.
+Une activité flexible envoyée sans durée, ou une compétition sans heure de départ (fixe, avec
+la fenêtre de son jour : `window_start` `<jour>T00:00`, `window_end` le lendemain `T00:00`),
+attend votre confirmation et vous en êtes prévenu. `suggested_day` (une date) et `suggested_time`
 (`HH:MM`) donnent le jour et l'heure conseillés (préférences, Tempo peut déplacer la séance),
 `after` les identifiants externes des éléments déjà envoyés qu'il ne doit jamais précéder.
 Le schéma OpenAPI de l'API, chaque opération avec ses champs, est servi derrière le jeton :
-`GET /v1/openapi.json`. Un `Idempotency-Key` rend un envoi sûr à répéter.
+`GET /v1/openapi.json`. Un `Idempotency-Key` rend un envoi sûr à répéter. Le jeton d'API est
+commun : qu'un service n'écrive que les éléments de sa source est une convention de confiance,
+non vérifiée.
 
 ## Développement local
 

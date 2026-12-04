@@ -715,9 +715,7 @@ def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[
     return fact
 
 
-def _effect(
-    name: str, result: dict[str, Any], tz: ZoneInfo, session: Session | None = None
-) -> list[str]:
+def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -> list[str]:
     """One change in words: what, on which item, with its duration and time (``session``:
     to name the place a journey leaves from)."""
     entity: dict[str, Any] = result.get("activity") or result.get("reminder") or {}
@@ -755,7 +753,7 @@ def _effect(
             way = "aller" if own == ["travel_to"] else "retour"
             lines.append(f"Pas de trajet {way} ajouté pour « {label} »")
         if origin := entity.get("depart_from"):
-            place = None if session is None else session.get(PlaceRow, origin)
+            place = session.get(PlaceRow, origin)
             where = origin if place is None else place.name
             lines.append(f"Trajet vers « {label} » au départ de {where}")
     return lines

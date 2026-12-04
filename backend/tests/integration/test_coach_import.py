@@ -14,7 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
-from tempo.assistant.catalog import OpContext, pending_question
+from tempo.assistant.catalog import OpContext, pending_question, run_operation
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
@@ -169,6 +169,59 @@ def test_protected_sessions_are_never_overwritten_nor_removed(
     assert proposal.details["values"]["preferred_day"] == "2026-11-27"
     assert proposal.details["previous"] == {"title": ef.title, "notes": ef.notes}
     assert "Sortie Longue (retirée du plan)" in told["coach_plan_conflict"]
+
+
+@pytest.mark.parametrize("content", ["1h00\u2019\nCross régional", "Cross régional"])
+def test_a_confirmed_race_resent_unchanged_gives_no_proposal(
+    sessions: sessionmaker[Session], content: str
+) -> None:
+    """The user's own changes (here the confirmation of a race) are never the coach's: only a
+    change of the coach becomes a proposal, once per version."""
+    week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
+    week[THEME][5] = "Cross"
+    week["Contenu"][5] = content
+    import_plan(sessions, plan_docx(week=week), "m1")
+    with sessions() as s:
+        race = s.scalars(select(ActivityRow).where(ActivityRow.kind == "race")).one()
+        context = OpContext(
+            session=s, now=datetime(2026, 11, 20, 9, tzinfo=TZ), tz=TZ, actor="test"
+        )
+        confirmed = run_operation(
+            context,
+            "confirm_activity",
+            {"activity_id": str(race.id), "duration_minutes": 60, "start": "2026-11-28T10:00"},
+        )
+        assert confirmed["ok"], confirmed
+        s.commit()
+    import_plan(sessions, plan_docx(week=week), "m2")
+    with sessions() as s:
+        assert s.scalars(select(ProposalRow)).all() == []
+        assert s.get_one(ActivityRow, race.id).status == "active"
+    week["Objectif"][5] = "Championnat"
+    import_plan(sessions, plan_docx(week=week), "m3")
+    import_plan(sessions, plan_docx(week=week), "m4")
+    with sessions() as s:
+        assert len(s.scalars(select(ProposalRow)).all()) == 1
+
+
+def test_an_element_received_before_0030_is_compared_with_its_columns_once(
+    sessions: sessionmaker[Session],
+) -> None:
+    """The version received before migration 0030 is not known: a protected session is then
+    compared with its columns (a proposal when they differ), then with the version kept."""
+    import_plan(sessions, plan_docx(), "m1")
+    with sessions() as s:
+        ef = s.scalars(select(ActivityRow).where(ActivityRow.duration_minutes == 75)).one()
+        ef.received, ef.user_modified, ef.notes = None, True, "ma version"
+        long = s.scalars(select(ActivityRow).where(ActivityRow.duration_minutes == 85)).one()
+        long.received, long.user_modified = None, True
+        s.commit()
+    import_plan(sessions, plan_docx(), "m2")
+    import_plan(sessions, plan_docx(), "m3")
+    with sessions() as s:
+        proposals = s.scalars(select(ProposalRow)).all()
+        assert [p.details["activity_id"] for p in proposals] == [str(ef.id)]
+        assert s.get_one(ActivityRow, ef.id).received is not None
 
 
 def test_past_days_are_skipped(sessions: sessionmaker[Session]) -> None:

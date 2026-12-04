@@ -394,6 +394,10 @@ class ActivityRow(Base):
     source_ref: Mapped[str | None] = mapped_column(String(700))
     """Its identity in its source: a class, ``<feed>|<UID>|<RECURRENCE-ID>``
     (``occurrence_ref``)."""
+    received: Mapped[dict[str, Any] | None]
+    """The last version its source sent (``domain.ops.upsert_from_source``): once the user
+    protected it, only a different version is proposed. NULL: not from a source, or received
+    before migration 0030."""
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     user_modified: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Edited by the user: a re-sent coach plan never overwrites it silently, a change of its

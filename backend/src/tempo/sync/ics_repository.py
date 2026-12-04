@@ -102,12 +102,13 @@ def class_row(feed: str, event: FixedEvent, now: datetime, places: PlaceDirector
 
 
 def _latest(session: Session, refs: list[str]) -> dict[str, ActivityRow]:
-    """The latest stored occurrence of the series of each of ``refs``, by series: one query."""
+    """The stored occurrence of the series of each of ``refs`` that starts last, by series: one
+    query, one condition per series."""
     latest: dict[str, ActivityRow] = {}
-    if refs:
+    if series := {series_ref(ref) for ref in refs}:
         for row in session.scalars(
             select(ActivityRow)
-            .where(or_(*(ActivityRow.in_series(ref) for ref in refs)))
+            .where(or_(*(ActivityRow.in_series(prefix) for prefix in series)))
             .order_by(ActivityRow.earliest_start_at)
         ):
             latest[series_ref(row.source_ref or "")] = row
@@ -154,8 +155,9 @@ def _upsert(
     now: datetime,
 ) -> None:
     """Add, restore or change every occurrence of the import (``known``: those stored). A new
-    occurrence takes from the latest one of its series the user's answer about an exam (written
-    on every occurrence, ``set_exam``) and its journeys (``update_event``)."""
+    occurrence takes from the stored occurrence of its series that starts last the user's
+    answer about an exam (written on every occurrence, ``set_exam``: that one's, when it is
+    ``user_modified``) and its journeys (``update_event``)."""
     new = [occurrence_ref(feed, *key) for key in incoming if key not in known]
     latest = _latest(session, new)
     for key, event in incoming.items():

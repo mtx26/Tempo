@@ -1004,6 +1004,12 @@ def travel_fields_migrated(engine: Engine, loaded: Snapshot) -> None:
     assert '"remote"' not in stored
 
 
+def received_added(engine: Engine, loaded: Snapshot) -> None:
+    """0030: the version an element received before is not known (compared once with its
+    columns, ``domain.ops.upsert_from_source``)."""
+    assert all(a["received"] is None for a in snapshot(engine)["activity"])
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1022,6 +1028,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0027": one_activity_migrated,
     "0028": classes_migrated,
     "0029": travel_fields_migrated,
+    "0030": received_added,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 

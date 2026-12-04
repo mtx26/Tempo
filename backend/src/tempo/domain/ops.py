@@ -17,9 +17,10 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   occurrences last their period (``per``);
 - conditions written for an activity by a source (the coach's day and order, the daylight of
   an outdoor training) replace only that source's conditions of the activity;
-- an element of a source (an import, a service of the API: ``source`` + ``source_ref``) is
-  written by ``upsert_from_source`` only: created, updated in place, never overwritten once the
-  user protected it (a proposal instead).
+- an element of the coach's imports or of a service of the API (``source`` + ``source_ref``)
+  is written by ``upsert_from_source`` only: created, updated in place, never overwritten once
+  the user protected it (a proposal when its source changed it); the classes of the iCal
+  synchronisation are written by it alone (``sync.ics_repository``).
 """
 
 import uuid
@@ -46,7 +47,7 @@ from tempo.db.models import (
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import propose, reference_residence
+from tempo.db.store import notify, propose, reference_residence
 from tempo.domain.models import Range
 from tempo.timeutil import local_midnight, utc
 
@@ -511,13 +512,11 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
 
 # --- elements of a source ------------------------------------------------------------------------
 
-PROTECTED_STATUSES = frozenset({"done", "cancelled"})
-
 
 def protected(row: ActivityRow) -> bool:
     """Locked, edited by the user, done or cancelled: its source never overwrites nor removes
     it."""
-    return row.locked or row.user_modified or row.status in PROTECTED_STATUSES
+    return row.locked or row.user_modified or row.status in ("done", "cancelled")
 
 
 def suggested(
@@ -535,6 +534,19 @@ def suggested(
     return found
 
 
+def ask_to_confirm(session: Session, labels: Sequence[str], origin: str) -> None:
+    """Tell the user which elements of a source wait for their duration (and a race for its
+    start) before being planned (``confirm_activity``): one notification per ``origin``."""
+    notify(
+        session,
+        "coach_plan_confirm",
+        "Séances à confirmer",
+        "Durée (et heure de départ pour une compétition) à préciser avant planification : "
+        + ", ".join(labels),
+        f"coach_plan_confirm:{origin}",
+    )
+
+
 def upsert_from_source(
     session: Session,
     source: str,
@@ -550,14 +562,25 @@ def upsert_from_source(
     new_id: Callable[[], uuid.UUID] = uuid.uuid4,
 ) -> tuple[ActivityRow, str]:
     """Write the element ``ref`` of ``source`` (``values``: its columns) as the source sends
-    it: created, or updated in place (same id: its place in the plan stays). One the user
-    protected (``protected``) is never overwritten: when it differs from the source's version,
-    a proposal ``coach_plan_change`` (once per ``origin``) carries that version, applied on
-    approval. The day and time the source suggests (``suggested``) and its order (never before
-    the end of the activities ``after``) are its conditions of source ``coach``.
+    it: created, or updated in place (same id: its place in the plan stays). The day and time
+    the source suggests (``suggested``) and its order (never before the end of the activities
+    ``after``) are its conditions of source ``coach``. The version sent is kept
+    (``received``). One the user protected (``protected``) is never overwritten: a version
+    different from the one received before becomes a proposal ``coach_plan_change`` (once per
+    ``origin``) that carries it, applied on approval.
 
-    Returns the row and what happened: ``created``, ``updated``, ``unchanged`` or
-    ``proposed``."""
+    Returns the row and what happened: ``created``, ``updated``, ``unchanged`` (the version
+    received before, or the same columns) or ``proposed``."""
+    version = {
+        key: value.astimezone(UTC).isoformat() if isinstance(value, datetime) else value
+        for key, value in values.items()
+    }
+    if day is not None:
+        version["preferred_day"] = day.isoformat()
+    if at is not None:
+        version["preferred_time"] = at.isoformat()
+    if after:
+        version["after"] = [str(before) for before in after]
     row = session.scalars(
         select(ActivityRow).where(ActivityRow.source == source, ActivityRow.source_ref == ref)
     ).one_or_none()
@@ -567,21 +590,18 @@ def upsert_from_source(
         session.add(row)
         outcome = "created"
     elif protected(row):
-        if any(getattr(row, key) != value for key, value in values.items() if key != "status"):
-            version = {
-                key: value.isoformat() if isinstance(value, date) else value
-                for key, value in values.items()
-            }
+        changed = (
+            version != row.received
+            if row.received is not None  # received before 0030: compared with its columns
+            else any(getattr(row, key) != value for key, value in values.items() if key != "status")
+        )
+        row.received = version
+        if changed:
             title = f"{who} a modifié « {values['title']} »"
-            if day is not None:
-                version["preferred_day"] = day.isoformat()
-                title += f" ({day:%d/%m})"
-            if at is not None:
-                version["preferred_time"] = at.isoformat()
             propose(
                 session,
                 "coach_plan_change",
-                title,
+                title if day is None else f"{title} ({day:%d/%m})",
                 {
                     "activity_id": str(row.id),
                     "values": version,
@@ -595,6 +615,7 @@ def upsert_from_source(
         for key, value in values.items():
             setattr(row, key, value)
         outcome = "updated"
+    row.received = version
     set_conditions(session, row.id, "coach", True, suggested(day, at, row.duration_minutes))
     order = [(None, [Range(after=str(before)) for before in after])] if after else []
     set_conditions(session, row.id, "coach", False, order)

@@ -86,6 +86,7 @@ from tempo.domain.models import Range
 from tempo.domain.ops import (
     RULES,
     DomainError,
+    ask_to_confirm,
     cancel_series,
     close,
     complete_block,
@@ -908,8 +909,9 @@ class EventIn(Strict):
         default=None,
         description="With source: the element's identifier in that service. Sent again, it is "
         "updated in place, never duplicated; one the user locked, edited, completed or "
-        "cancelled is kept and the change becomes a proposal. A flexible one without duration "
-        "waits to be confirmed (to_confirm)",
+        "cancelled is kept and a new version becomes a proposal. A flexible one without "
+        "duration, or a race without start (with the window of its day: window_start, "
+        "window_end), waits to be confirmed (to_confirm) and the user is told",
     )
     suggested_day: date | None = Field(
         default=None,
@@ -953,7 +955,10 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
         begin = datetime.combine(first, time(0), tzinfo=ctx.tz)
         finish = datetime.combine(last + timedelta(days=1), time(0), tzinfo=ctx.tz)
         return begin, finish, int((finish - begin).total_seconds() // 60)
-    if body.scheduling == "fixed":
+    # A service's race without its start: to be confirmed (``confirm_activity``) in its window,
+    # the day the coach's plan gives it.
+    waiting = body.source is not None and body.kind == "race" and body.start is None
+    if body.scheduling == "fixed" and not waiting:
         if body.start is None or (body.end is None and body.duration_minutes is None):
             raise OpError("un événement fixe a besoin d'un début et d'une fin ou d'une durée")
         begin = _local(body.start, ctx.tz)
@@ -968,7 +973,8 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
     if body.duration_minutes is None and body.source is None:
         raise OpError("durée inconnue : demandez-la à l'utilisateur (jamais inventée)")
     if body.window_start is None or body.window_end is None:
-        raise OpError("un événement flexible a besoin d'une fenêtre (window_start, window_end)")
+        what = "une compétition sans départ" if waiting else "un événement flexible"
+        raise OpError(f"{what} a besoin d'une fenêtre (window_start, window_end)")
     begin, finish = _local(body.window_start, ctx.tz), _local(body.window_end, ctx.tz)
     if finish - begin < timedelta(minutes=body.duration_minutes or 0) or finish <= begin:
         raise OpError("fenêtre plus courte que la durée")
@@ -1079,8 +1085,9 @@ def _put(
 ) -> tuple[ActivityRow, dict[str, Any]]:
     """Write the activity ``values`` describe: a new one, or the element of a service
     (``source`` + ``external_id``) created or updated in place (``upsert_from_source``, with
-    its suggested day and time and its order ``after``). Returns it and, for a service, what
-    happened (``outcome``: created, updated, unchanged, proposed)."""
+    its suggested day and time and its order ``after``; one to confirm is told to the user).
+    Returns it and, for a service, what happened (``outcome``: created, updated, unchanged,
+    proposed)."""
     if body.source is None or body.external_id is None:
         row = ActivityRow(id=ctx.new_id(), source="assistant", **values)
         ctx.session.add(row)
@@ -1096,19 +1103,23 @@ def _put(
     }
     if unknown := [ref for ref in body.after if ref not in earlier]:
         raise OpError(f"after : élément inconnu de {body.source} : {', '.join(unknown)}")
+    origin = digest(body.model_dump_json())
     row, outcome = upsert_from_source(
         ctx.session,
         body.source,
         body.external_id,
         values,
         tz=ctx.tz,
-        origin=digest(body.model_dump_json()),
+        origin=origin,
         who=f"« {body.source} »",
         day=body.suggested_day,
         at=None if body.suggested_time is None else time.fromisoformat(body.suggested_time),
         after=[earlier[ref] for ref in body.after],
         new_id=ctx.new_id,
     )
+    if outcome in ("created", "updated") and row.status == "to_confirm":
+        day = "" if body.suggested_day is None else f" ({body.suggested_day:%d/%m})"
+        ask_to_confirm(ctx.session, [f"{row.title}{day}"], origin)
     return row, {"outcome": outcome}
 
 
@@ -1195,7 +1206,10 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             **values,
             "earliest_start_at": begin,
             "latest_end_at": finish,
-            "status": "active" if duration is not None else "to_confirm",
+            # Without its duration, or a race without its start (a service's): to confirm.
+            "status": "to_confirm"
+            if duration is None or (body.kind == "race" and body.start is None)
+            else "active",
         },
     )
     if at is not None:
@@ -1579,7 +1593,7 @@ class SourceElementIn(Strict):
     "API services only, never in conversation: delete the element a service sent (source + "
     "external_id) with its sessions; the order of its other elements no longer refers to it. "
     "One the user locked, edited, completed or cancelled is kept (kept: true) and the user is "
-    "told.",
+    "told; one unknown or already deleted: nothing to do (outcome: absent).",
     SourceElementIn,
     mutates=True,
     replan=True,
@@ -1592,7 +1606,7 @@ def delete_event(ctx: OpContext, body: SourceElementIn) -> dict[str, Any]:
         .with_for_update()
     ).one_or_none()
     if row is None:
-        raise OpError(f"élément inconnu de {body.source} : {body.external_id}")
+        return {"outcome": "absent"}
     if protected(row):
         notify(
             ctx.session,

@@ -379,9 +379,9 @@ LABELS = {
 }
 
 
-def test_every_change_is_told_in_the_users_words() -> None:
+def test_every_change_is_told_in_the_users_words(session: Session) -> None:
     """The words of each change in a preview or a report, never the tool name."""
-    told = {name: _effect(name, {}, TZ) for name, op in CATALOG.items() if op.mutates}
+    told = {name: _effect(name, {}, TZ, session) for name, op in CATALOG.items() if op.mutates}
     assert told == {name: [label] for name, label in LABELS.items()}
 
 
