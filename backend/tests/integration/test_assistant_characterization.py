@@ -406,6 +406,178 @@ def test_the_preview_and_the_report_describe_each_change(session: Session) -> No
     ), reported.text
 
 
+def test_a_failure_is_told_in_the_users_words(session: Session) -> None:
+    """Review of 04/12: what the user reads of a failure is not a direction to Lia, and a batch
+    stopped at a step says so as a sentence (no tool name: ``test_assistant``)."""
+    seed(session)
+    ctx = lia_context(session)
+    outing = {
+        "title": "Sortie",
+        "scheduling": "flexible",
+        "window_start": "2026-12-11T18:00",
+        "window_end": "2026-12-11T23:00",
+    }
+    asked = assistant(
+        ScriptedModels(
+            response(tool_use("create_event", outing)),
+            response(say("Combien de temps dure la sortie ?")),
+        )
+    ).reply(ctx, "ajoute une sortie vendredi soir", [])
+    assert asked.text == "Impossible : durée non précisée.\nCombien de temps dure la sortie ?"
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    kept = assistant(
+        ScriptedModels(
+            response(
+                tool_use(
+                    "clarify_request",
+                    {
+                        "changes": [
+                            {
+                                "name": "update_event",
+                                "arguments": {"activity_id": str(training.id), "title": "Piste"},
+                            }
+                        ],
+                        "question": "Quel jour ?",
+                    },
+                )
+            )
+        )
+    ).reply(ctx, "renomme le fractionné", [])
+    assert run_operation(ctx, "cancel_event", {"activity_id": str(training.id)})["ok"]
+    resumed = assistant(
+        ScriptedModels(response(tool_use("resume_request", {"draft_id": kept.draft_id})))
+    ).reply(ctx, "mardi", [])
+    assert resumed.text.startswith(
+        "Simulation impossible. Lot interrompu à l'étape 1 : activité annulée : non modifiable "
+        "(seule une activité annulée se restaure). Aucune modification appliquée."
+    ), resumed.text
+
+
+def test_a_place_preview_names_the_place_and_its_aliases(session: Session) -> None:
+    """Review of 04/12: the place saved, and the aliases it is given, are told."""
+    seed(session)
+    ctx = lia_context(session)
+    place = {"place_id": "erquelinnes", "name": "Erquelinnes", "latitude": 50.30, "longitude": 4.11}
+    new = assistant(
+        ScriptedModels(response(tool_use("upsert_place", place)), response(say("Prêt.")))
+    ).reply(ctx, "quel bus pour Erquelinnes jeudi ?", [])
+    assert new.status == "pending_confirmation"
+    assert new.text.startswith("Aperçu à confirmer. Enregistrement du lieu « Erquelinnes ». ")
+    aliases = {"place_id": "campus", "aliases": ["auditoire a", "NiDeVinci"]}
+    named = assistant(
+        ScriptedModels(response(tool_use("upsert_place", aliases)), response(say("C'est noté.")))
+    ).reply(ctx, "oui c'est la plaine de Nimy", [])
+    assert named.text.startswith(
+        "Aperçu à confirmer. Enregistrement du lieu « Campus » "
+        "(alias : « auditoire a », « nidevinci »). "
+    ), named.text
+
+
+def test_the_journeys_of_an_update_are_told(session: Session) -> None:
+    """Review of 04/12: an update says the way it removes or brings back and the place its
+    journey now leaves from (« juste l'aller » after a night out)."""
+    seed(session)
+    ctx = lia_context(session)
+    outing = {
+        "title": "Sortie à Mons",
+        "scheduling": "fixed",
+        "start": "2026-12-08T19:00",
+        "end": "2026-12-09T02:00",
+        "place_id": "campus",
+    }
+    made = run_operation(ctx, "create_event", outing)
+    activity = made["result"]["activity"]["id"]
+    outbound = assistant(
+        ScriptedModels(
+            response(tool_use("update_event", {"activity_id": activity, "travel_back": False})),
+            response(say("C'est noté.")),
+        )
+    ).reply(ctx, "juste l'aller", [])
+    assert outbound.text.startswith(
+        "Aperçu à confirmer. Modification de l'activité « Sortie à Mons » (420 min) le 08/12 de "
+        "19:00 à 02:00 le 09/12. Trajet retour retiré pour « Sortie à Mons ». "
+    ), outbound.text
+    created = assistant(
+        ScriptedModels(
+            response(
+                tool_use(
+                    "create_event",
+                    {
+                        **outing,
+                        "start": "2026-12-09T19:00",
+                        "end": "2026-12-10T02:00",
+                        "travel_back": False,
+                    },
+                )
+            ),
+            response(say("C'est ajouté.")),
+        )
+    ).reply(ctx, "je sors à Mons demain, juste l'aller", [])
+    assert created.text.startswith(
+        "Fait : Ajout de l'activité « Sortie à Mons » (420 min) le 09/12 de 19:00 à 02:00 le "
+        "10/12. Pas de trajet retour ajouté pour « Sortie à Mons ».\n"
+    ), created.text
+
+    def told(activity: dict[str, Any], changed: list[str]) -> list[str]:
+        result = {"activity": {"title": "Sortie", **activity}, "changed": changed}
+        return _effect("update_event", result, TZ, session)[1:]
+
+    assert told({"travel_to": False, "travel_back": False}, ["travel_to", "travel_back"]) == [
+        "Trajet aller retiré pour « Sortie »",
+        "Trajet retour retiré pour « Sortie »",
+    ]
+    assert told({}, ["travel_back"]) == ["Trajet retour rétabli pour « Sortie »"]
+    assert told({"depart_from": "home"}, ["depart_place_id"]) == [
+        "Trajet vers « Sortie » au départ de Kot"
+    ]
+    assert told({}, ["depart_place_id"]) == ["Trajet vers « Sortie » sans point de départ imposé"]
+    assert told({"travel_back": False, "depart_from": "home"}, ["title"]) == []
+
+
+def test_a_cancelled_activity_is_restored_in_words(session: Session) -> None:
+    """Review of 04/12: a cancelled activity is named by its status in French, and its
+    restoration is previewed as such."""
+    seed(session)
+    ctx = lia_context(session)
+    made = run_operation(
+        ctx,
+        "create_event",
+        {
+            "kind": "training",
+            "title": "Endurance fondamentale",
+            "scheduling": "flexible",
+            "duration_minutes": 75,
+            "window_start": "2026-12-07T14:00",
+            "window_end": "2026-12-07T20:00",
+        },
+    )
+    activity = made["result"]["activity"]["id"]
+    assert run_operation(ctx, "cancel_event", {"activity_id": activity})["ok"]
+    change = {"activity_id": activity, "duration_minutes": 60}
+    refused = assistant(
+        ScriptedModels(response(tool_use("update_event", change)), response(say("C'est fait.")))
+    ).reply(ctx, "je pars courir 1 heure, celui que j'ai supprimé", [])
+    assert refused.text == (
+        "Impossible : activité annulée : non modifiable (seule une activité annulée se restaure)."
+    )
+    outside = {**change, "restore": True, "start": "2026-12-07T06:10"}
+    early = assistant(
+        ScriptedModels(response(tool_use("update_event", outside)), response(say("C'est fait.")))
+    ).reply(ctx, "je pars courir 1 heure, celui que j'ai supprimé", [])
+    assert early.text.startswith("Impossible : heure hors de la fenêtre de l'activité")
+    restored = assistant(
+        ScriptedModels(
+            response(tool_use("update_event", {**change, "restore": True})),
+            response(say("C'est fait.")),
+        )
+    ).reply(ctx, "je pars courir 1 heure, celui que j'ai supprimé", [])
+    assert restored.status == "pending_confirmation"
+    assert restored.text.startswith(
+        "Aperçu à confirmer. Restauration de l'activité « Endurance fondamentale » (60 min) le "
+        "07/12 à 14:00. "
+    ), restored.text
+
+
 # --- the conversation through its route ----
 
 

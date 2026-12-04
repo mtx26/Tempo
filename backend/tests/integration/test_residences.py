@@ -40,11 +40,14 @@ def place(session: Session, place_id: str, lat: float, lon: float, **extra: Any)
 def test_access_point_needs_a_known_place_and_a_stated_duration(session: Session) -> None:
     seed(session)
     place(session, "house_b", 50.30, 4.20)
-    missing = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b")
-    assert not missing["ok"] and "inconnu" in missing["error"]
+    missing = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=5)
+    assert not missing["ok"] and "lieu inconnu" in missing["error"]
     place(session, "stop_b", 50.32, 4.18)
     no_duration = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b")
-    assert not no_duration["ok"] and "durée d'accès inconnue" in no_duration["error"]
+    assert (
+        not no_duration["ok"]
+        and "durée pour rejoindre le point d'accès non précisée" in no_duration["error"]
+    )
     itself = place(session, "house_b", 50.30, 4.20, access_place_id="house_b", access_minutes=5)
     assert not itself["ok"]
     ok = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
@@ -220,7 +223,7 @@ def test_one_off_access_point_for_a_single_journey_is_never_saved(session: Sessi
     listed = {p["id"]: p for p in op(session, "list_places")["result"]["places"]}
     assert listed["home"]["access_place_id"] is None  # nothing saved
     no_duration = run_operation(ctx, "search_journey", {**journey, "access_minutes": None})
-    assert not no_duration["ok"] and "inconnue" in no_duration["error"]
+    assert not no_duration["ok"] and "non précisée" in no_duration["error"]
 
 
 def test_overlapping_exceptions_keep_their_unaffected_parts(session: Session) -> None:

@@ -976,7 +976,7 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
             raise OpError("la fin doit être après le début")
         return begin, finish, int((finish - begin).total_seconds() // 60)
     if body.duration_minutes is None and body.source is None:
-        raise OpError("durée inconnue : demandez-la à l'utilisateur (jamais inventée)")
+        raise OpError("durée non précisée")
     if body.window_start is None or body.window_end is None:
         what = "une compétition sans départ" if waiting else "un événement flexible"
         raise OpError(f"{what} a besoin d'une fenêtre (window_start, window_end)")
@@ -1030,10 +1030,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     ``window_start``, until the end of its deadline day (none: no deadline), in one block or
     split; ``per``: a recurring goal (a series, one occurrence per period)."""
     if body.splittable is None:
-        raise OpError(
-            "splittable manquant : demande à l'utilisateur si ce travail se fait en plusieurs "
-            "séances"
-        )
+        raise OpError("découpage en séances non précisé")
     if body.scheduling == "fixed" or body.all_day or body.rrule:
         raise OpError("l'étude et les tâches sont flexibles (pour une récurrence : per)")
     today = ctx.now.astimezone(ctx.tz).date()
@@ -1158,7 +1155,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
     if body.title is None:
         if body.kind != "study":
-            raise OpError("titre manquant : demandez-le à l'utilisateur")
+            raise OpError("titre non précisé")
         body = body.model_copy(update={"title": "Étude"})
     if body.kind in WORK_CATEGORIES:
         return _create_work(ctx, body)
@@ -1168,7 +1165,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         raise OpError("fixe ou flexible ? (scheduling)")
     travel = _travel(ctx, body)
     if body.kind == "race" and (body.scheduling != "fixed" or body.all_day):
-        raise OpError("une compétition est toujours fixe : demandez son heure de départ")
+        raise OpError("une compétition est toujours fixe : son heure de départ est nécessaire")
     begin, finish, duration = _event_times(ctx, body)
     if finish <= ctx.now:
         raise OpError("l'événement est déjà passé")
@@ -1274,6 +1271,14 @@ class EventUpdateIn(Strict):
 
     notes: str | None = Field(default=None, max_length=MAX_NOTES_CHARS)
 
+
+_STATUS_WORDS = {
+    "active": "active",
+    "to_confirm": "à confirmer",
+    "done": "terminée",
+    "cancelled": "annulée",
+}
+"""An activity's status in the words of an error the user reads."""
 
 CLASS_CHANGES = (
     "cours universitaire : l'iCal fait autorité (présence : set_class_attendance ; examen : "
@@ -1464,13 +1469,14 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
     elif row.status not in ("active", "to_confirm") or body.restore:
         raise OpError(
-            f"activité {row.status} : non modifiable (seule une activité annulée se restaure)"
+            f"activité {_STATUS_WORDS[row.status]} : non modifiable "
+            "(seule une activité annulée se restaure)"
         )
     if row.series_id is None or body.scope == "occurrence" or body.completed:
         # An occurrence changed alone keeps its changes (``user_modified``): never rebuilt.
         changed = _apply_event_changes(ctx, row, body)
         if not body.completed:
-            return {"activity": activity_out(row), "changed": changed}
+            return {"activity": activity_out(row), "changed": changed, "restored": body.restore}
         cancelled = close(ctx.session, row, "done")  # the changes given, then done
         return {"activity": activity_out(row), "changed": changed, "cancelled_sessions": cancelled}
     try:
@@ -1559,7 +1565,7 @@ class CancelEventIn(Strict):
 def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
     if row.status not in ("active", "to_confirm"):
-        raise OpError(f"activité déjà {row.status}")
+        raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     if row.series_id is None or body.scope == "occurrence":
         close(ctx.session, row, "cancelled")
         daylight(ctx.session, row, ctx.tz)
@@ -1695,7 +1701,10 @@ class ReportIn(Strict):
 def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
     if row.status not in ("active", "to_confirm"):
-        raise OpError(f"activité déjà {row.status} : pour corriger du travail, utilisez log_work")
+        raise OpError(
+            f"activité déjà {_STATUS_WORDS[row.status]} : "
+            "pour corriger du travail, utilisez log_work"
+        )
     started = sorted(
         (s for s in row.sessions if s.state == "planned" and s.start_at <= ctx.now),
         key=lambda s: s.start_at,
@@ -1744,7 +1753,7 @@ def confirm_activity(ctx: OpContext, body: ConfirmIn) -> dict[str, Any]:
     if row is None:
         raise OpError("activité introuvable")
     if row.status != "to_confirm":
-        raise OpError(f"activité déjà {row.status}")
+        raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     duration = timedelta(minutes=body.duration_minutes)
     if row.kind == "race":
         if body.start is None:
@@ -1865,10 +1874,7 @@ class PlaceIn(Strict):
         if self.access_place_id == "" and self.access_minutes is not None:
             raise ValueError("durée d'accès donnée sans point d'accès")
         if self.access_place_id and self.access_minutes is None:
-            raise ValueError(
-                "durée d'accès inconnue : demandez combien de minutes il faut pour rejoindre "
-                "le point d'accès (jamais devinée)"
-            )
+            raise ValueError("durée pour rejoindre le point d'accès non précisée")
         return self
 
 
@@ -1906,18 +1912,22 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
         row.access_minutes = body.access_minutes
     ctx.session.add(row)
     ctx.session.flush()
+    saved: dict[str, Any] = {"place_id": body.place_id, "name": row.name}
     if body.aliases is not None:
-        _replace_aliases(ctx, body.place_id, body.aliases)
-    return {"place_id": body.place_id}
+        saved["aliases"] = _replace_aliases(ctx, body.place_id, body.aliases)
+    return saved
 
 
-def _replace_aliases(ctx: OpContext, place_id: str, aliases: list[str]) -> None:
+def _replace_aliases(ctx: OpContext, place_id: str, aliases: list[str]) -> list[str]:
+    """The place's aliases become ``aliases``, as stored (spaces collapsed, case folded)."""
     ctx.session.execute(delete(PlaceAliasRow).where(PlaceAliasRow.place_id == place_id))
-    for alias in {" ".join(a.split()).casefold() for a in aliases if a.strip()}:
+    stored = sorted({" ".join(a.split()).casefold() for a in aliases if a.strip()})
+    for alias in stored:
         existing = ctx.session.get(PlaceAliasRow, alias)
         if existing is not None and existing.place_id != place_id:
             raise OpError(f"alias « {alias} » déjà utilisé par {existing.place_id}")
         ctx.session.add(PlaceAliasRow(alias=alias, place_id=place_id))
+    return stored
 
 
 def _not_a_duplicate(
@@ -3012,8 +3022,9 @@ def _journey_out(journey: Journey) -> dict[str, Any]:
     "alternatives, and optionally the way back. The trip conditions apply (every journey, and "
     "those of an activity it leaves or reaches). "
     "Distinguishes results, no candidate, and routing outage. Never invents a journey. A "
-    "search changes nothing and saves no place: adding a trip or an event to the plan is a "
-    "separate change.",
+    "search changes nothing and saves no place. A journey always belongs to its activity, "
+    "never an activity of its own (no « Trajet vers… » event): to plan it, create or update "
+    "the activity the user goes to, whose journeys are automatic.",
     JourneyIn,
     mutates=False,
 )
@@ -3086,7 +3097,7 @@ def _temporary_access(
     point = place_directory(ctx.session).get(_place(ctx, body.access_place_id))
     assert point is not None  # noqa: S101 - just translated
     if body.access_minutes is None:
-        raise OpError("durée pour rejoindre ce point d'accès inconnue : demandez-la")
+        raise OpError("durée pour rejoindre ce point d'accès non précisée")
     side = origin if body.access_side == "origin" else destination
     here = Place(f"journey_{body.access_side}", side.name, side.coordinates)
     return [Access(here, point, timedelta(minutes=body.access_minutes))]

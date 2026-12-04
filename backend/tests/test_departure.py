@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -17,6 +19,7 @@ from tempo.transport.routing import (
     RoutingUnavailableError,
     ServiceAlert,
 )
+from tempo.worker.jobs import _departure_message
 from tests.test_itinerary import condition, conditions
 
 NOW = datetime(2026, 12, 1, 7, 30, tzinfo=UTC)
@@ -115,7 +118,7 @@ def test_at_risk_when_only_the_margin_is_lost() -> None:
     late_arrival = trip(NOW.replace(hour=8, minute=15))  # arrives 08:55, start 09:00
     advice = check_departure(LECTURE, fresh(), Provider([], [late_arrival]), now=NOW, buffer=BUFFER)
     assert advice.status is DepartureStatus.AT_RISK
-    assert "5 min before the start" in advice.reason
+    assert advice.reason == "arrivée 5 min avant le début, moins que la marge de 10 min"
 
 
 def test_late_with_minutes() -> None:
@@ -184,6 +187,49 @@ def test_warnings_report_delay_and_timed_disruption() -> None:
         "retard indiqué par MOTIS +4 min sur IC",
         "avis associé par MOTIS (DETOUR) — Travaux IC",
     ]
+
+
+def test_the_reasons_are_told_in_french() -> None:
+    """Review of 04/12: a reason reaches the phone as written, after the start and the departure
+    (worker message)."""
+    started = NOW.replace(hour=9, minute=20)
+    already = PhonePosition(HERE, 20.0, started, "device_tracker.phone")
+    told = {
+        "position absente": check_departure(LECTURE, None, Provider([]), now=NOW, buffer=BUFFER),
+        "position ancienne": check_departure(
+            LECTURE, fresh(age=30), Provider([]), now=NOW, buffer=BUFFER
+        ),
+        "position imprécise": check_departure(
+            LECTURE, fresh(accuracy=900.0), Provider([]), now=NOW, buffer=BUFFER
+        ),
+        "commencé": check_departure(LECTURE, already, Provider([]), now=started, buffer=BUFFER),
+        "aucun trajet": check_departure(LECTURE, fresh(), Provider([]), now=NOW, buffer=BUFFER),
+        "en retard": check_departure(
+            LECTURE,
+            fresh(),
+            Provider([], [trip(NOW.replace(hour=8, minute=30))]),
+            now=NOW,
+            buffer=BUFFER,
+        ),
+    }
+    assert {case: advice.reason for case, advice in told.items()} == {
+        "position absente": "position du téléphone indisponible",
+        "position ancienne": "position du téléphone trop ancienne",
+        "position imprécise": "position du téléphone imprécise",
+        "commencé": "l'événement a déjà commencé et vous n'y êtes pas",
+        "aucun trajet": "aucun trajet trouvé depuis votre position",
+        "en retard": "arrivée au plus tôt après le début",
+    }
+    state: dict[str, Any] = {
+        "event_start": LECTURE.start.isoformat(),
+        "leave_at": None,
+        "minutes_late": 0,
+        "reason": told["position absente"].reason,
+        "warnings": [],
+    }
+    assert _departure_message(state, ZoneInfo("Europe/Brussels")) == (
+        "Début : 10:00 — position du téléphone indisponible"
+    )
 
 
 def test_naive_now_is_refused() -> None:

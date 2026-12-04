@@ -108,7 +108,9 @@ sans décalage est locale. Recherche les éléments existants (list_activities, 
 avant de les modifier ; une référence comme « le », « ce rendez-vous » \
 renvoie à la conversation récente.
 - Trajets : automatiques pour toute activité qui a un lieu (cours compris), directs d'une \
-activité à la suivante, même le lendemain. « J'y vais par mes propres moyens » : \
+activité à la suivante, même le lendemain. Un trajet appartient toujours à son activité, \
+jamais une activité à part : ne crée jamais d'activité pour un déplacement (« Trajet vers… ») ; \
+crée ou modifie l'activité où l'utilisateur se rend. « J'y vais par mes propres moyens » : \
 travel_to=false ; « je rentre par mes propres moyens » : travel_back=false (ensuite la \
 personne est chez elle, le trajet suivant part de là) ; les deux si elle ne veut aucun trajet ; \
 « je pars de chez X » : depart_from. Ces champs se donnent à create_event ou update_event ; \

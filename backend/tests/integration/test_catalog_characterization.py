@@ -195,7 +195,7 @@ def test_update_event_failures_keep_their_messages(session: Session) -> None:
         session, "update_event", activity_id="n'importe quoi", title="x"
     )
     ok(session, "cancel_event", activity_id=str(rows[3].id))
-    assert "activité cancelled : non modifiable" in err(
+    assert "activité annulée : non modifiable" in err(
         session, "update_event", activity_id=str(rows[3].id), title="x", scope="series"
     )
     assert "arguments invalides" in err(

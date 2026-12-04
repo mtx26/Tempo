@@ -287,8 +287,12 @@ Contrat (implémenté) :
   qu'un tour peut exécuter n'écrivent que dans PostgreSQL et lisent le routage (liste
   auditée par un test). Les faits annoncés viennent des changements conservés ou en échec
   non corrigé, de `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du
-  modèle. Les options du recalcul gardent la demande la plus forte du tour (un `plan_now`
-  ultérieur sans option ne les annule pas).
+  modèle. Un changement y est dit par le libellé de son opération et l'élément visé
+  (activité, rappel, lieu avec les alias donnés), sa durée et son heure, la restauration d'une
+  activité annulée et ses trajets : ceux qu'une création écarte du défaut, ceux qu'une
+  modification retire ou rétablit, le lieu de départ donné ou retiré. Un lot interrompu le dit
+  sans nom d'outil (« Lot interrompu : … »). Les options du recalcul gardent la demande la plus
+  forte du tour (un `plan_now` ultérieur sans option ne les annule pas).
 - `clarify_request` conserve dans la table `proposal` un `conversation_draft` en attente,
   avec les messages concernés, la question, les opérations ordonnées, leurs arguments, les
   activités à conserver et une échéance de 24 h après la dernière précision. L'API distingue
@@ -1688,7 +1692,10 @@ flowchart TD
   réelle et le temps réel ; sans position fiable, sans routage ou quand le routage refuse la
   requête (HTTP 4xx, réponse mal formée : « itinéraire indisponible » avec sa cause, aucun
   recalcul demandé pour ce seul motif), l'utilisateur est averti et les rappels suivent le
-  départ du planning publié, en le disant.
+  départ du planning publié, en le disant. La raison d'une alerte de départ est en français
+  (position du téléphone indisponible, trop ancienne ou imprécise, arrivée en deçà de la marge,
+  arrivée après le début, aucun trajet) ; une panne ou un refus du routage donne la cause
+  rapportée par le client MOTIS, telle quelle.
 - Notifications créées par une seule fonction backend, une par clé : un point qui revient
   garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
   Questions, points du plan, alertes de charge et échéances non tenues (une par activité) se
@@ -5363,6 +5370,56 @@ la somme réelle (fonction, fonctions internes et fonctions extraites, radon).
   première séance trouvée pouvait être l'entraînement) ; la descente de 0032 recrée mot
   pour mot les contraintes de 0007 et 0013 ; README, étape 11 : les migrations de données
   enchaînées par l'étape 12.
+
+### Lot du 04/12, point 1 : corrections de la revue (04/12/2026)
+
+Demande de l'utilisateur (lot du 04/12, point 1), sur les reproductions de la revue du 04/12 :
+- **Alertes de départ en français** (`transport/departure.py`) : les raisons écrites par
+  Tempo (position du téléphone indisponible, trop ancienne ou imprécise ; événement déjà
+  commencé ; aucun trajet ; arrivée en deçà de la marge ; arrivée après le début) ; la cause
+  d'une panne ou d'un refus de MOTIS reste celle du client MOTIS (§10).
+- **Erreurs lues par l'utilisateur** (« Impossible : … ») : celles qui demandaient à Lia
+  d'interroger l'utilisateur disent ce qui manque (« durée non précisée », « titre non
+  précisé », « découpage en séances non précisé », « son heure de départ est nécessaire »,
+  durée pour rejoindre un point d'accès « non précisée ») ; la consigne de Lia couvre déjà la
+  question à poser. Le statut d'une activité (`activité annulée : non modifiable`, `activité
+  déjà terminée`…) et d'une proposition déjà décidée (`proposition déjà obsolète`) est en
+  français. Un lot interrompu dit « Lot interrompu : <erreur> » sans le nom de l'outil, et
+  « Lot interrompu à l'étape N » commence par une majuscule (reprise d'un brouillon, accord).
+- **Aperçus** : `upsert_place` rend le nom du lieu et, quand ils sont donnés, ses alias tels
+  qu'enregistrés (`aliases`, triés) ; l'aperçu les nomme. `update_event` rend `restored`
+  (activité annulée restaurée) ; l'aperçu dit « Restauration de l'activité », « Trajet aller
+  (ou retour) retiré / rétabli », le lieu de départ donné ou « sans point de départ imposé ».
+- **Consigne de Lia** et description de `search_journey` : un trajet appartient toujours à
+  son activité, jamais une activité à part (aucune activité « Trajet vers… ») ; la recherche
+  n'invite plus à « ajouter un trajet au planning ».
+- Tests (reproductions de la revue devenues tests) : `test_departure` (raisons, message du
+  worker), `test_assistant_characterization` (erreur de durée, lot repris interrompu, aperçus
+  d'un lieu et de ses alias, des trajets d'une modification, de la restauration),
+  `test_assistant` (lot interrompu sans nom d'outil), `test_operations` (proposition déjà
+  décidée), `test_planning_service` (sortie de nuit : le lendemain part du club, §7 ; étude
+  sans heures déclarées et objectif hebdomadaire placés hors de la nuit) ; adaptés aux
+  nouveaux messages : `test_catalog_characterization`, `test_decisions` (découpage non
+  précisé), `test_residences` (le point d'accès inconnu est maintenant vraiment testé : la
+  durée manquante masquait l'erreur du lieu).
+- Restent rédigés pour Lia, hors de la liste de la revue : le lieu inconnu (procédure de
+  `_place`, voulue au §4 et testée), les détails de `search_journey` (« demandez le point de
+  départ », « demandez où elle a lieu »), « élargissez la fenêtre », les noms d'outils et de
+  champs de certaines erreurs (`log_work`, `report_activity`, `set_lock`, `scheduling`,
+  `window_start`) et « identifiant activity invalide ».
+- Décisions prises seul : « non précisé » pour ce qui manque (lisible par l'utilisateur et par
+  Lia) ; un lot interrompu ne nomme plus l'opération (ses libellés finissant par « de » ne se
+  lisent pas seuls, l'erreur dit ce qui bloque) ; statut d'une proposition décidée : acceptée,
+  refusée, obsolète ; « Trajet aller/retour rétabli » pour un trajet redemandé, même s'il
+  n'avait pas été retiré ; les phrases des trajets passent dans `requests._journeys`
+  (complexité cyclomatique de `_effect` 24 avant ; avec ces phrases, 34 en une seule fonction,
+  22 et 13 séparées ; complexité cognitive 44 en une seule, 24 et 17 séparées).
+- Mesures `metrics` (`avant-lot1` à 4603f81, `apres-lot1` sur l'arbre modifié) : SLOC
+  19 071 → 19 108, fonctions 814 → 815, au-dessus de 10 : 130 → 131 (`_journeys`), complexité
+  cognitive totale 4 032 → 4 041 (`_effect` 32 → 24, `_journeys` 17), contrats d'import 6/6.
+- Contrôles : Ruff, mypy, pytest sur PostgreSQL 16 avec le contrat Home Assistant : 1 065
+  réussis, 25 ignorés, 1 échec (`test_decisions`, assertion sur l'ancien message, adaptée puis
+  fichier relancé : 32 réussis).
 
 ## 13. Décisions techniques conservées
 

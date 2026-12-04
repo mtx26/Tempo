@@ -6,9 +6,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import PREFERRED_WEIGHT, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
@@ -309,3 +310,66 @@ def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Se
     assert not {str(t) for t in short} & reported
     pace = [n for n in session.scalars(select(NotificationRow)) if n.dedupe_key.startswith("pace:")]
     assert pace and not [n for n in pace if "annexe" in n.message]  # the big task's only
+
+
+def test_after_a_night_out_the_next_morning_leaves_from_there(session: Session) -> None:
+    """Review of 04/12: an evening out until 02:00 (way back not declared « par ses propres
+    moyens »): the last place reached stays the origin across midnight (§7), the next morning's
+    class is reached from the club, no way home is invented in the night."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting())
+    outing = {
+        "title": "Sortie au club",
+        "scheduling": "fixed",
+        "start": "2026-12-08T19:00",
+        "end": "2026-12-09T02:00",
+        "place_id": "club",
+    }
+    assert run_operation(ctx, "create_event", outing)["ok"]
+    assert run_operation(ctx, "plan_now", {})["result"]["state"] == "active"
+    after = [
+        (t["origin"], t["destination"], datetime.fromisoformat(t["end"]))
+        for t in published_trips(session)
+        if at(8, 15) <= datetime.fromisoformat(t["start"]) < at(9, 12)
+    ]
+    assert [(origin, destination) for origin, destination, _ in after] == [("club", "campus")]
+    assert at(9, 9) <= after[0][2] <= at(9, 10)
+
+
+def _study_without_declared_hours(session: Session, **work: Any) -> list[tuple[datetime, int]]:
+    """Plan ``work`` once the study has no condition of its own: its sessions (start, minutes)."""
+    seed(session)
+    session.execute(delete(ConditionRow).where(ConditionRow.category == "study"))
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting())
+    made = run_operation(ctx, "create_event", {"kind": "study", "splittable": True, **work})
+    assert made["ok"], made
+    assert run_operation(ctx, "plan_now", {})["result"]["state"] == "active"
+    ids = set(session.scalars(select(ActivityRow.id).where(ActivityRow.title == work["title"])))
+    rows = [b for b in study_rows(session) if b.activity_id in ids]
+    return [(b.start_at, (b.end_at - b.start_at) // timedelta(minutes=1)) for b in rows]
+
+
+def test_study_without_declared_hours_is_placed_outside_the_night(session: Session) -> None:
+    """Review of 04/12 (« 8 heures d'étude cette semaine », no study hours declared): all of it
+    before its deadline, outside the night (§6 « Études »)."""
+    placed = _study_without_declared_hours(
+        session, title="Étude", duration_minutes=480, deadline="2026-12-12"
+    )
+    assert sum(minutes for _, minutes in placed) == 480
+    for start, minutes in placed:
+        local, end = start.astimezone(TZ), (start + timedelta(minutes=minutes)).astimezone(TZ)
+        assert local >= NOW and end <= at(12, 22)
+        assert local.hour >= 6 and (end.hour, end.minute) <= (22, 0) and local.date() == end.date()
+
+
+def test_a_weekly_study_goal_is_placed_within_its_week(session: Session) -> None:
+    """Review of 04/12 (« 8 heures d'étude par semaine »): the goal of the current week, all of
+    it within the week of the horizon, outside the night."""
+    placed = _study_without_declared_hours(
+        session, title="Étude hebdo", duration_minutes=480, per="week"
+    )
+    assert sum(minutes for _, minutes in placed) == 480
+    for start, minutes in placed:
+        local, end = start.astimezone(TZ), (start + timedelta(minutes=minutes)).astimezone(TZ)
+        assert local >= NOW and end <= at(13, 22)
+        assert local.hour >= 6 and (end.hour, end.minute) <= (22, 0) and local.date() == end.date()

@@ -26,7 +26,7 @@ from tempo.db.models import (
     WorkLogRow,
 )
 from tempo.db.store import active_version, propose, set_setting
-from tempo.domain.ops import expand_all_series, logged
+from tempo.domain.ops import DomainError, expand_all_series, logged
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input, replan
 from tempo.transport.motis import AddressMatch
@@ -303,7 +303,7 @@ def test_flexible_outing_is_placed_in_its_window(session: Session) -> None:
 
 def test_unknown_duration_for_flexible_event_is_asked_not_invented(session: Session) -> None:
     seed(session)
-    assert "durée inconnue" in err(
+    assert "durée non précisée" in err(
         session,
         "create_event",
         title="Sortie",
@@ -665,6 +665,8 @@ def test_obsolete_proposal_is_not_applied(session: Session) -> None:
     assert decided["status"] == "obsolete"
     session.refresh(act)
     assert act.title == "Club" and act.earliest_start_at == at(9, 19)  # nothing applied
+    with pytest.raises(DomainError, match=r"^proposition déjà obsolète$"):  # review of 04/12
+        decide(session, proposal.id, False, actor="test", now=NOW, tz=TZ)
 
 
 def test_relative_reminder_follows_its_target_without_duplicates(session: Session) -> None:

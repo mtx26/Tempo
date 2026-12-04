@@ -734,7 +734,7 @@ def test_located_splittable_task_gets_several_sessions(session: Session) -> None
             "create_event",
             {"kind": "study", "title": "Rapport", "duration_minutes": minutes},
         )
-        assert "splittable" in refused["error"]
+        assert refused["error"] == "découpage en séances non précisé"
 
 
 def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_url: str) -> None:

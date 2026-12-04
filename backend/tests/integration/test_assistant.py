@@ -473,7 +473,7 @@ def test_failed_operation_is_reported_to_the_model_and_rolled_back(
     assert not any("sortie" in line.lower() for line in usage)  # no content in the log
     assert reply.text.endswith("?")
     result = tool_results(llm.requests[1])[0]
-    assert not result["ok"] and "durée inconnue" in result["error"]
+    assert not result["ok"] and "durée non précisée" in result["error"]
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Sortie")).first() is None
     assert ctx.changed == []
 
@@ -552,7 +552,8 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
         response(say("C'est fait.")),
     )
     reply = assistant(llm).reply(ctx, "ajoute le dentiste et passe la tâche à une heure", [])
-    assert reply.status == "interrupted" and "update_event" in reply.text, reply.text
+    assert reply.status == "interrupted" and reply.text.startswith("Lot interrompu : ")
+    assert "update_event" not in reply.text, reply.text  # never a tool name (review of 04/12)
     assert "invalide" in reply.text and "Aucune modification appliquée" in reply.text
     assert "Fait :" not in reply.text and "C'est fait" not in reply.text
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Dentiste")) is None

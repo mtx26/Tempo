@@ -93,7 +93,8 @@ def decide(
         if compound and apply_plan_changes is None:
             raise DomainError("proposition introuvable")
     if row.status != "pending":
-        raise DomainError(f"proposition déjà {row.status}")
+        decided = {"approved": "acceptée", "rejected": "refusée", "obsolete": "obsolète"}
+        raise DomainError(f"proposition déjà {decided[row.status]}")
     expired = row.expires_at is not None and now >= row.expires_at
     if expired or (
         approve

@@ -14,6 +14,8 @@ Rules (ARCHITECTURE.md "Departure re-check"):
   still before the event start ⇒ AT_RISK; arriving after the start ⇒ LATE (with minutes); no
   journey at all ⇒ IMPOSSIBLE. Each status is reported, never hidden.
 - Within ``ARRIVED_RADIUS_M`` of the event place ⇒ ALREADY_THERE (no trip needed).
+- ``reason`` is in the user's words (French): the worker sends it as is; a routing outage or
+  refusal gives the cause the routing client reports.
 """
 
 from dataclasses import dataclass, field
@@ -47,6 +49,14 @@ class DepartureStatus(StrEnum):
     UNKNOWN_ROUTING = "unknown_routing"
 
 
+_POSITION_WORDS = {
+    PositionStatus.STALE: "trop ancienne",
+    PositionStatus.INACCURATE: "imprécise",
+    PositionStatus.UNAVAILABLE: "indisponible",
+}
+"""Why the phone position is not used, in the words of the alert."""
+
+
 @dataclass(frozen=True, slots=True)
 class DepartureAdvice:
     status: DepartureStatus
@@ -74,7 +84,8 @@ def check_departure(
     status = assess_position(position, now)
     if status is not PositionStatus.FRESH or position is None:
         return DepartureAdvice(
-            DepartureStatus.UNKNOWN_POSITION, reason=f"phone position is {status.value}"
+            DepartureStatus.UNKNOWN_POSITION,
+            reason=f"position du téléphone {_POSITION_WORDS[status]}",
         )
     here = position.coordinates
     if here.distance_m(destination) <= ARRIVED_RADIUS_M:
@@ -83,7 +94,7 @@ def check_departure(
         return DepartureAdvice(
             DepartureStatus.LATE,
             minutes_late=int((now_u - start).total_seconds() // 60),
-            reason="the event has already started and you are not there",
+            reason="l'événement a déjà commencé et vous n'y êtes pas",
         )
 
     deadline = start - buffer
@@ -129,15 +140,17 @@ def check_departure(
     if earliest is None:
         if fallback.refused:
             return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=fallback.refused)
-        return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")
+        return DepartureAdvice(
+            DepartureStatus.IMPOSSIBLE, reason="aucun trajet trouvé depuis votre position"
+        )
     arrival = utc(earliest.arrival)
     if arrival <= start:
         return DepartureAdvice(
             DepartureStatus.AT_RISK,
             earliest,
             utc(earliest.departure),
-            reason=f"arrives {int((start - arrival).total_seconds() // 60)} min before the "
-            f"start, less than the {int(buffer.total_seconds() // 60)} min margin",
+            reason=f"arrivée {int((start - arrival).total_seconds() // 60)} min avant le début, "
+            f"moins que la marge de {int(buffer.total_seconds() // 60)} min",
             warnings=journey_notes(earliest).all,
         )
     return DepartureAdvice(
@@ -145,6 +158,6 @@ def check_departure(
         earliest,
         utc(earliest.departure),
         minutes_late=-(-int((arrival - start).total_seconds()) // 60),
-        reason="earliest possible arrival is after the start",
+        reason="arrivée au plus tôt après le début",
         warnings=journey_notes(earliest).all,
     )

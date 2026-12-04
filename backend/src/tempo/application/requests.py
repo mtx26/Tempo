@@ -13,7 +13,7 @@ Nothing here depends on a model provider."""
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -305,7 +305,7 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
     ]
     if turn.steps and failed:
-        return abort(turn, f"Lot interrompu lors de {failed[0]['name']} : {failed[0]['error']}")
+        return abort(turn, f"Lot interrompu : {failed[0]['error']}")
     if turn.simulated or turn.plan != PlanIn() or _requires_approval(turn.steps):
         try:
             return _propose(turn, [], [], None)
@@ -398,7 +398,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
         for index, step in enumerate(steps, start=1):
             outcome = _run(turn, step["name"], step["arguments"], step["ids"])
             if not outcome["ok"]:
-                raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
+                raise OpError(f"Lot interrompu à l'étape {index} : {outcome['error']}")
         return _propose(turn, kept, keep, draft)
     except (OpError, ValidationError) as exc:
         failed = Reply(
@@ -430,7 +430,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> None:
         execution.replay = [uuid.UUID(value) for value in step["ids"]]
         outcome = run_operation(execution, step["name"], step["arguments"])
         if not outcome["ok"]:
-            raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
+            raise OpError(f"Lot interrompu à l'étape {index} : {outcome['error']}")
     execution.replay = []
     if plan_now(execution, PlanIn.model_validate(details["plan"])).get("state") != "active":
         raise OpError("le recalcul n'a pas abouti, le lot est annulé")
@@ -706,11 +706,11 @@ def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[
 
 
 def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -> list[str]:
-    """One change in words: what, on which item, with its duration and time (``session``:
-    to name the place a journey leaves from)."""
+    """One change in words: what, on which item (activity, reminder, place and its aliases),
+    with its duration and time, then its journeys (``_journeys``)."""
     entity: dict[str, Any] = result.get("activity") or result.get("reminder") or {}
-    label = entity.get("title") or result.get("title")
-    action = CATALOG[name].label
+    label = entity.get("title") or result.get("title") or result.get("name")
+    action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
     if label:
         action += f" « {label} »"
     if (minutes := entity.get("duration_minutes")) is not None:
@@ -734,16 +734,39 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f", échéance le {last:%Y-%m-%d}"
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"
-    lines = [action[0].upper() + action[1:]]
-    if name == "create_event":  # its journeys, when they are not the default ones
-        own = [w for w in ("travel_to", "travel_back") if entity.get(w) is False]
+    if "aliases" in result:
+        named = ", ".join(f"« {alias} »" for alias in result["aliases"])
+        action += f" (alias : {named or 'aucun'})"
+    journeys = _journeys(name, entity, result.get("changed") or (), session)
+    return [action[0].upper() + action[1:], *journeys]
+
+
+def _journeys(
+    name: str, entity: dict[str, Any], changed: Collection[str], session: Session
+) -> list[str]:
+    """The journeys of a change to an activity, when not the default ones: those a creation
+    leaves out, those an update (``changed``: the fields it changes) removes or brings back,
+    and the place the journey leaves from (``session``: to name it)."""
+    label, ways = entity.get("title"), {"travel_to": "aller", "travel_back": "retour"}
+    lines = []
+    if name == "create_event":
+        own = [way for key, way in ways.items() if entity.get(key) is False]
         if len(own) == 2:
             lines.append(f"Aucun trajet ajouté pour « {label} »")
         elif own:
-            way = "aller" if own == ["travel_to"] else "retour"
-            lines.append(f"Pas de trajet {way} ajouté pour « {label} »")
-        if origin := entity.get("depart_from"):
-            place = session.get(PlaceRow, origin)
-            where = origin if place is None else place.name
-            lines.append(f"Trajet vers « {label} » au départ de {where}")
+            lines.append(f"Pas de trajet {own[0]} ajouté pour « {label} »")
+        changed = ["depart_place_id"] if entity.get("depart_from") else []
+    for key, way in ways.items():
+        if key in changed:
+            done = "retiré" if entity.get(key) is False else "rétabli"
+            lines.append(f"Trajet {way} {done} pour « {label} »")
+    if "depart_place_id" not in changed:
+        return lines
+    if origin := entity.get("depart_from"):
+        place = session.get(PlaceRow, origin)
+        lines.append(
+            f"Trajet vers « {label} » au départ de {origin if place is None else place.name}"
+        )
+    else:
+        lines.append(f"Trajet vers « {label} » sans point de départ imposé")
     return lines
