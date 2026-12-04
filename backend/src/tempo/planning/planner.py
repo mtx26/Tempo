@@ -11,8 +11,10 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    no journey: impossible, its cause in the issue (``Tables.issue``).
 2. One implementation of a journey (``_Legs``): the routing's choice read in the tables, the
    latest departure arriving ``buffer`` before an event, the earliest arrival at a stop, always
-   on time (official times). The fixed chain (``engine.route_outings`` on the commitments)
-   gives, for each gap between two fixed nodes, its journeys; the circuit (``_Network``) gives
+   on time (official times). The fixed chain (``engine.route_outings`` on the commitments,
+   once the changes of base the user cannot make on time are made with the next commitment or
+   change: ``engine.joined``, the input of the whole calculation) gives, for each gap between
+   two fixed nodes, its journeys; the circuit (``_Network``) gives
    those of a located activity at each start, by the chain rules of ``route_outings``
    (``engine.leaving``, ``engine._start``, ``engine._since``). The end of a planned location
    the user is at then is a fixed node where the chain starts again (``_Node.stay``): an
@@ -47,6 +49,7 @@ from tempo.const import (
     MAX_TRAVEL,
 )
 from tempo.planning.engine import (
+    MINUTE,
     ActivityRequest,
     Commitment,
     OutcomeStatus,
@@ -67,6 +70,7 @@ from tempo.planning.engine import (
     _start,
     activity_event,
     find_conflicts,
+    joined,
     leaving,
     route_outings,
 )
@@ -107,8 +111,6 @@ from tempo.transport.travel import (
 
 GPS = "gps"
 """Id of the place standing for the phone position (``engine.first_origin``)."""
-
-MINUTE = timedelta(minutes=1)
 
 type Key = tuple[str, str, date]
 type Ranked = tuple[tuple[Any, ...], Journey]
@@ -874,14 +876,14 @@ class _Network:
         """The way into ``target``, its own way first (``route_outings``): none when the user
         goes there by their own means, from its departure place when it has one, else from
         ``origin`` (``after``: the event it leaves), by default from the declared base before it
-        (``engine._origin``) once the user is there (``engine._since``). None: impossible."""
+        (``engine._origin``); from the base and from its departure place once the user is at
+        that base (``engine._since``). None: impossible."""
         if not target.travel_to:
             return []
-        if target.depart_from is not None:
-            origin, after = target.depart_from, ""
-        elif origin is None:
-            origin = _origin(self.data, target.start)
+        if target.depart_from is not None or origin is None:
+            origin = target.depart_from or _origin(self.data, target.start)
             not_before = _since(self.data, target.start, not_before, self.legs)
+            after = ""
         return None if origin is None else self._reach(origin, target, not_before, after)
 
     def _back(
@@ -1060,6 +1062,9 @@ def _gap_ways(nodes: list[_Node], outings: Outings) -> list[Passage]:
 class _Circuit:
     """The fixed chain of one calculation, the frame of its circuit."""
 
+    data: PlanningInput
+    """The input with the changes of base made when the user can make them (``engine.joined``):
+    the whole calculation plans with it."""
     items: list[Commitment]
     outings: Outings
     """Its journeys, and where it starts again (``Outings.starts``, the nodes
@@ -1094,14 +1099,20 @@ class _Circuit:
 
 
 def _circuit(data: PlanningInput, legs: _Legs, items: list[Commitment]) -> _Circuit:
-    events = _events(data, items)
-    outings = route_outings(events, data, legs=legs)
+    """The fixed chain of ``items``, once the changes of base the user cannot make on time are
+    made when they can (``Outings.later``: each is made later, so this ends)."""
+    while True:
+        events = _events(data, items)
+        outings = route_outings(events, data, legs=legs)
+        if not outings.later:
+            break
+        data = joined(data, outings.later)
     nodes = [_Node(e) for e in events] + [
         _Node(LocatedEvent(s.end - MINUTE, s.end, s.place), stay=s) for s in outings.starts
     ]
     nodes.sort(key=lambda n: utc(n.event.start))
     avoid = [Interval(c.start, c.end) for c in items] + outings.uncertain
-    return _Circuit(items, outings, nodes, _gap_ways(nodes, outings), avoid)
+    return _Circuit(data, items, outings, nodes, _gap_ways(nodes, outings), avoid)
 
 
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
@@ -1121,7 +1132,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     requests = data.activities
     by_id = {r.activity_id: r for r in requests}
     circuit = _circuit(data, legs, fixed)
-    items, outings = circuit.items, circuit.outings
+    data, items, outings = circuit.data, circuit.items, circuit.outings
     demands = [_demand(data, r, outings) for r in requests]
     network = circuit.network(
         data, legs, [(by_id[p.demand.id], p) for p in pieces(demands, data.preferences)]

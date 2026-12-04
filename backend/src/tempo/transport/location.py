@@ -116,14 +116,13 @@ class Alternation:
 
     def index_at(self, at: datetime) -> int | None:
         """Number of changes since the declared one (negative before it); None when ``at``
-        falls on a change day whose moment is unknown."""
+        falls on a change day whose moment is unknown. A moment may fall after its change day
+        (a change made after an event that ends past midnight, ``engine.joined``)."""
         local = utc(at, "at").astimezone(self.timezone)
         index = (local.date() - self.first_day).days // self.period_days
-        if local.date() != self.change_day(index):
-            return index
         moment = self.switch_moment(index)
         if moment is None:
-            return None
+            return None if local.date() == self.change_day(index) else index
         return index - 1 if utc(at) < utc(moment) else index
 
     def residences_on(self, day: date) -> tuple[Place, ...]:

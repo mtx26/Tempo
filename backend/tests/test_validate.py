@@ -229,10 +229,9 @@ def test_two_fixed_commitments_at_once_are_not_a_journey_error() -> None:
     ]
     legs = [
         Leg("Kot -> Club", "home", "club", Interval(at(9, 20), at(10))),
-        Leg("Club -> Campus", "club", "campus", Interval(at(11), at(11, 30)), feasible=False),
         Leg("Campus -> Kot", "campus", "home", Interval(at(12), at(12, 30))),
     ]
-    assert validate_journeys(legs, stops) == []
+    assert validate_journeys(legs, stops, [at(11)]) == []  # Club -> Campus impossible at 11:00
 
 
 def test_an_activity_reached_or_left_by_the_users_own_means() -> None:

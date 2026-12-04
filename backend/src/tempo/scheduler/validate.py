@@ -169,15 +169,13 @@ class Stop:
 
 @dataclass(frozen=True, slots=True)
 class Leg:
-    """A journey of the final plan, with its places."""
+    """A routed journey of the final plan, with its places (an impossible one, reported
+    elsewhere, only makes the user's place unknown: ``validate_journeys``)."""
 
     label: str
     origin: str
     destination: str
     interval: Interval
-    feasible: bool = True
-    """False: impossible (a reserved gap, reported elsewhere): not a journey to check, and
-    where the user is afterwards is unknown."""
     from_base: bool = False
     """A change of base, or the journey from an activity's departure place: it leaves from the
     declared base (residence, planned location) or that place, not necessarily where the
@@ -186,17 +184,27 @@ class Leg:
 
 
 def validate_journeys(
-    legs: Sequence[Leg], stops: Sequence[Stop], uncertain: Sequence[Interval] = ()
+    legs: Sequence[Leg], stops: Sequence[Stop], unknown: Sequence[datetime] = ()
 ) -> list[str]:
     """The journeys of the final plan are physically possible: no two at once, each leaves
     from where the user is (previous stop or arrival) and leads to the next stop, and a
     journey overlaps a stop only within its tolerance (never its attended part, between the
-    tolerance after its start and before its end). An uncertain period, an impossible journey
-    or two commitments at once make the user's place unknown. A stop the user goes to by
-    their own means follows whatever was before; after one they go back from by their own
-    means, they are at their base."""
+    tolerance after its start and before its end). From each instant of ``unknown`` (an
+    uncertain period, a base unknown, an impossible journey, whatever its length), and during
+    two commitments at once, the user's place is unknown. A stop the user goes to by their own
+    means follows whatever was before; after one they go back from by their own means, they
+    are at their base."""
     found: list[str] = []
-    ordered = sorted((g for g in legs if g.feasible), key=lambda leg: utc(leg.interval.start))
+    # Two commitments at once (different places) are a source conflict, reported for
+    # arbitration: where the user is then, and until both are over, is unknown, never a journey
+    # error.
+    conflicted = {
+        id(a)
+        for a in stops
+        for b in stops
+        if a is not b and a.place != b.place and _overlap(a.interval, b.interval)
+    }
+    ordered = sorted(legs, key=lambda leg: utc(leg.interval.start))
     for first, second in itertools.pairwise(ordered):
         if utc(second.interval.start) < utc(first.interval.end):
             found.append(f"journeys overlap: {first.label} / {second.label}")
@@ -205,17 +213,33 @@ def validate_journeys(
             # Never its attended part: the tolerance at either end only.
             begins = utc(stop.interval.start) + stop.tolerance
             ends = utc(stop.interval.end) - stop.tolerance
-            if utc(leg.interval.start) < ends and begins < utc(leg.interval.end):
+            overlaps = utc(leg.interval.start) < ends and begins < utc(leg.interval.end)
+            if overlaps and id(stop) not in conflicted:
                 found.append(f"journey {leg.label} overlaps {stop.label}")
-    # Two commitments at once (different places) are a source conflict, reported for
-    # arbitration: where the user is then is unknown, never a journey error.
-    conflicted = {
-        id(a)
-        for a in stops
-        for b in stops
-        if a is not b and a.place != b.place and _overlap(a.interval, b.interval)
+    # First at the same instant: the place becoming unknown, then the journeys, then the stops.
+    unknown = [*unknown, *(s.interval.end for s in stops if id(s) in conflicted)]
+    steps = [_Step(at, "", "", True, None, first=True) for at in unknown]
+    steps += [
+        _Step(
+            g.interval.start,
+            g.origin,
+            f"journey {g.label} leaves {g.origin}",
+            g.from_base,
+            g.destination,
+            first=True,
+        )
+        for g in legs
+    ]
+    # Back by their own means: at their base once it ends, unless another stop there goes on.
+    stay = {
+        id(s)
+        for s in stops
+        for o in stops
+        if o.place == s.place
+        and _overlap(o.interval, s.interval)
+        and utc(o.interval.end) > utc(s.interval.end)
     }
-    steps = [
+    steps += [
         _Step(s.interval.start, s.place, f"{s.label} at {s.place}", True, None)
         if id(s) in conflicted
         else _Step(
@@ -223,24 +247,12 @@ def validate_journeys(
             s.place,
             f"{s.label} at {s.place}",
             not s.travel_to,
-            s.place if s.travel_back else s.base,
+            s.place if s.travel_back or id(s) in stay else s.base,
         )
         for s in stops
     ]
-    steps += [
-        _Step(
-            g.interval.start,
-            g.origin,
-            f"journey {g.label} leaves {g.origin}",
-            not g.feasible or g.from_base,
-            g.destination if g.feasible else None,
-            journey=True,
-        )
-        for g in legs
-    ]
-    steps += [_Step(span.start, "", "", True, None) for span in uncertain]
     where: str | None = None
-    for step in sorted(steps, key=lambda s: (utc(s.at), not s.journey)):
+    for step in sorted(steps, key=lambda s: (utc(s.at), not s.first)):
         if where is not None and where != step.place and not step.anywhere:
             found.append(f"{step.told} but the user is at {where}")
         where = step.then
@@ -249,8 +261,9 @@ def validate_journeys(
 
 @dataclass(frozen=True, slots=True)
 class _Step:
-    """A moment of the user's day for ``validate_journeys``: a stop, a journey (first at the
-    same instant) or an uncertain period, beginning at ``at`` from ``place``."""
+    """A moment of the user's day for ``validate_journeys``: a stop, a journey or the instant
+    the user's place becomes unknown (both first at the same instant), beginning at ``at``
+    from ``place``."""
 
     at: datetime
     place: str
@@ -258,7 +271,8 @@ class _Step:
     """How it is named when the user is elsewhere."""
     anywhere: bool
     """It may begin wherever the user is: by their own means, from the base, or with the
-    user's place unknown from then (uncertain period, impossible journey, conflict)."""
+    user's place unknown from then (``unknown``, conflict)."""
     then: str | None
     """Where the user is after it (None: unknown)."""
-    journey: bool = False
+    first: bool = False
+    """Before the stops at the same instant: a journey, or the place becoming unknown."""

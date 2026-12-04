@@ -767,13 +767,23 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   reste l'origine tant que la base déclarée ne change pas (lieu prévu, changement de
   résidence), y compris de part et d'autre de minuit. Après un changement, le trajet suivant
   part de la base déclarée et le changement part de la base active ; aucun retour n'est
-  inventé. Ce trajet part une fois l'utilisateur à la nouvelle base (`engine._since`) : au
-  changement lui-même pour un lieu prévu qui commence (le trajet de changement y arrive à son
-  début), à l'arrivée du trajet de changement sinon (fin d'un lieu prévu, résidence suivante
-  à l'heure donnée), quel qu'ait été l'arrêt précédent (veille, retour non, aucun). Un lieu
-  prévu pour la nuit est rejoint après le dernier engagement du jour, un
-  changement de base pendant un engagement (changement de résidence après le dernier cours)
-  juste après celui-ci. Aucun seuil horaire n'intervient : à chaque replanification,
+  inventé. Ce trajet part une fois l'utilisateur à la nouvelle base (`engine._since`, aussi
+  pour un départ depuis un autre lieu) : au changement lui-même pour un lieu prévu qui
+  commence (le trajet de changement y arrive à son début), à l'arrivée du trajet de changement
+  sinon (fin d'un lieu prévu, résidence suivante à l'heure donnée), quel qu'ait été l'arrêt
+  précédent (veille, retour non, aucun) ; un changement qui laisse l'utilisateur au même
+  endroit (lieu prévu à la résidence, deux lieux prévus de suite au même endroit) n'a pas de
+  trajet et ne retarde rien. Un lieu prévu pour la nuit est rejoint après le dernier
+  engagement du jour, un changement de base pendant un engagement (changement de résidence
+  après le dernier cours) juste après celui-ci. Cette règle s'étend à la durée du trajet de
+  changement : si ce trajet (hors chaîne, ou vers la nouvelle base après un engagement) ne
+  peut pas arriver avant le début de l'engagement suivant, l'utilisateur part de l'ancienne
+  base (ou de l'engagement) vers celui-ci et rejoint la nouvelle base juste après ; s'il ne
+  peut pas arriver avant le départ du trajet du changement suivant, les deux changements se
+  font ensemble, de l'ancienne base à la dernière (`engine._base_changes`, `_defer`). Le
+  calcul fixe ces changements une fois sur la chaîne des engagements (`Outings.later`,
+  `engine.joined`) et planifie tout avec eux, modèle compris. Deux engagements simultanés (un
+  conflit, `find_conflicts`) se suivent dans la chaîne sans arrêt entre eux. Aucun seuil horaire n'intervient : à chaque replanification,
   l'origine prévisionnelle est le dernier lieu atteint depuis le dernier changement de base
   déclaré (`last_change`), quel que soit le nombre de jours écoulés, sauf position réelle
   plus fiable. Ce lieu est la destination d'un trajet terminé du plan, ou le lieu d'un cours
@@ -836,9 +846,13 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   est déjà un arrêt de la chaîne quand une partie est en cours à cet instant : commencée
   strictement avant (juste avant son premier événement compris, là où `_origin` place
   l'utilisateur) et pas finie. Une partie qui part de la nouvelle base ne le couvre donc
-  jamais : son trajet de changement est fait et la partie attend son arrivée ;
+  jamais : son trajet de changement est fait et la partie attend son arrivée. Un seul
+  changement par instant : quand un lieu prévu en suit un autre, un seul trajet de l'un à
+  l'autre, arrivé à son début (`_change_anchor`), et la fin du premier n'est pas un point de
+  départ ;
 - deux lieux prévus qui se chevauchent, un lieu iCal inconnu ou un jour de changement de
-  résidence sans heure connue ⇒ question ; seule la période concernée est incertaine.
+  résidence sans heure connue ⇒ question ; seule la période concernée est incertaine (base
+  inconnue : `Outings.unknown_base`, chevauchement des lieux prévus compris).
 `get_location` donne à l'assistant où l'utilisateur est ou sera à un instant (GPS réel
 maintenant, sinon trajet ou activité située, présence déclarée, dernier arrêt connu
 ou résidence de l'alternance), avec la source utilisée et sa nature (`position`) :
@@ -1295,7 +1309,11 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   engagement dont le retard est toléré que dans la limite de sa tolérance, jamais sa partie
   suivie, et ne recouvre jamais un autre engagement. Deux
   engagements fixes simultanés à des endroits différents sont un conflit de sources (signalé
-  pour arbitrage), pas une erreur de trajet ;
+  pour arbitrage), pas une erreur de trajet : où est l'utilisateur pendant eux et jusqu'à leur
+  fin est inconnu. La position est aussi inconnue quand la base l'est, à un engagement rejoint
+  depuis un lieu inconnu et à partir d'un trajet impossible, même sans durée (aucun temps
+  entre deux engagements : il est signalé, le plan est partiel) ; un départ depuis le lieu
+  même de l'engagement n'a pas de trajet. Un plan n'est jamais refusé pour ces cas ;
 - longueur des séances : une activité d'un bloc toute sa durée ; découpée, entre les bornes de
   son activité (30 à 90 min par défaut pour l'étude et les tâches), sur la grille
   (`session_preferences.granularity_minutes`, 15 min) ; jamais plus de travail que le reste
@@ -1458,8 +1476,8 @@ seul planificateur depuis l'étape 6e) :
   trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
   `_start`, `_since`). Le trajet d'arrivée d'une activité passe
   par `_Network._into` : aucun pour un aller propre, depuis son lieu de départ s'il en a un,
-  sinon depuis la base déclarée avant elle une fois l'utilisateur arrivé (`engine._since`, la
-  règle de la chaîne) ; le premier trajet du plan se décide comme la première partie de la
+  sinon depuis la base déclarée avant elle, une fois l'utilisateur arrivé à cette base dans
+  les deux cas (`engine._since`, la règle de la chaîne) ; le premier trajet du plan se décide comme la première partie de la
   chaîne (`engine._start`) ;
   après une activité dont l'utilisateur rentre par ses propres moyens, l'activité suivante est
   rejointe depuis la base (`_Network.resume`, que `_Network.link` partage, parti après sa
@@ -4925,7 +4943,9 @@ par intermittence, selon la solution trouvée).
   du solveur sur cette famille. Rejeux ciblés de `lieux` s5 (budget 30 s) : 12 rejeux du
   correctif, 0 invalide, 11 complets, 1 partiel (150 minutes d'étude non planifiées) ; 6
   rejeux de d9930c8 dans les mêmes conditions, 1 invalide (ce défaut), 4 complets, 1 partiel
-  (90 minutes). Temps p50 30,4 à 30,5 s dans les deux cas.
+  (90 minutes). Temps p50 30,4 à 30,5 s dans les deux cas. La référence du correctif est
+  d9930c8 : l'écart de la famille `lieu-inconnu` avec T2b (s5 complet, 25 requêtes, contre
+  partiel, 21) vient de b8396ee (cours à salle inconnue désormais sans lieu), pas du correctif.
 - Effet observable : quand l'utilisateur se trouve déjà à la nouvelle base par coïncidence
   (soirée chez l'ami la veille, lieu prévu chez l'ami dès 10:00, rendez-vous au club à
   10:15), le trajet attend lui aussi 10:00 : rendez-vous impossible, plan partiel, là où
@@ -4933,11 +4953,11 @@ par intermittence, selon la solution trouvée).
   depuis là où l'utilisateur était). Le modèle ne connaît pas cette coïncidence : rendez-vous
   à 10:45, le trajet de changement depuis la résidence apparaît avant comme après. Continuer
   la chaîne dans ce cas serait une règle nouvelle de `leaving` et des liens du solveur.
-- Non traité (défaut antérieur, décision à prendre) : un engagement qui commence pendant le
-  trajet de bascule lui-même (bascule à 10:00, trajet jusqu'à 10:30, rendez-vous à 10:15, au
-  club ou chez Papa) reste invalide (« journey Maman -> Papa overlaps RDV »), avant comme après
-  ce correctif. C'est un conflit entre deux déclarations fixes, que ni `find_conflicts` ni le
-  validateur ne traitent comme tel.
+- Laissé alors (défaut antérieur, décision prise à la revue) : un engagement qui commence
+  pendant le trajet de bascule lui-même (bascule à 10:00, trajet jusqu'à 10:30, rendez-vous à
+  10:15, au club ou chez Papa) restait invalide (« journey Maman -> Papa overlaps RDV »), avant
+  comme après ce correctif ; au premier trajet du plan, d9930c8 publiait un plan « complet »
+  faux et 1f72b60 un plan invalide. Corrigé par les retouches (section suivante).
 - Tests : `test_a_journey_from_a_new_planned_location_leaves_once_the_user_is_there` (cours la
   veille, retour non le matin, premier trajet du plan),
   `test_a_journey_from_a_new_residence_leaves_once_the_user_is_there` (rendez-vous à 10:45,
@@ -4946,6 +4966,110 @@ par intermittence, selon la solution trouvée).
   d9930c8 (invalides, ou `no_solution` pour la bascule pendant un cours) ; les tests de D1
   (`…starting_with_the_next_event_does_not_cut_the_chain`) et de 6c
   (`test_the_way_from_a_new_base_leaves_once_there`) inchangés.
+
+### Correctif de chaîne : retouches de la revue, aucun plan invalide (04/12/2026)
+
+Revue de 1f72b60 (fusionné dans integ, ae9093c) : une régression, deux décisions de l'agent
+principal, des défauts antérieurs relevés par le fuzz différentiel du relecteur. Règle
+absolue : un plan n'est jamais invalide ; un trajet impossible ou un conflit est signalé.
+- **Régression** : un changement de base sans changement de lieu (lieu prévu à la
+  résidence, deux lieux prévus de suite au même endroit, lieu prévu chez Papa qui finit
+  pendant sa semaine) n'a pas de trajet, mais `_since` faisait attendre le trajet suivant
+  jusqu'à lui (rendez-vous au club à 22:15 après un lieu prévu à la maison jusqu'à 22:00 :
+  complet sur d9930c8, partiel sur 1f72b60 ; le modèle en héritait). `_since` passe ces
+  changements (`_move` rend None : même lieu) et attend le précédent, borné par maintenant et
+  la fin de la partie précédente. B1, M1 et un lieu prévu qui commence ailleurs inchangés.
+- **Engagement pendant le trajet d'un changement** (décision) : la règle du §7 « un
+  changement de base pendant un engagement est rejoint juste après celui-ci » s'étend à la
+  durée du trajet de changement. Un trajet hors chaîne (`_base_changes`) qui ne peut pas
+  arriver avant le début de la partie suivante, ou le trajet vers la nouvelle base après un
+  engagement qui ne peut pas arriver avant le début du suivant, ne se fait pas : le
+  changement est fait à la fin de cet engagement (`_defer`), l'utilisateur y va depuis
+  l'ancienne base (ou l'engagement) et rejoint la nouvelle base juste après (`leaving`,
+  inchangé). Une seule règle pour la chaîne et le modèle : la chaîne des engagements la
+  détecte (`Outings.later`), `planner._circuit` recalcule avec les changements ainsi faits
+  (`engine.joined` : fin de lieu prévu ou heure de bascule déplacées ; chaque report est plus
+  tardif, la boucle s'arrête) et tout le calcul (modèle, publication, validateur) planifie
+  avec ces données. `Alternation.index_at` accepte une heure de bascule reportée au lendemain
+  (engagement fini après minuit). Premier trajet du plan compris : depuis la résidence, Papa
+  rejoint après le rendez-vous (d9930c8 : « complet » faux ; 1f72b60 : invalide).
+- **Départ depuis un autre lieu** (décision) : il attend aussi l'arrivée du trajet de
+  changement (`_start`, `_Network._into` appliquent `_since` dans tous les cas ; sonde 4 :
+  « journeys overlap: Maman -> Papa / Campus -> Club » corrigé, rendez-vous impossible
+  signalé).
+- **Un seul changement par instant** : « arriver ou partir à un changement » était calculé
+  deux fois (`_base_changes` par sa liste, `_since` par l'ancre). `_move(data, instant, legs)`
+  décide seul par `_change_anchor` (un lieu prévu qui commence prime : arriver à son début),
+  `_base_changes` dédoublonne les instants (`_changes`, `_switches`) et `_leaves_from` ne
+  repart pas de la fin d'un lieu prévu quand un autre commence au même instant. Deux lieux
+  prévus de suite à deux endroits : un trajet de l'un à l'autre au lieu de deux (« stay-in »
+  et « stay-out »), et l'événement suivant part du second.
+- **Défauts antérieurs corrigés** (fuzz), sans règle métier nouvelle :
+  - deux changements à moins d'un trajet (bascule 10:00 puis lieu prévu 10:30 ; fin de lieu
+    prévu à 13:00 puis lieu prévu chez Papa à 13:45, trajet parti à 13:15) : faits ensemble,
+    de l'ancienne base à la dernière (même règle, `_defer` vers le changement suivant) ;
+  - trajet impossible sans durée (deux engagements bout à bout en deux lieux, ou départ après
+    le début de l'événement) : écarté du validateur, la position restait celle d'avant. Le
+    validateur reçoit les instants où la position devient inconnue (`validate_journeys`,
+    paramètre `unknown`) : début d'une base inconnue, engagement rejoint d'un lieu inconnu,
+    trajet impossible quelle que soit sa durée (son début, ou le début de l'événement qu'il
+    n'atteint pas). `Leg.feasible` est retiré : seuls les trajets routés sont des `Leg` ;
+  - jour de bascule sans heure connue avec un lieu prévu ce jour-là : la base inconnue de ce
+    jour (déjà dans `unknown_base`) rend la position inconnue pour le validateur ;
+  - lieux prévus qui se chevauchent : leur période commune est une base inconnue
+    (`unknown_base`, §7 : « seule la période concernée est incertaine ») ;
+  - « départ depuis » le lieu même de l'événement : pas de trajet, l'utilisateur y est par
+    ses propres moyens (arrêt sans continuité exigée) ;
+  - deux engagements simultanés (conflit, `find_conflicts`) : la chaîne les suit sans arrêt
+    entre eux, un seul trajet vers la nouvelle base, ancres uniques (l'index unique de
+    `plan_item.anchor` refuserait sinon la publication). Le test qui exigeait un plan invalide
+    dans ce cas (`test_a_repeated_anchor_only_comes_with_a_plan_the_validator_refuses`) exige
+    maintenant un plan publié aux ancres uniques et le conflit signalé
+    (`test_commitments_at_once_around_a_change_of_base_keep_one_journey_per_anchor`). Le
+    validateur traite la position comme inconnue pendant un conflit et à sa fin, et un arrêt
+    en « retour non » laisse l'utilisateur sur place tant qu'un autre au même lieu continue ;
+  - à la publication, la fin d'un lieu prévu servait de point de départ à chaque partie
+    suivante (activité placée juste après, puis un dîner le soir parti du lieu prévu quitté) :
+    chaque fin de lieu prévu sert une fois.
+- Effet observable : deux engagements simultanés en deux lieux donnent un plan partiel (le
+  trajet entre eux est impossible et signalé) là où la chaîne en tirait parfois un plan
+  complet ; un entraînement « à la résidence » n'est plus placé pendant deux lieux prévus qui
+  se chevauchent.
+- Fuzz différentiel (`tests/test_chain_fuzz.py`, tirages du relecteur, budget 2 s, routage
+  factice de 30 min) : ae9093c, 35 invalides et 1 sans solution sur 400 graines de chaîne
+  fixe, 15 invalides et 2 sans solution sur 150 avec activités ; maintenant 0 invalide,
+  0 sans solution, 0 ancre répétée (400 : 160 complets, 240 partiels ; 150 : 47 complets, 103
+  partiels). Statuts changés hors invalides : 1 complet devenu partiel (graine 261, deux
+  engagements simultanés en deux lieux), 2 partiels devenus complets. 22 s par variante ;
+  trois passages de la variante avec activités, stables.
+- Test instable `test_located_splittable_task_gets_several_sessions` : il exigeait au moins
+  un trajet ancré à une séance de la tâche au campus. Avec un budget de 2 s, le solveur rend
+  une solution complète et valide sans aucun trajet vers elles (séances après les cours du
+  lundi, mardi 08:00 avec l'utilisateur resté au campus) : un optimum ex æquo parmi
+  d'autres, rendu selon la charge. Le test vérifie la règle (ancres des trajets de la tâche
+  propres à ses séances, plan complet donc validé), pas une solution.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, machine libre) : 27 calculs, 27
+  publiés, 0 invalide, 0 sans solution, 24 tout placés ; temps p50/p95/max 24,1/30,5/30,7 s
+  (correctif : 30,3/30,5/30,6). Écarts du solveur, sans lien avec ces retouches (aucun report
+  ni base inconnue sur ces instances, vérifié par une sonde) : `acces` s5 60 minutes non
+  planifiées, `fenetres-larges` 90 en moyenne ; un passage du même code lancé en partie
+  pendant la suite de tests donnait 27 publiés, 0 invalide, 25 tout placés, `acces` complet et
+  `fenetres-larges` 80 comme le correctif. Rejeux `lieux` s5 (budget 30 s) : 12 rejeux,
+  0 invalide, 10 complets, 2 partiels (150 et 120 minutes d'étude non planifiées) ; 6 rejeux
+  de ae9093c dans les mêmes conditions, 6 complets ; 1f72b60 : 11 complets sur 12 ; d9930c8 :
+  4 complets sur 6 et 1 invalide. Cette instance ne déclenche ni report ni base inconnue :
+  variance du solveur à budget fixe.
+- Bilan : application +252/−133 lignes (SLOC radon des quatre modules 2 033 → 2 103), tests
+  +253 (dix tests du moteur rouges sur ae9093c, le fuzz, deux tests adaptés), documentation
+  +120. Complexité cognitive (complexipy) : `route_outings` 57 → 55, `_base_changes` 15 → 18
+  (porte tous les reports), `_since` 3 → 5, `_start` 7 → 6, `_move` 3 → 4, `_validate`
+  9 → 10, `validate_journeys` 20 → 21, `_Network._into` 4 → 5, `Alternation.index_at` 3 → 4 ;
+  `_unknown_bases` 7 (sortie de `route_outings`), `_switches` 6 (sortie de `_base_changes`),
+  `joined` 3, `planner._circuit` 0 → 3, `_changes` 1, `_defer` 0 ; `_leaves_before` essayée
+  puis intégrée. Totaux : moteur 198 → 219, planificateur 247 → 251, validateur 90 → 91,
+  localisation 30 → 31. Le surcroît vient des règles nouvelles (reports, changements faits
+  ensemble, base inconnue des lieux prévus simultanés) ; `Leg.feasible` et le second calcul
+  « arriver ou partir » sont retirés.
 
 ## 13. Décisions techniques conservées
 
