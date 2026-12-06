@@ -47,8 +47,6 @@ async def test_sensor_states(hass: HomeAssistant, init_integration: MockConfigEn
     assert plan.attributes["unplanned_minutes"] == 30
     assert plan.attributes["missed_blocks"] == 2
     assert plan.attributes["questions"] == ["Où a lieu « TP » ?"]
-    assert plan.attributes["pending_approval"][0]["title"] == "Footing"
-    assert plan.attributes["unconfirmed_journeys"] == 1
 
     proposals = hass.states.get("sensor.tempo_pending_approvals")
     assert proposals is not None
@@ -83,15 +81,6 @@ async def test_sensor_empty_summary(
     assert hass.states.get("sensor.tempo_planning_issues").state == "0"  # type: ignore[union-attr]
 
 
-async def test_plan_waiting_for_approval_is_its_own_state(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
-) -> None:
-    """A plan whose only open point is a proposed move is not shown as complete."""
-    mock_backend(aioclient_mock, summary={**SUMMARY, "plan_status": "pending_approval"})
-    await setup_entry(hass, mock_config_entry)
-    assert hass.states.get("sensor.tempo_plan_status").state == "pending_approval"  # type: ignore[union-attr]
-
-
 async def test_departure_falls_back_to_travel(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
 ) -> None:
@@ -112,13 +101,11 @@ async def test_trainings_to_confirm(hass: HomeAssistant, init_integration: MockC
         {
             "id": "act-2",
             "title": "Fractionné 10x400",
-            "preferred_day": "2026-11-25",
             "kind": "training",
         },
         {
             "id": "act-3",
             "title": "Cross de Bruxelles",
-            "preferred_day": "2026-11-29",
             "kind": "race",
         },
     ]

@@ -10,7 +10,12 @@ from uuid import uuid4
 import aiohttp
 from yarl import URL
 
-from .const import CONVERSATION_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS, LLM_PROBE_SECONDS
+from .const import (
+    CONVERSATION_TIMEOUT_SECONDS,
+    DEFAULT_TIMEOUT_SECONDS,
+    LLM_PROBE_SECONDS,
+    WORK_KINDS,
+)
 
 
 class TempoError(Exception):
@@ -23,10 +28,6 @@ class TempoConnectionError(TempoError):
 
 class TempoAuthError(TempoError):
     """The token was rejected (HTTP 401/403)."""
-
-
-class TempoRateLimitedError(TempoError):
-    """Too many requests / failed attempts (HTTP 429)."""
 
 
 class TempoNotFoundError(TempoError):
@@ -102,8 +103,6 @@ class TempoApiClient:
             ) as resp:
                 if resp.status in (401, 403):
                     raise TempoAuthError("authentication rejected")
-                if resp.status == 429:
-                    raise TempoRateLimitedError("rate limited")
                 if resp.status == 404:
                     raise TempoNotFoundError(f"{method} {path} not found")
                 if resp.status == 409:
@@ -146,15 +145,16 @@ class TempoApiClient:
         return await self.result("get_summary")
 
     async def schedule(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
-        """Operation get_schedule for [start, end) (maximum 62 days)."""
+        """Operation get_schedule for [start, end)."""
         found = await self.result(
             "get_schedule", {"start": start.isoformat(), "end": end.isoformat()}
         )
         return list(found["items"])
 
     async def tasks(self) -> list[dict[str, Any]]:
-        """Operation list_tasks (non-archived tasks)."""
-        return list((await self.result("list_tasks"))["tasks"])
+        """Operation list_activities: the open work (study and tasks, whatever its deadline)."""
+        found = (await self.result("list_activities"))["activities"]
+        return [a for a in found if a.get("kind") in WORK_KINDS]
 
     async def places(self) -> list[dict[str, Any]]:
         """Operation list_places."""

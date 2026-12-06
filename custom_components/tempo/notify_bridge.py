@@ -3,9 +3,10 @@
 Notifications are informative only: they carry no action button. Approving or refusing a
 proposal, or changing anything, is done by talking to the Tempo assistant.
 
-* every new unread backend notification becomes a persistent notification
-  (``tempo_<id>``), is pushed to the optional notify service, and is then acknowledged in the
-  backend so it is not shown twice;
+* every new unread backend notification becomes a persistent notification, is pushed to the
+  optional notify service, and is then acknowledged in the backend so it is not shown twice;
+  both carry the backend's ``tag`` (``tempo_<tag>``): a notification replaces the one shown
+  with the same tag (the alerts and reminders of one trip share theirs, the backend decides);
 * pending proposals are pushed once to the optional notify service, with a hint to answer
   the assistant.
 
@@ -83,15 +84,12 @@ class TempoNotificationBridge:
         notification_id = str(notification["id"])
         title = str(notification.get("title") or "Tempo")
         message = str(notification.get("message") or "")
+        tag = f"tempo_{notification['tag']}"
         if notification_id not in self._surfaced:
             persistent_notification.async_create(
-                self._hass,
-                message,
-                title=title,
-                notification_id=f"tempo_{notification_id}",
+                self._hass, message, title=title, notification_id=tag
             )
             self._surfaced[notification_id] = False
-        tag = f"tempo_{notification_id}"
         if tag not in self._in_flight:
             self._in_flight.add(tag)
             self._hass.async_create_task(

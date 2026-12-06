@@ -48,7 +48,6 @@
     "error": {
       "cannot_connect": "Impossible de se connecter au backend Tempo.",
       "invalid_auth": "Jeton invalide.",
-      "rate_limited": "Trop de tentatives échouées. Patientez un moment puis réessayez.",
       "invalid_url": "URL invalide (http ou https requis).",
       "unknown": "Erreur inattendue.",
       "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre.",
@@ -82,7 +81,6 @@
     "error": {
       "cannot_connect": "Impossible de se connecter au backend Tempo.",
       "invalid_auth": "Jeton invalide.",
-      "rate_limited": "Trop de tentatives échouées. Patientez un moment puis réessayez.",
       "invalid_notify_service": "Service de notification inconnu (format attendu : notify.xxx).",
       "unknown": "Erreur inattendue.",
       "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre."
@@ -121,7 +119,6 @@
         "state": {
           "complete": "Complet",
           "partial": "Partiel",
-          "pending_approval": "En attente d'accord",
           "no_solution": "Aucune solution",
           "invalid": "Invalide",
           "none": "Aucun"

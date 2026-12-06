@@ -21,7 +21,7 @@ async def test_diagnostics_redacts_token(
     assert diag["backend_version"] == "0.6.0"
     assert diag["counts"] == {
         "schedule": 4,
-        "tasks": 3,
+        "tasks": 2,  # the open study and tasks, not the training
         "proposals": 1,
         "unread_notifications": 1,
     }

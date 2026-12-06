@@ -33,7 +33,7 @@ The backend, its architecture, its configuration and its deployment are document
 
 | Area | Status |
 |---|---|
-| Integration (version 0.7.1) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
+| Integration (version 0.9.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
 | Contract with the backend | **Tested** from the backend repository: a contract test runs this integration's real API client against the real backend. |
 | Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
 | Installation through HACS | **Not verified yet** in a real HACS instance. |
@@ -69,10 +69,10 @@ flowchart LR
 |---|---|
 | **Tempo** conversation agent (entity "Assistant") | The **only management interface**: create, move, cancel or lock items, report work as done, accept or refuse a proposal, set places, availability and reminders, ask what changed. Declared for French and English in Assist. |
 | Calendar `calendar.tempo` | Read-only: classes, events, training sessions, competitions, study sessions and journeys. |
-| To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (tasks and study volumes). |
+| To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (open study and task activities, read through `list_activities`). |
 | Sensors | Next event, Next departure, Departure status, Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and a diagnostic Settings sensor. |
 | Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
-| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant. |
+| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant. |
 | Diagnostics | Downloadable diagnostics with the token and coordinates redacted. |
 
 The **Departure status** sensor takes one of these states: `on_time`, `leave_now`,
@@ -105,8 +105,11 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 | 2026.2.3 | 3.13 | Full test suite passes, with mypy strict and Ruff. |
 | 2026.11.2 (local container) | — | Real acceptance run against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
 
-**Upgrade order.** Integration 0.7.1 requires Tempo backend **0.8.3 or later**. Update the
-backend before updating the integration.
+**Upgrade order.** Integration 0.9.0 requires Tempo backend **0.9.0**, released together
+with it. Tempo 0.9.0 no longer serves operations that earlier integrations call (for example
+`list_tasks`), and this integration reads the tag (`tag`) of each notification served by
+`list_notifications`. Update the backend first, then the integration right after: until
+then, the previous integration can no longer refresh.
 
 A conversation request waits up to 150 s for the backend's answer: the backend assistant's 60 s
 budget plus one replanning.

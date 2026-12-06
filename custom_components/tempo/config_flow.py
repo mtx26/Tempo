@@ -34,7 +34,6 @@ from .api import (
     TempoAuthError,
     TempoConnectionError,
     TempoError,
-    TempoRateLimitedError,
     normalize_url,
 )
 from .const import (
@@ -74,8 +73,6 @@ async def _validate(client: TempoApiClient) -> tuple[dict[str, str], dict[str, A
         return {}, await client.status()
     except TempoAuthError:
         return {"base": "invalid_auth"}, {}
-    except TempoRateLimitedError:
-        return {"base": "rate_limited"}, {}
     except TempoConnectionError:
         return {"base": "cannot_connect"}, {}
     except TempoError:
@@ -92,8 +89,6 @@ async def _patch_settings(client: TempoApiClient, payload: dict[str, Any]) -> di
         await client.update_settings(payload)
     except TempoAuthError:
         return {"base": "invalid_auth"}
-    except TempoRateLimitedError:
-        return {"base": "rate_limited"}
     except TempoConnectionError:
         return {"base": "cannot_connect"}
     except TempoError:

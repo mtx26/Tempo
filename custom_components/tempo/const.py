@@ -24,11 +24,12 @@ CONVERSATION_TIMEOUT_SECONDS: Final = 150
 """The backend assistant stops starting model calls after 60 s; one re-plan and the
 final answer still fit: the user hears the real outcome, never a client timeout."""
 
+WORK_KINDS: Final = ("study", "task")
+"""Activities whose remaining work the to-do list shows (study and tasks)."""
+
 # Coordinator schedule window around "now".
 SCHEDULE_PAST: Final = timedelta(days=1)
 SCHEDULE_FUTURE: Final = timedelta(days=14)
-# Backend refuses /v1/schedule ranges longer than this.
-MAX_SCHEDULE_RANGE: Final = timedelta(days=62)
 
 # Position push throttling.
 LOCATION_MIN_INTERVAL: Final = timedelta(seconds=60)
@@ -48,7 +49,6 @@ DEPARTURE_STATUSES: Final = [
 PLAN_STATUSES: Final = [
     "complete",
     "partial",
-    "pending_approval",
     "no_solution",
     "invalid",
     "none",

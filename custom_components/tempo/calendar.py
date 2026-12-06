@@ -21,17 +21,20 @@ PARALLEL_UPDATES = 0
 TYPE_LABELS = {
     "class": "Cours",
     "study": "Étude",
+    "task": "Tâche",
     "training": "Entraînement",
     "race": "Course",
     "travel": "Trajet",
 }
 
-STUDY_STATE_LABELS = {
-    "planned": "planifié",
+STATE_LABELS = {
     "missed": "manqué",
     "done": "fait",
-    "promoted": "promu",
+    "partial": "fait en partie",
+    "to_confirm": "à confirmer",
 }
+PLANNED_STATES = frozenset({"active", "planned"})
+"""The state of an item as planned: no state line."""
 
 
 async def async_setup_entry(
@@ -69,11 +72,9 @@ def describe_item(item: dict[str, Any]) -> str:
     lines.append("Horaire fixe" if item.get("fixed") else "Déplaçable par Tempo")
     if item.get("locked"):
         lines.append("Verrouillé")
-    if item.get("pending_move"):
-        lines.append("Déplacement proposé : en attente de votre accord")
-    if kind == "study" and item.get("state"):
-        state = str(item["state"])
-        lines.append(f"État : {STUDY_STATE_LABELS.get(state, state)}")
+    state = str(item.get("state") or "")
+    if state and state not in PLANNED_STATES:
+        lines.append(f"État : {STATE_LABELS.get(state, state)}")
     if item.get("location"):
         lines.append(f"Lieu : {item['location']}")
     if kind == "travel" and (published := item.get("travel_details")):
@@ -82,8 +83,6 @@ def describe_item(item: dict[str, Any]) -> str:
         lines.append(f"Statut du trajet : {item.get('status') or 'unknown'}")
         if item.get("status") == "impossible":
             lines.append("Aucun itinéraire trouvé : trajet impossible")
-        elif item.get("status") == "stale":
-            lines.append("Itinéraire précédent conservé, non revalidé (routage indisponible)")
         if item.get("stale_snapshot"):
             lines.append("Horaires et quais à vérifier (prévisions du planning périmées).")
         legs = item.get("legs") or []
@@ -141,7 +140,7 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
     ) -> list[CalendarEvent]:
         """Return events in the requested range, fetched from the backend."""
         try:
-            items = await self.coordinator.async_fetch_schedule(start_date, end_date)
+            items = await self.coordinator.client.schedule(start_date, end_date)
         except TempoError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

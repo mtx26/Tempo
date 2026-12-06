@@ -132,8 +132,6 @@ def _plan_attrs(data: TempoData) -> dict[str, Any]:
         "missed_blocks": summary.get("missed_blocks", 0),
         "warnings": list(summary.get("warnings") or []),
         "questions": list(summary.get("questions") or []),
-        "pending_approval": list(summary.get("pending_approval") or []),
-        "unconfirmed_journeys": summary.get("unconfirmed_journeys", 0),
     }
 
 
@@ -187,7 +185,7 @@ def _settings_attrs(data: TempoData) -> dict[str, Any]:
             for stay in settings.get("planned_locations") or []
             if isinstance(stay, dict)
         ],
-        "study_preferences": dict(settings.get("study_preferences") or {}),
+        "session_preferences": dict(settings.get("session_preferences") or {}),
         "places": [{"id": place.get("id"), "name": place.get("name")} for place in data.places],
     }
 
@@ -202,7 +200,6 @@ def _to_confirm_attrs(data: TempoData) -> dict[str, Any]:
             {
                 "id": a.get("id"),
                 "title": a.get("title"),
-                "preferred_day": a.get("preferred_day"),
                 "kind": a.get("kind"),
             }
             for a in _to_confirm(data)
