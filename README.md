@@ -362,7 +362,10 @@ Claude Code loads the specialised agents from `.claude/agents/`, the skills from
 `.claude/skills/` (`/audit`, `/design-architecture`, `/refactor`, `/validate`, `/metrics`, and
 others) and the hooks from `.claude/settings.json`: Ruff after each backend Python edit, Ruff and
 mypy at the end of each turn, and a background refresh of the Graphify graph. The rules shared
-by Claude Code and Codex are in [AGENTS.md](AGENTS.md).
+by Claude Code and Codex are in [AGENTS.md](AGENTS.md). The
+[Superpowers](https://github.com/obra/superpowers) plugin, installed per user for Claude Code
+and Copilot, provides the brainstorming, planning, TDD and debugging workflows: specs and plans
+go to `docs/superpowers/`, working files to `.superpowers/` (ignored by Git).
 
 ### Local MOTIS
 
