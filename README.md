@@ -548,12 +548,12 @@ to mount.
    superuser in the official image (an accepted choice, decision 13 in ARCHITECTURE.md: personal
    use, database never published).
 5. **Stack**: *Stacks > Add stack*, name `tempo`, *Web editor* = content of `deploy/stack.yml`,
-   *Environment variables* (values in `deploy/.env`, ignored by Git): `TEMPO_VERSION` (the
-   `X.Y.Z` release to deploy), `TEMPO_VERTEX_PROJECT_ID`, `COACHBOX_VERSION`,
-   `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`,
-   `COACHBOX_SINCE`; optionally `TEMPO_REGISTRY` (default `ghcr.io/mtx26`) and `TEMPO_API_PORT`
-   (default `18000`). A missing value blocks the deployment and names the variable. *Deploy the
-   stack*.
+   *Environment variables* (values in `deploy/.env`, ignored by Git, copied from the commented
+   template `deploy/.env.example`): `TEMPO_VERSION` (the `X.Y.Z` release to deploy),
+   `TEMPO_VERTEX_PROJECT_ID`, `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`,
+   `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE`; optionally `TEMPO_REGISTRY`
+   (default `ghcr.io/mtx26`) and `TEMPO_API_PORT` (default `18000`). A missing value blocks the
+   deployment and names the variable. *Deploy the stack*.
 6. **First start**: `migrate` creates the schema. `routing-update` downloads the GTFS and OSM
    data (about 1 GB), then `routing` imports the graph (about 4 min; its health stays "starting"
    until then). Check that `tempo_api` is healthy and that the `/health` endpoint of
