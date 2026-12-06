@@ -610,8 +610,9 @@ Règles du modèle :
   (`service.close_periods` : en partie faite ou manquée selon son travail ; faite dès que son
   travail atteint sa durée).
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités,
-  disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
-  supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
+  séries ayant encore une occurrence à venir, conditions de trajet qui en partent ou y
+  arrivent, disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas
+  être supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
   garantissent en base, et leurs lignes passées partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
@@ -6002,6 +6003,18 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   `license = "MIT"` de `backend/pyproject.toml` diffère (`uv lock --check` sans changement).
   Suite complète d'`integ` à la fusion de la chaîne (Ruff, mypy, pytest sur PostgreSQL 16) :
   1095 réussis, 26 ignorés.
+
+### Lieux, étape 1 : usages complets d'un lieu (06/12/2026)
+
+- `place_uses` (`delete_place`) compte aussi le modèle d'une série non terminée qui vise le lieu
+  (`place_id` ou `depart_place_id`) et a encore une occurrence à venir, au-delà de l'horizon
+  matérialisé (`domain.ops.starts_from`, même règle RRULE que `recurrence_starts`), et toute
+  condition de trajet dont les critères en partent ou y arrivent (`from_place`, `to_place`),
+  quelle que soit sa période (réponse 6 de l'utilisateur). Sans cela, la suppression laissait
+  des identifiants orphelins dans ces JSON.
+- Une série terminée ou épuisée (COUNT ou UNTIL passés) ne protège pas son lieu ; ses
+  occurrences encore en cours restent couvertes par le contrôle des activités. Test :
+  `test_a_series_to_come_or_a_trip_condition_keeps_its_place`.
 
 ## 13. Décisions techniques conservées
 

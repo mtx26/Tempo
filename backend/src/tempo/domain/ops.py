@@ -255,6 +255,15 @@ def occurrences(series: RecurrenceSeriesRow, start: datetime, end: datetime) -> 
     ]
 
 
+def starts_from(series: RecurrenceSeriesRow, start: datetime) -> bool:
+    """Whether the series still has an occurrence starting at or after ``start``."""
+    tz = ZoneInfo(series.timezone)
+    rule = _recurrence_rule(series.rrule, series.dtstart.astimezone(tz))
+    start_utc = start.astimezone(UTC)
+    later = rule.xafter(start.astimezone(tz) - timedelta(days=1), inc=True)
+    return any(local.astimezone(UTC) >= start_utc for local in later)
+
+
 def validate_rrule(rule: str) -> str:
     text = rule.strip().upper().removeprefix("RRULE:")
     if not text or "\n" in text or "\r" in text:

@@ -15,6 +15,7 @@ from tempo.db.models import (
     ConditionRow,
     PlaceAliasRow,
     PlanItemRow,
+    RecurrenceSeriesRow,
 )
 from tempo.db.store import active_version
 from tempo.domain.ops import delete_activity
@@ -70,6 +71,63 @@ def test_place_in_use_is_never_deleted_silently(session: Session) -> None:
     assert "résidence" in err(session, "delete_place", place_id="home")
     place(session, "libre", "Libre", aliases=["x"])
     ok(session, "delete_place", place_id="libre")
+
+
+def test_a_series_to_come_or_a_trip_condition_keeps_its_place(session: Session) -> None:
+    """The template of a series with an occurrence still to come, even beyond the materialised
+    horizon, and a condition of the journeys from or to a place use it; an ended series or one
+    whose last occurrence is over does not (ARCHITECTURE.md §7)."""
+    seed(session)
+    names = ("piscine", "gare", "ancien", "vieux", "depart", "arrivee")
+    for shift, place_id in enumerate(names):
+        place(session, place_id, place_id.capitalize(), latitude=50.1 + shift / 10)
+    swim = {"title": "Natation", "kind": "personal", "duration_minutes": 60}
+    later = NOW + timedelta(days=365)  # no occurrence materialised yet
+    session.add_all(
+        [
+            RecurrenceSeriesRow(
+                rrule="FREQ=WEEKLY",
+                dtstart=later,
+                timezone=TZ.key,
+                template={**swim, "place_id": "piscine"},
+            ),
+            RecurrenceSeriesRow(
+                rrule="FREQ=WEEKLY",
+                dtstart=later,
+                timezone=TZ.key,
+                template={**swim, "depart_place_id": "gare"},
+            ),
+            RecurrenceSeriesRow(
+                rrule="FREQ=WEEKLY",
+                dtstart=later,
+                timezone=TZ.key,
+                template={**swim, "place_id": "ancien"},
+                ended_at=NOW,
+            ),
+            RecurrenceSeriesRow(
+                rrule="FREQ=WEEKLY;COUNT=2",
+                dtstart=NOW - timedelta(days=30),
+                timezone=TZ.key,
+                template={**swim, "place_id": "vieux"},
+            ),
+        ]
+    )
+    session.flush()
+    assert "Natation" in err(session, "delete_place", place_id="piscine")
+    assert "Natation" in err(session, "delete_place", place_id="gare")
+    ok(session, "delete_place", place_id="ancien")
+    ok(session, "delete_place", place_id="vieux")
+    for name in ("from_place", "to_place"):
+        place_id = "depart" if name == "from_place" else "arrivee"
+        ok(
+            session,
+            "set_condition",
+            wanted=True,
+            strict=False,
+            trips=True,
+            criteria={"line": "12", name: place_id},
+        )
+        assert "conditions de trajet" in err(session, "delete_place", place_id=place_id)
 
 
 def test_upsert_without_aliases_keeps_them(session: Session) -> None:

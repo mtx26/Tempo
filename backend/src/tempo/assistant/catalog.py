@@ -102,6 +102,7 @@ from tempo.domain.ops import (
     protected,
     record_work,
     remaining,
+    starts_from,
     update_series,
     upsert_from_source,
 )
@@ -2158,6 +2159,30 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
     )
     if titles:
         uses.append("activités : " + ", ".join(titles[:5]))
+    # Occurrences beyond the materialised horizon come from the template.
+    series = [
+        str(row.template.get("title", "Événement"))
+        for row in session.scalars(
+            select(RecurrenceSeriesRow).where(
+                RecurrenceSeriesRow.ended_at.is_(None),
+                or_(
+                    RecurrenceSeriesRow.template.contains({"place_id": place_id}),
+                    RecurrenceSeriesRow.template.contains({"depart_place_id": place_id}),
+                ),
+            )
+        )
+        if starts_from(row, now)
+    ]
+    if series:
+        uses.append("séries : " + ", ".join(series[:5]))
+    trips = select(ConditionRow.id).where(
+        or_(
+            ConditionRow.criteria.contains({"from_place": place_id}),
+            ConditionRow.criteria.contains({"to_place": place_id}),
+        )
+    )
+    if session.scalar(trips.limit(1)) is not None:
+        uses.append("conditions de trajet")
     planned = select(PlannedLocationRow.id).where(
         PlannedLocationRow.place_id == place_id, PlannedLocationRow.end_at > now
     )
