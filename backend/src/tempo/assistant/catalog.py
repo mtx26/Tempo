@@ -138,7 +138,7 @@ from tempo.transport.location import (
     planned_place,
 )
 from tempo.transport.motis import MAX_SEARCH_WINDOW
-from tempo.transport.places import Coordinates, Place
+from tempo.transport.places import Coordinates, Place, normalise
 from tempo.transport.routing import (
     Journey,
     RoutingProvider,
@@ -2002,9 +2002,9 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
 
 
 def _replace_aliases(ctx: OpContext, place_id: str, aliases: list[str]) -> list[str]:
-    """The place's aliases become ``aliases``, as stored (spaces collapsed, case folded)."""
+    """The place's aliases become ``aliases``, as stored (``normalise``)."""
     ctx.session.execute(delete(PlaceAliasRow).where(PlaceAliasRow.place_id == place_id))
-    stored = sorted({" ".join(a.split()).casefold() for a in aliases if a.strip()})
+    stored = sorted({normalise(a) for a in aliases if a.strip()})
     for alias in stored:
         existing = ctx.session.get(PlaceAliasRow, alias)
         if existing is not None and existing.place_id != place_id:

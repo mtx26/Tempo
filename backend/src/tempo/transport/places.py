@@ -44,7 +44,9 @@ ROOMS = re.compile(r"[,;\n]")
 """Separators of a list of rooms in one location text."""
 
 
-def _normalise(text: str) -> str:
+def normalise(text: str) -> str:
+    """A location text as names and aliases are matched and stored: spaces collapsed, case
+    folded."""
     return " ".join(text.split()).casefold()
 
 
@@ -65,9 +67,9 @@ class PlaceDirectory:
             raise ValueError(f"aliases point to unknown places: {missing}")
         self._by_alias = {}
         for place in self.places:
-            self._by_alias.setdefault(_normalise(place.name), []).append(place)
+            self._by_alias.setdefault(normalise(place.name), []).append(place)
         for alias, place_id in self.aliases.items():
-            self._by_alias[_normalise(alias)] = [self._by_id[place_id]]
+            self._by_alias[normalise(alias)] = [self._by_id[place_id]]
 
     def get(self, place_id: str | None) -> Place | None:
         return None if place_id is None else self._by_id.get(place_id)
@@ -84,9 +86,9 @@ class PlaceDirectory:
     def matches(self, text: str | None) -> tuple[Place, ...]:
         if not text:
             return ()
-        if (exact := self._by_alias.get(_normalise(text))) is not None:
+        if (exact := self._by_alias.get(normalise(text))) is not None:
             return tuple(exact)
-        rooms = [self._by_alias.get(_normalise(r), []) for r in ROOMS.split(text) if r.strip()]
+        rooms = [self._by_alias.get(normalise(r), []) for r in ROOMS.split(text) if r.strip()]
         if len(rooms) < 2 or not all(len(places) == 1 for places in rooms):
             return ()  # a single unknown text, or an unknown room: asked, never guessed
         return tuple(dict.fromkeys(places[0] for places in rooms))
