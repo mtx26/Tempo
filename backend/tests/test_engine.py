@@ -1302,6 +1302,23 @@ def test_planned_locations_at_once_are_asked() -> None:
     assert outcome.status is OutcomeStatus.PARTIAL
 
 
+def test_planned_locations_at_once_do_not_hide_a_later_change_day() -> None:
+    """The friend's and the club at once on Thursday, then Friday a change day of the residence
+    without class nor stated time: both are asked. Before, asking about the overlap shortened
+    the period asked about to its end, and the change day was no longer asked."""
+    stays = [
+        DeclaredStay(FRIEND, at(10, 10), at(10, 18), ref="s1"),
+        DeclaredStay(CLUB, at(10, 12), at(10, 14), ref="s2"),
+    ]
+    outcome = plan(
+        data(stays=stays, now=at(9, 6), horizon_end=at(12, 23, 59)),
+        FakeRouting(),
+    )
+    check(outcome)
+    assert any("se chevauchent" in q for q in outcome.questions), outcome.questions
+    assert any("11/12 est un jour de changement" in q for q in outcome.questions), outcome.questions
+
+
 def test_the_day_after_a_change_day_without_time_starts_at_the_new_residence() -> None:
     """Friday is a change day without class nor stated time (asked), with a meeting at home
     that morning. On Saturday, at the father's (a planned location there, in his week), a class

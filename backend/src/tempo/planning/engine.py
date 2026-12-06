@@ -807,10 +807,10 @@ def _unknown_bases(data: PlanningInput, out: Outings, last: datetime) -> None:
     instants = [data.now, *_changes(data), _until(data)]
     unknown = [Interval(a, b) for a, b in itertools.pairwise(instants) if _base(data, a) is None]
     out.unknown_base += out.uncertain + unknown
-    until = max(data.horizon_end, last, key=utc)
+    bound = max(data.horizon_end, last, key=utc)
 
     def asked(start: datetime, end: datetime) -> bool:
-        return utc(start) < min(utc(end), utc(until)) and any(
+        return utc(start) < min(utc(end), utc(bound)) and any(
             utc(u.start) < utc(end) and utc(start) < utc(u.end) for u in unknown
         )
 
