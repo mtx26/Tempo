@@ -188,29 +188,19 @@ class PhonePositionRow(Base):
 
 
 class PlaceRow(Base):
-    """Named place with coordinates (home, campus, club...), managed in conversation.
-
-    ``access_place_id`` +
-    ``access_minutes``: public transport is reached at another place after a fixed, user-given
-    duration (e.g. driven to a bus stop); both or neither, never guessed."""
+    """Named place with coordinates (home, campus, club...), managed in conversation; its
+    transport access points are rows of ``place_access``."""
 
     __tablename__ = "place"
     __table_args__ = (
         CheckConstraint("latitude BETWEEN -90 AND 90", name="latitude_range"),
         CheckConstraint("longitude BETWEEN -180 AND 180", name="longitude_range"),
-        CheckConstraint(
-            "(access_place_id IS NULL) = (access_minutes IS NULL)", name="access_complete"
-        ),
-        CheckConstraint("access_minutes > 0", name="access_minutes_positive"),
-        CheckConstraint("access_place_id IS NULL OR access_place_id <> id", name="access_other"),
     )
     id: Mapped[str] = mapped_column(String(50), primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     latitude: Mapped[float]
     longitude: Mapped[float]
     motis_stop_id: Mapped[str | None] = mapped_column(String(300))
-    access_place_id: Mapped[str | None] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
-    access_minutes: Mapped[int | None]
 
     @property
     def coordinates(self) -> Coordinates:
@@ -240,23 +230,33 @@ class PlannedLocationRow(Base):
     end_at: Mapped[datetime]
 
 
-class TemporaryAccessRow(Base):
-    """Transport access point of a place for a period (``set_temporary_access``), used instead
-    of the place's default access, which stays unchanged. A new period of a place is cut out of
-    its existing ones. Neither place can be deleted while the row exists."""
+class PlaceAccessRow(Base):
+    """Transport access point of a place: public transport is reached at another known place
+    after a fixed duration the user gave (e.g. driven to a bus stop), never guessed. Without
+    dates it is the place's permanent access point (at most one, ``upsert_place``); with dates
+    (``set_temporary_access``) it is used instead during that period, the permanent one staying
+    unchanged, and a new period of a place is cut out of its existing ones. Neither place can
+    be deleted while the row exists."""
 
-    __tablename__ = "temporary_access"
+    __tablename__ = "place_access"
     __table_args__ = (
-        CheckConstraint("end_at > start_at", name="positive_duration"),
         CheckConstraint("access_minutes > 0", name="access_minutes_positive"),
         CheckConstraint("access_place_id <> place_id", name="access_other"),
+        CheckConstraint("(start_at IS NULL) = (end_at IS NULL)", name="period_complete"),
+        CheckConstraint("end_at > start_at", name="positive_duration"),
+        Index(
+            "ix_place_access_permanent",
+            "place_id",
+            unique=True,
+            postgresql_where="start_at IS NULL",
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
     access_place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
     access_minutes: Mapped[int]
-    start_at: Mapped[datetime]
-    end_at: Mapped[datetime]
+    start_at: Mapped[datetime | None]
+    end_at: Mapped[datetime | None]
 
 
 class TravelProfileRow(Base):

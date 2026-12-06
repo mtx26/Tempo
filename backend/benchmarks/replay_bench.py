@@ -57,10 +57,10 @@ from tempo.db.models import (
     ActivityRow,
     ConditionRow,
     PhonePositionRow,
+    PlaceAccessRow,
     PlaceRow,
     PlanItemRow,
     PlannedLocationRow,
-    TemporaryAccessRow,
 )
 from tempo.db.store import access_routing, place_directory, set_setting
 from tempo.domain.models import FixedEvent, Range
@@ -526,7 +526,7 @@ def temporary_access(session: Session, now: datetime) -> str:
     """Stated after the profiles were built: the ULB reached through the Bois de la Cambre
     (8 min) during the second week; its pairs of those days have no profile."""
     session.add(
-        TemporaryAccessRow(
+        PlaceAccessRow(
             place_id="ulb",
             access_place_id="cambre",
             access_minutes=8,
@@ -688,15 +688,9 @@ def compromised(session: Session) -> set[Key]:
 
 
 def access_points(session: Session) -> dict[str, str]:
-    found = {
-        row.access_place_id: row.id
-        for row in session.scalars(select(PlaceRow).where(PlaceRow.access_place_id.is_not(None)))
-        if row.access_place_id
-    }
-    found |= {
-        row.access_place_id: row.place_id for row in session.scalars(select(TemporaryAccessRow))
-    }
-    return found
+    """Each access point and the place it serves, a dated one over the permanent one."""
+    rows = select(PlaceAccessRow).order_by(PlaceAccessRow.start_at.is_not(None))
+    return {row.access_place_id: row.place_id for row in session.scalars(rows)}
 
 
 def needed(session: Session, routing: ReplayRouting, now: datetime) -> dict[Key, Wanted]:

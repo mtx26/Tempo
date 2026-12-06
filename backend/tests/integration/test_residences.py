@@ -66,6 +66,26 @@ def test_access_point_needs_a_known_place_and_a_stated_duration(session: Session
     assert op(session, "delete_place", {"place_id": "stop_b"})["ok"]
 
 
+def test_an_access_duration_alone_changes_the_access_point_and_goes_with_its_place(
+    session: Session,
+) -> None:
+    """A duration alone updates the place's access point (refused without one); a deleted place
+    takes its own access point along, which then no longer protects the access place."""
+    seed(session)
+    place(session, "stop_b", 50.32, 4.18)
+    place(session, "house_b", 50.30, 4.20)
+    alone = op(session, "upsert_place", {"place_id": "house_b", "access_minutes": 7})
+    assert not alone["ok"] and "durée d'accès donnée sans point d'accès" in alone["error"]
+    place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
+    assert op(session, "upsert_place", {"place_id": "house_b", "access_minutes": 7})["ok"]
+    listed = {p["id"]: p for p in op(session, "list_places")["result"]["places"]}
+    assert [(listed[p]["access_place_id"], listed[p]["access_minutes"]) for p in listed] == [
+        ("stop_b", 7) if p == "house_b" else (None, None) for p in listed
+    ]
+    assert op(session, "delete_place", {"place_id": "house_b"})["ok"]
+    assert op(session, "delete_place", {"place_id": "stop_b"})["ok"]
+
+
 def test_access_routing_reads_places_and_the_journey_limit(session: Session) -> None:
     seed(session)
     place(session, "stop_b", 50.32, 4.18)

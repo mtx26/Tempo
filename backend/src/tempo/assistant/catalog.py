@@ -50,6 +50,7 @@ from tempo.db.models import (
     ClassAttendanceRow,
     ConditionRow,
     NotificationRow,
+    PlaceAccessRow,
     PlaceAliasRow,
     PlaceRow,
     PlanItemRow,
@@ -59,7 +60,6 @@ from tempo.db.models import (
     ReminderRow,
     ScheduleVersion,
     SyncRun,
-    TemporaryAccessRow,
     WorkLogRow,
     column_length,
 )
@@ -462,6 +462,11 @@ def list_places(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     aliases: dict[str, list[str]] = {}
     for alias in ctx.session.scalars(select(PlaceAliasRow)):
         aliases.setdefault(alias.place_id, []).append(alias.alias)
+    permanent = select(PlaceAccessRow).where(PlaceAccessRow.start_at.is_(None))
+    accesses = {
+        a.place_id: {"access_place_id": a.access_place_id, "access_minutes": a.access_minutes}
+        for a in ctx.session.scalars(permanent)
+    }
     return {
         "places": [
             {
@@ -470,8 +475,7 @@ def list_places(ctx: OpContext, _: NoInput) -> dict[str, Any]:
                 "latitude": p.latitude,
                 "longitude": p.longitude,
                 "aliases": sorted(aliases.get(p.id, [])),
-                "access_place_id": p.access_place_id,
-                "access_minutes": p.access_minutes,
+                **accesses.get(p.id, {"access_place_id": None, "access_minutes": None}),
             }
             for p in ctx.session.scalars(select(PlaceRow).order_by(PlaceRow.id))
         ]
@@ -1973,15 +1977,24 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
         row.motis_stop_id = None
     row.name = body.name or row.name
     row.latitude, row.longitude = latitude, longitude
-    if body.access_place_id is not None:  # "" removes it (then without minutes)
-        row.access_place_id = _place(ctx, body.access_place_id) if body.access_place_id else None
-        row.access_minutes = body.access_minutes
-    elif body.access_minutes is not None:
-        if row.access_place_id is None:
-            raise OpError("durée d'accès donnée sans point d'accès")
-        row.access_minutes = body.access_minutes
     ctx.session.add(row)
     ctx.session.flush()
+    access = ctx.session.scalar(
+        select(PlaceAccessRow).where(
+            PlaceAccessRow.place_id == row.id, PlaceAccessRow.start_at.is_(None)
+        )
+    )
+    if body.access_place_id and body.access_minutes is not None:
+        access = access or PlaceAccessRow(place_id=row.id)
+        access.access_place_id = _place(ctx, body.access_place_id)
+        access.access_minutes = body.access_minutes
+        ctx.session.add(access)
+    elif body.access_place_id == "" and access is not None:  # "" removes it (without minutes)
+        ctx.session.delete(access)
+    elif body.access_minutes is not None:
+        if access is None:
+            raise OpError("durée d'accès donnée sans point d'accès")
+        access.access_minutes = body.access_minutes
     saved: dict[str, Any] = {"place_id": body.place_id, "name": row.name}
     if body.aliases is not None:
         saved["aliases"] = _replace_aliases(ctx, body.place_id, body.aliases)
@@ -2125,18 +2138,16 @@ def delete_place(ctx: OpContext, body: PlaceIdIn) -> dict[str, Any]:
     uses = place_uses(ctx.session, body.place_id, ctx.now, ctx.tz)
     if uses:
         raise OpError("lieu encore utilisé (" + " ; ".join(uses) + ") : modifiez-les d'abord")
-    # What remains is past dated data, never a use: it goes with its place.
+    # What remains (past dated data, its own access point) is never a use: it goes with it.
     ctx.session.execute(delete(PlannedLocationRow).where(PlannedLocationRow.place_id == row.id))
-    ctx.session.execute(delete(TemporaryAccessRow).where(_access_of(row.id)))
+    ctx.session.execute(delete(PlaceAccessRow).where(_access_of(row.id)))
     ctx.session.delete(row)
     return {"deleted": body.place_id}
 
 
 def _access_of(place_id: str) -> ColumnElement[bool]:
-    """Temporary access points leaving from or reached at ``place_id``."""
-    return or_(
-        TemporaryAccessRow.place_id == place_id, TemporaryAccessRow.access_place_id == place_id
-    )
+    """Access points (permanent or dated) leaving from or reached at ``place_id``."""
+    return or_(PlaceAccessRow.place_id == place_id, PlaceAccessRow.access_place_id == place_id)
 
 
 def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> list[str]:
@@ -2145,8 +2156,12 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
     if place_id in (get_setting(session, ALTERNATION_SETTING) or {}).get("residences", []):
         uses.append("résidence de l'alternance")
     uses += [
-        f"point d'accès de {row.name}"
-        for row in session.scalars(select(PlaceRow).where(PlaceRow.access_place_id == place_id))
+        f"point d'accès de {name}"
+        for name in session.scalars(
+            select(PlaceRow.name)
+            .join(PlaceAccessRow, PlaceAccessRow.place_id == PlaceRow.id)
+            .where(PlaceAccessRow.access_place_id == place_id, PlaceAccessRow.start_at.is_(None))
+        )
     ]
     titles = list(
         session.scalars(
@@ -2188,8 +2203,8 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
     )
     if session.scalar(planned.limit(1)) is not None:
         uses.append("lieux prévus")
-    access = select(TemporaryAccessRow.id).where(
-        _access_of(place_id), TemporaryAccessRow.end_at > now
+    access = select(PlaceAccessRow.id).where(  # dated ones: a permanent one has no end
+        _access_of(place_id), PlaceAccessRow.end_at > now
     )
     if session.scalar(access.limit(1)) is not None:
         uses.append("accès temporaires")
@@ -2535,7 +2550,7 @@ def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, An
     return {"planned_locations": _planned_locations(ctx)}
 
 
-def _cut_period[Row: (PlannedLocationRow, TemporaryAccessRow)](
+def _cut_period[Row: (PlannedLocationRow, PlaceAccessRow)](
     ctx: OpContext,
     model: type[Row],
     start: datetime,
@@ -2544,11 +2559,14 @@ def _cut_period[Row: (PlannedLocationRow, TemporaryAccessRow)](
 ) -> None:
     """Dated temporary instructions (``where``) with ``[start, end)`` cut out: the parts of an
     overlapping one outside that period are kept (past ones are dropped). Shared by planned
-    locations and temporary access points."""
+    locations and temporary access points (a permanent access point, without dates, is never
+    selected)."""
     ctx.session.execute(delete(model).where(*where, model.end_at <= ctx.now))
     overlapping = select(model).where(*where, model.start_at < end, model.end_at > start)
     for row in ctx.session.scalars(overlapping):
-        before, after = utc(row.start_at) < utc(start), utc(end) < utc(row.end_at)
+        row_start, row_end = row.start_at, row.end_at
+        assert row_start is not None and row_end is not None  # noqa: S101 - compared above
+        before, after = utc(row_start) < utc(start), utc(end) < utc(row_end)
         if before and after:  # the part after the period becomes a row of its own
             kept = {c.key: getattr(row, c.key) for c in inspect(model).column_attrs}
             ctx.session.add(model(**{**kept, "id": uuid.uuid4(), "start_at": end}))
@@ -2603,16 +2621,19 @@ class TemporaryAccessIn(Strict):
 
 def _access_periods(ctx: OpContext) -> list[dict[str, Any]]:
     """Temporary access points as stated, local start and end, by start then place."""
-    return [
-        {
-            "place_id": a.place_id,
-            "access_place_id": a.access_place_id,
-            "access_minutes": a.access_minutes,
-            "start": a.start_at.astimezone(ctx.tz).isoformat(),
-            "end": a.end_at.astimezone(ctx.tz).isoformat(),
-        }
-        for a in temporary_accesses(ctx.session)
-    ]
+    periods: list[dict[str, Any]] = []
+    for a in temporary_accesses(ctx.session):
+        assert a.start_at is not None and a.end_at is not None  # noqa: S101 - dated ones
+        periods.append(
+            {
+                "place_id": a.place_id,
+                "access_place_id": a.access_place_id,
+                "access_minutes": a.access_minutes,
+                "start": a.start_at.astimezone(ctx.tz).isoformat(),
+                "end": a.end_at.astimezone(ctx.tz).isoformat(),
+            }
+        )
+    return periods
 
 
 @operation(
@@ -2638,9 +2659,9 @@ def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, A
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
     if end <= start:
         raise OpError("période invalide")
-    _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == body.place_id)
+    _cut_period(ctx, PlaceAccessRow, start, end, PlaceAccessRow.place_id == body.place_id)
     ctx.session.add(
-        TemporaryAccessRow(
+        PlaceAccessRow(
             place_id=body.place_id,
             access_place_id=body.access_place_id,
             access_minutes=body.access_minutes,
@@ -2668,7 +2689,7 @@ class ClearTemporaryAccessIn(Strict):
 def clear_temporary_access(ctx: OpContext, body: ClearTemporaryAccessIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
     place = _place(ctx, body.place_id)
-    _cut_period(ctx, TemporaryAccessRow, start, end, TemporaryAccessRow.place_id == place)
+    _cut_period(ctx, PlaceAccessRow, start, end, PlaceAccessRow.place_id == place)
     return {"temporary_access": _access_periods(ctx)}
 
 

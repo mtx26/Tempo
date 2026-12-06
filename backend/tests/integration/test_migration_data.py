@@ -1114,6 +1114,35 @@ def umons_buildings_added(engine: Engine, loaded: Snapshot) -> None:
     }
 
 
+def access_points_merged(engine: Engine, loaded: Snapshot) -> None:
+    """0034: every access point is a row of ``place_access``, the permanent ones of the loaded
+    places without dates, the temporary ones (0013) with theirs; ``place`` has no access column
+    left and ``temporary_access`` is gone."""
+    migrated = snapshot(engine)
+    assert "temporary_access" not in migrated
+    assert not {"access_place_id", "access_minutes"} & migrated["place"][0].keys()
+    permanent = [
+        (p["id"], p["access_place_id"], p["access_minutes"], None, None)
+        for p in loaded["place"]
+        if p["access_place_id"] is not None
+    ]
+    dated = [
+        (
+            a["place_id"],
+            a["access_place_id"],
+            a["access_minutes"],
+            parsed(a["start"]),
+            parsed(a["end"]),
+        )
+        for a in setting(loaded, "access_overrides")["value"]
+    ]
+    assert permanent and dated
+    assert Counter(
+        (r["place_id"], r["access_place_id"], r["access_minutes"], r["start_at"], r["end_at"])
+        for r in migrated["place_access"]
+    ) == Counter(permanent + dated)
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1136,6 +1165,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0031": mail_import_retired,
     "0032": access_minutes_unbounded,
     "0033": umons_buildings_added,
+    "0034": access_points_merged,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 

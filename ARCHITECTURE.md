@@ -500,7 +500,7 @@ seule synchronisation iCal, de source `ical`),
 `work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
 flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
 différences de chaque calcul), `place`, `place_alias`, `planned_location` (lieux prévus),
-`temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
+`place_access` (points d'accès aux transports, permanents ou temporaires), `class_attendance` (présence déclarée à une
 occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
 `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
 `sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
@@ -612,8 +612,9 @@ Règles du modèle :
 - Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités,
   séries ayant encore une occurrence à venir, conditions de trajet qui en partent ou y
   arrivent, disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas
-  être supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
-  garantissent en base, et leurs lignes passées partent avec le lieu ; ses alias sont conservés quand une
+  être supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `place_access` le
+  garantissent en base, et leurs lignes passées, comme son propre point d'accès permanent,
+  partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
   changement d'heure), matérialisée sur 60 jours glissants, sans nombre maximal
@@ -930,12 +931,14 @@ Résidences multiples (générique, rien de personnel dans le code) :
   ne retire que la période qu'elle recouvre, en découpant les lignes existantes, et retire les
   lieux prévus déjà passés. Une seule résidence = alternance d'un lieu (jamais de question).
 - **Point d'accès aux transports** par lieu, un seul par défaut et persistant
-  (`access_place_id` + `access_minutes`, les deux ou aucun, contrainte en base ; durée donnée
-  par l'utilisateur, jamais devinée). Un point d'accès différent pour **un seul** trajet se
+  (`upsert_place` : `access_place_id` + `access_minutes`, les deux ou aucun ; durée donnée
+  par l'utilisateur, jamais devinée). Une seule table `place_access` porte l'accès permanent
+  (ligne sans dates, au plus une par lieu, index unique partiel) et les accès temporaires
+  (lignes datées). Un point d'accès différent pour **un seul** trajet se
   donne en conversation (`search_journey` : `access_place_id`, `access_minutes`,
   `access_side`) et n'est jamais enregistré ; pour une **période** (« cette semaine on me
-  dépose à la gare »), `set_temporary_access` / `clear_temporary_access` (table
-  `temporary_access` ; une nouvelle période ne découpe que celles du même lieu et retire ses
+  dépose à la gare »), `set_temporary_access` / `clear_temporary_access` (lignes datées de
+  `place_access` ; une nouvelle période ne découpe que celles du même lieu et retire ses
   périodes passées) s'appliquent aussi aux trajets planifiés et aux départs de cette période,
   prioritaires sur l'accès par défaut qui reste inchangé. Un seul adaptateur de routage
   (`transport/access.py`, `db.store.access_routing`) interroge MOTIS depuis/vers le point
@@ -6015,6 +6018,25 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
 - Une série terminée ou épuisée (COUNT ou UNTIL passés) ne protège pas son lieu ; ses
   occurrences encore en cours restent couvertes par le contrôle des activités. Test :
   `test_a_series_to_come_or_a_trip_condition_keeps_its_place`.
+
+### Lieux, étape 2a : une seule table `place_access` (06/12/2026)
+
+- Refactorisation sans changement de comportement observable. La migration 0034 retire les
+  colonnes `place.access_place_id` et `place.access_minutes` et remplace `temporary_access`
+  par `place_access` : une ligne sans dates est l'accès permanent du lieu (au plus une, index
+  unique partiel `ix_place_access_permanent`), une ligne datée un accès temporaire (les deux
+  dates ou aucune, contrainte en base). La montée conserve les identifiants des accès
+  temporaires ; la descente rétablit colonnes et table sans perte.
+- Réponses inchangées : `list_places`, `upsert_place`, `delete_place`, `place_uses`,
+  `set_temporary_access`, `clear_temporary_access`, clés `temporary_access` de `get_context`
+  et `get_rules`. Une durée seule modifie l'accès existant, sinon elle est refusée comme
+  avant. Tests : caractérisation existante, nouveau
+  `test_an_access_duration_alone_changes_the_access_point_and_goes_with_its_place`, contrôle
+  de migration `access_points_merged` et aller-retour complet.
+- `db.store.access_routing` lit les deux sortes en une requête, dans un ordre désormais
+  défini : accès datés par début puis lieu, puis accès permanents par lieu. Le choix d'un
+  accès reste celui de `transport.access` (accès daté prioritaire pendant sa période).
+  `benchmarks/replay_bench.py` lit la nouvelle table.
 
 ## 13. Décisions techniques conservées
 

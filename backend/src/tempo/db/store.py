@@ -37,6 +37,7 @@ from tempo.db.models import (
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
+    PlaceAccessRow,
     PlaceAliasRow,
     PlaceRow,
     PlannedLocationRow,
@@ -44,7 +45,6 @@ from tempo.db.models import (
     ReplanStateRow,
     ScheduleVersion,
     SettingRow,
-    TemporaryAccessRow,
     column_length,
 )
 from tempo.domain.models import Range
@@ -486,13 +486,13 @@ def reference_residence(session: Session, directory: PlaceDirectory | None = Non
     return directory.get(first) if first else None
 
 
-def temporary_accesses(session: Session) -> list[TemporaryAccessRow]:
+def temporary_accesses(session: Session) -> list[PlaceAccessRow]:
     """Access points stated for a period (``set_temporary_access``), by start then place."""
     return list(
         session.scalars(
-            select(TemporaryAccessRow).order_by(
-                TemporaryAccessRow.start_at, TemporaryAccessRow.place_id
-            )
+            select(PlaceAccessRow)
+            .where(PlaceAccessRow.start_at.is_not(None))
+            .order_by(PlaceAccessRow.start_at, PlaceAccessRow.place_id)
         )
     )
 
@@ -500,24 +500,20 @@ def temporary_accesses(session: Session) -> list[TemporaryAccessRow]:
 def access_routing(
     session: Session, routing: RoutingProvider, temporary: list[Access] | None = None
 ) -> AccessRouting:
-    """The routing provider with the user's default transport access points and journey limit.
-    ``temporary`` accesses (stated for one journey only, never saved) take precedence."""
-    directory = place_directory(session)
-    accesses = list(temporary or [])
-    places = {place.id: place for place in directory.places}  # both kept while in use
-    accesses += [
+    """The routing provider with the user's transport access points (permanent and dated) and
+    journey limit. ``temporary`` accesses (stated for one journey only, never saved) take
+    precedence."""
+    places = {place.id: place for place in place_directory(session).places}  # kept while in use
+    stored = select(PlaceAccessRow).order_by(PlaceAccessRow.start_at, PlaceAccessRow.place_id)
+    accesses = list(temporary or []) + [  # the dated ones by start, then the permanent ones
         Access(
-            places[item.place_id],
-            places[item.access_place_id],
-            timedelta(minutes=item.access_minutes),
-            item.start_at,
-            item.end_at,
+            places[row.place_id],
+            places[row.access_place_id],
+            timedelta(minutes=row.access_minutes),
+            row.start_at,
+            row.end_at,
         )
-        for item in temporary_accesses(session)
+        for row in session.scalars(stored)
     ]
-    for row in session.scalars(select(PlaceRow).where(PlaceRow.access_place_id.is_not(None))):
-        place, point = directory.get(row.id), directory.get(row.access_place_id)
-        if place is not None and point is not None and row.access_minutes:
-            accesses.append(Access(place, point, timedelta(minutes=row.access_minutes)))
     limit = timedelta(minutes=int(get_setting(session, "max_journey_minutes")))
     return AccessRouting(routing, accesses, max_journey=limit)

@@ -18,10 +18,10 @@ from tempo.const import PREFERRED_WEIGHT, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     JobRunRow,
+    PlaceAccessRow,
     PlaceAliasRow,
     PlaceRow,
     PlannedLocationRow,
-    TemporaryAccessRow,
     TravelProfileRow,
 )
 from tempo.db.store import access_routing, job_statuses, set_setting
@@ -247,10 +247,8 @@ def test_reading_applies_strict_and_soft_trip_conditions(
             id="MOTIS stop of a place",
         ),
         pytest.param(
-            lambda s: s.execute(
-                update(PlaceRow)
-                .where(PlaceRow.id == "home")
-                .values(access_place_id="stop", access_minutes=10)
+            lambda s: s.add(
+                PlaceAccessRow(place_id="home", access_place_id="stop", access_minutes=10)
             ),
             using("home"),
             1,
@@ -258,7 +256,7 @@ def test_reading_applies_strict_and_soft_trip_conditions(
         ),
         pytest.param(
             lambda s: s.add(
-                TemporaryAccessRow(
+                PlaceAccessRow(
                     place_id="campus",
                     access_place_id="stop",
                     access_minutes=5,
