@@ -3216,7 +3216,7 @@ def _temporary_access(
         raise OpError("durée pour rejoindre ce point d'accès non précisée")
     side = origin if body.access_side == "origin" else destination
     here = Place(f"journey_{body.access_side}", side.name, side.coordinates)
-    return [Access(here, point, timedelta(minutes=body.access_minutes))]
+    return [Access(here, point, timedelta(minutes=body.access_minutes), one_off=True)]
 
 
 @dataclass(frozen=True, slots=True)

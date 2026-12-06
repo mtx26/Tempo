@@ -246,6 +246,39 @@ def test_one_off_access_point_for_a_single_journey_is_never_saved(session: Sessi
     assert not no_duration["ok"] and "non précisée" in no_duration["error"]
 
 
+def test_one_off_access_point_wins_over_a_dated_access(session: Session) -> None:
+    """The access stated for one search wins over every saved one, dated included."""
+    from tempo.transport.places import Coordinates
+
+    seed(session)
+    place(session, "station", 50.60, 4.55)
+    place(session, "other_stop", 50.66, 4.60)
+    dated = op(
+        session,
+        "set_temporary_access",
+        {
+            "place_id": "home",
+            "access_place_id": "station",
+            "access_minutes": 15,
+            "start": "2026-12-08T00:00",
+            "end": "2026-12-09T00:00",
+        },
+    )
+    assert dated["ok"], dated
+    routing = Recording()
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=routing)
+    journey = {
+        "origin": "place:home",
+        "destination": "place:campus",
+        "arrive_before": "2026-12-08T09:00",
+        "access_place_id": "other_stop",
+        "access_minutes": 5,
+    }
+    result = run_operation(ctx, "search_journey", journey)
+    assert result["ok"], result
+    assert routing.origins and set(routing.origins) == {Coordinates(50.66, 4.60)}
+
+
 def test_overlapping_exceptions_keep_their_unaffected_parts(session: Session) -> None:
     seed(session)
     place(session, "house_b", 50.30, 4.20)

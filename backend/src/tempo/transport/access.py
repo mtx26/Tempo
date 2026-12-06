@@ -35,6 +35,8 @@ class Access:
     end: datetime | None = None
     """Temporary access (stated for a period): applies to journeys at ``[start, end)`` and
     wins over the default access of the same place; both None = the persistent default."""
+    one_off: bool = False
+    """Stated for a single search, never saved: wins over every saved access, dated included."""
 
     def applies(self, at: datetime) -> bool:
         return self.start is None or utc(self.start) <= utc(at) < utc(self.end or self.start)
@@ -61,7 +63,7 @@ class AccessRouting:
                 for a in self.accesses
                 if a.place.coordinates.distance_m(point) <= ACCESS_SNAP_RADIUS_M
             ),
-            key=lambda a: (a.start is None, a.place.coordinates.distance_m(point)),
+            key=lambda a: (not a.one_off, a.start is None, a.place.coordinates.distance_m(point)),
         )
         bounds = {
             utc(bound)
