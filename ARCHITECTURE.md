@@ -384,7 +384,7 @@ Contrat (implémenté) :
 
 | Domaine | Opérations |
 |---|---|
-| Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_position`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
+| Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés et point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
@@ -781,7 +781,7 @@ flowchart TD
 **Un seul modèle de présence** (`transport/location.py`, `planning/engine.route_outings`),
 partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - position réelle seulement si fraîche et précise (`assess_position`, aussi pour
-  `get_position`, qui donne l'âge et la fiabilité sans les coordonnées), pour les trajets
+  le champ `gps` de `get_location`, qui donne l'âge et la fiabilité sans les coordonnées), pour les trajets
   immédiats ; elle ne modifie jamais la présence prévue ;
 - présence prévue : une chaîne chronologique relie les engagements situés. Au sein d'une
   journée, les trajets s'enchaînent directement ; un lieu prévu qui commence entre deux
@@ -6058,6 +6058,9 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   non plus ; un alias d'un autre lieu reste refusé avec le nom de son lieu. Le résultat, et donc
   l'aperçu, liste les alias du lieu après le changement. `list_places.aliases` (contrat
   Home Assistant) est inchangé. Test : `test_aliases_are_added_and_removed_without_restating_the_others`.
+- L'opération `get_position` est retirée : `get_location` donnait déjà la même réponse sous
+  `gps` près de l'instant présent (même fonction, sans les coordonnées), et sa description le
+  dit désormais à Lia. `scripts/ha_e2e.py` lit la position par `get_location`.
 
 ## 13. Décisions techniques conservées
 

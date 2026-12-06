@@ -635,7 +635,7 @@ def test_planned_location_does_not_touch_gps(session: Session) -> None:
         start="2026-12-08T00:00",
         end="2026-12-09T00:00",
     )
-    assert ok(session, "get_position")["available"] is False
+    assert ok(session, "get_location")["gps"]["available"] is False
     assert ok(session, "get_rules")["planned_locations"][0]["place_id"] == "club"
 
 
@@ -1480,11 +1480,10 @@ def test_gps_origin_is_used_without_exposing_coordinates(session: Session) -> No
         )
     )
     session.flush()
-    position = ok(session, "get_position")
-    assert position["reliable_now"] is True
-    assert "latitude" not in position and "longitude" not in position
     where = ok(session, "get_location")
     assert (where["source"], where["position"]) == ("gps", "real")
+    assert where["gps"]["reliable_now"] is True
+    assert "latitude" not in where["gps"] and "longitude" not in where["gps"]
     found = ok(session, "search_journey", origin="gps", destination="place:campus")
     assert (found["status"], found["from"]) == ("ok", "position actuelle")
     # One freshness (10 min) for the position and for « now » (formerly 15 min for « now »).

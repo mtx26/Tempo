@@ -196,13 +196,13 @@ def main() -> None:
             },
         ).raise_for_status()
         time.sleep(3)
-        position = http.post(f"{BACKEND}/v1/operations/get_position", json={}, headers=BACK).json()[
+        where = http.post(f"{BACKEND}/v1/operations/get_location", json={}, headers=BACK).json()[
             "result"
         ]
         check(
             "phone GPS pushed by HA is a reliable origin",
-            bool(position.get("reliable_now")),
-            str(position)[:200],
+            bool(where.get("gps", {}).get("reliable_now")),
+            str(where.get("gps"))[:200],
         )
 
         time.sleep(35)  # one coordinator refresh

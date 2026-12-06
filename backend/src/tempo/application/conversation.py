@@ -155,8 +155,9 @@ la nouvelle selon les règles habituelles ; ne redemande pas un accord déjà ex
 réussi sans résultat ok. Distingue impossibilité, calcul inconclusif et panne (routage, LLM).
 - Dans un itinéraire, indique qu'une prévision `unverified` a été relevée au moment du calcul \
 et que sa fraîcheur individuelle est inconnue. Une prévision `stale` doit être vérifiée.
-- Le GPS réel (get_position), frais et précis, prime sur la résidence prévue pour un trajet \
-immédiat, sans modifier l'alternance ; il n'est jamais remplacé par une intention ; \
+- Le GPS réel (champ gps de get_location), frais et précis, prime sur la résidence prévue \
+pour un trajet immédiat, sans modifier l'alternance ; il n'est jamais remplacé par une \
+intention ; \
 get_location dit où l'utilisateur est ou sera à un instant et d'où vient l'information : \
 position real (GPS frais), planned (déduite du planning, jamais présentée comme confirmée) \
 ou residence (résidence active).

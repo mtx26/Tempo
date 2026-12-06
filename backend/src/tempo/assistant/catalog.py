@@ -482,15 +482,9 @@ def list_places(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     }
 
 
-@operation(
-    "get_position",
-    "Latest REAL phone GPS position pushed by Home Assistant (its coordinates stay in Tempo), "
-    "its age and whether it is fresh and accurate enough to be a travel origin now. Never "
-    "replaced by plans.",
-    NoInput,
-    mutates=False,
-)
-def get_position(ctx: OpContext, _: NoInput) -> dict[str, Any]:
+def _gps(ctx: OpContext) -> dict[str, Any]:
+    """The latest real phone position pushed by Home Assistant, without its coordinates: its
+    age and whether it is fresh and accurate enough to be a travel origin now."""
     position = phone_position(ctx.session)
     if position is None:
         return {"available": False, "reason": "aucune position reçue de Home Assistant"}
@@ -515,7 +509,9 @@ class LocationIn(Strict):
     "journey or located activity planned then, a planned location, the last place reached "
     "since the latest change of base, else the active residence. ``position`` tells real "
     "(fresh phone GPS), planned (from the planning, never confirmed), residence or unknown; "
-    "ambiguity or an unknown residence change time is reported, never guessed.",
+    "ambiguity or an unknown residence change time is reported, never guessed. Near now, "
+    "``gps`` tells whether a real phone position was received, its age and whether it is "
+    "reliable (its coordinates stay in Tempo).",
     LocationIn,
     mutates=False,
 )
@@ -523,7 +519,7 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     at = ctx.now if body.at is None else _local(body.at, ctx.tz)
     out: dict[str, Any] = {"at": at.isoformat()}
     if abs(at - ctx.now) <= MAX_POSITION_AGE:
-        out["gps"] = get_position(ctx, NoInput())
+        out["gps"] = _gps(ctx)
     if out.get("gps", {}).get("reliable_now"):
         out.update(source="gps", position="real", detail="position réelle du téléphone")
         return out
