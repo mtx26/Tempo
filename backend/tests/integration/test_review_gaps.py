@@ -1,13 +1,15 @@
 """Architecture-review gaps on a REAL PostgreSQL: protected-activity conflicts, coach changes as
 proposals, configurable departure reminders, conversational approve/reject/done."""
 
+import uuid
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,20 +17,14 @@ from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
-    Base,
-    FixedEventRow,
     NotificationRow,
     PhonePositionRow,
     ProposalRow,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
-from tempo.sync.coach_import import apply_weekly_plan
-from tempo.sync.coach_plan import parse_plan_docx
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import departure_job
-from tests.docx_fixtures import EXAMPLE_WEEK, THEME, plan_docx
+from tests.integration.conftest import add_class, reset
 from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
@@ -47,68 +43,56 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
-
-
-def add_class(s: Session, uid: str, start: datetime, end: datetime) -> None:
-    source = get_or_create_source(s, "université")
-    s.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid=uid,
-            start_at=start,
-            end_at=end,
-            summary="TP",
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    reset(engine)
 
 
 def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[Session]) -> None:
     with sessions() as s:
         seed(s)
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        training.place(at(8, 18))
-        training.locked = True
-        add_class(s, "late-tp", at(8, 17, 30), at(8, 19))
-        add_class(s, "race-day", at(12, 9), at(12, 12))
+        training.place(at(8, 18), locked=True)
+        add_class(s, "late-tp", at(8, 17, 30), at(8, 19), "TP")
+        add_class(s, "race-day", at(12, 9), at(12, 12), "TP")
         replan(s, FakeRouting(), NOW, TZ, reason="conflicts")
         s.commit()
-        proposals = list(s.scalars(select(ProposalRow)))
-        kinds = sorted(p.kind for p in proposals)
-        assert kinds == ["unlock_activity"]
-        assert any(n.kind == "race_conflict" for n in s.scalars(select(NotificationRow)))
+        assert list(s.scalars(select(ProposalRow))) == []
+        kinds = sorted(n.kind for n in s.scalars(select(NotificationRow)))
+        assert {"fixed_conflict", "race_conflict"} <= set(kinds)
 
 
 def test_coach_change_on_protected_session_becomes_a_proposal(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
-    today = date(2026, 11, 20)
-    with sessions() as s:
-        apply_weekly_plan(s, parse_plan_docx(plan_docx(), today), tz=TZ, today=today, origin="m1")
-        row = s.scalars(select(ActivityRow).where(ActivityRow.duration_minutes == 75)).one()
-        row.notes, row.user_modified = "ma version", True
-        s.commit()
-        row_id = row.id
-    week = {k: list(v) for k, v in EXAMPLE_WEEK.items()}
-    week[THEME][4] = "Endurance fondamentale 1h05'"
-    with sessions() as s:
-        apply_weekly_plan(
-            s, parse_plan_docx(plan_docx(week=week), today), tz=TZ, today=today, origin="m2"
-        )
-        s.commit()
-        proposal = s.scalars(select(ProposalRow)).one()
-        assert proposal.kind == "coach_plan_change"
-        kept = s.get(ActivityRow, row_id)
-        assert kept is not None and kept.notes == "ma version"  # not overwritten
+    session = {
+        "source": "coach",
+        "external_id": "m1#2",
+        "kind": "training",
+        "title": "Endurance fondamentale",
+        "scheduling": "flexible",
+        "window_start": "2026-12-07T00:00",
+        "window_end": "2026-12-14T00:00",
+        "suggested_day": "2026-12-11",
+    }
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    app.state.assistant = assistant(ScriptedModels(*decision_turn(str(proposal.id))))
+    app.state.clock = lambda: NOW
     with TestClient(app) as api:
+
+        def send(minutes: int) -> Any:
+            body = session | {"duration_minutes": minutes}
+            return api.post("/v1/operations/create_event", json=body, headers=AUTH).json()
+
+        row_id = uuid.UUID(send(75)["result"]["activity"]["id"])
+        with sessions() as s:
+            row = s.get_one(ActivityRow, row_id)
+            row.notes, row.user_modified = "ma version", True
+            s.commit()
+        assert send(65)["result"]["outcome"] == "proposed"
+        with sessions() as s:
+            proposal = s.scalars(select(ProposalRow)).one()
+            assert proposal.kind == "coach_plan_change"
+            kept = s.get(ActivityRow, row_id)
+            assert kept is not None and kept.notes == "ma version"  # not overwritten
+        app.state.assistant = assistant(ScriptedModels(*decision_turn(str(proposal.id))))
         decided = api.post(
             "/v1/conversation", json={"text": "oui, prends sa version"}, headers=AUTH
         )

@@ -1,16 +1,17 @@
 # Tempo production stack for Docker Swarm, deployed by the user through Portainer
 # (Stacks > Add stack > Web editor: paste this file). Self-contained: images from GHCR, no file
 # from the repository. Environment variables, secrets and networks: README.md "Swarm
-# deployment (Portainer)". Local check:
+# deployment (Portainer)". It also runs coachbox, an independent service (its own repository)
+# that reads the coach's e-mails and writes the sessions through the API. Local check:
 #   set -a; . deploy/.env; set +a; docker stack config -c deploy/stack.yml
 #
 # Network model (Home Assistant is the only UI):
 #   api      publishes ONE port on the node (TEMPO_API_PORT, default 18000, mode host) for Home
-#            Assistant running with host networking; bearer token required, auth rate-limited
+#            Assistant running with host networking; bearer token required
 #   backend  internal: api, worker, migrate, postgres, backup
 #   routing  internal: api, worker, rt-relay, routing (MOTIS)
-#   egress   outbound Internet: api (LLM), worker (iCal, IMAP, LLM), rt-relay (Belgian Mobility
-#            gateway), routing-update (GTFS and OSM downloads)
+#   egress   outbound Internet: api (LLM), worker (iCal), rt-relay (Belgian Mobility gateway),
+#            routing-update (GTFS and OSM downloads), coachbox (IMAP, LLM; reaches api there)
 
 x-hardening: &hardening
   cap_drop: [ALL]
@@ -21,16 +22,21 @@ x-hardening: &hardening
   volumes: [{type: tmpfs, target: /tmp}]
 
 x-backend-image: &backend-image ${TEMPO_REGISTRY:-ghcr.io/mtx26}/tempo-backend:${TEMPO_VERSION:?set TEMPO_VERSION}
+# Official PostgreSQL 16 image (Alpine variant: the data directory keeps its C library, hence
+# its collations), for the database and its backups.
+x-postgres-image: &postgres-image postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+
+# One database role, tempo_owner (POSTGRES_USER): it owns the schema and every service uses it.
+# Secret tempo_owner_database_url is mounted as /run/secrets/tempo_database_url.
 
 services:
   postgres:
-    # Official postgres 16 + Tempo role initialisation (deploy/postgres.Dockerfile).
-    image: ${TEMPO_REGISTRY:-ghcr.io/mtx26}/tempo-postgres:${TEMPO_VERSION:?set TEMPO_VERSION}
+    image: *postgres-image
     environment:
       POSTGRES_DB: tempo
       POSTGRES_USER: tempo_owner
       POSTGRES_PASSWORD_FILE: /run/secrets/tempo_owner_db_password
-    secrets: [tempo_owner_db_password, tempo_app_db_password]
+    secrets: [tempo_owner_db_password]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tempo_owner -d tempo"]
@@ -45,11 +51,7 @@ services:
   migrate:
     <<: *hardening
     image: *backend-image
-    # Owner credentials are used ONLY here; runtime services get tempo_app (DML only).
-    command:
-      - sh
-      - -c
-      - python -m tempo.db upgrade && python -m tempo.db grant-runtime tempo_app
+    command: ["python", "-m", "tempo.db", "upgrade"]
     secrets:
       - source: tempo_owner_database_url
         target: tempo_database_url
@@ -72,8 +74,11 @@ services:
       # Gemini on Vertex AI (TEMPO_LLM_MODEL defaults to gemini-3.5-flash-lite).
       TEMPO_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
     # tempo_calendar_token: secret path of the read-only iCalendar feed /calendar/<token>.ics.
-    secrets: [tempo_api_token, tempo_calendar_token, tempo_database_url, tempo_gcp_credentials]
-    # During a token rotation add: tempo_api_token_previous.
+    secrets:
+      - tempo_api_token
+      - tempo_calendar_token
+      - {source: tempo_owner_database_url, target: tempo_database_url}
+      - tempo_gcp_credentials
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 30s
@@ -81,10 +86,10 @@ services:
     # Home Assistant (host network) calls http://<server IP>:${TEMPO_API_PORT:-18000}.
     ports:
       - {target: 8000, published: "${TEMPO_API_PORT:-18000}", protocol: tcp, mode: host}
-    # egress: only needed for the LLM (Vertex AI).
+    # egress: for the LLM (Vertex AI); coachbox reaches the API there (http://api:8000).
     networks: [backend, routing, egress]
     deploy:
-      replicas: 1  # in-memory failed-attempt limiters (API, calendar feed): exactly one replica
+      replicas: 1
       resources: {limits: {memory: 1G}}
       update_config: {order: stop-first, failure_action: rollback}
       rollback_config: {order: stop-first}
@@ -95,17 +100,9 @@ services:
     command: ["python", "-m", "tempo.worker"]
     environment:
       TEMPO_MOTIS_URL: http://routing:8080
-      TEMPO_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
-      # Coach e-mails (read-only, one sender, DMARC/DKIM verified by TEMPO_TRAINING_AUTHSERV_ID).
-      TEMPO_TRAINING_IMAP_HOST: ${TEMPO_TRAINING_IMAP_HOST:?set TEMPO_TRAINING_IMAP_HOST}
-      TEMPO_TRAINING_IMAP_USER: ${TEMPO_TRAINING_IMAP_USER:?set TEMPO_TRAINING_IMAP_USER}
-      TEMPO_TRAINING_ALLOWED_SENDER: ${TEMPO_TRAINING_ALLOWED_SENDER:?set TEMPO_TRAINING_ALLOWED_SENDER}
-      TEMPO_TRAINING_AUTHSERV_ID: ${TEMPO_TRAINING_AUTHSERV_ID:?set TEMPO_TRAINING_AUTHSERV_ID}
     secrets:
-      - tempo_database_url
+      - {source: tempo_owner_database_url, target: tempo_database_url}
       - tempo_ics_url
-      - tempo_gcp_credentials
-      - tempo_training_imap_password
     # Alive = one scheduling round finished in the last 5 minutes (a round includes a re-plan).
     healthcheck:
       test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/tempo-worker.alive') > 300)"]
@@ -117,6 +114,33 @@ services:
       replicas: 1  # jobs are not designed for concurrent workers
       resources: {limits: {memory: 2G}}
       update_config: {order: stop-first, failure_action: rollback}
+
+  coachbox:
+    <<: *hardening
+    # Independent service (repository coachbox): reads the coach's e-mails (read-only, one
+    # sender, DMARC/DKIM verified by COACHBOX_AUTHSERV_ID), Gemini reads them, the sessions go
+    # to the API with the API token (source coach). Its state: the volume /state.
+    image: ghcr.io/mtx26/coachbox:${COACHBOX_VERSION:?set COACHBOX_VERSION}
+    environment:
+      COACHBOX_IMAP_HOST: ${COACHBOX_IMAP_HOST:?set COACHBOX_IMAP_HOST}
+      COACHBOX_IMAP_USER: ${COACHBOX_IMAP_USER:?set COACHBOX_IMAP_USER}
+      COACHBOX_SENDER: ${COACHBOX_SENDER:?set COACHBOX_SENDER}
+      COACHBOX_AUTHSERV_ID: ${COACHBOX_AUTHSERV_ID:?set COACHBOX_AUTHSERV_ID}
+      # E-mails sent before this ISO 8601 date-time (with its offset) are never read: the
+      # deployment of Tempo without e-mails (README, "Passage à coachbox"). Mandatory: an empty
+      # value would keep coachbox from starting.
+      COACHBOX_SINCE: ${COACHBOX_SINCE:?set COACHBOX_SINCE}
+      COACHBOX_TEMPO_URL: http://api:8000
+      COACHBOX_VERTEX_PROJECT_ID: ${TEMPO_VERTEX_PROJECT_ID:?set TEMPO_VERTEX_PROJECT_ID}
+    secrets:
+      - coachbox_imap_password
+      - {source: tempo_api_token, target: coachbox_tempo_token}
+      - {source: tempo_gcp_credentials, target: coachbox_gcp_credentials}
+    volumes: [coachbox-state:/state, {type: tmpfs, target: /tmp}]
+    networks: [egress]
+    deploy:
+      replicas: 1
+      resources: {limits: {memory: 512M}}
 
   rt-relay:
     <<: *hardening
@@ -187,15 +211,28 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]  # postgres image entry needs these
     security_opt: ["no-new-privileges:true"]
-    image: ${TEMPO_REGISTRY:-ghcr.io/mtx26}/tempo-postgres:${TEMPO_VERSION:?set TEMPO_VERSION}
-    command: ["sh", "-c", "while true; do sh /scripts/backup.sh || echo 'BACKUP FAILED'; sleep 86400; done"]
+    image: *postgres-image
+    # Daily dump (custom format) checked readable, then renamed; dumps older than 14 days are
+    # deleted only after a successful one. Restore drill: README.md (deploy/backup/restore_drill.sh).
+    command:
+      - sh
+      - -c
+      - >-
+        umask 077; PGPASSWORD="$$(cat "$$PGPASSWORD_FILE")"; export PGPASSWORD;
+        while true; do
+        f="/backups/tempo-$$(date -u +%Y%m%dT%H%M%SZ).dump";
+        if pg_dump --format=custom --no-owner --file="$$f.part" "$$PGDATABASE"
+        && pg_restore --list "$$f.part" > /dev/null && mv "$$f.part" "$$f";
+        then find /backups -name 'tempo-*.dump' -type f -mtime +14 -delete;
+        echo "backup ok: $$f ($$(wc -c < "$$f") bytes)";
+        else echo 'BACKUP FAILED'; fi;
+        sleep 86400;
+        done
     environment:
       PGHOST: postgres
       PGUSER: tempo_owner
       PGDATABASE: tempo
       PGPASSWORD_FILE: /run/secrets/tempo_owner_db_password
-      BACKUP_DIR: /backups
-      BACKUP_KEEP_DAYS: "14"
     secrets: [tempo_owner_db_password]
     volumes: [backups:/backups]
     networks: [backend]
@@ -205,15 +242,13 @@ services:
 
 secrets:
   tempo_owner_db_password: {external: true}
-  tempo_app_db_password: {external: true}
   tempo_owner_database_url: {external: true}
-  tempo_database_url: {external: true}
   tempo_api_token: {external: true}
   tempo_calendar_token: {external: true}
   tempo_ics_url: {external: true}
   tempo_bmc_partner_key: {external: true}
   tempo_gcp_credentials: {external: true}
-  tempo_training_imap_password: {external: true}
+  coachbox_imap_password: {external: true}
 
 volumes:
   pgdata: {}
@@ -221,6 +256,7 @@ volumes:
   backups: {}
   routing-data: {}
   routing-input: {}
+  coachbox-state: {}
 
 networks:
   backend: {driver: overlay, internal: true}

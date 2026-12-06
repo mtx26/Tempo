@@ -1,12 +1,17 @@
 """HTTP client for a private MOTIS instance (``POST /api/v6/plan``).
 
 Built from the MOTIS OpenAPI contract read on 2026-11-23 (ARCHITECTURE.md §3) and verified
-against a REAL MOTIS v2.11.4 (Brussels and nationwide data, recorded fixtures, live tests). Any
-transport or format problem raises ``RoutingUnavailableError`` — never partial data.
+against a REAL MOTIS v2.11.4 (Brussels and nationwide data, recorded fixtures, live tests). One
+classification for every call (``MotisClient._call``): the service unavailable (connection,
+timeout, HTTP 5xx) raises ``RoutingUnavailableError``; a request it refuses (HTTP 4xx, malformed
+answer) raises ``RoutingRefusedError``, and a journey request so refused is an empty page with its
+cause (``PlanPage.refused``) — never partial data. A failed probe (health, timetable gauges) is
+an outage.
 """
 
 import hashlib
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic
@@ -15,7 +20,6 @@ from urllib.parse import urlsplit
 
 import httpx2
 
-from tempo.const import MOTIS_DIRECT_SECONDS
 from tempo.timeutil import utc
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import (
@@ -23,6 +27,7 @@ from tempo.transport.routing import (
     Leg,
     PlanPage,
     PlanRequest,
+    RoutingRefusedError,
     RoutingUnavailableError,
     ServiceAlert,
 )
@@ -38,6 +43,10 @@ TIMETABLE_METRICS = "nigiri_timetable_"
 MAX_ADDRESS_MATCHES = 5
 MAX_SEARCH_WINDOW = timedelta(minutes=5759)
 """MOTIS rejects a ``searchWindow`` of ``plan_max_search_window_minutes`` (5760) or more."""
+DIRECT_SECONDS = 1800
+"""MOTIS's native default of ``maxDirectTime``: sent only for a tighter journey limit."""
+TIMEOUT_SECONDS = 30.0
+"""Wait for one answer of MOTIS (API and worker)."""
 logger = logging.getLogger(__name__)
 
 
@@ -59,9 +68,6 @@ class ServedTimetable:
     """Digest of its timetable gauges: changes with every imported graph."""
     last_day: date
     """Last service day of its datasets (UTC): later days cannot be routed."""
-
-
-DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
 def _time(value: Any) -> datetime:
@@ -95,7 +101,6 @@ def _alert(raw: dict[str, Any]) -> ServiceAlert:
     return ServiceAlert(
         header=header or description[:120] or effect,
         description=description,
-        cause=str(raw.get("cause") or "UNKNOWN_CAUSE"),
         effect=effect,
         impact_periods=periods,
     )
@@ -174,6 +179,36 @@ def _reached(body: dict[str, Any], arrive_by: bool) -> datetime | None:
     return datetime.fromtimestamp(int(stamp), UTC)
 
 
+def _page(body: dict[str, Any], request: PlanRequest, native: bool) -> PlanPage:
+    """A plan answer; an itinerary with a cancelled leg (REALTIME) is left out, the others
+    stay."""
+    page = PlanPage(
+        tuple(
+            journey
+            for journey in (_journey(item) for item in body["itineraries"])
+            if not any(leg.cancelled for leg in journey.legs)
+        ),
+        tuple(_journey(item) for item in body.get("direct", ())),
+        _reached(body, request.arrive_by) if native else None,
+    )
+    if any(leg.is_transit for journey in page.direct for leg in journey.legs):
+        raise ValueError("transit leg in a direct route")
+    return page
+
+
+def _matches(items: list[dict[str, Any]]) -> list[AddressMatch]:
+    seen = set()
+    unique = []
+    for item in items:
+        match = _match(item)
+        if (stop_id := match.coordinates.stop_id) is not None:
+            if stop_id in seen:
+                continue
+            seen.add(stop_id)
+        unique.append(match)
+    return unique[:MAX_ADDRESS_MATCHES]
+
+
 def _match(item: dict[str, Any]) -> AddressMatch:
     street = " ".join(p for p in (item.get("street"), item.get("houseNumber")) if p)
     areas = [a["name"] for a in item.get("areas", []) if a.get("default") or a.get("matched")]
@@ -191,7 +226,7 @@ class MotisClient:
         base_url: str,
         *,
         http_client: httpx2.Client | None = None,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout_seconds: float = TIMEOUT_SECONDS,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
@@ -199,10 +234,17 @@ class MotisClient:
         self._base_url = base_url.rstrip("/")
         self._http = http_client or httpx2.Client(timeout=timeout_seconds)
 
-    def _call(
-        self, path: str, params: dict[str, str], body: dict[str, Any] | None = None
-    ) -> httpx2.Response:
-        """GET, or POST with a JSON body (the parameters stay in the query string)."""
+    def _call[T](
+        self,
+        path: str,
+        params: dict[str, str],
+        read: Callable[[httpx2.Response], T],
+        body: dict[str, Any] | None = None,
+    ) -> T:
+        """GET, or POST with a JSON body (the parameters stay in the query string), its answer
+        read by ``read``. The one classification of a failure, for every call: the service
+        unavailable (connection, timeout, HTTP 5xx: ``RoutingUnavailableError``, an outage) or
+        this request refused (HTTP 4xx, answer ``read`` cannot read: ``RoutingRefusedError``)."""
         started = monotonic()
         try:
             response = self._http.request(
@@ -223,7 +265,19 @@ class MotisClient:
             response.status_code,
             (monotonic() - started) * 1000,
         )
-        return response
+        if response.status_code >= 500:
+            raise RoutingUnavailableError(
+                f"MOTIS returned HTTP {response.status_code}: {_error_text(response)}"
+            )
+        if response.status_code != 200:
+            raise RoutingRefusedError(
+                f"MOTIS returned HTTP {response.status_code}: {_error_text(response)}",
+                response.status_code,
+            )
+        try:
+            return read(response)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
+            raise RoutingRefusedError(f"malformed MOTIS response: {exc}") from exc
 
     def geocode(self, text: str, *, near: Coordinates | None = None) -> list[AddressMatch]:
         """Addresses, places or stops matching ``text`` (best first), from the local geocoder.
@@ -232,24 +286,7 @@ class MotisClient:
         params = {"text": text, "language": "fr", "numResults": str(MAX_ADDRESS_MATCHES)}
         if near is not None:
             params["place"] = near.as_motis()
-        response = self._call(GEOCODE_PATH, params)
-        if response.status_code != 200:
-            raise RoutingUnavailableError(
-                f"MOTIS geocoding returned HTTP {response.status_code}: {_error_text(response)}"
-            )
-        try:
-            seen = set()
-            unique = []
-            for item in response.json():
-                match = _match(item)
-                if (stop_id := match.coordinates.stop_id) is not None:
-                    if stop_id in seen:
-                        continue
-                    seen.add(stop_id)
-                unique.append(match)
-            return unique[:MAX_ADDRESS_MATCHES]
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise RoutingUnavailableError("malformed MOTIS geocoding response") from exc
+        return self._call(GEOCODE_PATH, params, lambda response: _matches(response.json()))
 
     def plan(self, request: PlanRequest) -> PlanPage:
         params = {
@@ -266,84 +303,80 @@ class MotisClient:
         # journeys, nigiri (pinned by v2.11.4) widens the window by N + 1 hours before
         # searching, then extends it natively until it has N: a range no wider than that costs
         # less searched whole.
-        native = (
-            request.first is not None
-            and request.window is not None
-            and request.window > timedelta(hours=request.first + 1)
-        )
+        native = False
         if request.window is not None:
+            native = request.first is not None and request.window > timedelta(
+                hours=request.first + 1
+            )
+            whole = str(int(request.window.total_seconds()))
             params["algorithm"] = "RAPTOR"
-            params["numItineraries"] = str(request.first) if native else "0"
-            params["searchWindow"] = "0" if native else str(int(request.window.total_seconds()))
+            params["numItineraries"], params["searchWindow"] = (
+                (str(request.first), "0") if native else ("0", whole)
+            )
         # A personal access point with a stop id: transit starts or ends at its platforms
         # rather than after a walk from its position. The offset lasts 0 s because Tempo adds
         # the access leg of the declared duration (``AccessRouting.door_to_door``).
-        offsets: dict[str, Any] = {}
-        if request.origin_access and request.origin.stop_id:
-            offsets["fromOffsets"] = [{"stopId": request.origin.stop_id, "duration": 0}]
-        if request.destination_access and request.destination.stop_id:
-            offsets["toOffsets"] = [{"stopId": request.destination.stop_id, "duration": 0}]
+        offsets = {
+            name: [{"stopId": place.stop_id, "duration": 0}]
+            for name, place, access in (
+                ("fromOffsets", request.origin, request.origin_access),
+                ("toOffsets", request.destination, request.destination_access),
+            )
+            if access and place.stop_id
+        }
         if request.max_transfers is not None:
             params["maxTransfers"] = str(request.max_transfers)
         if request.max_travel is not None:
             seconds = int(request.max_travel.total_seconds())
             params["maxTravelTime"] = str(seconds // 60)
-            direct_limit = params.get("maxDirectTime")
-            if direct_limit is not None:
-                params["maxDirectTime"] = str(min(seconds, int(direct_limit)))
-            elif seconds < MOTIS_DIRECT_SECONDS:
+            # The direct journey is never longer either (MOTIS's limit: asked, else its own).
+            if seconds < int(params.get("maxDirectTime", DIRECT_SECONDS)):
                 params["maxDirectTime"] = str(seconds)
-        response = self._call(PLAN_PATH, params, offsets)
-        if response.status_code == 404 and (request.origin.stop_id or request.destination.stop_id):
-            raise RoutingUnavailableError("arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt")
-        if response.status_code != 200:
-            raise RoutingUnavailableError(
-                f"MOTIS returned HTTP {response.status_code}: {_error_text(response)}"
-            )
+        # A refused request (``_call``): no journey for it, with its cause.
         try:
-            body = response.json()
-            page = PlanPage(
-                tuple(_journey(item) for item in body["itineraries"]),
-                tuple(_journey(item) for item in body.get("direct", ())),
-                _reached(body, request.arrive_by) if native else None,
+            return self._call(
+                PLAN_PATH, params, lambda response: _page(response.json(), request, native), offsets
             )
-            if any(leg.is_transit for journey in page.direct for leg in journey.legs):
-                raise ValueError("transit leg in a direct route")
-            if any(leg.cancelled for j in page.journeys for leg in j.legs):
-                raise ValueError("cancelled leg in a REALTIME plan")
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
-            raise RoutingUnavailableError(f"malformed MOTIS response: {exc}") from exc
-        return page
+        except RoutingRefusedError as exc:
+            if exc.status == 404 and (request.origin.stop_id or request.destination.stop_id):
+                return PlanPage(refused="arrêt MOTIS introuvable, sélectionnez à nouveau l'arrêt")
+            return PlanPage(refused=str(exc))
+
+    def check(self) -> None:
+        """The routing service answers its health probe (``/api/v1/health``); else
+        ``RoutingUnavailableError`` says why (a probe refused is an outage too)."""
+        try:
+            self._call(HEALTH_PATH, {}, lambda _: None)
+        except RoutingRefusedError as exc:
+            raise RoutingUnavailableError(f"MOTIS health: {exc}") from exc
 
     def timetable(self) -> ServedTimetable:
         """Identity of the graph being served, read from its timetable gauges: the import
         marker of the routing service is not visible from here, and a new ``READY`` is not
-        served before its import succeeded."""
-        response = self._call(METRICS_PATH, {})
-        if response.status_code != 200:
-            raise RoutingUnavailableError(f"MOTIS metrics returned HTTP {response.status_code}")
-        gauges = sorted(
-            line.strip()
-            for line in response.text.splitlines()
-            if line.startswith(TIMETABLE_METRICS)
-        )
+        served before its import succeeded. Unreadable, the probe failed: an outage."""
         try:
-            last = max(
-                float(line.rpartition(" ")[2])
-                for line in gauges
-                if line.startswith(f"{TIMETABLE_METRICS}last_day_timestamp_seconds")
-            )
-            last_day = datetime.fromtimestamp(last, UTC).date()
-        except (ValueError, OverflowError, OSError) as exc:
-            raise RoutingUnavailableError("MOTIS reports no timetable") from exc
-        version = hashlib.sha256("\n".join(gauges).encode()).hexdigest()[:24]
-        return ServedTimetable(version, last_day)
+            return self._call(METRICS_PATH, {}, lambda response: _served(response.text))
+        except RoutingRefusedError as exc:
+            raise RoutingUnavailableError(f"MOTIS timetable: {exc}") from exc
 
     def refresh_itinerary(self, itinerary_id: str) -> Journey:
-        response = self._call(REFRESH_PATH, {"itineraryId": itinerary_id, "detailedLegs": "false"})
-        if response.status_code != 200:
-            raise RoutingUnavailableError(f"MOTIS refresh returned HTTP {response.status_code}")
-        try:
-            return _journey(response.json())
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise RoutingUnavailableError("malformed or infeasible MOTIS refresh") from exc
+        """MOTIS's current view of a published itinerary (``RoutingRefusedError`` when it
+        refuses that one)."""
+        return self._call(
+            REFRESH_PATH,
+            {"itineraryId": itinerary_id, "detailedLegs": "false"},
+            lambda response: _journey(response.json()),
+        )
+
+
+def _served(text: str) -> ServedTimetable:
+    gauges = sorted(
+        line.strip() for line in text.splitlines() if line.startswith(TIMETABLE_METRICS)
+    )
+    last = max(
+        float(line.rpartition(" ")[2])
+        for line in gauges
+        if line.startswith(f"{TIMETABLE_METRICS}last_day_timestamp_seconds")
+    )
+    version = hashlib.sha256("\n".join(gauges).encode()).hexdigest()[:24]
+    return ServedTimetable(version, datetime.fromtimestamp(last, UTC).date())

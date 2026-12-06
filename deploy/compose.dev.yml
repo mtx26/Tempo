@@ -18,7 +18,7 @@ x-hardening: &hardening
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine3.24
     environment:
       POSTGRES_DB: tempo
       POSTGRES_USER: tempo

@@ -21,14 +21,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import uvicorn
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base
+from tempo.db.store import notify
 from tempo.planning.service import replan
+from tests.integration.conftest import reset
 from tests.test_engine import Timetable
 
 HA_REPO = os.environ.get("TEMPO_TEST_HA_REPO")
@@ -70,9 +70,7 @@ def server(database_url: str, engine: Engine) -> Iterator[str]:
     yield f"http://127.0.0.1:{port}"
     instance.should_exit = True
     thread.join(timeout=10)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 ENGINE: list[Engine] = []
@@ -107,12 +105,10 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                 },
             )
             assert {p["id"] for p in await client.places()} == {"home", "club"}
-            await op(
-                "set_weekly_availability",
-                {"windows": [{"weekday": d, "start": "08:00", "end": "20:00"} for d in range(7)]},
-            )
+            study = {"start": "08:00", "end": "20:00"}
+            await op("set_condition", {"wanted": True, "category": "study", "ranges": [study]})
             rules = await op("get_rules", {})
-            assert len(rules["result"]["weekly_windows"]) == 7
+            assert [c["ranges"] for c in rules["result"]["conditions"]][-1] == [study]
             await op(
                 "set_residence_alternation", {"residences": ["home"], "from_date": "2026-01-02"}
             )
@@ -124,19 +120,20 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             soon = (datetime.now(UTC) + timedelta(days=3)).date().isoformat()
             task = (
                 await op(
-                    "create_task",
+                    "create_event",
                     {
+                        "kind": "study",
                         "title": "maths",
-                        "estimated_minutes": 120,
+                        "duration_minutes": 120,
                         "splittable": True,
-                        "target_date": soon,
+                        "deadline": soon,
                     },
                 )
-            )["result"]["task"]
-            await op("log_work", {"task_id": task["id"], "minutes": 30})
-            tasks = await client.tasks()
+            )["result"]["activity"]
+            await op("log_work", {"activity_id": task["id"], "minutes": 30})
+            tasks = await client.tasks()  # the open study and tasks
             assert [t["id"] for t in tasks] == [task["id"]]
-            assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["hard_deadline"] is False
+            assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["window_end"] is not None
             # 14:00 in two days, whatever the time the test runs: the evening at home declared
             # below then begins the same day, after the concert.
             brussels = ZoneInfo("Europe/Brussels")
@@ -166,7 +163,15 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             summary = await client.summary()
             assert summary["remaining_study_minutes"] == 90
             assert await client.proposals() == []
-            assert isinstance(await client.notifications(), list)
+            # The tag the integration relays: one per trip for its alerts, the id otherwise.
+            trip = f"departure:{start.isoformat()}"
+            with Session(engine) as session:
+                notify(session, "departure", "Partez pour Concert", "Départ", f"{trip}:leave_now")
+                notify(session, "plan_issue", "Point du plan", "À vérifier", "issue:contrat")
+                session.commit()
+            tags = {n["title"]: (n["tag"], n["id"]) for n in await client.notifications()}
+            assert tags["Partez pour Concert"][0] == trip
+            assert tags["Point du plan"][0] == tags["Point du plan"][1]
             assert summary["to_confirm"] == []
 
             # The HA calendar and departure sensor consume these same published bounds. Journeys
@@ -205,7 +210,7 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             with pytest.raises(api_module.TempoNotFoundError):
                 await op("no_such_operation", {})
             with pytest.raises(api_module.TempoApiError):
-                await op("create_task", {"title": ""})
+                await op("create_event", {"kind": "study", "title": ""})
             with pytest.raises(api_module.TempoApiError):
                 await op("delete_place", {"place_id": "home"})  # still the home place
             with pytest.raises(api_module.TempoApiError, match="Concert"):

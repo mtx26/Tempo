@@ -1,16 +1,16 @@
 """Read-only iCalendar feed of the published plan, for a phone calendar subscription.
 
 ``GET /calendar/<token>.ics`` lists what Home Assistant's calendar shows (``schedule_items``)
-except classes (the phone already subscribes to the university calendar): study blocks,
-activities, trainings, races and journeys, from 14 days ago to 60 days ahead. Nothing can be
-changed through it (the conversation stays the only business interface).
+except classes (the phone already subscribes to the university calendar): the sessions of
+the activities (study, tasks, trainings, outings), the fixed activities and journeys, from 14
+days ago to 60 days ahead. Nothing can be changed through it (the conversation stays the only
+business interface).
 Calendar apps cannot send an Authorization header, so the URL carries a dedicated secret
 (``calendar_token``), compared in constant time; a wrong token gets 404 (the feed's existence
-is not revealed) and counts as a failed attempt for the feed's own limiter: behind the
-Cloudflare tunnel every public request has the same client address, so failures here never
-lock the API out.
+is not revealed).
 """
 
+import hmac
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from icalendar import Calendar, Event
 
-from tempo.api.auth import FailureLimiter, token_matches
 from tempo.api.location import SessionDep
 from tempo.const import CALENDAR_FUTURE, CALENDAR_PAST
 from tempo.planning.views import schedule_items
@@ -30,22 +29,11 @@ REFRESH = "PT15M"
 
 def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
     router = APIRouter()
-    limiter = FailureLimiter()
 
     @router.get("/calendar/{presented}.ics", include_in_schema=False)
     def feed(presented: str, request: Request, session: SessionDep) -> Response:
-        client = request.client.host if request.client is not None else "unknown"
-        wait = limiter.retry_after(client)
-        if wait is not None:
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                "too many failed attempts",
-                headers={"Retry-After": str(wait)},
-            )
-        if not token_matches(presented, (token,)):
-            limiter.failure(client)
+        if not hmac.compare_digest(presented.encode(), token):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-        limiter.success(client)
         clock: Callable[[], datetime] = request.app.state.clock
         now = clock()
         items = [

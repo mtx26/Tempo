@@ -32,7 +32,8 @@ from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, PlanRequest, RoutingUnavailableError
-from tempo.transport.travel import TravelStatus, plan_day_travel
+from tempo.transport.travel import TravelStatus
+from tests.test_travel import day_travel
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
 pytestmark = [
@@ -111,7 +112,7 @@ def test_day_travel_is_routed_end_to_end_with_real_motis(motis: MotisClient) -> 
         LocatedEvent(tomorrow_at(9), tomorrow_at(11), ULB),
         LocatedEvent(tomorrow_at(14), tomorrow_at(16), SCHAERBEEK),
     ]
-    plan = plan_day_travel(events, motis, start_place=CENTRAL, end_place=CENTRAL)
+    plan = day_travel(events, motis, start_place=CENTRAL, end_place=CENTRAL)
     assert [b.status for b in plan.blocks] == [TravelStatus.ROUTED] * 3
     assert not plan.issues
     outbound = plan.blocks[0]

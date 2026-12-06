@@ -21,7 +21,10 @@ an appointment, 3 to 8 located flexible activities per week, a training at the r
 study without place, two residences alternating weekly), then one family per situation
 (``FAMILIES``). Measures per planning: published or not (the independent validator,
 ``scheduler.validate``, runs on the whole final plan), activities and minutes not placed,
-CP-SAT solves, routing requests by motive, and times; the summary gives p50 and p95.
+CP-SAT solves, routing requests by motive, and times (the time spent in the planner's travel
+tables, profiles read and decoded included, and in CP-SAT); the summary gives p50 and p95.
+The planner (``planner.plan``) reads the replayed profiles; the budget is for the whole
+calculation.
 """
 
 import argparse
@@ -42,41 +45,36 @@ from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from ortools.sat.python import cp_model
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from tempo.const import SEARCH_SPAN
+from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SEARCH_SPAN, SESSION_MINUTES
 from tempo.db.migrations import upgrade_to_head
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
-    AvailabilityRow,
-    FixedEventRow,
+    ConditionRow,
     PhonePositionRow,
     PlaceRow,
     PlanItemRow,
     PlannedLocationRow,
-    StudyTaskRow,
     TemporaryAccessRow,
 )
-from tempo.db.store import access_routing, set_setting
-from tempo.domain.models import EventStatus, TargetKind
-from tempo.planning import engine, service
-from tempo.planning.engine import run_planning
+from tempo.db.store import access_routing, place_directory, set_setting
+from tempo.domain.models import FixedEvent, Range
+from tempo.domain.ops import daylight, set_conditions
+from tempo.planning import engine, planner, service
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
-from tempo.sync.ics_repository import get_or_create_source
+from tempo.sync.ics_repository import class_row
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import (
-    Journey,
-    Leg,
-    PlanPage,
-    PlanRequest,
-    RoutingUnavailableError,
-)
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
+from tempo.transport.travel import TravelStatus
 
 TZ = ZoneInfo("Europe/Brussels")
 PLACES = (  # public stand-ins (stations, campuses, parks): never personal coordinates
@@ -117,12 +115,12 @@ TEMPLATES = (
     ("club2", "Séance piste", 75, "stade", True, True, (3, 3), (6, 22)),
     ("vubsport", "Salle de sport VUB", 60, "vub", True, False, (0, 5), (7, 22)),
 )
-TASKS = (  # subject, minutes, deadline day, kind, priority
-    ("Analyse", 600, date(2026, 12, 13), TargetKind.SOFT, 2),
-    ("Chimie organique", 540, date(2026, 12, 13), TargetKind.HARD, 2),
-    ("Physique", 720, date(2026, 12, 20), TargetKind.SOFT, 2),
-    ("Algèbre", 600, date(2026, 12, 20), TargetKind.SOFT, 2),
-    ("Histoire", 360, None, TargetKind.SOFT, 1),
+TASKS = (  # subject, minutes, deadline day
+    ("Analyse", 600, date(2026, 12, 13)),
+    ("Chimie organique", 540, date(2026, 12, 13)),
+    ("Physique", 720, date(2026, 12, 20)),
+    ("Algèbre", 600, date(2026, 12, 20)),
+    ("Histoire", 360, None),
 )
 
 
@@ -196,8 +194,7 @@ class ReplayRouting:
     """A ``RoutingProvider`` answering from the ``Timetable`` like one whole-window MOTIS search
     (``first`` is ignored: the whole window is answered, ``reached`` stays None), the walk as
     an undated direct route at the anchor. Requests are counted by motive (``MOTIVES``); the
-    date of a pair is the local date of the request time. ``down``: MOTIS unavailable (each
-    request is still counted)."""
+    date of a pair is the local date of the request time."""
 
     def __init__(self, timetable: Timetable) -> None:
         self.timetable = timetable
@@ -206,7 +203,6 @@ class ReplayRouting:
         self.compromised: set[Key] = set()
         self.access_points: dict[str, str] = {}
         """Access point -> the place it serves (requests leave from or reach the point)."""
-        self.down = False
         self.requests: Counter[str] = Counter()
 
     def place_of(self, point: Coordinates) -> tuple[str, bool]:
@@ -235,8 +231,6 @@ class ReplayRouting:
 
     def plan(self, request: PlanRequest) -> PlanPage:
         self.requests[self.motive(request)] += 1
-        if self.down:
-            raise RoutingUnavailableError("MOTIS unavailable (replay)")
         origin, _ = self.place_of(request.origin)
         destination, _ = self.place_of(request.destination)
         anchor = utc(request.time)
@@ -287,13 +281,22 @@ class ReplayProfiles:
     whole-day search of the replay per pair and date the horizon used when they were built
     (``built``, from ``profiles.wanted``), searched through ``access`` (the access points of
     that time), kept as stored (``answer_payload``, JSON) and read like ``profiles.profile``.
-    Searched on first reading. The current planner does not read them: its requests are only
-    classified (``covered``)."""
+    Built before the calculation is timed (``build``), as the worker builds them at night."""
 
     def __init__(self, access: AccessRouting, built: Mapping[Key, Wanted]) -> None:
         self.access = access
         self.built = dict(built)
         self._stored: dict[Key, str] = {}
+        self.read = 0
+        """Profiles read (one database row each in production)."""
+
+    def build(self) -> None:
+        """Search and store every profile, outside the timed calculation."""
+        for key, item in self.built.items():
+            if key not in self._stored:
+                self._stored[key] = json.dumps(
+                    [answer_payload(answer) for answer in search(self.access, item.query)]
+                )
 
     def covered(self, needed: Mapping[Key, Wanted]) -> set[Key]:
         """Needed profiles built in the same context (what ``profiles.missing`` leaves out)."""
@@ -315,6 +318,7 @@ class ReplayProfiles:
             self._stored[key] = json.dumps(
                 [answer_payload(answer) for answer in search(self.access, item.query)]
             )
+        self.read += 1
         return TravelProfile(
             origin.coordinates,
             destination.coordinates,
@@ -342,8 +346,13 @@ def seed(session: Session, number: int, tolerance: int) -> None:
     )
     set_setting(session, "horizon_days", HORIZON_DAYS)
     set_setting(session, "class_tolerance_minutes", tolerance)
-    session.add_all(
-        AvailabilityRow(weekday=d, start_minute=8 * 60, end_minute=21 * 60) for d in range(7)
+    session.add(  # the study preferably 08:00-21:00 every day
+        ConditionRow(
+            wanted=True,
+            weight=PREFERRED_WEIGHT,
+            category="study",
+            ranges=[Range(start="08:00", end="21:00").payload()],
+        )
     )
     for offset in range(14):
         day = MONDAY + timedelta(days=offset)
@@ -377,24 +386,26 @@ def seed(session: Session, number: int, tolerance: int) -> None:
         ]
     )
     for week in range(2):
+        rows: dict[str, ActivityRow] = {}
         for tid, title, minutes, place, training, outdoor, (first, span), (h1, h2) in rnd.sample(
             TEMPLATES, LOCATED[number]
         ):
             begin = MONDAY + timedelta(days=7 * week + first)
-            grouped = training and tid in ("club", "club2")
-            session.add(
-                ActivityRow(
-                    kind="training" if training else "personal",
-                    title=title,
-                    duration_minutes=minutes,
-                    place_id=place,
-                    indoor=not outdoor,
-                    earliest_start_at=at(begin, h1),
-                    latest_end_at=at(begin + timedelta(days=span - 1), h2),
-                    sequence_group=f"coach-w{week}" if grouped else None,
-                    sequence_index=(0 if tid == "club" else 1) if grouped else None,
-                )
+            row = ActivityRow(
+                id=uuid.uuid4(),
+                kind="training" if training else "personal",
+                title=title,
+                duration_minutes=minutes,
+                place_id=place,
+                indoor=not outdoor,
+                earliest_start_at=at(begin, h1),
+                latest_end_at=at(begin + timedelta(days=span - 1), h2),
             )
+            session.add(row)
+            rows[tid] = row
+        if "club" in rows and "club2" in rows:  # the coach's order of the week
+            order = [(None, [Range(after=str(rows["club"].id))])]
+            set_conditions(session, rows["club2"].id, "coach", False, order)
         home = MONDAY + timedelta(days=7 * week)  # a training at the residence, Monday-Thursday
         session.add(
             ActivityRow(
@@ -407,34 +418,27 @@ def seed(session: Session, number: int, tolerance: int) -> None:
             )
         )
     session.add_all(
-        StudyTaskRow(
-            subject=subject,
-            effort_minutes=minutes,
-            target_date=deadline,
-            target_kind=kind,
-            priority=priority,
+        ActivityRow(
+            kind="study",
+            title=subject,
+            duration_minutes=minutes,
+            session_min=MIN_SESSION_MINUTES,
+            session_max=SESSION_MINUTES,
+            earliest_start_at=at(MONDAY - timedelta(days=7), 0),
+            latest_end_at=None if deadline is None else at(deadline + timedelta(days=1), 0),
         )
-        for subject, minutes, deadline, kind, priority in TASKS
+        for subject, minutes, deadline in TASKS
     )
+    session.flush()
+    for row in session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")):
+        daylight(session, row, TZ)
     session.flush()
 
 
 def add_class(session: Session, title: str, start: datetime, end: datetime, where: str) -> None:
-    """A class of the university calendar (one iCal occurrence)."""
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid=f"class-{uuid.uuid4().hex}",
-            start_at=start,
-            end_at=end,
-            location=where,
-            summary=title,
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    """A class of the university calendar (one iCal occurrence, as the sync writes it)."""
+    event = FixedEvent(f"class-{uuid.uuid4().hex}", start, end, title, where)
+    session.add(class_row("université", event, NOW, place_directory(session)))
 
 
 def planned_locations(session: Session, now: datetime) -> datetime:
@@ -458,11 +462,17 @@ def planned_locations(session: Session, now: datetime) -> datetime:
 
 
 def transfers(strict: bool) -> Callable[[Session, datetime], datetime]:
-    """At most one transfer, as a strict or a soft transport preference."""
+    """At most one transfer, as a strict or a soft condition of every journey."""
 
     def apply(session: Session, now: datetime) -> datetime:
-        set_setting(
-            session, "transport_preferences", {"transfers": {"max_transfers": 1, "strict": strict}}
+        session.add(
+            ConditionRow(
+                wanted=True,
+                weight=None if strict else PREFERRED_WEIGHT,
+                trips=True,
+                criteria={"max_transfers": 1},
+                ranges=[],
+            )
         )
         return now
 
@@ -470,14 +480,17 @@ def transfers(strict: bool) -> Callable[[Session, datetime], datetime]:
 
 
 def unknown_place(session: Session, now: datetime) -> datetime:
-    """The first class of Tuesday 8/12 in a room no place or alias resolves."""
+    """The first class of Tuesday 8/12 in a room no place or alias translates: without place
+    (the synchronisation asks where it is)."""
     first = session.scalars(
-        select(FixedEventRow)
-        .where(FixedEventRow.start_at >= at(date(2026, 12, 8), 0))
-        .order_by(FixedEventRow.start_at)
+        select(ActivityRow)
+        .where(
+            ActivityRow.source == ICAL, ActivityRow.earliest_start_at >= at(date(2026, 12, 8), 0)
+        )
+        .order_by(ActivityRow.earliest_start_at)
     ).first()
     assert first is not None  # noqa: S101 - every seed has classes on Tuesday
-    first.location = "Salle polyvalente B"
+    first.place_id = None
     return now
 
 
@@ -485,9 +498,12 @@ def phone_position(session: Session, now: datetime) -> datetime:
     """A fresh phone position 80 m from Place Flagey, 90 minutes before Monday's first class
     (within the departure look-ahead): the first journey leaves from it."""
     first = session.scalars(
-        select(FixedEventRow.start_at)
-        .where(FixedEventRow.start_at < at(MONDAY + timedelta(days=1), 0))
-        .order_by(FixedEventRow.start_at)
+        select(ActivityRow.earliest_start_at)
+        .where(
+            ActivityRow.source == ICAL,
+            ActivityRow.earliest_start_at < at(MONDAY + timedelta(days=1), 0),
+        )
+        .order_by(ActivityRow.earliest_start_at)
     ).first()
     assert first is not None  # noqa: S101 - every seed has classes on Monday
     planned = max(now, first - timedelta(minutes=90))
@@ -523,10 +539,7 @@ def temporary_access(session: Session, now: datetime) -> str:
 
 def _fixed(session: Session) -> list[Interval]:
     return [
-        Interval(row.start_at, row.end_at)
-        for row in session.scalars(select(FixedEventRow).where(FixedEventRow.deleted_at.is_(None)))
-    ] + [
-        Interval(row.earliest_start_at, row.latest_end_at)
+        Interval(row.earliest_start_at, row.latest_end_at or row.earliest_start_at)
         for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling == "fixed"))
     ]
 
@@ -550,9 +563,13 @@ def new_class_and_outing(session: Session, now: datetime) -> str:
     next."""
     tomorrow = now.astimezone(TZ).date() + timedelta(days=1)
     starts = [
-        row.placement.start_at
-        for row in session.scalars(select(ActivityRow).where(ActivityRow.place_id.is_not(None)))
-        if row.placement is not None and row.placement.start_at.astimezone(TZ).date() >= tomorrow
+        start
+        for row in session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.place_id.is_not(None), ActivityRow.scheduling == "flexible"
+            )
+        )
+        if (start := row.start_at) is not None and start.astimezone(TZ).date() >= tomorrow
     ]
     hit = _hit(session, starts)
     if hit is None:
@@ -577,15 +594,13 @@ def new_class_and_outing(session: Session, now: datetime) -> str:
 
 
 def class_today(session: Session, now: datetime) -> str:
-    """A class added today on the first placement of the day (study or activity), which is
-    pinned: its move is proposed."""
+    """A class added today on the first placement of the day (study or activity): the item
+    is placed again (the family kept its former name, ``epingles``, for comparison)."""
     today = now.astimezone(TZ).date()
     starts = [
         row.start_at
         for row in session.scalars(
-            select(PlanItemRow).where(
-                PlanItemRow.kind.in_(("study", "activity")), PlanItemRow.start_at > now
-            )
+            select(PlanItemRow).where(PlanItemRow.kind == "session", PlanItemRow.start_at > now)
         )
         if row.start_at.astimezone(TZ).date() == today
     ]
@@ -596,7 +611,7 @@ def class_today(session: Session, now: datetime) -> str:
         else (hit - timedelta(minutes=30), hit + timedelta(minutes=90))
     )
     add_class(session, "Cours ajouté", low, high, PLACE["ulb"].name)
-    return f"cours {low.astimezone(TZ):%d/%m %H:%M} ({'épinglé' if hit else 'repli'})"
+    return f"cours {low.astimezone(TZ):%d/%m %H:%M} ({'élément du jour' if hit else 'repli'})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,7 +626,34 @@ class Family:
     """The user's change after the profiles were built, described."""
     previous: bool = False
     """The plan of ``tolerance`` is published first, then ``late`` applies."""
-    outage: bool = False
+
+
+def wide_windows(session: Session, now: datetime) -> datetime:
+    """Every flexible activity may take place anywhere in the two weeks: the largest model
+    (probe P6 of the step-6 review)."""
+    end = at(MONDAY + timedelta(days=HORIZON_DAYS), 22)
+    for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling != "fixed")):
+        if row.kind not in ("race", "study", "task"):  # the study keeps its deadlines
+            row.earliest_start_at, row.latest_end_at = now, end
+            daylight(session, row, TZ)
+    session.flush()
+    return now
+
+
+class Timed(cp_model.CpSolver):
+    """CP-SAT as shipped (``scheduler.solver``), its wall time counted."""
+
+    seconds = 0.0
+    """Wall time of the resolutions of one planning (reset by ``Bench.plan``)."""
+
+    def solve(
+        self, model: cp_model.CpModel, callback: cp_model.CpSolverSolutionCallback | None = None
+    ) -> Any:
+        began = clock.perf_counter()
+        try:
+            return super().solve(model, callback)
+        finally:
+            Timed.seconds += clock.perf_counter() - began
 
 
 FAMILIES = {
@@ -627,7 +669,7 @@ FAMILIES = {
         Family("epingles", previous=True, late=class_today),
         Family("lieu-inconnu", early=unknown_place),
         Family("gps", early=phone_position),
-        Family("panne", previous=True, outage=True),
+        Family("fenetres-larges", feature=False, early=wide_windows),
     )
 }
 
@@ -668,16 +710,13 @@ class Bench:
     workers: int
     reference: bool = False
 
-    def plan(
-        self, session: Session, profiles: ReplayProfiles, now: datetime, outage: bool
-    ) -> dict[str, Any]:
+    def plan(self, session: Session, profiles: ReplayProfiles, now: datetime) -> dict[str, Any]:
         """One production planning (``replan``) with the replay, the budget and the workers."""
         routing = ReplayRouting(self.timetable)
         needs = needed(session, routing, now)
         routing.covered = profiles.covered(needs)
         routing.compromised = compromised(session)
         routing.access_points = access_points(session)
-        routing.down = outage
         solves: list[dict[str, Any]] = []
         captured: dict[str, Any] = {}
 
@@ -694,13 +733,41 @@ class Bench:
             )
             return result
 
-        def planner(data: engine.PlanningInput, provider: Any) -> engine.PlanningOutcome:
+        read = profiles.read
+        tables = {"seconds": 0.0, "depth": 0}
+        Timed.seconds = 0.0
+
+        def timed(method: Callable[..., Any]) -> Callable[..., Any]:
+            """``method`` of ``planner.Tables``, its time added to ``tables`` (outermost)."""
+
+            def run(*args: Any, **kwargs: Any) -> Any:
+                tables["depth"] += 1
+                began = clock.perf_counter()
+                try:
+                    return method(*args, **kwargs)
+                finally:
+                    tables["depth"] -= 1
+                    if not tables["depth"]:
+                        tables["seconds"] += clock.perf_counter() - began
+
+            return run
+
+        def calculate(data: engine.PlanningInput, provider: Any) -> engine.PlanningOutcome:
             began = clock.perf_counter()
-            outcome = run_planning(replace(data, solver_seconds=self.budget), provider)
-            captured.update(outcome=outcome, seconds=clock.perf_counter() - began)
+            data = replace(data, solver_seconds=self.budget, profiles=profiles.profile)
+            outcome = planner.plan(data, provider)
+            captured.update(outcome=outcome, data=data, seconds=clock.perf_counter() - began)
             return outcome
 
-        with patch.object(engine, "solve", counted), patch.object(service, "run_planning", planner):
+        with (
+            patch.object(planner, "solve", counted),
+            patch.object(service, "plan", calculate),
+            patch.object(cp_model, "CpSolver", Timed),
+            patch.object(planner.Tables, "day", timed(planner.Tables.day)),
+            patch.object(planner.Tables, "latest", timed(planner.Tables.latest)),
+            patch.object(planner.Tables, "earliest", timed(planner.Tables.earliest)),
+            patch.object(planner.Tables, "trips", timed(planner.Tables.trips)),
+        ):
             began = clock.perf_counter()
             version = service.replan(session, routing, now, TZ, reason="replay benchmark")
             seconds = clock.perf_counter() - began
@@ -718,7 +785,6 @@ class Bench:
             "unplaced": len(outcome.unplaced_activities),
             "unplaced_titles": sorted(outcome.unplaced_activities),
             "unplanned_minutes": sum(outcome.unplanned_minutes.values()),
-            "pending": [p.reason for p in outcome.pending],
             "questions": len(summary["questions"]),
             "journeys": dict(Counter(b.status.value for b in outcome.travel)),
             "solves": len(solves),
@@ -726,8 +792,26 @@ class Bench:
             "requests": {m: routing.requests[m] for m in MOTIVES},
             "profiles_needed": len(needs),
             "profiles_covered": len(routing.covered),
+            "profiles_read": profiles.read - read,
+            # Published journeys overlapping a commitment: the tolerance they use.
+            "tolerance_minutes": sum(
+                max(
+                    0,
+                    int(
+                        (
+                            min(utc(b.end), utc(c.end)) - max(utc(b.start), utc(c.start))
+                        ).total_seconds()
+                        // 60
+                    ),
+                )
+                for b in outcome.travel
+                if b.status is TravelStatus.ROUTED
+                for c in captured["data"].commitments
+            ),
             "seconds": round(seconds, 2),
             "planner_seconds": round(captured["seconds"], 2),
+            "tables_seconds": round(tables["seconds"], 2),
+            "cpsat_seconds": round(Timed.seconds, 2),
         }
 
     def family(
@@ -740,13 +824,14 @@ class Bench:
             now = family.early(session, NOW) if family.early else NOW
             built = needed(session, ReplayRouting(self.timetable), now)
             profiles = ReplayProfiles(access_routing(session, ReplayRouting(self.timetable)), built)
+            profiles.build()
             change = family.late(session, now) if family.late else None
-            yield {**self.plan(session, profiles, now, family.outage), "change": change}
+            yield {**self.plan(session, profiles, now), "change": change}
             for follower in followers:
                 nested = session.begin_nested()
                 try:
                     change = follower.late(session, now) if follower.late else None
-                    row = self.plan(session, profiles, now, follower.outage)
+                    row = self.plan(session, profiles, now)
                     yield {**row, "family": follower.name, "change": change}
                 finally:
                     nested.rollback()

@@ -9,25 +9,20 @@ from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.db.models import (
-    AvailabilityRow,
-    Base,
-    FixedEventRow,
     PlaceAliasRow,
     PlaceRow,
     PlanItemRow,
     PlannedLocationRow,
-    StudyTaskRow,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.transport.motis import MotisClient
+from tests.integration.conftest import add_class, reset, study_hours, study_task
 from tests.integration.test_planning_service import published_trips
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -42,9 +37,7 @@ TZ = ZoneInfo("Europe/Brussels")
 def session(engine: Engine) -> Iterator[Session]:
     with Session(engine) as s:
         yield s
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def test_week_planned_with_real_public_transport(session: Session) -> None:
@@ -65,24 +58,12 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
         {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
     )
     set_setting(session, "horizon_days", 2)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=480, end_minute=1200))
-    source = get_or_create_source(session, "université")
+    study_hours(session)
     start = datetime.combine(day, time(10), tzinfo=TZ)
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid="janson",
-            start_at=start,
-            end_at=start + timedelta(hours=2),
-            summary="Analyse",
-            location="ULB - Auditoire Janson",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=now,
-            updated_at=now,
-        )
+    add_class(
+        session, "janson", start, start + timedelta(hours=2), "Analyse", "ULB - Auditoire Janson"
     )
-    task = StudyTaskRow(subject="maths", effort_minutes=180, target_date=day + timedelta(days=1))
+    task = study_task("maths", 180, day + timedelta(days=1))
     session.add(task)
     # Journeys link commitments directly: the declared evening at home gives the way back.
     evening = start + timedelta(hours=6)
@@ -108,7 +89,7 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     blocks = list(
         session.scalars(
             select(PlanItemRow)
-            .where(PlanItemRow.kind == "study")
+            .where(PlanItemRow.kind == "session")
             .where(PlanItemRow.version_id == version.id)
         )
     )

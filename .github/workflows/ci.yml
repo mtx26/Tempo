@@ -1,5 +1,5 @@
 # CI: tests on every push and pull request; images published to GHCR only after green tests.
-#   push to main  -> ghcr.io/<owner>/tempo-{backend,routing,postgres}:latest and :sha-<short>
+#   push to main  -> ghcr.io/<owner>/tempo-{backend,routing}:latest and :sha-<short>
 #   tag vX.Y.Z    -> same images tagged X.Y.Z (the version to pin in Portainer: TEMPO_VERSION)
 # Deployment stays manual (Portainer): nothing here touches the server.
 name: CI
@@ -69,7 +69,6 @@ jobs:
         include:
           - {name: tempo-backend, context: backend, file: backend/Dockerfile}
           - {name: tempo-routing, context: routing, file: routing/Dockerfile}
-          - {name: tempo-postgres, context: deploy, file: deploy/postgres.Dockerfile}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

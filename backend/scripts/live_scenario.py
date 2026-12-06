@@ -1,9 +1,9 @@
 """Live acceptance scenario on the dev stack (real PostgreSQL, real nationwide MOTIS, worker on).
 
-Checks stability, minimal rescheduling, real travel, protected-change proposals approved in
-conversation, partial planning with its explanation and alternatives, global simulation,
-direct journeys between activities and location, through the public API only (operations,
-and the conversation for the user's decision on a proposal).
+Checks stability, minimal rescheduling, real travel, a locked item kept and its conflict
+notified until the user unlocks it, partial planning with its explanation,
+global simulation, direct journeys between activities and location, through the public API
+only (operations).
 Development data only (archives every task, creates and cancels test events):
 
     uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token
@@ -49,7 +49,9 @@ def blocks(task_id: str) -> set[tuple[str, str]]:
         "get_schedule", start=today.isoformat(), end=(today + timedelta(days=14)).isoformat()
     )["items"]
     return {
-        (i["start"], i["end"]) for i in items if i["type"] == "study" and i["task_id"] == task_id
+        (i["start"], i["end"])
+        for i in items
+        if i["type"] == "study" and i["activity_id"] == task_id
     }
 
 
@@ -64,18 +66,22 @@ for place in (
 op("set_residence_alternation", residences=["home"], from_date="2026-01-02")
 op("update_settings", horizon_days=7)
 op(
-    "set_weekly_availability",
-    windows=[{"weekday": w, "start": "08:00", "end": "20:00"} for w in range(7)],
+    "set_condition",
+    wanted=True,
+    category="study",
+    ranges=[{"start": "08:00", "end": "20:00"}],
 )
-for t in op("list_tasks")["tasks"]:
-    op("update_task", task_id=t["id"], completed=True)  # clean slate for this scenario
+for t in op("list_activities")["activities"]:
+    if t["kind"] in ("study", "task"):
+        op("update_event", activity_id=t["id"], completed=True)  # clean slate for this scenario
 task = op(
-    "create_task",
+    "create_event",
+    kind="study",
     title="Scénario maths",
-    estimated_minutes=600,
+    duration_minutes=600,
     splittable=True,
-    target_date=(day + timedelta(days=3)).isoformat(),
-)["task"]
+    deadline=(day + timedelta(days=3)).isoformat(),
+)["activity"]
 first = op("plan_now")
 check("initial plan complete", first["status"] == "complete", first.get("issues"))
 before = blocks(task["id"])
@@ -140,11 +146,11 @@ overlap = [
 ]
 check("no study during travel", not overlap, overlap)
 
-# 4. Protected commitment conflict -> proposal, approved on an explicit decision.
+# 4. Conflict with a locked block -> notified, nothing moves until the user unlocks it.
 sched = op(
     "get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat() + "T23:59"
 )["items"]
-free_block = next(i for i in sched if i["type"] == "study" and i["task_id"] == task["id"])
+free_block = next(i for i in sched if i["type"] == "study" and i["activity_id"] == task["id"])
 op("set_lock", target_id=free_block["id"], locked=True)
 op("plan_now")
 bs = datetime.fromisoformat(free_block["start"])
@@ -157,37 +163,44 @@ op(
     remote=True,
 )
 op("plan_now")
-pending = op("list_proposals")["proposals"]
+notes = op("list_notifications", unread_only=False)["notifications"]
 check(
-    "conflict with a locked block becomes a proposal",
-    any(p["kind"] == "unlock_block" for p in pending),
-    [p["title"] for p in pending],
+    "conflict with a locked block is notified, nothing proposed",
+    any(n["kind"] == "fixed_conflict" and "Examen imposé" in n["message"] for n in notes)
+    and not op("list_proposals")["proposals"],
+    [n["title"] for n in notes],
 )
-# The user's explicit answer in conversation decides one identified proposal (no Gemini
-# needed: the decision is read by the code, never through /v1/operations).
-unlock = next(
-    p
-    for p in pending
-    if p["kind"] == "unlock_block" and p["details"]["block_id"] == free_block["block_id"]
+op("set_lock", target_id=free_block["id"], locked=False)
+op("plan_now")
+moved = next(
+    (
+        i
+        for i in op("get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat())[
+            "items"
+        ]
+        if i["id"] == free_block["id"]
+    ),
+    None,
 )
-decided = http.post(f"{API}/v1/conversation", json={"text": f"confirme {unlock['id']}"}, headers=H)
 check(
-    "approved on an explicit decision", decided.json()["status"] == "completed", decided.text[:200]
+    "unlocked by the user, the block leaves the exam",
+    moved is None or datetime.fromisoformat(moved["start"]) != bs,
+    moved and moved["start"],
 )
 
-# 5. Partial planning: impossible strict deadline -> partial, capacity, alternatives.
+# 5. Partial planning: impossible deadline -> partial, capacity.
 op(
-    "create_task",
+    "create_event",
+    kind="study",
     title="Chimie impossible",
-    estimated_minutes=3000,
+    duration_minutes=3000,
     splittable=True,
-    target_date=(day).isoformat(),
-    hard_deadline=True,
+    deadline=(day).isoformat(),
 )
 fifth = op("plan_now")
 check(
-    "impossible strict deadline is partial, the rest planned",
-    fifth["status"] == "partial" and fifth["hard_deadline_misses"],
+    "impossible deadline is partial, the rest planned",
+    fifth["status"] == "partial" and fifth["deadline_misses"],
     fifth["status"],
 )
 explained = op("explain_plan")["active_plan"]
@@ -196,13 +209,6 @@ check(
     "why: needed vs free minutes before the deadline",
     cap is not None and cap["free_minutes_before_deadline"] < 3000,
     cap,
-)
-alts = op("propose_alternatives")
-chim = next((t for t in alts.get("tasks", []) if t["title"] == "Chimie impossible"), None)
-check(
-    "alternatives simulated",
-    chim is not None and chim["alternatives"],
-    chim and [a["kind"] for a in chim["alternatives"]],
 )
 maths_still = blocks(task["id"])
 check(
@@ -242,9 +248,9 @@ where = op("get_location", at=f"{d}T15:00")
 check("assistant knows where the user will be", where.get("place_id") == "campus", where)
 
 # cleanup scenario data
-for t in op("list_tasks")["tasks"]:
+for t in op("list_activities")["activities"]:
     if t["title"] in ("Scénario maths", "Chimie impossible"):
-        op("update_task", task_id=t["id"], completed=True)
+        op("update_event", activity_id=t["id"], completed=True)
 for a in op("list_activities")["activities"]:
     if a["title"] in ("Dentiste", "Médecin", "TP", "Examen imposé", "Match"):
         op("cancel_event", activity_id=a["id"])

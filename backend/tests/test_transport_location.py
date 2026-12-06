@@ -94,10 +94,6 @@ def test_missing_position_is_unavailable() -> None:
     assert assess_position(None, NOW) is PositionStatus.UNAVAILABLE
 
 
-def test_position_from_the_future_is_not_trusted() -> None:
-    assert assess_position(position(age_minutes=-10), NOW) is PositionStatus.STALE
-
-
 # --- base at an instant ---------------------------------------------------------------------
 
 

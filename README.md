@@ -407,6 +407,21 @@ and aliases are searched before the local geocoder. The identifier of the confir
 directly for routing; for an access point, public transport starts from or arrives at its
 platforms. A homonym triggers a clarification question.
 
+### Trip chain fuzz
+
+The trip chain fuzz (`benchmarks/chain_fuzz.py`, ARCHITECTURE.md §12) replays the draws of
+`tests/test_chain_fuzz.py` over more seeds, in parallel, without a database or MOTIS:
+
+```bash
+uv run python -m benchmarks.chain_fuzz
+```
+
+It runs 4000 extended seeds, 3000 variants and the 550 seeds of the test. Options:
+`--extended N`, `--variants N`, `--processes N`, `--timeout S` per seed, `--slice N` for
+progress, `--seeds variants:542,extended:156`. It reports as it goes any invalid plan, any
+repeated anchor, any invalid complete plan without an unknown position and any seed that
+exceeds the timeout. A seed without a solution under load is replayed on its own.
+
 ### Planner replay bench
 
 The planner replay bench (`benchmarks/replay_bench.py`, ARCHITECTURE.md §12) runs from

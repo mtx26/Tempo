@@ -1,6 +1,7 @@
 #!/bin/sh
 # Restore drill: restore the newest (or given) dump into a SCRATCH database, check it, drop it.
-# Never touches the live database. Env as backup.sh; DRILL_DB (default tempo_restore_drill).
+# Never touches the live database. Runs in the backup task, whose environment it uses
+# (PGHOST PGUSER PGDATABASE PGPASSWORD_FILE): README.md. DRILL_DB (default tempo_restore_drill).
 set -eu
 : "${BACKUP_DIR:=/backups}" "${DRILL_DB:=tempo_restore_drill}"
 if [ -n "${PGPASSWORD_FILE:-}" ]; then PGPASSWORD="$(cat "$PGPASSWORD_FILE")"; export PGPASSWORD; fi

@@ -19,53 +19,56 @@ from pathlib import Path
 BUFFER_MINUTES = 10
 """Arrive this long before a commitment (setting ``buffer_minutes``); exams included."""
 TOLERANCE_PER_MINUTE = 6
-"""Cost of each tolerance minute used (late arrival or early departure at a class), in minutes
-of travel and waiting: 10 tolerance minutes are used only to save more than an hour."""
+"""Cost of each tolerance minute (late arrival or early departure at a commitment whose
+lateness is tolerated) in the choice of the published journey (``travel.class_trip``), in
+minutes of travel and waiting: 10 tolerance minutes are used only to save more than an hour.
+Never in the model, which always plans on time."""
 MAX_JOURNEY_MINUTES = 180
 """Longest acceptable door-to-door journey (setting ``max_journey_minutes``)."""
-ACTIVITY_HOURS = (time(6, 0), time(22, 0))
-"""Preferred hours of flexible activities (soft; setting ``activity_hours``)."""
 
 SETTING_DEFAULTS: dict[str, object] = {
-    "horizon_days": 14,  # rolling detailed planning horizon (1-42)
+    "horizon_days": 14,  # rolling detailed planning horizon (at most CALENDAR_FUTURE)
     "buffer_minutes": BUFFER_MINUTES,
-    # Regular classes only, never an exam: the most the user accepts to arrive late / leave
-    # early; a soft allowance, see ``TOLERANCE_PER_MINUTE``.
+    # Commitments whose lateness is tolerated only (``activity.late_allowed``, a class known
+    # not to be an exam): the most the user accepts to arrive late / leave early, for a
+    # better published journey, see ``TOLERANCE_PER_MINUTE``.
     "class_tolerance_minutes": 10,
     "reminder_minutes": [60, 15],  # departure reminders before the advised leave time
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
-    "transport_preferences": {},
-    "activity_hours": {
-        "start": ACTIVITY_HOURS[0].isoformat("minutes"),
-        "end": ACTIVITY_HOURS[1].isoformat("minutes"),
-    },
 }
 
 # Setting keys (stored in ``app_setting``).
 ALTERNATION_SETTING = "residence_alternation"
 SWITCHES_SETTING = "residence_switches"
 """Change times stated by the user for given dates (``{"YYYY-MM-DD": "HH:MM"}``)."""
-TEMPORARY_SETTING = "temporary_preferences"
-"""Preferences that hold for a period then expire: ``[{start, end, key, value}]``."""
 LLM_MODEL_SETTING = "llm_model"
 
-# --- study and tasks ----------------------------------------------------------------------------
+# --- activities and their sessions --------------------------------------------------------------
 
+WORK_CATEGORIES = ("study", "task")
+"""Categories whose work is logged (``work_log``): the rest of an activity is its duration less
+its work, it stays open until done, its past sessions never reported are missed and a deadline
+it misses is reported. The other categories (training, race, personal) are events: what
+happened is reported once (``report_activity``)."""
 SESSION_MINUTES = 90
-"""Preferred study / task session (shorter allowed when necessary)."""
+"""Longest session of a split activity by default (study, splittable task), also the
+preferred one (shorter allowed when necessary)."""
 MIN_SESSION_MINUTES = 30
+"""Shortest session of a split activity by default; a rest shorter is not planned."""
 GRID_MINUTES = 15
-"""Planning grid."""
+"""Planning grid (default of the setting ``session_preferences.granularity_minutes``)."""
 BREAK_MINUTES = 15
-"""Preferred break between two study sessions (consecutive sessions stay allowed)."""
-SAME_SUBJECT_GAP_MINUTES = 60
-"""Same subject again within this gap (or right after its class) is avoided: alternation."""
-MAX_SERIES_OCCURRENCES = 400
-"""Bound of one recurrence expansion: a daily rule may still list several times a day."""
+"""Preferred break after each session of a split activity (consecutive sessions stay
+allowed)."""
+SAME_ACTIVITY_GAP_MINUTES = 60
+"""Two sessions of the same activity within this gap are avoided (setting key
+``min_gap_same_activity_minutes``)."""
+SESSION_SETTING = "session_preferences"
+"""The three general values of the sessions (granularity, break, gap of the same activity)."""
 EXAM_WORDS = frozenset(
     {"examen", "examens", "exam", "exams", "partiel", "partiels", "interrogation", "interro"}
 )
-"""Words of an iCal title that make it an examination (no attendance tolerance)."""
+"""Words of an iCal title that make it an examination (no lateness tolerated)."""
 EXAM_DOUBT_WORDS = frozenset(
     {
         "test",
@@ -83,61 +86,47 @@ EXAM_DOUBT_WORDS = frozenset(
         "certificatif",
     }
 )
-"""Words that may mean an examination: the user is asked; meanwhile the full margin is kept."""
-EXAM_SETTING = "exam_answers"
-"""The user's answers per iCal series (UID): examination or not."""
-POSTPONE_STEPS_DAYS = (2, 7, 14, 28)
-"""Postponements simulated by ``propose_alternatives`` (smallest that resolves)."""
-MAX_ALTERNATIVE_TASKS = 3
+"""Words that may mean an examination: the user is asked; meanwhile no lateness tolerated."""
 
 # --- planner (CP-SAT) ---------------------------------------------------------------------------
 
-SOLVER_SECONDS = 10.0
-"""Time limit of one solve (a correction re-solve gets half)."""
-MAX_CORRECTIONS = 2
-"""Re-placements with the real travel of the final plan (bounded)."""
-MAX_BLOCKS_PER_TASK_DAY = 6
-"""Model size bound only (not a preference): candidate sessions per task and day."""
+WORKER_SOLVER_SECONDS = 30.0
+"""Time limit of a calculation by the worker (initial value, adjusted on measurement)."""
+CONVERSATION_SOLVER_SECONDS = 20.0
+"""Time limit of a calculation asked in the conversation (``plan_now``, simulation)."""
 
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
 # (tests/test_scheduler.py), so a preference never makes something unplanned.
 UNPLANNED_PER_MINUTE = 5_000
-"""x priority (1-3): work with a deadline and every flexible activity, whatever its category."""
-NO_DEADLINE_PER_MINUTE = UNPLANNED_PER_MINUTE // 4
-"""x priority: a task without deadline only uses the remaining availability. A quarter of the
-deadline weight: even at priority 3 (3/4 < 1) it never displaces work due at priority 1."""
-OUTSIDE_HOURS_COST = 40_000
-DARK_COST = 30_000
-"""Outdoor training before sunrise or after sunset: strongly avoided, never forbidden."""
-BETWEEN_CLASSES_COST = 10_000
-"""Training between two classes of the same day."""
-CLASS_DAY_COST = 8_000
-TIME_OF_DAY_COST = 1_000
-"""Trainings, per period away from the preferred time of day (morning by default; afternoon or
-evening when asked): morning preferred, the afternoon costs one period and the evening two."""
-TIMES_OF_DAY = ("morning", "afternoon", "evening")
-"""Periods by the middle of the session: before 12:00, before 18:00, from 18:00."""
-COACH_DAY_COST = 500
-"""Per day away from the coach's suggested day."""
-PREFERRED_START_COST = 15_000
-"""Away from a time the user (or coach) gave for THIS activity: above the general day / time
-preferences (at most 11 000 together), below the dark (an explicit time is kept unless dark)."""
-PREFERRED_START_PER_MINUTE = 10
+"""Per minute of work or activity left unplanned: one weight for everything Tempo places,
+whatever its category."""
+UNPLANNED_DUE_PER_MINUTE = UNPLANNED_PER_MINUTE + 1
+"""Per minute of work with a deadline left unplanned (decision of the user, 03/12): with one
+slot for two, the work due takes it, whatever the order of the data. A tie-break only: it never
+leaves more minutes unplanned overall (``solver._Builder._dominance``)."""
+PREFERRED_WEIGHT = 15_000
+"""Default weight of a soft condition (``slot.weight``, modifiable per condition): a session
+it concerns pays it when outside the condition (wanted) or inside it (avoided)."""
+DAYLIGHT_WEIGHT = 30_000
+"""Weight of the daylight conditions of an outdoor training (sunrise to sunset, one per day of
+its window, ``domain.ops.daylight``)."""
+CONDITION_PER_MINUTE = 10
+"""Added to the weight of a soft condition per minute away from its nearest range (wanted, also
+across days) or inside its ranges (avoided)."""
 STABILITY_COST = 4_000
 """Moving an item of the published plan costs this / (days ahead + 1) (tomorrow 2 000, in a
 week ~500), plus a shift cost reaching the same amount after 4 hours."""
 DISTRIBUTION_PER_MINUTE = 5
-"""Study minutes of a task above its regular daily share until the deadline."""
-SAME_SUBJECT_COST = 400
+"""Minutes of a split activity above its regular daily share until its deadline."""
+SAME_ACTIVITY_COST = 400
 MISSING_BREAK_COST = 150
 SHORT_BLOCK_COST = 100
-OVERSHOOT_PER_MINUTE = 2
+"""A session shorter than the longest allowed (the preferred length)."""
 
 # --- transport -----------------------------------------------------------------------------------
 
 MAX_TRAVEL = timedelta(hours=6)
 """Search span of one journey request; bound of a return without known next commitment."""
-MOTIS_DIRECT_SECONDS = 1800  # Only override the native direct default for a tighter budget.
 JOURNEY_ALTERNATIVES = 3
 """Alternatives shown with the best journey: conversation default and planned trips."""
 SEARCH_SPAN = timedelta(hours=2)
@@ -158,9 +147,8 @@ MAX_CLOCK_SKEW = timedelta(minutes=2)
 
 MAX_POSITION_AGE = timedelta(minutes=10)
 MAX_POSITION_ACCURACY_M = 200.0
-"""A phone position is trusted only when this fresh and this precise."""
-LOCATION_NOW_TOLERANCE = timedelta(minutes=15)
-"""An instant this close to now is answered with the real phone position."""
+"""A phone position is trusted only when this fresh and this precise; an instant this close to
+now (location, immediate departure) is answered with it."""
 ARRIVED_RADIUS_M = 150.0
 """A trusted position this close to the destination: already there, no trip needed."""
 ACCESS_SNAP_RADIUS_M = 300.0
@@ -168,11 +156,13 @@ ACCESS_SNAP_RADIUS_M = 300.0
 DEPARTURE_LOOKAHEAD = timedelta(hours=2)
 """The next departure is checked live, and the phone position used, this long before it."""
 LEAVE_NOW_WINDOW = timedelta(minutes=5)
-"""A departure advised this close to now is announced as « partez maintenant »."""
+"""A departure advised this close to now is announced as « partez maintenant »; one just past
+by this much is still the next departure of the summary (``views.summary``)."""
 REPORTED_DELAY = timedelta(minutes=2)
 """A real-time delay of a transit leg is reported from this much."""
-PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES = 15
-"""A preferred boarding time matches departures this close."""
+TO_CONFIRM_PAST = timedelta(days=7)
+"""Sessions still to confirm are listed (status, Lia) until this long after their window; older
+ones stay in the history."""
 NEAR_TERM_CHANGE = timedelta(days=7)
 """An iCal change of a class starting within this is notified."""
 REMINDER_GRACE = timedelta(hours=6)
@@ -183,31 +173,26 @@ LATE_REMINDER = timedelta(minutes=5)
 # --- synchronisation ----------------------------------------------------------------------------
 
 CALENDAR_FUTURE = timedelta(days=60)
-"""How far ahead the calendar is known: iCal reconciled, recurrences materialised, trainings
-imported by e-mail and the calendar feed exported. Also the longest dated period stated in the
-conversation (all-day event, planned location, temporary access) and the
-longest event duration."""
+"""How far ahead the calendar is known: iCal reconciled, recurrences materialised and the
+calendar feed exported. Not a bound of what the user states."""
 ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
 """Parsed beyond the reconciled window so events moving out of it are seen as changed."""
 MAX_ICS_BYTES = 10 * 1024 * 1024
-ICS_SUSPECT_MIN_REMOVALS = 3
-ICS_SUSPECT_REMOVAL_RATIO = 0.5
-MAIL_LOOKBACK = timedelta(days=14)
 
 # --- worker and retention -----------------------------------------------------------------------
 
 TICK_SECONDS = 30
 """Pace of the worker rounds; also the most one round spends completing travel profiles."""
 ICS_INTERVAL_MINUTES = 30
-"""Pace of the iCal and e-mail synchronisation (``TEMPO_ICS_INTERVAL_MINUTES``)."""
+"""Pace of the iCal synchronisation (``TEMPO_ICS_INTERVAL_MINUTES``)."""
 DEPARTURE_INTERVAL_MINUTES = 2
 """Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
 NIGHTLY_REPLAN = time(3, 0)
 STALE_PLAN_AFTER = timedelta(hours=6)
 REPLAN_RETRY_AFTER = timedelta(minutes=15)
-"""Minimum delay between automatic attempts; also the refresh pace while journeys are not
-confirmed by MOTIS (outage) and the wait after a failed round of travel profiles."""
+"""Minimum delay between automatic attempts (a MOTIS outage included: the published plan
+stays until MOTIS answers again); also the wait after a failed round of travel profiles."""
 WORKER_HEARTBEAT_MAX_AGE = timedelta(minutes=5)
 # Retention purges technical data only: activities are history and are never purged
 # (ARCHITECTURE.md §5).
@@ -233,11 +218,9 @@ MAX_TOOL_RESULT_CHARS = 30_000
 MAX_NOTES_CHARS = 10_000
 """Notes of an activity or a task (a column without length): longer is refused in the
 conversation and cut in imported content. Other texts are bounded by their column."""
-AUTH_MAX_FAILURES = 10
-AUTH_FAILURE_WINDOW = timedelta(minutes=1)
-AUTH_LOCKOUT = timedelta(minutes=5)
 CALENDAR_PAST = timedelta(days=14)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
+"""How far ahead the change moments of the residence alternation are read from the classes."""
 DOCKER_SECRETS_DIR = Path("/run/secrets")
 
 BUFFER = timedelta(minutes=BUFFER_MINUTES)

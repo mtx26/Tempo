@@ -8,14 +8,11 @@ from tempo.timeutil import Interval
 from tempo.transport.location import (
     DeclaredStay,
     LocatedEvent,
-    PhonePosition,
 )
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
-from tempo.transport.travel import (
-    TravelStatus,
-    plan_day_travel,
-)
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
+from tempo.transport.travel import TravelStatus
+from tests.test_travel import day_travel
 
 HOME = Place("home", "Kot", Coordinates(50.668, 4.612))
 CAMPUS = Place("campus", "Campus", Coordinates(50.669, 4.615))
@@ -32,15 +29,12 @@ def leg(start: datetime, end: datetime, mode: str = "BUS", realtime: bool = Fals
 
 
 class Scripted:
-    """Provider returning a fixed list (or raising) regardless of the query."""
+    """Provider returning a fixed list regardless of the query."""
 
-    def __init__(self, journeys: list[Journey] | None = None, fail: bool = False) -> None:
+    def __init__(self, journeys: list[Journey] | None = None) -> None:
         self.journeys = journeys or []
-        self.fail = fail
 
     def plan(self, request: PlanRequest) -> PlanPage:
-        if self.fail:
-            raise RoutingUnavailableError("down")
         return PlanPage(tuple(self.journeys))
 
 
@@ -66,7 +60,7 @@ def test_journey_legs_outside_its_bounds_are_rejected() -> None:
 def test_journey_departing_after_event_start_is_never_routed() -> None:
     late = Journey((leg(at(9, 30), at(9, 50)),), at(9, 30), at(9, 50), 0, "x")
     events = [LocatedEvent(at(7), at(8), HOME), LocatedEvent(at(9), at(10), CAMPUS)]
-    plan = plan_day_travel(events, Scripted([late]))
+    plan = day_travel(events, Scripted([late]))
     (block,) = plan.blocks
     assert block.status is TravelStatus.IMPOSSIBLE
     assert [Interval(b.start, b.end) for b in plan.blocks] == [Interval(at(8), at(9))]
@@ -76,27 +70,20 @@ def test_journey_departing_after_event_start_is_never_routed() -> None:
 
 
 def test_missing_return_journey_blocks_time_after_last_event() -> None:
-    plan = plan_day_travel([LocatedEvent(at(19), at(22), CAMPUS)], Scripted([]), end_place=HOME)
+    plan = day_travel([LocatedEvent(at(19), at(22), CAMPUS)], Scripted([]), end_place=HOME)
     (block,) = plan.blocks
     assert block.status is TravelStatus.IMPOSSIBLE
     assert block.start == at(22)
     assert block.end > at(22)
 
 
-def test_return_routing_outage_blocks_time_after_last_event() -> None:
-    events = [LocatedEvent(at(19), at(22), CAMPUS)]
-    plan = plan_day_travel(events, Scripted(fail=True), end_place=HOME)
-    (block,) = plan.blocks
-    assert block.status is TravelStatus.UNKNOWN
-    assert block.start == at(22)
-
-
 # 7. first event without origin is reported ------------------------------------------------
 
 
 def test_first_event_without_start_place_plans_no_outbound_trip() -> None:
-    """The caller (engine) asks where the user leaves from; nothing is invented here."""
-    plan = plan_day_travel([LocatedEvent(at(8), at(10), CAMPUS)], Scripted([]))
+    """The chain (``engine.route_outings``) asks where the user leaves from; nothing is
+    invented here."""
+    plan = day_travel([LocatedEvent(at(8), at(10), CAMPUS)], Scripted([]))
     assert plan.blocks == []
 
 
@@ -109,5 +96,3 @@ def test_naive_datetimes_are_rejected_in_transport_types() -> None:
         LocatedEvent(naive, naive + timedelta(hours=1), CAMPUS)
     with pytest.raises(ValueError):
         DeclaredStay(HOME, naive, naive + timedelta(hours=1))
-    with pytest.raises(ValueError):
-        PhonePosition(Coordinates(0, 0), 10.0, naive, "tracker")

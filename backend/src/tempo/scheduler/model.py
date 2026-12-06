@@ -1,71 +1,98 @@
-"""Input and output types of the single deterministic planner (study blocks and flexible
-activities in ONE CP-SAT model: no category is solved before another).
+"""Input and output types of the single deterministic planner: every activity to place is ONE
+form of demand (``Demand``), its sessions in ONE CP-SAT model (no category is solved before
+another).
 
 All datetimes are timezone-aware; time primitives (``utc``, ``Interval``) live in
 ``tempo.timeutil``.
 """
 
-from collections.abc import Callable
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from tempo.const import (
-    ACTIVITY_HOURS,
-    BREAK_MINUTES,
-    GRID_MINUTES,
-    MIN_SESSION_MINUTES,
-    SAME_SUBJECT_GAP_MINUTES,
-    SESSION_MINUTES,
-)
-from tempo.domain.models import TargetKind
+from tempo.const import BREAK_MINUTES, GRID_MINUTES, SAME_ACTIVITY_GAP_MINUTES
 from tempo.timeutil import Interval, utc
+from tempo.transport.travel import TravelBlock
 
 
 @dataclass(frozen=True, slots=True)
-class StudyDemand:
-    """Remaining study effort of one task, to be placed as movable blocks."""
+class SoftCondition:
+    """A soft condition on the sessions it concerns (ARCHITECTURE.md §8, ``solver``): wanted, a
+    session inside one of ``spans`` is free, else it pays ``weight`` plus
+    ``CONDITION_PER_MINUTE`` per minute away from the nearest span (counted across days);
+    avoided, a session overlapping ``spans`` pays ``weight`` plus ``CONDITION_PER_MINUTE`` per
+    minute of overlap. ``days``: a dated condition concerns only the sessions starting on these
+    days; None: every session of its scope."""
 
-    task_id: str
-    subject: str
-    remaining_minutes: int
-    target: datetime | None
-    """Instant by which the work must be done (end of the target day, local time). No block
-    is ever placed after it, soft or strict (moving a deadline needs the user's approval).
-    None: no deadline, the work uses the remaining availability."""
-    target_kind: TargetKind = TargetKind.SOFT
-    priority: int = 2
-    """1 low, 2 normal, 3 high: scales the cost of leaving this work unplanned (only matters
-    when there is not enough time for everything)."""
-    not_before: datetime | None = None
-    """No block before this instant (the user declined a same-day rearrangement)."""
-    completed_minutes: int | None = None
+    weight: int
+    wanted: bool
+    spans: tuple[Interval, ...]
+    days: tuple[Interval, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Demand:
+    """The work of one activity to place (ARCHITECTURE.md §8): ``minutes`` in sessions of
+    ``low`` to ``high`` minutes (one block: ``low == high == minutes``), from ``start`` until
+    ``end`` (its deadline; None: none, the horizon), inside ``allowed`` (its window less what
+    its strict conditions forbid), with its soft conditions, never before the end of the
+    activities of
+    ``after`` (the order). ``previous``: its sessions in the published plan (stability).
+    ``located``: it has journeys, its sessions are placed at enumerated starts (``pieces``);
+    otherwise a split demand is placed in daily families of sessions of variable length. No
+    minutes: all its work is in its kept sessions (its deadline still judged)."""
+
+    id: str
+    title: str
+    minutes: int
+    low: int
+    high: int
+    start: datetime
+    end: datetime | None = None
+    allowed: tuple[Interval, ...] = field(kw_only=True)
+    conditions: tuple[SoftCondition, ...] = ()
+    after: tuple[str, ...] = ()
+    previous: tuple[Interval, ...] = ()
+    located: bool = False
+    work: bool = False
+    """Its work is logged (study, a task): with a deadline, it passes first (``due``)."""
 
     def __post_init__(self) -> None:
-        if self.remaining_minutes < 0:
-            raise ValueError("remaining_minutes must not be negative")
-        if not 1 <= self.priority <= 3:
-            raise ValueError("priority must be 1, 2 or 3")
-        if self.target is not None:
-            utc(self.target)
+        if self.minutes < 0 or not 0 < self.low <= self.high:
+            raise ValueError("a demand needs minutes and positive session bounds")
+        if self.end is not None and utc(self.end) <= utc(self.start):
+            raise ValueError("a demand window must not be empty")
+
+    @property
+    def block(self) -> bool:
+        """One block of all its minutes (not split)."""
+        return self.low == self.high == self.minutes
+
+    @property
+    def due(self) -> bool:
+        """Work with a deadline: left unplaced, it weighs ``UNPLANNED_DUE_PER_MINUTE``."""
+        return self.work and self.end is not None
 
 
 @dataclass(frozen=True, slots=True)
-class PlannedBlock:
-    task_id: str
-    subject: str
+class Session:
+    """A session of a demand in the plan: placed by the solver, or kept as it is (``locked``:
+    locked by the user or under way). ``ref``: the event it is (``Piece.ref``) or, kept, its
+    stored row (``block:<id>``); None for a session of a family."""
+
+    demand: str
+    title: str
     start: datetime
     end: datetime
     locked: bool = False
-    """Kept exactly as is by the planner: locked by the user, under way, or pinned (an
-    existing block of the current day: moving it needs the user's approval)."""
     ref: str | None = None
-    """``block:<id>`` of a stored locked block (conflict proposals); None otherwise."""
 
     def __post_init__(self) -> None:
         if utc(self.end) <= utc(self.start):
-            raise ValueError("block end must be after start")
+            raise ValueError("session end must be after start")
 
     @property
     def interval(self) -> Interval:
@@ -75,179 +102,248 @@ class PlannedBlock:
     def duration(self) -> timedelta:
         return utc(self.end) - utc(self.start)
 
+    @property
+    def minutes(self) -> int:
+        return int(self.duration.total_seconds() // 60)
+
 
 @dataclass(frozen=True, slots=True)
 class Preferences:
-    """Soft study preferences; never stronger than feasibility. Block lengths are bounds."""
+    """The general values of the sessions (setting ``session_preferences``): the grid, the
+    break preferred after each session of a split demand and the gap preferred between two
+    sessions of the same demand (soft, never stronger than placing the work)."""
 
-    preferred_block_minutes: int = SESSION_MINUTES
-    min_block_minutes: int = MIN_SESSION_MINUTES
-    max_block_minutes: int = SESSION_MINUTES
     granularity_minutes: int = GRID_MINUTES
     break_minutes: int = BREAK_MINUTES
-    """Preferred break between two study sessions (consecutive sessions stay allowed)."""
-    min_gap_same_subject_minutes: int = SAME_SUBJECT_GAP_MINUTES
-    """Two sessions of the same subject (or a session right after a class of that subject)
-    closer than this are penalised: subjects alternate when alternatives exist."""
+    min_gap_same_activity_minutes: int = SAME_ACTIVITY_GAP_MINUTES
 
     def __post_init__(self) -> None:
-        g = self.granularity_minutes
-        values = (self.preferred_block_minutes, self.min_block_minutes, self.max_block_minutes)
-        if g <= 0 or any(v <= 0 or v % g for v in values):
-            raise ValueError("block lengths must be positive multiples of the granularity")
-        if not self.min_block_minutes <= self.preferred_block_minutes <= self.max_block_minutes:
-            raise ValueError("expected min <= preferred <= max block length")
         # Upper bounds keep the CP-SAT model small (model building is not time-limited).
-        if g not in (5, 10, 15, 30):
+        if self.granularity_minutes not in (5, 10, 15, 30):
             raise ValueError("granularity must be 5, 10, 15 or 30 minutes")
-        if self.min_block_minutes < 15 or self.max_block_minutes > 240:
-            raise ValueError("blocks must last between 15 and 240 minutes")
-        if not 0 <= self.min_gap_same_subject_minutes <= 240:
-            raise ValueError("same-subject gap must be between 0 and 240 minutes")
+        if not 0 <= self.min_gap_same_activity_minutes <= 240:
+            raise ValueError("same-activity gap must be between 0 and 240 minutes")
         if not 0 <= self.break_minutes <= 60:
             raise ValueError("break must be between 0 and 60 minutes")
 
+    def lengths(self, demand: Demand) -> tuple[int, int]:
+        """The shortest and longest session of a split demand on the grid (its bounds rounded
+        inwards, at least one step)."""
+        g = self.granularity_minutes
+        high = max(g, demand.high // g * g)
+        return min(high, -(-demand.low // g) * g), high
 
-STUDY_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
-"""Stored ``study_preferences`` keys still meaningful (removed keys are ignored on load)."""
-
-
-@dataclass(frozen=True, slots=True)
-class TrainingPreferences:
-    """The user's soft preferences for trainings (setting ``training_preferences``). Defaults
-    are the user's validated choices: days without classes first, then mornings, then
-    afternoons, evenings as a fallback; avoid the dark for outdoor sessions."""
-
-    free_days: bool = True
-    time_of_day: str | None = "morning"
-    """Preferred period (``const.TIMES_OF_DAY``); None: no preference."""
-    daylight: bool = True
-    rest_days: int = 0
-    """Calendar days the user requires between two trainings (0 = no rule; never invented)."""
-
-
-TRAINING_PREFERENCE_KEYS = frozenset(TrainingPreferences.__dataclass_fields__)
+    def to_plan(self, demand: Demand) -> int:
+        """The most to plan for a demand: a block, its minutes; split, rounded up to the grid,
+        nothing when shorter than one session (such a rest is not planned and never
+        reported)."""
+        if demand.block:
+            return demand.minutes
+        if demand.minutes < demand.low:
+            return 0
+        g = self.granularity_minutes
+        return -(-demand.minutes // g) * g
 
 
-@dataclass(frozen=True, slots=True)
-class TemporaryPreference:
-    """A preference that holds only in ``[start, end)`` and then expires by itself, without
-    touching the permanent one (same mechanism for every category)."""
-
-    start: datetime
-    end: datetime
-    training: TrainingPreferences | None = None
-    activity_hours: tuple[time, time] | None = None
+SESSION_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
+"""Stored ``session_preferences`` keys still meaningful (removed keys are ignored on load)."""
 
 
-@dataclass(frozen=True, slots=True)
-class FlexibleActivity:
-    """A flexible activity to place (training, personal outing, task session)."""
-
-    activity_id: str
-    title: str
-    duration: timedelta
-    earliest_start: datetime
-    latest_end: datetime
-    preferred_start: datetime | None = None
-    previous_start: datetime | None = None
-    """Start in the published plan (stability)."""
-    travel_before: timedelta = timedelta(0)
-    travel_after: timedelta = timedelta(0)
-    preferred_day: date | None = None
-    """Coach's suggested day: a soft preference, never a constraint."""
-    sequence_group: str | None = None
-    """Sessions of one coach week (or of one task) are placed in ``sequence_index`` order."""
-    sequence_index: int = 0
-    rest_days: int = 0
-    """Explicit recovery: calendar days required after the previous training."""
-    allowed: tuple[Interval, ...] | None = None
-    """When set, the session must lie inside one of these intervals (category windows,
-    unavailability, presence at the residence): a hard rule."""
-    training: bool = False
-    """A training session: the user's training preferences and recovery apply to it."""
-    outdoor: bool = True
-    """Trainings only: the dark is avoided for outdoor sessions."""
-    priority: int = 2
-    deadline: bool = True
-    """False for a task session without deadline (lower cost when left unplaced)."""
-
-    def __post_init__(self) -> None:
-        if self.duration <= timedelta(0):
-            raise ValueError("activity duration must be positive")
-        if utc(self.latest_end) <= utc(self.earliest_start):
-            raise ValueError("activity window must not be empty")
-        if not 1 <= self.priority <= 3:
-            raise ValueError("priority must be 1, 2 or 3")
-        for value in (self.preferred_start, self.previous_start):
-            if value is not None:
-                utc(value)
+def split(minutes: int, low: int, high: int) -> list[int]:
+    """Sessions of ``low`` to ``high`` minutes for ``minutes`` of work: the longest first, as few
+    as possible; a rest shorter than ``low`` that no session can absorb is left out (never
+    planned). The one rule of splitting (pre-split located demands, greedy start)."""
+    if minutes < low:
+        return []
+    count = -(-minutes // high)
+    if count * low > minutes:
+        count -= 1  # the last one would be too short: left out
+        return [high] * count
+    lengths = [high] * (count - 1) + [minutes - high * (count - 1)]
+    missing = low - lengths[-1]
+    for index in range(count - 2, -1, -1):
+        if missing <= 0:
+            break
+        taken = min(missing, lengths[index] - low)
+        lengths[index] -= taken
+        lengths[-1] += taken
+        missing -= taken
+    return lengths
 
 
 @dataclass(frozen=True, slots=True)
-class PlacedActivity:
-    activity_id: str
-    start: datetime
-    end: datetime
-    reserved: Interval
-    """Session plus travel before/after: what nothing else may overlap."""
+class Piece:
+    """A session placed at an enumerated start, of fixed length: a demand of one block, or one
+    of the sessions ``split`` gives a located split demand. ``previous``: its start in the
+    published plan."""
+
+    demand: Demand
+    minutes: int
+    index: int
+    previous: datetime | None = None
+
+    @property
+    def ref(self) -> str:
+        """The event it is: ``activity:<id>``, its rank after it for the following ones."""
+        base = f"activity:{self.demand.id}"
+        return base if self.index == 0 else f"{base}/{self.index}"
+
+    @property
+    def duration(self) -> timedelta:
+        return timedelta(minutes=self.minutes)
+
+
+def pieces(demands: Sequence[Demand], prefs: Preferences) -> list[Piece]:
+    """The sessions placed at enumerated starts, in order (the solver's activities and the
+    circuit's located items): each demand of one block, and the ``split`` sessions of each
+    located split demand, a published session of the same length giving its previous start."""
+    found: list[Piece] = []
+    for demand in demands:
+        if demand.block:
+            previous = demand.previous[0].start if demand.previous else None
+            found.append(Piece(demand, demand.minutes, 0, previous))
+        elif demand.located:
+            low, high = prefs.lengths(demand)
+            published = sorted(demand.previous, key=lambda i: utc(i.start))
+            for index, length in enumerate(split(prefs.to_plan(demand), low, high)):
+                same = next(
+                    (
+                        p
+                        for p in published
+                        if int((p.end - p.start).total_seconds() // 60) == length
+                    ),
+                    None,
+                )
+                if same is not None:
+                    published.remove(same)
+                found.append(Piece(demand, length, index, None if same is None else same.start))
+    return found
 
 
 @dataclass(frozen=True, slots=True)
-class ClassSlot:
-    """A university class or exam (training preferences, subject alternation)."""
+class Passage:
+    """The way along an arc of the open circuit of located items: the journeys taken one after
+    the other (``spans``: the user travels, nothing else may overlap). No span: no journey (same
+    place, or a break in the chain). ``blocks``: the journeys themselves, as published
+    (``spans`` are their times)."""
 
-    start: datetime
-    end: datetime
-    title: str
+    spans: tuple[Interval, ...] = ()
+    blocks: tuple[TravelBlock, ...] = ()
+
+    @classmethod
+    def of(cls, blocks: Sequence[TravelBlock]) -> "Passage":
+        spans = tuple(Interval(b.start, b.end) for b in blocks if utc(b.end) > utc(b.start))
+        return cls(spans, tuple(blocks))
+
+    def __add__(self, other: "Passage") -> "Passage":
+        return Passage(self.spans + other.spans, self.blocks + other.blocks)
+
+
+@dataclass(frozen=True, slots=True)
+class Chain:
+    """Where an activity at one start sits among the declared bases, what decides how the
+    chain goes on after it (``engine.leaving``): the segments (between two changes of base) of
+    its start and of its end, whether its base changes during it (``straddle``), whether a
+    planned location covers its end, and the first planned location beginning after it on the
+    day of its end."""
+
+    start: int
+    end: int
+    straddle: bool
+    covered: bool
+    stay: datetime | None
+    base: bool = False
+    """Its place is the base in force at its start (a training at the residence)."""
+
+
+type Step = int | str
+"""A node of the circuit: a fixed node by its index, an inserted activity by its id."""
+
+
+class TravelNetwork(Protocol):
+    """The journeys of the plan inside the model (ARCHITECTURE.md §8): an open circuit through
+    the fixed located nodes in chronological order (``nodes[0]``: where the user is when the
+    plan is computed), into which flexible located activities are inserted. A gap ``k`` lies
+    between fixed nodes ``k`` and ``k + 1`` (the last one runs to the end of the horizon, where
+    no journey is invented). The planner reads every journey from here."""
+
+    @property
+    def nodes(self) -> Sequence[tuple[datetime, datetime]]:
+        """Fixed nodes (start, end: the presence of a located commitment; ``nodes[0]`` is an
+        instant), chronological."""
+        ...
+
+    @property
+    def avoid(self) -> Sequence[Interval]:
+        """Constant time the journeys of an inserted activity never overlap (commitments,
+        uncertain periods); locked blocks are added by the planner. Journeys between
+        fixed nodes do not avoid them (a mandatory journey is kept)."""
+        ...
+
+    def located(self, activity: int) -> bool:
+        """Whether the activity (index in ``PlanningProblem.activities``) has journeys."""
+        ...
+
+    def fixed(self, gap: int) -> Passage:
+        """The way along gap ``gap`` when nothing is inserted."""
+        ...
+
+    def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
+        """From fixed node ``gap`` to the activity starting at ``start``, first of its gap;
+        None: impossible."""
+        ...
+
+    def leave(self, activity: int, start: datetime, gap: int) -> Passage | None:
+        """From the activity starting at ``start`` to the next fixed node of gap ``gap`` (or to
+        the end), last of its gap; None: impossible."""
+        ...
+
+    def link(self, before: int, after: int, start: datetime) -> Passage | None:
+        """Directly from activity ``before`` (ended by then) to activity ``after`` starting at
+        ``start``; None: impossible."""
+        ...
+
+    def chain(self, activity: int, start: datetime) -> Chain | None:
+        """Where the activity starting at ``start`` sits in the declared bases (``Chain``);
+        None: no link with another activity (base unknown)."""
+        ...
+
+    def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
+        """After the activity starting at ``start``, when the chain stops before the next
+        activity: back to the base in force at its end (``stay`` False), or to the planned
+        location beginning after it (``Chain.stay``) by its start. None: impossible."""
+        ...
+
+    def resume(self, activity: int, start: datetime) -> Passage | None:
+        """To the activity starting at ``start`` from the base in force then, the chain having
+        stopped before it. None: impossible."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
 class PlanningProblem:
     horizon: Interval
     timezone: ZoneInfo
-    availability: list[Interval]
-    """Study availability (time only: the user studies wherever they are)."""
     busy: list[Interval]
-    """Everything fixed: commitments, journeys, uncertain periods, reserved proposals."""
-    demands: list[StudyDemand] = field(default_factory=list)
-    activities: list[FlexibleActivity] = field(default_factory=list)
-    fixed_blocks: list[PlannedBlock] = field(default_factory=list)
-    """Locked, under-way and pinned blocks: kept as they are."""
+    """Everything fixed: commitments, journeys, uncertain periods."""
+    demands: list[Demand] = field(default_factory=list)
+    fixed: list[Session] = field(default_factory=list)
+    """Sessions kept as they are (locked or under way) of demands without journeys; the
+    others are commitments (``busy``)."""
     preferences: Preferences = field(default_factory=Preferences)
-    previous_blocks: list[PlannedBlock] = field(default_factory=list)
-    """Movable blocks of the published plan: moving one costs a stability penalty that
-    decreases with its distance in time."""
-    training: TrainingPreferences = field(default_factory=TrainingPreferences)
-    temporary: list[TemporaryPreference] = field(default_factory=list)
-    activity_hours: tuple[time, time] = ACTIVITY_HOURS
-    classes: list[ClassSlot] = field(default_factory=list)
-    sport_days: list[date] = field(default_factory=list)
-    """Days of fixed trainings and races (recovery of the flexible ones)."""
-    sun: Callable[[date], tuple[datetime, datetime]] | None = None
+    travel: TravelNetwork = field(kw_only=True)
+    """The journeys inside the model (``TravelNetwork``), always on time (start less the
+    arrival margin): one model, a network without located item when nothing has a journey."""
 
     def __post_init__(self) -> None:
-        ids = [d.task_id for d in self.demands]
+        ids = [d.id for d in self.demands]
         if len(ids) != len(set(ids)):
-            raise ValueError("duplicate task_id in demands")
-
-    def training_at(self, at: datetime) -> TrainingPreferences:
-        for item in reversed(self.temporary):
-            if item.training is not None and utc(item.start) <= utc(at) < utc(item.end):
-                return item.training
-        return self.training
-
-    def hours_on(self, day: date) -> tuple[time, time]:
-        noon = datetime.combine(day, time(12), tzinfo=self.timezone)
-        for item in reversed(self.temporary):
-            if item.activity_hours is not None and utc(item.start) <= utc(noon) < utc(item.end):
-                return item.activity_hours
-        return self.activity_hours
+            raise ValueError("duplicate demand id")
 
 
 class PlanStatus(StrEnum):
     COMPLETE = "complete"
-    """All requested effort and every activity are placed."""
+    """All requested work is placed."""
     PARTIAL = "partial"
     """A feasible plan exists but something could not be placed (reported)."""
     NO_SOLUTION = "no_solution"
@@ -255,34 +351,42 @@ class PlanStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class StudyEffort:
+class Effort:
+    """The work of a demand in a plan: its sessions (kept ones included), before and after its
+    deadline, what it asked (kept sessions included) and what is missing (a rest shorter than
+    one session is not missing)."""
+
     reserved_minutes: int
     before_deadline_minutes: int | None
     after_deadline_minutes: int
     remaining_minutes: int
     unplanned_minutes: int
-    completed_minutes: int | None
 
 
-def study_effort(demands: list[StudyDemand], blocks: list[PlannedBlock]) -> dict[str, StudyEffort]:
-    slots: dict[str, list[PlannedBlock]] = {}
-    for block in blocks:
-        slots.setdefault(block.task_id, []).append(block)
+def effort(
+    demands: Sequence[Demand], sessions: Sequence[Session], kept: Sequence[Session]
+) -> dict[str, Effort]:
+    """The effort of each demand in ``sessions`` (``kept``: its sessions kept as they are, not
+    in its minutes)."""
+    by_demand: dict[str, list[Session]] = {}
+    for item in sessions:
+        by_demand.setdefault(item.demand, []).append(item)
     result = {}
     for demand in demands:
         reserved = before = 0
-        for block in slots.get(demand.task_id, []):
-            reserved += int(block.duration.total_seconds() // 60)
-            if demand.target is not None:
-                end = min(utc(block.end), utc(demand.target))
-                before += max(0, int((end - utc(block.start)).total_seconds() // 60))
-        result[demand.task_id] = StudyEffort(
+        for item in by_demand.get(demand.id, []):
+            reserved += item.minutes
+            if demand.end is not None:
+                end = min(utc(item.end), utc(demand.end))
+                before += max(0, int((end - utc(item.start)).total_seconds() // 60))
+        fixed = sum(k.minutes for k in kept if k.demand == demand.id)
+        missing = demand.minutes + fixed - reserved
+        result[demand.id] = Effort(
             reserved,
-            before if demand.target is not None else None,
-            reserved - before if demand.target is not None else 0,
-            demand.remaining_minutes,
-            max(0, demand.remaining_minutes - reserved),
-            demand.completed_minutes,
+            before if demand.end is not None else None,
+            reserved - before if demand.end is not None else 0,
+            demand.minutes + fixed,
+            missing if missing >= demand.low else 0,
         )
     return result
 
@@ -290,17 +394,17 @@ def study_effort(demands: list[StudyDemand], blocks: list[PlannedBlock]) -> dict
 @dataclass(frozen=True, slots=True)
 class PlanResult:
     status: PlanStatus
-    blocks: list[PlannedBlock]
-    activities: list[PlacedActivity] = field(default_factory=list)
+    sessions: list[Session]
+    """Every session of the plan, those kept as they are included, by start."""
     unplaced: list[str] = field(default_factory=list)
-    """Activity ids left unplaced (reported, never forced)."""
-    outside_hours: list[str] = field(default_factory=list)
+    """Demands of one block left unplaced (reported, never forced)."""
     unplanned_minutes: dict[str, int] = field(default_factory=dict)
-    hard_deadline_misses: list[str] = field(default_factory=list)
-    """Tasks with a STRICT deadline and work left unplanned."""
     deadline_misses: list[str] = field(default_factory=list)
-    """Tasks with any deadline (soft or strict) and work left unplanned: the remaining work is
-    never placed after the deadline without the user's approval."""
+    """Demands with a deadline and work left unplanned before it: the remaining work is never
+    placed after the deadline without the user's approval. A rest shorter than one session is
+    not a miss (``effort``)."""
     solver_status: str = ""
     objective: float | None = None
-    study_effort: dict[str, StudyEffort] = field(default_factory=dict)
+    effort: dict[str, Effort] = field(default_factory=dict)
+    passages: list[tuple[Step, Step, Passage]] = field(default_factory=list)
+    """The arcs of the circuit taken, in order (from, to, how)."""

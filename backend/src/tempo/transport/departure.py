@@ -5,21 +5,27 @@ Rules (ARCHITECTURE.md "Departure re-check"):
 - Only a FRESH and accurate phone position is used; otherwise UNKNOWN_POSITION (never stale GPS,
   never a guessed home).
 - The answer comes from the routing provider at check time, so MOTIS live delays and
-  cancellations are included; no journey is invented. Routing outage ⇒ UNKNOWN_ROUTING.
+  cancellations are included; no journey is invented. Routing outage, or a search the routing
+  refused (HTTP 4xx, malformed answer: its cause given) ⇒ UNKNOWN_ROUTING: the reminder of the
+  planned departure stays and nothing is planned again for that alone.
+- The trip conditions of the journey (``preference``) apply as in the plan: strict ones filter,
+  soft ones rank.
 - Target: arrive ``buffer`` before the event. If no journey keeps the buffer, the earliest arrival
   still before the event start ⇒ AT_RISK; arriving after the start ⇒ LATE (with minutes); no
   journey at all ⇒ IMPOSSIBLE. Each status is reported, never hidden.
 - Within ``ARRIVED_RADIUS_M`` of the event place ⇒ ALREADY_THERE (no trip needed).
+- ``reason`` is in the user's words (French): the worker sends it as is; a routing outage or
+  refusal gives the cause the routing client reports.
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from tempo.const import ARRIVED_RADIUS_M, BUFFER, LEAVE_NOW_WINDOW
+from tempo.const import ARRIVED_RADIUS_M, LEAVE_NOW_WINDOW
 from tempo.timeutil import utc
 from tempo.transport.access import Routing
-from tempo.transport.itinerary import Objective, TripQuery, find_trips, journey_notes
+from tempo.transport.itinerary import Objective, Scorer, TripQuery, find_trips, journey_notes
 from tempo.transport.location import (
     LocatedEvent,
     PhonePosition,
@@ -43,6 +49,14 @@ class DepartureStatus(StrEnum):
     UNKNOWN_ROUTING = "unknown_routing"
 
 
+_POSITION_WORDS = {
+    PositionStatus.STALE: "trop ancienne",
+    PositionStatus.INACCURATE: "imprécise",
+    PositionStatus.UNAVAILABLE: "indisponible",
+}
+"""Why the phone position is not used, in the words of the alert."""
+
+
 @dataclass(frozen=True, slots=True)
 class DepartureAdvice:
     status: DepartureStatus
@@ -59,8 +73,9 @@ def check_departure(
     provider: Routing,
     *,
     now: datetime,
-    buffer: timedelta = BUFFER,
+    buffer: timedelta,
     planned_departure: datetime | None = None,
+    preference: Scorer | None = None,
 ) -> DepartureAdvice:
     now_u, start = utc(now), utc(target.start)
     if target.place is None:
@@ -69,7 +84,8 @@ def check_departure(
     status = assess_position(position, now)
     if status is not PositionStatus.FRESH or position is None:
         return DepartureAdvice(
-            DepartureStatus.UNKNOWN_POSITION, reason=f"phone position is {status.value}"
+            DepartureStatus.UNKNOWN_POSITION,
+            reason=f"position du téléphone {_POSITION_WORDS[status]}",
         )
     here = position.coordinates
     if here.distance_m(destination) <= ARRIVED_RADIUS_M:
@@ -78,13 +94,13 @@ def check_departure(
         return DepartureAdvice(
             DepartureStatus.LATE,
             minutes_late=int((now_u - start).total_seconds() // 60),
-            reason="the event has already started and you are not there",
+            reason="l'événement a déjà commencé et vous n'y êtes pas",
         )
 
     deadline = start - buffer
     try:
-        on_time = (
-            find_trips(
+        if deadline > now_u:
+            on_time = find_trips(
                 provider,
                 TripQuery(
                     here,
@@ -92,21 +108,20 @@ def check_departure(
                     depart_after=now_u,
                     arrive_before=deadline,
                     objective=Objective.LATEST_DEPARTURE,
+                    preference=preference,
                 ),
             )
-            if deadline > now_u
-            else None
-        )
-        best = on_time.best if on_time else None
-        if best is not None:
-            leave_at = utc(best.departure)
-            if planned_departure is not None and leave_at < utc(planned_departure):
-                advice = DepartureStatus.LEAVE_EARLIER
-            elif leave_at - now_u <= LEAVE_NOW_WINDOW:
-                advice = DepartureStatus.LEAVE_NOW
-            else:
-                advice = DepartureStatus.ON_TIME
-            return DepartureAdvice(advice, best, leave_at, warnings=journey_notes(best).all)
+            if (best := on_time.best) is not None:
+                leave_at = utc(best.departure)
+                if planned_departure is not None and leave_at < utc(planned_departure):
+                    advice = DepartureStatus.LEAVE_EARLIER
+                elif leave_at - now_u <= LEAVE_NOW_WINDOW:
+                    advice = DepartureStatus.LEAVE_NOW
+                else:
+                    advice = DepartureStatus.ON_TIME
+                return DepartureAdvice(advice, best, leave_at, warnings=journey_notes(best).all)
+            if on_time.refused:
+                return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=on_time.refused)
 
         fallback = find_trips(
             provider,
@@ -115,6 +130,7 @@ def check_departure(
                 destination,
                 depart_after=now_u,
                 objective=Objective.EARLIEST_ARRIVAL,
+                preference=preference,
             ),
         )
     except RoutingUnavailableError as exc:
@@ -122,15 +138,19 @@ def check_departure(
 
     earliest = fallback.best
     if earliest is None:
-        return DepartureAdvice(DepartureStatus.IMPOSSIBLE, reason="no journey found from here")
+        if fallback.refused:
+            return DepartureAdvice(DepartureStatus.UNKNOWN_ROUTING, reason=fallback.refused)
+        return DepartureAdvice(
+            DepartureStatus.IMPOSSIBLE, reason="aucun trajet trouvé depuis votre position"
+        )
     arrival = utc(earliest.arrival)
     if arrival <= start:
         return DepartureAdvice(
             DepartureStatus.AT_RISK,
             earliest,
             utc(earliest.departure),
-            reason=f"arrives {int((start - arrival).total_seconds() // 60)} min before the "
-            f"start, less than the {int(buffer.total_seconds() // 60)} min margin",
+            reason=f"arrivée {int((start - arrival).total_seconds() // 60)} min avant le début, "
+            f"moins que la marge de {int(buffer.total_seconds() // 60)} min",
             warnings=journey_notes(earliest).all,
         )
     return DepartureAdvice(
@@ -138,6 +158,6 @@ def check_departure(
         earliest,
         utc(earliest.departure),
         minutes_late=-(-int((arrival - start).total_seconds()) // 60),
-        reason="earliest possible arrival is after the start",
+        reason="arrivée au plus tôt après le début",
         warnings=journey_notes(earliest).all,
     )

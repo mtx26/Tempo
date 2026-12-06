@@ -2,7 +2,8 @@
 successive syncs).
 
 - Recurrences (RRULE/RDATE/EXDATE) and overridden occurrences (RECURRENCE-ID) are expanded.
-- Cancelled events are dropped, so a later sync reports them as ``removed``.
+- Cancelled events are dropped, so a later sync reports them as ``removed``; a TENTATIVE one is
+  imported like a confirmed one.
 - All-day events and zero-duration markers (holidays, deadlines) are reported in ``skipped``
   when they fall in the window: they are not timed commitments and must not block time.
 - Floating (naive) times are interpreted in the configured default timezone; a TZID that cannot
@@ -22,11 +23,14 @@ from zoneinfo import ZoneInfo
 import recurring_ical_events
 from icalendar import Calendar
 
-from tempo.db.models import FixedEventRow, column_length
-from tempo.domain.models import EventStatus, FixedEvent
+from tempo.domain.models import FixedEvent
 
 type EventKey = tuple[str, str | None]
 type Window = tuple[datetime, datetime]
+
+MAX_UID = 512
+"""The longest UID kept (its occurrences' identity, ``activity.source_ref``, holds it with the
+feed's name and the RECURRENCE-ID)."""
 
 
 class IcsParseError(ValueError):
@@ -117,9 +121,8 @@ def _recurrence_key(component: Any, default_tz: ZoneInfo) -> str | None:
 
 def _source_problem(component: Any, default_tz: ZoneInfo) -> str | None:
     """Return why a raw VEVENT cannot be trusted, or ``None``."""
-    longest = column_length(FixedEventRow.uid)
-    if len(_text(component, "UID") or "") > longest:
-        return f"UID longer than {longest} characters"
+    if len(_text(component, "UID") or "") > MAX_UID:
+        return f"UID longer than {MAX_UID} characters"
     values: dict[str, datetime] = {}
     for name in ("DTSTART", "DTEND"):
         if name not in component:
@@ -178,7 +181,6 @@ def _build_event(
         summary = (_text(component, "SUMMARY") or "")[:80]
         skipped.append(f"{uid}: zero-duration marker '{summary}' not treated as a timed commitment")
         return None
-    status_text = (_text(component, "STATUS") or "").upper()
     start_at, start_issue = dst_normalise(_as_aware(start, default_tz))
     end_at, end_issue = dst_normalise(_as_aware(end, default_tz))
     for issue in (start_issue, end_issue):
@@ -192,7 +194,6 @@ def _build_event(
             end=end_at,
             summary=_text(component, "SUMMARY") or "",
             location=_text(component, "LOCATION"),
-            status=EventStatus.TENTATIVE if status_text == "TENTATIVE" else EventStatus.CONFIRMED,
         )
     except ValueError as exc:
         skipped.invalid(uid, exc)

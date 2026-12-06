@@ -7,14 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 from icalendar import Calendar
 from pydantic import SecretStr
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base
 from tempo.planning.service import replan
+from tests.integration.conftest import reset
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
 
@@ -26,9 +25,7 @@ FEED_TOKEN = "Zp4Rk8Wn2Qx6Tb1Mv5Jc9Hd3Ls7Gf0YaEu"
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def client(database_url: str, calendar_token: str | None = None) -> TestClient:
@@ -80,35 +77,8 @@ def test_wrong_or_missing_token_reveals_nothing(
     with client(database_url, calendar_token=FEED_TOKEN) as api:
         assert api.get("/calendar/not-the-token.ics").status_code == 404
         assert api.get(f"/calendar/{API_TOKEN}.ics").status_code == 404  # API token is not it
-        for _ in range(12):
-            api.get("/calendar/guess.ics")
-        locked = api.get(f"/calendar/{FEED_TOKEN}.ics")
-        assert locked.status_code == 429  # repeated guesses lock the client out
     with client(database_url) as api:  # feed not configured: the route does not exist
         assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 404
-
-
-def test_feed_guesses_do_not_lock_the_api_out(
-    sessions: sessionmaker[Session], database_url: str
-) -> None:
-    """Behind the Cloudflare tunnel every public request has the same client address: noise on
-    /calendar/ must not lock Home Assistant out of the API, nor the reverse."""
-    auth = {"Authorization": f"Bearer {API_TOKEN}"}
-    with client(database_url, calendar_token=FEED_TOKEN) as api:
-        for _ in range(12):
-            api.get("/calendar/guess.ics")
-        assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 429
-        assert api.get("/v1/status", headers=auth).status_code == 200
-    with client(database_url, calendar_token=FEED_TOKEN) as api:
-        for _ in range(12):
-            api.get("/v1/status", headers={"Authorization": f"Bearer {'wrong' * 8}"})
-        assert api.get("/v1/status", headers=auth).status_code == 429
-        assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 200
-
-
-def test_calendar_token_must_differ_from_the_api_token() -> None:
-    with pytest.raises(ValueError, match="calendar_token"):
-        Settings(api_token=SecretStr(API_TOKEN), calendar_token=SecretStr(API_TOKEN))
 
 
 def test_home_assistant_gets_the_feed_path_with_its_service_token(database_url: str) -> None:

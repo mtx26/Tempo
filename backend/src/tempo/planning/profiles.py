@@ -3,9 +3,10 @@ reads instead of asking MOTIS for each trip.
 
 - One whole-day search of the static timetable (``itinerary.search``, access points through
   ``AccessRouting``) per date of the planning horizon and ordered pair of places used that day
-  (``useful_places``), stored as answered. Reading applies the routing's own acceptance and
-  ranking (``itinerary.TravelProfile``): transport preferences are evaluated on reading, so
-  changing one needs no request.
+  (``useful_places``), or leaving a place used the day before (no return is invented: the first
+  journey of a day leaves from where the previous one ended), stored as answered. Reading
+  applies the routing's own acceptance and ranking (``itinerary.TravelProfile``): transport
+  preferences are evaluated on reading, so changing one needs no request.
 - A row is valid for the timetable MOTIS serves (``feed_version``) and for its
   ``context_hash``: routing identity of both places (coordinates, MOTIS stop), access regimes of
   that day (temporary access points included) and door-to-door limit. Any change of these
@@ -19,18 +20,18 @@ reads instead of asking MOTIS for each trip.
 """
 
 import json
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, delete, false, not_, select, tuple_
+from sqlalchemy import Text, and_, delete, false, not_, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.db.models import ActivityRow, TravelProfileRow
 from tempo.db.store import (
-    attended_classes,
     declared_stays,
     digest,
     get_setting,
@@ -116,35 +117,38 @@ def context_hash(routing: AccessRouting, query: TripQuery) -> str:
 
 def useful_places(session: Session, days: list[date], tz: ZoneInfo) -> dict[date, list[Place]]:
     """Places used on each day: residences of the day (both on a change day), planned
-    locations, places of the attended classes and of the activities with a journey whose
-    window meets the day (a flexible one may be placed on any day of its window)."""
+    locations, places of the activities with a journey whose window meets the day (a flexible
+    one may be placed on any day of its window; a class attended, at the times stated), and
+    the place the journey there leaves from."""
     if not days:
         return {}
     directory = place_directory(session)
     alternation = residence_alternation(session, directory, tz)
     stays = declared_stays(session, directory, tz)
     first, last = local_midnight(days[0], tz), end_of_day(days[-1], tz)
-    lessons = [
-        (lesson.start, lesson.end, place)
-        for lesson in attended_classes(session, first, last)
-        if (place := directory.resolve(lesson.location)) is not None
-    ]
-    activities = [
-        (row.earliest_start_at, row.latest_end_at, place)
-        for row in session.scalars(
-            select(ActivityRow).where(
-                ActivityRow.status == "active",
-                ActivityRow.duration_minutes.is_not(None),
-                ActivityRow.place_id.is_not(None),
-                ActivityRow.remote.is_(False),
-                ActivityRow.all_day.is_(False),
-                ActivityRow.latest_end_at > first,
-                ActivityRow.earliest_start_at < last,
-            )
+    activities: list[tuple[datetime, datetime, Place]] = []
+    for row in session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.status == "active",
+            ActivityRow.duration_minutes.is_not(None),
+            ActivityRow.place_id.is_not(None),
+            or_(ActivityRow.travel_to, ActivityRow.travel_back),
+            ActivityRow.all_day.is_(False),
+            ActivityRow.ends_after(first),
+            ActivityRow.earliest_start_at < last,
         )
-        if (place := directory.get(row.place_id)) is not None
-    ]
-    located = [(s.start, s.end, s.place) for s in stays] + lessons + activities
+    ):
+        place = directory.get(row.place_id)
+        times = (
+            row.attended()
+            if row.scheduling == "fixed"
+            else (row.earliest_start_at, row.latest_end_at or last)
+        )
+        if place is None or times is None:
+            continue
+        departure = directory.get(row.depart_place_id) if row.travel_to else None
+        activities += [(*times, p) for p in (place, departure) if p is not None]
+    located = [(s.start, s.end, s.place) for s in stays] + activities
     found: dict[date, list[Place]] = {}
     for day in days:
         start, end = utc(local_midnight(day, tz)), utc(end_of_day(day, tz))
@@ -160,14 +164,21 @@ def wanted(
     session: Session, routing: AccessRouting, now: datetime, tz: ZoneInfo, last_day: date
 ) -> dict[Key, Wanted]:
     """Profiles of every ordered pair of places used on each date of the planning horizon that
-    the served timetable covers, nearest dates first."""
+    the served timetable covers, the origin possibly a place used the day before or, besides
+    the residences, on the last earlier day that used one (where the chain may have left the
+    user), nearest dates first."""
     today = now.astimezone(tz).date()
     horizon = int(get_setting(session, "horizon_days"))
     final = min((now + timedelta(days=horizon)).astimezone(tz).date(), last_day)
-    days = [today + timedelta(days=n) for n in range((final - today).days + 1)]
+    days = [today + timedelta(days=n) for n in range(-1, (final - today).days + 1)]
+    used = useful_places(session, days, tz)
+    alternation = residence_alternation(session, place_directory(session), tz)
+    homes = {p.id for p in alternation.residences} if alternation else set()
     found: dict[Key, Wanted] = {}
-    for day, places in useful_places(session, days, tz).items():
-        for origin in places:
+    visited = [p for p in used[days[0]] if p.id not in homes]
+    for day, places in list(used.items())[1:]:
+        before = used[day - timedelta(days=1)]
+        for origin in dict.fromkeys(places + before + visited):
             for destination in places:
                 if origin == destination:
                     continue
@@ -175,6 +186,7 @@ def wanted(
                 found[(origin.id, destination.id, day)] = Wanted(
                     origin, destination, day, context_hash(routing, query), query
                 )
+        visited = [p for p in places if p.id not in homes] or visited
     return found
 
 
@@ -235,31 +247,39 @@ def store(
     )
 
 
-def profile(
-    session: Session,
-    routing: AccessRouting,
-    origin: Place,
-    destination: Place,
-    day: date,
-    tz: ZoneInfo,
-) -> TravelProfile | None:
-    """The stored journeys of ``day`` from ``origin`` to ``destination``, if they were searched
-    in the current context; None: absent (route it directly). Only one timetable version is
-    stored (``prune``)."""
-    query = day_query(origin, destination, day, tz)
-    raw = session.scalar(
-        select(TravelProfileRow.journeys).where(
-            TravelProfileRow.origin_place_id == origin.id,
-            TravelProfileRow.destination_place_id == destination.id,
-            TravelProfileRow.service_date == day,
-            TravelProfileRow.context_hash == context_hash(routing, query),
+type Reader = Callable[[AccessRouting, Place, Place, date], TravelProfile | None]
+
+
+def reader(
+    session: Session, first: date, last: date, tz: ZoneInfo, skip: Container[object] = ()
+) -> Reader:
+    """The stored profiles of the dates ``first`` to ``last`` read in one query, each decoded
+    when it is asked for: the journeys of a day from an origin to a destination, if they were
+    searched in the current context; None: absent, or in ``skip`` (route it directly). Only one
+    timetable version is stored (``prune``)."""
+    stored = {
+        (origin, destination, day, context): raw
+        for origin, destination, day, context, raw in session.execute(
+            select(*_COLUMNS, TravelProfileRow.journeys.cast(Text)).where(
+                TravelProfileRow.service_date.between(first, last)
+            )
         )
-    )
-    if raw is None:
-        return None
-    return TravelProfile(
-        origin.coordinates,
-        destination.coordinates,
-        tuple(answer_from_payload(answer) for answer in raw),
-        routing.max_journey,
-    )
+    }
+
+    def read(
+        routing: AccessRouting, origin: Place, destination: Place, day: date
+    ) -> TravelProfile | None:
+        if (origin.id, destination.id, day) in skip:
+            return None
+        query = day_query(origin, destination, day, tz)
+        raw = stored.get((origin.id, destination.id, day, context_hash(routing, query)))
+        if raw is None:
+            return None
+        return TravelProfile(
+            origin.coordinates,
+            destination.coordinates,
+            tuple(answer_from_payload(answer) for answer in json.loads(raw)),
+            routing.max_journey,
+        )
+
+    return read

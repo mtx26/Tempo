@@ -9,9 +9,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import run_operation
-from tempo.db.models import ActivityRow, AuditEntry, PlaceAliasRow, PlanItemRow, StudyTaskRow
-from tempo.db.store import active_version, get_setting
+from tempo.db.models import (
+    ActivityRow,
+    AuditEntry,
+    ConditionRow,
+    PlaceAliasRow,
+    PlanItemRow,
+)
+from tempo.db.store import active_version
+from tempo.domain.ops import delete_activity
 from tempo.planning.service import replan
+from tests.integration.conftest import class_ids
 from tests.integration.test_operations import ctx, err, ok
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
@@ -24,53 +32,26 @@ def place(session: Session, place_id: str, label: str, **extra: object) -> None:
     assert run_operation(ctx(session), "upsert_place", arguments)["ok"]
 
 
-def _session_of(session: Session, task_id: str) -> ActivityRow:
-    row = session.scalars(
-        select(ActivityRow).where(
-            ActivityRow.task_id == uuid.UUID(task_id), ActivityRow.status == "active"
-        )
-    ).one()
-    return row
-
-
-def test_strict_task_session_ends_at_local_midnight_and_is_never_extended(
+def test_task_session_ends_at_local_midnight_and_is_never_extended(
     session: Session,
 ) -> None:
     seed(session)
     task = ok(
         session,
-        "create_task",
+        "create_event",
+        kind="task",
         title="Dossier",
-        kind="personal",
-        estimated_minutes=1200,
+        duration_minutes=1200,
         place_id="campus",
         splittable=False,
-        target_date="2026-12-07",
-        hard_deadline=True,
-    )["task"]
-    row = _session_of(session, task["id"])
+        deadline="2026-12-07",
+    )["activity"]
+    row = session.get_one(ActivityRow, uuid.UUID(task["id"]))
     # Local end of 7 December (23:00 UTC in winter), never UTC midnight, never extended.
     assert row.latest_end_at == datetime(2026, 12, 8, tzinfo=TZ)
     version = replan(session, FakeRouting(), NOW, TZ, reason="t")
-    assert task["id"] in version.summary["hard_deadline_misses"]
+    assert task["id"] in version.summary["deadline_misses"]
     assert version.summary["status"] == "partial"
-
-
-def test_soft_task_session_never_runs_past_its_deadline(session: Session) -> None:
-    """C30: soft or strict, no work after the deadline without the user's approval."""
-    seed(session)
-    task = ok(
-        session,
-        "create_task",
-        title="Courses",
-        kind="personal",
-        estimated_minutes=60,
-        place_id="campus",
-        splittable=False,
-        target_date="2026-12-07",
-    )["task"]
-    row = _session_of(session, task["id"])
-    assert row.latest_end_at == datetime(2026, 12, 8, tzinfo=TZ)
 
 
 def test_place_in_use_is_never_deleted_silently(session: Session) -> None:
@@ -94,7 +75,7 @@ def test_place_in_use_is_never_deleted_silently(session: Session) -> None:
 def test_upsert_without_aliases_keeps_them(session: Session) -> None:
     seed(session)
     place(session, "campus", "Campus")
-    assert session.get(PlaceAliasRow, "auditoire a.1") is not None
+    assert session.get(PlaceAliasRow, "auditoire a") is not None
 
 
 def test_planned_locations_are_not_capped(session: Session) -> None:
@@ -118,7 +99,7 @@ def test_locking_and_unlocking_a_block_keeps_it(session: Session) -> None:
     assert version is not None
     block = session.scalars(
         select(PlanItemRow)
-        .where(PlanItemRow.kind == "study")
+        .where(PlanItemRow.kind == "session")
         .where(PlanItemRow.version_id == version.id)
     ).first()
     assert block is not None
@@ -139,7 +120,8 @@ def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
         duration_minutes=120,
         window_start="2026-12-10T18:00",
         window_end="2026-12-10T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     assert "heure" in err(session, "update_event", activity_id=created["id"], scheduling="fixed")
     moved = ok(
@@ -154,19 +136,23 @@ def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
 
 
 def test_block_report_with_impossible_minutes_is_refused(session: Session) -> None:
-    seed(session)
+    task = seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    block = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")).first()
+    block = session.scalars(
+        select(PlanItemRow).where(PlanItemRow.kind == "session", PlanItemRow.activity_id == task.id)
+    ).first()
     assert block is not None
     assert "durée invalide" in err(session, "log_work", block_id=str(block.id), minutes=-5)
 
 
 def test_mutations_are_audited_with_their_entity(session: Session) -> None:
     seed(session)
-    task = ok(session, "create_task", title="Chimie", estimated_minutes=60, splittable=True)["task"]
-    entry = session.scalars(select(AuditEntry).where(AuditEntry.action == "op:create_task")).one()
-    assert (entry.entity, entry.entity_id) == ("task", task["id"])
-    assert session.get(StudyTaskRow, uuid.UUID(task["id"])) is not None
+    task = ok(
+        session, "create_event", kind="study", title="Chimie", duration_minutes=60, splittable=True
+    )["activity"]
+    entry = session.scalars(select(AuditEntry).where(AuditEntry.action == "op:create_event")).one()
+    assert (entry.entity, entry.entity_id) == ("activity", task["id"])
+    assert session.get(ActivityRow, uuid.UUID(task["id"])) is not None
 
 
 def test_flexible_activity_under_way_is_never_moved(session: Session) -> None:
@@ -180,7 +166,8 @@ def test_flexible_activity_under_way_is_never_moved(session: Session) -> None:
         duration_minutes=60,
         window_start="2026-12-07T07:00",
         window_end="2026-12-07T22:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
@@ -202,7 +189,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         scheduling="fixed",
         start="2026-12-12T09:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     ok(
         session,
@@ -212,7 +200,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         scheduling="fixed",
         start="2026-12-12T09:30",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     outing = ok(
         session,
@@ -222,7 +211,8 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         duration_minutes=60,
         window_start="2026-12-12T11:00",
         window_end="2026-12-12T13:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     ok(session, "set_lock", target_id=outing["id"], locked=True)
@@ -233,23 +223,45 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         scheduling="fixed",
         start="2026-12-12T11:00",
         duration_minutes=120,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     conflicts = [
         n.message for n in session.scalars(select(NotificationRow)) if "conflict" in n.kind
     ]
     assert any("Dentiste" in m and "Cross" in m for m in conflicts)
-    proposals = [p.title for p in session.scalars(select(ProposalRow))]
-    assert any("Brunch" in t and "Réunion" in t for t in proposals)
+    assert any("Brunch" in m and "Réunion" in m for m in conflicts)  # a lock: notified too
+    assert list(session.scalars(select(ProposalRow))) == []
 
 
-def test_activity_hours_are_a_soft_preference(session: Session) -> None:
+def test_the_night_is_strict_and_a_wanted_condition_a_preference(session: Session) -> None:
+    """The night (the former activity hours, approved change) is an avoided strict condition
+    for everything: a session that fits only at night is not placed; preferred hours (wanted
+    soft) are followed when possible."""
     seed(session)
-    assert "fin" in err(
-        session, "update_settings", activity_hours={"start": "20:00", "end": "08:00"}
+    assert "arguments invalides" in err(
+        session, "update_settings", activity_hours={"start": "08:00", "end": "20:00"}
     )
-    ok(session, "update_settings", activity_hours={"start": "18:00", "end": "21:00"})
+    (night,) = [c for c in ok(session, "get_rules")["conditions"] if c["note"] == "Nuit"]
+    assert (night["wanted"], night["strict"], night["category"], night["ranges"]) == (
+        False,
+        True,
+        None,
+        [{"end": "06:00"}, {"start": "22:00"}],
+    )
+    late = ok(
+        session,
+        "create_event",
+        title="Veille",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-09T22:00",
+        window_end="2026-12-10T01:00",
+        travel_to=False,
+        travel_back=False,
+    )["activity"]
+    ok(session, "set_condition", wanted=True, ranges=[{"start": "18:00", "end": "21:00"}])
     created = ok(
         session,
         "create_event",
@@ -258,43 +270,18 @@ def test_activity_hours_are_a_soft_preference(session: Session) -> None:
         duration_minutes=60,
         window_start="2026-12-09T08:00",
         window_end="2026-12-09T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
     assert row is not None and row.start_at is not None
     assert 18 <= row.start_at.astimezone(TZ).hour < 21
+    assert late["id"] in version.summary["unplaced_activities"]
 
 
-def test_coach_mail_day_is_a_suggestion_within_its_week(session: Session) -> None:
-    from datetime import date, time
-
-    from tempo.ai.apply import apply_result
-    from tempo.ai.text_parser import ParsedActivity, ParseResult
-
+def test_an_outdoor_training_avoids_the_dark(session: Session) -> None:
     seed(session)
-    wednesday = date(2026, 12, 9)
-    parsed = ParseResult(
-        activities=[ParsedActivity("training", "Fractionné", wednesday, time(18), 60, None, "")]
-    )
-    applied = apply_result(
-        session, parsed, tz=TZ, today=NOW.date(), source="email", source_ref="m1"
-    )
-    assert applied.created
-    row = session.scalars(select(ActivityRow).where(ActivityRow.source == "email")).one()
-    assert row.preferred_day == wednesday
-    assert row.earliest_start_at == datetime(2026, 12, 7, tzinfo=TZ)  # Monday of that week
-    assert row.latest_end_at == datetime(2026, 12, 14, tzinfo=TZ)
-
-
-def test_training_preferences_are_set_in_conversation_and_used(session: Session) -> None:
-    seed(session)
-    ok(session, "update_settings", training_preferences={"daylight": True})
-    ok(session, "update_settings", training_preferences={"time_of_day": "morning"})  # merged
-    assert get_setting(session, "training_preferences") == {
-        "daylight": True,
-        "time_of_day": "morning",
-    }
     created = ok(
         session,
         "create_event",
@@ -304,18 +291,22 @@ def test_training_preferences_are_set_in_conversation_and_used(session: Session)
         duration_minutes=60,
         window_start="2026-12-10T06:00",
         window_end="2026-12-10T23:00",
-        remote=True,
+        travel_to=False,
+        travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     row = session.get(ActivityRow, uuid.UUID(created["id"]))
     assert row is not None and row.start_at is not None
     start = row.start_at.astimezone(TZ)
     assert (start.hour, start.minute) >= (8, 30)  # after sunrise (about 08:35)
-    # Morning = the middle of the session before noon (C11).
-    assert start + timedelta(minutes=30) < start.replace(hour=12, minute=0)
+    assert start + timedelta(minutes=60) <= start.replace(hour=16, minute=40)  # before sunset
 
 
-def test_the_assistant_asks_before_routing_a_personal_event(session: Session) -> None:
+def test_a_personal_event_with_a_place_has_its_journeys_without_a_question(
+    session: Session,
+) -> None:
+    """Step T2: journeys are automatic for any activity with a place (no forced question);
+    the user's own means are said with travel_to, travel_back."""
     from tempo.assistant.catalog import OpContext
 
     seed(session)
@@ -329,9 +320,10 @@ def test_the_assistant_asks_before_routing_a_personal_event(session: Session) ->
         "place_id": "friend",
     }
     assistant = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    asked = run_operation(assistant, "create_event", event)
-    assert not asked["ok"] and "aller et le retour" in asked["error"]
-    assert run_operation(assistant, "create_event", {**event, "remote": True})["ok"]
+    made = run_operation(assistant, "create_event", event)
+    assert made["ok"] and not {"travel_to", "travel_back"} & made["result"]["activity"].keys()
+    own = run_operation(assistant, "create_event", {**event, "travel_back": False})
+    assert own["ok"] and own["result"]["activity"]["travel_back"] is False
 
 
 def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> None:
@@ -342,33 +334,35 @@ def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> 
     ok(session, "update_settings", class_tolerance_minutes=5)
     assert ok(session, "get_context")["class_tolerance_minutes"] == 5
     assert build_input(session, NOW, TZ).data.class_tolerance == timedelta(minutes=5)
-    assert "class_tolerance_minutes" in err(session, "update_settings", class_tolerance_minutes=45)
+    ok(session, "update_settings", class_tolerance_minutes=45)  # no upper bound (decision 11)
+    assert "class_tolerance_minutes" in err(session, "update_settings", class_tolerance_minutes=-1)
 
 
 def test_class_attendance_absent_or_partial(session: Session) -> None:
     """One class occurrence: skipped (no journey, time free) or attended partly (journeys from
-    the stated times, without the general tolerance); 'full' restores it."""
-    from tempo.db.models import FixedEventRow
+    the stated times, lateness not tolerated); 'full' restores it."""
     from tempo.planning.service import build_input
 
     seed(session)
     session.flush()
-    classes = {e.uid: f"event:{e.id}" for e in session.scalars(select(FixedEventRow))}
+    classes = class_ids(session)
 
     def commitments() -> dict[str, tuple[datetime, datetime]]:
         data = build_input(session, NOW, TZ).data
-        return {c.ref: (c.start, c.end) for c in data.commitments if c.ref.startswith("event:")}
+        return {c.ref: (c.start, c.end) for c in data.commitments if c.ref in classes.values()}
 
-    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="absent")
+    ok(session, "set_class_attendance", activity_id=classes["class-7"], attendance="absent")
     ok(
         session,
         "set_class_attendance",
-        event_id=classes["class-8"],
+        activity_id=classes["class-8"],
         attendance="partial",
         leave_at="2026-12-08T11:00",
     )
     found = commitments()
     assert classes["class-7"] not in found
+    tolerated = {c.ref: c.late_allowed for c in build_input(session, NOW, TZ).data.commitments}
+    assert not tolerated[classes["class-8"]] and tolerated[classes["class-9"]]
     assert found[classes["class-8"]] == (
         datetime(2026, 12, 8, 10, tzinfo=TZ),
         datetime(2026, 12, 8, 11, tzinfo=TZ),
@@ -376,15 +370,52 @@ def test_class_attendance_absent_or_partial(session: Session) -> None:
     assert "dans le cours" in err(
         session,
         "set_class_attendance",
-        event_id=classes["class-9"],
+        activity_id=classes["class-9"],
         attendance="partial",
         leave_at="2026-12-09T13:00",
     )
-    assert "arrive_at ou leave_at" in err(
-        session, "set_class_attendance", event_id=classes["class-9"], attendance="partial"
+    assert (
+        err(session, "set_class_attendance", activity_id=classes["class-9"], attendance="partial")
+        == "présence partielle : heure d'arrivée ou de départ non précisée"
     )
     schedule = ok(session, "get_schedule", start="2026-12-07T00:00", end="2026-12-09T00:00")
     marks = {i["id"]: i.get("attendance") for i in schedule["items"] if i["type"] == "class"}
     assert marks[classes["class-7"]] == {"absent": True}
-    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="full")
+    ok(session, "set_class_attendance", activity_id=classes["class-7"], attendance="full")
     assert classes["class-7"] in commitments()
+
+
+def test_deleting_an_activity_removes_the_order_ranges_pointing_to_it(session: Session) -> None:
+    """The one way to delete an activity (the coach's re-sent plan, ``delete_activity``): the
+    {after: id} ranges of the other conditions that point to it go, and a condition left
+    without range with them (D1 review)."""
+    seed(session)
+    first, second, third = (
+        ActivityRow(
+            kind="training",
+            title=title,
+            duration_minutes=60,
+            earliest_start_at=NOW,
+            latest_end_at=NOW + timedelta(days=3),
+        )
+        for title in ("A", "B", "C")
+    )
+    session.add_all([first, second, third])
+    session.flush()
+    only = ConditionRow(
+        wanted=False, activity_id=second.id, source="coach", ranges=[{"after": str(first.id)}]
+    )
+    both = ConditionRow(
+        wanted=False,
+        activity_id=third.id,
+        source="coach",
+        ranges=[{"after": str(first.id)}, {"after": str(second.id)}],
+    )
+    session.add_all([only, both])
+    session.flush()
+    delete_activity(session, first)
+    session.flush()
+    session.expire_all()
+    assert session.get(ConditionRow, only.id) is None
+    kept = session.get(ConditionRow, both.id)
+    assert kept is not None and kept.ranges == [{"after": str(second.id)}]

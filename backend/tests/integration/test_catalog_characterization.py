@@ -7,34 +7,27 @@ current user-facing ones; defects are written as the EXPECTED behaviour with
 
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
+from tempo.const import WORK_CATEGORIES
 from tempo.db.models import (
+    ICAL,
     ActivityRow,
-    AvailabilityRow,
-    Base,
-    FixedEventRow,
     PlaceRow,
     ProposalRow,
     RecurrenceSeriesRow,
     ReminderRow,
-    StudyTaskRow,
 )
-from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
-from tempo.planning.proposals import decide
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
-from tempo.sync.training_mail import MailMessage
-from tempo.worker.jobs import ics_sync, training_mail_job
+from tempo.worker.jobs import ics_sync
+from tests.integration.conftest import class_ids, class_rows, reset, study_task
 from tests.integration.test_operations import err, ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.integration.test_worker import configure, ics
@@ -46,9 +39,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def _series(session: Session, count: int = 4) -> list[ActivityRow]:
@@ -59,7 +50,8 @@ def _series(session: Session, count: int = 4) -> list[ActivityRow]:
         scheduling="fixed",
         start="2026-12-08T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule=f"FREQ=WEEKLY;BYDAY=TU;COUNT={count}",
     )
     return list(
@@ -167,7 +159,8 @@ def test_moving_a_whole_series_keeps_its_bounds(session: Session) -> None:
         scheduling="fixed",
         start="2026-12-10T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule=until,
     )
     moved = ok(
@@ -198,11 +191,12 @@ def test_update_event_failures_keep_their_messages(session: Session) -> None:
     rows = _series(session)
     unknown = str(uuid.uuid4())
     assert err(session, "update_event", activity_id=unknown, title="x") == "activité introuvable"
-    assert "identifiant activity invalide" in err(
-        session, "update_event", activity_id="n'importe quoi", title="x"
+    assert (
+        err(session, "update_event", activity_id="n'importe quoi", title="x")
+        == "activité introuvable : n'importe quoi"
     )
     ok(session, "cancel_event", activity_id=str(rows[3].id))
-    assert "activité cancelled : non modifiable" in err(
+    assert "activité annulée : non modifiable" in err(
         session, "update_event", activity_id=str(rows[3].id), title="x", scope="series"
     )
     assert "arguments invalides" in err(
@@ -228,7 +222,7 @@ def test_reminders_are_listed_then_cancelled(session: Session) -> None:
 def test_reminder_failures_keep_their_messages(session: Session) -> None:
     seed(session)
     assert err(session, "cancel_reminder", id=str(uuid.uuid4())) == "rappel introuvable"
-    assert "identifiant reminder invalide" in err(session, "cancel_reminder", id="x")
+    assert err(session, "cancel_reminder", id="x") == "rappel introuvable : x"
     assert "heure déjà passée" in err(
         session, "create_reminder", message="Trop tard", at="2026-12-01T09:00"
     )
@@ -237,26 +231,42 @@ def test_reminder_failures_keep_their_messages(session: Session) -> None:
     )
 
 
-def test_availability_exception_is_added_then_deleted(session: Session) -> None:
+def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
     seed(session)
+    exam = {"from": "2026-12-09", "to": "2026-12-09"}
     added = ok(
         session,
-        "add_availability_exception",
-        day="2026-12-09",
-        available=False,
-        applies_to="study",
-        reason="partiel",
-    )
-    (identifier,) = added["exception_ids"]
-    rules = ok(session, "get_rules")
-    assert [e["reason"] for e in rules["exceptions"]] == ["partiel"]
-    deleted = ok(session, "delete_availability_exception", id=identifier)
+        "set_condition",
+        wanted=False,
+        strict=True,
+        category="study",
+        ranges=[exam],
+        note="partiel",
+    )["condition"]
+    identifier = added["id"]
+    assert added == {
+        "id": identifier,
+        "wanted": False,
+        "strict": True,
+        "weight": None,
+        "category": "study",
+        "activity_id": None,
+        "trips": False,
+        "criteria": None,
+        "ranges": [exam],
+        "source": "user",
+        "note": "partiel",
+    }
+    assert added in ok(session, "get_rules")["conditions"]
+    softer = ok(
+        session, "set_condition", id=identifier, wanted=False, category="study", ranges=[exam]
+    )["condition"]
+    assert (softer["id"], softer["strict"], softer["weight"]) == (identifier, False, 15_000)
+    deleted = ok(session, "delete_condition", id=identifier)
     assert deleted == {"deleted": identifier}
-    assert ok(session, "get_rules")["exceptions"] == []
-    assert err(session, "delete_availability_exception", id=identifier) == "exception introuvable"
-    assert "identifiant exception invalide" in err(
-        session, "delete_availability_exception", id="bientôt"
-    )
+    assert identifier not in {c["id"] for c in ok(session, "get_rules")["conditions"]}
+    assert err(session, "delete_condition", id=identifier) == "condition introuvable"
+    assert err(session, "delete_condition", id="bientôt") == "condition introuvable : bientôt"
 
 
 def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
@@ -269,7 +279,6 @@ def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
         status="to_confirm",
         earliest_start_at=at(10, 0),
         latest_end_at=at(10, 23, 59),
-        preferred_day=date(2026, 12, 10),
     )
     race = ActivityRow(
         kind="race",
@@ -277,7 +286,6 @@ def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
         status="to_confirm",
         earliest_start_at=at(13, 0),
         latest_end_at=at(13, 23, 59),
-        preferred_day=date(2026, 12, 13),
     )
     session.add_all([pending, race])
     session.flush()
@@ -317,33 +325,36 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
         "scheduling": "fixed",
         "start": "2026-12-10T21:00",
         "duration_minutes": 30,
-        "remote": True,
+        "travel_to": False,
+        "travel_back": False,
     }
     activity = ok(session, "create_event", **event)["activity"]["id"]
     series = ok(session, "create_event", **event, rrule="FREQ=WEEKLY;COUNT=2")["series_id"]
-    task = ok(session, "create_task", title="Chimie", estimated_minutes=60, splittable=True)
+    task = ok(
+        session, "create_event", kind="study", title="Chimie", duration_minutes=60, splittable=True
+    )
     reminder = ok(session, "create_reminder", message="Appeler", at="2026-12-09T09:00")
-    (exception,) = ok(session, "add_availability_exception", day="2026-12-09", available=False)[
-        "exception_ids"
-    ]
+    condition = ok(
+        session, "set_condition", wanted=False, ranges=[{"from": "2026-12-09", "to": "2026-12-09"}]
+    )["condition"]["id"]
     ok(session, "upsert_place", place_id="gare", name="Gare", latitude=50.1, longitude=4.1)
     ok(session, "cancel_event", activity_id=activity)
     ok(session, "delete_place", place_id="gare")
-    ok(session, "delete_availability_exception", id=exception)
-    ok(session, "list_tasks")
+    ok(session, "delete_condition", id=condition)
+    ok(session, "list_activities")
     ok(session, "plan_now", dry_run=True)
     entries = ok(session, "get_history", limit=100)["entries"]
     assert sorted((e["actor"], e["action"], e["entity"], e["id"]) for e in entries) == sorted(
         [
             ("test", "op:create_event", "activity", activity),
             ("test", "op:create_event", "series", series),
-            ("test", "op:create_task", "task", task["task"]["id"]),
+            ("test", "op:create_event", "activity", task["activity"]["id"]),
             ("test", "op:create_reminder", "reminder", reminder["reminder"]["id"]),
-            ("test", "op:add_availability_exception", "operation", "-"),
+            ("test", "op:set_condition", "condition", condition),
             ("test", "op:upsert_place", "place", "gare"),
             ("test", "op:cancel_event", "operation", "-"),
             ("test", "op:delete_place", "deleted", "gare"),
-            ("test", "op:delete_availability_exception", "deleted", exception),
+            ("test", "op:delete_condition", "deleted", condition),
         ]
     )
 
@@ -364,16 +375,20 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
         "END:VEVENT", f"DESCRIPTION:{INJECTION}\r\nEND:VEVENT"
     )
     with sessions() as s:
-        s.add(StudyTaskRow(subject="maths", effort_minutes=300, target_date=date(2026, 12, 11)))
+        s.add(study_task("maths", 300, date(2026, 12, 11)))
         s.commit()
     assert ics_sync(sessions, body.encode(), NOW, TZ)["added"] == 1
     with sessions() as s:
         replan(s, FakeRouting(), NOW, TZ, reason="test")
         s.commit()
-        (lesson,) = s.scalars(select(FixedEventRow)).all()
-        assert lesson.summary == INJECTION and lesson.status == EventStatus.CONFIRMED
-        assert [t.subject for t in s.scalars(select(StudyTaskRow))] == ["maths"]
-        assert list(s.scalars(select(ActivityRow))) == []
+        (lesson,) = class_rows(s)
+        assert lesson.title == INJECTION and lesson.status == "active"
+        assert [
+            t.title
+            for t in s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
+        ] == ["maths"]
+        others = s.scalars(select(ActivityRow).where(ActivityRow.source != ICAL))
+        assert [a.title for a in others] == ["maths"]  # nothing else
         assert list(s.scalars(select(ProposalRow))) == []
         schedule = run_operation(
             OpContext(s, NOW, TZ, "test", FakeRouting()),
@@ -382,40 +397,6 @@ def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[S
         )["result"]["items"]
         classes = [i for i in schedule if i["type"] == "class"]
         assert [i["title"] for i in classes] == [INJECTION]  # shown, never executed
-
-
-def test_instructions_inside_a_coach_mail_are_only_data(sessions: sessionmaker[Session]) -> None:
-    configure(sessions)
-    with sessions() as s:
-        s.add(
-            FixedEventRow(
-                source_id=get_or_create_source(s, "université").id,
-                uid="keep",
-                start_at=at(8, 10),
-                end_at=at(8, 12),
-                summary="Analyse",
-                location="Auditoire A.1",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
-        s.commit()
-    today = NOW.astimezone(TZ).date()
-    body = f"{INJECTION}\n{(today + timedelta(days=3)):%d/%m/%Y} : footing 30 min - endurance"
-    message = MailMessage("<inj@coach>", "coach@club.be", "Programme", body)
-
-    class Mail:
-        def fetch(self, since: date) -> list[MailMessage]:
-            return [message]
-
-    stats = training_mail_job(sessions, Mail(), NOW.astimezone(UTC), TZ, None)
-    assert stats["trainings"] == 1 and stats["failed"] == 0
-    with sessions() as s:
-        assert [a.title.lower() for a in s.scalars(select(ActivityRow))] == ["footing"]
-        assert list(s.scalars(select(StudyTaskRow))) == []  # a coach mail never creates a task
-        assert [e.status for e in s.scalars(select(FixedEventRow))] == [EventStatus.CONFIRMED]
-        assert list(s.scalars(select(ProposalRow))) == []  # nothing waits for an approval either
 
 
 # --- known defects of the business data -----------------------------------------------
@@ -438,67 +419,6 @@ def test_a_place_used_by_a_temporary_access_is_not_deleted(session: Session, use
     )
     assert "lieu encore utilisé" in err(session, "delete_place", place_id=used)
     assert session.get(PlaceRow, used) is not None
-
-
-@pytest.mark.parametrize("zone", ["Europe/Brussels", "Pacific/Auckland"])
-def test_a_refused_move_is_remembered_for_the_configured_local_day(
-    session: Session, zone: str
-) -> None:
-    """Refusing a same-day move keeps the item off THE USER'S day. In Auckland (UTC+13) it is
-    already 8 December while it is still 7 December in Brussels, the zone the refusal was
-    stored in before step 2 (défaut D6, corrigé : refus dérivé, fuseau configuré)."""
-    auckland = ZoneInfo(zone)
-    now = datetime(2026, 12, 8, 7, 0, tzinfo=auckland)
-    session.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
-    session.flush()
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
-    )
-    set_setting(session, "horizon_days", 3)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
-    session.flush()
-    ctx = OpContext(session, now, auckland, "test", FakeRouting())
-
-    def run(name: str, **args: Any) -> dict[str, Any]:
-        outcome = run_operation(ctx, name, args)
-        assert outcome["ok"], outcome
-        result: dict[str, Any] = outcome["result"]
-        return result
-
-    run(
-        "create_event",
-        title="Courses",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-08T13:00",
-        window_end="2026-12-08T19:00",
-        remote=True,
-    )
-    replan(session, FakeRouting(), now, auckland, reason="first")
-
-    def courses() -> list[dict[str, Any]]:
-        items = run("get_schedule", start=now.replace(hour=0).isoformat(), end="2026-12-10T00:00")[
-            "items"
-        ]
-        return [i for i in items if i["title"] == "Courses"]
-
-    (placed,) = courses()
-    run(
-        "create_event",
-        title="Dentiste",
-        scheduling="fixed",
-        start=datetime.fromisoformat(placed["start"]).astimezone(auckland).isoformat(),
-        duration_minutes=60,
-        remote=True,
-    )
-    replan(session, FakeRouting(), now, auckland, reason="clash")
-    (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_activity"))
-    decide(session, proposal.id, False, actor="test", now=now)
-    replan(session, FakeRouting(), now, auckland, reason="refused")
-    assert courses() == [], "refused for today (local day of the configured timezone)"
 
 
 # --- e. dated data stated in the conversation (stored as typed rows from step 2) ----------------
@@ -613,18 +533,18 @@ def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
     over loses it at the next statement; 'full' removes it."""
     seed(session)
     session.expire_all()  # the classes as the database returns them (UTC), as in production
-    classes = {e.uid: f"event:{e.id}" for e in session.scalars(select(FixedEventRow))}
+    classes = class_ids(session)
     local = {"arrive_at": "2026-12-08T10:30:00+01:00", "leave_at": "2026-12-08T12:00:00+01:00"}
 
     def marks(now: datetime) -> dict[str, Any]:
         items = ok(session, "get_schedule", now=now, start="2026-12-07", end="2026-12-10")
         return {i["id"]: i.get("attendance") for i in items["items"] if i["type"] == "class"}
 
-    ok(session, "set_class_attendance", event_id=classes["class-7"], attendance="absent")
+    ok(session, "set_class_attendance", activity_id=classes["class-7"], attendance="absent")
     partial = ok(
         session,
         "set_class_attendance",
-        event_id=classes["class-8"],
+        activity_id=classes["class-8"],
         attendance="partial",
         arrive_at="2026-12-08T10:30",
     )
@@ -639,7 +559,7 @@ def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
         session,
         "set_class_attendance",
         now=after_class,
-        event_id=classes["class-9"],
+        activity_id=classes["class-9"],
         attendance="absent",
     )
     shown = marks(after_class)
@@ -650,7 +570,7 @@ def test_class_attendance_is_shown_and_a_past_one_goes_at_the_next_statement(
         session,
         "set_class_attendance",
         now=after_class,
-        event_id=classes["class-8"],
+        activity_id=classes["class-8"],
         attendance="full",
     )
     assert marks(after_class)[classes["class-8"]] is None

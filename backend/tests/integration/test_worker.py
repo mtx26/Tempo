@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from multiprocessing.synchronize import Event as ProcessEvent
 from threading import Event
 from time import monotonic
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2
@@ -20,11 +21,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import MAX_ICS_BYTES
+from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
-    Base,
-    FixedEventRow,
+    ConditionRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
@@ -42,12 +42,14 @@ from tempo.db.store import (
     set_setting,
 )
 from tempo.planning import service
-from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome, run_planning
+from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
+from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.transport.itinerary import journey_payload
-from tempo.transport.routing import Journey, Leg, RoutingProvider
+from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
+from tests.integration.conftest import class_rows, one_class, reset, study_task
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 
@@ -92,9 +94,7 @@ FEED = ics(
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def configure(sessions: sessionmaker[Session]) -> None:
@@ -106,7 +106,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
             ]
         )
         s.flush()
-        s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+        s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
         set_setting(
             s,
             "residence_alternation",
@@ -125,10 +125,11 @@ def configure(sessions: sessionmaker[Session]) -> None:
 def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     sessions: sessionmaker[Session],
 ) -> None:
+    configure(sessions)  # « Auditoire A » (building of A.1) is an alias of the campus
     counts = ics_sync(sessions, FEED, NOW, TZ)
     assert counts["added"] == 3
     with sessions() as s:
-        assert len(list(s.scalars(select(FixedEventRow)))) == 3
+        assert len(class_rows(s)) == 3
         assert requested_at(s) == NOW
         kinds = [n.kind for n in s.scalars(select(NotificationRow))]
         assert kinds == ["ics_changed"]
@@ -141,7 +142,7 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
     assert ics_sync(sessions, moved, NOW + timedelta(hours=1), TZ)["changed"] == 1
     with sessions() as s:  # the class that moved, its old and new times (no bare counts)
         changes = [n.message for n in s.scalars(select(NotificationRow))]
-        moved_class = "« Analyse » : 08/12 10:00-12:00, Auditoire A.1 → 08/12 13:00-15:00"
+        moved_class = "« Analyse » : 08/12 10:00-12:00, Campus → 08/12 13:00-15:00, Campus"
         assert any(message.startswith(moved_class) for message in changes), changes
         assert not any(" 0 " in message for message in changes)
 
@@ -150,8 +151,22 @@ def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Sessio
     ics_sync(sessions, FEED, NOW, TZ)
     ics_sync(sessions, ics(), NOW + timedelta(hours=1), TZ)
     with sessions() as s:
-        assert all(e.deleted_at is None for e in s.scalars(select(FixedEventRow)))
+        assert all(e.status == "active" for e in class_rows(s))
         assert any(n.kind == "ics_suspect" for n in s.scalars(select(NotificationRow)))
+
+
+def test_a_feed_that_still_has_classes_applies_its_removals(
+    sessions: sessionmaker[Session],
+) -> None:
+    """One rule (decision 14): only an empty feed is withheld; real cancellations apply, even
+    most of the remaining classes (end of term)."""
+    a, b = (
+        ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
+        ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
+    )
+    ics_sync(sessions, FEED, NOW, TZ)
+    assert ics_sync(sessions, ics(a, b), NOW + timedelta(hours=1), TZ)["removed"] == 1
+    assert ics_sync(sessions, ics(a), NOW + timedelta(hours=2), TZ)["removed"] == 1
 
 
 def test_garbage_feed_is_a_job_error(sessions: sessionmaker[Session]) -> None:
@@ -267,7 +282,8 @@ def test_worker_and_api_wait_in_the_same_lock_order(
                 "scheduling": "fixed",
                 "start": "2026-12-07T22:00",
                 "duration_minutes": 30,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         )
         activity_id = outcome["result"]["activity"]["id"]
@@ -276,7 +292,7 @@ def test_worker_and_api_wait_in_the_same_lock_order(
     def held(data: PlanningInput, routing: RoutingProvider) -> PlanningOutcome:
         started.set()
         assert release.wait(timeout=10)
-        return run_planning(data, routing)
+        return plan(data, routing)
 
     def cancel() -> bool:
         with sessions.begin() as session:
@@ -286,7 +302,7 @@ def test_worker_and_api_wait_in_the_same_lock_order(
             result = run_operation(ctx, "cancel_event", {"activity_id": activity_id})
             return result["ok"] is True
 
-    monkeypatch.setattr(service, "run_planning", held)
+    monkeypatch.setattr(service, "plan", held)
     with ThreadPoolExecutor(max_workers=2) as pool:
         worker = pool.submit(replan_job, sessions, FakeRouting(), NOW, TZ)
         try:
@@ -314,7 +330,7 @@ def _worker_parked_before_commit(database_url: str, phase: str, ready: ProcessEv
         stop.wait()
 
     if phase == "calculation":
-        service.run_planning = park  # type: ignore[attr-defined, assignment]
+        service.plan = park  # type: ignore[attr-defined, assignment]
     else:
         jobs.record_run = park
     replan_job(sessionmaker(engine), FakeRouting(), NOW, TZ)
@@ -423,6 +439,93 @@ def test_unknown_replan_does_not_acknowledge_request(
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=1), TZ) is None
 
 
+def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Refonte U, R4: MOTIS down when the requested re-plan runs: no new plan, the published one
+    stays as it is, the outage is notified (« ancien planning gardé ») and the request tried
+    again after ``REPLAN_RETRY_AFTER``; MOTIS back, the plan is published and the notice
+    resolved."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    assert replan_job(sessions, FakeRouting(), NOW, TZ) is not None
+
+    def published(s: Session) -> list[tuple[object, ...]]:
+        rows = s.scalars(select(PlanItemRow).order_by(PlanItemRow.id))
+        return [
+            (r.id, r.kind, r.start_at, r.end_at, r.state, r.journey, r.version_id) for r in rows
+        ]
+
+    with sessions() as s:
+        version = active_version(s)
+        assert version is not None
+        plan_before = published(s)
+        assert any(row[1] == "travel" for row in plan_before)
+        request_replan(s, NOW + timedelta(minutes=1))
+        s.commit()
+    down = NOW + timedelta(minutes=2)
+    assert replan_job(sessions, FakeRouting(fail=True), down, TZ) == "requested"
+    with sessions() as s:
+        assert published(s) == plan_before
+        assert [v.id for v in s.scalars(select(ScheduleVersion))] == [version.id]
+        assert replan_request(s) is not None
+        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
+        assert "ancien planning gardé" in notice.message and notice.resolved_at is None
+        run = s.get(JobRunRow, "replan")
+        assert run is not None and (run.last_error or "").startswith("RoutingUnavailableError")
+    assert replan_job(sessions, FakeRouting(), down + timedelta(minutes=1), TZ) is None
+    assert replan_job(sessions, FakeRouting(), down + REPLAN_RETRY_AFTER, TZ) == "requested"
+    with sessions() as s:
+        again = active_version(s)
+        assert again is not None and again.id != version.id
+        assert replan_request(s) is None
+        notice = s.scalars(
+            select(NotificationRow).where(NotificationRow.kind == "routing_outage")
+        ).one()
+        assert notice.resolved_at is not None
+
+
+def test_a_session_missed_during_an_outage_is_counted_by_the_next_plan(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Review of R4 (m1): a calculation stopped by an outage keeps nothing, as ``plan_now``: a
+    study session over by then stays planned, without notice; the next plan finds it missed,
+    notifies it once and counts it."""
+
+    configure(sessions)
+    with sessions() as s:
+        task = study_task("maths", 600)
+        s.add(task)
+        s.flush()
+        past = PlanItemRow(
+            kind="session",
+            activity_id=task.id,
+            start_at=NOW + timedelta(hours=1),
+            end_at=NOW + timedelta(hours=2),
+            state="planned",
+        )
+        s.add(past)
+        request_replan(s, NOW)
+        s.commit()
+        past_id = past.id
+    down = NOW + timedelta(hours=3)
+    assert replan_job(sessions, FakeRouting(fail=True), down, TZ) == "requested"
+    with sessions() as s:
+        row = s.get(PlanItemRow, past_id)
+        assert row is not None and row.state == "planned"
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
+        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
+        assert "indisponible (MOTIS down)" in notice.message
+    assert replan_job(sessions, FakeRouting(), down + REPLAN_RETRY_AFTER, TZ) == "requested"
+    with sessions() as s:
+        row = s.get(PlanItemRow, past_id)
+        assert row is not None and row.state == "missed"
+        notes = [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
+        assert len(notes) == 1
+        version = active_version(s)
+        assert version is not None and version.summary["missed_blocks"] == 1
+
+
 @pytest.mark.parametrize("from_assistant", [False, True])
 @pytest.mark.parametrize("writer_commits_before_publication", [False, True])
 def test_replan_preserves_another_transactions_new_revision(
@@ -442,9 +545,9 @@ def test_replan_preserves_another_transactions_new_revision(
             request_replan(writer, NOW)
             if writer_commits_before_publication:
                 writer.commit()
-            return run_planning(data, routing)
+            return plan(data, routing)
 
-        monkeypatch.setattr(service, "run_planning", concurrent_request)
+        monkeypatch.setattr(service, "plan", concurrent_request)
         if from_assistant:
             with sessions.begin() as session:
                 session.execute(text("SET LOCAL statement_timeout = '5s'"))
@@ -472,7 +575,7 @@ def test_replan_preserves_another_transactions_new_revision(
     with sessions() as session:
         assert active_version(session) is not None
         assert requested_at(session) == NOW
-    monkeypatch.setattr(service, "run_planning", run_planning)
+    monkeypatch.setattr(service, "plan", plan)
     assert replan_job(sessions, FakeRouting(), NOW + timedelta(minutes=20), TZ) == "requested"
     with sessions() as session:
         assert requested_at(session) is None
@@ -490,7 +593,7 @@ def test_assistant_does_not_acknowledge_unpublished_replan(
         return PlanningOutcome(OutcomeStatus.NO_SOLUTION, None)
 
     if not dry_run:
-        monkeypatch.setattr(service, "run_planning", inconclusive)
+        monkeypatch.setattr(service, "plan", inconclusive)
     with sessions.begin() as session:
         ctx = OpContext(session=session, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
         result = run_operation(ctx, "plan_now", {"dry_run": dry_run})
@@ -549,6 +652,87 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
         assert len([n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]) == 2
 
 
+def test_the_departure_check_applies_the_trip_conditions(sessions: sessionmaker[Session]) -> None:
+    """« Jamais en bus » (avoided strict, every journey) after the plan: from the same position,
+    the check finds no acceptable journey any more."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.add(ConditionRow(wanted=False, trips=True, criteria={"mode": "BUS"}, ranges=[]))
+        s.commit()
+    assert departure_job(sessions, FakeRouting(), now, TZ) == "impossible"
+
+
+@pytest.mark.parametrize("scope", ["reached", "left", "origin", "other"])
+def test_the_departure_check_applies_the_conditions_of_the_planned_journey(
+    sessions: sessionmaker[Session], scope: str
+) -> None:
+    """The check applies to the planned journey (campus -> club, directly from one activity to
+    the next) the conditions the model applied: those of both activities it serves and of its
+    planned origin, whatever the phone position (here at home): « jamais en bus » then leaves
+    no journey. Another activity's condition leaves it unchanged."""
+    configure(sessions)
+    day = datetime(2026, 12, 7, tzinfo=TZ)
+    with sessions() as s:
+        s.add(PlaceRow(id="club", name="Club", latitude=50.70, longitude=4.60))
+        s.flush()
+        rows = [
+            ActivityRow(
+                kind="personal",
+                title=title,
+                scheduling="fixed",
+                duration_minutes=30,
+                earliest_start_at=start,
+                latest_end_at=start + timedelta(minutes=30),
+                place_id=place,
+            )
+            for title, place, start in (
+                ("Réunion", "campus", day.replace(hour=8)),
+                ("Visite", "club", day.replace(hour=10)),
+                ("Plus tard", "club", day.replace(hour=10) + timedelta(days=2)),
+            )
+        ]
+        s.add_all(rows)
+        s.commit()
+        meeting, visit, later = (row.id for row in rows)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = day.replace(hour=9, minute=19)  # campus -> club planned 09:20 -> 09:50
+    owners: dict[str, Any] = {"reached": visit, "left": meeting, "other": later}
+    scoped = (
+        {"criteria": {"mode": "BUS", "from_place": "campus"}}
+        if scope == "origin"
+        else {"activity_id": owners[scope], "criteria": {"mode": "BUS"}}
+    )
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.add(ConditionRow(wanted=False, trips=True, ranges=[], **scoped))
+        s.commit()
+    status = departure_job(sessions, FakeRouting(), now, TZ)
+    assert (status == "impossible") is (scope != "other"), status
+
+
 def test_phone_away_from_the_planned_origin_requests_a_replan(
     sessions: sessionmaker[Session],
 ) -> None:
@@ -591,6 +775,103 @@ def test_departure_reminder_follows_the_plan_without_gps(
         assert len(reminders) == 1
         assert "début 10:00, départ prévu 09:20" in reminders[0].message
         assert not any(t["returning"] for t in published_trips(s))
+
+
+def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) -> None:
+    """Lot du 04/12, point 2: the alerts and reminders of one trip share its tag (the new one
+    replaces the previous one in Home Assistant and on the phone); only the new one is to be
+    delivered (one replaced before its delivery never is); an alert and a reminder new at the
+    same check: the alert alone, the reminder counted as delivered (decision of 04/12); an
+    alert raised again after another one is delivered anew. Any other notification is tagged
+    by its id (``test_ha_contract``)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    trip = "departure:2026-12-07T10:00:00+01:00"  # the outbound block, to the 10:00 class
+
+    def check(hour: int, minute: int, delivered: bool = True) -> list[tuple[str, str]]:
+        """A departure check, then what Home Assistant lists to deliver (and acknowledges once
+        ``delivered``)."""
+        now = datetime(2026, 12, 7, hour, minute, tzinfo=TZ)
+        departure_job(sessions, FakeRouting(), now, TZ)
+        with sessions() as s:
+            ctx = OpContext(s, now, TZ, "home_assistant")
+            listed = run_operation(ctx, "list_notifications", {})["result"]["notifications"]
+            for note in listed if delivered else ():
+                assert run_operation(ctx, "acknowledge_notification", {"id": note["id"]})["ok"]
+            s.commit()
+        return [(n["title"], n["tag"]) for n in listed if n["kind"].startswith("departure")]
+
+    # No phone position: the alert and the reminder of the planned departure (09:20, 60 min
+    # threshold) are new together, the alert alone is to be delivered, the reminder never.
+    assert check(9, 0, delivered=False) == [("Position inconnue avant Analyse", trip)]
+    assert check(9, 2, delivered=False) == [("Position inconnue avant Analyse", trip)]
+    # The 15 min reminder replaces the alert, never delivered once replaced.
+    assert check(9, 5) == [("Départ à 09:20 pour Analyse", trip)]
+    assert check(9, 7) == []  # nothing new: the reminder stays shown
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=datetime(2026, 12, 7, 9, 20, tzinfo=TZ),
+                received_at=datetime(2026, 12, 7, 9, 20, tzinfo=TZ),
+            )
+        )
+        s.commit()
+    assert check(9, 21) == [("Arrivée juste pour Analyse", trip)]
+    # The position grows old: the first alert again, delivered anew though acknowledged.
+    assert check(9, 32) == [("Position inconnue avant Analyse", trip)]
+    with sessions() as s:
+        alerts = {
+            n.dedupe_key.removeprefix(f"{trip}:"): n.resolved_at is None
+            for n in s.scalars(select(NotificationRow))
+            if n.kind in ("departure", "departure_reminder")
+        }
+    assert alerts == {"unknown_position": True, "60": False, "15": False, "at_risk": False}
+
+
+class Refusing(FakeRouting):
+    """Every journey request refused by the routing (HTTP 4xx): not an outage."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        return PlanPage(refused="MOTIS returned HTTP 429: too many requests")
+
+
+def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Review of R5 (M2): a refused request is « itinéraire indisponible » with its cause: the
+    reminder of the planned departure stays and nothing is planned again for that alone (the
+    phone being away from the planned origin)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)  # planned departure 09:20
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.5,
+                longitude=4.5,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.commit()
+    assert departure_job(sessions, Refusing(), now, TZ) == "unknown_routing"
+    with sessions() as s:
+        assert replan_request(s) is None
+        notes = list(s.scalars(select(NotificationRow)))
+        (reminder,) = [n for n in notes if n.kind == "departure_reminder"]
+        assert "départ prévu 09:20" in reminder.message
+        (alert,) = [n for n in notes if n.kind == "departure"]
+        assert "Itinéraire indisponible" in alert.title and "HTTP 429" in alert.message
 
 
 def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> None:
@@ -790,12 +1071,12 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
     """A past study session lives as long as its plan version did (VERSION_RETENTION after its
     end); the work logged on it stays, without the session."""
     from tempo.const import VERSION_RETENTION
-    from tempo.db.models import StudyTaskRow, WorkLogRow
+    from tempo.db.models import WorkLogRow
     from tempo.worker.jobs import retention_job
 
     now = datetime(2027, 6, 1, tzinfo=TZ)
     with sessions() as s:
-        task = StudyTaskRow(subject="maths", effort_minutes=600)
+        task = study_task("maths", 600)
         s.add(task)
         s.flush()
         ends = {
@@ -804,8 +1085,8 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
         }
         rows = {
             name: PlanItemRow(
-                kind="study",
-                task_id=task.id,
+                kind="session",
+                activity_id=task.id,
                 start_at=end - timedelta(hours=1),
                 end_at=end,
                 state="done",
@@ -814,10 +1095,10 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
         }
         s.add_all(rows.values())
         s.flush()
-        s.add(WorkLogRow(task_id=task.id, block_id=rows["old"].id, minutes=60, recorded_at=now))
+        s.add(WorkLogRow(activity_id=task.id, block_id=rows["old"].id, minutes=60, recorded_at=now))
         s.commit()
         recent = rows["recent"].id
-    assert retention_job(sessions, now)["study_blocks"] == 1
+    assert retention_job(sessions, now)["work_sessions"] == 1
     with sessions() as s:
         assert [r.id for r in s.scalars(select(PlanItemRow))] == [recent]
         (log,) = s.scalars(select(WorkLogRow))
@@ -848,16 +1129,16 @@ def test_moved_series_is_reported_as_changed_not_removed_and_added(
 ) -> None:
     ics_sync(sessions, series("20261207T100000", "20261207T120000"), NOW, TZ)
     with sessions() as s:
-        ids = sorted(str(e.id) for e in s.scalars(select(FixedEventRow)))
+        ids = sorted(str(e.id) for e in class_rows(s))
     moved = ics_sync(
         sessions, series("20261207T110000", "20261207T130000"), NOW + timedelta(hours=1), TZ
     )
     assert moved == {"added": 0, "removed": 0, "changed": 3, "restored": 0}
     with sessions() as s:
-        rows = list(s.scalars(select(FixedEventRow).order_by(FixedEventRow.start_at)))
+        rows = class_rows(s)
     assert sorted(str(r.id) for r in rows) == ids  # same rows, history kept
-    assert [r.start_at.astimezone(TZ).hour for r in rows] == [11, 11, 11]
-    assert all(r.deleted_at is None for r in rows)
+    assert [r.earliest_start_at.astimezone(TZ).hour for r in rows] == [11, 11, 11]
+    assert all(r.status == "active" for r in rows)
 
 
 def test_single_event_turned_into_a_series_keeps_its_row(sessions: sessionmaker[Session]) -> None:
@@ -883,9 +1164,9 @@ def test_dst_ambiguous_time_is_stored_as_the_first_instant(sessions: sessionmake
     feed = ics(("fall@u", "20261025T023000", "20261025T033000", "Auditoire A.1"))
     ics_sync(sessions, feed, datetime(2026, 10, 20, tzinfo=TZ), TZ)
     with sessions() as s:
-        event = s.scalars(select(FixedEventRow).where(FixedEventRow.uid == "fall@u")).one()
+        event = one_class(s, "fall@u")
         warnings = [n.message for n in s.scalars(select(NotificationRow))]
-    assert event.start_at.astimezone(UTC) == datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    assert event.earliest_start_at.astimezone(UTC) == datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
     assert any("ambiguous" in m for m in warnings)
 
 
@@ -1006,7 +1287,8 @@ def test_relative_reminder_ends_after_its_target(sessions: sessionmaker[Session]
                 "scheduling": "fixed",
                 "start": "2026-12-08T09:00",
                 "duration_minutes": 30,
-                "remote": True,
+                "travel_to": False,
+                "travel_back": False,
             },
         )["result"]["activity"]
         run_operation(

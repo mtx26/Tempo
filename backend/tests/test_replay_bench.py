@@ -18,7 +18,8 @@ from tempo.planning.profiles import Wanted, context_hash, day_query
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import Objective, TripQuery, find_trips
 from tempo.transport.places import Coordinates
-from tempo.transport.routing import Journey, PlanRequest, RoutingUnavailableError
+from tempo.transport.routing import Journey, PlanRequest
+from tests.test_travel_profile import latest
 
 TUESDAY, SATURDAY = date(2026, 12, 8), date(2026, 12, 12)
 R1, ULB = PLACE["r1"], PLACE["ulb"]
@@ -103,10 +104,6 @@ def test_requests_are_counted_by_motive(timetable: Timetable) -> None:
         request = PlanRequest(origin, destination, at(day, 7), destination_access=access)
         routing.plan(request)
     assert routing.requests == {"covered": 2, "missing": 2, "compromised": 1, "gps": 1}
-    routing.down = True
-    with pytest.raises(RoutingUnavailableError):
-        routing.plan(PlanRequest(R1.coordinates, ULB.coordinates, at(TUESDAY, 7)))
-    assert routing.requests["covered"] == 3  # an outage still receives the request
     with pytest.raises(ValueError, match="no recorded journeys"):
         routing.place_of(Coordinates(50.5, 4.0))
 
@@ -136,7 +133,7 @@ def test_profiles_are_built_and_read_in_the_step_4_format(timetable: Timetable) 
                 objective=Objective.LATEST_DEPARTURE,
             ),
         ).best
-        reserved = again.reserve(deadline)
+        reserved = latest(again, deadline)
         assert live is not None and reserved is not None
         assert (reserved.departure, reserved.arrival) == (live.departure, live.arrival)
 

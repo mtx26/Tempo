@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import AuditEntry, JobRunRow, PhonePositionRow, StudyTaskRow
+from tempo.const import WORK_CATEGORIES
+from tempo.db.models import ActivityRow, AuditEntry, JobRunRow, PhonePositionRow
 
 pytestmark = pytest.mark.integration
 
@@ -31,37 +32,40 @@ def api(database_url: str, engine: Engine) -> Iterator[TestClient]:
     with TestClient(create_app(settings)) as client:
         yield client
     with Session(engine) as s:
-        s.execute(delete(StudyTaskRow))
+        s.execute(delete(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
         s.execute(delete(PhonePositionRow))
         s.execute(delete(AuditEntry).where(AuditEntry.actor.in_(("home_assistant", "api"))))
         s.commit()
 
 
 def create_task(api: TestClient, **overrides: object) -> dict[str, object]:
-    """Tasks are created through the operation catalogue (never a dedicated REST route)."""
+    """Study work is an activity created through the operation catalogue (never a dedicated
+    REST route)."""
     body = {
         "title": "Analyse",
-        "estimated_minutes": 600,
+        "kind": "study",
+        "duration_minutes": 600,
         "splittable": True,
-        "target_date": "2027-01-15",
+        "deadline": "2027-01-15",
         **overrides,
     }
-    response = api.post("/v1/operations/create_task", json=body, headers=AUTH)
+    response = api.post("/v1/operations/create_event", json=body, headers=AUTH)
     assert response.status_code == 200, response.text
-    result: dict[str, object] = response.json()["result"]["task"]
+    result: dict[str, object] = response.json()["result"]["activity"]
     return result
 
 
 def tasks(api: TestClient) -> list[dict[str, Any]]:
-    response = api.post("/v1/operations/list_tasks", json={}, headers=AUTH)
+    """The open work, as Home Assistant reads it (``list_activities``)."""
+    response = api.post("/v1/operations/list_activities", json={}, headers=AUTH)
     assert response.status_code == 200, response.text
-    found: list[dict[str, Any]] = response.json()["result"]["tasks"]
-    return found
+    found: list[dict[str, Any]] = response.json()["result"]["activities"]
+    return [a for a in found if a["kind"] in WORK_CATEGORIES]
 
 
 def test_task_operations_require_the_token(api: TestClient) -> None:
-    assert api.post("/v1/operations/list_tasks", json={}).status_code == 401
-    assert api.post("/v1/operations/create_task", json={}).status_code == 401
+    assert api.post("/v1/operations/list_activities", json={}).status_code == 401
+    assert api.post("/v1/operations/create_event", json={}).status_code == 401
 
 
 def test_diagnostics_is_private_and_reuses_postgresql_stats(api: TestClient) -> None:
@@ -151,18 +155,10 @@ def test_diagnostics_distinguishes_upstream_state_and_redacts_backend_details(
             conn.execute(text(f"DROP ROLE {role}"))
 
 
-def test_created_task_has_soft_target_by_default(api: TestClient) -> None:
+def test_created_task_starts_with_its_whole_effort(api: TestClient) -> None:
     task = create_task(api)
-    assert task["hard_deadline"] is False
     assert task["remaining_minutes"] == 600
     assert task["done_minutes"] == 0
-
-
-def test_hard_deadline_must_be_explicit(api: TestClient) -> None:
-    assert tasks(api) == []
-    task = create_task(api, hard_deadline=True)
-    assert task["hard_deadline"] is True
-    assert tasks(api)[0]["hard_deadline"] is True
 
 
 def test_tasks_are_listed(api: TestClient) -> None:
@@ -175,7 +171,7 @@ def test_tasks_are_listed(api: TestClient) -> None:
 def test_progress_update_changes_remaining_effort(api: TestClient) -> None:
     task = create_task(api)
     response = api.post(
-        "/v1/operations/log_work", json={"task_id": task["id"], "minutes": 150}, headers=AUTH
+        "/v1/operations/log_work", json={"activity_id": task["id"], "minutes": 150}, headers=AUTH
     )
     assert response.status_code == 200, response.text
     assert tasks(api)[0]["remaining_minutes"] == 450
@@ -184,32 +180,26 @@ def test_progress_update_changes_remaining_effort(api: TestClient) -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {"title": "", "estimated_minutes": 60, "splittable": True, "target_date": "2027-01-15"},
-        {"title": "A", "estimated_minutes": 0, "splittable": True, "target_date": "2027-01-15"},
-        {"title": "A", "estimated_minutes": 60, "splittable": True, "target_date": "not-a-date"},
+        {"title": "", "duration_minutes": 60, "splittable": True, "deadline": "2027-01-15"},
+        {"title": "A", "duration_minutes": 0, "splittable": True, "deadline": "2027-01-15"},
+        {"title": "A", "duration_minutes": 60, "splittable": True, "deadline": "not-a-date"},
         {
-            "title": "A",
-            "estimated_minutes": 60,
+            "title": "A" * 301,
+            "duration_minutes": 60,
             "splittable": True,
-            "target_date": "2027-01-15",
-            "priority": 9,
-        },
-        {
-            "title": "A" * 201,
-            "estimated_minutes": 60,
-            "splittable": True,
-            "target_date": "2027-01-15",
+            "deadline": "2027-01-15",
         },
     ],
 )
 def test_invalid_tasks_are_rejected(api: TestClient, body: dict[str, object]) -> None:
-    assert api.post("/v1/operations/create_task", json=body, headers=AUTH).status_code == 422
+    body = {"kind": "study", **body}
+    assert api.post("/v1/operations/create_event", json=body, headers=AUTH).status_code == 422
 
 
 def test_unknown_task_is_rejected(api: TestClient) -> None:
     missing = "00000000-0000-0000-0000-000000000000"
     response = api.post(
-        "/v1/operations/log_work", json={"task_id": missing, "minutes": 1}, headers=AUTH
+        "/v1/operations/log_work", json={"activity_id": missing, "minutes": 1}, headers=AUTH
     )
     assert response.status_code == 422
 
@@ -218,7 +208,7 @@ def test_task_creation_is_audited(api: TestClient, engine: Engine) -> None:
     create_task(api)
     with Session(engine) as s:
         entries = s.query(AuditEntry).filter(AuditEntry.actor == "api").all()
-    assert [e.action for e in entries] == ["op:create_task"]
+    assert [e.action for e in entries] == ["op:create_event"]
 
 
 POSITION = {
@@ -256,7 +246,6 @@ def test_older_position_does_not_overwrite_newer(api: TestClient, engine: Engine
         {"longitude": -200},
         {"accuracy_m": -1},
         {"observed_at": "2026-12-01T07:00:00"},
-        {"entity_id": "sensor.not_a_tracker"},
     ],
 )
 def test_invalid_positions_are_rejected(api: TestClient, patch: dict[str, object]) -> None:

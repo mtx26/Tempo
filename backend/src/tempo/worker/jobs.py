@@ -7,6 +7,8 @@ be tested against a real PostgreSQL without the scheduling loop.
 - ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
   round, ``planning.profiles``).
 - ``replan``: run the planning pipeline when requested, nightly, or when the plan is stale.
+  MOTIS unavailable: the published plan stays, the outage is notified and the re-plan tried
+  again after ``REPLAN_RETRY_AFTER``.
 - ``departure_check``: re-check the next outbound trip from the phone's CURRENT position with live
   routing and notify the user when they must leave now / earlier, are at risk or late.
 A failing job records its error in ``job_run`` in a separate transaction (security review item:
@@ -33,7 +35,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from tempo.ai.llm import Interpreter
 from tempo.const import (
     ARRIVED_RADIUS_M,
     CALENDAR_FUTURE,
@@ -44,7 +45,6 @@ from tempo.const import (
     ICS_PAST,
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
-    MAIL_LOOKBACK,
     MAX_ICS_BYTES,
     NEAR_TERM_CHANGE,
     NIGHTLY_REPLAN,
@@ -59,11 +59,11 @@ from tempo.const import (
     TRAVEL_REFRESH_HORIZON,
     TRAVEL_REFRESH_NEAR,
     VERSION_RETENTION,
+    WORK_CATEGORIES,
 )
 from tempo.db.models import (
     ActivityRow,
     ConversationTurnRow,
-    FixedEventRow,
     JobRunRow,
     NotificationRow,
     PlaceRow,
@@ -79,25 +79,35 @@ from tempo.db.store import (
     digest,
     get_setting,
     notify,
+    notify_trip,
     phone_position,
+    place_directory,
     record_replan_attempt,
     replan_request,
     replan_state,
     request_replan,
+    resolve_absent,
     set_setting,
+    trip_conditions,
 )
+from tempo.domain.models import FixedEvent
 from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
 from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
 from tempo.sync.ics import IcsParseError, parse_ics
-from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
-from tempo.sync.training_mail import MailSource, import_messages
+from tempo.sync.ics_repository import apply_ics_sync, buildings
+from tempo.timeutil import utc
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.itinerary import journey_payload, search
 from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, RoutingProvider, RoutingUnavailableError
+from tempo.transport.routing import (
+    Journey,
+    RoutingProvider,
+    RoutingRefusedError,
+    RoutingUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -244,8 +254,7 @@ def ics_sync(
         raise JobError(str(exc)) from None
     with sessions() as session:
         lock_replan(session)
-        source = get_or_create_source(session, source_name)
-        run, changes = apply_ics_sync(session, source, imported, window, now=now)
+        run, changes = apply_ics_sync(session, source_name, imported, window, now=now)
         counts = {
             "added": run.added,
             "removed": run.removed,
@@ -270,7 +279,7 @@ def ics_sync(
                     "ics_changed",
                     "Horaire universitaire modifié",
                     " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
-                    "les blocs protégés ne bougent qu'après votre accord.",
+                    "les éléments verrouillés ou commencés restent en place.",
                     f"ics_changed:{run.id}",
                 )
             request_replan(session, now)
@@ -283,30 +292,63 @@ def ics_sync(
                 warning,
                 f"icsw:{warning}",
             )
+        _ask_locations(session, source_name, imported.events, now)
         session.commit()
         return counts
 
 
+def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: datetime) -> None:
+    """Where a location no alias translates is: asked once per text of its buildings
+    (``buildings``: the first class to come named, due at its start), until an alias translates
+    it and the next sync places the classes; the question goes once no class of the feed names
+    it."""
+    places = place_directory(session)
+    unknown: dict[str, FixedEvent] = {}
+    for event in sorted(events, key=lambda e: utc(e.start)):
+        written = buildings(event.location)
+        if written and utc(event.end) > utc(now) and places.resolve(written) is None:
+            unknown.setdefault(written, event)
+    asked: set[str] = set()
+    for written, event in unknown.items():
+        key = f"location:{feed}:{digest(written)}"
+        asked.add(key)
+        notify(
+            session,
+            "question",
+            "Tempo a besoin d'une précision",
+            f"Où a lieu « {event.summary} » (lieu indiqué : « {written} ») ? Donnez le lieu ou son "
+            "adresse pour que je planifie le trajet.",
+            key,
+            due_at=event.start,
+        )
+    resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
+
+
 def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
-    """A class change in the coming days, with its old and new values (None: later)."""
+    """A class change of times in the coming days, with its old and new values (None: later,
+    or its times kept: a place found by an alias answers the question of its place only)."""
     before, after = change.get("before"), change.get("after")
-    starts = [datetime.fromisoformat(s["start"]) for s in (before, after) if s]
+    starts = [datetime.fromisoformat(s["start_at"]) for s in (before, after) if s]
     if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
         return None
+    if before and after:
+        times = [
+            [datetime.fromisoformat(v[k]) for k in ("start_at", "end_at")] for v in (before, after)
+        ]
+        if times[0] == times[1]:
+            return None
 
     def slot(value: dict[str, Any]) -> str:
-        start = datetime.fromisoformat(value["start"]).astimezone(tz)
-        end = datetime.fromisoformat(value["end"]).astimezone(tz)
+        start = datetime.fromisoformat(value["start_at"]).astimezone(tz)
+        end = datetime.fromisoformat(value["end_at"]).astimezone(tz)
         where = f", {value['location']}" if value.get("location") else ""
         return f"{start:%d/%m %H:%M}-{end:%H:%M}{where}"
 
     if before is None:
-        return None if after is None else f"« {after['title']} » ajouté : {slot(after)}"
+        return None if after is None else f"« {after['summary']} » ajouté : {slot(after)}"
     if after is None:
-        return f"« {before['title']} » du {slot(before)} supprimé"
-    if after.get("status") == "cancelled":
-        return f"« {after['title']} » du {slot(before)} annulé"
-    return f"« {after['title']} » : {slot(before)} → {slot(after)}"
+        return f"« {before['summary']} » du {slot(before)} supprimé"
+    return f"« {after['summary']} » : {slot(before)} → {slot(after)}"
 
 
 # --- re-planning ---
@@ -334,8 +376,6 @@ def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:
         return "nightly"
     if now - last >= STALE_PLAN_AFTER:
         return "stale"
-    if version is not None and version.summary.get("journeys_to_refresh"):
-        return "journeys to confirm"  # refreshed as soon as MOTIS answers again (C6)
     return None
 
 
@@ -356,9 +396,24 @@ def replan_job(
             record_replan_attempt(attempt, now, request)
         error = None
         try:
-            version = replan(session, routing, now, tz, reason=reason)
+            # Nothing of a calculation that stops is kept (missed sessions included): they are
+            # found again by the next one, as with ``plan_now``.
+            with session.begin_nested():
+                version = replan(session, routing, now, tz, reason=reason)
             if version.state != "active":
                 error = f"PlanRejected: {version.solver_status}"
+        except RoutingUnavailableError as exc:
+            error = f"RoutingUnavailableError: {exc}"
+            retry = REPLAN_RETRY_AFTER // timedelta(minutes=1)
+            notify(
+                session,
+                "routing_outage",
+                "Routage indisponible",
+                f"Le calcul d'itinéraire est indisponible ({exc}) : ancien planning gardé "
+                "jusqu'au retour du calcul d'itinéraire. Nouvel essai automatique toutes les "
+                f"{retry} min.",
+                f"routing_outage:{now.astimezone(tz).date().isoformat()}",
+            )
         except PlanningNotConfiguredError as exc:
             error = "PlanningNotConfiguredError: missing planning inputs"
             notify(
@@ -402,9 +457,10 @@ def travel_profile_job(
     """Keep only the travel profiles of the timetable MOTIS serves, then complete them,
     nearest dates first, for at most one tick (``budget`` seconds; the other jobs and the
     heartbeat keep their pace). Each profile commits on its own and MOTIS is queried outside any
-    transaction. A failed search skips its pair for this round and fails the job; a place
-    deleted meanwhile drops its profile. When the served timetable is unknown, nothing is
-    deleted."""
+    transaction. A failed search skips its pair for this round and fails the job; a search the
+    routing refused (HTTP 4xx, malformed answer) is not stored (the calculation searches that
+    day directly, its cause then reported); a place deleted meanwhile drops its profile. When
+    the served timetable is unknown, nothing is deleted."""
     started = monotonic()
     timetable = served()
     with sessions.begin() as session:
@@ -425,6 +481,10 @@ def travel_profile_job(
         except RoutingUnavailableError as exc:
             failed.add(pair)
             first_error = first_error or f"{item.day}: {exc}"
+            continue
+        if any(answer.refused for answer in answers):
+            # Never stored: a passing refusal (HTTP 429, 408 of a proxy...) would make the pair
+            # impossible until the next timetable. The calculation searches it directly.
             continue
         try:
             with sessions.begin() as session:
@@ -510,7 +570,7 @@ def _observe(
     patch: dict[str, Any] = {"refresh_attempt_at": now.isoformat(), "refresh_status": "unavailable"}
     try:
         journey = fetch(trip["itinerary_id"])
-    except RoutingUnavailableError:
+    except (RoutingUnavailableError, RoutingRefusedError):
         return patch, [], False
     observed = journey_payload(journey, operator_key="agency")
     outbound = not trip.get("returning")
@@ -558,6 +618,8 @@ class _Trip:
     """Official start of the commitment (never shifted by the class tolerance)."""
     origin: str
     """Place id the journey leaves from (``gps``: the phone position at planning time)."""
+    serves: tuple[str, ...]
+    """The events it leaves and reaches (a direct journey between two activities: both)."""
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
@@ -588,6 +650,7 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             trip.get("event_title") or trip["destination_name"],
             datetime.fromisoformat(trip.get("event_start") or trip["end"]),
             trip["origin"],
+            tuple(trip.get("serves", ())),
         )
     return None
 
@@ -622,6 +685,11 @@ def departure_job(
             now=now,
             buffer=buffer,
             planned_departure=trip.departure,
+            # The conditions the model applied to the planned journey (its planned origin, the
+            # events it serves), whatever the phone position.
+            preference=trip_conditions(session, tz).scorer(
+                trip.origin, trip.destination.id, trip.serves
+            ),
         )
         state = {
             "status": advice.status.value,
@@ -646,21 +714,20 @@ def departure_job(
         ):
             request_replan(session, now)
         set_setting(session, "departure_check", state)
+        raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         if advice.status in ALERT_STATUSES:
-            notify(
-                session,
-                "departure",
-                _departure_title(advice.status, trip.title),
-                _departure_message(state, tz),
-                f"departure:{trip.end.astimezone(tz).isoformat()}:{advice.status.value}",
-            )
+            title = _departure_title(advice.status, trip.title)
+            message = _departure_message(state, tz)
+            raised.append(("departure", title, message, advice.status.value))
         # Without a usable live answer, reminders still follow the PLANNED departure.
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
             DepartureStatus.UNKNOWN_ROUTING,
         )
         leave_at = trip.departure if unknown else advice.leave_at
-        _reminder(session, advice.status, leave_at, trip, now, tz, planned=unknown)
+        if reminder := _reminder(session, advice.status, leave_at, trip, now, tz, planned=unknown):
+            raised.append(reminder)
+        notify_trip(session, trip.end.astimezone(tz).isoformat(), raised, now)
         session.commit()
         return advice.status.value
 
@@ -685,27 +752,26 @@ def _reminder(
     tz: ZoneInfo,
     *,
     planned: bool = False,
-) -> None:
+) -> tuple[str, str, str, str] | None:
     """Configurable departure reminders (setting ``reminder_minutes``, default 60 and 15): the
-    smallest threshold already reached fires once per trip. ``planned``: the live check was
-    not possible, the reminder uses the departure of the published plan and says so."""
+    smallest threshold already reached, as ``notify_trip`` takes it (its alert: the
+    threshold). ``planned``: the live check was not possible, the reminder uses the departure
+    of the published plan and says so."""
     if leave_at is None or status not in REMINDER_STATUSES:
-        return
+        return None
     left = (leave_at - now).total_seconds() / 60
     thresholds = sorted(get_setting(session, "reminder_minutes") or [])
     reached = [m for m in thresholds if 0 <= left <= m]
     if not reached:
-        return
-    minutes = reached[0]
+        return None
     local = leave_at.astimezone(tz).strftime("%H:%M")
     starts = trip.event_start.astimezone(tz).strftime("%H:%M")
-    notify(
-        session,
+    return (
         "departure_reminder",
         f"Départ à {local} pour {trip.title}",
         f"{trip.title} : début {starts}, départ {'prévu' if planned else 'conseillé'} {local}"
         + (" (position ou itinéraire en temps réel indisponible)." if planned else "."),
-        f"reminder:{trip.end.astimezone(tz).isoformat()}:{minutes}",
+        str(reached[0]),
     )
 
 
@@ -736,25 +802,6 @@ def _departure_message(state: dict[str, Any], tz: ZoneInfo) -> str:
     return " — ".join(parts) or "Vérifiez votre trajet."
 
 
-# --- training e-mails ---
-
-
-def training_mail_job(
-    sessions: Sessions,
-    source: MailSource,
-    now: datetime,
-    tz: ZoneInfo,
-    interpreter: Interpreter | None,
-) -> dict[str, int]:
-    today = now.astimezone(tz).date()
-    messages = source.fetch(today - MAIL_LOOKBACK)
-    with sessions() as session:
-        lock_replan(session)
-        stats = import_messages(session, messages, tz=tz, today=today, interpreter=interpreter)
-        session.commit()
-        return stats
-
-
 # --- retention ---
 
 
@@ -777,8 +824,7 @@ def retention_due(sessions: Sessions, now: datetime, tz: ZoneInfo, job: str = "r
 
 def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
     """Purge personal data that is no longer useful; activities are history and stay (§5).
-    ``audit_entry`` is append-only for the runtime role and is pruned only by the owner role
-    (README.md)."""
+    ``audit_entry`` is never purged here."""
     with sessions() as session:
         lock_replan(session)
         old_versions = select(ScheduleVersion.id).where(
@@ -786,12 +832,17 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
             ScheduleVersion.created_at < now - VERSION_RETENTION,
         )
         counts = {
-            # A past study session lives as long as its plan version did (its work log keeps
-            # the minutes, without the session).
-            "study_blocks": _deleted(
+            # A past session of study or a task lives as long as its plan version did (its
+            # work log keeps the minutes, without the session); the others are the history of
+            # their activity.
+            "work_sessions": _deleted(
                 session,
                 delete(PlanItemRow).where(
-                    PlanItemRow.kind == "study", PlanItemRow.end_at < now - VERSION_RETENTION
+                    PlanItemRow.kind == "session",
+                    PlanItemRow.end_at < now - VERSION_RETENTION,
+                    PlanItemRow.activity_id.in_(
+                        select(ActivityRow.id).where(ActivityRow.kind.in_(WORK_CATEGORIES))
+                    ),
                 ),
             ),
             "schedule_versions": _deleted(
@@ -848,18 +899,13 @@ def _reminder_due(
 
 
 def _reminder_target_start(session: Session, row: ReminderRow) -> datetime | None:
-    """Current start of the target; cancels the reminder when its target is gone."""
-    if row.target_type == "activity":
-        act = session.get(ActivityRow, uuid.UUID(row.target_id))
-        if act is None or act.status in ("cancelled", "done", "missed"):
-            row.status = "cancelled"
-            return None
-        return act.start_at
-    event = session.get(FixedEventRow, uuid.UUID(row.target_id))
-    if event is None or event.deleted_at is not None or event.status == "cancelled":
+    """Current start of the target activity (a class too); cancels the reminder when its
+    target is gone."""
+    act = session.get(ActivityRow, uuid.UUID(row.target_id))
+    if act is None or act.status in ("cancelled", "done", "missed"):
         row.status = "cancelled"
         return None
-    return event.start_at
+    return act.start_at
 
 
 def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:

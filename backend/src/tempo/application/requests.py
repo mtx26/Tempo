@@ -13,15 +13,15 @@ Nothing here depends on a model provider."""
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, ValidationError
 from sqlalchemy import select
-from sqlalchemy.orm import SessionTransaction
+from sqlalchemy.orm import Session, SessionTransaction
 
 from tempo.assistant.catalog import (
     CATALOG,
@@ -39,12 +39,14 @@ from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_DRAFT_VALIDITY,
     PLAN_PROPOSAL_VALIDITY,
+    WORK_CATEGORIES,
 )
-from tempo.db.models import ProposalRow
+from tempo.db.models import PlaceRow, ProposalRow
 from tempo.db.store import audit, proposal_revision, propose
 from tempo.domain.ops import DomainError
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
+from tempo.planning.views import span_words
 from tempo.transport.itinerary import describe_travel
 
 logger = logging.getLogger(__name__)
@@ -68,7 +70,7 @@ class PreparedChanges(Strict):
 
 
 class ClarifyIn(PreparedChanges):
-    question: str = Field(min_length=1, max_length=500)
+    question: str = Field(min_length=1)
     reason: ClarificationStatus = "clarification"
 
 
@@ -85,7 +87,7 @@ class ResumeIn(PreparedChanges):
         default_factory=list,
         description="Previously kept activity ids the user explicitly no longer needs to keep.",
     )
-    question: str | None = Field(default=None, min_length=1, max_length=500)
+    question: str | None = Field(default=None, min_length=1)
     reason: ClarificationStatus = "clarification"
 
 
@@ -94,11 +96,6 @@ class DecideIn(Strict):
         description="Exact id of one request listed as waiting for the user's decision."
     )
     approve: bool = Field(description="True: the user agrees; False: the user refuses.")
-    week_start: date | None = Field(
-        default=None,
-        description="Coach plan whose week the document left unclear: a day of that week as "
-        "the user gives it (its Monday is used)",
-    )
 
 
 CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
@@ -160,7 +157,7 @@ class Turn:
     requests: dict[str, ProposalRow]
     """The thread's requests waiting before the message (drafts and previews), by id."""
     decidable: dict[str, ProposalRow]
-    """What the user may decide: these requests and the proposals of the planner and sources."""
+    """What the user may decide: these requests and the proposals of the sources."""
     steps: list[dict[str, Any]] = field(default_factory=list)
     """Changes run in the turn, in order: name, arguments, the identifiers they created and
     their result (not stored)."""
@@ -204,9 +201,8 @@ def active_requests(ctx: OpContext) -> list[ProposalRow]:
 
 
 def waiting_proposals(ctx: OpContext) -> list[ProposalRow]:
-    """Proposals of the planner and the sources (no owner) waiting for the user's decision,
-    oldest first; with the requests of the thread (``active_requests``), what the user may
-    decide."""
+    """Proposals of the sources (no owner) waiting for the user's decision, oldest first; with
+    the requests of the thread (``active_requests``), what the user may decide."""
     return list(
         ctx.session.scalars(
             select(ProposalRow)
@@ -227,7 +223,7 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     for earlier in turn.operations if outcome["ok"] else ():
         if earlier["name"] == name and not earlier["ok"]:
             earlier.pop("summary", None)
-    turn.operations.append(_operation_fact(name, outcome, turn.ctx.tz))
+    turn.operations.append(_operation_fact(name, outcome, turn.ctx))
     return outcome
 
 
@@ -273,22 +269,22 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
         body = DecideIn.model_validate(arguments)
         row = turn.decidable.get(str(body.proposal_id))
         if row is None:
-            raise OpError("Cette demande n'attend pas de décision.")
+            raise OpError("cette demande n'attend pas de décision")
         if turn.working is not None:
-            raise OpError("Décide la proposition avant de préparer d'autres changements.")
+            raise OpError("une demande en attente se décide avant tout autre changement")
     except (OpError, ValidationError) as exc:
         outcome: dict[str, Any] = {"ok": False, "error": validation_detail(exc)}
+        told = f"Impossible : {outcome['error'].rstrip('.')}."
     else:
-        status, fact = decide_request(turn.ctx, row, body)
+        status, told = decide_request(turn.ctx, row, body)
         if status in {"completed", "rejected"} and row.kind != CONVERSATION_DRAFT_KIND:
             turn.ctx.changed.append("decide_proposal")
         turn.decided.append(status)
         outcome = (
-            {"ok": False, "error": fact}
+            {"ok": False, "error": told}
             if status == "interrupted"
-            else {"ok": True, "result": fact}
+            else {"ok": True, "result": told}
         )
-    told = outcome["result"] if outcome["ok"] else f"Impossible : {outcome['error']}"
     turn.operations.append(
         {
             "name": "decide_proposal",
@@ -310,7 +306,7 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
     ]
     if turn.steps and failed:
-        return abort(turn, f"Lot interrompu lors de {failed[0]['name']} : {failed[0]['error']}")
+        return abort(turn, f"lot interrompu : {failed[0]['error']}")
     if turn.simulated or turn.plan != PlanIn() or _requires_approval(turn.steps):
         try:
             return _propose(turn, [], [], None)
@@ -326,9 +322,7 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
     for name in changed:
         stale = False if name == "plan_now" else stale or CATALOG[name].replan
     if stale:
-        turn.operations.append(
-            _operation_fact("plan_now", run_operation(ctx, "plan_now", {}), ctx.tz)
-        )
+        turn.operations.append(_operation_fact("plan_now", run_operation(ctx, "plan_now", {}), ctx))
     reply = Reply(text, turn.operations)
     if facts := [operation["summary"] for operation in turn.operations if operation.get("summary")]:
         question = text if not changed and text.endswith("?") else ""
@@ -409,7 +403,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
         return _propose(turn, kept, keep, draft)
     except (OpError, ValidationError) as exc:
         failed = Reply(
-            _nothing(f"Simulation impossible. {validation_detail(exc)}"),
+            _nothing(f"Simulation impossible. {_sentence(validation_detail(exc))}"),
             turn.operations,
             status="interrupted",
         )
@@ -454,17 +448,13 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
     lock_replan(ctx.session)
     try:
         with ctx.session.begin_nested():
-            if body.week_start is not None:
-                if row.kind != "coach_plan":
-                    raise OpError("week_start ne concerne qu'un plan d'entraînement en attente")
-                monday = body.week_start - timedelta(days=body.week_start.weekday())
-                row.details = {**row.details, "week_start": monday.isoformat()}
             state = decide_proposal(
                 ctx.session,
                 row.id,
                 body.approve,
                 actor=ctx.actor,
                 now=ctx.now,
+                tz=ctx.tz,
                 user_id=ctx.user_id,
                 conversation_id=ctx.conversation_id,
                 apply_plan_changes=(
@@ -472,7 +462,10 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
                 ),
             )["status"]
     except (OpError, ValidationError, DomainError) as exc:
-        return "interrupted", f"{validation_detail(exc).rstrip('.')}. Aucune modification."
+        return (
+            "interrupted",
+            f"{_sentence(validation_detail(exc)).rstrip('.')}. Aucune modification.",
+        )
     preview = row.kind == "plan_changes"
     if state == "obsolete":
         again = " Demandez un nouvel aperçu." if preview else ""
@@ -496,7 +489,9 @@ def _step(name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any
     """A step of a request, checked against the catalogue (a re-plan is not a step)."""
     op = CATALOG.get(name)
     if op is None or not op.mutates or name == "plan_now":
-        raise OpError(f"étape impossible dans une demande : {name}")
+        raise OpError(
+            "étape impossible dans une demande : une consultation ou un recalcul n'en est pas une"
+        )
     op.model.model_validate(arguments)
     return {"name": name, "arguments": arguments, "ids": ids}
 
@@ -530,7 +525,9 @@ def _propose(
     if kept != kept_activities(ctx, keep):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
     effects = [
-        line for step in turn.steps for line in _effect(step["name"], step["result"], ctx.tz)
+        line
+        for step in turn.steps
+        for line in _effect(step["name"], step["result"], ctx.tz, ctx.session)
     ]
     for activity in kept:
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
@@ -538,6 +535,7 @@ def _propose(
     effects += result.get("changes") or ["Aucun autre changement du planning"]
     problems = result.get("new_problems") or []
     warning = f" Attention : {' ; '.join(problems)}." if problems else ""
+    told = ". ".join(_sentence(effect) for effect in effects)
     _rollback(turn)
     details = {
         "plan_changes": _stored(turn.steps),
@@ -547,7 +545,7 @@ def _propose(
         "diff": result.get("diff"),
     }
     reply = Reply(
-        f"Aperçu à confirmer. {'. '.join(effects)}.{warning} Êtes-vous d'accord ?",
+        f"Aperçu à confirmer. {told}.{warning} Êtes-vous d'accord ?",
         turn.operations,
         status="pending_confirmation",
     )
@@ -635,40 +633,43 @@ def _rollback(turn: Turn) -> None:
 
 
 def _close(turn: Turn, reply: Reply) -> Reply:
-    """End a turn that kept none of its changes: the request it saved is the only one waiting in
-    the thread (an earlier one never takes over a new one), and the decisions come first."""
+    """End a turn that kept none of its changes, the decisions first. A preview revised into a
+    new request is replaced by it; the other requests of the thread keep waiting."""
     ctx = turn.ctx
     current = reply.draft_id or reply.proposal_id
-    for row in turn.requests.values() if current is not None else ():
-        if str(row.id) == current or row.status != "pending":
-            continue
-        row.status, row.decided_at = "obsolete", ctx.now
+    revised = turn.requests.get(turn.resumed or "")
+    if current is not None and revised is not None and str(revised.id) != current:
+        revised.status, revised.decided_at = "obsolete", ctx.now
         audit(
             ctx.session,
             ctx.actor,
             "proposal_obsolete",
             "proposal",
-            str(row.id),
-            kind=row.kind,
+            str(revised.id),
+            kind=revised.kind,
             superseded_by=current,
         )
-        if str(row.id) != (turn.resumed or current):
-            reply.text = f"{reply.text} La demande précédente en attente est abandonnée."
     told = [op["summary"] for op in turn.operations if op["name"] == "decide_proposal"]
     reply.text = "\n".join([*told, reply.text])
     return reply
 
 
 def _nothing(reason: str) -> str:
-    return f"{reason.rstrip('.')}. Aucune modification appliquée."
+    return f"{_sentence(reason).rstrip('.')}. Aucune modification appliquée."
+
+
+def _sentence(text: str) -> str:
+    """``text`` as a sentence of its own: its first letter in capital."""
+    return text[:1].upper() + text[1:]
 
 
 # --- the words of the facts --------------------------------------------------------------------
 
 
-def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
+def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[str, Any]:
     """An operation run, with what it did in the user's words (``summary``): a change and its
     failure, a re-plan, a journey. A failed read is the model's to explain."""
+    tz = ctx.tz
     fact = {"name": name, "ok": outcome["ok"], "error": outcome.get("error")}
     operation = CATALOG.get(name)
     if not outcome["ok"]:
@@ -690,10 +691,14 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
             message += f" Attention : {' ; '.join(problems)}."
         return {**fact, "summary": message}
     if operation is not None and operation.mutates:
-        return {**fact, "summary": "Fait : " + ". ".join(_effect(name, result, tz)) + "."}
+        return {
+            **fact,
+            "summary": "Fait : " + ". ".join(_effect(name, result, tz, ctx.session)) + ".",
+        }
     if name == "search_journey":
         if result.get("status") != "ok":
-            return {**fact, "summary": result.get("detail", "Recherche sans résultat.")}
+            detail = _sentence(result.get("detail", "recherche sans résultat")).rstrip(".")
+            return {**fact, "summary": f"{detail}."}
         lines = []
         for route in (result, result.get("return")):
             if not route:
@@ -713,34 +718,104 @@ def _operation_fact(name: str, outcome: dict[str, Any], tz: ZoneInfo) -> dict[st
     return fact
 
 
-def _effect(name: str, result: dict[str, Any], tz: ZoneInfo) -> list[str]:
-    """One change in words: what, on which item, with its duration and time."""
-    entity: dict[str, Any] = (
-        result.get("activity") or result.get("task") or result.get("reminder") or {}
-    )
-    label = entity.get("title") or result.get("title")
-    action = CATALOG[name].label
+def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -> list[str]:
+    """One change in words: what, on which item (activity, the first one of a new series,
+    what the occurrences of a series share, reminder, place and its aliases), with its duration
+    (per period for a recurring goal) and time, the occurrences of a series it changes and
+    how, then its journeys (``_journeys``)."""
+    items = (result.get(key) for key in ("activity", "first", "series", "reminder"))
+    entity: dict[str, Any] = next((item for item in items if item), {})
+    label = entity.get("title") or result.get("title") or result.get("name")
+    action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
     if label:
         action += f" « {label} »"
-    if (minutes := entity.get("duration_minutes", entity.get("estimated_minutes"))) is not None:
-        action += f" ({minutes} min)"
-    if (start := entity.get("planned_start") or entity.get("window_start")) is not None:
-        at = datetime.fromisoformat(start).astimezone(tz)
-        action += f" le {at:%d/%m}"
+    per = f" {_PER[result['per']]}" if result.get("per") else ""
+    if (minutes := entity.get("duration_minutes")) is not None:
+        action += f" ({minutes} min{per})"
+    work = entity.get("kind") in WORK_CATEGORIES  # its window starts when it was created
+    start = entity.get("planned_start") or (None if work else entity.get("window_start"))
+    if start is not None:
+        at = datetime.fromisoformat(start)
         if entity.get("scheduling") == "fixed" and (end := entity.get("window_end")):
-            finish = datetime.fromisoformat(end).astimezone(tz)
-            action += f" de {at:%H:%M} à {finish:%H:%M}"
-            if finish.date() != at.date():
-                action += f" le {finish:%d/%m}"
+            action += f" {span_words(at, datetime.fromisoformat(end), tz)}"
             if entity.get("all_day"):
                 action += " (journée entière)"
         else:
-            action += f" à {at:%H:%M}"
-    if target := entity.get("target_date"):
-        action += f", échéance le {target}"
+            action += f" le {at.astimezone(tz):%d/%m à %H:%M}"
+    if work and not per and (end := entity.get("window_end")):
+        last = datetime.fromisoformat(end).astimezone(tz) - timedelta(minutes=1)
+        action += f", échéance le {last:%d/%m}"
+    action += _occurrences(result)
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"
-    lines = [action[0].upper() + action[1:]]
-    if name == "create_event" and entity.get("remote"):
-        lines.append(f"Aucun trajet ajouté pour « {label} »")
+    if "aliases" in result:
+        named = ", ".join(f"« {alias} »" for alias in result["aliases"])
+        action += f" (alias : {named or 'aucun'})"
+    journeys = _journeys(name, entity, result.get("changed") or (), session)
+    return [_sentence(action), *journeys]
+
+
+def _occurrences(result: dict[str, Any]) -> str:
+    """Which occurrences of a series a change is for (``scope``) and what it changes
+    (``changed``), in words; nothing for a single item."""
+    if (scope := result.get("scope")) is None:
+        return ""
+    changed = dict.fromkeys(_CHANGED[field] for field in result["changed"] if field in _CHANGED)
+    return f", {_SCOPES[scope]}" + (f" : {', '.join(changed)}" if changed else "")
+
+
+_PER = {"day": "par jour", "week": "par semaine", "month": "par mois"}
+"""The period of a recurring goal (``per``), in the words of a preview."""
+_SCOPES = {"series": "toutes les occurrences à venir", "following": "celle-ci et les suivantes"}
+"""Which occurrences of a series a change is for, in the words of a preview."""
+_CHANGED = {
+    "title": "titre",
+    "duration_minutes": "durée",
+    "start": "heure",
+    "scheduling": "fixe ou flexible",
+    "place_id": "lieu",
+    "session_min": "séances",
+    "session_max": "séances",
+    "busy": "journée occupée ou non",
+    "indoor": "intérieur ou extérieur",
+    "late_allowed": "retard toléré",
+    "notes": "notes",
+}
+"""What a change to a series changes (its journeys aside: ``_journeys``), in the words of a
+preview."""
+
+
+def _journeys(
+    name: str, entity: dict[str, Any], changed: Collection[str], session: Session
+) -> list[str]:
+    """The journeys of a change to an activity, when not the default ones: those a creation
+    leaves out and the place it leaves from, or those an update (``changed``: the fields it
+    changes) removes or brings back and its new place of departure (``session``: to name
+    it)."""
+    label, ways = entity.get("title"), {"travel_to": "aller", "travel_back": "retour"}
+    created, told = name == "create_event", set(changed)
+    if created:  # what departs from the default journeys
+        told = {key for key in ways if entity.get(key) is False}
+        if entity.get("depart_from"):
+            told.add("depart_place_id")
+    lines = []
+    for key, way in ways.items():
+        done = "retiré" if entity.get(key) is False else "rétabli"
+        if key in told:
+            lines.append(
+                f"Pas de trajet {way} ajouté pour « {label} »"
+                if created
+                else f"Trajet {way} {done} pour « {label} »"
+            )
+    if created and len(lines) == 2:
+        lines = [f"Aucun trajet ajouté pour « {label} »"]
+    if "depart_place_id" not in told:
+        return lines
+    if origin := entity.get("depart_from"):
+        place = session.get(PlaceRow, origin)
+        lines.append(
+            f"Trajet vers « {label} » au départ de {origin if place is None else place.name}"
+        )
+    else:
+        lines.append(f"Trajet vers « {label} » sans point de départ imposé")
     return lines

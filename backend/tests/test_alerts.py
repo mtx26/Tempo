@@ -12,12 +12,11 @@ from typing import Any
 
 import httpx2
 
-from tempo.timeutil import Interval
 from tempo.transport.location import LocatedEvent
 from tempo.transport.motis import MotisClient, _alert
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, ServiceAlert
-from tempo.transport.travel import plan_day_travel
+from tests.test_travel import day_travel
 
 REAL: dict[str, Any] = json.loads(
     (Path(__file__).parent / "fixtures" / "motis_plan_v6_real_belgium_alerts.json").read_text(
@@ -49,11 +48,10 @@ def test_real_alerts_are_parsed_on_transit_legs() -> None:
 def test_alerts_outside_their_impact_period_are_not_relevant() -> None:
     """MOTIS attached the 23 November strike notices to legs on 24 November."""
     tec_legs = [leg for j in real_journeys() for leg in j.legs if leg.agency == "LETEC"]
-    strike = [a for leg in tec_legs for a in leg.alerts if a.cause == "STRIKE"]
+    strike = [a for leg in tec_legs for a in leg.alerts if a.impact_periods]  # the dated ones
     assert strike
-    assert all(a.impact_periods for a in strike)
     for leg in tec_legs:
-        assert not [a for a in leg.relevant_alerts if a.cause == "STRIKE"]
+        assert not [a for a in leg.relevant_alerts if a.impact_periods]
 
 
 def test_alerts_without_period_stay_relevant_and_are_deduplicated() -> None:
@@ -130,9 +128,9 @@ def test_alert_period_overlap_rules() -> None:
 def test_alerts_do_not_affect_the_choice_between_itineraries() -> None:
     disrupted = journey(8, 10, alerts=(NO_SERVICE,))
     clean = journey(8, 10, transfers=1)
-    plan = plan_day_travel([lecture()], Fixed([disrupted, clean]), start_place=HOME)
+    plan = day_travel([lecture()], Fixed([disrupted, clean]), start_place=HOME)
     assert plan.blocks[0].journey is disrupted
-    only_disrupted = plan_day_travel([lecture()], Fixed([disrupted]), start_place=HOME)
+    only_disrupted = day_travel([lecture()], Fixed([disrupted]), start_place=HOME)
     assert only_disrupted.blocks[0].journey is disrupted
     assert not only_disrupted.issues
     assert only_disrupted.warnings == [
@@ -144,12 +142,12 @@ def test_alerts_do_not_affect_the_choice_between_itineraries() -> None:
 def test_later_departure_still_wins_over_fewer_alerts() -> None:
     early_clean = journey(7, 30)
     late_disrupted = journey(8, 10, alerts=(NO_SERVICE,))
-    plan = plan_day_travel([lecture()], Fixed([early_clean, late_disrupted]), start_place=HOME)
+    plan = day_travel([lecture()], Fixed([early_clean, late_disrupted]), start_place=HOME)
     assert plan.blocks[0].journey is late_disrupted
 
 
 def test_general_notice_is_shown_without_a_small_delay_warning() -> None:
-    plan = plan_day_travel(
+    plan = day_travel(
         [lecture()],
         Fixed([journey(8, 0, alerts=(INFO,), delay=1, realtime=True)]),
         start_place=HOME,
@@ -159,7 +157,7 @@ def test_general_notice_is_shown_without_a_small_delay_warning() -> None:
 
 def test_live_delay_is_reported_and_travel_uses_live_times() -> None:
     late = journey(8, 0, delay=7, realtime=True)
-    plan = plan_day_travel([lecture()], Fixed([late]), start_place=HOME)
+    plan = day_travel([lecture()], Fixed([late]), start_place=HOME)
     block = plan.blocks[0]
     assert block.start == DAY.replace(hour=8, minute=7)
     assert plan.warnings == [
@@ -170,14 +168,14 @@ def test_live_delay_is_reported_and_travel_uses_live_times() -> None:
 
 def test_live_delay_that_breaks_the_buffer_makes_the_journey_infeasible() -> None:
     too_late = journey(8, 5, delay=10, realtime=True)  # now arrives 08:55 > 08:50 deadline
-    plan = plan_day_travel([lecture()], Fixed([too_late]), start_place=HOME)
+    plan = day_travel([lecture()], Fixed([too_late]), start_place=HOME)
     assert plan.blocks[0].journey is None
     assert plan.issues and "impossible connection" in plan.issues[0].text
 
 
 def test_return_trip_warnings() -> None:
     back = journey(11, 5, alerts=(NO_SERVICE,))
-    plan = plan_day_travel([lecture()], Fixed([back]), start_place=CAMPUS, end_place=HOME)
+    plan = day_travel([lecture()], Fixed([back]), start_place=CAMPUS, end_place=HOME)
     assert plan.blocks[0].journey is back
     assert plan.warnings and plan.warnings[0].startswith("avis associé par MOTIS (NO_SERVICE)")
 
@@ -188,7 +186,7 @@ def test_general_notices_are_grouped_and_native_timed_associations_are_kept() ->
     )
     there = journey(8, 0, alerts=(UNTIMED, UNTIMED, INFO, elsewhere))
     back = journey(11, 5, alerts=(UNTIMED,))
-    plan = plan_day_travel([lecture()], Fixed([there, back]), start_place=HOME, end_place=HOME)
+    plan = day_travel([lecture()], Fixed([there, back]), start_place=HOME, end_place=HOME)
     assert plan.warnings.count("avis généraux de l'exploitant (BUS)") == 1
     assert any(elsewhere.header in warning for warning in plan.warnings)
     assert elsewhere in there.disruptions
@@ -230,7 +228,7 @@ def test_arrival_delay_is_reported() -> None:
     )
     late_arrival = Journey((leg,), start, start + timedelta(minutes=46), 0, "test")
     assert max(leg.arrival_delay for leg in late_arrival.legs) == timedelta(minutes=6)
-    plan = plan_day_travel([lecture()], Fixed([late_arrival]), start_place=HOME)
+    plan = day_travel([lecture()], Fixed([late_arrival]), start_place=HOME)
     assert plan.warnings == [
         "retard indiqué à la planification +6 min sur E69 "
         "(Kot -> Campus (2026-12-01T08:50:00+00:00))"
@@ -240,25 +238,10 @@ def test_arrival_delay_is_reported() -> None:
 def test_untimed_notices_do_not_bias_the_choice() -> None:
     with_notice = journey(8, 10, alerts=(UNTIMED,))
     other = journey(8, 10, transfers=1)
-    plan = plan_day_travel([lecture()], Fixed([with_notice, other]), start_place=HOME)
+    plan = day_travel([lecture()], Fixed([with_notice, other]), start_place=HOME)
     assert plan.blocks[0].journey is with_notice
 
 
 def test_real_sncb_notices_are_untimed() -> None:
     sncb = [j for j in real_journeys() if any(leg.agency == "NMBS/SNCB" for leg in j.legs)]
     assert any(not alert.impact_periods for alert in sncb[0].disruptions)
-
-
-def test_return_uses_a_native_alternative_without_moving_study() -> None:
-    early = journey(11, 5)
-    compatible = journey(11, 50)
-    study = Interval(DAY.replace(hour=11, minute=10), DAY.replace(hour=11, minute=45))
-    plan = plan_day_travel(
-        [lecture()],
-        Fixed([early, compatible]),
-        start_place=CAMPUS,
-        end_place=HOME,
-        avoid=(study,),
-    )
-    assert plan.blocks[0].journey is compatible
-    assert early in plan.blocks[0].alternatives

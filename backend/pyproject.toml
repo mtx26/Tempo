@@ -17,7 +17,6 @@ dependencies = [
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
     "python-dateutil>=2.9",
-    "python-docx>=1.2.0",
     "recurring-ical-events>=3.8.2",
     "sqlalchemy>=2.0",
     "tzdata>=2026.6",
@@ -54,7 +53,9 @@ packages = ["src/tempo"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
-markers = ["integration: requires external services (PostgreSQL, MOTIS); skipped when unavailable"]
+markers = [
+    "integration: requires external services (PostgreSQL, MOTIS); skipped when unavailable",
+]
 
 [tool.ruff]
 line-length = 100
@@ -113,7 +114,7 @@ type = "forbidden"
 source_modules = ["tempo.const"]
 forbidden_modules = [
     "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
-    "tempo.domain", "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text",
+    "tempo.domain", "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync",
     "tempo.timeutil", "tempo.transport", "tempo.worker",
 ]
 
@@ -123,7 +124,7 @@ type = "forbidden"
 source_modules = ["tempo.transport"]
 forbidden_modules = [
     "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
-    "tempo.domain", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.text", "tempo.worker",
+    "tempo.domain", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.worker",
 ]
 
 [[tool.importlinter.contracts]]
@@ -154,7 +155,5 @@ forbidden_modules = ["tempo.application", "tempo.assistant"]
 [[tool.importlinter.contracts]]
 name = "La conversation ne dépend pas de Gemini (seul application.gemini le connaît, §3)"
 type = "forbidden"
-# Direct imports: planning reaches tempo.ai for the coach's e-mails, never for the conversation.
 source_modules = ["tempo.application.conversation", "tempo.application.requests"]
 forbidden_modules = ["tempo.application.gemini", "tempo.ai", "google"]
-allow_indirect_imports = true

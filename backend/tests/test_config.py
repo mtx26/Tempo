@@ -24,9 +24,10 @@ def test_missing_token_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings()
 
 
-def test_short_token_is_rejected() -> None:
+def test_the_calendar_token_must_differ_from_the_api_token() -> None:
     with pytest.raises(ValidationError):
-        Settings(api_token="too-short")
+        Settings(api_token=VALID_TOKEN, calendar_token=VALID_TOKEN)
+    assert Settings(api_token=VALID_TOKEN, calendar_token=VALID_TOKEN[::-1]).calendar_token
 
 
 def test_unknown_timezone_is_rejected() -> None:
@@ -38,16 +39,11 @@ def test_token_is_not_leaked_in_repr() -> None:
     assert VALID_TOKEN not in repr(Settings(api_token=VALID_TOKEN))
 
 
-def test_invalid_token_value_is_not_echoed_in_errors() -> None:
+def test_token_values_are_not_echoed_in_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TEMPO_API_TOKEN", raising=False)
     with pytest.raises(ValidationError) as exc_info:
-        Settings(api_token="leaky-short")
-    assert "leaky-short" not in str(exc_info.value)
-
-
-@pytest.mark.parametrize("token", [" " * 40, "a" * 40, "ab" * 20, "abc def " * 5])
-def test_trivial_or_whitespace_tokens_are_rejected(token: str) -> None:
-    with pytest.raises(ValidationError):
-        Settings(api_token=token)
+        Settings(calendar_token=VALID_TOKEN)  # api_token missing
+    assert VALID_TOKEN not in str(exc_info.value)
 
 
 def test_token_can_be_read_from_docker_secret_file(

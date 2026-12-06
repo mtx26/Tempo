@@ -1,29 +1,30 @@
 """Planning service on a REAL PostgreSQL: inputs, versions, proposals, notifications."""
 
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from tempo.assistant.catalog import OpContext, run_operation
+from tempo.const import PREFERRED_WEIGHT, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
-    FixedEventRow,
+    ConditionRow,
     NotificationRow,
     PlaceAliasRow,
     PlaceRow,
     PlanItemRow,
     ProposalRow,
     ScheduleVersion,
-    StudyTaskRow,
 )
 from tempo.db.store import set_setting
-from tempo.domain.models import EventStatus
+from tempo.domain.ops import daylight, logged
 from tempo.planning.service import PlanningNotConfiguredError, replan
-from tempo.sync.ics_repository import get_or_create_source
+from tests.integration.conftest import add_class, class_rows, study_hours, study_task
 from tests.test_engine import FakeRouting
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -36,7 +37,11 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 
 def study_rows(session: Session, version: ScheduleVersion | None = None) -> list[PlanItemRow]:
     """Study sessions of the published plan; ``version``: those it published (still to come)."""
-    query = select(PlanItemRow).where(PlanItemRow.kind == "study")
+    query = (
+        select(PlanItemRow)
+        .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
+        .where(PlanItemRow.kind == "session", ActivityRow.kind.in_(WORK_CATEGORIES))
+    )
     if version is not None:
         query = query.where(PlanItemRow.version_id == version.id)
     return list(session.scalars(query.order_by(PlanItemRow.start_at)))
@@ -50,7 +55,7 @@ def published_trips(session: Session) -> list[dict[str, Any]]:
     return [row.trip for row in rows]
 
 
-def seed(session: Session) -> StudyTaskRow:
+def seed(session: Session) -> ActivityRow:
     session.add_all(
         [
             PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612),
@@ -59,42 +64,35 @@ def seed(session: Session) -> StudyTaskRow:
         ]
     )
     session.flush()
-    session.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
+    session.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
     set_setting(
         session,
         "residence_alternation",
         {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
     )
     set_setting(session, "horizon_days", 6)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
-    source = get_or_create_source(session, "université")
+    study_hours(session)
     for d in (7, 8, 9):
-        session.add(
-            FixedEventRow(
-                source_id=source.id,
-                uid=f"class-{d}",
-                start_at=at(d, 10),
-                end_at=at(d, 12),
-                summary="Analyse",
-                location="Auditoire A.1",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
-    task = StudyTaskRow(subject="maths", effort_minutes=300, target_date=date(2026, 12, 11))
+        add_class(session, f"class-{d}", at(d, 10), at(d, 12), "Analyse", "Auditoire A.1")
+    task = study_task("maths", 300, date(2026, 12, 11))
     session.add(task)
-    session.add(
-        ActivityRow(
-            kind="training",
-            title="Fractionné",
-            notes="6 x 800 m",
-            duration_minutes=60,
-            earliest_start_at=at(8, 0),
-            latest_end_at=at(9, 23),
-            preferred_start_at=at(8, 14),
-            place_id="club",
+    training = ActivityRow(
+        id=uuid.uuid4(),
+        kind="training",
+        title="Fractionné",
+        notes="6 x 800 m",
+        duration_minutes=60,
+        earliest_start_at=at(8, 0),
+        latest_end_at=at(9, 23),
+        place_id="club",
+    )
+    session.add(training)
+    session.add(  # its time given on Tuesday (migration 0025)
+        ConditionRow(
+            wanted=True,
+            weight=PREFERRED_WEIGHT,
+            activity_id=training.id,
+            ranges=[{"days": [1], "start": "14:00", "end": "15:00"}],
         )
     )
     session.add(
@@ -108,11 +106,13 @@ def seed(session: Session) -> StudyTaskRow:
         )
     )
     session.flush()
+    daylight(session, training, TZ)  # outdoor: its daylight conditions
+    session.flush()
     return task
 
 
 def test_missing_home_is_reported_not_guessed(session: Session) -> None:
-    with pytest.raises(PlanningNotConfiguredError):
+    with pytest.raises(PlanningNotConfiguredError, match=r"^aucune résidence configurée$"):
         replan(session, FakeRouting(), NOW, TZ, reason="test")
 
 
@@ -125,7 +125,7 @@ def test_replan_persists_an_active_version_with_blocks_travel_and_training(
     assert version.summary["status"] == "complete", version.summary["issues"]
     blocks = study_rows(session, version)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in blocks) == 300
-    assert all(b.task_id == task.id for b in blocks)
+    assert all(b.activity_id == task.id for b in blocks)
     travel = published_trips(session)
     assert any(t["destination"] == "campus" and t["status"] == "routed" for t in travel)
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
@@ -147,11 +147,11 @@ def test_second_replan_supersedes_and_keeps_blocks_stable(session: Session) -> N
     assert starts_1 == starts_2
 
 
-def test_locked_block_conflict_creates_a_proposal_and_stays(session: Session) -> None:
+def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> None:
     task = seed(session)
     locked = PlanItemRow(
-        kind="study",
-        task_id=task.id,
+        kind="session",
+        activity_id=task.id,
         start_at=at(9, 11),
         end_at=at(9, 12, 30),
         state="planned",
@@ -160,43 +160,51 @@ def test_locked_block_conflict_creates_a_proposal_and_stays(session: Session) ->
     session.add(locked)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
-    proposals = list(session.scalars(select(ProposalRow)))
-    assert len(proposals) == 1 and proposals[0].kind == "unlock_block"
-    assert proposals[0].details["block_id"] == str(locked.id)
+
+    def conflicts() -> list[NotificationRow]:
+        query = select(NotificationRow).where(NotificationRow.kind == "fixed_conflict")
+        return list(session.scalars(query))
+
+    (conflict,) = conflicts()
+    assert conflict.dedupe_key.startswith(f"conflict:block:{locked.id}:")
+    assert list(session.scalars(select(ProposalRow))) == []
     session.refresh(locked)
     assert locked.locked and locked.start_at == at(9, 11)
     assert version.state == "active"
     replan(session, FakeRouting(), NOW, TZ, reason="again")
-    assert len(list(session.scalars(select(ProposalRow)))) == 1  # de-duplicated
+    assert len(conflicts()) == 1  # de-duplicated
 
 
-def test_unknown_location_is_notified_once(session: Session) -> None:
+def test_unknown_location_is_asked_once(session: Session) -> None:
+    """The synchronisation asks where a location no alias translates is, once per text (the
+    first class named, due at its start); the re-plans never ask it again."""
+    from contextlib import nullcontext
+
+    from tempo.worker.jobs import ics_sync
+    from tests.integration.test_class_characterization import feed, vevent
+
     seed(session)
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid="tp",
-            start_at=at(10, 14),
-            end_at=at(10, 16),
+    tp = [
+        vevent(
+            f"tp-{d}",
+            f"202612{d}T140000",
+            f"202612{d}T160000",
             summary="TP",
             location="Salle inconnue",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
         )
-    )
-    session.flush()
-    replan(session, FakeRouting(), NOW, TZ, reason="a")
-    replan(session, FakeRouting(), NOW, TZ, reason="b")
-    notes = [n for n in session.scalars(select(NotificationRow)) if "Salle inconnue" in n.message]
-    assert len(notes) == 1
+        for d in (10, 11)
+    ]
+    for _ in range(2):
+        ics_sync(lambda: nullcontext(session), feed(*tp), NOW, TZ, source_name="tp")  # type: ignore[arg-type]
+        replan(session, FakeRouting(), NOW, TZ, reason="a")
+    (note,) = [n for n in session.scalars(select(NotificationRow)) if "Salle inconnue" in n.message]
+    assert (note.kind, note.due_at, note.resolved_at) == ("question", at(10, 14), None)
 
 
 def test_cancelled_and_deleted_events_do_not_block(session: Session) -> None:
     seed(session)
-    for event in session.scalars(select(FixedEventRow)):
-        event.status = EventStatus.CANCELLED
+    for event in class_rows(session):
+        event.status = "cancelled"
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert version.state == "active"
@@ -214,8 +222,8 @@ def test_past_undone_blocks_are_missed_notified_and_replanned(session: Session) 
     assert second.summary["missed_blocks"] >= 1
     assert any(n.kind == "missed_block" for n in session.scalars(select(NotificationRow)))
     fresh = study_rows(session, second)
-    assert task.effort_minutes is not None
-    remaining = task.effort_minutes - task.completed_minutes
+    assert task.duration_minutes is not None
+    remaining = task.duration_minutes - logged(session, [task.id]).get(task.id, 0)
     assert sum((b.end_at - b.start_at).total_seconds() // 60 for b in fresh) == remaining
     assert all(b.start_at >= later for b in fresh)
 
@@ -247,20 +255,13 @@ def test_session_under_way_is_kept_as_is(session: Session) -> None:
     assert total == 300  # effort neither lost nor duplicated
 
 
-def test_far_hard_deadline_is_spread_not_declared_impossible(session: Session) -> None:
-    from tempo.domain.models import TargetKind
-
+def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> None:
     seed(session)  # horizon_days = 6 from 2026-12-07
-    far = StudyTaskRow(
-        subject="mémoire",
-        effort_minutes=3600,
-        target_date=date(2027, 3, 7),
-        target_kind=TargetKind.HARD,
-    )
+    far = study_task("mémoire", 3600, date(2027, 3, 7))
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")
-    assert version.summary["hard_deadline_misses"] == []
+    assert version.summary["deadline_misses"] == []
     assert not any(n.kind == "deadline" for n in session.scalars(select(NotificationRow)))
     share = version.summary["spread"][str(far.id)]
     # C13: the share follows the study capacity (classes known in the horizon reduce it)
@@ -268,7 +269,107 @@ def test_far_hard_deadline_is_spread_not_declared_impossible(session: Session) -
     planned = sum(
         (b.end_at - b.start_at).total_seconds() // 60
         for b in study_rows(session, version)
-        if b.task_id == far.id
+        if b.activity_id == far.id
     )
-    # A small overshoot (<= one minimum block) is allowed instead of a block shorter than 30 min.
-    assert share <= planned <= share + 30
+    assert planned == share  # beyond the work only by its rounding to the grid (none here)
+
+
+def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Session) -> None:
+    """Review of R1 (M1): 40 min due after the horizon are planned now in full (rounded to the
+    grid), not a 30-min share leaving 10 min that would never be planned."""
+    seed(session)  # horizon_days = 6 from 2026-12-07
+    far = study_task("lecture", 40, date(2027, 3, 7))
+    session.add(far)
+    session.flush()
+    version = replan(session, FakeRouting(), NOW, TZ, reason="far")
+    assert version.summary["spread"][str(far.id)] == 40
+    planned = sum(
+        (b.end_at - b.start_at) // timedelta(minutes=1)
+        for b in study_rows(session, version)
+        if b.activity_id == far.id
+    )
+    assert planned == 45
+
+
+def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Session) -> None:
+    """20 min left on a task due this week, or after the horizon behind a task that already
+    lacks time: nothing planned, no unplanned work, no deadline miss, no pace alert for it."""
+    seed(session)  # horizon_days = 6 from 2026-12-07
+    near = study_task("relecture", 20, date(2026, 12, 9))
+    # More than the free time of the horizon (7 days of 06:00-22:00, the night aside).
+    big = study_task("mémoire", 9000, date(2026, 12, 20))
+    small = study_task("annexe", 20, date(2026, 12, 27))
+    session.add_all([near, big, small])
+    for day in range(14, 28):  # no study time after the horizon (all but the night)
+        add_class(session, f"busy-{day}", at(day, 6), at(day, 22), "Stage", None)
+    session.flush()
+    version = replan(session, FakeRouting(), NOW, TZ, reason="short")
+    short = {near.id, small.id}
+    assert not [b for b in study_rows(session, version) if b.activity_id in short]
+    reported = {*version.summary["unplanned_minutes"], *version.summary["deadline_misses"]}
+    assert not {str(t) for t in short} & reported
+    pace = [n for n in session.scalars(select(NotificationRow)) if n.dedupe_key.startswith("pace:")]
+    assert pace and not [n for n in pace if "annexe" in n.message]  # the big task's only
+
+
+def test_after_a_night_out_the_next_morning_leaves_from_there(session: Session) -> None:
+    """Review of 04/12: an evening out until 02:00 (way back not declared « par ses propres
+    moyens »): the last place reached stays the origin across midnight (§7), the next morning's
+    class is reached from the club, no way home is invented in the night."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting())
+    outing = {
+        "title": "Sortie au club",
+        "scheduling": "fixed",
+        "start": "2026-12-08T19:00",
+        "end": "2026-12-09T02:00",
+        "place_id": "club",
+    }
+    assert run_operation(ctx, "create_event", outing)["ok"]
+    assert run_operation(ctx, "plan_now", {})["result"]["state"] == "active"
+    after = [
+        (t["origin"], t["destination"], datetime.fromisoformat(t["end"]))
+        for t in published_trips(session)
+        if at(8, 15) <= datetime.fromisoformat(t["start"]) < at(9, 12)
+    ]
+    assert [(origin, destination) for origin, destination, _ in after] == [("club", "campus")]
+    assert at(9, 9) <= after[0][2] <= at(9, 10)
+
+
+def _study_without_declared_hours(session: Session, **work: Any) -> list[tuple[datetime, int]]:
+    """Plan ``work`` once the study has no condition of its own: its sessions (start, minutes)."""
+    seed(session)
+    session.execute(delete(ConditionRow).where(ConditionRow.category == "study"))
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting())
+    made = run_operation(ctx, "create_event", {"kind": "study", "splittable": True, **work})
+    assert made["ok"], made
+    assert run_operation(ctx, "plan_now", {})["result"]["state"] == "active"
+    ids = set(session.scalars(select(ActivityRow.id).where(ActivityRow.title == work["title"])))
+    rows = [b for b in study_rows(session) if b.activity_id in ids]
+    return [(b.start_at, (b.end_at - b.start_at) // timedelta(minutes=1)) for b in rows]
+
+
+def test_study_without_declared_hours_is_placed_outside_the_night(session: Session) -> None:
+    """Review of 04/12 (« 8 heures d'étude cette semaine », no study hours declared): all of it
+    before its deadline, outside the night (§6 « Études »)."""
+    placed = _study_without_declared_hours(
+        session, title="Étude", duration_minutes=480, deadline="2026-12-12"
+    )
+    assert sum(minutes for _, minutes in placed) == 480
+    for start, minutes in placed:
+        local, end = start.astimezone(TZ), (start + timedelta(minutes=minutes)).astimezone(TZ)
+        assert local >= NOW and end <= at(12, 22)
+        assert local.hour >= 6 and (end.hour, end.minute) <= (22, 0) and local.date() == end.date()
+
+
+def test_a_weekly_study_goal_is_placed_within_its_week(session: Session) -> None:
+    """Review of 04/12 (« 8 heures d'étude par semaine »): the goal of the current week, all of
+    it within the week of the horizon, outside the night."""
+    placed = _study_without_declared_hours(
+        session, title="Étude hebdo", duration_minutes=480, per="week"
+    )
+    assert sum(minutes for _, minutes in placed) == 480
+    for start, minutes in placed:
+        local, end = start.astimezone(TZ), (start + timedelta(minutes=minutes)).astimezone(TZ)
+        assert local >= NOW and end <= at(13, 22)
+        assert local.hour >= 6 and (end.hour, end.minute) <= (22, 0) and local.date() == end.date()

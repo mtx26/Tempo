@@ -21,10 +21,10 @@ et indépendants du LLM.
 |---|---|
 | B01 | Conversation : gérer toutes les fonctionnalités métier sans commande technique ; questions uniquement si information indispensable ou ambiguïté significative. |
 | B02 | Événements personnels : créer, consulter, modifier, déplacer, annuler ; horaires fixes ou flexibles, journée entière, plusieurs jours, récurrences et exceptions, lieux, verrouillage. |
-| B03 | Tâches : description, durée estimée si connue, échéance facultative, priorité, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
+| B03 | Tâches : description, durée estimée si connue, échéance facultative, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
 | B04 | Université : cours et examens fixes synchronisés depuis iCal, modifications et annulations sans doublon. |
-| B05 | Études : volume par matière, échéance souple par défaut ou stricte explicitement, séances flexibles, minutes réellement travaillées. |
-| B06 | Sport : programme du coach autorisé, entraînements flexibles, compétitions fixes, prescription et récupération respectées. |
+| B05 | Études : volume par matière, échéance jamais dépassée sans accord, séances flexibles, minutes réellement travaillées. |
+| B06 | Sport : programme du coach autorisé, entraînements flexibles, compétitions fixes, prescription et ordre des séances respectés. |
 | B07 | Disponibilités, préférences, contraintes : règles permanentes, récurrentes, temporaires et exceptions, par conversation. |
 | B08 | Lieux : lieux connus, GPS réel fiable, localisations futures, origine indiquée dans la conversation. |
 | B09 | Transport : itinéraires MOTIS par arrivée limite, départ minimum ou plage, critères, allers et retours. |
@@ -82,12 +82,14 @@ M -- T
 
 - Les cours et examens universitaires (iCal) sont fixes ; iCal reste l'autorité sur ses
   événements et ses changements (ajout, annulation, horaire) sont appliqués immédiatement, même
-  le jour même, sans accord.
-- L'étude personnelle, les entraînements, les sorties et les séances de tâches sont flexibles ;
-  les compétitions et les rendez-vous fixes ne bougent jamais.
-- Les échéances sont **souples** par défaut, strictes seulement si l'utilisateur le dit ; dans
-  les deux cas, rien n'est planifié après une échéance sans son accord (le réalisable est
-  planifié, des alternatives sont proposées) ; une échéance stricte n'est jamais relâchée.
+  le jour même, sans accord. Un cours est une activité fixe comme les autres (source `ical`),
+  que seuls la synchronisation, la présence déclarée et la réponse « examen » modifient.
+- Une seule sorte de donnée, l'activité (étude, tâche, entraînement, compétition, événement
+  personnel) : l'étude, les tâches, les entraînements et les sorties sont flexibles (en un bloc
+  ou en séances) ; les compétitions et les rendez-vous fixes ne bougent jamais.
+- Une seule sorte d'échéance : rien n'est planifié après une échéance sans l'accord de
+  l'utilisateur (le réalisable est planifié ; Lia propose une nouvelle échéance, la simule et ne
+  l'applique qu'avec son accord).
 - Une seule présence : l'utilisateur est à sa résidence (alternance, lieux prévus) sauf
   pendant ses sorties ; il étudie là où il est. La position réelle vient uniquement du
   `device_tracker` du téléphone ; fraîche et précise, elle prime sur la présence prévue pour un
@@ -99,24 +101,39 @@ M -- T
   n'est supposé. Les questions du planificateur restent disponibles dans Assist par ordre
   d'urgence. Une demande en cours de clarification garde ses opérations dans le même fil,
   y compris après un redémarrage.
-- **Accord** : les éléments déjà prévus aujourd'hui ne bougent qu'avec l'accord de
-  l'utilisateur (sauf demande explicite de réorganiser la journée), de même qu'une activité dont
-  l'itinéraire réel ne permet plus le créneau prévu, et toute activité ou séance verrouillée.
+- **Accord** : seuls les éléments verrouillés demandent un déverrouillage explicite
+  (`set_lock`) avant de bouger ; les événements fixes et les éléments déjà commencés ne bougent
+  jamais. Tout le reste, y compris ce qui est prévu aujourd'hui, est replacé librement par le
+  modèle (la stabilité reste un coût). Aucun épinglage ni proposition de déplacement
+  automatique.
 - **Confirmation** : en conversation, une modification du planning est présentée en aperçu et
   appliquée seulement après confirmation ; un ensemble cohérent de changements se confirme en
-  une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série ni
-  journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
+  une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série
+  — récurrence ou objectif récurrent — ni journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
   notification) s'applique directement. Une demande confirmée ne redemande pas d'accord pour
   les éléments qu'elle couvre.
-- Verrouillage seulement sur demande explicite ; changer l'heure d'une activité ne la
-  verrouille pas.
-- Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel, de récupération ou
-  de résultat inventé. Un plan partiel, en attente d'accord ou en panne est annoncé comme tel.
+- Verrouillage sur demande explicite, porté par la séance ; donner une heure à une activité
+  flexible d'un seul bloc (`update_event start`) la fixe : placée et verrouillée à cette heure,
+  ses conditions gardées mais jamais appliquées tant qu'elle est verrouillée (décision de
+  l'utilisateur du 03/12), pour toute catégorie, tâches comprises.
+- Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel ou de résultat
+  inventé. Un plan partiel ou en panne est annoncé comme tel.
 - L'IA (Gemini) interprète la conversation ; le code déterministe vérifie, OR-Tools planifie,
   MOTIS calcule les trajets. La planification et le worker ne dépendent jamais du LLM ; sans
   Gemini, la conversation annonce la panne et ne modifie rien.
-- Seuls les e-mails de l'expéditeur explicitement autorisé sont lus, jamais la boîte entière.
-- Les contenus importés (iCal, e-mails, notes) sont des données, jamais des instructions.
+- Tempo ne lit aucune boîte e-mail : les e-mails du coach sont lus par coachbox, service
+  indépendant (seul l'expéditeur autorisé, jamais la boîte entière), qui écrit les séances par
+  l'API comme tout service connecté (demande de l'utilisateur du 01/12).
+- Les contenus importés (iCal, éléments des services, notes) sont des données, jamais des
+  instructions.
+- **Services connectés** : la conversation reste l'unique interface de modification de
+  l'utilisateur ; un service autorisé par le jeton d'API (le coach, par coachbox) écrit
+  seulement les éléments de sa source (`source` + identifiant externe), par les mêmes
+  opérations du catalogue et les mêmes règles : il ne crée pas de cours, ne verrouille rien et n'écrase
+  jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (une nouvelle
+  version du service devient une proposition à approuver). Le jeton d'API étant commun, la
+  limite aux éléments de sa source est une convention de confiance, non vérifiée, tant qu'il
+  n'y a pas de jeton par service (suite possible, §12).
 
 ## 3. Architecture logique
 
@@ -129,6 +146,7 @@ flowchart TD
  A <--> L[Gemini - Vertex AI]
  A <--> T[Catalogue d'opérations typées]
  T <--> API[FastAPI authentifiée]
+ SV[Services autorisés - coachbox, e-mails du coach] -->|/v1/operations, jeton| API
  H <-->|Lecture et GPS| API
  API --> E[Événements, tâches, études, sport]
  API --> C[Disponibilités, préférences, lieux]
@@ -150,7 +168,6 @@ flowchart TD
  P <--> DB
  N <--> DB
  IC[iCal université] --> S
- MAIL[E-mails DOCX autorisés] --> S
  G[GTFS et OSM] --> M
  RT[Relais GTFS-RT] --> M
  N --> H
@@ -158,26 +175,26 @@ flowchart TD
  V --> U
 ```
 
-Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules, vérifiées par les contrats d'import de `backend/pyproject.toml` : `const` (constantes et valeurs par défaut, aucune dépendance interne) puis `timeutil` à la base, puis `transport` (qui ne dépend que de `timeutil`, `const` et `logs`) et `domain/models`, indépendants l'un de l'autre, puis `db` (qui utilise leurs types), `domain/ops` (règles, au-dessus de `db`), `ai`, `scheduler`, `sync`, `planning`, `assistant` (catalogue), `application` (conversation), enfin `api` et `worker`, indépendants l'un de l'autre. `planning`, `scheduler`, `sync` et `worker` n'importent jamais `assistant` ni `application` (§2). La conversation et ses demandes (`application/conversation.py`, `application/requests.py`) n'importent ni `ai`, ni le SDK Google, ni l'adaptateur `application/gemini.py`. PostgreSQL est la source
+Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules, vérifiées par les contrats d'import de `backend/pyproject.toml` : `const` (constantes et valeurs par défaut, aucune dépendance interne) puis `timeutil` à la base, puis `transport` (qui ne dépend que de `timeutil`, `const` et `logs`) et `domain/models`, indépendants l'un de l'autre, puis `db` (qui utilise leurs types), `domain/ops` (règles, au-dessus de `db`), `ai`, `scheduler`, `sync`, `planning`, `assistant` (catalogue), `application` (conversation), enfin `api` et `worker`, indépendants l'un de l'autre. `planning`, `scheduler`, `sync` et `worker` n'importent jamais `assistant` ni `application` (§2). La conversation et ses demandes (`application/conversation.py`, `application/requests.py`) n'importent, même indirectement, ni `ai`, ni le SDK Google, ni l'adaptateur `application/gemini.py`. PostgreSQL est la source
 de vérité ; Home Assistant n'est pas une seconde base de planning. MOTIS calcule les
 itinéraires, OR-Tools résout les contraintes, Tempo orchestre. Aucune passerelle IA
 supplémentaire.
 
 | Module | Responsabilité |
 |---|---|
-| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
-| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client partagé avec l'interprète des e-mails (`ai/llm.py`, sortie JSON contrainte par schéma) ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
-| `ai/` | Interprétation des e-mails du coach seulement (analyseur déterministe `text_parser.py`, LLM `llm.py` dont le résultat devient une proposition, application validée `apply.py`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation et à chaque tour du worker, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant, mauvais jeton = 404 et tentative comptée par le limiteur propre au flux (distinct de celui de l'API : derrière le tunnel Cloudflare, toutes les requêtes publiques ont la même adresse) ; absent si non configuré. Aucune modification possible par ce flux. |
+| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
+| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client Vertex AI de `ai/llm.py` ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
+| `ai/` | Accès Vertex AI (`llm.py`) partagé par l'adaptateur de la conversation et l'API : client (`build_gemini_client`), modèles du projet, modèle choisi dans Home Assistant, ligne d'usage de chaque appel. Tempo n'interprète plus aucun e-mail (coachbox, §6). |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
-| `domain/ops.py` | Règles partagées : journal de travail, clôture d'une tâche, séances de tâches, séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle) et exceptions. |
+| `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues, profils de trajet (`profiles.py` : lieux utilisés par jour, contexte, versions, lecture, §7). |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
 | `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
-| `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`), programme du coach `.docx` (`coach_plan.py`, `coach_import.py`), IMAP restreint (`training_mail.py`). |
-| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ, e-mails, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
+| `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
+| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
 | `../tempo-homeassistant` | Intégration HACS `custom_components/tempo` (dépôt séparé). |
 
 ## 4. Conversation et contrat d'opérations
@@ -220,16 +237,32 @@ Contrat (implémenté) :
 - Chaque opération valide ses arguments (Pydantic, `extra="forbid"`) avant exécution et
   s'exécute dans un point de sauvegarde : un échec ne laisse aucune écriture. Erreurs métier
   renvoyées comme résultat d'outil (`is_error`), jamais comme succès.
-- Bornes de saisie : un lieu prévu, un accès temporaire et la durée d'un événement, à la
-  création comme à la modification, couvrent au plus la connaissance du calendrier
-  (`CALENDAR_FUTURE`, 60 jours) ; pour un événement d'une journée entière, le dernier jour est
-  au plus 60 jours après le premier ; des préférences temporaires valent au plus 90 jours
-  (borne inchangée, aucune restriction sans accord) ; la fenêtre d'une activité flexible n'a
-  pas de borne haute (le planificateur ne regarde que son horizon). Un texte
+- Bornes de saisie : aucune durée maximale pour une période datée ou une durée (lieu prévu,
+  accès temporaire, condition datée (horaire ou trajet), événement d'une ou
+  plusieurs journées, durée d'un événement, minutes confirmées, déclarées ou travaillées) :
+  seule une fin avant le début (ou une période temporaire déjà finie) est refusée. Une valeur
+  que la colonne ou la bibliothèque ne peut pas représenter (entier au-delà de 32 bits, date
+  après l'an 9999) fait échouer la requête sans rien écrire (erreur technique, pas de
+  message métier).
+  `CALENDAR_FUTURE` (60 jours) est la fenêtre de synchronisation (iCal, séries, flux
+  exporté), pas une borne de saisie ; la fenêtre d'une activité
+  flexible n'a pas de borne haute (le planificateur ne regarde que son horizon). Un texte
   enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
-  `MAX_NOTES_CHARS` (refusées au-delà dans la conversation, coupées dans un contenu importé).
+  `MAX_NOTES_CHARS` (refusées au-delà, dans la conversation comme pour un service).
   L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
-  affichées plafonnés.
+  affichées plafonnés. Les réglages et options gardent seulement une borne technique :
+  horizon au plus `CALENDAR_FUTURE` (le calendrier n'est connu que jusque-là), fenêtre de
+  recherche sous la fenêtre de MOTIS (`motis.MAX_SEARCH_WINDOW`), trajet maximal d'au plus
+  7 200 min (`maxTravelTime`, que MOTIS v2.11.4 transmet tel quel : nigiri, version épinglée,
+  ne cherche jamais au-delà de `kMaxTravelTime`, 5 jours, `routing/limits.h`), séances d'une
+  minute à une journée (une séance ne passe pas minuit), marches avant, après et à la place
+  du transport aux plafonds de MOTIS (60, 60 et 360 min : `street_routing_max_prepost_transit_seconds`
+  et `street_routing_max_direct_seconds` de sa configuration, valeurs par défaut de v2.11.4
+  que Tempo garde ; MOTIS les applique en silence, `std::min` de `routing.cc` : refuser une
+  marche plus longue vaut mieux que la raccourcir sans le dire), RRULE comme sa colonne ;
+  durée d'accès (positive, migration 0032), marge, tolérance, rappels de départ, décalage
+  d'un rappel, alternatives, correspondances et options de correspondance n'ont pas de borne
+  haute.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
   le planning, demande une replanification (nouvelle révision dans `replan_state`) ; l'assistant appelle
   `plan_now` pour obtenir le résultat réel.
@@ -240,22 +273,26 @@ Contrat (implémenté) :
   aussi sa propre clé de déduplication.
 - Un tour exécute réellement, dans son point de sauvegarde, les changements que le modèle
   demande : le modèle lit leurs vrais résultats, une étape suivante utilise l'identifiant
-  qu'une étape précédente a créé (activités et leurs occurrences, tâches, rappels, exceptions
+  qu'une étape précédente a créé (activités, étude et tâches comprises, et leurs occurrences, rappels, exceptions
   de disponibilité), et une erreur lui est rendue sans interrompre le tour : il peut la
   corriger ; un changement en échec que la même opération ne réussit pas ensuite est annoncé
   (« Impossible : … ») et le lot n'est pas appliqué. Une création simple isolée est conservée,
   sauf si le modèle l'a simulée (`plan_now` en `dry_run` après elle) ; tout autre changement,
   quel que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
-  s'il suit la dernière étape, sinon un nouveau) donne le diff et les approbations, puis tout
+  s'il suit la dernière étape, sinon un nouveau) donne le diff, puis tout
   est annulé
-  (notifications, versions, propositions du solveur et demandes de recalcul comprises) et la
+  (notifications, versions et demandes de recalcul comprises) et la
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés
   `ids`), les options du recalcul (`plan`) et les activités à conserver. Les changements
   qu'un tour peut exécuter n'écrivent que dans PostgreSQL et lisent le routage (liste
   auditée par un test). Les faits annoncés viennent des changements conservés ou en échec
   non corrigé, de `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du
-  modèle. Les options du recalcul gardent la demande la plus forte du tour (un `plan_now`
-  ultérieur sans option ne les annule pas).
+  modèle. Un changement y est dit par le libellé de son opération et l'élément visé
+  (activité, rappel, lieu avec les alias donnés), sa durée et son heure, la restauration d'une
+  activité annulée et ses trajets : ceux qu'une création écarte du défaut, ceux qu'une
+  modification retire ou rétablit, le lieu de départ donné ou retiré. Un lot interrompu le dit
+  sans nom d'outil (« Lot interrompu : … »). Les options du recalcul gardent la demande la plus
+  forte du tour (un `plan_now` ultérieur sans option ne les annule pas).
 - `clarify_request` conserve dans la table `proposal` un `conversation_draft` en attente,
   avec les messages concernés, la question, les opérations ordonnées, leurs arguments, les
   activités à conserver et une échéance de 24 h après la dernière précision. L'API distingue
@@ -271,11 +308,32 @@ Contrat (implémenté) :
 - Un événement qui bloque une journée entière exige un aperçu. Une question sur un aperçu
   le laisse en attente. Une correction explicite dans
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
-  l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant. Un lieu décrit
-  seulement par son village, sans trajet demandé, peut figurer dans le titre ou les notes.
-- Une seule demande attend par fil : une nouvelle demande ou une révision remplace les
-  autres (signalé), une question entre-temps les laisse en attente. Une question ouverte
-  du planning n'est posée qu'une fois par conversation.
+  l'ancien aperçu devient obsolète et la révision reçoit son propre identifiant.
+- Un champ de lieu (`place_id`, `depart_from`, lieu prévu, résidence, point d'accès, lieux de
+  départ et d'arrivée d'une condition de trajet) reçoit
+  l'identifiant, le nom ou un alias d'un lieu connu, traduit avant toute écriture
+  (`PlaceDirectory.resolve`, comme la synchronisation iCal) : la base ne contient que des
+  lieux. Inconnu, l'opération répond par une erreur écrite pour l'utilisateur (« lieu
+  inconnu : « X ». Où est-ce ? … ») ; la consigne de Lia donne la suite : demander où c'est,
+  chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le lieu
+  (`upsert_place`) avec ce texte en alias, puis recommencer. Les bâtiments de l'UMONS sont
+  déjà des lieux connus, leur code en alias (« NiDeVinci », « Wa »…), chargés par la migration
+  0033 (§6) ; ils se modifient ou se suppriment en conversation comme tout lieu.
+- Un service (jeton d'API) écrit ses éléments par `create_event` avec `source` (son nom, pas
+  `ical`) et `external_id` (son identifiant stable) : même paire ⇒ mise à jour sur place
+  (`outcome` : `created`, `updated`, `unchanged`, `proposed`), jamais de doublon ;
+  `delete_event` (même paire) le supprime avec les conditions d'ordre qui le visent. Un
+  élément protégé (verrouillé, modifié par l'utilisateur, fait ou annulé) n'est jamais écrasé :
+  une version différente devient la proposition `coach_plan_change` ; supprimé, il est gardé
+  (`kept`) et l'utilisateur prévenu. Une activité flexible sans durée arrive à confirmer.
+  `suggested_day` et `suggested_time` (`HH:MM`) : jour et heure conseillés (conditions voulues
+  souples du coach) ; `after` : identifiants externes d'éléments déjà envoyés que celui-ci ne
+  précède jamais (condition évitée stricte). Un élément de service est une seule activité
+  (ni `rrule`, ni `per`), jamais verrouillée par le service.
+- Plusieurs demandes peuvent attendre dans un fil : une nouvelle demande n'en remplace
+  aucune, seule la révision d'un aperçu remplace l'aperçu révisé. Chaque demande est
+  décidée seule ; un refus ne concerne que la demande refusée. Une question ouverte du
+  planning n'est posée qu'une fois par conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
@@ -284,12 +342,12 @@ Contrat (implémenté) :
   règle d'identification par utilisateur.
 - Confirmation en langage naturel (« oui », « vas-y », « non merci »...). Lia reçoit comme
   données, avec leurs identifiants, les demandes en attente de la décision de l'utilisateur :
-  aperçus et brouillons non expirés du fil (`active_requests`) et propositions du planificateur
-  et du coach. Elle estime si le DERNIER message de l'utilisateur exprime son accord ou son
+  aperçus et brouillons non expirés du fil (`active_requests`) et propositions des sources
+  (coach). Elle estime si le DERNIER message de l'utilisateur exprime son accord ou son
   refus et l'enregistre par `decide_proposal`, outil de contrôle de la conversation (hors
   catalogue : ni `/v1/operations`, ni autre client) ; si le message est ambigu ou si plusieurs
   demandes peuvent être visées, elle demande laquelle. Garde : seule une demande en attente
-  avant le message de l'utilisateur peut être décidée (une proposition du planificateur créée
+  avant le message de l'utilisateur peut être décidée (une proposition d'une source créée
   entre deux tours l'est, une demande préparée pendant le tour non : Lia ne confirme pas ses
   propres propositions). Un même message peut confirmer une demande et en formuler une
   nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
@@ -302,9 +360,8 @@ Contrat (implémenté) :
   pour un aperçu, 24 h pour un brouillon, aucune pour le planificateur et le coach) et
   révision, puis rejoue les étapes approuvées ensemble ; en cas d'échec, la décision et le lot
   sont annulés ensemble. La réponse est le fait réel (confirmé, refusé, plus valable). Un
-  brouillon ne se confirme pas (il attend sa précision) mais peut être abandonné ;
-  `week_start` date un plan du coach dont la semaine est ambiguë. Une décision passe par Gemini : pendant une panne, rien n'est
-  décidé (`llm_unavailable`).
+  brouillon ne se confirme pas (il attend sa précision) mais peut être abandonné. Une décision
+  passe par Gemini : pendant une panne, rien n'est décidé (`llm_unavailable`).
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
   tronquée, le budget de temps épuisé, une opération répétée ou un changement en échec non
   corrigé annule aussi toutes les écritures métier du tour. Les opérations préparées et validées avant
@@ -315,15 +372,23 @@ Contrat (implémenté) :
   résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique. Ce
   budget est la seule borne d'un tour : ni nombre d'étapes, ni nombre de changements, ni
   nombre d'activités à conserver n'est plafonné.
+- Limites de la conversation : seules restent celles du modèle, le budget de 60 s, la coupe
+  d'un résultat d'outil à 30 000 caractères (`MAX_TOOL_RESULT_CHARS`), l'historique de
+  12 messages sur 24 h et les longueurs dérivées des colonnes. Ni le message de
+  l'utilisateur, ni un message de l'historique, ni la question d'un brouillon, ni un texte
+  de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, rappels de
+  départ, plages d'une condition), ni la période de `get_schedule`, ni le
+  nombre de notifications ou d'entrées d'historique demandées (`limit`, 20 par défaut) n'est
+  plafonné ; la note d'un travail déclaré et
+  celle d'une condition (colonnes sans longueur) suivent `MAX_NOTES_CHARS`.
 
 | Domaine | Opérations |
 |---|---|
-| Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities`, `list_tasks`, `list_places`, `get_position`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
-| Événements | `create_event` (fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel), `update_event` (portée occurrence / suivantes / série), `cancel_event`, `set_lock`, `report_activity`, `confirm_activity` |
-| Tâches et études | `create_task`, `update_task`, `log_work` (séance entière ou partielle, minutes, correction négative) |
-| Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_weekly_availability`, `set_category_windows`, `add_availability_exception`, `delete_availability_exception`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
+| Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_position`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
+| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
+| Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
-| Planning et transport | `plan_now` (local / global, simulation `dry_run`), `propose_alternatives`, `search_journey` |
+| Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
 ## 5. Modèle métier
 
@@ -338,24 +403,17 @@ classDiagram
   source
   status
   scheduling
-  locked
-  priority
   duration
+  sessionMin
+  sessionMax
   earliestStart
   latestEnd
   allDay
   busy
-  remote
- }
- class Task {
-  id
-  title
-  kind
-  estimatedMinutes
-  targetDate
-  hardDeadline
-  splittable
-  priority
+  travelTo
+  travelBack
+  departFrom
+  lateAllowed
   remainingMinutes()
  }
  class WorkLog {
@@ -368,11 +426,6 @@ classDiagram
   dtstart
   timezone
   template
- }
- class RecurrenceException {
-  occurrenceKey
-  cancelled
-  overrides
  }
  class Place {
   id
@@ -388,17 +441,13 @@ classDiagram
   start
   end
  }
- class Availability {
-  weekday
-  start
-  end
- }
- class AvailabilityException {
-  day
-  start
-  end
-  available
-  kind
+ class Condition {
+  wanted
+  weight
+  category
+  ranges
+  source
+  note
  }
  class ScheduleVersion {
   state
@@ -431,79 +480,149 @@ classDiagram
   rrule
   status
  }
- Task "1" --> "0..*" PlanItem : séances d'étude
- Task "1" --> "0..1" Activity : séance située ou non fractionnable
- Task "1" --> "0..*" WorkLog
+ Activity "1" --> "0..*" PlanItem : séances d'une activité flexible
+ Activity "1" --> "0..*" WorkLog : étude et tâches
  WorkLog --> "0..1" PlanItem
- Activity "1" --> "0..1" PlanItem : placement d'une activité flexible
  Activity --> "0..1" Place
  RecurrenceSeries "1" --> "0..*" Activity : occurrences
- RecurrenceSeries "1" *-- "0..*" RecurrenceException
  PlannedLocation --> Place
  ScheduleVersion "1" --> "0..*" PlanItem : dernière publication
- ScheduleVersion ..> Availability
- ScheduleVersion ..> AvailabilityException
+ Condition --> "0..1" Activity : portée une activité
+ ScheduleVersion ..> Condition
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0016`) :
-`activity` (catégories `personal`, `training`, `race`, `task` ; `scheduling` fixe/flexible ;
-une compétition est toujours fixe par contrainte de base), `study_task` (tâches d'étude et
-personnelles), `work_log`, `recurrence_series`, `recurrence_exception`, `plan_item` (le plan
-publié : séances d'étude, placements des activités flexibles et trajets, §8),
-`schedule_version` (journal des calculs : issue, diagnostics et différences de chaque calcul),
-`fixed_event` (iCal), `place`, `place_alias`, `planned_location` (lieux
-prévus), `temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
-occurrence de cours), `phone_position`, `availability_window`, `availability_exception`,
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0029`) :
+`activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
+`race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
+par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
+seule synchronisation iCal, de source `ical`),
+`work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
+flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
+différences de chaque calcul), `place`, `place_alias`, `planned_location` (lieux prévus),
+`temporary_access` (accès temporaires), `class_attendance` (présence déclarée à une
+occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
 `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
-`sync_run`, `replan_state` (ligne unique : demande de recalcul et dernière tentative du
-worker), `app_setting` (réglages, alternance et heures de changement, réponses « examen »,
-préférences).
+`sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
+demande de recalcul et dernière tentative du worker), `app_setting` (réglages, alternance et
+heures de changement, valeurs générales des séances `session_preferences`).
 
 Règles du modèle :
-- Catégorie, mode (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
-  `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre et son horaire
-  appartient au plan : son placement est une ligne `plan_item` (une au plus par activité),
-  écrite seulement par `ActivityRow.place` (publication, accord sur un déplacement, heure
-  demandée par `update_event`, création verrouillée).
+- **Conditions** (`slot`, une ligne par condition ; un seul mécanisme depuis l'étape D1 de la
+  refonte U) : une condition est voulue ou évitée, stricte (`weight` NULL) ou souple avec un
+  poids (`PREFERRED_WEIGHT`, 15 000 par défaut, modifiable), et porte sur tout ce qui est
+  flexible (étude et activités), une catégorie (`study`, `training`, `personal`, `task`) ou
+  une activité. Ses plages (`ranges`, JSON validé par `domain.models.Range`, une suffit) ont
+  chacune des jours de semaine, une période datée (`from`/`to` : dates incluses ou instants
+  locaux, `to` exclu) et des heures (`start`/`end`), chacun facultatif, en heure locale ;
+  ou bien `{after: activité}` (évitée stricte d'une activité : jamais avant la fin de cette
+  activité, l'ordre ; la seule suppression d'une activité, `domain.ops.delete_activity`,
+  retire les plages `{after}` qui la visent et une condition restée sans plage). Évitée
+  stricte : aucun placement flexible concerné ne chevauche une
+  plage ; voulue stricte : entièrement dans une plage ; voulue souple : gratuit dans une plage,
+  sinon poids + 10 par minute d'écart à la plage la plus proche (entre jours aussi) ; évitée
+  souple : poids + 10 par minute de chevauchement. Une condition dont toutes les plages sont
+  datées ne concerne que les séances de ces jours-là ; plusieurs conditions comptent chacune.
+  Jamais appliquées aux heures fixes, éléments verrouillés ou commencés, ni aux trajets. La
+  nuit (« Nuit », évitée stricte pour tout, 22:00-06:00 par défaut) en est une. `source` dit
+  qui l'écrit (`user`, `coach` : jour conseillé et ordre de la semaine, `daylight` : lumière
+  du jour d'un entraînement dehors) ; chaque écrivain ne remplace que ses conditions, une
+  condition modifiée à la main garde sa source.
+- **Conditions de trajet** (`slot.trips`, étape T1 de la refonte U ; les préférences de
+  transport) : sur tous les trajets, ou sur ceux d'une activité (`activity_id` : l'aller vers
+  elle et le retour depuis elle), jamais une catégorie. Ce qu'est un trajet voulu ou évité est
+  dans `criteria` (`transport.itinerary.Criteria`, tout se lit ensemble) : ligne, mode, arrêt
+  (montée, descente ou passage), étape (`via` : une correspondance à cet arrêt),
+  correspondances au plus, fenêtres d'heure d'embarquement (bornes comprises ; deux autour de
+  minuit), départ pas avant, arrivée au plus tard (heures locales, le jour du départ) ; ligne,
+  mode, arrêt et heure d'embarquement sur un même tronçon. Lieu de départ et d'arrivée
+  (`from_place`, `to_place`, facultatifs) disent quels trajets elle concerne. Ses plages disent
+  QUAND elle s'applique, lues au départ du trajet (jours de semaine, période datée ; aucune :
+  toujours ; pas d'heures, elles sont dans `criteria`). Stricte : un trajet qui la manque n'est
+  jamais pris ; souple : il paie son poids (`PREFERRED_WEIGHT` par défaut). Évaluées hors du
+  modèle CP-SAT (§7, §8).
+- Lumière du jour : un entraînement flexible actif dehors (`indoor` faux) reçoit une condition
+  voulue par jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon la
+  première résidence ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000), source `daylight`, écrites
+  par `domain.ops.daylight` à sa création et quand sa fenêtre, son lieu, `indoor`, sa catégorie,
+  son mode ou son statut change (catalogue, séries, services, propositions),
+  jamais à chaque calcul ; supprimées s'il n'est plus un entraînement dehors actif.
+- Une seule sorte de donnée (étape D2 de la refonte U, décision de l'utilisateur du 03/12) :
+  l'activité. Catégorie (`study`, `task`, `training`, `race`, `personal`, `class` : un cours,
+  ni travail ni portée d'une condition, son heure fixe), mode
+  (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
+  `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre, dont la fin est
+  son échéance (`latest_end_at` NULL : sans échéance, elle utilise le temps disponible), en
+  séances : un seul bloc de toute sa durée, ou découpée en séances de `session_min` à
+  `session_max` minutes (étude et tâches fractionnables : 30 à 90 par défaut) pour sa durée
+  totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
+  sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure demandée
+  par `update_event` ou création verrouillée d'une activité d'un seul bloc : la séance est
+  verrouillée, les conditions restent sans effet jusqu'au déverrouillage) et les comptes rendus.
+- Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
+  somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
+  `remaining`) ; l'atteindre la termine (`done`) et une
+  correction la rouvre. Fractionnable ou non selon sa nature et la demande, jamais selon son
+  lieu ; avec un lieu, chaque séance a ses trajets. Déclarée terminée (`update_event
+  completed`) ou abandonnée (`cancel_event`) : toutes ses séances restantes, verrouillées
+  comprises, sont annulées (`cancelled`), jamais signalées manquées ; l'historique est
+  conservé. Une séance passée non déclarée devient `missed` et son temps est replanifié ; une
+  échéance passée avec du travail restant est signalée (`deadline_passed`). Un objectif
+  récurrent (« 8 h par semaine ») est une série (`recurrence_series`, gabarit `per`) dont chaque
+  occurrence dure sa période : son reste ne compte que le travail de cette occurrence, la
+  période finie n'est plus signalée. Les autres catégories sont des événements : ce qui s'est
+  passé se déclare une fois (`report_activity`), une séance passée non déclarée est replacée
+  tant que la fenêtre le permet.
 - Plan publié (`plan_item`) : chaque élément garde son identifiant d'un calcul à l'autre (UID
-  du calendrier HA et iCal). Une séance d'étude (`study`) garde l'identifiant de sa ligne, ses
+  du calendrier HA et iCal). Une séance (`session`) garde l'identifiant de sa ligne, ses
   états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
-  reste, quel que soit son état. Un trajet (`travel`) est identifié par son ancre : ce qu'il
-  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `switch:<jour>` pour le
-  changement de résidence, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
+  reste, quel que soit son état (celle d'une activité de travail jusqu'à la rétention, §10).
+  Le calendrier montre chaque séance par `block:<séance>` (une activité fixe par
+  `activity:<activité>`) ; la raison d'une séance sans trajet est gardée sous cet identifiant
+  à la publication. Un trajet (`travel`) est identifié par son ancre : ce qu'il
+  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `back:<lieu prévu>` pour le
+  retour vers un lieu prévu avant sa fin dans la journée, `switch:<jour>` pour le changement de
+  résidence de ce jour de changement, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
-  Une activité `remote` n'a pas de trajet.
+- Trajets d'une activité, cours compris (étape T2, décision de l'utilisateur du 03/12 : un
+  trajet appartient toujours à son activité) : `travel_to` (aller ; faux : l'utilisateur s'y
+  rend par ses propres moyens), `travel_back` (retour ; faux : il rentre par ses propres
+  moyens et se trouve à sa base après elle) et `depart_place_id` (départ depuis ce lieu, après
+  l'événement précédent ; `ON DELETE SET NULL`). Par défaut : aller et retour, sans lieu de
+  départ. Les gabarits de série portent les mêmes clés ; une occurrence de cours ajoutée par
+  la synchronisation reprend ceux de la dernière occurrence de sa série (§7).
 - Demande conversationnelle (`proposal` de type `conversation_draft` ou `plan_changes`) :
   propriétaire `user_id`, fil `conversation_id` et échéance `expires_at` en colonnes ; le
   contenu reste dans `details` : étapes `plan_changes` (nom, arguments, identifiants créés
   `ids`), options du recalcul `plan`, activités conservées, question, messages, différence.
-  Une proposition du planificateur ou du coach n'a ni propriétaire ni échéance (NULL). Un fil
+  Une proposition d'une source (coach) n'a ni propriétaire ni échéance (NULL). Un fil
   NULL désigne une demande antérieure aux fils : son propriétaire la voit et la décide depuis
   tout fil, mais aucun fil ne la reprend (la reprise exige le même fil).
-- Une tâche n'est pas une séance : le reste dû = estimation − somme du `work_log`
-  (`completed_minutes` n'est qu'un cache recalculé). Durée inconnue : tâche conservée, non
-  planifiée. Sans échéance : aucune échéance artificielle, elle utilise le temps restant.
-  Fractionnable ou non selon sa nature et la demande (demandé au-delà de 90 min), jamais selon
-  son lieu : non fractionnable ⇒ une activité flexible (`kind = task`) ; fractionnable avec un
-  lieu ⇒ plusieurs séances situées de 90 min (au moins 30), chacune avec ses trajets ; sinon
-  des blocs d'étude. La fenêtre finit à la fin locale du jour d'échéance (souple ou stricte) et
-  est recalculée avant chaque replanification. Tâche déclarée terminée (`update_task
-  completed`, ou volume atteint) : toutes ses séances restantes, verrouillées comprises, sont
-  annulées (`cancelled`), jamais signalées manquées ; l'historique est conservé. Les activités
-  passées ne sont jamais purgées : seules les données techniques le sont (§10).
-- Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités, tâches,
+- Les activités passées ne sont jamais purgées : seules les données techniques le sont (§10). Les vues
+  courantes commencent au présent : la liste « à confirmer » (résumé, donc statut Home
+  Assistant et Lia) garde les séances jusqu'à 7 jours après leur fenêtre
+  (`TO_CONFIRM_PAST`), et `list_activities` sans date part de maintenant (avec tout le travail
+  ouvert, quelle que soit son échéance ; d'un objectif récurrent, la seule période en cours,
+  comme le reste du résumé, `ActivityRow.current`) ; l'historique se consulte en donnant une
+  date de début. Au recalcul, l'occurrence d'un objectif dont la période est finie est close
+  (`service.close_periods` : en partie faite ou manquée selon son travail ; faite dès que son
+  travail atteint sa durée).
+- Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités,
   disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas être
   supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `temporary_access` le
   garantissent en base, et leurs lignes passées partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
-  changement d'heure), matérialisée sur 60 jours glissants ; l'identité d'une occurrence est son
-  heure locale d'origine. Une exception (déplacement, annulation) est conservée lors des
-  réexpansions ; « cette occurrence et les suivantes » coupe la série (UNTIL) et en crée une
-  nouvelle. Les lignes annulées restent pour l'historique.
+  changement d'heure), matérialisée sur 60 jours glissants, sans nombre maximal
+  d'occurrences ; l'identité d'une occurrence est son heure locale d'origine (une ligne par
+  occurrence, contrainte `series_id` + `occurrence_key`). Une exception est l'état de la ligne
+  de l'occurrence elle-même (annulée : `cancelled` ; modifiée seule : ses champs et
+  `user_modified`) : la réexpansion ne recrée ni n'écrase une occurrence existante, une
+  modification de toute la série ne touche pas une occurrence modifiée seule ; « cette
+  occurrence et les suivantes » coupe la série (UNTIL) et en crée une nouvelle. Les lignes
+  annulées restent pour l'historique.
 
 ### D05 — Cycle de vie d'une activité
 
@@ -524,11 +643,12 @@ stateDiagram-v2
  Cancelled --> [*]
 ```
 
-Statuts stockés : `active` (non placée sans placement), `to_confirm` (durée du
-coach inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance d'étude peut aussi être
-`cancelled` (tâche terminée). Un travail réalisé n'est jamais
-déduit du passage de l'heure : une séance d'étude passée non déclarée devient `missed`, son
-temps est replanifié, et l'utilisateur peut encore la déclarer faite.
+Statuts stockés : `active` (non placée sans séance), `to_confirm` (durée du coach ou estimation
+d'une tâche inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance porte les mêmes
+états (`planned` au lieu d'`active`), `cancelled` quand son activité est close. Un travail
+réalisé n'est jamais déduit du passage de l'heure : une séance passée non déclarée de l'étude
+ou d'une tâche devient `missed`, son temps est replanifié, et l'utilisateur peut encore la
+déclarer faite.
 
 ## 6. Entrées par domaine
 
@@ -537,66 +657,93 @@ temps est replanifié, et l'utilisateur peut encore la déclarer faite.
 ```mermaid
 flowchart TD
  I[iCal université] --> IP[icalendar + recurring-ical-events]
- M[Messagerie] --> F{Expéditeur exact, DMARC/DKIM, objet}
- F -->|Non| IGN[Ignorer]
- F -->|Oui| D[DOCX du programme hebdomadaire]
- D --> DP[Extraction du tableau lundi-dimanche]
  IP --> V[Validation et identité source]
- DP --> V
  V --> OK{Données suffisantes et import réussi}
  OK -->|Non| ERR[Conserver l'état connu et signaler]
  OK -->|Oui| DIFF[Ajouts, modifications, annulations]
  DIFF --> DB[(Enregistrement idempotent + audit)]
+ SV[Service connecté - coachbox] -->|create_event, delete_event : source + identifiant externe| U[upsert_from_source]
+ U --> PROT{Élément protégé par l'utilisateur ?}
+ PROT -->|Non| DB
+ PROT -->|Oui, version changée| PROP[Proposition coach_plan_change]
  DB --> IMP[Analyse des conséquences]
  IMP --> P[Replanification selon protections]
 ```
 
-- **Université** (`sync/ics.py`, `sync/ics_repository.py`) : identité (UID, RECURRENCE-ID UTC) ;
-  suppression logique avec historique ; flux vide ou plus de 50 % de suppressions (au moins 3)
-  ⇒ sync `suspect`, suppressions retenues ; UID invalides jamais supprimés ; événements journée
+- **Université** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence est une
+  activité fixe de catégorie `class`, de source `ical` (même identifiant d'une synchronisation à
+  l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
+  SUMMARY (300 caractères au plus), lieu = LOCATION traduit par les alias avant l'écriture
+  (`place_id` ; aucun texte n'est gardé) ; chaque salle n'y compte que par son bâtiment, la
+  partie avant son premier point (« NiDeVinci.Vaughan, NiDeVinci.Russel » → « NiDeVinci »,
+  `ics_repository.buildings`), les alias des cours étant des codes de bâtiment. Les
+  26 bâtiments de l'UMONS sont des lieux dès la migration 0033 (données dans la migration,
+  rien dans le code : un lieu par bâtiment, ses codes en alias, sans doublon avec un lieu qui
+  nommait déjà le bâtiment ; les alias de salle, avec un point, supprimés ; §12, « Lot du
+  04/12, point 3 ») : un cours dans l'un d'eux trouve son lieu sans question ;
+  « Cha.BioPark.* » est « Cha », le campus de Charleroi (le Biopark de Gosselies, à ~6,5 km,
+  n'a pas de code propre). Une LOCATION qu'aucun alias ne traduit laisse le cours
+  sans lieu (temps bloqué, pas de trajet) et la synchronisation demande où il a lieu, une fois
+  par texte (le premier cours qui le porte, échéance à son début, clé
+  `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
+  la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
+  cours et résout la question ; un alias changé met aussi à jour les cours à la
+  synchronisation suivante. L'avis « Horaire universitaire modifié » ne porte que sur un cours
+  ajouté, supprimé ou dont les heures changent (un lieu trouvé ne résout que la question). Un événement TENTATIVE est un cours comme un autre ; disparition ou
+  annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
+  seule règle contre les suppressions massives :
+  un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
+  vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; événements journée
   entière et repères de durée nulle (congés, échéances) jamais traités comme des engagements,
   signalés seulement s'ils tombent dans la fenêtre synchronisée ; verrou consultatif par
   source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
   première occurrence, avec avertissement ; une série déplacée est appariée par UID et mise à
   jour en place. Une panne ou un import partiel n'est jamais une suppression générale.
-- **Sport** (`sync/coach_plan.py`, `sync/coach_import.py`, `sync/training_mail.py`) : seul
-  l'expéditeur exact configuré est lu (filtre IMAP + revérification), et seulement si le
-  serveur de réception de l'utilisateur (son `authserv-id`, réglage obligatoire) a enregistré
-  DMARC aligné sur `header.from` ou DKIM aligné sur le domaine de l'expéditeur, dans le plus
-  récent `Authentication-Results` à son nom (un en-tête écrit par l'expéditeur n'est jamais
-  cru) ; boîte en lecture seule ; plan lu dans le `.docx` au format réel du coach (tableau
-  « S3 | 23 au 29/11/2026 », puis lignes « Objectif », « Thème de la séance », « Contenu » suivies
-  de 7 colonnes lundi→dimanche sans noms de jours ; ligne fusionnée ignorée ; apostrophes
-  typographiques acceptées). Durée totale : celle du thème, sinon la première ligne du contenu
-  si elle n'est qu'une durée (`1h15'`) ; `RAC : 10'`, `r 30''`, `3x80m` restent des parties. Jour suggéré (plan ou texte de l'e-mail) = préférence
-  souple dans la semaine ; contenu conservé ; durée absente ⇒
-  `to_confirm` (jamais devinée) ; ordre de la semaine conservé, récupération seulement si elle est
-  explicite (`rest_days`, jamais déduite des jours suggérés) ; plan renvoyé ⇒ remplacement sans doublon, séances faites/verrouillées/modifiées par
-  l'utilisateur jamais écrasées (proposition `coach_plan_change`) ; compétitions fixes avec
-  approbation. Le lundi est le sixième jour avant la date de fin de l'intervalle, quel que
-  soit le mois ou l'année où la semaine commence ; sans année, la date de fin est la
-  prochaine telle date (règle des e-mails) et le calendrier la confirme. Sans intervalle
-  lundi→dimanche clair, le
-  plan attend dans une proposition `coach_plan` avec ses séances ; sa question est posée au
-  prochain échange, même dans une nouvelle conversation, et la réponse de l'utilisateur,
-  enregistrée par `decide_proposal` avec `week_start` (un jour de la semaine, son lundi
-  retenu), l'importe sans renvoi du document.
+- **Sport** : entraînements et compétitions se disent dans la conversation ou arrivent d'un
+  service connecté (§4). Tempo ne lit plus les e-mails du coach (demande de l'utilisateur du
+  01/12) : le service indépendant coachbox (dépôt séparé) lit la boîte (expéditeur exact,
+  verdict DMARC/DKIM du serveur de réception de l'utilisateur, lecture seule), fait lire chaque
+  e-mail et ses `.docx` par Gemini (sortie structurée stricte, un champ incertain reste vide,
+  jamais deviné) et envoie chaque séance par `create_event` (source `coach`, identifiant
+  externe `<Message-ID>#<n>`, durée, jour et heure conseillés, ordre `after`) ; une correction
+  renvoie le même identifiant, une annulation passe par `delete_event`. Dans Tempo, chaque
+  séance est l'élément d'un service (`domain.ops.upsert_from_source`) : jour et heure
+  conseillés = conditions voulues souples du coach ; ordre de la semaine = condition évitée
+  stricte du coach (jamais avant la fin des séances précédentes) ; durée absente ⇒
+  `to_confirm` (jamais devinée), l'utilisateur prévenu ; une compétition sans départ arrive
+  « à confirmer » sur la fenêtre de son jour ; renvoi ⇒ mise à jour sur place, sans doublon ;
+  un élément verrouillé, modifié, fait ou annulé par l'utilisateur n'est jamais écrasé
+  (proposition `coach_plan_change` quand le coach l'a changé depuis la version reçue) ni
+  supprimé (gardé, signalé). Les séances importées par Tempo avant l'étape M2 (sources
+  `coach_plan`, `email`, `email_llm`) restent telles quelles : historique, le coach ne les met
+  plus à jour (§12, étape M2). coachbox ne lit pas les e-mails envoyés avant la bascule
+  (`COACHBOX_SINCE`, l'heure du déploiement de Tempo sans e-mails), déjà importés par Tempo.
+  Limite : une correction ou une annulation du coach envoyée après la bascule sur une séance
+  importée par l'ancien Tempo crée une séance `coach` en double, ou n'annule rien (aucun
+  identifiant commun) : nettoyage à la main dans la conversation.
 - **Études** : une étude peut être sans matière (« Étude ») ; un objectif récurrent (`per` :
   jour, semaine ou mois, par exemple 8 h par semaine) est dû à chaque période de l'horizon,
   chacune à partir de son début ; la période courante ne compte que son travail, l'objectif
   n'est jamais terminé et se renouvelle avant chaque calcul. Une période qui déborde de
   l'horizon y place sa part proportionnelle, comme une échéance lointaine.
-  Sans plage hebdomadaire, l'étude se place dans les heures d'activité autour des
-  engagements : la disponibilité n'est jamais demandée. Le résumé du plan donne le temps
+  Sans condition propre à l'étude, elle se place hors de la nuit autour des engagements : la
+  disponibilité n'est jamais demandée. Le résumé du plan donne le temps
   libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
-  échéance souple par défaut ; une échéance au-delà de
-  l'horizon ne planifie que sa part proportionnelle à la capacité d'étude ; journal de travail
+  échéance jamais dépassée sans accord ; une échéance au-delà de
+  l'horizon ne planifie que sa part proportionnelle à la capacité d'étude (tout le reste quand
+  il serait plus court qu'une séance) ; journal de travail
   idempotent, corrections négatives. **Examens** reconnus au titre iCal (« examen »,
-  « partiel », « interrogation »… : `const.EXAM_WORDS`) : pas de tolérance de présence. Titre
+  « partiel », « interrogation »… : `const.EXAM_WORDS`) : retard non toléré. Titre
   ambigu (« test », « évaluation », « contrôle », « épreuve », « QCM », « oral »… :
   `const.EXAM_DOUBT_WORDS`) ⇒ question « est-ce un examen ? » avant le cours, et en attendant
-  toute la marge d'arrivée (côté sûr). La réponse (`set_exam`) vaut pour toute la série iCal
-  (UID, réglage `exam_answers`).
+  retard non toléré (côté sûr). Le cours porte la réponse dans son « retard toléré »
+  (`activity.late_allowed`, écrit à la synchronisation : non pour un examen, NULL en cas de
+  doute, oui sinon). La réponse (`set_exam`) est écrite sur toutes les occurrences de la
+  série iCal (même flux et même UID, `user_modified`) et reprise par une occurrence ajoutée
+  ensuite, depuis l'occurrence enregistrée de la série qui commence le plus tard : un cours qui
+  n'est pas un examen tolère le retard. Le planificateur ne lit que
+  `Commitment.late_allowed` (le genre cours ou examen ne sert qu'aux libellés), comme le
+  « retard toléré » des activités (§7).
 - **Personnel** : rendez-vous fixes, sorties/activités flexibles dans une fenêtre ; durée
   inconnue ⇒ question, jamais de durée arbitraire.
 - **Disponibilités** (un seul mécanisme, `planning.service.load_rules`) : fenêtres
@@ -640,32 +787,123 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   reste l'origine tant que la base déclarée ne change pas (lieu prévu, changement de
   résidence), y compris de part et d'autre de minuit. Après un changement, le trajet suivant
   part de la base déclarée et le changement part de la base active ; aucun retour n'est
-  inventé. Un lieu prévu pour la nuit est rejoint après le dernier engagement du jour, un
-  changement de base pendant un engagement (changement de résidence après le dernier cours)
-  juste après celui-ci. Aucun seuil horaire n'intervient : à chaque replanification,
+  inventé. Ce trajet part une fois l'utilisateur à la nouvelle base (`engine._since`, aussi
+  pour un départ depuis un autre lieu) : au changement lui-même pour un lieu prévu qui
+  commence (le trajet de changement y arrive à son début), à l'arrivée du trajet de changement
+  sinon (fin d'un lieu prévu, résidence suivante à l'heure donnée), quel qu'ait été l'arrêt
+  précédent (veille, retour non, aucun) ; un changement qui laisse l'utilisateur au même
+  endroit (lieu prévu à la résidence, deux lieux prévus de suite au même endroit) n'a pas de
+  trajet, ne retarde rien et n'en est pas un pour la chaîne ni pour le modèle : la chaîne
+  continue d'un jour à l'autre comme sans lui (`engine._last_change`, seule notion de
+  changement : départ entre deux jours, premier trajet du plan, attente, trajets hors chaîne,
+  segments du modèle). Un lieu prévu pour la nuit est rejoint après le dernier
+  engagement du jour, un changement de base pendant un engagement (changement de résidence
+  après le dernier cours) juste après celui-ci. Cette règle s'étend à la durée du trajet de
+  changement : si le trajet vers l'engagement suivant (depuis la nouvelle base, ou son lieu de
+  départ) doit partir avant que ce trajet (hors chaîne, ou vers la nouvelle base après un
+  engagement) arrive, l'utilisateur part de l'ancienne base (ou de l'engagement) vers celui-ci
+  et rejoint la nouvelle base juste après ; un engagement à la nouvelle base même qui commence
+  à l'arrivée s'y tient. À la publication, une activité insérée qui coupe la chaîne là où la
+  chaîne fixe passait un changement (rejointe par les moyens de l'utilisateur) ne fait pas
+  apparaître le trajet de ce changement : il reste joint après la partie, comme sur la chaîne
+  fixe (`engine._joined_after`). S'il arrive après le départ du trajet du changement suivant, les deux changements se
+  font ensemble, de l'ancienne base à la dernière, que l'utilisateur soit en sortie ou non
+  (`engine._made_later`, `_defer`). Le calcul fixe ces changements sur la chaîne des
+  engagements (`Outings.later`, `engine.joined`) et planifie tout avec eux, modèle compris ; la
+  publication ne les cherche plus. Un lieu prévu où l'utilisateur n'est jamais est signalé
+  (`stay_unreachable` avec ses heures déclarées, plan partiel), jamais écarté en silence : laissé
+  sans durée par ces changements (base intermédiaire d'un changement fait avec le suivant, ou
+  lieu prévu rejoint après un engagement qui finit après lui), compris tout entier dans un
+  engagement ou une séance ailleurs, ou commencé pendant une partie de la chaîne dont le retour
+  y arrive une fois fini (`_late`). Une base intermédiaire qui est une résidence n'a rien à
+  signaler. Deux engagements simultanés (un conflit, `find_conflicts`) se suivent dans la
+  chaîne sans arrêt entre eux, même quand le second est rejoint par les moyens de l'utilisateur
+  ou depuis un lieu de départ (l'utilisateur est au premier) ; le trajet suivant part une fois
+  fini celui qui finit le dernier et, à fin égale, celui dont Tempo planifie le retour clôt la
+  partie (`engine._last`, la règle du validateur). Aucun seuil horaire n'intervient : à chaque replanification,
   l'origine prévisionnelle est le dernier lieu atteint depuis le dernier changement de base
   déclaré (`last_change`), quel que soit le nombre de jours écoulés, sauf position réelle
   plus fiable. Ce lieu est la destination d'un trajet terminé du plan, ou le lieu d'un cours
   ou d'une activité suivie en personne, une fois finie : prévue, déclarée faite ou faite en
-  partie. Une activité manquée, annulée, à distance ou sur la journée n'en est jamais un.
+  partie. Une activité manquée, annulée ou sur la journée n'en est jamais un ; après une
+  activité dont l'utilisateur rentre par ses propres moyens, il est à sa base.
   La résidence habituelle donne un point de départ en l'absence d'une présence
-  plus précise. Un événement de lieu inconnu suspend la continuité et déclenche une
-  question. Une présence déduite de cette chaîne est affichée comme telle ;
-- base ou obligation : un lieu prévu court (dans une journée) qui chevauche un engagement
-  ailleurs, ou une présence demandée que les trajets ne peuvent pas honorer, ⇒ question
-  (« seulement votre point de départ, ou devez-vous rester à cet endroit ? ») ; en attendant,
-  il est traité comme base, jamais comme obligation décidée par Tempo ;
-- un entraînement sans lieu (« à la résidence ») n'a jamais lieu pendant un séjour hors des
-  résidences ni pendant une période incertaine ; pendant une sortie, il reste possible mais
-  fortement évité entre deux cours (préférence, C1) : s'il n'y a pas d'autre créneau, les
-  trajets vers la maison et retour sont planifiés pour lui. L'étude se fait là où est
-  l'utilisateur (résidence, université, séjour) ;
-- **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début), en revenir
+  plus précise. Le planificateur ne voit que des lieux : un cours dont la LOCATION n'est
+  traduite par aucun alias n'a pas de lieu (temps bloqué, sans trajet, hors de la chaîne) et sa
+  question vient de la synchronisation (§6). Une présence déduite de cette chaîne est affichée
+  comme telle ;
+- aller, retour et départ d'une activité (§5, étape T2), valables pour les cours : par défaut
+  les trajets sont automatiques et directs selon la continuité de présence. Retour non :
+  aucun temps n'est réservé pour rentrer, l'utilisateur est à sa base dès la fin de
+  l'activité, sauf si un autre arrêt au même lieu continue ou finit en même temps avec son
+  retour planifié (`engine.leaving` rend `(None, fin, "")`) ; le trajet suivant part de la base
+  après cette fin, et la fin d'un lieu prévu le juge à sa base (`_at_end`). Aller non : la
+  chaîne est coupée avant l'activité comme devant un début inconnu, sans question ni trajet ;
+  le validateur n'exige aucune continuité avant elle. Départ depuis un lieu : la chaîne est
+  coupée avant l'activité, son trajet part de ce lieu une fois finis les événements précédents
+  et leur retour, sans trajet vers ce lieu (« depuis la base » pour le validateur) ; une
+  position GPS fraîche prime pour le premier trajet du plan (`first_origin`). Les conditions
+  de trajet s'appliquent aux trajets qui restent ; l'avis de départ vérifie le trajet publié
+  (aucun pour un aller propre, celui du lieu de départ sinon) ;
+- un lieu prévu est toujours une base, jamais une obligation : Tempo ne pose aucune question
+  « base ou obligation » ; une obligation se déclare par une activité à heure fixe ;
+- un entraînement sans lieu (« à la résidence ») a lieu à la base en vigueur, lieu prévu
+  compris ; il n'est jamais placé quand cette base est inconnue (période incertaine, jour de
+  changement de résidence sans heure connue hors des lieux prévus de ce jour). Pendant une sortie, il reste possible : les
+  trajets vers la base et retour sont alors planifiés pour lui. L'étude se fait là où est
+  l'utilisateur (résidence, université, lieu prévu) ;
+- une chaîne part de la base juste avant son premier événement : un événement au début exact
+  d'un lieu prévu se rejoint depuis là où l'utilisateur était (une seule présence à la fois) ;
+  quand la partie d'avant ne finit qu'à cet instant (changement fait à la fin d'un engagement),
+  depuis la base alors en vigueur, où son arrêt a conduit l'utilisateur (`engine._origin`).
+  Chaque partie de la chaîne part une fois la précédente finie, son dernier trajet arrivé
+  (`engine._start`, seul calcul du début d'une partie : lieu de départ, aller propre, base
+  déclarée, premier trajet du plan) ;
+- la fin d'un lieu prévu est un point de départ seulement si l'utilisateur y est à cette fin
+  (`engine._at_end`) : la partie de chaîne précédente s'y termine strictement avant (dernier
+  événement sur place à sa fin officielle, ou retour qui y arrive), ou s'est terminée avant
+  son début (le changement de base l'y amène). La chaîne repart alors de là
+  (`Outings.starts`) : si l'événement suivant est le même jour, sans autre changement de base
+  entre-temps (`engine._leaves_from`), son trajet part du lieu prévu après sa fin et remplace le
+  retour ; sinon le retour se fait à la fin du lieu prévu. L'utilisateur reste au lieu prévu
+  jusqu'au départ vers cet événement, même plusieurs heures : c'est la règle « aucun retour
+  implicite » de toute la chaîne. Sinon, aucun point de départ : la chaîne continue depuis le
+  dernier événement, jamais en repassant par le lieu prévu après sa fin ;
+- un retour vers la base de fin d'un événement qui y arriverait une fois cette base changée
+  (lieu prévu terminé à l'arrivée ou avant) va vers la base en vigueur à cette arrivée, par
+  exemple du campus à la maison, jamais par le lieu prévu terminé (`engine._late`, dans la
+  chaîne comme dans le modèle, `_Network._back`). L'arrivée est jugée comme un départ au plus
+  tôt à la fin officielle de l'événement : le modèle part toujours à l'heure, et la publication
+  qui quitte un cours plus tôt avec la tolérance décide de la même base que lui. C'est le
+  retour ordinaire à la base, pas un retour implicite : un
+  événement suivant le même jour garde la chaîne directe. Ce changement de base est un arrêt
+  de la chaîne : aucun trajet ne part du lieu prévu à sa fin, même si la base en vigueur est
+  atteinte avant ;
+- **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début, départ une
+  fois finie la partie de chaîne d'avant, par exemple un engagement en « retour non » : sinon
+  trajet impossible, signalé), en revenir
   (départ à sa fin), passer à la résidence suivante à l'heure de changement donnée (départ à
-  cette heure) sont des trajets obligatoires qui partent de la base active. Le validateur
-  accepte ce départ sans trajet inventé depuis le dernier lieu ;
-- deux lieux prévus qui se chevauchent, un lieu iCal inconnu ou un jour de changement de
-  résidence sans heure connue ⇒ question ; seule la période concernée est incertaine.
+  cette heure) sont des trajets obligatoires qui partent de la base active (`engine._move`).
+  Le validateur accepte ce départ sans trajet inventé depuis le dernier lieu. Un changement
+  est déjà un arrêt de la chaîne quand une partie est en cours à cet instant : commencée
+  strictement avant (juste avant son premier événement compris, là où `_origin` place
+  l'utilisateur) et pas finie. Une partie qui part de la nouvelle base ne le couvre donc
+  jamais : son trajet de changement est fait et la partie attend son arrivée. Un seul
+  changement par instant : quand un lieu prévu en suit un autre, un seul trajet de l'un à
+  l'autre, arrivé à son début (`_change_anchor`), et la fin du premier n'est pas un point de
+  départ ;
+- deux lieux prévus qui se chevauchent à des endroits différents (toujours, qu'un trajet en
+  dépende ou non ; au même endroit, aucune ambiguïté), un lieu
+  iCal inconnu ou un jour de changement de résidence sans heure connue ⇒ question ; seule la
+  période concernée est incertaine (base inconnue, `Outings.unknown_base` : là où `base_at`
+  n'a pas de lieu, chevauchement ou jour de changement hors des lieux prévus de ce jour, et
+  périodes d'origine inconnue ; jusqu'à la fin du calcul, horizon ou dernière échéance d'une
+  activité, une séance pouvant être placée après l'horizon ; la question seulement jusqu'au
+  dernier événement). La position de l'utilisateur devient inconnue à la fin de cette
+  période (il est à la base de nouveau connue, par un moyen inconnu) : après un jour de
+  changement sans heure, à la résidence suivante (`last_change` rend la fin de ce jour une
+  fois passé). Le validateur n'accepte une position inconnue que pour une raison que le plan
+  signale : question, alerte (trajet impossible) ou conflit.
 `get_location` donne à l'assistant où l'utilisateur est ou sera à un instant (GPS réel
 maintenant, sinon trajet ou activité située, présence déclarée, dernier arrêt connu
 ou résidence de l'alternance), avec la source utilisée et sa nature (`position`) :
@@ -708,26 +946,23 @@ Résidences multiples (générique, rien de personnel dans le code) :
   La disponibilité s'évalue à l'heure de départ pour l'accès initial et à l'heure d'arrivée
   pour l'accès final. Seuls les régimes compatibles avec la fenêtre du trajet sont cherchés,
   chacun par sa propre recherche (une ou deux requêtes). Une panne sur l'un d'eux rend tout le
-  trajet indisponible, sans meilleur trajet partiel. Le planning reprend alors l'itinéraire
-  précédent encore compatible (`stale`) ou laisse le trajet `unknown`. La conversation répond
-  `error`.
+  trajet indisponible, sans meilleur trajet partiel. Le calcul du planning s'arrête alors et le
+  plan publié reste (§8). La conversation répond `error`.
   Les durées d'accès réduisent le budget natif et décalent les bornes transmises à MOTIS.
   Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel.
 - **Résidences** : uniquement l'alternance, toutes à égalité ; plus de réglage
   `home_place_id` ni d'option HA « zone domicile ». Sans résidence, la planification demande où
   l'utilisateur habite.
-- **Trajets** : automatiques pour les cours et examens ; pour un autre événement avec un lieu,
-  l'assistant demande s'il faut planifier l'aller et le retour (`create_event.remote`).
-- **Préférences d'entraînement** (réglage `training_preferences`, actives par défaut, permanentes
-  ou temporaires) : jours sans cours ; moment de la journée `time_of_day` (matin par défaut,
-  puis après-midi, soir en dernier ; `afternoon` ou `evening` quand l'utilisateur préfère
-  l'après-midi ou le soir, `none` sans préférence ; une séance compte selon son milieu :
-  avant 12:00, avant 18:00, après) ;
-  éviter fortement le noir pour une séance extérieure (`indoor` sinon ; lever et coucher du
-  soleil à la résidence de référence, la première de l'alternance, les résidences étant proches ;
-  bibliothèque `astral`) ; éviter l'entre-deux-cours. Préférences, jamais interdictions (§8). Les
-  lieux autorisés, l'ordre du coach, la semaine et la récupération explicite restent des
-  contraintes dures.
+- **Trajets** : automatiques pour toute activité qui a un lieu, cours compris ; l'utilisateur
+  dit qu'il s'y rend ou en rentre par ses propres moyens, ou d'où il part (`travel_to`,
+  `travel_back`, `depart_from` de `create_event` et `update_event` ; pour un cours, seuls
+  ces champs se modifient, pour l'occurrence, les suivantes ou toute sa série).
+- **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
+  entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
+  Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
+  visibles et modifiables : préférence forte, jamais interdiction (§8). Le jour conseillé et
+  l'ordre de la semaine du coach sont ses conditions (source `coach`) ; la semaine reste la
+  fenêtre de la séance.
 - **Heures transmises au modèle** : les horodatages des résultats d'outils sont convertis
   dans le fuseau configuré avant d'être donnés à Gemini (constaté en production : le modèle
   lisait des heures UTC comme locales, cours de l'après-midi et bus annoncés une heure trop
@@ -751,7 +986,9 @@ Résidences multiples (générique, rien de personnel dans le code) :
   durée du trajet assemblé avec les accès personnels.
   Toutes les activités situées (cours, rendez-vous, entraînements, compétitions,
 sessions de tâches situées, études hors base) reçoivent leurs trajets. Un texte de lieu iCal inconnu
-bloque le temps sans trajet et est signalé (ajouter un alias). Un texte qui liste plusieurs
+bloque le temps sans trajet et est demandé par la synchronisation (ajouter un alias, §6). Un
+texte ou un champ de lieu est traduit avant l'écriture par une seule fonction
+(`PlaceDirectory.resolve` : identifiant, nom, alias). Un texte qui liste plusieurs
 salles (« A.1, A.2 ») désigne le lieu de ses salles quand chacune est un alias du même lieu.
 `upsert_place` ajoute des alias sans renvoyer les coordonnées ; un nouveau lieu aux mêmes
 coordonnées ou au même arrêt MOTIS qu'un lieu connu est refusé (alias à ajouter). La
@@ -838,11 +1075,15 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   horaires théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
   déclenche une notification. Une suppression, une correspondance compromise ou un
   dépassement de la marge d'arrivée déclenche la replanification locale.
-- Les préférences de transport réutilisent les réglages permanents et temporaires. Elles
-  sont nommées, consultables dans `get_rules` et supprimables avec `null` dans
-  `update_settings.transport_preferences`. Le moteur classe les trajets faisables selon
-  la ligne, le mode, l'arrêt, l'heure locale d'embarquement et les correspondances.
-  Une règle explicitement stricte filtre les candidats dans son périmètre.
+- Les préférences de transport sont des conditions de trajet (§5 ; `set_condition` avec
+  `trips`, `delete_condition`, listées par `get_rules`), permanentes ou datées, voulues ou
+  évitées. Une stricte retire les trajets qui la manquent ; les poids des souples manquées
+  (somme) classent les trajets restants avant l'objectif. Un seul score par trajet
+  (`TripConditions.scorer`), le même pour le modèle, la publication (`class_trip`), la
+  recherche de la conversation (`search_journey` : tous les trajets, et ceux de l'activité
+  d'où il part ou où il arrive) et l'avis de départ (celles que le modèle a appliquées au
+  trajet prévu : tous les trajets, les activités qu'il dessert, son lieu de départ prévu,
+  quelle que soit la position du téléphone).
 - MOTIS national (29/11/2026, De Lijn compris) : import 2 min 47 s sous la limite de 6 Go,
   graphe 2,2 Go, serveur 0,95 Go.
 
@@ -868,17 +1109,17 @@ runtime Java supplémentaire. [Catalogue belge Transitous](https://github.com/pu
 [Validateur MobilityData](https://github.com/MobilityData/gtfs-validator).
 
 Contrat de recherche (`search_journey`) : origine et destination quelconques (`place:<id>`,
-`activity:<id>`, `event:<id>` pour un cours, `gps` pour un trajet immédiat, ou toute
+`activity:<id>`, un cours compris, `gps` pour un trajet immédiat, ou toute
 adresse, nom de lieu ou coordonnées cherchés comme par `find_address`, sans rien
 enregistrer) ; origine par défaut : la position pertinente au départ (réelle si fraîche et
 immédiate, sinon prévisionnelle, réévaluée à l'heure de départ du trajet trouvé ; une
 position qui change encore est demandée). Une recherche ne modifie rien : l'ajout au planning reste
 un changement distinct et confirmé. Bornes : arrivée
 avant, départ après ou plage, par défaut déduites des activités (fin de l'origine, début de la
-destination) ; une borne seule ⇒ fenêtre réglable (`window_minutes`, 2 h par défaut, jusqu'à
-24 h) ; objectif (durée minimale par défaut, arrivée au plus tôt, départ au plus tard) ;
-critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`max_alternatives`,
-3 par défaut, jusqu'à 10) ; retour facultatif. Une recherche envoie une ou deux requêtes
+destination) ; une borne seule ⇒ fenêtre réglable (`window_minutes`, 2 h par défaut, sous la
+fenêtre de MOTIS) ; objectif (durée minimale par défaut, arrivée au plus tôt, départ au plus
+tard) ; critères (correspondances, marche, profil piéton) ; nombre d'alternatives
+(`max_alternatives`, 3 par défaut) ; retour facultatif. Une recherche envoie une ou deux requêtes
 `POST /api/v6/plan` avec RAPTOR, sans pagination :
 - **Toute la plage** pour le plus court trajet, un objectif opposé au sens de recherche, un
   classement propre au contexte ou une limite de marche totale. `searchWindow` et
@@ -898,8 +1139,9 @@ critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`ma
   - La prolongation native n'y est pas soumise.
   - Rien n'est tronqué : une requête de toute la plage plus longue serait refusée par MOTIS,
     donc signalée comme une panne.
-  - Les trajets du planning restent en deçà : `max_journey` (au plus 600 min) à l'aller, 6 h
-    ou la journée au retour.
+  - Les requêtes du planning restent en deçà : une journée locale par table de trajets
+    (`day_query`), `DEPARTURE_LOOKAHEAD` depuis la position GPS. `max_journey` borne la durée
+    du trajet (`maxTravelTime`), pas la fenêtre.
   - Seule la recherche de faisabilité d'un trajet impossible vers une activité flexible
     s'étend jusqu'à la fin de sa fenêtre (arrivée au plus tôt). Sur une plage plus longue
     dont la requête native revient vide, elle est traitée comme une panne.
@@ -907,8 +1149,9 @@ critères (correspondances, marche, profil piéton) ; nombre d'alternatives (`ma
 Les bornes sont vérifiées aux deux extrémités. Un trajet direct conserve sa durée MOTIS et
 peut être placé à l'heure compatible avec l'objectif. Le statut `ok` donne le meilleur trajet
 et ses alternatives. Le statut `no_candidate` signale une réponse de MOTIS sans trajet utile
-dans la plage. Une requête en échec donne `error` (routage indisponible). Le statut
-`unavailable` indique que le moteur est absent. Les statuts `place_unknown` et
+dans la plage, avec la cause quand MOTIS a refusé la requête (HTTP 4xx, réponse mal formée).
+Le service indisponible (connexion, délai, HTTP 5xx) donne `error` (routage indisponible). Le
+statut `unavailable` indique que le moteur est absent. Les statuts `place_unknown` et
 `origin_unknown` signalent une donnée manquante.
 Toute sélection d'itinéraire passe par `itinerary.find_trips` (MOTIS calcule, Tempo choisit
 selon le contexte) :
@@ -935,22 +1178,36 @@ flexibles, le passage de correction réserve le retour calculé à ses horaires 
 chevauchement avec une séance d'étude. Le calendrier iCal et Home Assistant reçoivent les
 horaires publiés du bloc. Le capteur de prochain départ utilise le même départ porte-à-porte.
 
-Tolérance de cours (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en
-conversation) : pour les **cours** seulement, l'utilisateur accepte au plus d'arriver ce nombre
-de minutes après le début et de partir autant avant la fin. Tempo cherche dans une seule
-fenêtre couvrant les bornes tolérées. Le classement ajoute `TOLERANCE_PER_MINUTE`
-(6, `tempo/const.py`) minutes au coût d'attente ou de trajet par minute d'écart à la fin
-officielle ou au début officiel marge comprise. Les horaires officiels priment à coût égal.
-Le trajet publié se termine au début officiel, ou après lui seulement de ce qui est
-réellement consommé.
-Une présence partielle explicite (« j'arrive à 10 h ») remplace les heures et ne reçoit pas de
-tolérance en plus. Les **examens** et les
-autres engagements gardent leurs heures exactes et toute la marge d'arrivée. La tolérance ne
-change jamais l'heure affichée : les trajets publiés portent l'heure officielle de début
-(`event_start`), seule montrée avec l'heure de départ dans les notifications.
+**Retard toléré** (`activity.late_allowed`, « retard toléré » ; décision 7 de la refonte U) :
+oui par défaut, non par défaut pour une compétition ; donné ou changé par `create_event` et
+`update_event` (une occurrence, ou les modèles de séries), montré par `list_activities` et
+`get_schedule`. Pour un cours iCal, il se déduit de l'examen (§6) ; une présence partielle
+explicite (« j'arrive à 10 h ») remplace les heures et ne tolère pas de retard en plus. Règle
+obligatoire : aucun retard sur un engagement dont le retard n'est pas toléré.
+
+Tolérance (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en conversation) :
+pour un engagement à heure fixe, verrouillé ou commencé dont le retard est toléré,
+l'utilisateur accepte au plus d'arriver ce nombre de minutes après le début et de partir autant
+avant la fin. Elle ne sert qu'au **choix du trajet publié** (`planner._Legs._publish`) : le
+modèle CP-SAT réserve toujours le trajet à l'heure (début moins la marge), et le trajet publié
+peut être échangé, sur le même arc, contre un trajet qui utilise la tolérance, dans le temps que
+le modèle lui a gardé et celui de l'engagement, sans croiser l'étude ni les activités placées.
+Tempo cherche dans une seule fenêtre couvrant les bornes tolérées ; le classement
+(`travel.class_trip`) ajoute `TOLERANCE_PER_MINUTE` (6, `tempo/const.py`) minutes au coût
+d'attente ou de trajet par minute d'écart à la fin officielle ou au début officiel marge
+comprise : la tolérance n'est utilisée que pour un meilleur trajet (dix minutes contre plus
+d'une heure). Les horaires officiels
+priment à coût égal. Un arc fixe impossible à l'heure mais faisable avec la tolérance est publié
+avec le trajet toléré (le modèle a gardé le temps du trajet impossible). Le trajet publié se
+termine au début officiel, ou après lui seulement de ce qui est réellement consommé. Le
+validateur n'accepte un trajet sur un engagement qu'en dehors de sa partie suivie (la
+tolérance après son début et avant sa fin, `Stop.tolerance`, nulle si le retard n'est pas
+toléré). La tolérance ne change jamais l'heure affichée : les trajets publiés portent l'heure
+officielle de début (`event_start`), seule montrée avec l'heure de départ dans les
+notifications.
 
 Présence à une séance de cours (`set_class_attendance`, table `class_attendance`, une ligne
-par occurrence, clé étrangère vers `fixed_event`) : « absent » (pas de trajet, le créneau est
+par occurrence, clé étrangère vers son activité) : « absent » (pas de trajet, le créneau est
 libre), « partiel » (heures d'arrivée et/ou de départ dites par l'utilisateur, dans le cours,
 sans tolérance en plus ; ex. partir à 16h pour un train) ou « complet » (retour à la normale,
 ligne retirée). Chaque déclaration retire aussi les présences des cours déjà terminés. Un cours
@@ -959,15 +1216,15 @@ retiré du flux garde sa présence s'il revient. Le cours iCal lui-même n'est j
 
 Le nombre de correspondances sert au départage. Les trois alternatives suivantes
 (`JOURNEY_ALTERNATIVES`, aussi le nombre par défaut de la conversation) sont conservées sur
-chaque trajet publié. Une réponse de MOTIS sans trajet donne `impossible`. Si
-la requête échoue, le trajet publié encore compatible avec les bornes est repris (`stale`,
-non revalidé, rafraîchi automatiquement). Sans ce trajet, le statut reste `unknown` et le
-temps est bloqué au plus pour la durée de trajet maximale. Aucune durée de trajet n'est
-inventée. Un trajet non confirmé empêche le statut `complete`. Une exécution de planification
+chaque trajet publié. Un trajet publié est `routed` (avec son itinéraire) ou `impossible` :
+une réponse de MOTIS sans trajet donne `impossible`, le temps restant bloqué. Si la requête
+échoue, aucun plan n'est calculé et le plan publié reste (§8, panne MOTIS). Aucune durée de
+trajet n'est inventée. Un trajet impossible empêche le statut `complete`. Une exécution de planification
 partage un cache : une requête identique n'atteint MOTIS qu'une fois.
 
 **Profils de trajet** (table `travel_profile`, `planning/profiles.py`, construits par le worker ;
-le moteur ne les lit pas encore, étape 6 de la refonte E) :
+lus par le planificateur de l'étape 6, `planning/planner.py`, encore à côté du moteur en
+production) :
 - **Contenu.** Pour chaque date de l'horizon de planification et chaque paire ordonnée de
   lieux utilisés ce jour-là, une seule recherche de toute la plage : tous les départs de la
   journée locale, arrivées jusqu'au trajet maximal après minuit, horaire théorique
@@ -984,18 +1241,22 @@ le moteur ne les lit pas encore, étape 6 de la refonte E) :
   réel et la position GPS ne sont jamais stockés.
 - **Lieux utilisés un jour donné** : la ou les résidences de l'alternance (les deux un jour de
   changement, quelle que soit l'heure), les lieux prévus qui couvrent une partie du jour, les
-  lieux des cours suivis (alias résolu) et des activités actives avec trajet (lieu connu, ni
-  à distance ni sur la journée, durée connue) dont la fenêtre rencontre le jour. Une activité
+  lieux des cours suivis (traduits à la synchronisation) et des activités actives avec trajet (lieu connu,
+  aller ou retour, pas sur la journée, durée connue) dont la fenêtre rencontre le jour, avec
+  leur lieu de départ. Une activité
   fixe a pour fenêtre son occurrence, une activité flexible peut être placée n'importe quel jour
-  de sa fenêtre. Pas de paire depuis le dernier lieu de la veille : un trajet qui en part est
-  routé en direct.
-- **Lecture** (`profile`, `TravelProfile.trips`, `TravelProfile.reserve`) : la même acceptation
+  de sa fenêtre. Une paire d'un jour part aussi d'un lieu utilisé la veille et, hors
+  résidences, des lieux du dernier jour antérieur qui en utilisait (un week-end sans
+  engagement) : le premier trajet du jour part du dernier lieu atteint, aucun retour n'étant
+  inventé.
+- **Lecture** (`reader`, `TravelProfile.trips`) : `build_input` lit en
+  une requête les profils des dates de l'horizon (et de la veille), en texte, et n'en décode
+  un qu'à sa première lecture par le planificateur. La même acceptation
   et le même classement que `find_trips` (`Answer.acceptable`) : bornes de la requête, trajet
-  direct placé dans ces bornes, critères, règles strictes filtrées, moins de règles souples
-  manquées, puis l'objectif. Les préférences de transport sont évaluées à la lecture : en
-  changer ne demande aucune requête. `reserve(T)` donne le trajet que le routage prend pour
-  arriver avant T, départ au plus tard dans la fenêtre du trajet maximal. Une lecture se fait
-  dans la journée du profil. Une absence de profil n'est jamais une erreur : le trajet est
+  direct placé dans ces bornes, critères, conditions de trajet strictes filtrées, moindre
+  poids des souples manquées, puis l'objectif. Les conditions de trajet sont évaluées à la
+  lecture : en changer ne demande aucune requête. Une lecture se fait dans la journée du
+  profil. Une absence de profil n'est jamais une erreur : le trajet est
   routé en direct.
 - **Clé et invalidation.** La clé comprend la version du graphe servi (`feed_version`), les deux
   lieux (clés étrangères supprimées en cascade), la date et `context_hash`. Ce dernier condense
@@ -1017,9 +1278,9 @@ le moteur ne les lit pas encore, étape 6 de la refonte E) :
 - **Versions.** Seule la version servie est gardée. Quand MOTIS répond à `/metrics`, chaque
   tour du job supprime d'abord les lignes de toute autre version, puis complète la version
   servie. Après un nouvel import, les paires pas encore reconstruites sont absentes, donc
-  routées en direct. Quand MOTIS ne répond pas, rien n'est supprimé et les profils restent
-  lisibles : c'est l'horaire théorique en cache de la décision E (trajets non confirmés). La
-  lecture n'interroge jamais MOTIS, et la table ne garde jamais deux versions.
+  routées en direct. Quand MOTIS ne répond pas, rien n'est supprimé ; aucun plan n'est alors
+  calculé (§8, panne MOTIS), les profils ne remplacent jamais MOTIS en panne. La lecture
+  n'interroge jamais MOTIS, et la table ne garde jamais deux versions.
 
 ## 8. Planification
 
@@ -1029,40 +1290,45 @@ le moteur ne les lit pas encore, étape 6 de la refonte E) :
 flowchart TD
  TR[Changement, demande ou worker] --> LOCK[Verrou PostgreSQL de replanification]
  LOCK --> IN[Entrées : engagements, présence, règles, plan publié]
- IN --> FIX[Sorties des engagements fixes et épinglés : trajets MOTIS]
- FIX --> DISP{Élément du jour qui ne tient plus ?}
- DISP -->|Oui| ALT[Alternative calculée, proposée]
- DISP --> CP[UN modèle CP-SAT : étude + activités flexibles]
- CP --> ROUTE[Trajets réels du plan final]
- ROUTE --> CORR{Trajet réel incompatible ?}
- CORR -->|Oui, au plus 2 fois| CP
- CORR -->|Créneau prévu devenu infaisable| ALT
- ROUTE --> VALID{Validateur indépendant}
- VALID -->|Valide| PUB[Publication atomique + questions + propositions]
+ IN --> TAB[Tables de trajets : profils, sinon recherche MOTIS de la journée]
+ TAB -->|MOTIS indisponible| OUT[Aucun calcul : plan publié inchangé, panne notifiée, nouvel essai]
+ TAB --> FIX[Chaîne des engagements fixes, verrouillés et commencés]
+ FIX --> CP[UN modèle CP-SAT : les séances de toutes les activités + leurs trajets]
+ CP --> VALID{Validateur indépendant}
+ VALID -->|Valide| PUB[Publication atomique + questions + conflits]
  VALID -->|Violations| REJ[Version rejetée, plan précédent conservé]
 ```
 
-Pipeline (`planning/engine.py`, fonction pure) : engagements fixes (cours, examens,
-compétitions, activités fixes, verrouillées, en cours, et éléments du jour épinglés) → sorties
-du jour et présence (`route_outings`) → un seul solveur (`scheduler/solver.py`) pour l'étude
-et toutes les activités flexibles → trajets réels du plan final → corrections bornées →
-validateur indépendant (`scheduler/validate.py`) sur le plan final. Le solveur place les
-activités flexibles à partir de leurs horaires et contraintes. Le routage privilégie ensuite
-une alternative compatible avec les séances déjà placées. Les corrections s'appuient sur
-les liaisons en conflit et les réservations déjà corrigées sont actualisées à partir du
-nouveau placement. Quand un trajet reste indéterminé, un créneau bloqué par prudence
-protège le planning jusqu'à une nouvelle recherche. Les profils de trajet (§7) existent déjà
-pour les dates de l'horizon, mais ce pipeline route encore chaque trajet en direct ; le
-planificateur de l'étape 6 les lira (`profile`, `TravelProfile.trips`,
-`TravelProfile.reserve`). Domaine d'une lecture de profil :
-- `TravelProfile.trips` applique les bornes, la marche maximale et les préférences de
-  transport. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
+`replan` appelle le planificateur unique, à trajets intégrés (`planning/planner.py`, `plan`,
+fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son résultat
+(`PlanningInput`, `PlanningOutcome`) et les règles partagées : chaîne des trajets et présence
+(`route_outings`), conclusion, capacités et validation. Engagements fixes (cours, examens,
+compétitions, activités fixes, verrouillées et en cours) → chaîne des trajets lus dans les
+tables → un seul modèle (`scheduler/solver.py`) pour les séances de toutes les activités
+flexibles, une seule forme de demande (`scheduler.model.Demand` : minutes à placer, bornes des
+séances, un bloc ayant min = max = minutes, début, échéance, intervalles permis, conditions
+souples, prédécesseurs, séances publiées), et leurs trajets → validateur indépendant
+(`scheduler/validate.py`, une seule validation) sur le plan final. Deux encodages d'une
+demande : découpée et sans trajet, des familles quotidiennes de séances de début et de durée
+variables ; sinon des séances de durée fixe à des débuts énumérés (un bloc, ou les séances
+d'une demande découpée située, coupées par la seule fonction `scheduler.model.split`, aussi
+utilisée par le démarrage glouton). Les sessions verrouillées ou en cours d'une activité sans
+trajet restent des séances gardées (`PlanningInput.kept`) ; les autres sont des engagements de
+la chaîne. MOTIS
+indisponible (sa sonde au début du calcul, ou une recherche sans réponse : connexion, délai,
+HTTP 5xx) : aucun plan n'est calculé, le plan publié reste tel quel (« Pannes » plus bas). Une
+requête que MOTIS refuse (HTTP 4xx, réponse mal formée) n'est pas une panne : aucun trajet pour
+elle, le trajet est impossible avec cette cause et le plan est publié. Les tables lisent les profils de
+trajet (§7, `TravelProfile.trips`). Domaine
+d'une lecture de profil :
+- `TravelProfile.trips` applique les bornes, la marche maximale et les conditions de
+  trajet. Il n'applique ni `max_transfers` ni `options` : MOTIS applique ces critères
   pendant la recherche, et le profil a été cherché sans eux.
 - Il ne contient aucun temps réel : horaire théorique seulement.
 - Une fenêtre se limite à la journée du profil : départs de la journée locale, arrivées
   jusqu'au trajet maximal après minuit.
-- L'étape 6 route en direct toute requête hors de ce domaine : critère MOTIS, temps réel,
-  fenêtre à cheval sur deux jours, origine GPS ou paire sans profil.
+- Le planificateur route en direct ce qui sort de ce domaine : origine GPS ou paire sans
+  profil (une recherche de la journée, temps réel compris).
 
 Un changement du format stocké ou des paramètres de la recherche des profils (fenêtre, mode
 théorique, critères transmis à MOTIS) impose de vider `travel_profile` dans la migration qui
@@ -1075,120 +1341,141 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
 
 **Contraintes dures** (solveur et validateur, jamais relâchées) :
 - aucun chevauchement entre engagements, trajets, périodes incertaines, séances et activités ;
-- chaque séance d'étude tient dans une plage de disponibilité continue. Les fenêtres et plages
-  autorisées des activités restent obligatoires
-  (fenêtres de catégorie, indisponibilités générales ou par catégorie, séjour ailleurs ou période
-  incertaine pour un entraînement sans lieu) ;
-- toutes les échéances (souples et strictes) : aucun travail après sans accord ;
-- éléments verrouillés, en cours et épinglés gardés tels quels ;
-- ordre de la semaine du coach entre toutes les séances placées ; récupération explicite (`rest_days` de la séance ou réglage
-  `training_preferences.rest_days`, jamais déduite) ;
-- trajets faisables (MOTIS, ou itinéraire précédent conservé pendant une panne) ;
+- les conditions strictes (§5) : chaque séance tient dans une plage continue de ce que les
+  conditions strictes de son activité permettent (`allowed` : sa fenêtre moins ses évitées
+  strictes, dans ses voulues strictes, la nuit comprise, moins la base inconnue pour un
+  entraînement sans lieu : période incertaine, jour de changement sans heure connue) ; les
+  trous d'une journée entre deux intervalles permis ont leur propre non-chevauchement avec les
+  séances, partagé par les demandes aux mêmes trous. Jamais sur un engagement fixe, un élément
+  verrouillé ou commencé, ni sur un trajet ;
+- échéances (une seule sorte) : aucun travail après sans l'accord de l'utilisateur ;
+- éléments verrouillés et en cours gardés tels quels ;
+- l'ordre (`{after}`) : une séance jamais avant la fin de chacune des séances placées des
+  activités qu'elle suit, en paires explicites (une séance absente ne rompt pas l'ordre des
+  autres ; un prédécesseur verrouillé, commencé ou fixe n'est pas ordonné) ;
+- trajets faisables (trouvés par MOTIS) ;
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
   trajets en même temps ; chaque trajet part de là où est l'utilisateur (activité ou arrivée
   précédente du jour) et l'engagement suivant est à sa destination ; un trajet ne recouvre un
-  cours que dans la limite de sa tolérance (jamais un examen ni un autre engagement). Deux
+  engagement dont le retard est toléré que dans la limite de sa tolérance, jamais sa partie
+  suivie, et ne recouvre jamais un autre engagement. Deux
   engagements fixes simultanés à des endroits différents sont un conflit de sources (signalé
-  pour arbitrage), pas une erreur de trajet ;
-- longueur des séances (30 à 90 min), grille de 15 min.
+  pour arbitrage), pas une erreur de trajet : où est l'utilisateur pendant eux et jusqu'à leur
+  fin est inconnu. La position est aussi inconnue quand la base l'est, à un engagement rejoint
+  depuis un lieu inconnu et à partir d'un trajet impossible, même sans durée (aucun temps
+  entre deux engagements : il est signalé, le plan est partiel) ; un départ depuis le lieu
+  même de l'engagement n'a pas de trajet. Un plan n'est jamais refusé pour ces cas ;
+- longueur des séances : une activité d'un bloc toute sa durée ; découpée, entre les bornes de
+  son activité (30 à 90 min par défaut pour l'étude et les tâches), sur la grille
+  (`session_preferences.granularity_minutes`, 15 min) ; jamais plus de travail que le reste
+  arrondi à la grille (`Preferences.to_plan`, appliqué aussi par le validateur) : un reste plus
+  court qu'une séance minimale n'est pas placé et ne donne aucune alerte (ni travail non
+  planifié, ni échéance non couverte, ni alerte de rythme).
 
-**Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : heures
-d'activité ; obscurité pour un entraînement extérieur ; entraînement entre deux cours ; jours
-de cours, puis après-midi, puis soir pour un entraînement ; heure préférée d'une activité ; jour
-suggéré du coach ; stabilité ; répartition régulière jusqu'à l'échéance ; alternance des
-matières (pas la même matière dans l'heure, ni juste après son cours) ; pause de 15 min ;
-séances de 90 min.
+**Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : les
+conditions souples (§5 ; lumière du jour, jour conseillé et heure souhaitée compris) ;
+stabilité ; répartition régulière jusqu'à l'échéance ; règles de séance de toute activité
+découpée, située comprise (une activité, jamais une matière devinée par les titres) : pas deux
+séances de la même activité à moins de 60 min, pause de 15 min après chaque séance, séances de
+la durée maximale (une demande située est coupée en séances maximales).
 
-**Priorités** : une seule règle pour toutes les activités flexibles. Laisser du travail non
-planifié coûte 5 000 par minute × priorité (1 à 3), quelle que soit la catégorie (étude,
-entraînement, sortie, séance de tâche) ; un quart de ce poids (1 250) pour une tâche sans
-échéance : même en priorité 3, elle utilise le temps restant sans compromettre une échéance
-réelle. La
-priorité n'agit donc que lorsque le temps manque ; aucune catégorie n'est planifiée avant une
-autre (un seul modèle).
+**Poids unique** : aucune priorité réglable. Laisser une minute non planifiée coûte
+`UNPLANNED_PER_MINUTE` (5 000) pour tout ce que Tempo place, quelle que soit la catégorie
+(étude, tâche, entraînement, sortie) ; aucune catégorie n'est planifiée avant une autre (un
+seul modèle). Un seul départage (décision de l'utilisateur du 03/12) : une minute non placée
+du travail daté (étude ou tâche avec échéance ; pas la fin de fenêtre d'un entraînement ou
+d'une sortie) coûte `UNPLANNED_DUE_PER_MINUTE` (5 001). À créneau égal, le travail avec échéance passe avant le
+travail sans échéance, quel que soit l'ordre des données ; ce n'est pas une priorité
+réglable et les préférences ne changent pas. Le placement total reste dominant : deux plans
+qui laissent des totaux différents diffèrent d'au moins un pas de placement (15 min d'étude,
+ou le PGCD avec les durées des activités), et le départage ne compte qu'un point par minute
+avec échéance échangée. Tant que les minutes avec échéance du calcul restent sous 5 000 fois
+ce pas (toujours sur un horizon de 14 jours avec des durées multiples de 5 min), jamais une
+minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 
 **Coefficients** (`const.py`, équilibre vérifié par `tests/test_scheduler.py`) :
 
 | Coût | Valeur | Rôle |
 |---|---|---|
-| Hors heures d'activité | 40 000 | fortement évité |
-| Noir, entraînement extérieur | 30 000 | fortement évité, jamais interdit |
-| Écart à l'heure préférée d'une activité | 15 000 + 10/min | bat les préférences générales, pas le noir |
-| Entraînement entre deux cours | 10 000 | C1 |
-| Jour de cours (entraînement) | 8 000 | jours sans cours d'abord |
-| Moment de la journée (entraînement) | 1 000 par période d'écart | matin par défaut ; après-midi ou soir sur demande |
-| Jour suggéré du coach | 500 par jour d'écart | |
+| Condition voulue souple non tenue | poids (15 000 par défaut) + 10 par minute d'écart à la plage la plus proche, entre jours aussi | `PREFERRED_WEIGHT`, `CONDITION_PER_MINUTE` |
+| Lumière du jour, entraînement dehors | 30 000 + 10 par minute d'écart (condition voulue du jour) | `DAYLIGHT_WEIGHT` ; plus forte que l'heure souhaitée |
+| Condition évitée souple touchée | poids + 10 par minute de chevauchement | « plutôt pas » |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
 | Au-delà de la part quotidienne régulière | 5 par minute | répartition jusqu'à l'échéance |
-| Même matière rapprochée / pause manquée / séance courte | 400 / 150 / 100 | |
+| Même activité rapprochée / pause manquée / séance plus courte que le maximum | 400 / 150 / 100 | par séance d'une activité découpée (`SAME_ACTIVITY_COST`) |
 
-La somme des préférences qu'un élément peut cumuler reste inférieure au coût de le laisser
-non planifié (test). La part quotidienne régulière vaut le travail restant divisé par les jours
-utiles avant l'échéance, au moins une séance de 90 min.
+La somme des préférences et de la stabilité reste inférieure au coût de laisser une minute
+de plus non planifiée, quels que soient les poids des conditions : le poids du placement est
+multiplié par le plus petit facteur qui la domine (`solver._Builder._dominance` ; un poids
+énorme peut dépasser les entiers de 64 bits de CP-SAT, aucune borne ajoutée). Une séance à début énuméré lit le coût de chaque condition à chaque début candidat
+(`solver.condition_cost`, la seule implémentation) ; une séance d'une famille, de début et de
+durée variables, en suit la forme linéaire (voulue : une plage candidate parmi celles du jour, la
+dernière avant et la première après, avec l'avance et le retard à y rentrer ; évitée : le
+chevauchement exact de chaque plage du jour, par un minimum), vérifiée égale à
+`condition_cost` par un test paramétré. Le démarrage glouton place d'abord les familles là où
+aucune de leurs conditions souples ne coûte (séances coupées par `split`), et ses indications couvrent les variables de ces formes
+linéaires (`_Builder.hinters`) : le départ est une solution complète.
+
+La part quotidienne régulière vaut le travail restant divisé par les jours utiles avant
+l'échéance, au moins une séance de la durée maximale (90 min).
 
 **Valeurs par défaut configurables** (`const.py`, `SETTING_DEFAULTS`, modifiables en
 conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 min (examens
-compris), tolérance de cours 10 min (jamais pour un examen), rappels de départ 60 et 15 min,
-trajet maximal 180 min, heures d'activité 06:00–22:00, séances 90 min (30 à 90), pause 15 min,
-écart de matière 60 min, préférences d'entraînement actives (jours sans cours, `time_of_day`
-matin, éviter le noir), récupération 0 jour.
+compris), tolérance 10 min (seulement si le retard est toléré : jamais pour un examen ni, par
+défaut, une compétition ; au choix du trajet publié), rappels de départ 60 et 15 min,
+trajet maximal 180 min ; valeurs générales des séances (`session_preferences`) : grille
+15 min, pause 15 min, écart de 60 min entre deux séances d'une même activité
+(`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (30 à
+90 min, la plus longue préférée, pour l'étude et les tâches fractionnables).
 
-**Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`), que
-suivent aussi les séances d'une tâche située. Une échéance plus lointaine planifie
-maintenant la plus grande de deux parts : sa part proportionnelle à la capacité d'étude de
-l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber. Les échéances
+**Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Une
+activité découpée dont l'échéance est plus lointaine planifie maintenant la plus grande de deux
+parts : sa part proportionnelle à son temps autorisé de l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber, jamais moins
+d'une séance minimale (un travail plus court n'est pas planifié). Les échéances
 sont prises dans l'ordre (la plus proche d'abord, avec le travail des précédentes) et la
-capacité tient compte des disponibilités, exceptions, cours et événements fixes connus jusqu'à
-l'échéance (iCal sur 60 jours). Si le travail cumulé dépasse la capacité avant une échéance,
+capacité tient compte du temps que les conditions strictes de l'activité permettent (la nuit
+comprise ; les conditions souples n'en retirent rien), des cours et des événements fixes
+connus jusqu'à l'échéance (iCal sur 60 jours). Si le travail cumulé dépasse la capacité avant une échéance,
 un avertissement est notifié.
 
 **Stabilité** : déplacer un élément publié coûte d'autant plus qu'il est proche (nombre
-d'éléments déplacés, amplitude du décalage, temps restant) ; le jour même, il est épinglé.
+d'éléments déplacés, amplitude du décalage, temps restant), le jour même compris : un simple
+coût, jamais un épinglage.
 Mode `global` uniquement sur demande explicite (stabilité ignorée, verrouillé et en cours
-protégés). Les blocs d'étude précédents encore admissibles alimentent les indications de
-démarrage de CP-SAT avec les créneaux gloutons. Chaque bloc ne peut tenir lieu que d'un seul
-bloc antérieur dans le coût de stabilité.
+protégés). Les séances précédentes des familles encore admissibles alimentent les
+indications de démarrage de CP-SAT avec les créneaux gloutons. Chaque séance ne peut tenir lieu
+que d'une seule séance antérieure dans le coût de stabilité.
 
 **Publication** (`planning/service.py`, `replan`, dans la transaction du calcul) : le plan
 calculé devient les lignes de `plan_item`, chacune gardant son identifiant.
-- Séances d'étude : les séances verrouillées, passées ou en cours et celles du jour gardées
-  (épinglées) restent telles quelles ; une séance du jour dont le déplacement est proposé sort
-  du plan jusqu'à la décision (l'accord la rétablit avec son identifiant au créneau proposé).
-  Les autres séances prévues sont appariées tâche par tâche aux nouvelles séances : par début
-  le plus proche, puis durée la plus proche (puis ancien début, nouveau début), une à une, sans
-  limite de distance (un changement de jour est un déplacement). Une séance appariée est
-  déplacée (début changé) ou redimensionnée ; les autres sont retirées ou ajoutées. Le même
-  appariement vaut en mode `global`.
-- Activités flexibles : un placement par activité, déplacé, créé ou retiré (activité non
-  placée) ; un placement commencé, verrouillé ou en attente d'accord ne bouge pas.
+- Séances (une seule publication, `_publish_sessions`) : les séances verrouillées ou en cours
+  restent telles quelles, les séances passées aussi sauf celles des activités que ce calcul
+  place (une activité de travail a déjà ses séances passées manquées). Les autres séances
+  prévues sont appariées activité par activité aux nouvelles : par début le plus proche, puis
+  durée la plus proche (puis ancien début, nouveau début), une à une, sans limite de distance
+  (un changement de jour est un déplacement). Une séance appariée est déplacée (début changé)
+  ou redimensionnée ; les autres sont retirées ou ajoutées. Le même appariement vaut en mode
+  `global`.
 - Trajets : par ancre (`TravelBlock.anchor`, posée par le moteur), réécrits à chaque calcul
-  (l'observation du worker repart de zéro), ajoutés ou retirés. Pendant une panne MOTIS,
-  l'itinéraire précédent se retrouve parmi les trajets publiés par sa liaison (origine,
-  destination, heure officielle, sens), comme avant l'étape 5 de la refonte.
+  (l'observation du worker repart de zéro), ajoutés ou retirés.
 - Une tentative rejetée n'est pas publiée ; son résumé garde ses trajets non `routed`
   (`journeys_with_problems`, lus par `explain_plan`).
 
-Le diff (`summary.diff`) se lit par identifiant : séances ajoutées, retirées, déplacées
-(décalage total), redimensionnées et gardées (une séance terminée n'est plus comptée retirée) ;
-activités ajoutées, retirées, déplacées et redimensionnées entre les placements publiés par le
-calcul précédent et ceux de ce calcul (une annulation compte comme retrait) ; trajets changés
+Le diff (`summary.diff`) se lit par activité : séances ajoutées, retirées, déplacées (de, à ;
+décalage total), redimensionnées et gardées (une séance terminée n'est plus comptée retirée) ;
+trajets changés
 (horaires, statut, lieux, tronçons, quais, avertissements ; jamais l'état temps réel ni
-l'observation du worker). Une heure fixée par `update_event` ou un déplacement accepté est déjà
-dans le plan : le résultat de l'opération rapporte ce déplacement, le calcul suivant seulement
-ce qu'il induit.
+l'observation du worker). Une heure fixée par `update_event` est déjà dans le plan : le résultat
+de l'opération rapporte ce déplacement, le calcul suivant seulement ce qu'il induit.
 
-**Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation à partir du
-lendemain, nouvelles placements dans le temps libre du jour, rafraîchissement des trajets non
-confirmés dès que MOTIS répond, rappels, contrôle de départ.
+**Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation (le jour même
+compris : tout ce qui n'est ni fixe, ni verrouillé, ni commencé est replacé librement),
+nouvel essai après une panne MOTIS, rappels, contrôle de départ.
 
-**Opérations soumises à accord** (`proposal`) : déplacer un élément déjà prévu aujourd'hui
-(`move_activity`, `move_block` : le créneau proposé est réservé jusqu'à la décision, la séance
-déplacée attend hors du plan et l'activité garde son placement ; accord ⇒ le même élément prend
-le créneau proposé ; refus ⇒ pas de nouveau placement ce jour-là, jour local du fuseau
-configuré, lu dans les propositions refusées ce jour), déplacer une activité dont l'itinéraire réel ne permet
-plus le créneau prévu, déverrouiller (`unlock_block`, `unlock_activity`), changement du coach
-sur une séance protégée, import d'e-mail interprété par LLM, planifier au-delà d'une échéance
-(via les alternatives simulées puis `update_task`).
+**Opérations soumises à accord** (`proposal`) : changement du coach sur une séance protégée,
+planifier au-delà d'une échéance (nouvelle échéance
+simulée par `update_event` (`deadline`) puis `plan_now` `dry_run`, appliquée sur accord). Un élément verrouillé ne bouge qu'une fois déverrouillé par
+l'utilisateur (`set_lock`).
 
 **Diagnostics** : le moteur émet des points typés (`Issue` : code, sujet, texte) ; le résumé
 garde leur texte. Une notification de point à vérifier a pour clé son code et son sujet (le
@@ -1198,58 +1485,139 @@ changent, et un point qui n'est plus soulevé est résolu (un seul cycle de vie 
 points, questions et alertes de charge).
 
 **Situations et statuts** (`summary.status`) : `complete` (tout est placé, tous les trajets
-confirmés par MOTIS, aucune question ni accord en attente) ; `partial` (travail ou activité non
-placé, trajet non confirmé, question ouverte : détail dans le résumé) ; `pending_approval` (seuls
-des déplacements attendent l'accord) ; `no_solution` (solveur sans réponse dans son temps :
-inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est publié). Échéance
-impossible : la partie réalisable est planifiée, `deadline_misses` et `deadline_capacity`
-(minutes nécessaires et libres) l'expliquent, `propose_alternatives` simule reporter (+2, +7,
-+14, +28 j) ou réduire le volume.
+trouvés par MOTIS, aucune question en attente) ; `partial` (travail ou activité non placé,
+trajet impossible, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
+réponse dans son temps : inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est
+publié). Échéance impossible : la partie réalisable est planifiée, `deadline_misses` et
+`deadline_capacity` (minutes nécessaires et libres) l'expliquent ; Lia propose une nouvelle
+échéance et la simule (`update_event` puis `plan_now` `dry_run`). Une échéance déjà passée
+avec du travail restant (étude ou tâche, hors occurrence d'un objectif récurrent dont la
+période est finie) est signalée (`deadline_passed`).
 
 **Pannes et informations manquantes** : lieu iCal inconnu ⇒ question, temps bloqué autour du
 cours (au plus le trajet maximal), reste du plan publié ; jour de changement de résidence sans
-cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence ;
-panne MOTIS ⇒ itinéraire précédent du même trajet conservé (`stale`, non revalidé), sinon temps
-bloqué prudemment (au plus le trajet maximal), plan `partial`, recalcul automatique toutes les
-15 min ; solveur sans réponse ou violation ⇒ l'ancien plan reste actif. Une panne technique ne
-détruit jamais le dernier plan valide.
+cours ⇒ question, seule cette journée est incertaine pour les entraînements à la résidence
+(base inconnue) ;
+panne MOTIS (sonde au début du calcul, ou première recherche sans réponse : connexion, délai,
+HTTP 5xx) ⇒ aucun nouveau plan : rien du calcul interrompu n'est gardé (séances manquées
+comprises, retrouvées au calcul suivant), le plan publié reste inchangé (aucune version
+enregistrée, demande de recalcul non acquittée), la notification `routing_outage` l'annonce
+avec sa cause (« indisponible (cause) : ancien planning gardé jusqu'au retour du calcul
+d'itinéraire », une par jour, résolue au prochain plan publié) et le worker réessaie après
+`REPLAN_RETRY_AFTER` (15 min) ; en conversation, `plan_now` répond que le routage est
+indisponible et que l'ancien planning est gardé ; solveur sans réponse ou violation ⇒ l'ancien
+plan reste actif. Une panne technique ne détruit jamais le dernier plan valide.
 
-**Performance** : un solve de 10 s au plus (démarrage glouton, arrêt sur borne prouvée), au plus
-deux corrections de 5 s ; deux semaines, six matières et quatre entraînements : plan complet en
-moins de 15 s sur le poste de développement.
+**Planificateur à trajets intégrés** (`planning/planner.py`, `plan`, étape 6 de la refonte E,
+seul planificateur depuis l'étape 6e) :
+- Tables de trajets : pour chaque paire de lieux et date lue, le profil (`PlanningInput.profiles`,
+  sauf paire d'un trajet publié compromis), sinon une recherche directe de la journée (temps
+  réel, accès compris) ; depuis la position GPS, une recherche jusqu'à l'horizon du contrôle de
+  départ. Chaque table est lue ou cherchée une fois ; une fenêtre à cheval sur minuit lit les
+  tables des deux jours. Le choix y est celui du routage (départ au plus tard arrivant à temps
+  et partant après l'événement quitté, arrivée au plus tôt pour un retour, conditions de
+  trajet : une table par portée, celle de tous les trajets partagée, une à part pour les
+  trajets d'une activité qui a les siennes). Un engagement fixe que les conditions strictes
+  rendent inaccessible reste un trajet impossible (son temps gardé, plan valide) : l'alerte
+  `impossible_connection` (ou `no_return`) nomme les conditions strictes que manque le trajet
+  trouvé sans elles, calculé seulement dans ce cas.
+- Une seule implémentation d'un trajet (`_Legs`, contrat `engine.Legs`) lit ces tables :
+  la chaîne fixe (`route_outings` sur les engagements, toujours à l'heure) et les
+  trajets de chaque activité à chaque début, par les règles de la chaîne (`leaving`,
+  `_start`, `_since`). Le trajet d'arrivée d'une activité passe
+  par `_Network._into` : aucun pour un aller propre, depuis son lieu de départ s'il en a un,
+  sinon depuis la base déclarée avant elle, une fois l'utilisateur arrivé à cette base dans
+  les deux cas (`engine._since`, la règle de la chaîne ; une activité au lieu même de cette
+  base commence au plus tôt à cette arrivée) ; après un nœud fixe, la chaîne repart de celui
+  qui finit le dernier (engagements simultanés) et le trajet suivant attend la fin de la partie
+  comme dans la chaîne (`_Network._back` : arrivée du retour, ou retour vers la base en
+  vigueur à l'arrivée, `engine._late`) ; le premier trajet du plan se décide comme la première partie de la
+  chaîne (`engine._start`) ;
+  après une activité dont l'utilisateur rentre par ses propres moyens, l'activité suivante est
+  rejointe depuis la base (`_Network.resume`, que `_Network.link` partage, parti après sa
+  fin), et
+  cette activité n'a ni retour ni arrêt (`Chain` neutre).
+- Un seul modèle (`scheduler/solver.py`, `PlanningProblem.travel`, toujours présent : un plan
+  sans activité située a un circuit réduit à la position de départ) : circuit ouvert des nœuds
+  situés fixes, chaque activité située insérée dans un intervalle ou absente, chaque arc pris
+  de sa seule façon (`Passage`, à l'heure). La fin d'un lieu prévu où l'utilisateur se trouve
+  alors dans la chaîne fixe (`Outings.starts` de `_Circuit.outings`) est un nœud fixe où la
+  chaîne repart (`_Node.stay`), si son retour est routé : aucun trajet
+  n'y mène (la chaîne s'arrête avant, comme en fin d'horizon), et une activité insérée juste
+  avant doit y laisser l'utilisateur avant cette fin (`engine._at_end`), sinon elle n'est pas
+  insérée là ; sans activité insérée après lui, son intervalle porte le retour du lieu
+  prévu (reconnu par son ancre `stay-out:`) ; une activité insérée part du lieu prévu après
+  sa fin, le même jour, à la place de ce retour (`engine._leaves_from`). La publication arrête la
+  chaîne aux mêmes nœuds (`route_outings(starts=...)`) et planifie avec les changements de base
+  de la chaîne fixe, sans en reporter aucun (`engine.joined`, une fois). Deux activités
+  d'un même intervalle se suivent comme `leaving` les enchaîne : directement, ou par un arrêt
+  (retour à la base quand elle change pendant la première ou qu'un lieu prévu couvre la nuit,
+  vers un lieu prévu qui commence après elle, rien quand la base change dans la nuit), puis
+  depuis la base de la seconde. Les trajets d'une activité insérée évitent les engagements,
+  les blocs verrouillés et les périodes incertaines ; ceux entre deux nœuds fixes ne
+  contournent que ce que le modèle place.
+- Tolérance (refonte U, R3) : hors du modèle, qui vise toujours le début moins la marge. À la
+  publication seulement, sur un arc vers ou depuis un engagement dont le retard est toléré, la
+  règle 6:1 de `travel.class_trip` (une minute de tolérance contre six minutes de trajet et
+  d'attente) choisit parmi les trajets qui restent dans le temps gardé par le modèle et celui
+  de l'engagement, sans croiser l'étude ni les activités placées (§7). Conséquence acceptée :
+  le modèle ne libère jamais de temps avec la tolérance (une activité ou une séance qui ne
+  tient qu'en arrivant en retard n'est pas placée).
+- Placer domine : 5 000 par minute non placée pour tout ce que Tempo place ; ce poids est
+  multiplié par le plus petit facteur qui rend
+  toute différence de placement (un multiple de 5 000) plus chère que la somme bornée de toutes
+  les préférences et de la stabilité. Plus de plafond de séances par activité et par jour.
+- Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; une
+  seule résolution.
+- Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
+  porte ses `TravelBlock`), jamais recalculés ; `route_outings` ne fait que les ancrer et en
+  tirer problèmes et questions. Le validateur indépendant décide en dernier : un plan qu'il
+  refuse est `invalid`, rien n'est publié et le plan publié reste (notification
+  `plan_rejected`, mécanisme commun à toute violation ; plus de seconde résolution ni de
+  retrait des activités en faute depuis l'étape R5).
+- Panne MOTIS (sonde `check` du service de routage au début du calcul, ou recherche sans
+  réponse, publication comprise) : `RoutingUnavailableError`, le calcul s'arrête sans
+  résultat ; aucun trajet n'est lu d'un profil à la place de MOTIS. Une seule classification,
+  pour tous les appels MOTIS (`MotisClient._call`) : connexion, délai et HTTP 5xx sont une
+  panne ; HTTP 4xx et réponse mal formée refusent la seule requête (`RoutingRefusedError` ; pour
+  une recherche de trajets, `PlanPage.refused`, porté par `Answer.refused`) : trajet impossible,
+  cause ajoutée au texte de `impossible_connection` ou `no_return` (seulement un refus des jours
+  des tables lues pour ce trajet). Une page refusée n'est jamais enregistrée dans les profils ;
+  une sonde refusée (santé, jauges de l'horaire) est une panne.
+
+**Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
+20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
+depuis son début, pour une seule résolution (démarrage glouton, arrêt sur borne prouvée).
+Ces valeurs initiales seront ajustées sur mesure.
 
 ### D11 — Diagnostic des résultats
 
 ```mermaid
 flowchart TD
  S[Résultat] --> T{Statut}
- T -->|complete / partial / pending_approval| V[Validation finale réussie]
+ T -->|complete / partial| V[Validation finale réussie]
  T -->|no_solution| U[Inconclusif, plan précédent conservé]
  T -->|invalid| ERR[Violations listées, rien publié]
- V --> RES[Placé, reliquat, échéances, activités non placées, trajets non confirmés, questions, accords]
+ V --> RES[Placé, reliquat, échéances, activités non placées, trajets impossibles, questions, conflits]
  RES --> AI[Explication fidèle : explain_plan]
  AI -->|Accord explicite| NEW[Modifier seulement ce qui est autorisé puis plan_now]
 ```
 
-Exemple vérifié par test : « 50 h de chimie avant demain, stricte » ⇒ statut `partial`,
-minutes non planifiées par tâche, échéance stricte signalée comme manquée, jamais comme
-réussie. `explain_plan` donne pour chaque échéance stricte manquée la cause chiffrée
-(`deadline_capacity` : minutes nécessaires et minutes d'étude libres avant l'échéance, après
+Exemple vérifié par test : « 50 h de chimie avant demain » ⇒ statut `partial`, minutes non
+planifiées par activité, échéance signalée comme manquée, jamais comme réussie. `explain_plan`
+donne pour chaque échéance manquée la cause chiffrée
+(`deadline_capacity` : minutes nécessaires et minutes autorisées libres avant l'échéance, après
 engagements, trajets et entraînements). Le calcul de capacité représente l'union des fenêtres
-libres et s'arrête aux limites de la tâche et de l'horizon. L'effort distingue les minutes
-réservées, avant et après l'échéance, les minutes restant à faire ou à placer et le travail
-enregistré. Un bloc verrouillé tardif reste réservé et laisse l'échéance non couverte.
+libres et s'arrête aux limites de l'activité et de l'horizon. L'effort (`effort`) distingue les
+minutes réservées, avant et après l'échéance, et les minutes restant à faire ou à placer. Une
+séance verrouillée tardive reste réservée et laisse l'échéance non couverte.
 La capacité optimiste ignore les activités flexibles. Elle donne un manque minimal chiffré
 dans l'horizon courant. Les noyaux CP-SAT nécessiteraient de rendre obligatoires des contraintes
 que le modèle optimise aujourd'hui avec le reliquat. Le diagnostic garde la distinction entre
 capacité prouvée et résultat partiel, avec un seul modèle. [Assumptions CP-SAT](https://github.com/google/or-tools/blob/v9.15/ortools/sat/docs/troubleshooting.md).
-`propose_alternatives` simule ensuite, sans rien publier ni modifier, des alternatives
-déterministes par tâche touchée (au plus 3) : reporter l'échéance (plus petit report essayé
-parmi +2, +7, +14, +28 jours qui résout), rendre souple une échéance stricte, réduire le volume
-à ce qui tient. Chaque alternative donne le résultat réel de sa simulation (reliquat, retard,
-échéance stricte manquée). Élargir une disponibilité reste une simulation `dry_run` de
-l'assistant (les heures à ouvrir sont un choix de l'utilisateur). Rien n'est appliqué sans
-accord.
+Lia propose ensuite une nouvelle échéance à l'utilisateur et la simule (`update_event` puis
+`plan_now` `dry_run` : aperçu, rien de publié) ; élargir une disponibilité se simule de même
+(les heures à ouvrir sont un choix de l'utilisateur). Rien n'est appliqué sans accord.
 
 ## 9. Validation, propositions et concurrence
 
@@ -1266,28 +1634,25 @@ stateDiagram-v2
  Obsolete --> [*]
 ```
 
-- **Un seul mécanisme d'accord** : la proposition (`move_activity`, `move_block`,
-  `unlock_block`, `unlock_activity`, `coach_plan_change`, `training_import`,
-  `plan_changes`) enregistre l'empreinte de son entrée (`input_revision`). À l'accord,
+- **Un seul mécanisme d'accord** : la proposition (`coach_plan_change`, `plan_changes`)
+  enregistre l'empreinte de son entrée (`input_revision`). À l'accord,
   une empreinte différente rend la proposition obsolète. Le prochain aperçu d'un lot
   conversationnel doit être demandé dans Assist.
 - Conflits entre engagements de toutes catégories (cours, compétitions, rendez-vous fixes,
-  activités verrouillées), détectés en un seul endroit (`planning/engine.find_conflicts`) et
-  repris dans le résumé de chaque version, même rejetée : une activité flexible verrouillée en conflit produit une
-  proposition de déverrouillage, une séance d'étude verrouillée aussi ; deux engagements fixes
-  produisent une notification de conflit (rien ne bouge). Une activité déjà commencée n'est
-  jamais déplacée ni proposée. Changement iCal (même le jour même) : le cours officiel est
-  enregistré immédiatement ; les éléments du jour qu'il déplace font l'objet d'une proposition
-  `move_*` (créneau proposé réservé jusqu'à la décision, obsolète une fois son heure passée) ;
-  à partir du lendemain, la réoptimisation est automatique. Accepter applique le créneau
-  proposé au même élément (sans verrouiller) ; refuser libère l'élément, qui n'est plus replacé
-  ce jour-là. Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels
-  relatifs suivent le planning publié, jamais une proposition.
+  activités verrouillées ou commencées, séances d'étude verrouillées), détectés en un seul
+  endroit (`planning/engine.find_conflicts`) et repris dans le résumé de chaque version, même
+  rejetée : chacun produit une notification de conflit (`fixed_conflict`, `race_conflict` avec
+  une compétition) ; rien ne bouge, l'utilisateur arbitre (déverrouiller par `set_lock` laisse
+  le calcul suivant replacer l'élément). Une activité déjà commencée n'est jamais déplacée.
+  Changement iCal (même le jour même) : le cours officiel est enregistré immédiatement et la
+  réoptimisation replace ce qu'il déplace, sauf ce qui est verrouillé ou commencé.
+  Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels relatifs suivent
+  le planning publié, jamais une proposition.
 - Accord et refus se font en conversation, en langage naturel (§4). Objectif : éviter les
   modifications involontaires, sans sécurité excessive pour un usage personnel. Garanties :
   aucune opération du catalogue ne décide une proposition ; `decide_proposal` n'existe que dans
   un tour ouvert par un message de l'utilisateur (`POST /v1/conversation`) et seulement sur une
-  demande en attente avant ce message (une proposition du planificateur créée entre deux tours
+  demande en attente avant ce message (une proposition d'une source créée entre deux tours
   est décidable), jamais sur une demande préparée ou révisée pendant le tour, ni après un
   changement préparé dans le tour ; une panne de Gemini annule tout le tour ;
   révision, échéance et rejeu sont vérifiés par `proposals.decide` sous le verrou du
@@ -1330,9 +1695,9 @@ stateDiagram-v2
 ```mermaid
 flowchart TD
  W[Worker, tick 30 s] --> J[job_run : état et erreur de chaque job]
- J --> SYNC[iCal toutes les 30 min, e-mails du coach]
+ J --> SYNC[iCal toutes les 30 min]
  J --> SER[Expansion des séries]
- J --> RP[Replanification : demandée, nocturne 03:00, périmée, trajets à confirmer]
+ J --> RP[Replanification : demandée, nocturne 03:00, périmée ; nouvel essai après une panne MOTIS]
  J --> CHECK[Contrôle de départ toutes les 2 min]
  J --> REM[Rappels arrivés à échéance]
  J --> RET[Rétention quotidienne]
@@ -1352,35 +1717,52 @@ flowchart TD
   déplacement déplace le rappel, une annulation l'annule). Identité = rappel + instant dû :
   pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage
   (jusqu'à 6 h, marqué « en retard » au-delà de 5 min).
-- Seuils de présence et de notification, regroupés dans `const.py` (valeurs inchangées) : une
-  position du téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus ;
-  un instant à moins de 15 min de maintenant est répondu avec la position réelle ; à 150 m de
+- Seuils de présence et de notification, regroupés dans `const.py` : une position du
+  téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus, seuls
+  contrôles de sa fiabilité ; la même fraîcheur de 10 min fait d'un instant proche le
+  « maintenant » répondu avec la position réelle (localisation, départ immédiat) ; à 150 m de
   la destination, l'utilisateur est déjà arrivé ; à 300 m d'un lieu, son point d'accès au
   transport sert ; le prochain départ est contrôlé en direct à partir de 2 h avant ; un départ
   conseillé à moins de 5 min est annoncé « partez maintenant » ; un retard en temps réel est
-  signalé à partir de 2 min ; une heure d'embarquement préférée accepte ±15 min ; un
+  signalé à partir de 2 min ; un
   changement iCal est notifié pour un cours des 7 prochains jours ; un rappel manqué part
-  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min. Ces deux validités de
-  position (10 et 15 min) restent distinctes.
+  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min.
 - Rétention quotidienne (`RETENTION_HOUR`) des seules données techniques : notifications lues
-  90 j, propositions décidées 180 j, plans remplacés et séances d'étude terminées 30 j,
+  90 j, propositions décidées 180 j, plans remplacés et séances de l'étude et des tâches terminées 30 j,
   tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
   l'historique et restent (§5).
 - Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; le
   message ne donne que l'heure officielle de début et l'heure de départ ; sur le
   prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
-  clé de notification : fin du trajet en heure locale et seuil), recalculés avec la position
-  réelle et le temps réel ; sans position fiable ou sans routage, l'utilisateur est averti et
-  les rappels suivent le départ du planning publié, en le disant.
+  clé de notification : `departure:<fin du trajet en heure locale>:<seuil>`), recalculés avec
+  la position réelle et le temps réel ; sans position fiable, sans routage ou quand le routage refuse la
+  requête (HTTP 4xx, réponse mal formée : « itinéraire indisponible » avec sa cause, aucun
+  recalcul demandé pour ce seul motif), l'utilisateur est averti et les rappels suivent le
+  départ du planning publié, en le disant. La raison d'une alerte de départ est en français
+  (position du téléphone indisponible, trop ancienne ou imprécise, arrivée en deçà de la marge,
+  arrivée après le début, aucun trajet) ; une panne ou un refus du routage donne la cause
+  rapportée par le client MOTIS, telle quelle.
 - Notifications créées par une seule fonction backend, une par clé : un point qui revient
   garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
-  Questions, points du plan, alertes de charge et échéances non tenues (une par tâche) se
+  Questions, points du plan, alertes de charge et échéances non tenues (une par activité) se
   ferment quand le calcul ne les pose plus (clé : identité du point, jamais son texte, §8) ;
-  une séance manquée est notifiée une fois (`missed:<séance>`) ; une question liée à une proposition se ferme avec sa décision.
+  une séance manquée est notifiée une fois (`missed:<séance>`).
   Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
-  panne de routage : une notification par jour). Home Assistant crée la notification persistante,
+  panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
   au prochain relevé. La proposition se décide dans la conversation.
+- Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
+  rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent
+  l'étiquette du trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ;
+  l'identifiant pour toute autre notification) et que Home Assistant utilise comme identifiant
+  de la notification persistante et `tag` du téléphone : la dernière remplace la précédente,
+  remise normalement, avec le son. Chaque contrôle remet au plus une nouvelle notification du
+  trajet, la plus urgente (`store.notify_trip`) : une alerte et un rappel nouveaux au même
+  contrôle, seule l'alerte est remise et reste visible, le rappel est compté comme remis
+  (décision de l'utilisateur du 04/12) ; celles qui restent ouvertes gardent leur texte à
+  jour sans être renvoyées. Remplacées, les autres notifications du trajet sont acquittées
+  (jamais remises après la nouvelle) et celles que le contrôle ne lève plus sont résolues :
+  levée de nouveau, l'une d'elles est remise.
 - Profils de trajet (`travel_profiles`, §7), quand MOTIS est configuré : dernier job de chaque
   tour, après la replanification, les rappels, le contrôle de départ et les rétentions. La
   construction ne retarde donc jamais ces jobs, et la replanification lit au tour suivant les
@@ -1390,13 +1772,13 @@ flowchart TD
   commence au plus une recherche et une pause plus tard, et la construction s'y poursuit.
   Chaque profil est validé seul et MOTIS est interrogé hors transaction. Un lieu supprimé
   pendant le tour (clé étrangère violée, seule erreur d'intégrité interceptée) fait seulement
-  abandonner sa paire pour le tour. Une recherche en échec écarte sa
-  paire pour le tour, les autres continuent. Le job est alors en erreur
+  abandonner sa paire pour le tour. Une recherche sans réponse (panne) écarte sa
+  paire pour le tour, les autres continuent ; une requête refusée (HTTP 4xx, réponse mal
+  formée) est gardée dans le profil comme réponse vide avec sa cause. Le job est alors en erreur
   (`RoutingUnavailableError`, sans nom de lieu) et le tour suivant attend
   `REPLAN_RETRY_AFTER`, compté depuis l'heure du tour, comme une replanification automatique.
   Une panne ne supprime rien.
-- Aucun job ne dépend du LLM ; l'import d'e-mails par LLM (texte libre) passe par une
-  proposition à approuver.
+- Aucun job ne dépend du LLM : le worker n'a ni client Gemini ni réglage Vertex AI.
 - Le worker et les écrivains des entrées du planning prennent le verrou consultatif avant
   les verrous de lignes. Le worker enregistre la tentative et la révision dans une courte
   transaction (`replan_state`). La publication du plan, l'acquittement et l'historique de succès partagent
@@ -1416,11 +1798,13 @@ flowchart TD
  subgraph SW[Docker Swarm sur serveur Debian]
  API[tempo-api]
  W[tempo-worker]
- DB[(tempo-postgres)]
+ DB[(postgres)]
  M[tempo-routing / MOTIS]
  RT[tempo-rt-relay]
  UP[tempo-routing-update]
  BK[backup]
+ CB[coachbox, service indépendant]
+ CB -->|/v1/operations, jeton| API
  API <--> DB
  W <--> DB
  API <--> M
@@ -1432,23 +1816,31 @@ flowchart TD
  HA <-->|Port publié sur le nœud, jeton| API
  C[Agenda du téléphone] -->|Tunnel Cloudflare facultatif : /calendar/ seul| API
  API <--> L[Gemini facultatif : Google Cloud Vertex AI]
- I[iCal et IMAP autorisé] --> W
+ I[iCal université] --> W
+ MB[Boîte e-mail du coach, IMAP] --> CB
+ CB <--> L
  G[GTFS et OSM] --> UP
  R[GTFS-RT Belgian Mobility] --> RT
 ```
 
-- Réseaux : `backend` et `routing` internes ; `egress` pour le worker (iCal, IMAP, LLM), le
-  relais, la mise à jour des données et l'API (LLM seulement). `api` publie un seul port sur le
+- Réseaux : `backend` et `routing` internes ; `egress` pour le worker (iCal), le relais, la
+  mise à jour des données, l'API (LLM) et coachbox (IMAP, LLM ; il y joint l'API,
+  `http://api:8000`). `api` publie un seul port sur le
   nœud (`TEMPO_API_PORT`, défaut 18000, mode `host`) : Home Assistant, en réseau `host`,
   l'appelle à `http://<IP du serveur>:18000` ; ce port n'est pas ouvert sur Internet. Un tunnel
   Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
   la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
-- Sécurité : jeton de service fort (≥ 16 caractères distincts), rotation avec un jeton précédent,
-  comparaison à temps constant, blocage après 10 échecs/60 s (429) par un limiteur propre à
-  l'API et un autre propre au flux `/calendar/`, `/health` seul public sans jeton,
+- Sécurité : un jeton d'API aléatoire et un jeton distinct pour le flux `/calendar/<jeton>.ics`
+  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`deploy/make_*_secrets.py`)
+  et comparés à temps constant (`hmac.compare_digest`) ; la protection contre les essais repose
+  sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
+  `/health` seul public sans jeton,
   OpenAPI désactivé côté HTTP ; secrets Docker (`/run/secrets`) ; images non root, système de
-  fichiers en lecture seule, dépendances épinglées ; deux rôles PostgreSQL (propriétaire DDL,
-  rôle applicatif DML, audit en ajout seul) ; logs sans jeton ni données personnelles.
+  fichiers en lecture seule, dépendances épinglées ; image officielle `postgres:16.16-alpine3.24` (version exacte testée) pour
+  la base et la sauvegarde, un seul rôle PostgreSQL propriétaire du schéma ; journalisation
+  standard (`logging.basicConfig`, `httpx2` limité aux avertissements car certaines URL sont
+  secrètes, pas de journal d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni
+  données personnelles.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
   sauvegarde ; versions de planning ; sauvegarde quotidienne + exercice de restauration ;
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
@@ -1457,8 +1849,9 @@ flowchart TD
   placement `node.role == manager`). Elle a lieu après la replanification de 03:00 locale :
   les profils de trajet du nouveau graphe servent aux recalculs suivants (§12).
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
-  proportionnelle), séries matérialisées sur 60 jours, solveur limité à 10 s. Le worker
-  synchronise l'iCal et les e-mails toutes les 30 min (`ICS_INTERVAL_MINUTES`) et contrôle le
+  proportionnelle), séries matérialisées sur 60 jours, calcul limité à 30 s (worker) ou 20 s
+  (conversation). Le worker
+  synchronise l'iCal toutes les 30 min (`ICS_INTERVAL_MINUTES`) et contrôle le
   départ toutes les 2 min (`DEPARTURE_INTERVAL_MINUTES`), réglables par l'environnement.
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
   `/v1/diagnostics` authentifié combine les statistiques PostgreSQL, l'historique `job_run`,
@@ -1467,6 +1860,17 @@ flowchart TD
   l'API et de MOTIS sans les paramètres des requêtes. Gemini journalise la durée de ses appels
   réussis et l'API signale ses pannes. Docker et Glances restent les sources pour les ressources
   de l'hôte. Une collecte OpenTelemetry exigerait une destination de télémétrie adaptée.
+- coachbox (dépôt séparé, image `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`) tourne dans la
+  pile de Tempo, une réplique, durci comme les autres services (racine en lecture seule, /tmp
+  en mémoire) : variables `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`,
+  `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE` (obligatoire : les e-mails envoyés avant cette
+  date-heure ne sont jamais lus), `COACHBOX_TEMPO_URL` (`http://api:8000`),
+  `COACHBOX_VERTEX_PROJECT_ID` (celui de Tempo) ; secrets `coachbox_imap_password` (l'ancien
+  `tempo_training_imap_password`), `tempo_api_token` monté comme `coachbox_tempo_token` et
+  `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials` (clé partagée) ; son état
+  dans le volume nommé `coachbox-state` (`/state`). Tempo se déploie avant coachbox, qui
+  reçoit l'heure de ce déploiement dans `COACHBOX_SINCE` : les e-mails déjà importés par Tempo
+  ne sont pas relus (README, « Passage à coachbox »).
 - Pas de dépendance à Claude Code en production.
 
 ## 12. État réel et recette
@@ -1478,24 +1882,26 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 |---|---|---|
 | B01 Conversation | Partiel | Client Gemini simulé et PostgreSQL réel (`tests/integration/test_assistant.py`). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Gemini réel a été testé le 26/11/2026 sur les anciens parcours. La nouvelle sélection des outils de clarification par Gemini réel reste à vérifier. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
-| B03 Tâches | Vérifié | Sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement demandé au-delà de 90 min, indépendant du lieu ; tâche située fractionnable en plusieurs séances avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`). |
+| B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
-| B05 Études | Vérifié | Séances de 90 min (30 à 90), pas de plafond quotidien ni de nombre par matière, alternance (y compris après le cours de la matière), pause de 15 min, répartition régulière jusqu'à l'échéance, tâche sans échéance sur le temps restant, aucune séance après une échéance souple ou stricte (`test_scheduler.py`). |
-| B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ; DOCX, mise à jour sans doublon, durée inconnue, protections testés (fixtures + vrai serveur IMAP local) ; authentification par le serveur de réception désigné, en-têtes falsifiés refusés (`test_text_parser.py`, `test_worker_mail.py`). **Adresse réelle du coach, boîte réelle et vrais en-têtes DMARC/DKIM non testés.** |
-| B07 Règles | Vérifié | Disponibilités d'étude sans lieu, fenêtres de catégorie, exceptions générales ou par catégorie (un jour ou une plage), préférences permanentes et temporaires qui expirent seules (`test_decisions.py`, `test_scheduler.py`). |
-| B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés. |
+| B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
+| B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé ; non déployé.** |
+| B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
+| B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par la migration 0033, sans doublon (`test_migration_data.py`). |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (priorités seules quand le temps manque, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence jamais entre deux cours) ; changement de résidence après le dernier cours, question sans cours ; examens sans tolérance ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
-| B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance ; éléments du jour épinglés, déplacement proposé, créneau réservé, accord ou refus appliqués ; réorganisation du jour sur demande explicite sans second accord (`test_scheduler.py`, `test_decisions.py`). |
-| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée (souple ou stricte) avec capacité chiffrée et alternatives simulées ; question bloquant seulement l'élément concerné ; panne MOTIS : itinéraires précédents conservés (`stale`), plan `partial`, rafraîchissement automatique ; statut `pending_approval` ; conflits entre toutes catégories. |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
+| B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
+| B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, rôles, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; `scripts/backup.sh` et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend`, `tempo-routing`, `tempo-postgres` publiées par la CI sur étiquette de version, aucun fichier du dépôt monté ; images construites et image PostgreSQL vérifiée localement : rôle `tempo_app` créé, sauvegarde produite). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
 
-Recette sur la pile complète (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels,
-worker actif) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
+Recette sur la pile complète du 24/11/2026, rejouée le 26/11 en 0.8.2
+(`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels, worker actif ; ancien
+scénario : il compte 14 contrôles depuis l'étape R2 de la refonte U, sans les alternatives
+simulées, et n'a pas été rejoué depuis) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
 bloc ⇒ un seul bloc déplacé, trajets réels sans étude pendant le trajet, bloc verrouillé en
 conflit ⇒ proposition approuvée en conversation, échéance stricte impossible ⇒ plan partiel,
 capacité chiffrée et alternatives simulées, réorganisation globale simulée sans publication,
@@ -1902,11 +2308,11 @@ autorisation de déploiement Swarm.
   le point de jeton est un port local fermé lève `TransportError` (`test_llm.py`) ; avec un
   jeton encore valide, l'appel du modèle vers un port fermé lève `httpx2.ConnectError`
   (vérifié hors suite). La dépendance `httpx` est retirée.
-- Séries : `indoor` et `rest_days` font partie du modèle d'une série. Les occurrences
-  matérialisées plus tard et celles reconstruites par une modification de toute la série les
-  conservent (`test_operations.py`). Une série enregistrée avant ce correctif n'a pas ces champs
-  dans son modèle : ses nouvelles occurrences les reçoivent après une modification de la série
-  qui les fixe.
+- Séries : `indoor` fait partie du modèle d'une série. Les occurrences matérialisées plus
+  tard et celles reconstruites par une modification de toute la série le conservent
+  (`test_operations.py`). Une série enregistrée avant ce correctif n'a pas ce champ dans son
+  modèle : ses nouvelles occurrences le reçoivent après une modification de la série qui le
+  fixe.
 - Limiteur d'échecs : le flux `/calendar/` a son propre limiteur. Des essais sur le flux, qui
   partagent une adresse derrière le tunnel Cloudflare, ne bloquent plus l'API, ni l'inverse
   (`test_calendar_feed.py`).
@@ -2009,7 +2415,8 @@ autorisation de déploiement Swarm.
   sur une base dédiée chargée avec la fixture.
 - Ancres : une ancre répétée ne vient que d'engagements simultanés autour d'un changement de
   base, que le validateur refuse (rien n'est publié) ; l'index unique signalerait toute autre
-  répétition.
+  répétition. (Depuis le correctif de chaîne, les ancres sont uniques par construction : voir
+  §12, « reprise après la seconde revue ».)
 - Le planificateur actuel garde son fonctionnement ; seules la publication, la lecture du plan
   et l'identité des trajets changent. `key_of` (rattachement d'une séance à la période d'un
   objectif récurrent) reste : la période se déduit de la tâche et du début de la séance.
@@ -2071,7 +2478,12 @@ autorisation de déploiement Swarm.
   | Horizon | Profils (requêtes) | Construction (tours, sans pause) | Avec les pauses du worker | Requête p50 / p95 / max | Stockage (format initial) |
   |---|---:|---:|---:|---:|---:|
   | 14 jours (défaut) | 76 | 326 s en 10 tours | ≈ 10 min | 3,5 / 8,7 / 10,0 s | 24,2 Mio (312 Kio par profil, 269 itinéraires) |
-  | 42 jours (maximum) | 212 | 779 s en 24 tours | ≈ 25 min | 2,6 / 9,8 / 24,9 s | 44,4 Mio (206 Kio par profil, 164 itinéraires) |
+  | 42 jours (maximum d'alors) | 212 | 779 s en 24 tours | ≈ 25 min | 2,6 / 9,8 / 24,9 s | 44,4 Mio (206 Kio par profil, 164 itinéraires) |
+
+  L'horizon va désormais jusqu'à 60 jours (`CALENDAR_FUTURE`, étape G). À 60 jours, la
+  construction n'est pas mesurée : estimation par extrapolation linéaire des deux mesures,
+  non vérifiée, environ 300 profils, 18 min de construction sans pause et 35 min avec les
+  pauses du worker.
 
   Un tour a duré de 30 à 42 s : le budget d'un tour, plus la dernière recherche commencée.
   Après le 21/12, sans STIB, un profil compte moins d'itinéraires. `/metrics` répond en 69 à
@@ -2222,6 +2634,706 @@ autorisation de déploiement Swarm.
   - la référence de 120 s (`--reference`) n'a été lancée que sur la graine 0. Elle y
     place tout : plan A en 233 s et 3 résolutions, perturbation en 20 s et 1 résolution.
     Aucun calcul à 30 ou 20 s n'y arrive sur cette graine.
+
+### Refonte E, étapes 6b et 6c : planificateur à trajets intégrés, en fantôme (30/11/2026)
+
+- **6b, le modèle** (`scheduler/solver.py`, `scheduler/model.py`). `PlanningProblem.travel`
+  (`TravelNetwork`) met les trajets dans l'unique modèle CP-SAT : circuit ouvert
+  (`add_circuit`) des nœuds situés fixes, nœud de fin d'horizon sans trajet, chaque activité
+  située insérée dans un intervalle ou absente, chaque arc pris d'une manière (`Passage`) lue
+  au début de l'activité (`add_element`). Deux non-chevauchements : les trajets d'une activité
+  insérée évitent toute constante, ceux entre deux nœuds fixes seulement l'étude et les
+  activités. Tolérance de cours au coût `TOLERANCE_PER_MINUTE` × `NO_DEADLINE_PER_MINUTE`
+  (7 500 par minute). Poids de placement multipliés par une échelle globale qui domine toute
+  préférence et la stabilité (PGCD des poids, revue de 6c). Sans réseau, le modèle est identique, indications
+  comprises : 43 modèles des tests comparés à ceux de a83fcdd ; `test_scheduler` et
+  `test_validate` inchangés. Invariants : `tests/test_scheduler_travel.py`.
+- **6c, le planificateur** (`planning/planner.py`, `plan`), décrit au §8. Il tourne à côté de
+  `run_planning`, que `replan` appelle toujours. Partagés plutôt que copiés :
+  - règles de la chaîne de présence (`engine.leaving`, `engine.first_origin`) ;
+  - préparation (`_settle`, `_requests`, `_flexible`) et conclusion (`_conclude`) de
+    `run_planning`, refactorisé sans changement de comportement ;
+  - chaîne de la publication (`engine.route_outings`) avec ses trajets lus dans les tables
+    (`planner._Legs`, contrat `engine.Legs`).
+- Autres ajouts : statut `unconfirmed`, profils lus par `build_input`
+  (`PlanningInput.profiles`, paire d'un trajet compromis exclue), sonde
+  `MotisClient.available` (devenue `check`, corrections ci-dessous). Profils : une paire d'un jour peut partir d'un lieu de la veille (§7).
+- Choix techniques mesurés :
+  - préréglage CP-SAT réduit avec réseau : sans sondage (4 s sur 5 avant la première solution
+    d'une semaine de 4 jours), un seul tour (17 s ramenées à 7 s sur deux semaines et
+    18 activités, première solution 10 s plus tôt, meilleur plan) ;
+  - chaque arc n'encode que les débuts où il est possible ;
+  - liens entre activités limités à un même intervalle ;
+  - lecture d'une fenêtre à cheval sur minuit dans les deux tables.
+- Tests : `test_engine`, `test_planner_characterization` et, par `replan`,
+  `test_plan_characterization`, `test_planner_replan_characterization`, `test_decisions` tournent
+  sur les deux moteurs (`planners`, fixture `planner`). Les cibles `step6` échouent avec le moteur
+  actuel et passent avec le nouveau.
+- Écarts approuvés, écrits par moteur dans les tests :
+  - tolérance publiée seulement si le modèle l'a utilisée (départ 7:05 pour un cours seul, 14:00
+    au retour), remplacé par la décision D1 (corrections ci-dessous) ;
+  - panne : sans profil, trajet `unknown` au lieu de `stale` ; avec profil, `unconfirmed`.
+- Nouveaux tests : `tests/test_planner.py` (tables identiques à `TravelProfile`, aucune requête
+  avec profils, panne, tolérance D1, réparation). Le double `FakeRouting` répond à toute une
+  journée quand on la lui demande, et à la sonde.
+- Banc de rejeu (`--engine new`, une exécution, 8 workers) sur `home` (Ryzen 3 5400U), comparé
+  à l'exécution 0 de la référence de l'étape 6a (moteur actuel, poste de développement). Données
+  hors dépôt (`new-full.jsonl`, `full-run0.jsonl`). Le budget couvre tout le calcul du nouveau
+  moteur, une résolution pour l'actuel.
+
+  | Budget | Moteur | Calculs | Publiés | Invalides | Sans solution | Tout placé | Activités non placées | Min non planifiées | Résolutions | Requêtes GPS / manquantes / couvertes | Temps p50 / p95 / max |
+  |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | actuel | 46 | 30 | 12 | 4 | 1 | 7,4 | 106 | 2,9 | 0 / 11,1 / 47,8 | 63,5 / 64,8 / 65,5 s |
+  | 30 s | nouveau | 46 | 46 | 0 | 0 | 42 | 0,0 | 15 | 1,0 | 0,1 / 9,8 / 0,1 | 30,4 / 30,9 / 31,0 s |
+  | 20 s | actuel | 46 | 24 | 12 | 10 | 0 | 7,3 | 509 | 2,7 | 0,1 / 9,7 / 42,2 | 42,6 / 43,3 / 44,6 s |
+  | 20 s | nouveau | 46 | 46 | 0 | 0 | 32 | 0,3 | 19 | 1,0 | 0,1 / 9,7 / 0,1 | 20,6 / 20,9 / 21,3 s |
+
+  - Tolérance 10 (`tolerance` contre `graines`, tolérance 0) : tout placé 8 sur 10 contre 10 à
+    30 s, 7 contre 8 à 20 s ; 36 à 39 minutes de tolérance utilisées par calcul en moyenne (au
+    plus 99), chacune au coût de 7 500.
+  - Les 0,1 requête « couverte » viennent de `acces` : la recherche directe d'une journée sans
+    profil (accès temporaire) a un régime qui commence à minuit, que le banc date du lendemain,
+    couvert.
+  - Requêtes « manquantes » : jours après un lieu atteint plus tôt que la veille, paires d'un
+    changement fait après les profils (`perturbation`, `acces`). Sur la graine 0, les paires
+    partant d'un lieu de la veille font passer les profils de 120 à 166 et ces requêtes de 24
+    à 2.
+  - Profils lus : 276 par calcul en moyenne, sur 342 utiles.
+  - Une seule exécution : la variabilité entre exécutions n'est pas mesurée. Les machines
+    diffèrent.
+- Limites et suites :
+  - `replan` n'appelle pas encore `plan` (6d) ; budgets 30/20 s et retrait de
+    `MAX_CORRECTIONS`, `MAX_BLOCKS_PER_TASK_DAY` et de l'ancien moteur en 6d et 6e ;
+  - la sonde n'est appelée que par `plan` ;
+  - texte `unconfirmed` absent de l'iCal et de Home Assistant (6d) ;
+  - lecture des profils : 276 par calcul sur le banc ; en production chacune coûte une requête
+    et un décodage (25 à 45 ms mesurés à l'étape 4) ; lecture groupée depuis (corrections de
+    6c) ; décodage paresseux essayé puis retiré (« décodage des profils » ci-dessous) ;
+  - bloc épinglé déplacé géré comme avant (D10 non corrigé).
+
+### Refonte E, corrections de l'étape 6c (30/11/2026)
+
+Revue générale et contre-analyse CP-SAT de 6c, décisions D1 et D2 de l'utilisateur.
+
+- **Une seule implémentation des trajets (T1).** `_Legs` (`planning/planner.py`) lit les tables
+  et produit les `TravelBlock` de la chaîne fixe, des arcs du circuit et du plan publié ;
+  chaque `Passage` porte ses blocs (`Passage.blocks`). La publication reprend les blocs que le
+  modèle a réservés (clé : retour ou non, ancre, ce qu'il sert, origine, destination) ;
+  `route_outings` reçoit cette lecture (`legs=`) et ne route plus rien. Supprimés : la
+  matérialisation par `travel.py` (`_materialize`), `Tables.find`, `Tables.mixed`,
+  `Tables.direct`, `TripFinder` et la réparation structurelle (`_faulty` par écart
+  modèle/publication). `travel.class_trip` est extrait de `travel._trip` et partagé.
+- **Tolérance (D1).** La règle 6:1 de `travel.class_trip` choisit le trajet publié d'un arc de
+  cours parmi ceux qui partent au plus tôt au départ du modèle (aller) ou arrivent au plus tard
+  à son arrivée (retour), sans croiser l'étude ni les activités. Attentes communes aux deux
+  moteurs rétablies (départ 9:28, retour 11:55, `test_plan_characterization`). Écart accepté
+  par l'utilisateur (01/12) : le footing après le 11:52 (`test_a_class_may_be_left_early…`)
+  suit le 13:30 avec le nouveau moteur, le modèle ne dépensant la tolérance que pour placer
+  quelque chose (pas de règle « au plus tôt ») ; c'est l'attente de référence, celle de
+  l'ancien moteur reste jusqu'à 6e.
+- **Liens entre segments (T2)** : sortes de lien de `leaving` dans le modèle (direct, retour à
+  la base, lieu prévu, rupture), retours et reprises partagés par activité. Sonde P1 : test
+  commun (`test_two_activities_of_one_gap_follow_each_other_through_a_planned_location`).
+- **Lieu inconnu (T3)** : l'activité suivante est placée sans trajet d'arrivée. Sonde P3 :
+  test commun.
+- **Dominance (T4)** : `bound` cumule le maximum de chaque coût de préférence et de stabilité ;
+  l'échelle rend tout placement et une minute de tolérance plus chers que cette somme
+  (assertion). Sondes P4, P5a, P5b : tests de `test_planner.py`. Sans réseau, le modèle est
+  inchangé (mêmes termes, même ordre).
+- **Réparation (T5)** : seconde résolution dans le budget restant, créneaux nommés par le
+  validateur exclus ; test qui la provoque (`test_a_violation_gets_one_more_resolution…`).
+- **Panne (T6, M5)** : la sonde devient `check()` (lève l'erreur et sa raison) ; en échec,
+  aucune recherche ; un trajet cherché avec succès dans le calcul reste `routed`.
+- **D2** : séance en attente = nœud fixe à son créneau, trajets au vrai statut, évitée par tout
+  sauf son alternative (`TravelNetwork.owner`) ; nouveau moteur seulement, l'ancien publie
+  toujours la séance sans trajet (correction risquée dans `run_planning`).
+- **Mineurs** : M3 (fautives par identifiants), M4 (plus d'état `_current`, plus de mutation de
+  `requests`), M6 (`enumerate`). Nuit d'un lien jugée sur le jour de fin de la première
+  activité. `_moves` juge depuis les nœuds fixes voisins et, depuis la revue, les activités prévues
+  voisines.
+- **Profils (T7)** : `profiles.reader`, une requête par calcul (texte JSON, décodé à la
+  lecture) ; sur `home`, 300 profils (14,2 Mo) : 276 lectures en 0,46 s une par une contre
+  0,34 s groupées (requête 0,06 s), base locale sans latence réseau. `wanted` ajoute les lieux
+  du dernier jour antérieur qui en avait hors résidences.
+- **Mesures CP-SAT (T7)**, `home`, une passe, nouveau moteur, données hors dépôt
+  (`preset-*.jsonl`, `new-acc.jsonl`). Une suite de tests d'un autre arbre tournait en même
+  temps (charge 9 à 11) : temps et résultats non comparables à 6c ; dans ces conditions le
+  commit 110181f lui-même ne trouve aucune solution sur `graines` s5 à 20 s.
+  - Préréglages, 16 calculs à 20 s (`graines`, `tolerance`, `perturbation`, `fenetres-larges`,
+    graines 5 à 8) : livré 9 publiés et 7 sans solution ; `cp_model_presolve=False` 6 et 7 (3
+    invalides, défaut D1 corrigé depuis) ; indication complétée 9 et 7, p95 29,5 s. Le
+    préréglage livré est gardé.
+  - Passe d'acceptation (112 calculs) : à 30 s, 41 publiés sur 56 (hors `fenetres-larges` : 41
+    sur 46, 4 sans solution, 1 invalide : trajet Flagey -> Stade sur une séance d'étude,
+    `perturbation` s8) ; à 20 s, 32 sur 56 (32 sur 46, 14 sans solution) ; `fenetres-larges` :
+    aucun plan aux deux budgets ; une résolution ; p95 35,7 et 24,2 s ; 259 à 271 profils lus.
+    **Critères d'acceptation non atteints.** Modèle de `graines` s5 : 7 363 variables avant
+    présolution, construction 4,5 s, présolution d'environ 10 s.
+- **Recherches directes sur un vrai MOTIS** : non mesurées (Docker arrêté, 2 Go libres sur le
+  poste).
+- **Suppressions possibles en 6e** (le nouveau moteur seul) : dans `travel.py`, `_outbound`,
+  `_return_trip`, `plan_day_travel`, `_Rules`, `Previous`, `_trip`, `TravelPlan` (gardé comme
+  contrat de `_Legs` tant que `route_outings` l'attend) ; dans `engine.py`, `run_planning`,
+  `MAX_CORRECTIONS`, `_uncovered_travel`, `_travel_clashes`, `CachedRouting`,
+  `previous_travel` ; `MAX_BLOCKS_PER_TASK_DAY`.
+
+### Refonte E, étape 6c : coût du modèle (01/12/2026)
+
+- **Causes mesurées** (`home` libre, un calcul profilé : cProfile, journal CP-SAT et taille du
+  modèle, script hors dépôt). `graines` s5 à 20 s : le commit des corrections de 6c compte
+  162 000 cellules `add_element` pour 88 000 valeurs distinctes (110181f : 182 000 cellules,
+  55 000 valeurs) ; la présolution, qui développe chaque table en littéraux, prend les 11 s
+  restantes sans commencer la recherche ; la construction Python prend environ 9 s sous profil,
+  dont 60 % pour lire et décoder les profils (447 tables jour × paire). Les valeurs distinctes
+  pèsent plus que les cellules : tables de départ des liens directs (29 000 cellules, 26 000
+  valeurs), heures de début et de fin des trajets (une valeur presque par cellule).
+  `fenetres-larges` s5 : 1,88 M cellules, construction de 52 s sous profil (399 000 appels
+  `link`, une table par paire d'activités et par début), limite CP-SAT nulle.
+- **Réductions** (`solver.py`, `planner.py`, sans règle ni changement de comportement) :
+  débuts impossibles exclus par le domaine de la position locale (plus de table
+  « possible ») ; départ d'un lien direct contraint sur le début de son premier trajet (plus
+  de table de départ) ; un instant de trajet est le début de l'activité plus une table de
+  décalages, qui prend peu de valeurs ; tables égales et positions locales partagées (le lien
+  direct ne dépend que du lieu quitté et des intervalles où l'activité quittée finit) ;
+  caractéristiques des liens calculées une fois par activité ; recherches `latest` et
+  `earliest`, événements et liens directs mémorisés par calcul.
+- **Effet** (profil, `graines` s5) : 109 000 cellules, 8 000 et 4 300 valeurs distinctes pour
+  les débuts et fins de trajets, recherche lancée à 1,8 s, première solution à 2,6 s.
+  `fenetres-larges` s5 : 655 000 cellules, construction de 40 s sous profil.
+- **Passe d'acceptation** (`home` libre, une passe, `--engine new --runs 1`, 112 calculs,
+  `perf-acc.jsonl` hors dépôt ; entre parenthèses, la passe du commit des corrections de 6c) :
+  - 46 instances hors `fenetres-larges`, à 30 s : 45 publiées (46), 1 invalide (0),
+    0 sans solution (0), 44 tout placé (32), p95 30,6 s (31,2) ; à 20 s : 46 publiées (31),
+    0 invalide, 0 sans solution (15), 34 tout placé (27), p95 20,9 s (21,3) ; une résolution
+    par calcul. Le commit 110181f plaçait tout dans 42 et 32 cas.
+  - Invalide : `perturbation` s9 à 30 s, « journey VUB Etterbeek -> Stade Roi Baudouin
+    overlaps study Analyse », sans seconde résolution (budget épuisé). Même défaut que
+    `perturbation` s8 au commit des corrections (« Place Flagey -> Stade »), non corrigé ici :
+    les réductions ne changent pas les solutions admises, seulement le chemin de la recherche.
+  - `fenetres-larges` : 3 plans sur 10 à 30 s (graines k3 et k4), aucun à 20 s ; la seule
+    construction du modèle dépasse 20 s pour 8 activités par semaine (jusqu'à 33 s) ; à 60 s
+    (sonde, graines 2, 5, 9), seule la graine 2 (k5) a un plan, les graines k8 aucun.
+    **Critère non atteint** pour cette famille sans règle nouvelle : la taille vient des
+    débuts candidats (toute l'horizon, 24 h sur 24, grille de 15 min) multipliés par les
+    paires d'activités liables ; la décision (budget, restriction des débuts ou des liens)
+    revient à l'utilisateur.
+
+### Refonte E, étape 6c : chaîne publiée autour d'une séance en attente (01/12/2026)
+
+- **Défaut** (`perturbation` s9 à 30 s, s8 au commit des corrections de 6c, chaque fois avec
+  une proposition `itinerary`) : un trajet publié vers la séance en attente croisait l'étude.
+  Le modèle réservait les trajets d'un seul circuit, celui où l'alternative de la séance est
+  insérée (en ignorant la séance, D2) ; la publication retire l'alternative, proposée, et
+  relie directement ses voisins (`solver.py`, `_add_travel` : l'arc fixe de l'intervalle n'est
+  pas pris quand l'alternative y est insérée ; `planner.py`, `publish` : trajets de la séance
+  exclus des choix du modèle puis recalculés). Ce trajet de contournement n'était dans aucune
+  contrainte. Sonde : cours 8-10 h et 18-20 h, séance prévue au club à 16 h 30 qui n'atteint
+  plus le cours de 18 h, alternative à 11 h 30 ; le trajet campus -> club de 15 h à 16 h 30
+  croisait l'étude de 14 h à 15 h 30. L'ancien moteur publie la séance sans trajet : valide.
+- **Correction** (`solver.py`, `_bypass`) : chaque arc est construit par une fabrique
+  (`makers`) ; avec une séance en attente, un second `add_circuit` sur les mêmes arcs, les
+  alternatives absentes, donne la chaîne publiée. L'arc qui relie les voisins d'une
+  alternative y est pris quand celle-ci est entre eux : ses manières sont construites une
+  seconde fois, présentes seulement alors, et évitent ce que le plan publié garde (étude,
+  activités, engagements, créneaux, la séance) sans l'alternative ni ses trajets. Les arrêts
+  des liens d'une alternative sont séparés de ceux des autres liens (un retour à la base
+  partagé aurait été compté dans les deux chaînes). `PlanResult.passages` suit la chaîne
+  publiée ; `publish` reprend tous ses trajets, y compris ceux de la séance (plus de filtre).
+  Sans séance en attente, le modèle est inchangé (mêmes variables, même ordre).
+- **Test commun** : `test_engine.py::test_the_study_avoids_the_journeys_published_for_a_session_waiting_for_approval`
+  (échoue sans la correction avec le nouveau moteur, passe avec l'ancien).
+- Coût : le second circuit et les arcs de contournement n'existent qu'avec une séance en
+  attente (rare) ; mesuré par la passe d'acceptation ci-dessous.
+
+### Refonte E, étape 6c : décodage des profils, essayé puis retiré (01/12/2026)
+
+- Un décodage paresseux des profils (heures d'abord, trajet complet quand il est choisi) a
+  réduit le temps des tables de 4 à 10 % seulement sur le banc (`graines` s2/s5,
+  `fenetres-larges` s2/s5, médiane de 3 exécutions ; écart entre exécutions jusqu'à 30 %) pour
+  ~130 lignes et une seconde représentation des réponses : retiré à la revue de 6c. Le coût
+  des tables vient du nombre de recherches `latest`/`earliest` (une par début candidat, lieu et
+  intervalle), pas du décodage. Reste du banc : `tables_seconds` (tables, lecture, décodage et
+  recherches compris) et `cpsat_seconds` par calcul.
+- **Passe d'acceptation de référence** (`home` libre, une passe, `--engine new --runs 1`,
+  112 calculs, `s6-acc3.jsonl` hors dépôt ; entre parenthèses, `perf-acc.jsonl`) :
+
+  | Budget | Instances | Publiés | Invalides | Sans solution | Tout placé | Non placées / calcul | p50 / p95 / max |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | 46 habituelles | 46 (45) | 0 (1) | 0 (0) | 43 (44) | 0,15 | 30,5 / 30,9 / 31,3 s |
+  | 20 s | 46 habituelles | 46 (46) | 0 (0) | 0 (0) | 38 (34) | 0,35 | 20,6 / 20,8 / 20,9 s |
+  | 30 s | `fenetres-larges` | 3 (3) | 0 | 7 (7) | 3 | 0 | 31,0 / 31,3 / 31,3 s |
+  | 20 s | `fenetres-larges` | 2 (0) | 0 | 8 (10) | 2 | 0 | 20,9 / 23,1 / 23,2 s |
+
+### Refonte E, étape 6c : corrections de la revue (01/12/2026)
+
+Le comportement de l'ancien moteur fait référence ; tests communs aux deux moteurs
+(`test_engine`) sauf mention.
+
+- **Minuit** : `Tables.latest`/`earliest` lisent les tables des jours de départ de la fenêtre
+  (deux à cheval sur minuit), le meilleur trajet selon le classement de chaque table
+  (`_best`) ; un retour à 00:10 après une soirée n'est plus `impossible`.
+- **Départ anticipé** : vers un lieu prévu, le retour depuis un cours a deux variantes, comme
+  l'aller (`_into`) : à l'heure, ou anticipé dans la tolérance avec `early` payé
+  (`TravelNetwork.arrive` rend une liste de chemins).
+- **Dominance (T4)** : l'échelle des poids de placement se fonde sur leur plus grand commun
+  diviseur (`_place` le tient, 1 250 en pratique) : deux plans qui placent différemment, tolérance
+  comprise, diffèrent d'au moins `scale × pgcd` > somme bornée des préférences et de la
+  stabilité. Tests du solveur (`test_scheduler_travel`).
+- **Créneau prévu** : `_moves` juge aussi le créneau depuis les activités prévues voisines du même
+  intervalle (laisser le modèle juger seul fait échouer deux tests de proposition).
+- **Blocs épinglés** : jugés contre la chaîne à l'heure (`_Circuit.official`) ; la tolérance de
+  cours reste une décision du modèle.
+- **Panne** : un trajet est `unconfirmed` si sa propre table vient d'un profil
+  (`Tables.stored`), pas quand une table voisine manque (test du nouveau moteur).
+- **Invariant T1** : tout trajet routé publié qui sert un événement a la clé d'un trajet réservé
+  par le modèle ; tests des séances en attente (alternative reliée à une activité, deux
+  alternatives consécutives) : nouveau moteur.
+- **Écart ouvert, `travel_clash`** : l'ancien moteur ajoute `travel_clash` « aucun créneau
+  compatible trouvé après les recherches effectuées » à une séance non placée à cause des
+  trajets ; le nouveau ne la distingue pas d'un manque de créneau (`unplaced` seul, ou une
+  proposition). Le rétablir demanderait une analyse de cause nouvelle : question ouverte. Le
+  motif reste lu par la migration 0014 et affiché comme texte d'issue ; le nouveau moteur
+  n'émet `travel_clash` que pour un routage indéterminé.
+
+### Refonte E, étape 6c : simplifications de la revue (01/12/2026)
+
+Mêmes solutions optimales ; sans réseau, seuls les domaines de stabilité se resserrent (écarter
+aussi les débuts impossibles y change le créneau choisi entre ex aequo : un test d'opération
+échoue).
+
+- Solveur : un début où le chemin est impossible prend dans la table de tolérance une valeur
+  qu'elle a déjà (une table constante n'a plus d'`element`) ; avec réseau, les débuts d'une
+  activité qui chevauchent le temps occupé constant sont écartés (`_candidates`) ; distance de
+  stabilité bornée à 25 h (un même jour local) au lieu de 48 h, ce qui réduit `bound` et
+  l'échelle de dominance.
+- Planificateur : l'événement d'une activité placée est construit par `engine.activity_event`
+  (circuit, publication, ancien moteur) ; la publication n'est construite qu'une fois
+  (`_conclude` la fait quand on ne la lui donne pas).
+- `profiles.profile` retiré (les tests lisent par `reader`) ; banc : préréglages `no-presolve`
+  et `full-hint` retirés (`Timed` ne fait que mesurer CP-SAT).
+- Non faits : une liste unique des trajets fixes avec propriétaires (les quatre listes
+  alimentent six contraintes `no_overlap` distinctes ; ordre du modèle à préserver, non
+  vérifié) ; `Passage.spans` dérivé de `blocks` (lu à chaque début dans `_way`, perte non
+  mesurée). Pistes « fenêtres larges » non demandées : tables monotones en booléens,
+  intervalle redondant, symétries.
+
+- **Mesure** (`home`, une passe, `--engine new --runs 1`, `s6-rev.jsonl` hors dépôt ; entre
+  parenthèses `s6-acc3`) :
+
+  | Budget | Instances | Publiés | Invalides | Sans solution | Tout placé | Non placées / calcul | p50 / p95 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | 46 habituelles | 45 (46) | 1 (0) | 0 (0) | 45 (43) | 0 (0,15) | 30,4 / 30,7 s |
+  | 20 s | 46 habituelles | 46 (46) | 0 (0) | 0 (0) | 41 (38) | 0,28 (0,35) | 20,5 / 20,7 s |
+  | 30 s | `fenetres-larges` | 5 (3) | 0 | 5 (7) | 3 | 0,2 | 30,9 / 31,1 s |
+  | 20 s | `fenetres-larges` | 2 (2) | 0 | 8 (8) | 2 | 0 | 20,7 / 21,2 s |
+
+  L'échelle de dominance plus grande (PGCD, ×5,5 sur les sondes) ne dégrade pas CP-SAT. Un
+  calcul invalide : `lieux` s5-k8 à 30 s, « journey Résidence A -> Bois de la Cambre leaves r1
+  but the user is at cinq » (trajet partant de la base alors qu'un lieu prévu couvre ce moment)
+  ; non reproduit en rejouant l'instance (solution différente, valide) ; la réparation n'agit
+  pas sur une violation qui ne nomme aucune activité. Cause : section suivante.
+
+### Refonte E, étape 6c : plan invalide du banc (01/12/2026)
+
+- **Cause** : dans `_Network.arrive`, après un cours suivi d'un changement de base, le trajet
+  vers l'activité depuis la nouvelle base n'était borné que par `stop[1]` (None pour un
+  changement de base) : il pouvait partir avant l'arrivée du retour vers cette base. Les étapes
+  d'un chemin sont constantes ; le solveur interdit leur chevauchement, pas leur ordre.
+  Défaut antérieur à F1 ; l'ancien moteur n'est pas touché. Désormais, le trajet suivant part
+  après `stop[1]` et après l'arrivée du retour (`_after`), dans `arrive` comme dans `leave`.
+  Pour `leave`, aucun cas n'a été construit : le trajet fixe de changement de base, occupé,
+  chevauche l'activité. Test commun aux deux moteurs : `test_the_way_from_a_new_base_leaves_once_there`.
+- **Réparation** : une violation de trajet nomme désormais l'activité qu'il sert
+  (« Origine -> Destination for activity:<id> »). La violation d'une présence porte le libellé
+  « titre début » d'une séance. `_faulty` les reconnaît, donc la seconde résolution s'applique.
+- **Revue** : `_moves` relie toujours un créneau prévu à toute activité prévue du même
+  intervalle ; le restreindre aux seules voisines ajouterait une règle, donc rien n'a changé.
+  `fixed_travel` (capacité avant échéance) relit la chaîne avec
+  tolérance, comme avant F4. Seuls les blocs épinglés se jugent contre la chaîne à l'heure.
+  `Tables.trips` réutilise `_tables`.
+- **Défaut commun aux deux moteurs, non corrigé** : quand une activité suit de près la fin d'un
+  lieu prévu, la chaîne part de la base en vigueur au début de l'activité (`_base(start)`). Son
+  trajet peut alors partir de cette base avant la fin du lieu prévu ; le trajet de retour
+  (`_base_changes`) est omis parce que l'intervalle de la chaîne couvre ce moment. Exemple : un
+  lieu prévu de 18:00 à 20:00, une activité à 20:30 à une heure de la résidence. Le validateur
+  refuse ce plan (« leaves home but the user is at friend »), qui n'est donc pas publié. Un cas
+  voisin : une activité au lieu prévu qui commence à son début exact, alors que le trajet
+  d'arrivée est omis. Sonde : `.analysis/refonte/s6/probes/s6d/boundary.py`. Corriger ce défaut
+  revient à décider d'où part ce trajet (lieu prévu ou résidence) dans `route_outings`, que les
+  deux moteurs partagent. La question reste ouverte.
+
+### Refonte E, étape 6d : bascule de `replan` (01/12/2026)
+
+- `planning.service.replan` appelle `planner.plan`. Pour revenir en arrière, il suffit de
+  rétablir l'appel à `engine.run_planning`. L'ancien moteur reste pour les tests paramétrés
+  jusqu'à 6e. Les tests qui passent par `replan` ne tournent plus qu'avec le nouveau moteur ;
+  la fixture `planner` et les marqueurs `step6` de ces tests sont retirés. Ceux de
+  `test_planner_characterization` restent, car ce fichier appelle encore les deux moteurs.
+- Caractérisation : un plan publié par l'ancien moteur, puis recalculé par le nouveau, ne
+  rouvre aucune notification et garde les identifiants des éléments inchangés
+  (`test_switching_planner_reopens_nothing_and_keeps_identifiers`).
+- Budgets : `SOLVER_SECONDS` (10 s) est remplacé par `WORKER_SOLVER_SECONDS` (30 s, valeur par
+  défaut de `replan` et de `PlanningInput`) et `CONVERSATION_SOLVER_SECONDS` (20 s, `plan_now`
+  et simulation). `solve` n'a plus de budget par défaut. `propose_alternatives` et le budget
+  de 60 s d'un tour sont inchangés.
+- `MAX_BLOCKS_PER_TASK_DAY` est retiré. Il ne bornait que le modèle sans réseau, celui de
+  l'ancien moteur : aucun effet sur le nouveau. `MAX_CORRECTIONS` reste jusqu'à 6e.
+- Textes passagers de `unconfirmed` (iCal, Home Assistant, assistant) : non faits, par décision
+  de l'utilisateur. En cas de panne de MOTIS, l'ancien planning sera conservé jusqu'au retour du
+  routage ; une étape suivante retirera `unconfirmed` et `stale`. L'intégration Home Assistant
+  reste inchangée.
+- Le banc patche désormais `service.plan`. `test_non_splittable_located_task_is_one_session`
+  déclare l'activité juste avant son début réel : le nouveau moteur peut la placer à l'instant
+  du calcul, sur le lieu de base.
+- **Mesure** (`home`, une passe, `--engine new --runs 1`, `s6d.jsonl` hors dépôt ; entre
+  parenthèses `s6-acc3`) :
+
+  | Budget | Calculs | Publiés | Invalides | Sans solution | Tout placé | Min non planifiées (moy.) | p50 / p95 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 30 s | 56 | 51 (49) | 0 (0) | 5 (7) | 48 (46) | 3 (0) | 30,5 / 31,0 s |
+  | 20 s | 56 | 48 (48) | 0 (0) | 8 (8) | 39 (36) | 10 (24) | 20,5 / 21,0 s |
+
+  Les écarts « sans solution » viennent tous de `fenetres-larges`. Un calcul ne fait toujours
+  qu'une résolution. Le plan invalide `lieux` s5-k8 de `s6-rev` ne se reproduit pas.
+- Écart consigné : le conteneur MOTIS local (`tempo-motis-brussels`) ne tourne pas, donc les
+  tests MOTIS réels n'ont pas été lancés. L'étape ne touche pas au routage.
+- Écarts acceptés (décision utilisateur) : `travel_clash` n'est pas rétabli ; la distance de
+  stabilité reste ramenée à 25 h ; les fenêtres larges restent une limite, sans règle
+  nouvelle.
+
+### Récupération = activité ordinaire (01/12/2026)
+
+- Demande de l'utilisateur : une récupération est une activité comme un entraînement, sans
+  traitement particulier ; seul l'ordre des séances du coach (`sequence_group`) reste une
+  contrainte. Retirés des deux moteurs (solveur et validateur communs) :
+  `TrainingPreferences.rest_days`, `FlexibleActivity.rest_days`, `PlanningProblem.sport_days`,
+  `_rest_ok` et les paires d'entraînements du solveur, le contrôle « recovery too short » avec
+  `PlacedSession.training` et le paramètre `timezone` de `validate_schedule`, qui ne servaient
+  qu'à lui. Retirés aussi : les champs `rest_days` de `create_event`, `update_event`, des
+  préférences d'entraînement et du modèle d'une série ; la règle du prompt et la récupération
+  de la liste des valeurs jamais inventées ; la promesse de la notification d'import du coach.
+- Migration `0018` : colonne `activity.rest_days` et sa contrainte supprimées ; clé `rest_days`
+  retirée du réglage `training_preferences`, des préférences temporaires, des modèles de séries
+  et des exceptions d'occurrence (un modèle qui la garderait ferait échouer le déplacement de
+  sa série : « champs inconnus »). Descente : colonne remise à 0 ; ni les valeurs ni les clés ne
+  reviennent (l'ancien code les lit avec une valeur par défaut). Une demande conversationnelle
+  encore en attente dont les arguments contiennent `rest_days` échoue proprement à sa
+  confirmation (« arguments invalides ») ; les demandes expirent en 24 h, aucun nettoyage n'est
+  fait.
+- Vérifié : `test_migration_data.py` (entrée `0018`, déplacement d'une série migrée à la tête,
+  aller-retour ; réglages hors fixture dans
+  `test_0018_drops_rest_days_from_the_training_preferences`) ; l'ordre du coach reste testé
+  (`test_coach_order`, `test_coach_order_survives_absent_middle_session`, import du coach).
+  Pas de banc : le modèle ne fait que perdre des contraintes. Suite complète avec le contrat
+  Home Assistant (`home`) : 1025 réussis, 28 ignorés, 2 échecs attendus (étape 6) ;
+  `lint-imports` : 6 contrats respectés.
+
+### Refonte E, étape 6e : suppression de l'ancien moteur (01/12/2026)
+
+- Un seul planificateur : `planner.plan`. Retirés : `engine.run_planning` (boucle de
+  corrections, retours provisoires, bloc remplaçant, re-routage), `_uncovered_travel`,
+  `_travel_clashes`, `MAX_CORRECTIONS` ; dans `transport/travel.py`, `plan_day_travel`,
+  `_outbound`, `_return_trip`, `_trip`, `_Rules`, `Previous` ; `itinerary.CachedRouting` ;
+  `service._previous_travel` et `PlanningInput.previous_travel` ; `FlexibleActivity.travel_before`
+  et `travel_after`, `PlacedActivity.reserved` (la réserve autour d'une activité ne servait
+  qu'à l'ancien moteur) ; l'option `--engine` du banc de rejeu. `route_outings` ne reçoit plus
+  le routage : les trajets viennent toujours de `planner._Legs` (`engine.Legs`), qui rend un
+  `TravelPlan` (gardé : contrat entre la chaîne et `_Legs`). `travel.class_trip` (classement
+  partagé), `TravelStatus` et ses textes de panne (`stale`, `unconfirmed`) restent : une étape
+  suivante les traite. `engine.py` garde les entrées, le résultat et les règles partagées
+  (chaîne, conclusion, capacités, validation) ; sa fusion avec `planner.py` (plus de
+  2 300 lignes) n'apporterait aucune simplification.
+- Le retour arrière vers l'ancien moteur prévu en 6d (« rétablir l'appel ») n'a plus d'objet.
+- Budget à une seule source : `PlanningInput.solver_seconds` (par défaut
+  `WORKER_SOLVER_SECONDS`) ; `replan` ne le remplace que si l'appelant en donne un.
+- `Tables._tables` lit chaque jour de la fenêtre au lieu de la tronquer à deux : une fenêtre
+  ne dépasse jamais 24 h (trajet maximal, retour avant un arrêt du même jour, six heures sans
+  arrêt), donc deux jours au plus ; aucun effet observable.
+- Tests : le paramétrage par moteur (`planners`, marqueur `step6`) est retiré, chaque
+  assertion du nouveau moteur est gardée. Les tests de `plan_day_travel` (`test_travel`,
+  `test_alerts`, `test_transport_regressions`, `test_motis_live`) passent par `_Legs` sur les
+  tables (`tests.test_travel.day_travel`). Supprimés, leur comportement n'existant plus :
+  itinéraire publié gardé pendant une panne (`stale`), cache `CachedRouting` (la lecture
+  unique des tables est couverte par `test_planner`), retour par une alternative évitant
+  l'étude hors tolérance de cours, et, à la demande de l'utilisateur (étape suivante),
+  les tests d'épinglage et de propositions de déplacement du moteur. Le test de recalcul de 6d
+  compare deux calculs du planificateur. Rétabli après la revue de B et C :
+  `test_a_planned_slot_reached_from_the_planned_activity_before_it_is_kept` (F3), qui passe
+  tel quel sur `planner.plan` et ne teste pas l'épinglage.
+- Mesures `metrics` (`s6e-avant` d9bd54d, `s6e-apres`) : planning/ 4 386 → 4 087 SLOC,
+  scheduler/ 1 889 → 1 872, transport/ 2 860 → 2 598 ; fonctions 790 → 778 ; complexité
+  cognitive totale 4 260 → 4 136 ; contrats d'import 6/6.
+- Écart consigné : le MOTIS local (`tempo-motis-brussels`, port 18080) ne répond pas ;
+  `test_motis_live` n'a pas été lancé.
+- Défaut aux bornes d'un lieu prévu (étape 6c), décision « une seule présence » : l'origine
+  d'un début de chaîne est la base juste avant son premier événement (`engine._origin`, dans
+  `route_outings` et dans le réseau du modèle). Une activité au lieu prévu qui commence à son
+  début exact a désormais son trajet depuis la résidence
+  (`test_an_activity_at_the_start_of_a_planned_location_is_reached_from_before`). Deux effets
+  de la même règle, voulus (revue de B et C) : un engagement fixe au début exact d'un lieu
+  prévu reçoit son trajet depuis la résidence (dîner chez l'ami à 20:00, lieu prévu à partir de
+  20:00 : trajet résidence -> ami,
+  `test_a_commitment_at_the_start_of_a_planned_location_is_reached_from_the_residence`) ; un
+  changement de résidence fixé à l'heure exacte d'un cours part de l'ancienne résidence, où
+  l'utilisateur se trouve juste avant
+  (`test_a_residence_change_at_the_start_of_a_class_leaves_from_the_former_residence`). Le
+  défaut voisin (une activité qui suit de près la fin d'un lieu prévu partait de la résidence
+  après le retour, ou restait non placée) est corrigé à l'étape suivante (C2).
+
+### Refonte E, étape C2 : trajet direct après la fin d'un lieu prévu (01/12/2026)
+
+- Défaut laissé ouvert en 6e (sonde `s6d/boundary.py`) : une activité qui suivait de près la
+  fin d'un lieu prévu partait de la résidence après le retour du lieu prévu, ou restait non
+  placée quand ce détour ne tenait pas, le modèle comptant ce retour comme du temps occupé.
+- Règle (décision « trajets automatiques et directs ») : l'utilisateur qui se trouve au lieu
+  prévu à sa fin y reste jusque-là, et la chaîne repart de là. Si l'événement suivant est le
+  même jour, sans autre changement de base entre-temps (`engine._left`), son trajet part du
+  lieu prévu après sa fin et remplace le retour ; sinon le retour se fait à la fin, comme
+  avant. La règle vaut pour les engagements fixes comme pour les activités (une seule chaîne).
+- Chaîne (`route_outings`) : un début de chaîne précédé d'une telle fin commence par elle (un
+  événement d'une minute au lieu prévu, sans trajet vers lui). Ces fins sont relevées dans
+  `Outings.starts`, avec celles dont `_base_changes` fait le retour. Le premier départ du plan
+  (`first_origin`) se décide au début de la chaîne et non plus dans `route`.
+- Modèle : chaque fin relevée par la chaîne fixe devient un nœud fixe du circuit (`_Node.stay`).
+  Aucun trajet n'y mène : la chaîne s'arrête avant, `leave` comme en fin d'horizon. Quand rien
+  n'est inséré, son intervalle porte le retour, qui n'est plus du temps occupé
+  (`_Circuit.busy`). Une activité insérée après lui part du lieu prévu après sa fin le même
+  jour, sinon après ce retour (`engine.resuming`, dans `_Network.arrive`). La publication
+  s'arrête aux mêmes nœuds (`route_outings(starts=...)`) et réutilise les trajets du modèle.
+- Effets observables :
+  - un engagement fixe le jour où finit le lieu prévu est rejoint depuis ce lieu ;
+    `test_a_planned_location_is_reached_before_it_starts_and_left_when_it_ends`
+    (caractérisation, lieu prévu au club jusqu'à 07:00, cours à 10:00) attend désormais
+    club -> campus à 09:20 au lieu de club -> résidence à 07:00 puis résidence -> campus ;
+  - effet de bord : une activité placée pendant le lieu prévu, suivie d'une activité après sa
+    fin le même jour, revient au lieu prévu puis en repart au lieu d'aller directement de
+    l'une à l'autre (le nœud de fin sépare les deux intervalles du circuit) ;
+  - une activité ne peut toujours pas chevaucher la fin d'un lieu prévu où l'utilisateur se
+    trouve (avant : le retour, temps occupé ; maintenant : le nœud).
+- Vérifié : `test_an_activity_after_a_planned_location_leaves_from_there_after_its_end`
+  (sonde : lieu prévu 18:00-20:00, activité au club entre 20:00 et 22:00, 30 min depuis le lieu
+  prévu, 60 depuis la résidence ; écrit avant le changement, échouait : activité non placée)
+  donne l'activité à 20:45 et le trajet ami -> club parti à 20:05, sans retour.
+  `test_an_activity_the_morning_after_a_planned_location_follows_its_return` couvre le
+  lendemain (retour à 22:00, puis départ de la résidence) : le premier banc l'a révélé, une
+  activité du lendemain matin n'était plus placée (`_out_of` sautait la seule variante du
+  nœud, son événement suivi étant l'officiel lui-même).
+- Banc (un passage, `s6c2b`, comparé à `s6e`) : à 30 s, 51 calculs publiés sur 56, aucun
+  invalide, 5 sans solution (`fenetres-larges`), 49 tout placé, comme avant ; à 20 s, 48
+  publiés, aucun invalide, 8 sans solution, 44 tout placé (42 avant). Écart consigné :
+  `lieux` s5-k8 pose désormais une question « base ou obligation » sur le lieu prévu du jeudi
+  soir (une séance au début de ce lieu prévu, ailleurs). Le modèle permettait déjà ce placement,
+  et la question n'entre pas dans son coût ; C2 change la solution trouvée dans le temps
+  imparti (quatre rejeux : coût parfois meilleur, parfois moins bon). Le premier passage (`s6c2`, avant le correctif ci-dessus) avait un calcul
+  `INFEASIBLE` (`perturbation` s9-k8, 20 s), sur une instance sans lieu prévu où C2 ne change
+  rien. Il n'a pas été reproduit en quatre passages : défaut latent du modèle, à part.
+- Mesures `metrics` (`c2-avant` 8cef8da, `c2-apres`) : SLOC 19 057 → 19 122, fonctions
+  779 → 783 ; complexité cognitive totale 4 136 → 4 168 (`route_outings` 58 → 71,
+  `_gap_ways` 27 → 31, `_base_changes` 16 → 19) ; contrats d'import 6/6.
+
+### Refonte E, étape C2 : corrections de la revue (02/12/2026)
+
+- Défauts relevés par la revue (sondes, routage simulé) :
+  - P8, P7 (régression de C2) : un cours jusqu'à la fin du lieu prévu, ou au-delà avec la
+    tolérance, ramène à la résidence, mais le dîner du soir partait du lieu prévu : plan
+    invalide avec seulement des engagements fixes. `_left` ne vérifiait pas où était
+    l'utilisateur, comparait la fin suivie au lieu de la fin officielle et admettait l'égalité ;
+  - P9 (régression) : un lieu prévu au retour impossible devenait un nœud du circuit, et plus
+    aucune activité n'était insérée après lui jusqu'à l'engagement suivant (plusieurs jours) ;
+  - P5, P6 (antérieur à C2) : un retour vers le lieu prévu qui l'atteignait à sa fin ou après
+    rendait le plan invalide. Le changement de base était sauté et l'utilisateur supposé au
+    lieu prévu.
+- Règle (décision du 02/12) : la fin d'un lieu prévu n'est un point de départ que si
+  l'utilisateur y est à cette fin (`engine._at_end`). La partie de chaîne précédente s'y
+  termine strictement avant (dernier événement sur place à sa fin officielle, ou retour
+  réalisable qui y arrive), ou s'est terminée avant son début. Rester au lieu prévu après sa
+  fin jusqu'au départ vers l'événement suivant du même jour, même plusieurs heures, est voulu :
+  c'est la règle « aucun retour implicite » de toute la chaîne. Sinon, la chaîne continue
+  depuis le dernier événement, jamais en repassant par le lieu prévu après sa fin.
+- Chaîne (`route_outings`) : chaque partie garde son dernier événement et son retour.
+  `_at_end` en déduit où est l'utilisateur et depuis quand, seul calcul aussi pour une
+  activité insérée (`_Network.leave`), puis décide du nœud de départ. Un retour vers la base
+  de fin d'un événement qui arriverait une fois cette base changée va vers la base en vigueur
+  à l'arrivée (`engine._late`) ; une base inconnue à l'arrivée garde le retour, comme avant.
+  La règle vaut dans la chaîne comme dans le modèle (`_Network._back`). Elle a été fixée par
+  la seconde revue ci-dessous : cette première correction ne faisait aucun retour et faisait
+  partir le retour du lieu prévu de la base déclarée, comme tout changement de base hors
+  chaîne. `_base_changes` ne relève
+  une fin que si l'utilisateur y est (partie précédente : la dernière finie avant elle) et que
+  son retour est réalisable (P9 : sinon, comportement d'avant C2, retour hors chaîne).
+- Modèle : la chaîne à l'heure (fin officielle) décide des nœuds de fin ; depuis l'étape R3 de
+  la refonte U, c'est la seule chaîne (la tolérance n'entre plus dans le modèle). Une activité
+  insérée juste avant un tel nœud doit y
+  laisser l'utilisateur avant cette fin, sinon elle n'est pas insérée là. Le nœud reste ainsi
+  vrai pour l'activité du soir qui en part.
+- Simplifications : `_left` et `resuming` sont remplacés par une seule question, « de quel
+  lieu prévu part cette partie de chaîne ? » (`engine._leaves_from`, avec `_at_end`), posée par
+  la chaîne et par le modèle (`_Network.arrive`). `planner._return` est retiré : le retour d'un
+  lieu prévu est reconnu par son ancre `stay-out:{ref}`.
+- Effets observables (sondes de la revue) :
+  - P7, P8 et P9 rendent le plan d'avant C2 ;
+  - P6 (réunion au campus finie à 17:30 ou 17:45, lieu prévu chez l'ami jusqu'à 18:00) : pas
+    de retour chez l'ami ; retour du campus à la maison (règle de la seconde revue ; cette
+    première correction faisait partir le retour du lieu prévu de la base déclarée à 18:00) ;
+  - P5 (activité au club de 16:45 à 17:45, fenêtre exacte) : non placée. Son retour vers le
+    lieu prévu arriverait après sa fin et devrait aller à la maison ; mais sans activité
+    insérée, la fin du lieu prévu est un nœud fixe dont le retour reste du temps occupé pour
+    le modèle, qui ne peut donc pas réorienter le retour de l'activité insérée (défaut ouvert,
+    étape G avec P1) ;
+  - P5 et P6 avec un retour à temps (fin à 17:15 ou 17:00) sont inchangés ;
+  - hors périmètre, P1b (P1 serré) n'est plus invalide : ses deux activités ne sont pas
+    placées, l'enchaînement direct club-club relevant du défaut P1.
+- Balayage de 576 cas autour de la fin d'un lieu prévu (fins à 17:30, 18:00 et le lendemain
+  07:00, engagement ou cours finissant avant ou à cette fin, dîner le soir, activités avant et
+  après, tolérance 0 ou 15 min, deux routages simulés) : 52 plans invalides à cf4dc01, aucun
+  après. Les mêmes 128 plans sont complets. Douze plans valides à cf4dc01 perdent une activité
+  finissant avant la fin du lieu prévu (17:30) : ils y revenaient après sa fin (arrivée à
+  17:45) puis en repartaient, ce que la règle exclut et que le validateur ne voyait pas. Les
+  placer demanderait de réorienter le retour de l'activité, ce que le modèle ne peut pas faire
+  tant que le retour du lieu prévu reste du temps occupé (cause de P5 ; défaut ouvert, étape G
+  avec P1, qui irait directement au club).
+- Tests (écrits avant, échouaient) :
+  - `test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there` (P8, P7) ;
+  - `test_no_way_back_to_a_planned_location_that_has_ended_on_arrival` (P6, P5) ;
+  - `test_a_planned_location_without_a_way_back_does_not_block_the_next_days` (P9).
+
+  La sonde `s6d/boundary.py` (sans l'ancien moteur) et les tests de C2 donnent le même
+  résultat qu'avant.
+- Banc (un passage, `c2fix`, comparé à `s6c2b` et `s6e`) :
+  - à 30 s : 50 calculs publiés sur 56, aucun invalide, 6 sans solution, 48 tout placé. Seul
+    écart : `fenetres-larges` s1-k4, sans réponse dans le budget (5 sans solution, 49 tout
+    placé avant). Cette famille n'a aucun lieu prévu et son modèle est inchangé ;
+  - à 20 s : 48 publiés, aucun invalide, 8 sans solution, 47 tout placé (44 pour `s6c2b`, 42
+    pour `s6e`) ;
+  - `lieux` s5-k8 pose toujours sa question « base ou obligation ».
+
+  Le passage a porté sur le premier état du correctif, sans repassage. Les retouches suivantes
+  laissent identiques les sondes et les 576 cas du balayage : fusion dans `_leaves_from`,
+  calcul unique dans `_at_end`, base inconnue à l'arrivée qui garde le retour.
+- Mesures `metrics` (`c2fix-avant` à cf4dc01, `c2fix-apres` sur ce commit, arbres propres ; la
+  mesure `c2-apres` de C2 portait sur un arbre modifié) :
+  - SLOC 19 122 → 19 150 ;
+  - fonctions 783 → 783 : `_left`, `resuming` et `_return` retirés, `_at_end`, `_leaves_from`
+    et `_late` ajoutés ;
+  - complexité cognitive totale 4 168 → 4 188 (`route_outings` 71 → 77, `_Network.leave`
+    16 → 21, `_at_end` 9, `_leaves_from` 3 contre 5 pour `_left`) ;
+  - complexité cyclomatique de `_base_changes` 18 → 22, une fonction de plus au-dessus de 20 ;
+  - contrats d'import 6/6.
+- Seconde revue (03/12/2026) : la revue de cette correction est refusée. Décision : option A.
+  - Défauts relevés :
+    - plantage `IndexError` de `route_outings` (`plan.blocks[-1]`) sur une partie de chaîne
+      sans trajet dont le retour, impossible sans délai, n'est pas gardé. Exemple : réunion
+      en cours, lieu prévu à la résidence dès sa fin, dîner le soir ;
+    - avec une tolérance de cours plus longue que le trajet, un retour à temps depuis la fin
+      suivie était publié au départ de la fin officielle et arrivait après la fin du lieu
+      prévu : plan invalide ;
+    - le retour non fait laissait partir le retour du lieu prévu de chez l'ami alors que
+      l'utilisateur était au campus. L'activité du soir n'était pas placée.
+  - Règle : le retour qui arriverait après le changement de base va vers la base en vigueur
+    à l'arrivée (§7), dans la chaîne comme dans le modèle. L'arrivée est jugée comme un
+    départ à la fin officielle, soit `max(fin, fin officielle + durée)`. La partie de chaîne
+    couvre cette arrivée : `_base_changes` ne crée plus de retour du lieu prévu, même quand
+    la base en vigueur est atteinte avant sa fin. Ce dernier cas (maison à 10 min du campus,
+    ami à 30) manquait à la proposition du relecteur, qui gardait un trajet « Ami → Maison ».
+  - Code :
+    - `engine._late` rend l'arrivée jugée ;
+    - `route_outings` refait la partie vers la base de cette arrivée et trouve le retour par
+      `returning`, sans index ;
+    - `_Network._back` refait le retour vers cette base, ou n'en fait aucun si c'est le lieu
+      de l'événement.
+  - Tests (chacun échouait avant) :
+    - P6 (`test_no_way_back_to_a_planned_location_that_has_ended_on_arrival`) : trajet campus
+      → maison, plus la variante maison à 10 min ;
+    - `test_the_way_back_after_a_class_is_judged_from_its_official_end` ;
+    - `test_an_activity_after_the_end_of_a_planned_location_is_reached_from_the_class` ;
+    - `test_an_impossible_way_back_from_a_commitment_under_way_is_reported` (plantage).
+  - Balayages. « Lieu absent » : trajet qui part, le même jour, d'un lieu où l'utilisateur
+    n'est pas :
+    - 756 cas du relecteur : à cf4dc01, 82 plans invalides, 30 avec un lieu absent et 353
+      activités ; avant ce correctif, 4, 36 et 348 ; après, 0, 0 et 364, sans activité perdue ;
+    - 378 cas, maison à 10 min du campus : à cf4dc01, 46 plans invalides et 17 avec un lieu
+      absent ; avant ce correctif, 0 et 29 ; après, 0 et 0, sans activité perdue ;
+    - 576 cas de l'auteur : 52 plans invalides à cf4dc01, aucun après. Les activités placées
+      restent les mêmes qu'avant ce correctif ; les douze pertes valides de la première
+      correction, relevées plus haut, sont inchangées.
+  - Effet sur la tolérance : avec une tolérance de 15 à 20 min et un lieu prévu finissant juste
+    après le cours (chez l'ami jusqu'à 18:10, cours jusqu'à 18:00, 20 min de trajet), le plan
+    va désormais du campus à la maison à la fin du cours, au lieu de quitter le cours tôt pour
+    repasser chez l'ami (sonde `stayend.py` de R3 : à cc8a123, campus → ami à 17:45 ou 17:40
+    puis ami → maison à 18:10 ; à fe16ce6 et après R3, campus → maison à 18:00).
+  - Reste ouvert : le cas du plantage reste invalide, comme à cf4dc01 (le test vérifie
+    désormais ce statut). Le retour impossible sans délai n'est pas gardé dans le plan, et le
+    trajet du dîner part de la maison alors que l'utilisateur est au campus.
+- Reste ouvert (étape G), une ligne chacun :
+  - P1 : une activité pendant le lieu prévu, suivie d'une autre après sa fin le même jour,
+    repasse par le lieu prévu au lieu d'aller directement de l'une à l'autre ;
+  - `lieux` s5-k8 : question « base ou obligation » sur le lieu prévu du jeudi soir ;
+  - `perturbation` s9-k8 : un calcul `INFEASIBLE` isolé (20 s), non reproduit.
+
+### Refonte E, étape D : verrou unique, plus d'épinglage (02/12/2026)
+
+- Demande de l'utilisateur (01/12) : plus aucun épinglage automatique ; un seul mécanisme,
+  le verrou posé ou retiré explicitement (`set_lock`, en conversation). Immobiles : événements
+  fixes (iCal, compétitions, rendez-vous fixes), éléments commencés ou passés, éléments
+  verrouillés. Tout le reste, y compris les séances et activités prévues aujourd'hui, est
+  replacé librement par le modèle ; la stabilité reste un simple coût, le jour même compris.
+- Supprimé : l'épinglage du jour (`Commitment.pinned`, `PlanningInput.pinned_blocks`,
+  `engine._settle`, `_displaced`, `_pinned_blocks`, `PlanningOutcome.kept_blocks`), `allow_today`
+  (`plan_now`, `replan`, `build_input`, consigne de Lia) ; les propositions automatiques de
+  déplacement (`PendingMove`, `planner._moves`, `_waiting`, séance en attente D2 avec son nœud
+  fixe et le second circuit `solver._Builder._bypass`, créneaux réservés
+  `PlanningInput.reserved`, `service._publish_moves`, `_expire_moves`, `MOVE_KINDS`, refus « pas
+  de nouveau placement ce jour-là », `move_activity` / `move_block` dans `proposals`,
+  `pending_move` du calendrier) ; les propositions de déverrouillage (`unlock_block`,
+  `unlock_activity`, `ConflictKind`, `Commitment.movable` / `underway`) ; le statut
+  `pending_approval` et la liste `pending_approval` du résumé, de `get_summary` et de `plan_now`.
+  Une activité que le validateur refuse encore après la seconde résolution sort du plan (non
+  placée), sans proposition.
+- Conflits : tout chevauchement entre éléments immobiles (fixes, verrouillés, commencés, séances
+  verrouillées) devient une notification `fixed_conflict` (`race_conflict` avec une
+  compétition), comme deux engagements fixes avant ; rien ne bouge, l'utilisateur déverrouille
+  par `set_lock`. Une notification de conflit se ferme d'elle-même quand le calcul publié ne
+  le relève plus (déverrouillage, cours déplacé : `resolve_absent`, comme les questions et les
+  points du plan ; décision prise lors de la revue de D). Conflits sans type et clé en UTC
+  (indépendante du fuseau de la session) : après la mise à jour, chaque conflit encore ouvert
+  est notifié une fois de plus et apparaît une fois dans `new_conflicts`. Gardés hors
+  épinglage : `coach_plan_change`, l'import d'e-mail interprété, les alternatives d'échéance.
+  Un refus ne concerne que sa proposition.
+- Migration 0019 : les propositions `move_*` / `unlock_*` encore en attente deviennent
+  obsolètes (historique des décidées gardé) ; `allow_today` quitte les options de recalcul des
+  demandes conversationnelles en attente. Aucune colonne propre à l'épinglage n'existait. La
+  descente ne rend rien (`test_migration_data.py`).
+- Home Assistant 0.7.2 : la ligne « Déplacement proposé » du calendrier est retirée. Le statut
+  `pending_approval` reste connu du capteur d'état (une version active calculée avant la mise à
+  jour le porte jusqu'au calcul suivant).
+- Vérifié : `test_today_items_move_freely_unless_locked_or_started` (une activité du jour
+  replacée sans accord, une verrouillée et une commencée gardées, deux conflits notifiés,
+  aucune proposition) ; `test_a_session_displaced_today_is_placed_again_without_a_proposal` ;
+  verrou gardé jusqu'au déverrouillage
+  (`test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it`).
+  `scripts/live_scenario.py` (étape 4 : conflit d'un bloc verrouillé notifié, puis levé par
+  déverrouillage) n'a pas été rejoué (pile Docker).
+- Coût observé : les séances du jour étant libres, le modèle a plus de décisions. Dans
+  `test_soak.py`, la meilleure solution est trouvée en 2 s environ, mais la preuve
+  d'optimalité prend jusqu'à 11 s (référence : 3 s au plus). Quand le serveur est saturé par
+  un autre calcul, un cycle du worker atteint 19 à 30 s (15,4 s seul). La borne du test
+  (15 s, sous le budget de 30 s décidé pour le worker) suit désormais ce budget
+  (`2 × WORKER_SOLVER_SECONDS`, une seconde résolution pouvant utiliser le reste). Performance
+  de la preuve d'optimalité : à revoir avec l'étape G.
+- Bilan : application −749 lignes nettes (+204/−953, migration comprise), tests −217,
+  documentation +47. Mesures `metrics` (`D-avant` cf4dc01, `D-apres`) : SLOC 19 122 → 18 463,
+  fonctions 783 → 769, CC max 87 → 61 (`build_input`), fonctions CC > 10 : 122 → 118,
+  complexité cognitive totale 4 168 → 3 970 ; contrats d'import 6/6. Suite complète (home,
+  contrat HA) : 947 réussis, 28 ignorés, `test_soak.py` en échec sous charge avant
+  l'alignement de sa borne sur le budget (ci-dessus) ; intégration HA : 71 réussis.
+- Banc (un passage, `s6D`, comparé à `s6c2b`) : à 30 s, 50 calculs publiés sur 56 (51 avant),
+  aucun invalide, 6 sans solution (5 : `fenetres-larges` s2-k5 en plus), 49 tout placé comme
+  avant ; à 20 s, 48 publiés, aucun invalide, 8 sans solution, 43 tout placé (44). Écarts par
+  instance à 20 s, dans les deux sens : `perturbation` s3-k6, s9-k8 et `lieux` s5-k8 meilleurs ;
+  `epingles` s5-k8 (60 min non planifiées) et `panne` s5-k8 (3 activités non placées, 390 min)
+  moins bons. `epingles` s0-k3 place désormais les deux éléments déplacés au lieu de les
+  proposer, en 17,8 s au lieu de 3,8 s (modèle plus libre). Un seul passage : la part du bruit
+  d'un rejeu à l'autre n'est pas mesurée.
 
 ### Refonte E, étape 7a : colonnes des demandes (30/11/2026)
 
@@ -2378,6 +3490,2479 @@ autorisation de déploiement Swarm.
   préférences temporaires et le retrait de la borne de la fenêtre flexible, Ruff, mypy et
   tests ciblés (bornes, opérations, catalogue, décisions, worker : 154 réussis, 1 ignoré).
 
+### Décisions 12-13 : authentification et PostgreSQL (01/12/2026)
+
+- Décision 12 : un jeton d'API aléatoire et un jeton distinct pour `/calendar/<jeton>.ics`
+  (mauvais jeton : 404), comparés par `hmac.compare_digest` dans `api/app.py` et
+  `api/calendar_feed.py`. Supprimés : la rotation (`api_token_previous`, secret
+  `tempo_api_token_previous`), les contrôles de composition (32 caractères au moins, 16
+  distincts, pas d'espace), les limiteurs d'échecs (`api/auth.py`,
+  `AUTH_*`, réponses 429) et `proxy_headers=False`, qui ne servait qu'à l'adresse cliente des
+  limiteurs. Les essais sont arrêtés par le réseau (port non exposé, tunnel limité à
+  `/calendar/`) et les jetons viennent de `secrets.token_urlsafe(32)` ; un jeton faible saisi à
+  la main n'est plus refusé au démarrage. Une seule vérification reste (demande de
+  l'utilisateur) : jeton du calendrier différent du jeton d'API, car le lien du calendrier est
+  partagé et ne doit jamais ouvrir l'API (`Settings`, refus au démarrage). Intégration Home Assistant 0.7.2 : erreur « trop de
+  tentatives » retirée (un 429 deviendrait une erreur inattendue).
+- Décision 13 : image officielle `postgres:16.16-alpine3.24` (l'empreinte qui servait de base à
+  `tempo-postgres`) pour la base et la sauvegarde, un seul rôle, `tempo_owner`, propriétaire du
+  schéma. Supprimés : `deploy/postgres.Dockerfile`, `deploy/db/init-roles.sh`,
+  `python -m tempo.db grant-runtime`, le rôle `tempo_app` et ses deux secrets, l'audit en ajout
+  seul par privilèges (aucune purge automatique de `audit_entry`, comme avant), l'image
+  `tempo-postgres` de la CI. La boucle de `deploy/backup/backup.sh` est écrite dans la commande
+  du service `backup` : l'image officielle ne contient pas le script et la pile n'en monte
+  aucun (éditeur web de Portainer) ; même contrôle de l'archive, mêmes 14 jours, purge après
+  une sauvegarde réussie seulement. `restore_drill.sh` reste dans le dépôt et passe par l'entrée
+  standard de `docker exec`. `tempo.logs` garde `basicConfig` et le niveau d'avertissement de
+  `httpx2` (URL iCal secrète) ; le second réglage du niveau racine, redondant, est retiré.
+- Variante Alpine plutôt que `postgres:16` (Debian) : le répertoire de données de production a
+  été initialisé avec la bibliothèque C musl ; la glibc de la variante Debian trierait le texte
+  autrement et rendrait ses index incohérents.
+- Production : rien n'est déployé. Passage décrit au README (Déploiement Swarm, point 11) :
+  mise à jour de la pile seule, aucune migration, aucune donnée touchée.
+- Vérifié (`ssh home`, contrat Home Assistant avec l'intégration 0.7.2) : décision 12 seule,
+  895 réussis, 28 ignorés, 5 échecs attendus (étape 6) ; avec la décision 13, 893 réussis (les
+  deux tests du rôle applicatif retirés), mêmes ignorés et échecs attendus ; Ruff, mypy strict
+  et contrats d'import propres ; intégration : 70 réussis, Ruff et mypy strict propres. Pile
+  rendue par `docker stack config`. La commande de sauvegarde rendue a tourné dans
+  `postgres:16.16-alpine3.24` (empreinte épinglée) contre une base jetable : archive écrite et relue,
+  dump de plus de 14 jours supprimé ; base absente : « BACKUP FAILED », archive précédente
+  gardée ; `restore_drill.sh` par `docker exec -i ... sh -s` : 6 tables identiques. Non
+  vérifié : le passage sur la production (non déployé).
+
+### Refonte E, entrées et limites (01/12/2026)
+
+- Décision 10 (limites conversationnelles) : `MAX_ITEMS` (20 éléments par e-mail importé),
+  les plafonds de listes (50 alias, 5 rappels de départ, 200 fenêtres hebdomadaires,
+  100 fenêtres de catégorie), le maximum de 100 de `list_notifications` et `get_history`,
+  la période de 62 jours de `get_schedule` (l'intégration Home Assistant ne découpe plus sa
+  lecture du calendrier en tranches de 62 jours : `MAX_SCHEDULE_RANGE` et
+  `async_fetch_schedule` retirés, branche `refonte-entrees` de `tempo-homeassistant`), les longueurs
+  arbitraires de texte (message de 4 000 caractères, historique coupé à 8 000, question d'un
+  brouillon 500, recherche de titre et d'adresse 200, extrémités d'un trajet 100, clé
+  d'idempotence de l'API 150) sont supprimés. La note d'un travail déclaré (500) et la raison
+  d'une exception (300) suivent `MAX_NOTES_CHARS` ; la clé d'idempotence de `log_work` et
+  l'utilisateur et le fil de la conversation dérivent de leurs colonnes.
+- Décision 9 (en partie) : une nouvelle demande ne rend plus obsolètes les demandes en
+  attente du fil (message « La demande précédente en attente est abandonnée. » supprimé) ;
+  seule la révision d'un aperçu remplace l'aperçu révisé. Lia reçoit chaque demande avec son
+  identifiant et désigne celle que l'utilisateur accepte ou refuse.
+
+- Décision 11 (limites de saisie) : `MAX_SERIES_OCCURRENCES` (400 occurrences par
+  expansion, troncature silencieuse) est supprimée, la fenêtre suffit ; les préférences
+  temporaires n'ont plus de durée maximale (90 jours) ; un lieu prévu, un accès temporaire,
+  un événement d'une journée entière et la durée d'un événement ne sont plus bornés par
+  `CALENDAR_FUTURE`, ni une plage d'exceptions de disponibilité par 31 jours ; les 24 h de
+  `confirm_activity`, `report_activity` et `log_work` (et la correction de −100 000 min) sont
+  retirées : la fenêtre de l'activité, la séance et le journal (jamais sous zéro) bornent déjà
+  ces valeurs. L'heuristique de 6 h du plan du coach est retirée : toute durée explicite
+  compte, une heure de la journée écrite seule dans le thème (« 18h ») serait donc lue comme
+  une durée, et deux candidates rendent la durée ambiguë (à confirmer).
+
+- Décision 14 (données entrantes) : iCal, une seule règle (flux vide alors que des cours sont
+  actifs ⇒ `suspect`, rien retiré) ; `ICS_SUSPECT_MIN_REMOVALS` et `ICS_SUSPECT_REMOVAL_RATIO`
+  supprimées ; les vraies annulations s'appliquent même en fin de semestre (revue I1).
+  Coach : une durée en heures porte l'apostrophe du coach (`1h15'`) ; « Footing 18h » est une
+  heure, pas une durée (durée à confirmer). Valeur hors limites (entier ou date) ⇒ erreur
+  « valeur hors limites » de l'opération au lieu d'une erreur 500. GPS : une position datée de
+  plus de 10 min dans le passé OU le futur n'est pas fraîche ; la tolérance « maintenant » passe
+  de 15 à 10 min (fusion des deux constantes).
+  E-mails du coach : expéditeur exact et verdict du serveur de réception, toujours exigé
+  (option cachée `training_require_authentication` supprimée) ; retirés car redondants : le
+  plafond de 200 messages (la recherche porte sur 14 jours d'un seul expéditeur), celui de
+  3 pièces jointes et leur filtre de taille (l'analyseur du `.docx` contrôle et signale),
+  la double coupe du corps (le message fait au plus 1 Mo) et les coupes de l'identifiant, de
+  l'objet et du nom de fichier (la base coupe à la longueur de ses colonnes). GPS : fraîcheur
+  (10 min) et précision (200 m) seulement ; `LOCATION_NOW_TOLERANCE` (15 min) fusionnée dans
+  `MAX_POSITION_AGE` ; retirés : le refus d'une position datée du futur, la revérification
+  du fuseau et de la précision négative (déjà refusés à l'entrée), le motif `device_tracker.`
+  de l'entité poussée (seul le traceur configuré est lu) et la précision maximale de 100 km.
+
+- Historique (décision de l'utilisateur) : la liste « à confirmer » du résumé ne garde que
+  les séances dont la fenêtre a fini il y a moins de 7 jours (`TO_CONFIRM_PAST`, ou à
+  venir) ; `list_activities` sans date commence maintenant, sans plafond de 100 lignes (la
+  coupe des résultats d'outils couvre la conversation) ; les activités restent en base et se
+  consultent avec une date de début. `planning/views.py` est touché pour ce seul filtre.
+
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant avec la branche
+  `refonte-entrees` de l'intégration) : Ruff, mypy strict, `lint-imports` (6 contrats) ;
+  suite complète 912 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage), 5 échecs
+  attendus (étape 6) ; intégration : Ruff, mypy strict, 71 tests. Nouveaux tests : demandes
+  cumulées et décidées une à une, listes et périodes sans plafond, durées et minutes au-delà
+  de 24 h, série de plus de 400 occurrences, durée du coach au-delà de 6 h, règle unique
+  des suppressions iCal, fraîcheur unique du GPS, historique et liste « à confirmer ». Non
+  vérifié : `test_imap_live.py` (GreenMail absent ; adapté à l'authentification obligatoire)
+  et le vrai Gemini sur plusieurs demandes en attente.
+
+### Refonte U, étape R1 : règles de séance générales (03/12/2026)
+
+- Décision de l'utilisateur (03/12, cible de la refonte U) : les quatre règles d'étude restent,
+  « de manière simple et générale », écrites une fois par demande découpée (une tâche), jamais
+  par une matière devinée dans les titres. Durée préférée = durée maximale (le réglage
+  `preferred_block_minutes` disparaît ; une séance plus courte coûte `SHORT_BLOCK_COST`) ;
+  pause après chaque séance (inchangée) ; pas deux séances de la même tâche à moins de
+  `min_gap_same_subject_minutes` (clé gardée, sens « même tâche » ; deux tâches de même titre
+  s'enchaînent sans coût) ; jamais plus de travail que le reste arrondi à la grille de 15 min
+  (`Preferences.to_plan`, solveur et validateur). Un reste plus court qu'une séance minimale
+  n'est pas placé et ne donne aucune alerte : ni minutes non planifiées, ni échéance non
+  couverte (`study_effort`), ni alerte de rythme (`_study_demands` l'écarte des échéances
+  lointaines).
+- Supprimé : `normalise` et `same_subject` (devinette de matière), `_add_class_zones` (pas
+  d'étude d'une matière juste après son cours), le dépassement jusqu'à une séance minimale et
+  `OVERSHOOT_PER_MINUTE`, `Preferences.preferred_block_minutes`. Gardés : `ClassSlot` et
+  `PlanningProblem.classes` (préférences d'entraînement, retirées à l'étape R5) et l'arrêt sur
+  borne prouvée (`objective_lower_bound` : une séance courte par demande dont le volume n'est
+  pas un multiple de la durée maximale).
+- Comportement préservé : une échéance lointaine planifie au moins une séance minimale dans
+  l'horizon (plancher de la part porté de 15 min à `min_block_minutes`) ; avant, une part de
+  15 min devenait une séance de 30 min par le dépassement retiré.
+- Décision de l'utilisateur (revue de R1, 03/12), distincte : silence sur tout manque plus
+  court qu'une séance, y compris un manque de capacité avant une échéance (« on s'en fout de
+  ces cas, ne la place pas ») : ni placé, ni signalé.
+- Retouche de la revue (M1) : la part d'une échéance lointaine prend tout le reste quand
+  celui-ci serait plus court qu'une séance (une tâche lointaine de 40 min est planifiée en
+  entier, et non 30 min plus 10 min jamais placées) : le planificateur ne crée pas lui-même un
+  reliquat perdu (`test_planning_service.py`).
+- Migration 0020 : `preferred_block_minutes` quitte `study_preferences` ; la descente le
+  rétablit égal à `max_block_minutes` quand celui-ci est enregistré (`test_migration_data.py`).
+  Une demande conversationnelle encore en attente qui contient `preferred_block_minutes`
+  échoue proprement au rejeu (« préférences d'étude inconnues ») : cas accepté.
+- Hors périmètre (étape D2, modèle à une seule demande) : les séances d'une tâche située
+  fractionnable restent découpées d'avance (`domain.ops.session_lengths` : 90 min, la dernière
+  d'au moins 30), sans pause ni écart entre elles, et un reste court y garde sa séance.
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant) : Ruff, mypy strict, suite
+  complète 944 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage ; 939 réussis sur
+  860ef76). Nouveaux tests : deux séances de la même tâche séparées par une autre tâche de
+  même titre, sans aucun coût ; dépassement limité à l'arrondi (100 min ⇒ 105) ; reste court
+  ni placé ni signalé (solveur, validateur, service avec échéance lointaine et alerte de
+  rythme) ; migration 0020 montée et descente. Retirés : alternance par matière et étude après
+  le cours de la matière.
+- Bilan : application +141/−115 lignes (migration de 38 lignes comprise), tests +138/−38.
+  Mesures `metrics` (`R1-avant` 860ef76, `R1-apres` f9d849b) : SLOC 18 323 → 18 320 (un
+  fichier de migration en plus), fonctions 758, CC max 61 et fonctions CC > 10 (118)
+  inchangés, complexité cognitive totale 3 937 → 3 934 ; `_warm_study` passe de 52 à 60 (le
+  démarrage glouton laisse la place d'une dernière séance au lieu de dépasser) ; contrats
+  d'import 6/6.
+- Banc (un passage, `R1`, comparé à `c2fix2`) : à 30 s, 51 calculs publiés sur 56 (51),
+  aucun invalide, 5 sans solution (5), 48 tout placé (49), 9 optimaux prouvés (5), 8 terminés
+  plus d'une seconde avant le budget (5), temps moyen 29,1 s (29,2), médian 30,5 s (30,5),
+  maximal 31,3 s (31,3) ; à 20 s, 48 publiés (47), aucun invalide, 8 sans solution (9),
+  44 tout placé (39), 0 activité non placée (6), 1 050 min d'étude non planifiées (540), temps
+  moyen 19,9 s (20,1). Les écarts de placement portent sur les instances s5-k8 arrêtées par le
+  budget, dont deux passages de référence (`c2fix2-s5k8-avant`) varient déjà de 0 à 360 min
+  non planifiées par instance : un seul passage ne sépare pas l'effet de R1 du bruit.
+
+### Refonte U, étape R2 : une seule échéance, aucune priorité, poids unique (03/12/2026)
+
+- Décisions de l'utilisateur (1 et 2, refonte U) : une seule sorte d'échéance, jamais dépassée
+  sans son accord ; plus d'échéance « stricte » (`study_task.target_kind`, `TargetKind`,
+  `hard_deadline` du catalogue, des tâches lues par Home Assistant et de la lecture des
+  e-mails, `hard_deadline_misses`, « (stricte) » des notifications, clé `strict` de
+  `deadline_capacity`). Aucune priorité réglable (`priority` des tâches, des activités, des
+  modèles de séries et des opérations). Un seul poids par minute non placée,
+  `UNPLANNED_PER_MINUTE` (5 000), pour tout ce que Tempo place, avec ou sans échéance
+  (`NO_DEADLINE_PER_MINUTE` et l'indicateur `FlexibleActivity.deadline` supprimés) ; la
+  dominance du placement reste garantie : `_dominance` vaut `bound // UNPLANNED_PER_MINUTE + 1`
+  (plus de PGCD des poids).
+- Simulations d'alternatives supprimées (décision annoncée) : `propose_alternatives`,
+  `_simulate`, `POSTPONE_STEPS_DAYS`, `MAX_ALTERNATIVE_TASKS`. Lia propose une nouvelle échéance
+  et la simule (`update_task` puis `plan_now` `dry_run` : aperçu, appliqué sur accord) ; le
+  diagnostic `deadline_capacity` reste. `study_capacity` reste aussi : il ne servait pas aux
+  alternatives (temps libre du résumé, lu par Lia dans `explain_plan`, §6). Consigne de Lia,
+  notification d'échéance non couverte (« simuler une nouvelle échéance ») et règle produit
+  d'AGENTS.md mises à jour ; `tempo-schedule` et `domain-analyst` suivent la même règle.
+- Décisions techniques prises sans instruction explicite :
+  - tolérance de cours dans le modèle : une minute coûte toujours `TOLERANCE_PER_MINUTE`
+    minutes du travail le moins valorisé (décision D1), désormais le poids unique : 30 000 par
+    minute (7 500 avant, soit 0,75 minute de travail en priorité normale). Elle n'est achetée
+    que pour placer au moins six fois ses minutes ; elle sort du modèle à l'étape R3.
+    `test_engine` : la séance du cas « lieu prévu quitté avec la tolérance » passe de 60 à
+    45 min pour ne plus dépendre de ce prix (le cas vérifie le départ depuis la résidence) ;
+  - une séance de tâche dont l'échéance est passée avec du travail restant est signalée pour
+    toute échéance (`PlanningInput.expired_tasks`, point `deadline_passed`, échéance
+    manquée), comme une demande d'étude ; avant, seulement pour une échéance stricte ;
+  - le parseur déterministe des e-mails ne reconnaît plus « strict » après la date d'une
+    tâche (une telle ligne n'est plus lue comme tâche ; les tâches n'y sont jamais créées) ;
+  - Home Assistant décrit une tâche « avec échéance » ou « sans échéance » (version 0.8.0
+    inchangée) ; le contrat vérifie la date d'échéance au lieu de `hard_deadline`.
+- Migration 0021 : colonnes `study_task.target_kind` (et son type), `study_task.priority`,
+  `activity.priority` et leurs contrôles supprimés, clé `priority` retirée des modèles de
+  séries et des surcharges d'occurrence ; la descente rétablit les colonnes à leurs valeurs par
+  défaut (`soft`, 2), les valeurs d'avant sont perdues (demandé). Une demande conversationnelle
+  encore en attente qui contient `priority` ou `hard_deadline` échoue proprement au rejeu
+  (« arguments invalides »). Montée, lecture et descente vérifiées sur la base représentative
+  (`test_migration_data.py` : la fixture contient deux échéances strictes et des modèles avec
+  priorité).
+- Tests : retirés ceux des règles supprimées (priorité qui départage, échéance stricte
+  signalée, alternatives simulées, bornes de `priority`) ; adaptés : tâche sans échéance sans
+  échéance artificielle (C24), un seul modèle pour toutes les catégories (C25), équilibre des
+  coûts avec un seul poids, dominance avec et sans réseau (séance de 10 min), échéance passée
+  d'une séance de tâche, migration 0021. `scripts/live_scenario.py` perd son contrôle des
+  alternatives (14 contrôles).
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant) : Ruff, mypy strict, suite
+  complète 935 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage) ; intégration :
+  Ruff, mypy strict, 69 tests.
+- Bilan : application +127/−322 lignes (migration de 50 lignes comprise), bancs et scénario
+  +13/−29, tests +122/−225, documentation +49/−54 (avant l'entrée chiffrée). Mesures
+  `metrics` (`R2-avant` 7fae95c, `R2-apres` 9971510) : SLOC 18 320 → 18 128, fonctions
+  758 → 757, CC max 61 → 59 (`build_input`), fonctions CC > 10 118 → 116, complexité
+  cognitive totale 3 934 → 3 888, arêtes entre paquets 67 → 66, contrats d'import 6/6.
+- Banc (un passage, `R2`, comparé à `R1`) : à 30 s, 51 calculs publiés sur 56 (51), aucun
+  invalide, 5 sans solution (5), 48 tout placé (48), aucune activité non placée (0), 375 min
+  d'étude non planifiées (300), 1 271 min de tolérance (1 271), 4 optimaux prouvés (9),
+  4 terminés plus d'une seconde avant le budget (8), temps moyen 29,3 s (29,1), médian 30,5 s
+  (30,5), maximal 31,3 s (31,3) ; à 20 s, 48 publiés (48), aucun invalide, 8 sans solution (8),
+  44 tout placé (44), 465 min non planifiées (1 050), 1 203 min de tolérance (1 258),
+  2 optimaux (3), temps moyen 20,0 s (19,9), médian 20,5 s (20,5), maximal 21,0 s (21,3). Les
+  écarts de minutes portent sur des instances arrêtées par le budget (s5-k8, s7-k5, s8-k6,
+  s9-k8), dans les deux sens. Les optimaux prouvés varient d'un passage à l'autre (8, 12 et 6
+  au total pour `c2fix2`, `R1` et `R2`) ; un banc A/B des instances concernées (onze instances
+  à 30 s, deux passages chacune, `R2-ab-R1` et `R2-ab-R2`) donne 7 et 5 optimaux, temps moyen
+  27,0 s et 27,3 s, médian et maximal égaux (30,2 s et 30,3 s), placement et tolérance
+  identiques (380 min). Le statut d'une instance change d'un passage à l'autre pour trois
+  instances avec R1 (`acces` et `tolerance` s0-k3, `perturbation` s1-k4) et une seule avec
+  R2 (`perturbation` s6-k3). Les optimaux prouvés baissent dans les trois comparaisons (9 → 4
+  à 30 s, 3 → 2 à 20 s, 7 → 5 en A/B) et le temps moyen augmente de 0,2 à 0,3 s : écart faible
+  et non concluant. Les instances ne sont pas identiques non plus : la tâche « Histoire » du
+  banc, sans échéance, passe du poids 1 250 à 5 000. Au banc de R3 (même budget), les
+  optimaux remontent (4 à 30 s, 4 à 20 s contre 4 et 2 pour R2) et le temps moyen varie de
+  +0,2 s à 30 s et de −0,2 s à 20 s : la tendance ne se prolonge pas.
+- Retouches de la revue (03/12) : l'agent `scheduler` et la description du skill
+  `tempo-schedule` reprennent la règle d'AGENTS.md (une échéance n'est dépassée qu'avec
+  l'accord de l'utilisateur ; plus de « cibles souples » ni d'alternance des matières) ;
+  `test_migration_data.py` partage un seul utilitaire pour retirer une clé des modèles de
+  séries et des surcharges (`without_series_key`) ; la recette sur la pile complète est datée.
+  La conséquence du poids unique relevée par la revue (une tâche sans échéance pouvait prendre
+  le seul créneau d'une tâche datée, selon l'ordre des données, et C24 avait perdu sa
+  garantie) est réglée par la décision de l'utilisateur du 03/12 (entrée « à créneau égal »
+  ci-dessous) ; le cas « lieu prévu quitté avec la tolérance » est revu à l'étape R3.
+
+### Refonte U, étape R3 : tolérance hors du modèle, « retard toléré » (03/12/2026)
+
+- Décision 7 de l'utilisateur et compléments du 03/12 : champ `activity.late_allowed`
+  (« retard toléré »), oui par défaut, non par défaut pour une compétition (valeur par défaut
+  du modèle de données, selon le genre, comme `scheduling`) ; donné ou changé par
+  `create_event` et `update_event` (une occurrence, ou une série : clé `late_allowed` des
+  modèles), montré par `list_activities` et `get_schedule`. Cours iCal (dans `fixed_event`
+  jusqu'à l'étape D3) : dérivé comme l'examen l'était, mécanisme inchangé (mots-clés ⇒ non ;
+  doute ⇒ question existante, non en attendant ; réponse `set_exam` ⇒ sa valeur ; présence
+  partielle déclarée ⇒ non). Le planificateur ne lit qu'un critère, `Commitment.late_allowed`
+  (le critère `CommitmentKind.CLASS` et `Commitment.exact_times` disparaissent ; le genre
+  reste pour les libellés).
+- Règles : aucun retard sur un engagement dont le retard n'est pas toléré ; tolérance de
+  10 min (`class_tolerance_minutes`), retard à l'arrivée et départ anticipé, seulement pour un
+  engagement à heure fixe, verrouillé ou en cours dont le retard est toléré, seulement si elle
+  donne un meilleur trajet (règle 6:1 de `travel.class_trip`), et seulement au choix du trajet
+  publié. Le modèle vise toujours le début moins la marge.
+- Supprimé du modèle : la double chaîne (à l'heure et tolérée : `_Circuit.official`,
+  `on_time`, `chain(tolerance=...)`), `_Node.attended` et `tolerant`, les voies multiples par
+  arc (`_into`, `_out_of`, `_early`, `_options`, les choix de `_ways`, remplacé par `_arc`),
+  `Passage.early` et `late`, `_tolerance` du solveur et le prix de la tolérance dans le modèle
+  (30 000 par minute depuis R2). `TravelNetwork.fixed`, `arrive` et `leave` rendent une seule
+  voie (`Passage`, None si impossible). `LocatedEvent` perd `official_start` et
+  `official_end` (ses heures sont toujours officielles) et porte `tolerance`.
+- Publication (`_Legs._publish`) : sur un arc vers ou depuis un engagement à retard toléré, le
+  trajet réservé par le modèle peut être échangé, par la règle 6:1, contre un trajet qui part
+  au plus tôt au départ du modèle (aller ; dès le début de la tolérance de l'événement quitté
+  quand le modèle part à sa fin) ou arrive au plus tard à son arrivée (retour), sans croiser
+  l'étude ni les activités placées. Nouveau : un arc fixe impossible à l'heure mais faisable
+  avec la tolérance est publié avec le trajet toléré (avant, seuls les blocs routés étaient
+  traités).
+- Validateur : `Stop.tolerance` vaut la tolérance si le retard est toléré, 0 sinon. Règle
+  réécrite : un trajet ne recouvre jamais la partie suivie d'un engagement (entre la tolérance
+  après son début et avant sa fin), comme `validate_schedule`, dont les engagements occupent
+  déjà cette partie. L'ancienne formule n'acceptait un départ anticipé que si le trajet
+  finissait après la fin officielle : elle refusait un trajet court parti dans la tolérance et
+  arrivé avant cette fin, ce que la règle 6:1 peut publier.
+- `engine._late` réévalué (sonde `tolby.py` de la revue de C2) : la formule
+  `max(fin, fin officielle + durée)` reste utile. Dans le modèle, le retour part toujours à la
+  fin officielle ou après (le maximum vaut la fin) ; à la publication, un retour échangé qui
+  part plus tôt avec la tolérance doit décider de la même base que le modèle
+  (`test_a_way_back_left_early_goes_where_the_model_sent_it`, ajouté par la revue de R3 :
+  `test_the_way_back_after_a_class_is_judged_from_its_official_end` ne dépend pas de la
+  formule). Seule sa docstring change.
+- Effets observables :
+  - défaut antérieur corrigé à la source (sonde `tolby.py` : cours de 16 h à 18 h, lieu prévu
+    chez l'ami dès 18:10, 20 min de trajet) : à fe16ce6, tolérance 30 min, plan invalide
+    (« journey Campus -> Ami overlaps Analyse » : le modèle partait de la fin suivie, 17:30) et
+    tolérance 15 min, départ à 17:45 ; après R3, plan complet et départ à 17:50 dans les deux
+    cas (la règle 6:1 consomme le moins de tolérance possible). Les trois autres cas de la sonde
+    sont inchangés (dont l'activité de 45 min entre 18:00 et 19:00, déjà non placée) ;
+  - une activité ou une séance d'étude qui ne tient qu'en arrivant en retard à un cours ou en le
+    quittant tôt n'est plus placée : le modèle ne libère plus de temps avec la tolérance
+    (conséquence de la cible approuvée) ;
+  - un rendez-vous fixe, une activité verrouillée ou en cours (dont un entraînement à la
+    résidence) tolère désormais le retard par défaut ; avant, seuls les cours ;
+  - le trajet publié d'un cours seul garde la règle 6:1 (le 9:28, 8 min en retard, plutôt que
+    2 h 25 d'attente).
+- Retouche de la revue de R2 traitée ici (point 4) :
+  `test_a_planned_location_is_left_after_its_end_only_when_the_user_is_there`, troisième cas
+  (lieu prévu jusqu'à 17:50, séance de 45 min) : il n'utilisait plus la tolérance ; il passe à
+  tolérance 0 et couvre l'activité avant le dîner, partie de la résidence. Le deuxième cas garde
+  la tolérance de 10 min : la chaîne est jugée à la fin officielle.
+- Migration 0022 : colonne `activity.late_allowed` (défaut serveur vrai, faux pour
+  `kind = 'race'`) ; un modèle de série sans la clé donne à ses occurrences la valeur par
+  défaut de leur genre. Descente : la colonne disparaît, et la clé quitte les modèles de
+  séries et les surcharges d'occurrence (l'ancien code refuse une clé inconnue). Montée,
+  lecture et descente vérifiées sur la base représentative (`test_migration_data.py`, deux
+  compétitions dans la fixture), plus la clé retirée à la descente.
+- Tests : retirés ceux de la tolérance dans le modèle (`test_scheduler_travel.py` : tolérance
+  utilisée seulement pour placer, dominance par la plus petite différence de placement, aucune
+  préférence n'achète de tolérance ; `test_planner.py` : trajet réservé avec la tolérance pour
+  placer deux activités) ; adaptés : la séance du matin non placée et le trajet publié 9:28,
+  l'activité jamais placée en arrivant en retard, le cas « fragile » (train de 9:15, à
+  l'heure) ; nouveaux : arc fixe faisable seulement avec la tolérance (les deux engagements à
+  retard toléré : départ à la fin et 5 min de retard ; seul le cours : départ 5 min plus tôt ;
+  aucun : correspondance impossible), lieu prévu atteint seulement avec la tolérance (15 et
+  30 min, plan complet), trajet court dans la tolérance accepté par le validateur, retard
+  toléré des cours (examen, doute, réponse dans les deux sens, présence partielle), des
+  activités (compétition, rendez-vous, valeur donnée, `update_event` d'une occurrence et d'une
+  série, vue et planificateur), migration 0022. Docstrings de P5 et de la tolérance corrigées ;
+  le test du plantage vérifie aussi le statut du plan (invalide, défaut ouvert). Deux
+  caractérisations suivent le modèle à l'heure : le temps bloqué d'un trajet impossible ou
+  inconnu finit au début officiel du cours (10:00, au lieu du début suivi 10:10), et la
+  panne bloque de 06:50 à 10:00 (07:00 à 10:10 avant).
+- Banc : le champ `tolerance_minutes` compte désormais les minutes des trajets publiés qui
+  recouvrent un engagement (la tolérance consommée à la publication).
+- Décisions techniques prises sans instruction explicite :
+  - `TOLERANCE_PER_MINUTE` est gardée dans `const.py` : elle porte la règle 6:1 de
+    `class_trip` que la consigne garde ; elle sort seulement du modèle ;
+  - la valeur par défaut du retard toléré vit dans le modèle de données (`ActivityRow`, selon
+    le genre) ; le catalogue ne l'écrit que si l'utilisateur la donne ;
+  - `Commitment.late_allowed` vaut faux par défaut (côté sûr) ;
+  - règle du validateur réécrite (ci-dessus) ;
+  - l'entraînement à la résidence passe par la même `_presence` que les autres engagements.
+- Vérifié (`ssh home`, PostgreSQL réel, contrat Home Assistant) : Ruff, mypy strict, suite
+  complète 935 réussis, 28 ignorés (MOTIS, IMAP, passerelle, redémarrage) ; sondes `tolby.py`
+  et `stayend.py` rejouées à fe16ce6, cc8a123 et R3.
+- Bilan : application +314/−405 lignes (migration de 37 lignes comprise ; planificateur
+  +135/−224, solveur +29/−80, modèle +20/−33), tests +272/−196, banc +15/−5. Mesures
+  `metrics` (`R3-avant` fe16ce6, `R3-apres` f6dff3e, arbres propres) : SLOC 18 130 → 18 020,
+  fonctions 757 → 754, complexité cognitive totale 3 891 → 3 826, CC max 59 → 60
+  (`build_input`, le retard toléré des cours), fonctions CC > 20 38 → 39 (`_Legs._publish`
+  15 → 21 : il porte seul la tolérance ; `_Legs.__call__` 23 → 20, `validate_journeys`
+  30 → 25, `_gap_ways` 6 → 3 ; `_into`, `_out_of`, `_early`, `passage`, `_options`,
+  `_ways` et `_tolerance` retirés) ; contrats d'import 6/6.
+- Banc (un passage, `R3`, comparé à `R2`) : à 30 s, 50 calculs publiés sur 56 (51), aucun
+  invalide, 6 sans solution (5), 48 tout placé (48), une activité non placée (0), 150 min
+  d'étude non planifiées (375), 4 optimaux prouvés (4), 4 terminés plus d'une seconde avant
+  le budget (4), temps moyen 29,5 s (29,3), médian 30,5 s (30,5), maximal 38,5 s (31,3) ; à
+  20 s, 48 publiés (48), aucun invalide, 8 sans solution (8), 45 tout placé (44), une activité
+  non placée (0), 420 min non planifiées (465), 4 optimaux (2), temps moyen 19,8 s (20,0),
+  médian 20,5 s (20,5), maximal 21,1 s (21,0). Tolérance consommée à la publication :
+  1 081 et 1 035 min (nouvelle mesure, sans rapport avec les minutes du modèle de R2). Ce
+  passage a tourné en même temps que le harnais d'un autre agent (étude de l'étape D, quatre
+  cœurs, jusqu'à 10:45 environ) : les tables de trajets de `fenetres-larges` ont doublé
+  (s3-k6 7,8 → 18,3 s, s2-k5 5,4 → 11,2 s) alors que leur code n'a pas changé et qu'elles
+  sont moins lues, laissant à CP-SAT 0 s (s3-k6 : 38,5 s au total, la construction du
+  modèle n'étant pas bornée) ou 9,7 s (s2-k5 : sans solution au lieu de 180 min non
+  planifiées). Banc A/B propre ensuite (fe16ce6 contre R3, deux passages, `R3-ab-*`) :
+  à 30 s sur `fenetres-larges`, `tolerance`, `perturbation` (graines 2, 3, 9) et `lieux`
+  s5-k8, mêmes statuts (4 sans solution de part et d'autre), temps égaux instance par
+  instance (maximal 31,1 s et 31,2 s ; tables 3,9 s et 4,0 s en moyenne), seule différence
+  `perturbation` s2-k5, prouvé optimal à 22,6 s dans un passage de fe16ce6 et pas dans l'autre ;
+  330 min non planifiées contre 405, aucune activité non placée des deux côtés : l'activité de
+  `lieux` s5-k8 laissée au banc complet est placée deux fois sur deux. À 20 s, `perturbation`
+  s9-k8 laisse une activité dans un passage sur deux avec fe16ce6 et 525 min dans un passage
+  sur deux avec R3 : variation d'un calcul arrêté par le budget, pas un effet de R3.
+
+### Refonte U : à créneau égal, le travail avec échéance passe avant (03/12/2026)
+
+- Revue de R2 : avec un seul poids, une tâche sans échéance pouvait prendre le seul créneau
+  d'une tâche qui en a une, le choix dépendant de l'ordre des données (sonde
+  `nodeadline_probe.py` : deux tâches de 90 min, un créneau de 9:00 à 10:30). La garantie de
+  l'ancien test C24 (« real deadlines are never compromised ») avait disparu avec R2.
+- Décision de l'utilisateur (03/12) : « À créneau égal, le travail avec échéance passe avant le
+  travail sans échéance. Un simple départage automatique, un poids à peine plus élevé pour le
+  travail non placé avec échéance, sans réintroduire de priorité réglable. »
+- Code : `UNPLANNED_DUE_PER_MINUTE` (5 001, `const.py`) pour une minute non placée d'une
+  demande d'étude avec échéance ou d'une séance de tâche datée (`FlexibleActivity.due`, tiré
+  de `ActivityRequest.deadline`) ; aucun réglage, aucun champ du catalogue. `_place` reçoit
+  le genre et le plus de minutes qu'il peut laisser ; `_dominance` ne suppose plus que toutes
+  les pénalités de placement sont des multiples de 5 000 : la différence minimale entre deux
+  plans qui laissent des totaux différents vaut 5 000 fois le pas de placement (PGCD de la
+  grille et des durées des activités) moins les minutes avec échéance du calcul (bornées par
+  l'horizon). `bound` (préférences et stabilité) est inchangé : le départage fait partie du
+  placement, multiplié avec lui.
+- Garantie : tant que cette différence reste positive (minutes avec échéance sous 5 000 fois
+  le pas, soit 25 000 min avec des durées multiples de 5 min, plus que les 20 160 min d'un
+  horizon de 14 jours), le départage ne fait jamais laisser une minute de plus non placée ;
+  au-delà, un pas de placement pourrait être échangé contre plus de travail avec échéance.
+- Tests, chacun dans les deux ordres des données :
+  `test_work_with_a_deadline_takes_the_only_slot_first` (C24 retrouve sa garantie), la même règle pour deux séances de tâche et dans le
+  planificateur avec trajets (poids de placement multiplié). Sans le correctif, le choix est
+  arbitraire : la tâche sans échéance prend le créneau quand la tâche datée vient en premier
+  (cinq essais sur cinq dans la copie de travail, trois sur cinq dans celle du banc), et les
+  trois tests échouent.
+- Banc (un passage, `R3b` = R3 et ce départage, comparé à `R3`) : à 30 s, 51 calculs publiés
+  sur 56 (50), aucun invalide, 5 sans solution (6), 120 min d'étude non planifiées (150),
+  3 activités non placées (1), 10 optimaux prouvés (4), temps moyen 28,9 s (29,5), maximal
+  31,2 s (38,5) ; à 20 s, 48 publiés (48), aucun invalide, 8 sans solution (8), aucune
+  activité non placée (1), 60 min non planifiées (420), 4 optimaux (4), temps moyen 20,0 s
+  (19,8), maximal 21,0 s (21,1). Les trois activités laissées le sont toutes dans
+  `fenetres-larges` s2-k5 (le plus grand modèle, arrêté par le budget ; 0 min d'étude laissée
+  contre 180 pour R2) ; un banc A/B de cette instance et de s7-k5 (deux passages, `R3b-ab-*`)
+  les place toutes avec le départage (180 et 180 min, puis 150 et 90 min laissées) et en laisse
+  une dans un passage sans lui (150 et 180, puis 150 et 150 min) : variation d'un calcul
+  arrêté par le budget. Le harnais de l'étude D tournait aussi pendant le passage complet.
+
+### Refonte U, étape R4 : panne MOTIS = ancien planning gardé (03/12/2026)
+
+- Décision 8 (approuvée) : MOTIS indisponible (sonde `check` au début du calcul, ou première
+  recherche en échec, publication comprise) ⇒ aucun nouveau plan. `planner.plan` laisse passer
+  `RoutingUnavailableError` ; `replan` ne calcule ni ne publie rien (aucune version
+  enregistrée). Le worker (`replan_job`) émet la notification `routing_outage` existante, au
+  texte adapté (« ancien planning gardé jusqu'au retour du calcul d'itinéraire », une par
+  jour), enregistre l'erreur du job et laisse la demande non acquittée : nouvel essai après
+  `REPLAN_RETRY_AFTER` (15 min), mécanisme existant ; le plan publié ensuite clôt la
+  notification (`_publish_issues`). En conversation, `plan_now` (simulation comprise) répond
+  « routage indisponible (…) : ancien planning gardé… » ; `search_journey` répondait déjà
+  `error` (inchangé). Les profils de trajet ne remplacent plus jamais MOTIS en panne.
+- Supprimé : les statuts de trajet `stale`, `unconfirmed` et `unknown` (`TravelStatus` =
+  `routed` | `impossible`, propriété `feasible` retirée) ; le temps bloqué par prudence pour un
+  trajet indéterminé (le lieu inconnu garde le sien, `Outings.uncertain`) ; dans le
+  planificateur, `Tables.failure`, `down`, `unavailable` et `stored`, `_Day.stored`,
+  `_Network.undetermined` et le paramètre `activity` qui ne servait qu'à lui ; les points
+  `routing_unavailable` (par trajet) et `travel_clash` ; la notification groupée de
+  `_publish_issues` ; `unconfirmed_journeys` et `journeys_to_refresh` du résumé (et de
+  `get_summary`, `plan_now`) ; la raison « journeys to confirm » du worker ; le paramètre
+  `stale` de `journey_payload` et `leg_payload` ; les textes « Itinéraire précédent conservé,
+  non revalidé » et « Trajet non calculé » (backend et `calendar.py` de l'intégration HA) ;
+  l'attribut `unconfirmed_journeys` du capteur d'état du plan (HA) ; la famille `panne` du
+  banc de rejeu et son routage en panne ; l'aide de test `cache_profiles`. Un plan reste
+  `partial` quand un trajet est impossible (même règle, sans le compteur).
+- Migration 0023 : trajets publiés `stale` et `unconfirmed` → `routed` (ils portent leur
+  itinéraire), `unknown` → `impossible`. Écart avec la consigne, qui disait `routed` pour
+  tous : un trajet `unknown` n'a pas d'itinéraire, un `routed` sans itinéraire serait compté
+  comme lieu atteint (`last_planned_place`) et décrit « aucun trajet possible ». Le plan publié
+  suivant réécrit tous les trajets. Aucune contrainte n'énumérait les statuts de trajet
+  (`ck_plan_item_state` vérifie seulement qu'un placement n'en a pas) : aucune n'est ajoutée.
+  Descente : rien à faire, l'ancien code lit `routed` et `impossible` ; les anciens statuts ne
+  reviennent pas (listé dans `test_migration_data.py`).
+- Tests : `test_worker.py::test_a_motis_outage_keeps_the_published_plan_and_tries_again`
+  (plan et version inchangés, notification, demande gardée, attente puis nouvel essai,
+  notification close) ; `test_planner.py::test_an_outage_stops_the_calculation` (sonde en
+  échec, profils présents, sans recherche ; recherche en échec) ; migration (le trajet `stale`
+  de la fixture lu `routed`, test 0023 pour `unconfirmed` et `unknown`). Retirés : douze tests
+  du calcul en panne (planificateur, trajets, caractérisations, C6). Suite backend : 929
+  réussis, 28 ignorés (941 avant) ; intégration HA : 69.
+- Pas de banc (étape sans effet sur le modèle, décision du 03/12). Sonde ciblée aux points
+  d'entrée (`probe_outage.py`, base jetable) : plan de 7 lignes (3 trajets, 3 séances d'étude,
+  1 placement) ; panne par la sonde (sans puis avec 18 profils construits), puis par la
+  première recherche, au worker et par `plan_now` (et sa simulation) : `plan_item` et
+  `schedule_version` identiques, demande gardée, une notification, nouvel essai refusé avant
+  15 min ; MOTIS revenu, nouveau plan publié et notification close.
+- Conséquence acceptée : pendant une panne, aucun premier plan ni aucune modification n'est
+  publiée (le plan publié reste tel quel, même si les entrées ont changé) ; le contrôle de
+  départ et la construction des profils sont inchangés.
+- Bilan : application +159/−240 (migration 0023 comprise), tests +156/−294, banc +7/−26.
+  Mesures `metrics` (`R4-avant` 4cd79c3 ; `R4-apres` sur l'arbre de a85e952, même code
+  applicatif, mesuré sur un commit intermédiaire réécrit ensuite ; arbres propres) : SLOC
+  18 030 → 17 933, fonctions 754 → 752, CC moyenne 5,79 → 5,76, fonctions au-delà de 20 :
+  39 → 38, complexité cognitive totale 3 828 → 3 798 ; contrats d'import inchangés (6 tenus).
+  Après les retouches de R3 (9e6b1a5), mesurées par le relecteur par rapport à `R4-avant` :
+  SLOC 18 030 → 17 933, fonctions 754 → 751, complexité cognitive 3 828 → 3 804, 6 contrats
+  tenus.
+
+### Refonte U, étape R3 : retouches de la revue (03/12/2026)
+
+- Catalogue lu par Gemini : `class_tolerance_minutes`, `update_settings` et « retard toléré »
+  décrivent la tolérance des engagements à heure fixe, verrouillés ou commencés dont le retard
+  est toléré (cours hors examen, rendez-vous, activités verrouillées), plus « des cours ». La
+  consigne de Lia n'en parlait pas.
+- Publication d'un trajet toléré (`_Legs.__call__`, `_publish`) : la recherche part de l'arrivée
+  à l'heure moins le trajet maximal, jamais de l'arrivée tolérée ; avec un trajet de 172 à
+  175 min (au plus 180), le départ réservé par le modèle (06:55) restait hors de la recherche
+  et la publication prenait celui de 07:00, en retard de 5 min
+  (`test_a_long_journey_keeps_the_departure_the_model_reserved`). L'appelant construit la
+  recherche (`travel.class_trip`) et passe à `_publish` deux bornes, partir au plus tôt et
+  arriver au plus tard, et la fin d'un bloc pour un trajet : un seul filtre dans les deux sens
+  (plus de dictionnaire `query`, de `left`, `lower` ni de branche sur `returning`). La sortie
+  anticipée (bornes vides) ne vaut que pour un arc impossible à l'heure.
+- `engine._late` : sa formule est désormais couverte
+  (`test_a_way_back_left_early_goes_where_the_model_sent_it` : lieu prévu chez l'ami jusqu'à
+  18:25, trains à 17:52 et 19:00, tolérance de 10 min ; sans la formule, le plan publie
+  campus → ami puis ami → maison à 19:00 au lieu de campus → maison à 17:52, comme le modèle).
+- `Commitment.late_allowed` n'a plus de valeur par défaut : chaque constructeur la donne, tests
+  compris (rendez-vous et cours : oui ; examens et compétitions : non), comme en production.
+- §7 : la tolérance vaut aussi pour les éléments commencés (déjà le cas dans le code).
+- Hors périmètre (étape G) : la sonde `stayin.py` de la revue donne un plan invalide, déjà
+  présent avant R3 (lieu prévu chez l'ami jusqu'au lendemain 7:00, un seul train le matin : le
+  retour du lieu prévu et le trajet vers le cours prennent tous deux le train de 9:00).
+
+### Refonte U, étape R5 : règles hors de la liste fermée retirées (03/12/2026)
+
+- Préférences sportives automatiques supprimées (liste fermée de la refonte U) : jour sans
+  cours (`CLASS_DAY_COST`), entre deux cours (`BETWEEN_CLASSES_COST`), moment de la journée
+  (`TIME_OF_DAY_COST`, `TIMES_OF_DAY`), avec `TrainingPreferences`,
+  `TRAINING_PREFERENCE_KEYS`, `ClassSlot`, `PlanningProblem.training`, `classes` et
+  `training_at`, `PlanningInput.training_preferences`, le réglage `training_preferences`
+  (`update_settings`, `get_rules`, consigne de Lia) et les préférences temporaires
+  d'entraînement (`TemporaryPreference` ne porte plus que des heures d'activité). Le noir reste
+  évité pour un entraînement extérieur, désormais sans réglage (l'option `daylight` disparaît
+  avec le réglage) ; le jour conseillé du coach, l'heure préférée et les heures d'activité
+  restent tels quels (étape D1).
+- Question « base ou obligation » supprimée (`engine._presence_questions`, ses deux questions :
+  lieu prévu court qui chevauche un engagement ailleurs, présence que les trajets ne peuvent pas
+  honorer) : un lieu prévu est une base ; une obligation se déclare par une activité à heure
+  fixe. Un trajet impossible reste signalé comme avant (plan partiel).
+- Entraînement « à la résidence » : il a lieu à la base en vigueur, lieu prévu compris ; plus
+  d'interdiction pendant un séjour hors des résidences (`Outings.away` devient
+  `Outings.unknown_base`, sans les séjours). Il reste exclu quand la base est inconnue (période
+  incertaine, jour de changement sans heure connue : règle « lieu inconnu » gardée), et le
+  validateur le vérifie (`validate_schedule(unknown_base=...)`).
+- Seconde résolution supprimée (`planner._faulty`, `_excluded`, la boucle de réparation,
+  paramètres `removed` et `route` de `engine._conclude`) : un plan refusé par le validateur est
+  `invalid` et le plan publié reste (notification `plan_rejected`, mécanisme existant). Une
+  seule résolution par calcul. Les simulations d'alternatives n'existaient déjà plus dans le
+  code (seul `deadline_capacity` reste ; Lia simule par `plan_now` `dry_run`).
+- Migration 0024 : le réglage `training_preferences` est supprimé, ainsi que les préférences
+  temporaires dont la clé est `training_preferences` ; les préférences temporaires de transport
+  et d'heures d'activité restent, dans leur ordre. Descente : rien ne revient (demandé).
+- Tests : retirés ceux des préférences retirées (solveur : jours sans cours, soir, ordre des
+  périodes, entre deux cours ; moteur : entre deux cours ; seconde résolution et violation d'un
+  trajet nommant l'activité) ; adaptés : l'entraînement pendant un lieu prévu chez l'ami y est
+  placé sans trajet, le lieu prévu qui chevauche un cours est une base sans question, une
+  violation rend le plan `invalid` en une résolution, l'activité non placée à la résidence est
+  celle d'un jour de changement sans heure, le noir est évité sans réglage au point d'entrée du
+  service ; migration (contrôle 0024 et test dédié). Suite backend : 926 réussis, 28 ignorés
+  (931 avant) ; intégration HA non touchée (son test de contrat passe dans la suite backend).
+- Banc réduit (30 s, graines 0-2, 27 calculs) contre les mêmes instances de R3 et R3b : 0
+  invalide, 0 sans solution (R3 : 1), toutes les activités placées (R3 : 1 non placée, R3b : 3).
+  Temps moyen du planificateur 21,0 s contre 28,7 s : 10 instances prouvent l'optimum en 4 à
+  12 s au lieu d'atteindre la limite (moins de coûts à départager). Écarts : `fenetres-larges`
+  s2-k5, instance difficile qui atteint la limite dans les trois passages, laisse 180 min d'étude
+  non planifiées mais place toutes les activités (R3 : aucun plan ; R3b : 3 activités non
+  placées) ; `perturbation` s0-k3 a pris 13,6 s contre 8,9 s, pendant quelques secondes de
+  contrôles locaux simultanés ; relancée seule : 3,2 s (optimum prouvé).
+- Bilan : application +129/−310 (migration 0024 comprise), tests +93/−153. Mesures `metrics`
+  (`R5-avant` 9e6b1a5 ; `R5-apres` sur le code applicatif de ce commit, mesuré avant l'ajout de
+  ces chiffres) : SLOC 17 933 → 17 769, fonctions 751 → 748, CC moyenne 5,76 → 5,71, CC
+  maximale 60 → 57 (`build_input`), fonctions au-delà de 20 : 39 → 37, complexité cognitive
+  totale 3 804 → 3 745 ; contrats d'import inchangés (6 tenus).
+
+### Refonte U, étape R4 : retouches de la revue (03/12/2026)
+
+- Décision de l'agent principal : une erreur propre à UNE requête n'est pas une panne. Une
+  seule classification, dans `MotisClient.plan` : connexion, délai et HTTP 5xx restent une
+  panne (`RoutingUnavailableError`, ancien planning gardé), comme la sonde en échec ; HTTP 4xx
+  (dont 400 « hors de la fenêtre horaire chargée » et 404 « arrêt introuvable ») et réponse
+  mal formée (corps illisible, curseur natif invalide, étape annulée dans un plan temps réel)
+  donnent une page vide avec sa cause (`PlanPage.refused`), portée par `Answer.refused`
+  (profils de trajet compris, clé `refused` du JSON, absente des anciens profils) et
+  `TripResult.refused`. Le trajet est alors impossible par le chemin existant : la cause est
+  ajoutée au texte de `impossible_connection` ou `no_return` (`Tables.issue`, identité du point
+  inchangée), le plan est publié, jamais invalide. `search_journey` répond `no_candidate` avec
+  la cause, l'avis de départ la donne comme raison. Avant, une seule de ces erreurs, sur
+  n'importe quel trajet de l'horizon, figeait tout le planning alors que la sonde répondait.
+- La notification de panne du worker donne sa cause (« … indisponible (cause) : ancien
+  planning gardé… »), comme `plan_now`.
+- m1 : `replan_job` calcule dans un point de sauvegarde annulé si le calcul s'arrête (panne,
+  planification non configurée), comme `plan_now` : une séance passée pendant une panne n'est
+  plus marquée `missed` avec un message « son temps est replanifié » faux, ni perdue du
+  compteur ; le plan suivant la trouve, la notifie et la compte.
+- m2 : `travel.class_trip` reçoit les deux bornes et rend None quand elles sont vides (plus de
+  paramètre `occupied_window`, déduit des bornes) : `_Legs.__call__` l'appelle une fois dans
+  chaque sens sans condition (complexité cognitive 53 → 47) ; fenêtre passée à `_publish`,
+  filtre `avoid` et alternatives inchangés. La sonde (`planner._probe`) est intégrée à `plan`.
+- m3 : mesures de R4 précisées (arbre de a85e952) et mesures après les retouches de R3.
+- Tests : planificateur avec le vrai client MOTIS sur un transport simulé (HTTP 400 : trajet
+  impossible avec sa cause, plan `partial` publié ; HTTP 503 : panne) ; client MOTIS (4xx,
+  réponse mal formée, curseur invalide, étape annulée : page refusée avec sa cause ; 5xx et
+  délai : panne) ; worker (séance passée pendant une panne gardée `planned` sans notification,
+  puis `missed`, notifiée une fois et comptée par le plan suivant ; cause dans la notification).
+  Suite backend : 929 réussis, 28 ignorés (926 après R5).
+
+### Refonte U, étape R5 : retouches de la revue (03/12/2026)
+
+Décisions de l'agent principal sur les réserves de la revue de R5 (aucun défaut majeur) :
+- M1 : une étape annulée dans une réponse temps réel écarte seulement les itinéraires qui la
+  contiennent (`motis._page`) ; les autres trajets de la page restent (avant : toute la page
+  était refusée).
+- M2 : une requête refusée pendant le contrôle de départ donne `unknown_routing`
+  (« itinéraire indisponible ») avec sa cause, comme une panne : le rappel du départ prévu
+  reste et aucun recalcul n'est demandé pour ce seul motif (avant : `impossible`, qui coupait
+  le rappel et pouvait demander un recalcul).
+- M3 : `Tables.issue` ne cite que le refus survenu les jours des tables lues pour ce trajet
+  (fenêtre de départ de l'aller, ou du retour), jamais celui d'un autre jour de la paire.
+- M4 : une recherche refusée n'est plus enregistrée dans les profils (`travel_profile_job`) :
+  un 4xx passager (429, 408 d'un mandataire) ne rend plus une paire impossible jusqu'à
+  l'horaire suivant ; le calcul cherche ce jour directement (trajet impossible avec sa cause
+  si le refus persiste) et le tour suivant construit le profil.
+- M5 : une seule classification pour tous les appels MOTIS, dans `MotisClient._call`
+  (`RoutingRefusedError` pour un 4xx ou une réponse illisible, `RoutingUnavailableError` pour
+  connexion, délai, 5xx). Un 4xx du géocodage n'est plus annoncé « routage indisponible » :
+  `find_address` répond `refused` avec la cause ; un rafraîchissement refusé laisse le trajet
+  `unavailable` comme une panne ; la sonde de santé et les jauges de l'horaire refusées
+  restent une panne.
+- M6 : tests au point d'entrée `plan()` pour un 404 sur un arrêt MOTIS, une réponse mal formée
+  (trajet impossible avec sa cause, plan publié) et une connexion refusée (panne) ; test du
+  contrôle de départ refusé (unitaire et worker : rappel gardé, aucun recalcul), des profils
+  (page refusée non enregistrée, construite au tour suivant), du géocodage et du
+  rafraîchissement refusés, du refus limité aux jours lus. Coquille du §7 corrigée.
+
+### Refonte U, étape D1 : conditions d'horaire (03/12/2026)
+
+- Un seul mécanisme, la condition (table `slot`, §5), remplace les fenêtres d'étude
+  (`availability_window`), les fenêtres de catégorie (`category_window`), les exceptions datées
+  (`availability_exception`), le réglage `activity_hours` et ses valeurs temporaires
+  (`TemporaryPreference`, `hours_on`, `OUTSIDE_HOURS_COST`), le noir calculé par le
+  planificateur (`engine._daylight`, `PlanningProblem.sun`, `DARK_COST`), le jour conseillé
+  (`activity.preferred_day`, `COACH_DAY_COST`), l'heure préférée (`activity.preferred_start_at`,
+  `PREFERRED_START_*`) et l'ordre du coach (`activity.sequence_group`/`sequence_index`). Plus de
+  `outside_hours` dans le résumé du plan.
+- Sémantique (consigne D1) : évitée stricte, voulue stricte, voulue souple (poids + 10 par
+  minute d'écart à la plage la plus proche, entre jours aussi), évitée souple (poids + 10 par
+  minute de chevauchement) ; plages d'une condition = OU, conditions distinctes comptent
+  chacune ; une condition entièrement datée ne concerne que les séances de ses jours. Jamais
+  sur les heures fixes, éléments verrouillés ou commencés, ni sur les trajets.
+- Chargeur (`service.load_rules`, `Rules`) : chaque condition est développée sur les jours de
+  l'horizon et 7 jours autour (`domain.models.Range.on`, heure murale sûre au changement
+  d'heure) ; seules celles des activités encore à placer sont lues. Les strictes deviennent
+  `availability` de l'étude et `allowed` de chaque activité ; les souples des
+  `SoftCondition` ; les plages `{after}` des paires d'ordre explicites
+  (`FlexibleActivity.after`, `PlacedSession.after`).
+- Solveur : une seule fonction de coût (`solver.condition_cost`) lue par début candidat d'une
+  activité, sa forme linéaire sur une séance d'étude (`_Builder._condition` ; voulue : une
+  plage candidate parmi celles du jour, la dernière avant et la première après ; évitée :
+  chevauchement exact par un minimum) ; ordre en paires (`_add_order`) ; glouton d'étude
+  d'abord là où aucune condition souple ne coûte (`_cheap`), ses indications complétées pour
+  les variables des conditions (`hinters`). Le facteur de domination du
+  placement (`_dominance`) s'applique désormais avec ou sans réseau de trajets (avant : avec
+  réseau seulement ; le planificateur en a toujours un) : un poids de condition, modifiable,
+  ne fait jamais rien laisser non placé.
+- Validateur : l'ordre se vérifie sur les paires explicites ; disponibilité et plages
+  autorisées inchangées (elles viennent des conditions strictes).
+- Lumière du jour : `domain.ops.daylight` écrit les conditions `daylight` d'un entraînement
+  flexible actif dehors (une par jour local de sa fenêtre, lever → coucher à son lieu, sinon la
+  première résidence, poids 30 000), appelée à la création et quand fenêtre, lieu, `indoor`,
+  catégorie, mode ou statut changent : catalogue (`create_event`, `update_event`,
+  `cancel_event`, `report_activity`, `confirm_activity`), séries (`expand_series`,
+  `update_series`, `cancel_series`, `end_series_before`), import du coach, import d'e-mail,
+  application d'une proposition du coach. Jamais à chaque calcul : une condition `daylight`
+  modifiée à la main (elle garde sa source) tient jusqu'au recalcul suivant de cet
+  entraînement.
+- Coach : `apply_weekly_plan` écrit pour chaque séance non protégée une condition voulue souple
+  sur son jour de semaine et une condition évitée stricte `{after}` vers toutes les séances
+  précédentes de la semaine (source `coach`, remplaçant ses conditions coach) ; l'import
+  d'e-mail écrit le jour et, avec une heure, une seconde condition sur ces heures ; une
+  proposition `coach_plan_change` approuvée écrit le jour (`preferred_day` reste dans ses
+  valeurs, anciennes propositions comprises). `proposals.decide` reçoit le fuseau de la
+  conversation (les propositions n'enregistrent plus `timezone`).
+- Catalogue : `set_condition` (crée, ou remplace par id en gardant la source) et
+  `delete_condition` remplacent `set_weekly_availability`, `set_category_windows`,
+  `add_availability_exception`, `delete_availability_exception` ; `get_rules` liste les
+  conditions en vigueur ou à venir (celles des activités à faire, et les autres sauf celles
+  dont toutes les plages datées sont passées) ; `update_settings` perd `activity_hours`
+  (période : transport seulement) ; `create_event` perd `preferred_start` (une activité
+  flexible verrouillée prend son heure dans `start`) ; `update_event` perd `preferred_start`,
+  et `start` sur une activité flexible la place à cette heure et en fait son heure souhaitée
+  (condition voulue de l'activité, source `user`, qui remplace ses précédentes heures
+  souhaitées : comportement de l'ancien `preferred_start_at` ; remplacé aux retouches de la
+  revue : elle est placée et verrouillée, sans condition écrite). Le repli mort
+  `preferred_start_at` de l'heure de verrouillage (`service.build_input`) est retiré : une
+  activité verrouillée est toujours placée. Consigne de Lia mise à jour.
+- Home Assistant : `to_confirm` (résumé, capteur « entraînements à confirmer ») n'a plus de
+  `preferred_day` (le plus simple : retiré ; le jour conseillé est une condition).
+- Migration 0025 (montée et descente détaillées dans son en-tête et le README) : fenêtres →
+  conditions voulues souples (approuvé : elles étaient strictes), indisponibilités → évitées
+  strictes (même id, `reason` en note), temps en plus → plages datées des conditions qu'il
+  élargit, `activity_hours` → nuit évitée stricte réduite là où une fenêtre ou un temps en plus
+  la dépassait, préférences temporaires d'heures → plages datées de la nuit, jour conseillé,
+  heure préférée, ordre et lumière du jour des entraînements dehors (calcul `astral` dans la
+  migration, fuseau `TEMPO_TIMEZONE`). Pertes documentées à la descente : lumière du jour,
+  nuit réduite ou temporaire, raison d'un temps en plus, rang d'une séance de tâche.
+- Conséquences acceptées (consigne) : capacité d'étude, `deadline_capacity` et alertes de rythme
+  calculées sur le temps que les conditions strictes autorisent (la nuit exclue), plus large
+  que les anciennes fenêtres ; les fenêtres devenues préférences changent les plans ; une
+  activité qui ne tient que la nuit n'est plus placée (avant : coût de 40 000) ; pas de portée
+  « une activité » sur une tâche d'étude avant D2 ; un poids énorme peut dépasser les entiers
+  de 64 bits de CP-SAT (aucune borne ajoutée).
+- Tests (un par forme, au point d'entrée habituel, `test_conditions.py`) : évitée stricte pour
+  tout, une catégorie, une activité, datée, la nuit, sans effet sur une heure fixe, un verrou ou
+  un trajet ; voulue souple sur des jours, des heures, une période, une catégorie, une activité,
+  plusieurs plages, deux conditions, datée (ses jours seulement), poids modifié, écart entre
+  jours ; évitée souple ; ordre qui survit à une séance absente et ignore un prédécesseur
+  verrouillé ; lumière du jour (création, fenêtre, lieu, intérieur, modification à la main
+  gardée jusqu'au recalcul). Test paramétré : le coût linéaire d'une séance d'étude égale
+  `condition_cost` (300 cas aléatoires, voulue/évitée, datée ou non). Migration montée/descente
+  sur la fixture (fenêtres, catégories, exceptions avec raison, temps en plus, heures
+  d'activité personnalisées, préférence temporaire, jour conseillé, heure préférée, deux
+  semaines du coach de trois séances dont une à confirmer, entraînements dehors). Adaptés :
+  ceux des fenêtres, exceptions, heures d'activité, `preferred_*`, séquences et des scénarios
+  « semaines chargées » (journées occupées 06:00-22:00, le temps désormais autorisé). Suite
+  backend : 975 réussis, 28 ignorés (940 après les retouches de R5).
+- Banc réduit (30 s, graines 0-2, 27 calculs) contre les mêmes instances de R5 : 0 sans
+  solution, 0 activité non placée, temps moyen du planificateur 20,2 s contre 21,0 s,
+  optimum prouvé 14 fois contre 12. Écarts : `lieux` s5-k8 invalide une fois (défaut antérieur
+  de la chaîne des trajets, rendu visible par des placements plus complets : rejoué 8 fois
+  avec D1, 7 complets et 1 invalide ; 10 fois avec R5, 4 complets et 6 partiels ; corrigé au
+  commit suivant, section suivante) ; minutes d'étude non planifiées 435 contre 180 :
+  `epingles` s5 210 (bruit : 0 dans les six rejeux de D1, 0 dans les trois de R5) et
+  `fenetres-larges` s0 60 (constant sans indications complètes : 30, 90 et 60 en trois
+  rejeux ; 0, 0 et 0 avec les indications des variables des conditions ajoutées ensuite,
+  comme R5), `fenetres-larges` s2 165 contre 180.
+- Bilan et mesures `metrics` (`D1-avant` 0319ec1 ; `D1-apres` sur le code de ce commit, mesuré
+  avant l'ajout de ces chiffres) : SLOC 17 835 → 18 490, dont 547 pour la migration 0025 (hors
+  migrations +108 : catalogue −67, modèles −31, moteur et service −31 ; plages `Range` +85,
+  conditions et lumière du jour dans `domain.ops` +68, forme linéaire et indications du
+  solveur +77) ; fonctions 753 → 783 ; CC moyenne 5,70 → 5,77, CC maximale 57 → 52
+  (`build_input`), fonctions au-delà de 20 : 37 → 39 (`_warm_study` 39 → 41) ; complexité
+  cognitive totale 3 747 → 3 958 ; contrats d'import inchangés (6 tenus). Quatre opérations,
+  trois tables, quatre colonnes, un réglage, cinq constantes de coût, `ACTIVITY_HOURS` et le
+  calcul du soleil au planificateur en moins ; une table, deux opérations et trois constantes en plus.
+
+### Refonte U, étape D1 : chaîne coupée par un lieu prévu qui commence avec l'événement suivant (03/12/2026)
+
+- Défaut antérieur révélé par le banc de D1 (`lieux` s5-k8, plan refusé par le validateur) :
+  une sortie chez l'ami le soir, un lieu prévu chez l'ami à partir du lendemain 10:00 et un
+  entraînement ailleurs à 10:00. `leaving` voyait un changement de base dans la nuit (celui du
+  lieu prévu, à 10:00 pile) et coupait la chaîne (aucun retour, le trajet suivant part de la
+  base déclarée) ; mais le trajet vers l'entraînement part avant 10:00 et `_origin` prend la
+  base juste avant l'événement : la résidence, où l'utilisateur n'était pas. Correctif :
+  `leaving` ne compte que les changements strictement avant l'événement suivant, comme
+  `_origin` (un événement au tout début d'un lieu prévu s'atteint depuis là où l'on est) ; la
+  chaîne continue alors directement depuis chez l'ami. Le modèle et la publication lisent la
+  même règle (`engine.leaving`).
+- Test : `test_engine.py` (`leaving` sur ce cas, et un changement avant l'événement qui coupe
+  toujours la chaîne). Suite backend : 976 réussis, 28 ignorés.
+- Banc réduit (même configuration, code D1 avec ses indications complètes et ce correctif,
+  contre les mêmes instances de R5) : 0 invalide, 0 sans solution, 0 activité non placée ;
+  minutes d'étude non planifiées 75 contre 180 (`fenetres-larges` s0 30 contre 0, s2 45
+  contre 180) ; optimum prouvé 12 fois comme R5 ; temps moyen du planificateur 22,4 s contre
+  21,0 s. Écart de temps mesuré en rejouant deux fois six petites instances (`graines` s0 et
+  s2, `tolerance` s0 et s2, `lieux` s0, `acces` s0) : 13,7 s avec R5, 10,6 s avec D1 sans les
+  indications des variables des conditions, 15,8 s avec elles (preuve de l'optimum plus lente
+  sur `acces` s0 et `graines` s2) ; ces indications placent en revanche tout le travail de
+  `fenetres-larges` s0 (0, 0 et 0 minute non planifiée en trois rejeux, contre 30, 90 et 60
+  sans elles). Compromis gardé : placer le travail prime ; retirer `_Builder.hinters` (une
+  trentaine de lignes) rendrait ce temps au prix de ces placements.
+
+### Refonte U, étape D1 : retouches de la revue (03/12/2026)
+
+- La lumière du jour ne dépend plus de la durée : une série dont on change la durée ne réécrit
+  plus les conditions `daylight` modifiées à la main (`DAYLIGHT_FIELDS` sans
+  `duration_minutes`). Plus de garde « jour polaire » (`astral` sous nos latitudes) ni
+  d'arrondi du lever à la minute supérieure (la grille de 15 min suffit), dans
+  `domain.ops.daylight` comme dans la migration 0025.
+- Migration 0025 (integ non déployée, modifiée) : les temps en plus et les heures d'activité
+  temporaires des jours passés (avant la date courante, fuseau `TEMPO_TIMEZONE`) sont ignorés
+  à la montée comme l'ancien code les ignorait ; la nuit n'est plus découpée en périodes par
+  des données passées et un temps en plus passé ne revient pas à la descente.
+- `update_event start` sur une activité flexible (décision de l'utilisateur du 03/12 : « quand
+  on fixe, dans tous les cas les conditions ne sont pas appliquées, même si elles sont là ») :
+  la place à cette heure et la verrouille (le chemin de `create_event` verrouillé), sans
+  écrire, remplacer ni supprimer de condition ; verrouillée, elle échappe aux conditions
+  (règle existante) et les retrouve à son déverrouillage. Règle du §2, description de l'outil
+  et consigne de Lia mises à jour ; plus aucun appel de `set_conditions` depuis le catalogue.
+  `set_condition` rappelle qu'un remplacement réinitialise les champs non redonnés.
+- Solveur : les conditions souples sont converties une fois (celles de l'étude à la
+  construction, celles d'une activité une fois pour ses débuts candidats) au lieu d'un cache
+  par `id()` ; `_Builder._condition` est scindée en `_wanted` et `_avoided` (forme commune
+  `_Form`) ; le coût d'un début de repli d'une activité sans candidat vaut 0 (elle est
+  absente). Glouton d'étude : sous deux conditions voulues disjointes (« plutôt mardi »,
+  « plutôt jeudi »), aucun temps n'est gratuit et il ne posait aucune séance (test rouge) ;
+  il se replie alors sur le temps d'étude (`_cheap() or study_free`).
+- `ai.apply` : plus de paramètre `suggested_day` (toujours vrai) ni de garde morte après
+  l'insertion.
+- Limite connue : un entraînement dehors créé sans lieu ni résidence n'a pas de condition de
+  lumière, et rien ne la pose quand la résidence est déclarée (jusqu'à la prochaine écriture
+  de cet entraînement).
+- Tests : `{after}` vers une activité supprimée (ignorée, plan valide), heure demandée qui
+  verrouille sans toucher aux conditions (souhait et condition de trajet gardés, plan valide ;
+  `test_lock_and_unlock_activity` adapté), glouton sous deux conditions voulues disjointes ; attentes de
+  0025 relatives à la date courante. Suite backend : 1047 réussis, 28 ignorés.
+- Banc réduit de contrôle (30 s, graines 0-2, 27 calculs, contre T1) : 0 invalide, 0 sans
+  solution, 0 activité non placée ; minutes d'étude non planifiées 120 contre 75
+  (`fenetres-larges` s2 120 contre 45, `lieux` s5-k8 0 contre 30) ; temps moyen du
+  planificateur 23,3 s contre 22,0 s, optimum prouvé 12 fois contre 13. Le repli du glouton
+  ne joue pas sur ce banc (une seule condition voulue d'étude : `_cheap` n'est pas vide) ; le
+  modèle construit diffère peu (lever du soleil non arrondi, début de repli sans coût d'une
+  activité sans candidat) ; `fenetres-larges` s2 rejoué trois fois donne 45, 90 et 0 min
+  non planifiées avec T1, 0, 0 et 0 avec les retouches, dont un rejeu qui laisse une activité
+  non placée (solution non prouvée à 30 s) : variabilité de cette famille, la plus grande.
+
+### Refonte U, étape T1 : conditions de trajet (03/12/2026)
+
+- Les préférences de transport (réglage `transport_preferences`, permanentes, et leurs valeurs
+  temporaires `temporary_preferences`) deviennent des conditions de la table unique (`slot`,
+  `trips` vrai, §5) : tous les trajets ou ceux d'une activité, voulues ou évitées, strictes ou
+  souples avec un poids, `criteria` pour ce qu'est le trajet, `ranges` pour quand elles
+  s'appliquent. Retirés : `TransportPreference(s)`, `for_route`,
+  `PREFERRED_TRANSPORT_TIME_TOLERANCE_MINUTES`, le réglage (et sa valeur dans
+  `SETTING_DEFAULTS`), `store.transport_preferences`, tout le mécanisme des préférences
+  temporaires (`TEMPORARY_SETTING`, `store.temporary_preferences`, `TEMPORARY_KEYS`,
+  `period_start`/`period_end` d'`update_settings` : la dernière clé temporaire était le
+  transport), `PlanningInput.transport_preferences` et le paramètre `preferences` de la chaîne
+  (`route_outings`, `_Legs`). Ajoutés : `itinerary.Criteria`, `TripCondition`,
+  `TripConditions` (portée, score), `store.trip_conditions` (lecture, plages lues au départ du
+  trajet par `Range.on`), `PlanningInput.trips`.
+- Hors du modèle CP-SAT, comme avant : une stricte manquée retire le trajet de la table
+  (`_Day`), le niveau d'un trajet est la somme des poids des souples manquées (avant : leur
+  nombre) et départage avant ses heures ; ce poids n'est jamais échangé contre une condition
+  d'horaire (décision de l'agent principal). Un seul score par route et portée
+  (`Tables.scorer`), lu par les tables du modèle et par la publication (`class_trip` le reçoit
+  au lieu de recalculer `for_route`). Les tables sont gardées par paire et date (`profile`) et
+  leurs choix par portée (`_Day` : celle de tous les trajets partagée, une par activité qui a
+  ses propres conditions ; `_Network.link` ne partage plus le trajet d'une activité qui en a).
+- Défaut corrigé (test rouge d'abord) : `_Day.latest` ignorait le départ au plus tôt ; une
+  souple pouvait choisir un trajet partant avant la fin de l'événement quitté et rendre le
+  trajet impossible alors qu'un autre convenait. La borne basse est désormais
+  `max(échéance − trajet maximal, départ au plus tôt)`.
+- Engagement inaccessible à cause d'une stricte : trajet impossible comme avant (temps gardé,
+  plan valide, `partial`) ; l'alerte `impossible_connection` (et `no_return`) ajoute « exclu
+  par la condition de trajet stricte « … » (id) » d'après le trajet trouvé sans les strictes,
+  calculé seulement dans ce chemin d'échec.
+- Conversation : `set_condition` accepte `trips` et `criteria` (plages sans heures ni `after`,
+  éventuellement vides ; lieux vérifiés), `delete_condition` et `get_rules` les traitent comme
+  les autres (`get_rules` ne liste plus `transport_preferences` ni `temporary_preferences`),
+  libellé de l'aperçu « Condition ». `search_journey` applique les conditions de tous les
+  trajets et celles de l'activité d'où il part ou où il arrive (`_Endpoint.place_id`, `ref`).
+  Consigne de Lia : une préférence de transport se dit comme toute condition ; pour la
+  remplacer pendant une période, découper les plages de la permanente et créer la condition
+  datée.
+- Avis de départ (`check_departure`, `preference`) : conditions de tous les trajets et de
+  l'événement atteint (ancre `to:`), depuis la position (pas un lieu : une condition limitée à
+  un lieu de départ ne s'y applique pas). Avant : aucune préférence n'y était appliquée
+  (étendu par les retouches de la revue, ci-dessous).
+- Migration 0026 (montée et descente détaillées dans son en-tête et le README) : chaque
+  préférence devient une condition voulue (stricte, sinon poids 15 000), son nom en note, une
+  heure t la fenêtre [t − 15, t + 15] (deux autour de minuit), un lieu par nom son identifiant
+  (un nom porté par plusieurs lieux : une condition par lieu) ; une préférence sans lieu de ce
+  nom, jamais appliquée, est abandonnée et consignée (journal) ; une temporaire est datée, et
+  celle qui remplaçait ou désactivait une préférence du même nom découpe ses plages
+  (`{to: début}`, `{from: fin}`, instants locaux : sans recouvrement).
+- Tests : la table du comportement d'avant (`LEGACY_SCORES` : stricte qui filtre, souple qui
+  classe, temporaire qui remplace par nom, `None` qui désactive, ±15 min autour de minuit,
+  portée par lieu), mesurée sur l'ancien code, est reproduite après la migration 0026 par les
+  nouvelles conditions ; chaque critère voulu/évité × strict/souple ; portée (tous les
+  trajets, aller et retour d'une activité, lieux) ; quand (jours, période) par
+  `search_journey` ; `not_before` ; score unique (modèle = publication) ; cours inaccessible
+  nommant la condition ; avis de départ (unitaire et worker) ; migration montée/descente sur
+  données (permanentes, temporaire qui remplace, temporaire `None`, lieu introuvable, condition
+  perdue à la descente). Adaptés : `test_itinerary`, `test_travel_profile`, `test_travel`,
+  `test_planner_replan_characterization` (deux cas évités ajoutés), `test_operations`,
+  `test_travel_profiles`, `test_input_bounds`, deux caractérisations du catalogue (champs
+  `trips`/`criteria`, libellé), le banc de rejeu (`transfers` écrit une condition). Défaut
+  trouvé en relisant : `domain.ops.set_conditions` (lumière du jour, coach) remplaçait aussi
+  les conditions de trajet de l'activité ; il ne touche plus que ses conditions d'horaire
+  (test ; filtre retiré par la revue, ces deux sources n'écrivant jamais de condition de
+  trajet). Suite backend : 1045 réussis, 28 ignorés.
+- Banc réduit (30 s, graines 0-2, 27 calculs) contre D1b : 0 invalide, 0 sans solution, 0
+  activité non placée ; minutes d'étude non planifiées 75 contre 75 (`lieux` s5-k8 30 contre
+  0, `fenetres-larges` s0 0 contre 30) ; temps moyen du planificateur 22,0 s contre 22,3 s,
+  des tables 2,21 s contre 2,17 s ; optimum prouvé 13 fois contre 12. `transferts-souples`
+  s0 (la seule famille à condition souple) 26,9 s contre 6,3 s au même optimum : bruit de
+  CP-SAT, trois rejeux donnent 9,7, 6,1 et 28,8 s (et `transferts-stricts` s0 3,8, 22,8 et
+  4,1 s).
+- Bilan et mesures `metrics` (`T1-avant` d724ce8 ; `T1-apres` b9c02a0, mesuré avant l'ajout de
+  ces chiffres) : SLOC 18 490 → 18 851, dont 219 pour la migration 0026 (hors migration +142 :
+  planificateur +75, itinéraire +59, `store` +8, worker +8, avis de départ +3, catalogue −6,
+  `const` −3, moteur −3) ; fonctions 783 → 801 ; CC moyenne 5,77 → 5,79, CC maximale 52
+  inchangée ; fonctions au-delà de 20 : 39 → 40 (`downgrade` de 0026 28 et `set_condition`
+  21 en plus, `update_settings` 21 → 7) ; complexité cognitive totale 3 958 → 4 102 (dont
+  l'`upgrade` de 0026, 53) ; contrats d'import inchangés (6 tenus). Un réglage, sa valeur
+  temporaire, une constante, deux classes et un mécanisme de préférences temporaires en
+  moins ; trois classes (`Criteria`, `TripCondition`, `TripConditions`) et une fonction de
+  lecture en plus.
+
+### Refonte U, étape T1 : retouches de la revue (03/12/2026)
+
+- Consigne de Lia : pour remplacer une condition pendant une période, ses plages se découpent
+  sans recouvrement (un `to` en date est le dernier jour inclus : `{to: veille du début}`,
+  `{from: lendemain de la fin}` ; avec des instants locaux, ceux de la datée). La migration
+  0026 découpe déjà en instants locaux, sans recouvrement.
+- Migration 0026 (integ non déployée, modifiée) : une préférence temporaire entièrement
+  passée est ignorée, comme 0025 ignore le passé (décision de l'agent principal). Cas limite
+  perdu, documenté dans son en-tête : une temporaire de même nom limitée à un lieu (ou à un
+  lieu introuvable) découpe désormais la permanente sur toutes les routes.
+- Avis de départ (décision de l'agent principal) : il applique au trajet prévu les mêmes
+  conditions que le modèle, celles des événements qu'il dessert (trajet direct entre deux
+  activités : les deux) et celles de son lieu de départ prévu, quelle que soit la position du
+  téléphone (pas de calcul de distance). Le trajet publié garde ce qu'il dessert (`serves`
+  dans `plan_item.journey`). Un trajet direct entre deux activités respecte les conditions des
+  deux (comportement gardé).
+- `domain.ops.set_conditions` n'a plus de filtre `trips` (seules les sources `coach` et
+  `daylight` l'appellent). `TripConditions.own` calcule une fois les activités qui ont des
+  conditions de trajet propres ; ce que dessert un aller se construit à un seul endroit
+  (`planner._toward`) ; `Criteria.describe` simplifiée.
+- Tests : 0025 synthétique daté par rapport au jour courant (temps en plus et heures
+  temporaires à venir, ignorés s'ils sont passés ; montée et descente) ; 0026 daté par
+  rapport au jour courant, temporaire expirée ignorée ; `_Network.link` avec les conditions
+  propres de l'activité quittée ; alerte `no_return` qui nomme la condition ; avis de départ
+  avec les conditions de l'activité atteinte, de l'activité quittée et du lieu de départ ;
+  `not_before` dans l'oracle des tables.
+
+### Refonte U, étape D2 : une seule sorte de donnée, l'activité (03/12/2026)
+
+Décision de l'utilisateur du 03/12 (« une seule sorte de donnée ») : `study_task` est fusionnée
+dans `activity` ; une activité peut avoir plusieurs séances ; le planificateur ne connaît
+qu'une forme de demande.
+- Données (migration 0027, montée et descente détaillées dans son en-tête et le README) :
+  `activity` reçoit la catégorie `study` (avec `task`), `session_min`/`session_max` (découpage ;
+  NULL : un seul bloc), `latest_end_at` facultatif (NULL : sans échéance) ; `locked` et
+  `task_id` partent (le verrou est sur la séance). `plan_item` : `session` (plusieurs par
+  activité, verrou et états) et `travel` ; `task_id` part. `work_log.task_id` devient
+  `activity_id` ; plus de cache `completed_minutes` (reste = durée − somme du journal). Le
+  réglage `study_preferences` devient `session_preferences` (grille, pause, écart de la même
+  activité, clé `min_gap_same_activity_minutes`) ; les bornes des séances sont sur l'activité.
+  Table `study_task` supprimée.
+- Domaine : `logged`, `remaining`, `record_work`, `close` (terminée ou annulée : séances
+  restantes annulées), `complete_block`, `delete_activity` (la seule suppression : elle retire
+  les plages `{after}` qui visent l'activité et une condition restée sans plage, report de la
+  revue D1 ; utilisée par l'import du coach) ; objectif récurrent = série (`per` du gabarit :
+  chaque occurrence dure sa période, `period_start` pour sa création). Retirés :
+  `needs_session`, `session_lengths`, `sync_task_session`, `refresh_task_sessions`,
+  `current_period`, `later_periods`, `renew_period`, `close_task`, `remaining_minutes`, le
+  filtre `trips` de `set_conditions` (retouches T1).
+- Planificateur : une forme `scheduler.model.Demand` (minutes, bornes, début, échéance,
+  intervalles permis, conditions souples, prédécesseurs, séances publiées, située ou non) ;
+  `Session` remplace `PlannedBlock` et `PlacedActivity` ; `Piece` et `pieces` donnent les
+  séances à débuts énumérés (un bloc, ou les séances `split` d'une demande découpée située),
+  dans le même ordre pour le solveur et le circuit (`_Network`) ; `split(minutes, min, max)`
+  est la seule règle de découpage (le glouton s'en sert aussi). Les règles de séance (pause,
+  écart, séance longue, reste < min non placé, dépassement = arrondi) valent pour toute
+  activité découpée, située comprise (`_Builder._session_rules`). Le départage par l'échéance
+  vaut pour toute demande datée. Les trous entre intervalles permis sont partagés par les
+  demandes aux mêmes trous. `PlanningInput` perd `availability`, `demands`, `previous_blocks`,
+  `study_conditions`, `fixed_blocks` (→ `kept`) et `expired_tasks` (une échéance passée est
+  une demande ordinaire à fenêtre passée : non placée, échéance manquée ; l'issue
+  `deadline_passed` disparaît). Retirés : `StudyDemand`, `FlexibleActivity`, `PlannedBlock`,
+  `PlacedActivity`, `study_effort` (→ `effort`), `validate_schedule` (une seule validation,
+  `validate_plan`), `engine._task_sessions`, `_study_windows`, `_flexible` (→ `_demand`),
+  `service._Due`, `_StudyDemands`, `_study_demands` (→ `_spread`, la part d'échéance lointaine
+  de toute activité découpée), `key_of`, `blocks_of`, les périodes, `_publish_placements`
+  (fusionnée dans `_publish_sessions`, appariement activité par activité, la publication
+  passe par la relation de l'activité), `_placements`, `task_label`, `SAME_SUBJECT_*`
+  (→ `SAME_ACTIVITY_*`).
+- Référence d'une séance dans la chaîne : `activity:<id>`, puis `activity:<id>/<n>` pour les
+  séances suivantes d'une activité découpée située (ancres `to:` des trajets) ; le calendrier
+  montre une séance d'activité découpée par `block:<séance>` (sa raison `no_journey` n'est
+  pas reprise, limite).
+- Catalogue : une seule famille d'opérations d'activité ; `create_task`, `update_task`,
+  `list_tasks` retirés. `create_event` crée aussi l'étude et les tâches (durée totale,
+  `deadline`, `splittable` et bornes, `per`, titre « Étude » par défaut pour l'étude) ;
+  `update_event` change l'estimation, l'échéance, le découpage et déclare le travail terminé
+  (`completed`) ; `cancel_event` clôt l'activité ; `report_activity` déclare la séance
+  commencée de l'étude ou d'une tâche (sinon l'activité) ; `log_work` porte sur une activité
+  de travail ; `set_lock` sur une séance, ou l'activité d'un seul bloc ; `list_activities`
+  donne séances, travail fait et restant, et sans date tout le travail ouvert. Consigne de Lia
+  mise à jour. HA : la liste du travail restant lit `list_activities` (étude et tâches),
+  fixture `preferred_block_minutes` retirée (report H de la revue R1).
+- Décisions prises seul (option la plus simple compatible avec la cible) :
+  - catégories de travail (`WORK_CATEGORIES`, étude et tâches) : journal de travail, séances
+    passées non déclarées manquées (étendu aux tâches situées ou non fractionnables, avant
+    replacées sans le dire), travail non planifié et échéances manquées signalés ; les autres
+    catégories restent des événements (séance passée replacée tant que la fenêtre le permet,
+    activité d'un bloc non placée signalée `unplaced`) ;
+  - l'occurrence d'un objectif récurrent dont la période est finie n'est plus planifiée ni
+    signalée (comme avant) ; la migration crée une occurrence pour chaque période passée ou à
+    venir qui a du travail ou des séances ;
+  - calendrier : toute séance non annulée est montrée avec son état (une activité faite ou
+    manquée n'est plus masquée) ; `schedule_items` perd son paramètre `done` ;
+  - diff : par activité (`added_sessions`, `removed_sessions`, `moved_sessions`,
+    `resized_sessions`, `kept_sessions`) ; la description nomme l'activité ;
+  - bornes des séances vérifiées à l'écriture (15 à 240 min) ; le solveur les arrondit à la
+    grille vers l'intérieur ;
+  - une séance gardée d'une activité découpée sans trajet reste une séance gardée (zones de
+    pause et d'écart), les autres sont des engagements de la chaîne (comme avant) ;
+  - l'étude et les tâches sont les seules à porter la durée totale comme estimation ; une
+    durée donnée à une tâche « à confirmer » la rend planifiable.
+- Tests : caractérisations existantes gardées et adaptées (répartition régulière, part
+  d'échéance lointaine sans reliquat plus court qu'une séance, reste plus court ni placé ni
+  signalé, tâche située découpée, objectif hebdomadaire désormais en occurrences, journal de
+  travail et corrections, verrou de séance, départage) ; ajoutés : activité découpée située
+  qui suit les règles de séance (`test_engine`), suppression d'une activité qui retire les
+  `{after}` (`test_domain_rules`), échéance passée = échéance manquée, migration 0027
+  synthétique montée et descente (tâches avec et sans échéance, découpable ou non, archivée,
+  objectif récurrent avec travail de deux semaines, tâche située aux séances placées dont une
+  verrouillée, trajet ancré, rappel et condition sur une activité-séance, séances d'étude,
+  journal), aller-retour de la fixture 0012 (vérification 0027, lectures de tête,
+  `back_one_activity`). Suite backend : 1058 réussis, 28 ignorés (contrat HA compris, correction ci-dessous comprise) ;
+  intégration HA : 69 réussis.
+- Mesures `metrics` (`D2-avant` 0ec92f2, `D2-apres` 1c19c8e, retouches de T1 comprises) : SLOC
+  18 839 → 19 319, dont 606 pour la migration 0027 (hors migrations 16 260 → 16 134, −126 :
+  service −109, domaine −90, validateur −51, moteur −50, vues −2, modèle de base −2 ;
+  catalogue +92, solveur +35, modèle du planificateur +27, planificateur +9) ; fonctions 803 →
+  819 ; CC moyenne 5,78 → 5,82, maximale 52 inchangée (`build_input`) ; au-delà de 20 : 40 → 41
+  (montée 35 et descente 40 de 0027 en plus ; `_study_demands`, `validate_schedule`,
+  `_apply_event_changes` en moins) ; complexité cognitive 4 077 → 4 184 (+107, dont 99 pour
+  0027) ; contrats d'import inchangés (6 tenus). L'estimation de la conception (−500 lignes)
+  n'est pas atteinte : la création du travail dans `create_event` (échéance, découpage,
+  objectif récurrent), les règles de séance des séances situées et le partage des trous
+  ajoutent ce que retirent le service et le domaine.
+- Correction après le premier passage complet : une demande découpée sans aucun intervalle
+  permis (conditions strictes qui ne laissent rien, `allowed=()`) était traitée comme sans
+  restriction (`allowed or fenêtre`) ; elle n'est plus placée, comme la disponibilité d'étude
+  vide d'avant D2 (`_Builder._allowed`, `_capacity`, `_deadline_capacity`, test
+  `test_no_study_where_the_strict_conditions_leave_no_time`).
+- Banc complet (1c19c8e, budgets 30 et 20 s, 1 passage, `~/tempo-bench/out/D2.*`) : 2 698 s
+  contre 3 105 s pour R3 (qui avait en plus la famille `panne`, retirée en R4) ; 0 invalide ;
+  sans solution 6 → 0 (30 s) et 8 → 3 (20 s), toutes dans `fenetres-larges` ; tout placé
+  48/56 → 49/54 (30 s) et 45/56 → 48/54 (20 s) ; temps CP-SAT moyen des 108 instances
+  communes 24,6 → 21,7 s, maximum 38,5 → 32,1 s. Minutes non planifiées moyennes à 30 s :
+  3 → 15, toutes dans `fenetres-larges`, où D2 publie 10 plans sur 10 contre 4 pour R3 (dont
+  la moyenne ne compte que ses plans publiés) ; ailleurs, `lieux` s5 (R3 : une activité non
+  placée à 30 s, 60 min à 20 s) et `perturbation` s9 à 20 s (R3 : 330 min) sont entièrement
+  placés. Contre les bancs réduits R5, D1b et T1 (27 instances communes, 30 s) : temps
+  CP-SAT moyen 20,8 / 22,1 / 21,8 → 22,0 s, les instances arrêtées par la borne variant dans
+  les deux sens (`acces` s0 7,5 → 16,8 s, `transferts-souples` s0 26,7 → 14,2 s) ;
+  `fenetres-larges` s0 90 min et s2 165 min (T1 : 0 et 45). Rejeux 3 × 3 de cette famille
+  (graines 0 à 2, `D2base-fl` à ac47cc2, `D2-fl` après la correction ci-dessus) : 48 min en
+  moyenne des deux côtés, tout placé 5/9 avant et 6/9 après (s0 90/0/0 contre 0/90/0, s2
+  120/105/120 contre 165/0/180) : variation connue de la famille (solution réalisable à 30 s),
+  pas un écart de D2.
+
+### Refonte U, étape D2 : retouches de la revue (03/12/2026)
+
+Revue indépendante de D2 (acceptée avec réserves), retouches faites après D3 :
+- Objectif récurrent (majeur) : une occurrence dont la période est finie est close au
+  recalcul (`close_periods`, à côté de `mark_missed_blocks` : en partie faite ou manquée selon
+  son travail, la règle de la migration 0027) ; `list_activities` sans date et le reste du
+  résumé ne comptent que la période en cours (`ActivityRow.current`) : la liste HA du travail
+  restant ne montre plus chaque occurrence, un lieu n'est plus retenu par les périodes
+  passées. Migration 0027 : un objectif dont la date cible était dépassée reçoit l'occurrence
+  de la période en cours ; à la descente, la tâche reprend l'occurrence de son identifiant
+  (un objectif créé après la montée : l'occurrence en cours), jamais la plus lointaine.
+- Identité des séances (majeur) : chaque séance est `block:<séance>` au calendrier (plus de
+  doublon `activity:<id>` pour une activité d'un seul bloc avec une séance manquée et une
+  nouvelle) ; la publication garde la raison « sans trajet » sous cet identifiant (y compris
+  pour les séances découpées situées) ; `ActivityRow.start_at` = première séance planifiée.
+- `update_event` : `completed` applique d'abord les autres changements ; découpage et bornes
+  des séances appliqués aussi en portée série, refusés explicitement hors étude et tâches
+  (avec `deadline` et `completed`) ; `cancel_event` en portée série ou suivantes clôt chaque
+  occurrence par `close` (séances planifiées annulées).
+- Une seule implémentation du travail fait et du reste (`domain.ops.logged` pour plusieurs
+  activités en une requête, `remaining`), utilisée par le domaine, le catalogue, le résumé et
+  le planificateur ; `today_study_minutes` compte l'étude et les tâches comme
+  `remaining_study_minutes`. `ActivityRequest.allowed` et `Demand.allowed` obligatoires (les
+  branches « None = toute la fenêtre » retirées). La création d'une série (RRULE ou objectif)
+  passe par un seul chemin du catalogue (`_series`).
+- Départage par l'échéance (décision de l'agent principal) : seulement pour le travail daté
+  (`Demand.work`), pas pour la fin de fenêtre d'un entraînement ou d'une sortie.
+- Mineurs : tests d'API sur `session_preferences`, `scripts/live_scenario.py` lit
+  `activity_id`, §13 cite `list_activities` ; HA : le calendrier affiche l'état de tout élément
+  qui en a un (libellés « Tâche » et « fait en partie »).
+- Tests ajoutés (`test_review_d2`) : liste, reste du résumé et suppression du lieu d'un
+  objectif, séances d'une activité d'un seul bloc (manquée et nouvelle), mise à jour avec
+  `completed` et découpage, annulation d'une série, départage du travail daté ; migration
+  0027 : objectif à date cible dépassée et objectif créé après la montée. Suite backend :
+  1072 réussis, 28 ignorés ; HA : 70 réussis.
+- Banc réduit après les retouches (502cdf3, mêmes paramètres, `~/tempo-bench/out/D3fix.*`) :
+  27 publiés, 0 invalide, 0 sans solution, tout placé 26/27, minutes non planifiées moyennes
+  4,4 (D2rev : 7,2), temps CP-SAT moyen 17,7 s (18,9 s), 634 s au total ; objectifs
+  différents de D2rev sur 16 des 27 instances (bruit de la recherche parallèle, comme
+  ci-dessous).
+
+### Refonte U, étape D3 : les cours iCal sont des activités (03/12/2026)
+
+Décision de l'utilisateur du 03/12 (« une seule sorte de donnée ») : un cours iCal est une
+activité ; les tables `fixed_event`, `calendar_source` et `recurrence_exception` disparaissent.
+Comportement observable inchangé (calendrier, alertes, tolérance, présence, trajets, HA).
+- Données (migration 0028, montée et descente détaillées dans son en-tête et le README) : un
+  cours est l'activité fixe `personal` de même identifiant, source `ical`, `source_ref`
+  `<flux>|<UID>|<RECURRENCE-ID>` (colonne élargie à 700), titre = SUMMARY, lieu en texte
+  (nouvelle colonne `activity.location`, résolue par les alias à la lecture), annulé
+  (`cancelled`) quand il disparaît du flux, rétabli (`active`) quand il revient ; son
+  « retard toléré » (`late_allowed`, désormais NULL possible) porte la réponse « examen » :
+  non pour un examen, NULL en cas de doute (question posée une fois par titre, aucun retard
+  toléré en attendant), oui sinon ; `set_exam` l'écrit sur toutes les occurrences du même
+  flux et UID (`user_modified`), reprise par une occurrence ajoutée ensuite ; le réglage
+  `exam_answers` disparaît. `class_attendance.activity_id` (clé étrangère vers l'activité,
+  cascade) ; `sync_run.source` = nom du flux ; rappels (`target_type` `event` retiré), ancres
+  et itinéraires des trajets, résumés de calcul, propositions (dont les arguments `event_id`
+  de `set_exam` et `set_class_attendance`, devenus `activity_id`) et clés de notification
+  (celles qui portent l'empreinte de la référence aussi) passent de `event:<id>` à
+  `activity:<id>`. Une exception d'occurrence de série est l'état de la ligne de
+  l'occurrence (`cancelled`, ses champs, `user_modified`) ; une exception d'une occurrence non
+  matérialisée crée sa ligne.
+- Code : la synchronisation (`sync/ics_repository.py`, `class_row`, `occurrence_ref`,
+  `series_ref`) garde sa sémantique (ajout, modification, déplacement apparié, disparition
+  gardée, rétablissement, compteurs) sur `activity` ; la planification n'a plus qu'un chemin
+  pour les engagements fixes (`build_input`, `store.attended` pour l'anticipation des
+  échéances lointaines et l'heure de changement de résidence ; `ActivityRow.attended` applique
+  la présence déclarée) ; `views.schedule_items` montre un cours par l'élément commun (type
+  `class`, `activity:<id>`, lieu tel qu'écrit, `place_id` résolu, présence) ; le catalogue
+  refuse toute opération de modification sur un cours (`_activity`), `set_class_attendance`
+  et `set_exam` prennent `activity_id`, `create_reminder` et `search_journey` visent
+  `activity:<id>` ; `list_activities` ne liste pas les cours (ils sont dans `get_schedule`).
+  Retirés : `CalendarSource`, `FixedEventRow`, `RecurrenceExceptionRow`, `EventStatus`,
+  `AttendedClass`, `store.classes`, `store.attended_classes`, `get_or_create_source`,
+  `domain.ops.edit_occurrence`, `catalog._overrides` (→ `_template_changes`), `EXAM_SETTING`,
+  `exam_status` (→ `class_late_allowed`), la cible de rappel `event`, l'extrémité `event:`
+  de `search_journey`.
+- Décisions prises seul (option la plus simple compatible avec la cible) :
+  - un cours TENTATIVE est un cours comme un autre (`active`) ; un changement de STATUS seul
+    (TENTATIVE ↔ CONFIRMED) n'est plus signalé comme une modification (il ne changeait rien
+    au planning) ;
+  - identifiant d'un cours partout `activity:<id>` (UID du calendrier HA compris : chaque
+    cours change une fois d'UID à la mise à jour) ; l'historique de conversation et le
+    journal d'audit gardent leurs anciens textes ;
+  - un titre de plus de 300 caractères est tronqué (colonne du titre) ; une durée de cours
+    en minutes entières, arrondie au-dessus (les heures exactes restent dans la fenêtre) ;
+  - la réponse « examen » vaut pour le même flux et le même UID (l'ancien réglage était par
+    UID) ;
+  - `update_series` ne reconstruit plus une occurrence `user_modified` : outre une occurrence
+    modifiée seule (ancienne exception), cela couvre une occurrence déverrouillée ou confirmée
+    à la main ;
+  - une condition peut viser un cours (`set_condition activity_id`) : une condition d'horaire
+    ne s'y applique jamais (heure fixe) ; une condition de trajet s'applique à ses trajets ;
+  - la valeur par défaut de `late_allowed` d'un cours vient de son titre
+    (`db.models._default_late_allowed`), seule façon d'écrire NULL par l'ORM.
+- Tests : caractérisation écrite avant le changement et passée sur l'ancien code
+  (`test_class_characterization` : synchronisation — ajout, inchangé, déplacé en place,
+  retiré, rétabli avec son identité, annulé dans le flux —, présence déclarée et heure de
+  changement de résidence, question « examen » une fois et réponse valable pour la série,
+  occurrence ajoutée ensuite comprise, rappel qui suit son cours, trajet vers un cours,
+  libellés « le cours » / « l'examen » des conflits, exceptions de série gardées à
+  l'expansion) ; les tests existants lisent les cours comme activités (`add_class`,
+  `class_rows` de `tests/integration/conftest.py`) ; migration 0028 : aller-retour de la
+  fixture 0012 (vérification `classes_migrated`, lectures de tête par `activity:<id>`,
+  `back_classes`) et test synthétique (UID de 501 caractères avec RECURRENCE-ID, cours disparu,
+  présence, réponse « examen », titre douteux, rappel, trajet, notification et demande en
+  attente sur un cours, exception annulée, déplacée et non matérialisée). Suite backend :
+  1066 réussis, 28 ignorés (contrat HA compris) ; intégration HA inchangée par D3.
+- Mesures `metrics` (`D3-avant` ace9486, `D3-apres` e0d7903) : SLOC 19 325 → 19 650, dont 455
+  pour la migration 0028 (hors migration −130 : domaine −49, modèle de base −25, magasin −24,
+  vues −14, service −14, worker −10, catalogue −6, modèles du domaine −6, analyseur iCal −3,
+  const −1 ; synchronisation +22) ; fonctions 819 → 835 ; CC moyenne 5,82 → 5,75, maximale
+  52 → 49 (`build_input`) ; au-delà de 20 : 41 → 40 ; complexité cognitive 4 185 → 4 248
+  (migration comprise) ; contrats d'import inchangés (6 tenus).
+- Banc réduit (e0d7903 figé dans un worktree, budget 30 s, graines 0 à 2, 1 passage,
+  `~/tempo-bench/out/D3.*`) contre le banc de revue de D2 (`D2rev`, mêmes paramètres) :
+  27 calculs publiés, 0 invalide, 0 sans solution ; tout placé 26/27 contre 25/27 ; minutes
+  non planifiées moyennes 3,3 contre 7,2 ; temps CP-SAT moyen 19,5 s contre 18,9 s ; durée
+  totale 685 s contre 668 s. Les objectifs diffèrent sur 17 des 27 instances, autant qu'entre
+  deux bancs de D2 (`D2` et `D2rev`, instances communes : 16 sur 27) : la recherche parallèle
+  bornée de CP-SAT, pas un écart de modèle.
+
+### Refonte U, étape D3 : retouches de la revue (03/12/2026)
+
+Revue indépendante de D3 (acceptée avec réserves) :
+- Présence à un cours (régression) : passer d'une présence partielle à « absent » plantait
+  (contrainte `ck_class_attendance_shape`) : remplacer la déclaration d'un cours met à jour la
+  même ligne, dont `set_class_attendance` écrit maintenant aussi les heures (vides pour une
+  absence).
+- Décision de l'agent principal (question non bloquante posée à l'utilisateur) : une
+  occurrence de série touchée par l'utilisateur (`user_modified`), même seulement verrouillée
+  puis déverrouillée, ne suit plus les modifications de toute sa série.
+- Calendrier HA : la ligne « État » n'apparaît que pour un état autre que planifié (fait,
+  manqué, fait en partie, à confirmer), pour tout élément, cours compris.
+- `occurrence_ref` et `series_ref` sont dans `db.models`, à côté de `ICAL` (le catalogue ne
+  dépend plus de la synchronisation).
+- Synchronisation iCal simplifiée : une seule vue d'une occurrence (`_view`), lue avant et
+  après l'application de son événement (`_apply` rend les champs changés, noms du journal
+  d'audit inchangés) ; les occurrences stockées que nomme l'import sont lues en une requête
+  (au lieu de deux par occurrence) ; le détail passé au worker pour l'avis de changement
+  utilise les mêmes noms de champs.
+- Tests ajoutés (`test_class_characterization`) : présence partielle, absente, partielle,
+  complète (une seule déclaration par cours, chaque fois dans sa transaction ; celles des
+  cours terminés purgées), occurrence verrouillée puis déverrouillée hors d'une modification
+  de série. Le premier échoue sur 832346d.
+
+### Refonte U, étape T2 : aller, retour et départ sur l'activité (03/12/2026)
+
+Changement approuvé par l'utilisateur (03/12, remplace ses demandes antérieures sur les
+trajets) : un trajet appartient toujours à son activité. Sur l'activité, cours compris :
+aller oui/non, retour oui/non, départ depuis un autre lieu (facultatif) ; ces trois champs
+remplacent `remote`.
+- Données (migration 0029, détail dans son en-tête et le README) : `activity.travel_to`,
+  `activity.travel_back` (vrais par défaut) et `activity.depart_place_id` (lieu, NULL,
+  `ON DELETE SET NULL`) ; `remote` disparaît. Une activité `remote` n'a plus ni aller ni
+  retour : équivalence inexacte, décidée (l'utilisateur est désormais sur place pendant
+  l'activité puis à sa base, là où `remote` la laissait hors de la chaîne : le cours du
+  lendemain part alors de la résidence et non plus du dernier lieu atteint). Gabarits de série
+  et propositions (arguments et résultats des étapes) réécrits de même ; la descente rétablit
+  `remote` = ni aller ni retour, le lieu de départ est perdu.
+- Planification (§7, §8) : `LocatedEvent` porte les trois champs (depuis `Commitment` et
+  `ActivityRequest`, remplis par `build_input`). Retour non : `engine.leaving` rend
+  `(None, fin, "")` (le trajet suivant part de la base après la fin, rien n'est réservé pour
+  rentrer), `_at_end` juge l'utilisateur à sa base, `views.last_planned_place` aussi ; dans le
+  modèle, la `Chain` de l'activité est neutre (ni retour ni arrêt) et l'arc direct vers
+  l'activité suivante part de la base (`_Network.link`, partagé par toutes les activités
+  quittées ainsi). Aller non et départ ailleurs : la chaîne est coupée avant l'activité
+  (`route_outings`), sans trajet entrant (début inconnu, sans question) ou avec un trajet
+  depuis le lieu de départ, une fois finis les événements précédents et leur retour ; la
+  position GPS fraîche prime pour le premier trajet du plan (`first_origin`, paramètre
+  `departure`). Le modèle applique la même règle par une seule méthode (`_Network._into`,
+  utilisée par `arrive`, `leave`, `link` et `resume`). La fin d'un lieu prévu suivie le même
+  jour d'une telle activité n'a pas de retour (la chaîne et le modèle s'accordent). Les
+  conditions de trajet (T1) s'appliquent aux trajets qui restent ; l'avis de départ vérifie le
+  trajet publié (aucun pour un aller propre, celui du lieu de départ sinon).
+- Validateur (`validate_journeys`) : un arrêt à aller propre n'exige aucune continuité avant
+  lui ; après un arrêt à retour propre, l'utilisateur est à sa base (`Stop.base`) ; le trajet
+  depuis un lieu de départ part « de la base » (`Leg.from_base`).
+- Catalogue et conversation : `create_event` (activités, travail, séries) accepte
+  `travel_to`, `travel_back` et `depart_from` (id ou nom d'un lieu) ; `update_event` aussi
+  (`depart_from` vide : aucun) ; la question imposée sur `remote` disparaît ; `activity_out`
+  et `get_schedule` ne montrent ces champs que s'ils diffèrent du défaut (`views.travel_out`) ;
+  la raison « aller par ses propres moyens : pas de trajet » remplace « à distance » (après
+  « journée entière » et « sans lieu », plus précises) ; le
+  résumé d'une création dit « Aucun trajet ajouté » (ni aller ni retour), « Pas de trajet
+  aller/retour ajouté » ou le lieu de départ ; consigne de Lia réécrite. `get_context` ne
+  contient aucune activité : inchangé. Intégration HA : aucun usage de `remote`, inchangée.
+- Retirés : `ActivityRow.remote`, la clé `remote` des gabarits (`TEMPLATE_FIELDS`), le champ
+  `remote` de `create_event` et `update_event`, la question imposée, les lectures de `remote`
+  (service, vues, profils, catalogue, `search_journey`, résumé des étapes, consigne).
+- Décisions prises seul (option la plus simple compatible avec la cible) :
+  - les trajets d'un cours restent modifiables (`update_event` sur un cours n'accepte que ces
+    trois champs) : sur l'occurrence, les suivantes ou toute la série (même flux et UID) ; une
+    occurrence ajoutée plus tard par la synchronisation reprend ceux de la dernière occurrence
+    de sa série (une modification d'une seule occurrence, si c'est la dernière, est donc
+    reprise) ; `user_modified` n'est pas touché (la détection d'examen par le titre continue) ;
+  - « après la fin de l'événement précédent » = une fois finis tous les événements qui
+    commencent avant et le retour de la partie de chaîne précédente ;
+  - champs montrés seulement quand ils diffèrent du défaut ;
+  - le lieu de départ est un lieu connu (id ou nom/alias) ; inconnu : erreur.
+- Tests : caractérisation de `remote` écrite et passée sur 832346d (aucun trajet ni présence :
+  le cours du lendemain sans trajet, raison « à distance »), devenue
+  `test_neither_there_nor_back_is_on_site_then_at_the_base` ; `test_travel_fields` (chaque
+  cas en fixe et en flexible, c'est-à-dire chaîne fixe et modèle CP-SAT) : défaut, retour non,
+  aller non, les deux, départ ailleurs (origine, heure après l'événement précédent, GPS frais
+  prioritaire), lieu prévu quitté par ses propres moyens, deux activités flexibles liées
+  directement (retour non, départ ailleurs, aller non), cours (retour non sur une
+  occurrence), condition de trajet sur le trajet qui reste, avis de départ ; tests adaptés :
+  `remote` remplacé par ni aller ni retour, le dernier lieu atteint après une telle activité
+  est la résidence (`test_decisions`), la raison d'un appel sans lieu est « sans lieu », la
+  question imposée laisse place aux trajets par défaut (`test_domain_rules`) ;
+  `test_class_characterization` : trajets d'un cours seul ou de sa série, refus des autres
+  champs, reprise par une occurrence ajoutée ; `test_validate` : arrivée et retour propres ;
+  migration 0029 : contrôle de la fixture 0012 (aller-retour inchangé) et test synthétique
+  (activité `remote`, gabarit, proposition en attente, lieu de départ perdu à la descente).
+  Suite backend (98eaf15) : 1098 réussis, 28 ignorés (contrat HA compris) ; intégration HA
+  inchangée par T2.
+- Mesures `metrics` (`T2-base` fdcc139, `T2-apres` 98eaf15) : SLOC 19 657 → 19 905 (+248, dont
+  86 pour la migration 0029), fonctions 834 → 843, CC moyenne 5,77 → 5,80, maximale 50 → 49,
+  au-delà de 20 : 40 → 42, complexité cognitive 4 250 → 4 337 (`route_outings` 74 → 88 : la
+  coupure de chaîne avant une activité à aller propre ou partie d'ailleurs) ; contrats d'import
+  inchangés (6 tenus), aucune arête de paquet en plus.
+- Banc réduit (98eaf15 figé dans un worktree, budget 30 s, graines 0 à 2, 1 passage) contre
+  D3fix (mêmes paramètres) : premier passage (`~/tempo-bench/out/T2.*`) 26 publiés sur 27, un
+  plan invalide (`lieux` s5-k8 : « journey Place Flagey -> Parc du Cinquantenaire ... leaves
+  flagey but the user is at r2 ») jamais reproduit ensuite (4 rejeux de l'instance sur T2 et 4
+  sur D3fix : tous complets) ; second passage (`T2b`) : 27 publiés, 0 invalide, 0 sans
+  solution, tout placé 26/27 comme D3fix, minutes non planifiées moyennes 4,4 (D3fix 4,4),
+  temps CP-SAT moyen 20,0 s (D3fix 17,7 s ; premier passage 19,0 s), 696 s au total (634 s).
+  Pour les données du banc (aucun champ de trajet hors défaut), le modèle et la chaîne sont
+  ceux de D3 (mêmes chemins de code) : écarts d'objectif sur 16 instances sur 27, comme entre
+  deux passages identiques ; le plan invalide isolé relève d'une solution rare de la recherche
+  parallèle, non expliquée ici (rapporté à la revue).
+
+### Refonte U : lieu traduit par les alias avant l'écriture (03/12/2026)
+
+Demande de l'utilisateur (03/12) : « MOTIS ne connaît pas les alias, donc la traduction se fait
+avant d'entrer dans la table, pour avoir des données du même type dans toute la table » ;
+« quand on ajoute une activité avec un alias, ou un cours : s'il connaît l'alias, ça met le
+lieu, sinon il demande ».
+- Une seule traduction texte → lieu, `PlaceDirectory.resolve` (identifiant, puis nom ou alias,
+  puis liste de salles d'un même lieu), appliquée avant toute écriture par la synchronisation
+  iCal et par le catalogue (`_place` : `place_id` de `create_event` et `update_event`, séries
+  comprises, `depart_from`, lieu prévu, résidences, points d'accès permanents et temporaires,
+  point d'accès d'une recherche, lieu de référence de `find_address`, extrémité de
+  `search_journey` avant la recherche d'adresse) : les tables ne contiennent que des lieux
+  (coordonnées utilisables par MOTIS). Les alias restent (`place_alias`, `upsert_place`).
+- Lieu inconnu : en conversation, une erreur fait demander à l'utilisateur où c'est, chercher
+  l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le lieu avec ce texte
+  en alias (`upsert_place`), puis recommencer (aucun géocodage sans confirmation) ; à la
+  synchronisation iCal, le cours n'a pas de lieu (temps bloqué, pas de trajet) et la question
+  est posée une fois par texte (clé `location:<flux>:<empreinte>`, échéance au premier cours ;
+  `store.resolve_absent` ne la résout que pour sa synchronisation, `prefix`) ; la
+  synchronisation suivante, au plus 30 min après l'ajout de l'alias, place les cours (la
+  comparaison porte sur le `place_id` traduit : le cours compte comme modifié) et résout la
+  question.
+- Retirés : la colonne `activity.location` (D3), `Commitment.location_text`,
+  `engine._unknown_places` et l'alerte `unknown_location`, la résolution du texte à la lecture
+  (service, vues, profils, catalogue), la branche « lieu inconnu » de `route_outings` et des
+  arcs du modèle (`_Network.arrive`, `leave`) : le planificateur et le routage ne voient que
+  des lieux. La consigne « mettre le lieu dans le titre ou les notes » disparaît.
+- Migration 0028 modifiée (integ non déployé) : à la montée, un cours prend le lieu que
+  traduisent les noms et alias existants ; à la descente, `fixed_event.location` reçoit le nom
+  de son lieu (NULL sans lieu) : le texte d'origine est perdu (consigné au README).
+- Décisions prises seul : un cours sans lieu ne coupe plus la chaîne et n'ouvre plus de période
+  incertaine (il n'est pas situé, comme un cours sans LOCATION) ; la question n'est plus une
+  question du plan : un plan sans autre attente peut être complet pendant qu'elle est ouverte ;
+  la raison « sans lieu : pas de trajet » vaut aussi pour un cours ; la notification d'un
+  changement de cours donne le nom du lieu (plus le texte) ; le nom d'un lieu partagé par
+  deux lieux reste ambigu (pas de traduction).
+- Tests : `test_class_characterization` (lieu traduit, cours sans lieu, question une fois par
+  texte, plan valide sans trajet, alias ajouté puis lieu rempli à la synchronisation
+  suivante, question résolue), `test_operations` (alias connu à la création, inconnu : erreur
+  qui fait demander, puis `upsert_place` avec l'alias : même création réussie, `depart_from`
+  par nom, lieu prévu inconnu), `test_residences` (C5 par la synchronisation),
+  `test_planning_service` (question une fois sur deux synchronisations et deux calculs),
+  `test_decisions` (salles traduites à la synchronisation suivante), migration 0028 (fixture
+  0012 et test synthétique : lieu par alias à la montée, nom du lieu à la descente) ; les
+  tests unitaires du lieu inconnu du planificateur sont retirés avec lui.
+  Suite backend : 1096 réussis, 28 ignorés (contrat HA compris). Pas de banc : le solveur ne
+  change pas (le banc garde sa famille `lieu-inconnu`, désormais un cours sans lieu).
+
+### Refonte U : catégorie `class` pour les cours (04/12/2026)
+
+Décision de l'utilisateur (03/12) : une vraie catégorie « cours ».
+- `activity.kind` accepte `class` (contrainte élargie) ; un cours iCal est `kind = 'class'`,
+  la source `ical` n'en est plus que la provenance, lue par la seule synchronisation
+  (`source_ref`). Migration 0028 modifiée (integ non déployé) : les cours y sont écrits
+  `class`, la contrainte élargie à la montée et rétablie à la descente.
+- Lisent désormais la catégorie : les libellés « le cours » / « l'examen »
+  (`service._kind`), la question d'examen, l'heure de changement de résidence après le
+  dernier cours (`store.residence_alternation`), le « retard toléré » par défaut
+  (`models._default_late_allowed`), le type `class` des éléments du planning (sans cas
+  particulier : le type est la catégorie), le refus de modifier un cours (`_activity`),
+  ses opérations propres (`set_class_attendance`, `set_exam`, trajets d'un cours par
+  `update_event`) et `list_activities` (sans cours).
+- `class` n'est pas une catégorie de travail (`WORK_CATEGORIES` inchangé) ni une portée de
+  condition (`slot.category` inchangé : une condition d'horaire n'a pas d'effet sur une heure
+  fixe) ; le catalogue ne crée pas de cours (`create_event` n'accepte pas `class`).
+  Intégration HA : le libellé « Cours » du type `class` existait déjà, inchangée.
+- Tests : `test_class_characterization` (catégorie `class` des cours synchronisés, cours
+  absents de `list_activities`, `create_event` refuse `class`), migration 0028 (fixture 0012
+  et test synthétique : catégorie `class`). Suite backend : 1096 réussis, 28 ignorés (contrat
+  HA compris). Pas de banc : le solveur ne change pas.
+
+### Refonte U, étape T2 : retouches de la revue (04/12/2026)
+
+Revue indépendante de T2, du lieu traduit avant l'écriture et de la catégorie `class`
+(acceptée avec réserves ; le défaut de chaîne du planificateur est traité à part) :
+- Le lieu de départ d'une activité est un usage de son lieu : `delete_place` le refuse comme
+  pour `place_id` (il l'effaçait par `SET NULL`).
+- L'avis « Horaire universitaire modifié » ne part que si les heures d'un cours changent (ou
+  s'il est ajouté ou supprimé) : la synchronisation qui suit l'ajout d'un alias place les
+  cours et résout la question sans l'annoncer comme un changement d'horaire (les instants
+  sont comparés, pas leur texte). Un cours qui change seulement de lieu ou de titre n'est
+  plus annoncé (le planning est recalculé).
+- Les lieux de départ et d'arrivée d'une condition de trajet passent par la même traduction
+  `_place` que les autres champs de lieu (identifiant, nom ou alias ; inconnu : erreur qui
+  fait demander).
+- Le compte rendu d'une création donne le nom du lieu de départ (« au départ de Chez Léa »),
+  plus son identifiant.
+- Une seule requête des occurrences d'une série de cours (`ActivityRow.in_series` : même
+  flux, même UID), pour `update_event` d'un cours, `set_exam` et la synchronisation ; celle-ci
+  lit en une requête la dernière occurrence de chaque série des occurrences ajoutées (au lieu
+  de la série entière par occurrence). `update_event` lit la ligne une fois.
+- Décisions de l'agent principal (questions non bloquantes posées à l'utilisateur) : un cours
+  dont l'alias est inconnu ne coupe pas la chaîne (plan et question) ; une nouvelle
+  occurrence iCal prend les champs de trajet de la dernière occurrence de sa série.
+- Tests : `test_travel_fields` (lieu de départ en usage, compte rendu par le nom, lieux d'une
+  condition de trajet traduits ou inconnus), `test_class_characterization` (alias ajouté :
+  aucun avis d'horaire ; portée `series` d'un cours et propagation des trois champs de trajet
+  aux occurrences ajoutées). Suite backend : 1097 réussis, 28 ignorés (contrat HA compris).
+
+### Refonte U : lieu d'une salle par son code de bâtiment (04/12/2026)
+
+Demande de l'utilisateur (04/12) : dans un lieu iCal comme « NiDeVinci.Vaughan », seule la
+partie avant le premier point compte, la salle étant toujours dans le même bâtiment ; seuls les
+lieux iCal sont coupés.
+- La synchronisation réduit chaque salle de LOCATION (séparateurs `,` `;` retour à la ligne) à
+  sa partie avant le premier point, sans doublon (`ics_repository.buildings`), avant la
+  traduction habituelle `PlaceDirectory.resolve` : un bâtiment, ou plusieurs salles d'un même
+  bâtiment, donnent le lieu de son alias ; deux bâtiments de lieux différents restent
+  inconnus. La question d'un lieu inconnu porte sur ce texte réduit (« lieu indiqué :
+  « NiDeVinci » ») : une question par bâtiment.
+- Le catalogue traduit le texte tel quel (identifiant, nom, alias, liste de salles d'un même
+  lieu), sans coupure ; `upsert_place` n'impose rien aux alias. Sa description et la consigne
+  de Lia demandent, pour une salle de cours, le code de bâtiment en alias. Rien de propre à
+  une université dans le code (pas de liste de bâtiments).
+- Décisions de l'utilisateur (04/12, après deux versions intermédiaires) : pas de vérification
+  des alias, pas de migration des alias existants. Un alias de salle complet déjà enregistré
+  (« auditoire a.1 ») ne traduit donc plus les cours : la question est posée de nouveau pour
+  le bâtiment. (Remplacé ensuite pour les alias : la migration 0033 supprime les alias de
+  salle et donne le code de bâtiment de l'UMONS à leur lieu ; « Lot du 04/12, point 3 ».)
+- Tests : `test_class_characterization` (une salle, deux salles d'un bâtiment, deux bâtiments
+  ⇒ question, texte non coupé en conversation) ; alias des jeux d'essai passés au code de
+  bâtiment (« auditoire a », textes de conversation « Auditoire A ») ; `test_decisions`,
+  `test_residences` (question sur le bâtiment). Suite backend : 1098 réussis, 28 ignorés
+  (contrat HA compris).
+
+### Refonte U, étape H : interconnexion, éléments d'un service (04/12/2026)
+
+Demande de l'utilisateur (01/12, formes adaptées au modèle unique) : tout élément créé par
+l'API peut porter une source (« coach ») et un identifiant externe stable ; même source et même
+identifiant : mise à jour, jamais de doublon, et suppression possible ; un entraînement se crée
+avec sa durée, son ordre et son jour conseillé ; l'API reste documentée (OpenAPI) et stable.
+- Règle produit (§2, §3, AGENTS.md) : la conversation reste l'interface métier de l'utilisateur ;
+  les services autorisés par le jeton d'API écrivent les éléments de leur source par les mêmes
+  opérations du catalogue (`/v1/operations`), avec les mêmes règles.
+- `create_event` accepte `source` et `external_id` (ensemble) : l'activité devient l'élément
+  `activity(source, source_ref)` de ce service (contrainte unique existante, 700 caractères).
+  Renvoyé, il est mis à jour sur place (même identifiant) ; `outcome` dit ce qui s'est passé
+  (`created`, `updated`, `unchanged`, `proposed`). `delete_event` (source, external_id)
+  supprime l'élément par `domain.ops.delete_activity` (les conditions `{after}` qui le visent
+  partent avec lui) ; inconnu ou déjà supprimé : `outcome: "absent"` (retouches de la revue).
+- Un élément verrouillé, modifié par l'utilisateur, fait ou annulé n'est jamais écrasé : une
+  version différente de la dernière reçue du service (`activity.received`, retouches de la
+  revue) devient la proposition `coach_plan_change` (une par version), appliquée à l'accord
+  par `upsert_from_source` (toutes ses colonnes, son jour et son heure conseillés, son ordre) ;
+  supprimé par le service, il est gardé (`kept`) et l'utilisateur prévenu.
+- Une activité flexible sans durée, ou une compétition sans départ (fixe, dans la fenêtre de
+  son jour), arrive « à confirmer » (le champ incertain reste vide ; `confirm_activity`), et
+  l'utilisateur en est prévenu (retouches de la revue). `suggested_day` (une date) : condition voulue souple du service sur ce
+  jour de semaine ; `suggested_time` (HH:MM, avec le jour) : ces heures pour sa durée ;
+  `after` : identifiants externes de ses éléments déjà envoyés, jamais avant leur fin
+  (condition évitée stricte `{after: id}`). Conditions de source `coach`, remplacées à chaque
+  envoi.
+- Une seule écriture des éléments d'une source, `domain.ops.upsert_from_source` (avec
+  `protected` et `suggested`) : l'API, le plan `.docx` du coach (`sync.coach_import`), les
+  lignes d'un e-mail (`ai.apply`) et l'accord d'une proposition (`planning.proposals`) la
+  partagent ; `coach_day`, `_protected`, `_json_value`, `coach_conditions`, l'insertion
+  `ON CONFLICT DO NOTHING` des e-mails et la liste `COACH_FIELDS` disparaissent.
+- OpenAPI : `GET /v1/openapi.json`, derrière le jeton (`/openapi.json` reste absent) : le
+  schéma natif de FastAPI, chaque opération du catalogue y ayant son chemin
+  `/v1/operations/<nom>` et son schéma d'entrée (`api.assistant.document_operations`).
+- Décisions prises seul : nom de la suppression `delete_event` (famille des événements) ;
+  `source` `ical` refusée (les cours ne viennent que de la synchronisation) ; un élément de
+  service est une seule activité, jamais verrouillée par le service (ni `rrule`, ni `per`, ni
+  `locked`) ; `after` inconnu : erreur (le service envoie dans l'ordre) ; la semaine d'un plan `.docx` commence au lundi même un jour plus tard (fenêtre stable : un
+  plan renvoyé en cours de semaine ne compte plus les séances inchangées comme mises à jour) ;
+  titre de proposition « « coach » a modifié « … » » ; heure conseillée en `HH:MM` (comme les
+  plages des conditions) plutôt qu'au format `time`.
+- Suites possibles, non faites (demande du 01/12) : un jeton nommé par service, révocable seul ;
+  des webhooks sortants.
+- Tests : `test_services` (par l'API HTTP : création, mise à jour sans doublon, inchangé,
+  suppression avec ses conditions `{after}`, ordre et jour et heure conseillés par
+  identifiants externes, durée inconnue ⇒ à confirmer, `ical` refusée, élément modifié par
+  l'utilisateur ⇒ une proposition par version, accord, suppression gardée et signalée),
+  `test_api` (OpenAPI servi derrière le jeton seulement, chaque opération avec son entrée),
+  `test_coach_import` (caractérisation écrite avant le chemin commun : séances protégées
+  jamais écrasées ni retirées, proposition et son contenu ; et, comportement nouveau de H et
+  non caractérisation, un plan renvoyé plus tard dans la semaine ne met rien à jour, la
+  fenêtre d'une séance partant du lundi) ; `delete_event` ajouté aux listes des opérations
+  (`test_assistant`, `test_assistant_characterization`). Mesures (`H-base` → `H-apres`) :
+  application +396/−176 lignes, 851 fonctions (+4), complexité cognitive totale 4 340 →
+  4 375 ; `apply_weekly_plan` 27 → 20, `upsert_from_source` 17 (nouvelle), `create_event`
+  24 → 26, `_event_times` 20 → 23. Suite backend : 1101 réussis, 28 ignorés (contrat HA
+  compris). Pas de banc (le solveur ne change pas).
+
+### Refonte U, étape H : retouches de la revue (04/12/2026)
+
+Revue indépendante de H ; décisions de l'agent principal (questions non bloquantes posées à
+l'utilisateur) :
+- Seul un changement du service est proposé : `activity.received` garde la dernière version
+  reçue d'un élément (ses colonnes, son jour et son heure conseillés, son ordre ; migration
+  0030). Un élément protégé reçu de nouveau dans la même version ne donne rien (`unchanged`),
+  dans une autre version une proposition ; un élément non protégé est mis à jour et sa version
+  gardée. Avant, la version était comparée aux colonnes : une course confirmée par
+  l'utilisateur, ou toute colonne qu'il avait changée, donnait une proposition à chaque renvoi
+  inchangé, et l'accepter remettait la course « à confirmer » sans son heure.
+- Migration 0030 : colonne `received` nullable, NULL partout (la version reçue avant n'est pas
+  connue : les colonnes portent les changements de l'utilisateur, le jour et l'ordre sont des
+  conditions). Au premier renvoi, un élément protégé sans version gardée est comparé à ses
+  colonnes comme avant (une proposition si elles diffèrent, une seule fois), puis à la version
+  gardée. Cette branche peut partir quand plus aucun élément antérieur à 0030 ne peut être
+  renvoyé (les semaines de plan déjà passées). Une proposition antérieure, sans ordre, l'efface
+  à l'accord ; le renvoi suivant du plan le réécrit.
+- L'accord d'une proposition `coach_plan_change` lève la protection (plus modifié par
+  l'utilisateur, déverrouillé, un élément annulé rétabli) puis écrit la version par
+  `upsert_from_source`, ordre `{after}` compris : un seul chemin d'écriture.
+- Un élément « à confirmer » reçu par l'API (créé ou mis à jour) est signalé par la même
+  notification que le plan `.docx` (« Séances à confirmer », `domain.ops.ask_to_confirm`).
+- Une compétition d'un service sans heure de départ est créée « à confirmer » dans la fenêtre
+  donnée (le jour : `window_start` `<jour>T00:00`, `window_end` le lendemain), comme l'ancien
+  import la créait, et signalée ; avec départ et durée (ou fin), elle est fixe tout de suite.
+  Forme envoyée par coachbox (`coach.element`) ; un départ sans durée ni fin reste refusé (le
+  service envoie la fenêtre). Hors services, rien ne change.
+- Supprimer un élément inconnu ou déjà supprimé réussit sans effet (`outcome: "absent"`).
+- La limite « un service n'écrit que les éléments de sa source » est une convention de
+  confiance (§2, AGENTS.md) : le jeton d'API est commun ; un jeton par service reste une suite
+  possible (étape H), aucune garde ajoutée.
+- Synchronisation iCal : la dernière occurrence de chaque série est lue avec une condition par
+  série (préfixes dédupliqués), plus une par occurrence ajoutée ; la réponse d'examen d'une
+  occurrence ajoutée vient de l'occurrence enregistrée qui commence le plus tard (§6).
+- Simplifications : `PROTECTED_STATUSES` en ligne ; `_effect` reçoit toujours la session.
+  `body.external_id is None` reste dans `_put` : sans lui, mypy ne restreint pas le type de
+  l'identifiant passé à `upsert_from_source` (`_check_source` garantit déjà la paire).
+- Décisions sans changement : coupure au premier point de toute LOCATION iCal (demande de
+  l'utilisateur ; une adresse « Av. … » serait coupée, accepté : les lieux iCal de l'UMONS sont
+  des codes) ; champs de service visibles par Gemini ; concurrence de deux envois.
+- Tests : `test_coach_import` (course confirmée renvoyée inchangée : aucune proposition, puis
+  une seule pour une version changée renvoyée deux fois ; élément d'avant 0030 comparé une fois
+  à ses colonnes) ; `test_services` (élément confirmé renvoyé inchangé, accord qui écrit
+  l'ordre, accord sans jour conseillé, élément verrouillé, fait ou annulé gardé, tâche d'un
+  service et notification « à confirmer », événement fixe et compétition dont le corps exact
+  de coachbox, refus de `_check_source`, suppression d'un élément absent) ; migration 0030
+  (`test_migration_data`). Mesures (`H-apres` → `H-fix`) : +38 lignes d'application, 854
+  fonctions (+3), complexité cognitive totale 4 375 → 4 378 ; `_apply_coach_change` 11 → 7,
+  `upsert_from_source` 17 → 17, `_event_times` 23 → 27, `create_event` 26 → 28. Suite
+  backend : 1119 réussis, 28 ignorés (contrat HA compris).
+
+### Correctif de chaîne : départ depuis la base et bascule de résidence (04/12/2026)
+
+Deux défauts antérieurs donnaient des plans refusés par le validateur (banc `lieux` s5 invalide
+par intermittence, selon la solution trouvée).
+- **Départ depuis la base avant d'y être** : quand la base change (début d'un lieu prévu, bascule
+  de résidence) peu avant l'événement suivant, la partie de chaîne qui part de la nouvelle base
+  (`_origin`) n'avait pas d'heure minimale. Son trajet partait avant le changement ; l'étendue
+  de la partie couvrait alors l'instant du changement et `_base_changes` omettait le trajet
+  vers la nouvelle base (« journey Ami -> Club leaves friend but the user is at campus »). Même
+  défaut après un cours en « retour non », pour le premier trajet du plan (publié complet à
+  tort) et, dans le modèle, pour une activité (`_Network.arrive`, `leave`, `resume`).
+- **Bascule de résidence à heure donnée** : le trajet de bascule part à cette heure et arrive
+  plus tard ; le trajet suivant, parti de la nouvelle résidence dès l'heure de bascule, le
+  chevauchait (« journeys overlap: Maman -> Papa / Papa -> Club »).
+- Règle unique (`engine._since`) : un trajet qui part de la base déclarée attend que
+  l'utilisateur y soit, quand le dernier changement de base est postérieur à maintenant et à
+  l'heure où il est libre. Pour un lieu prévu qui commence, c'est l'instant du changement (le
+  trajet de changement y arrive). Sinon (fin d'un lieu prévu, résidence suivante), c'est
+  l'arrivée de ce trajet, calculée par la fonction qui le produit (`engine._move`, partagée avec
+  `_base_changes`). La chaîne (`route_outings`, via `_start`) et le modèle (`_Network._into`,
+  premier trajet par `_start`) l'appliquent. Un départ depuis un lieu propre (« départ
+  depuis ») n'est pas concerné.
+- Couverture d'un changement (`_base_changes`) : une partie le couvre si elle a commencé
+  strictement avant et n'est pas finie. Son étendue commence à son premier trajet ou juste avant
+  son premier événement, là où `_origin` place l'utilisateur. Un événement au début exact d'un
+  changement reste donc un arrêt de la chaîne, comme avant. Une partie qui part de la nouvelle
+  base ne couvre jamais son changement : le trajet de changement est fait.
+- Chaque partie de la chaîne part une fois la précédente finie, son dernier trajet arrivé
+  (`_start`). Avant, après un changement de base pendant un cours, le trajet suivant pouvait
+  partir de la nouvelle base avant l'arrivée du retour du cours. Les trajets fixes se
+  chevauchaient et le modèle n'avait pas de solution (`no_solution`). Le départ attend aussi la
+  fin des événements commencés avant, comme pour un aller propre. Cela ne change rien hors
+  engagements qui se chevauchent.
+- Simplifications : `_start` calcule le début d'une partie en un seul endroit (branche par
+  défaut et aller propre, un seul appel à `first_origin`) ; `_move` remplace les deux appels de
+  `_base_changes` ; `_Network._into` part par défaut de la base (les quatre appels avec
+  `_origin` retirés) ; le cas commun de `_Network.link` est `resume` (mis en cache par activité
+  et début ; la clé artificielle de `_links` est retirée) ; `_Network._chain` ne répète plus
+  `back and` ; `validate_journeys` remplace son 7-uplet par `_Step` (le lieu inconnu devient
+  « départ de n'importe où, lieu inconnu ensuite »). Complexité cognitive (complexipy) :
+  `route_outings` 83 → 57 (plus `_start` 7, `_since` 3, `_move` 3), `_base_changes` 19 → 15,
+  `_Network.link` 14 → 9, `_Network._chain` 5 → 3, `validate_journeys` 21 → 20.
+- Coût mesuré : `_since` est appelé environ 3 500 fois par calcul (`lieux`, `acces` s5),
+  0,15 s au total dont 0,09 s pour `_move`, sur un budget de 30 s ; pas de cache par instant de
+  changement.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, même configuration que T2b) : 27
+  calculs, 27 publiés, 0 invalide, 0 sans solution, 0 activité non placée ; temps p50/p95/max
+  30,3/30,5/30,6 s comme T2b. Seul écart : `fenetres-larges` (aucun trajet, donc hors de ce
+  correctif) 80 minutes non planifiées en moyenne contre 40 (s0 60, s2 180), variance connue
+  du solveur sur cette famille. Rejeux ciblés de `lieux` s5 (budget 30 s) : 12 rejeux du
+  correctif, 0 invalide, 11 complets, 1 partiel (150 minutes d'étude non planifiées) ; 6
+  rejeux de d9930c8 dans les mêmes conditions, 1 invalide (ce défaut), 4 complets, 1 partiel
+  (90 minutes). Temps p50 30,4 à 30,5 s dans les deux cas. La référence du correctif est
+  d9930c8 : l'écart de la famille `lieu-inconnu` avec T2b (s5 complet, 25 requêtes, contre
+  partiel, 21) vient de b8396ee (cours à salle inconnue désormais sans lieu), pas du correctif.
+- Effet observable : quand l'utilisateur se trouve déjà à la nouvelle base par coïncidence
+  (soirée chez l'ami la veille, lieu prévu chez l'ami dès 10:00, rendez-vous au club à
+  10:15), le trajet attend lui aussi 10:00 : rendez-vous impossible, plan partiel, là où
+  d9930c8 publiait un plan complet valide par hasard (son trajet partait avant le changement,
+  depuis là où l'utilisateur était). Le modèle ne connaît pas cette coïncidence : rendez-vous
+  à 10:45, le trajet de changement depuis la résidence apparaît avant comme après. Continuer
+  la chaîne dans ce cas serait une règle nouvelle de `leaving` et des liens du solveur.
+- Laissé alors (défaut antérieur, décision prise à la revue) : un engagement qui commence
+  pendant le trajet de bascule lui-même (bascule à 10:00, trajet jusqu'à 10:30, rendez-vous à
+  10:15, au club ou chez Papa) restait invalide (« journey Maman -> Papa overlaps RDV »), avant
+  comme après ce correctif ; au premier trajet du plan, d9930c8 publiait un plan « complet »
+  faux et 1f72b60 un plan invalide. Corrigé par les retouches (section suivante).
+- Tests : `test_a_journey_from_a_new_planned_location_leaves_once_the_user_is_there` (cours la
+  veille, retour non le matin, premier trajet du plan),
+  `test_a_journey_from_a_new_residence_leaves_once_the_user_is_there` (rendez-vous à 10:45,
+  10:59, 11:15 ; retour non le matin ; bascule pendant un cours),
+  `test_an_activity_from_a_new_base_leaves_once_the_user_is_there` (modèle), rouges sur
+  d9930c8 (invalides, ou `no_solution` pour la bascule pendant un cours) ; les tests de D1
+  (`…starting_with_the_next_event_does_not_cut_the_chain`) et de 6c
+  (`test_the_way_from_a_new_base_leaves_once_there`) inchangés.
+
+### Correctif de chaîne : retouches de la revue, aucun plan invalide (04/12/2026)
+
+Revue de 1f72b60 (fusionné dans integ, ae9093c) : une régression, deux décisions de l'agent
+principal, des défauts antérieurs relevés par le fuzz différentiel du relecteur. Règle
+absolue : un plan n'est jamais invalide ; un trajet impossible ou un conflit est signalé.
+- **Régression** : un changement de base sans changement de lieu (lieu prévu à la
+  résidence, deux lieux prévus de suite au même endroit, lieu prévu chez Papa qui finit
+  pendant sa semaine) n'a pas de trajet, mais `_since` faisait attendre le trajet suivant
+  jusqu'à lui (rendez-vous au club à 22:15 après un lieu prévu à la maison jusqu'à 22:00 :
+  complet sur d9930c8, partiel sur 1f72b60 ; le modèle en héritait). `_since` passe ces
+  changements (`_move` rend None : même lieu) et attend le précédent, borné par maintenant et
+  la fin de la partie précédente. B1, M1 et un lieu prévu qui commence ailleurs inchangés.
+- **Engagement pendant le trajet d'un changement** (décision) : la règle du §7 « un
+  changement de base pendant un engagement est rejoint juste après celui-ci » s'étend à la
+  durée du trajet de changement. Un trajet hors chaîne (`_base_changes`) qui ne peut pas
+  arriver avant le début de la partie suivante, ou le trajet vers la nouvelle base après un
+  engagement qui ne peut pas arriver avant le début du suivant, ne se fait pas : le
+  changement est fait à la fin de cet engagement (`_defer`), l'utilisateur y va depuis
+  l'ancienne base (ou l'engagement) et rejoint la nouvelle base juste après (`leaving`,
+  inchangé). Une seule règle pour la chaîne et le modèle : la chaîne des engagements la
+  détecte (`Outings.later`), `planner._circuit` recalcule avec les changements ainsi faits
+  (`engine.joined` : fin de lieu prévu ou heure de bascule déplacées ; chaque report est plus
+  tardif, la boucle s'arrête) et tout le calcul (modèle, publication, validateur) planifie
+  avec ces données. `Alternation.index_at` accepte une heure de bascule reportée au lendemain
+  (engagement fini après minuit). Premier trajet du plan compris : depuis la résidence, Papa
+  rejoint après le rendez-vous (d9930c8 : « complet » faux ; 1f72b60 : invalide).
+- **Départ depuis un autre lieu** (décision) : il attend aussi l'arrivée du trajet de
+  changement (`_start`, `_Network._into` appliquent `_since` dans tous les cas ; sonde 4 :
+  « journeys overlap: Maman -> Papa / Campus -> Club » corrigé, rendez-vous impossible
+  signalé).
+- **Un seul changement par instant** : « arriver ou partir à un changement » était calculé
+  deux fois (`_base_changes` par sa liste, `_since` par l'ancre). `_move(data, instant, legs)`
+  décide seul par `_change_anchor` (un lieu prévu qui commence prime : arriver à son début),
+  `_base_changes` dédoublonne les instants (`_changes`, `_switches`) et `_leaves_from` ne
+  repart pas de la fin d'un lieu prévu quand un autre commence au même instant. Deux lieux
+  prévus de suite à deux endroits : un trajet de l'un à l'autre au lieu de deux (« stay-in »
+  et « stay-out »), et l'événement suivant part du second.
+- **Défauts antérieurs corrigés** (fuzz), sans règle métier nouvelle :
+  - deux changements à moins d'un trajet (bascule 10:00 puis lieu prévu 10:30 ; fin de lieu
+    prévu à 13:00 puis lieu prévu chez Papa à 13:45, trajet parti à 13:15) : faits ensemble,
+    de l'ancienne base à la dernière (même règle, `_defer` vers le changement suivant) ;
+  - trajet impossible sans durée (deux engagements bout à bout en deux lieux, ou départ après
+    le début de l'événement) : écarté du validateur, la position restait celle d'avant. Le
+    validateur reçoit les instants où la position devient inconnue (`validate_journeys`,
+    paramètre `unknown`) : début d'une base inconnue, engagement rejoint d'un lieu inconnu,
+    trajet impossible quelle que soit sa durée (son début, ou le début de l'événement qu'il
+    n'atteint pas). `Leg.feasible` est retiré : seuls les trajets routés sont des `Leg` ;
+  - jour de bascule sans heure connue avec un lieu prévu ce jour-là : la base inconnue de ce
+    jour (déjà dans `unknown_base`) rend la position inconnue pour le validateur ;
+  - lieux prévus qui se chevauchent : leur période commune est une base inconnue
+    (`unknown_base`, §7 : « seule la période concernée est incertaine ») ;
+  - « départ depuis » le lieu même de l'événement : pas de trajet, l'utilisateur y est par
+    ses propres moyens (arrêt sans continuité exigée) ;
+  - deux engagements simultanés (conflit, `find_conflicts`) : la chaîne les suit sans arrêt
+    entre eux, un seul trajet vers la nouvelle base, ancres uniques (l'index unique de
+    `plan_item.anchor` refuserait sinon la publication). Le test qui exigeait un plan invalide
+    dans ce cas (`test_a_repeated_anchor_only_comes_with_a_plan_the_validator_refuses`) exige
+    maintenant un plan publié aux ancres uniques et le conflit signalé
+    (`test_commitments_at_once_around_a_change_of_base_keep_one_journey_per_anchor`). Le
+    validateur traite la position comme inconnue pendant un conflit et à sa fin, et un arrêt
+    en « retour non » laisse l'utilisateur sur place tant qu'un autre au même lieu continue ;
+  - à la publication, la fin d'un lieu prévu servait de point de départ à chaque partie
+    suivante (activité placée juste après, puis un dîner le soir parti du lieu prévu quitté) :
+    chaque fin de lieu prévu sert une fois.
+- Effet observable : deux engagements simultanés en deux lieux donnent un plan partiel (le
+  trajet entre eux est impossible et signalé) là où la chaîne en tirait parfois un plan
+  complet ; un entraînement « à la résidence » n'est plus placé pendant deux lieux prévus qui
+  se chevauchent.
+- Fuzz différentiel (`tests/test_chain_fuzz.py`, tirages du relecteur, budget 2 s, routage
+  factice de 30 min) : ae9093c, 35 invalides et 1 sans solution sur 400 graines de chaîne
+  fixe, 15 invalides et 2 sans solution sur 150 avec activités ; maintenant 0 invalide,
+  0 sans solution, 0 ancre répétée (400 : 160 complets, 240 partiels ; 150 : 47 complets, 103
+  partiels). Ce « 0 invalide » ne valait que pour ces tirages : le fuzz étendu de la revue
+  suivante trouvait 98 plans invalides sur 4000 graines et des plans faux publiés complets
+  (section suivante). Statuts changés hors invalides : 1 complet devenu partiel (graine 261, deux
+  engagements simultanés en deux lieux), 2 partiels devenus complets. 22 s par variante ;
+  trois passages de la variante avec activités, stables.
+- Test instable `test_located_splittable_task_gets_several_sessions` : il exigeait au moins
+  un trajet ancré à une séance de la tâche au campus. Avec un budget de 2 s, le solveur rend
+  une solution complète et valide sans aucun trajet vers elles (séances après les cours du
+  lundi, mardi 08:00 avec l'utilisateur resté au campus) : un optimum ex æquo parmi
+  d'autres, rendu selon la charge. Le test vérifie la règle (ancres des trajets de la tâche
+  propres à ses séances, plan complet donc validé), pas une solution.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, machine libre) : 27 calculs, 27
+  publiés, 0 invalide, 0 sans solution, 24 tout placés ; temps p50/p95/max 24,1/30,5/30,7 s
+  (correctif : 30,3/30,5/30,6). Écarts du solveur, sans lien avec ces retouches (aucun report
+  ni base inconnue sur ces instances, vérifié par une sonde) : `acces` s5 60 minutes non
+  planifiées, `fenetres-larges` 90 en moyenne ; un passage du même code lancé en partie
+  pendant la suite de tests donnait 27 publiés, 0 invalide, 25 tout placés, `acces` complet et
+  `fenetres-larges` 80 comme le correctif. Rejeux `lieux` s5 (budget 30 s) : 12 rejeux,
+  0 invalide, 10 complets, 2 partiels (150 et 120 minutes d'étude non planifiées) ; 6 rejeux
+  de ae9093c dans les mêmes conditions, 6 complets ; 1f72b60 : 11 complets sur 12 ; d9930c8 :
+  4 complets sur 6 et 1 invalide. Cette instance ne déclenche ni report ni base inconnue :
+  variance du solveur à budget fixe.
+- Bilan : application +252/−133 lignes (SLOC radon des quatre modules 2 033 → 2 103), tests
+  +253 (dix tests du moteur rouges sur ae9093c, le fuzz, deux tests adaptés), documentation
+  +120. Complexité cognitive (complexipy) : `route_outings` 57 → 55, `_base_changes` 15 → 18
+  (porte tous les reports), `_since` 3 → 5, `_start` 7 → 6, `_move` 3 → 4, `_validate`
+  9 → 10, `validate_journeys` 20 → 21, `_Network._into` 4 → 5, `Alternation.index_at` 3 → 4 ;
+  `_unknown_bases` 7 (sortie de `route_outings`), `_switches` 6 (sortie de `_base_changes`),
+  `joined` 3, `planner._circuit` 0 → 3, `_changes` 1, `_defer` 0 ; `_leaves_before` essayée
+  puis intégrée. Totaux : moteur 198 → 219, planificateur 247 → 251, validateur 90 → 91,
+  localisation 30 → 31. Le surcroît vient des règles nouvelles (reports, changements faits
+  ensemble, base inconnue des lieux prévus simultanés) ; `Leg.feasible` et le second calcul
+  « arriver ou partir » sont retirés.
+
+### Refonte U, étape G : simplification finale (04/12/2026)
+
+Réalisé : un seul modèle, restes de l'étape 9b, une partie de la complexité. Les défauts
+reportés des revues (sonde `stayin.py`, borne d'arrêt, P1 et retour tardif d'une activité
+insérée, retour impossible sans durée) et les défauts de fonction de `planner._Legs` (marge
+et trajet maximal) passent à la reprise de la chaîne (`engine.py`, `planner.py`,
+`validate.py` gelés pendant cette étape) : leurs tests et correctifs écrits ici sont mis de
+côté pour elle.
+- **Un seul modèle** (demande de l'utilisateur, 01/12) : `PlanningProblem.travel` est
+  obligatoire. Les branches sans réseau du solveur (contraintes de trajet, débuts candidats,
+  démarrage glouton, paramètres CP-SAT) sont retirées, avec `_Builder.hint` et les
+  paramètres `hint` et `warm_start` de `solve`, sans appelant hors du banc. Les tests du
+  solveur passent par un réseau factice sans activité située (`test_scheduler_travel.still`) :
+  chaque règle garde son test, la domination du placement comprise. Le banc
+  `benchmarks/scheduler_bench.py` est supprimé ; ses cas de replanification (engagement
+  nouveau, fenêtres disjointes, activité ajoutée à un plan publié) deviennent
+  `test_a_published_plan_replanned_after_a_change_stays_valid_and_complete`. Tests :
+  `test_scheduler` 51 → 54, `test_scheduler_travel` 6, `test_validate` 20 ; suite complète
+  1 133 → 1 136 réussis (28 ignorés). Couverture (lignes et branches, suite complète) :
+  `scheduler/solver.py` 97 % → 99 % (980 → 962 instructions, 19 → 9 manquées), `scheduler/`
+  et `planning/` 97 % → 98 % ; les autres fichiers inchangés (`model.py` 93 %,
+  `validate.py` 96 %, `engine.py` 99 %, `planner.py` 98 %, `service.py` 99 %). Au terme de
+  l'étape : `solver.py` 921 instructions, 6 manquées (99 %), `scheduler/` et `planning/`
+  98 % ; suite complète 1 136 réussis, 28 ignorés.
+- **Restes de 9b** :
+  - `get_setting` sans défaut en ligne (`SETTING_DEFAULTS` seul) ;
+  - constantes MOTIS dans `motis.py` (`DIRECT_SECONDS`, un seul délai d'attente : celui de
+    la production, 30 s) ;
+  - `check_departure` reçoit la marge (plus de défaut `BUFFER`) ;
+  - les 5 min du prochain départ du résumé sont `LEAVE_NOW_WINDOW` ;
+  - code mort : `TravelProfile.reserve` (tests seulement), `ServiceAlert.cause` ;
+  - bornes de saisie (décision 11) : voir §4 ; RRULE bornée par sa colonne (la borne de 400
+    laissait passer 350 caractères qu'un rappel, colonne de 300, refusait en base) ; le test
+    qui exigeait le refus d'une tolérance de 45 min exige son acceptation (et le refus d'une
+    valeur négative).
+- **Complexité**, sans changement du modèle : les contraintes et l'objectif CP-SAT sont
+  identiques avant et après (empreinte du texte du modèle sur les 78 modèles des tests du
+  planificateur et 80 tirages du fuzz de chaîne), les indications de départ aussi sur ces
+  cas. Hors de ces cas, la revue a trouvé une différence : une condition préférée hors de la
+  fenêtre de la demande ne donnait aucune indication à ses séances avant G ; depuis que la
+  fenêtre est appliquée au temps libre, le démarrage glouton les place dans la fenêtre, hors
+  de la condition (même solution dans la sonde de la revue). Fonctions traitées (complexité
+  cyclomatique, radon ; somme réelle : fonctions internes et fonctions extraites comprises) :
+  - `solver._Builder._warm_study` 45 → 25, plus `_published_hints` 16 et `_families` 2
+    (somme 43) : la fenêtre de la demande (début, échéance) est appliquée une fois à son temps
+    libre dans `_add_demand` (14 → 12), quatre conditions du démarrage glouton en moins ;
+    `Counter` pour les jours d'une demande ; `_families` partagé avec `_add_stability`
+    (12 → 11) ;
+  - `_travel_hints` 34 → 18, mais 36 → 37 en somme réelle (fonctions internes `spans` 2 et
+    `fit` 17) ; `_way` 36 → 31, plus `_fixed_way` 3 (somme 34) ; `_candidates` 14 → 12 (cache
+    sans second appel retiré) ; `solve` 30 → 27 et `build` 13 → 12 (branches sans réseau) ;
+  - `service.build_input` 48 → 27, mais 52 en somme réelle (`_flexible` 23, `_commitment`
+    2) ; `replan` 36 → 30, mais 38 en somme réelle (`_news` 5, `_notify_deadlines` 3).
+
+  Les découpages de `build_input`, `replan` et `_travel_hints` déplaçaient la complexité sans
+  la réduire : annulés à l'étape G2 (ci-dessous). Mesures `metrics` (`avant-G` à 6b14378,
+  `apres-G` à 337167f, arbres propres) : fonctions au-dessus de 10 : 137 → 139 (122 après
+  6e) : les découpages laissent deux fonctions de plus au-dessus du seuil ; complexité
+  maximale 48 → 43, mais 43 est une migration (`0027_one_activity.downgrade`) : dans le code
+  applicatif, fonctions internes comprises, 48 (`build_input`) → 47
+  (`engine.route_outings`, 22 + 25 de fonctions internes, inchangée) ; complexité cognitive totale
+  4 384 → 4 306 (`solver.py` 402 → 341, `service.py` 154 → 144) ; SLOC 20 256 → 20 211 ;
+  code mort signalé 24 → 22 ; contrats d'import 6/6. Le reste des fonctions au-dessus de 10
+  (catalogue, transport, migrations, chaîne gelée) n'est pas traité.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, `G`) : 27 calculs, 27 publiés,
+  0 invalide, 0 sans solution, 25 tout placés, 0 activité non placée, 9 minutes non
+  planifiées en moyenne globale (`fenetres-larges` 80 : s0 60, s2 180) ; temps p50/p95/max
+  26,5/30,6/31,5 s. T2b : 26 tout placés, 4 minutes (`fenetres-larges` 40),
+  30,3/30,5/30,6 s ; dernier banc de la chaîne (CHAIN2b) : 24 tout placés, 12 minutes
+  (`fenetres-larges` 90), 24,1/30,5/30,7 s. Le modèle étant identique, les écarts de
+  `fenetres-larges` sont la variance connue du solveur. Le maximum (`epingles` s5-k8,
+  31,5 s) : rejoué deux fois (`G-epingles`), 30,4 s et 0 minute non planifiée sur la machine
+  libre (T2b 30,5 s), 32,8 s avec une activité non placée pendant une suite de tests
+  lancée en parallèle (passage écarté).
+- Décisions prises seul : `LEAVE_NOW_WINDOW` sert aussi au résumé (même valeur, même sens :
+  un départ à moins de 5 min de maintenant est le départ courant) ; horizon au plus
+  `CALENDAR_FUTURE` (60 jours, au lieu de 42) ; séances d'une minute à une journée (au lieu
+  de 15 à 240 min) ; limites de marche de la recherche gardées (60, 60, 360 min : plafonds
+  par défaut de la configuration de MOTIS v2.11.4, vérifiés à la revue, voir §4).
+
+### Refonte U, étape M2 : e-mails du coach hors de Tempo (04/12/2026)
+
+Demande de l'utilisateur (01/12) : Tempo ne lit plus les e-mails du coach ; le service
+indépendant coachbox (dépôt séparé, étape M1) les lit et écrit les séances par l'API de
+l'étape H. Tempo n'est qu'un de ses destinataires.
+- Retirés : `sync/training_mail.py` (IMAP, verdict d'authentification, analyse du texte et des
+  pièces jointes), `sync/coach_plan.py` (lecteur `.docx` à règles), `sync/coach_import.py`
+  (plan de la semaine écrit par `upsert_from_source` : l'API garde ce chemin commun),
+  `ai/text_parser.py` et `ai/apply.py` (lignes d'un e-mail), l'interprète LLM des e-mails de
+  `ai/llm.py` (`GeminiInterpreter`, `Extraction`, `MAX_INPUT_CHARS`), le job `training_mail`
+  du worker, `MAIL_LOOKBACK`, les réglages `TEMPO_TRAINING_IMAP_*`,
+  `TEMPO_TRAINING_ALLOWED_SENDER`, `TEMPO_TRAINING_AUTHSERV_ID`, le secret
+  `tempo_training_imap_password` et la dépendance `python-docx` (avec `lxml`). Le worker n'a
+  plus de réglage LLM (`WorkerSettings` ne dérive plus de `LlmSettings`) : la pile ne lui
+  donne plus ni `TEMPO_VERTEX_PROJECT_ID` ni `tempo_gcp_credentials`.
+- Propositions : restent `coach_plan_change` (changement d'un service sur un élément
+  protégé) et les demandes de la conversation. Partent `training_import` (contenu interprété
+  d'un e-mail), `coach_plan` (plan dont la semaine était à préciser), l'argument `week_start`
+  de `decide_proposal` et la question liée à une proposition (clé `proposal:<id>`, close à la
+  décision ; `resolve_absent` ne l'exclut plus). `decide` n'a plus de table de traitements :
+  hors conversation, accepter applique `coach_plan_change`.
+- `domain.ops.upsert_from_source` ne compare plus aux colonnes un élément protégé reçu avant
+  0030 (retouches de H : « cette branche peut partir quand plus aucun élément antérieur à 0030
+  ne peut être renvoyé ») : seul l'import de Tempo renvoyait ces éléments ; un élément sans
+  version gardée donne une proposition s'il est renvoyé.
+- Contrat d'import « La conversation ne dépend pas de Gemini » : plus d'exception pour les
+  imports indirects (elle ne servait qu'au chemin `planning` → `ai.apply` des e-mails) ; la
+  conversation et ses demandes n'atteignent `ai` ni le SDK Google, même indirectement.
+- Données (migration 0031, données seulement) : les propositions `coach_plan` et
+  `training_import` encore en attente deviennent obsolètes (comme 0019) et leurs questions sont
+  closes ; la ligne `training_mail` de `job_run` (listée par `get_sources_status`) et le
+  réglage `training_mail_seen` sont supprimés ; la descente ne rétablit rien. Les éléments déjà
+  importés gardent leur source (`coach_plan` : `<lundi>:<jour>`, `email` :
+  `<empreinte>#<n>`, `email_llm`) : coachbox envoie `coach` avec `<Message-ID>#<n>`, aucun
+  identifiant ne coïncide, une réécriture de la source n'éviterait donc aucun doublon et n'est
+  pas faite. Transition (README, « Passage à coachbox ») : Tempo mis à jour d'abord, coachbox
+  ensuite avec `COACHBOX_SINCE` à l'heure de ce déploiement (coachbox 472d8ec : un e-mail
+  envoyé avant n'est jamais lu), donc sans doublon ; un e-mail arrivé dans la demi-heure avant
+  le déploiement de Tempo est à vérifier dans la boîte (l'ancien worker la lisait toutes les
+  30 minutes). Limite : une correction ou une annulation du coach envoyée après la bascule sur
+  une séance importée par l'ancien Tempo (`coach_plan`, `email`) crée une séance `coach` en
+  double ou n'annule rien : nettoyage à la main dans la conversation.
+- Déploiement (`deploy/stack.yml`) : service `coachbox` (image
+  `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`, durci, une réplique, réseau `egress` où il
+  joint `http://api:8000`, volume nommé `coachbox-state` sur `/state`) ; variables
+  `COACHBOX_*` (dont `COACHBOX_SINCE`, obligatoire) ; secrets `coachbox_imap_password`
+  (ancien `tempo_training_imap_password`), `tempo_api_token` monté comme `coachbox_tempo_token`, `tempo_gcp_credentials` comme
+  `coachbox_gcp_credentials`. Scripts de secrets : `coachbox_imap_password` remplace l'ancien
+  nom (le compte affiché ne compte que les huit secrets de la pile). Aucun déploiement.
+- Textes : description de `get_sources_status` sans « coach e-mails » ; consigne de Lia :
+  « propositions du coach » (sans « et des e-mails ») ; rôle `integrations` et skill
+  `tempo-integrations` : services connectés au lieu de l'ingestion des e-mails.
+- Décisions prises seul : aucune migration de la source des éléments déjà importés (aucun
+  doublon évité, historique intact) ; suppression de la ligne `job_run` et du réglage des
+  e-mails lus (sinon un job figé resterait listé) ; retrait de la branche « avant 0030 » et de
+  l'exception du contrat d'import (mécanismes devenus sans usage) ; test « sans Gemini »
+  gardé dans `test_without_gemini.py` (ancien `test_interpret_and_mail.py`) ; la panne réelle
+  du jeton Vertex AI est vérifiée sur l'adaptateur de la conversation (`test_llm.py`) au lieu
+  de l'interprète ; le changement protégé approuvé en conversation (`test_review_gaps`) part
+  d'un élément envoyé par l'API au lieu d'un plan `.docx`.
+- Tests retirés avec leur code : `test_coach_plan`, `test_text_parser`, `test_worker_mail`,
+  `test_coach_import`, `test_imap_live`, la lecture des e-mails de `test_interpret_and_mail`,
+  les interprètes de `test_llm`, la semaine d'un plan donnée en conversation
+  (`test_assistant_characterization`), les consignes cachées dans un e-mail
+  (`test_catalog_characterization`), le jour d'une ligne d'e-mail (`test_domain_rules`), la
+  question liée à une proposition (`test_decisions`), les bornes d'un contenu importé
+  (`test_input_bounds`) ; `docx_fixtures.py`. Ajouté : contrôle de 0031 dans
+  `test_migration_data` (montée, lectures et descente).
+- Bilan (commit de l'étape, sans ce compte rendu) : application +84/−1 454 lignes, tests
+  +167/−1 222, configuration et déploiement +37/−61 (dont `uv.lock` −41), documentation
+  +136/−97. Mesures `metrics` (`M-avant` à 921a7cc, `M-apres` au commit, arbres propres) :
+  fichiers 95 → 91, SLOC 20 211 → 19 096, fonctions 867 → 816, complexité cognitive totale
+  4 306 → 4 039 (au-dessus de 15 : 69 → 64), fonctions au-dessus de 10 : 139 → 131, modules
+  64 → 59, arêtes entre paquets 70 → 59, imports internes 241 → 210, code mort signalé
+  22 → 18 (les quatre de `training_mail.py`), contrats d'import 6/6 ; `proposals.decide`
+  24 → 23 (cognitive 28 → 25), `upsert_from_source` 19 → 16, `decide_request` 11 → 9,
+  `worker.tick` 9 → 7. Suite backend (Ruff, mypy, pytest sur PostgreSQL 16, contrat HA
+  compris) : 1 057 réussis, 25 ignorés (avant : 1 136 et 28 ; partis : 79 tests des e-mails
+  et les 3 tests IMAP réels ignorés). Pas de banc (le planificateur ne change pas). coachbox
+  réel contre Tempo : non vérifié (aucun déploiement).
+
+### Refonte U, étape M2 : retouches de la revue (04/12/2026)
+
+- Bascule sans doublon : `COACHBOX_SINCE` (coachbox 472d8ec) est obligatoire dans la pile
+  (`${COACHBOX_SINCE:?…}`) ; README, « Passage à coachbox » : la production, encore sur la
+  pile de `main` (deux rôles, migration 0017), passe d'abord par l'étape 11 avec le
+  `deploy/stack.yml` d'avant M2 (921a7cc), et ce déploiement de Tempo sans e-mails donne
+  l'heure de `COACHBOX_SINCE`. Limite restante (§6, « Sport ») : une correction ou une
+  annulation du coach envoyée après la bascule sur une séance importée par l'ancien Tempo
+  crée une séance `coach` en double ou n'annule rien, nettoyée à la main dans la conversation.
+- `tempo/text.py` (`plain`) supprimé : plus aucun importeur depuis M2 ; retiré des deux
+  contrats `forbidden` de `backend/pyproject.toml`.
+- §3 : `/v1/llm` n'est plus lu par le worker (il ne lit plus le modèle choisi).
+- Décision prise seul : limite mémoire de coachbox à 512 Mio, comme les autres petits
+  services de la pile (`rt-relay`, `backup`) ; non mesurée (aucun déploiement).
+
+### Refonte U, étape G2 : retouches de la revue de G (04/12/2026)
+
+Revue de G acceptée avec réserves. Règle appliquée : un découpage n'est gardé que s'il réduit
+la somme réelle (fonction, fonctions internes et fonctions extraites, radon).
+- **Découpages annulés**, simplifications réelles gardées :
+  - `service.build_input` : `_flexible` réintégré (somme 52 → 48 : `build_input` 46,
+    `_commitment` 2, une seule construction d'un engagement) ; `journeys` calculé une fois,
+    l'assertion inutile sur la durée retirée (la requête la sélectionne et rien ne la lit) ;
+  - `replan` : `_news` et `_notify_deadlines` réintégrés (38 → 36) ;
+  - `_travel_hints` : `fit` réintégré dans une seule boucle (`itertools.product` des débuts
+    et des écarts libres, `else` quand aucun ne convient) au lieu de la double boucle et de
+    ses drapeaux (36 avant G, 37 après G, 32 maintenant, `spans` compris) ;
+  - gardés : `_warm_study` (45 → 43 en somme réelle), `_way` et `_fixed_way` (36 → 34).
+- **Vraies réductions**, sans changement de comportement (somme réelle avant → après) :
+  - `rt_relay.FeedRelay._feed_status` 24 → 19 : l'âge d'une copie servie n'est plus
+    retesté (jamais absent), ses compteurs lus par `getattr(summary, nom, None)` ;
+  - `catalog._apply_time_changes` 32 → 26 : fenêtre donnée calculée une fois, changement de
+    mode et heure demandée exclusifs (`elif`), comparaisons chaînées ;
+  - `catalog.search_journey` 23 → 19, `_search` 24 → 19, `_endpoint` 21 → 21 : une extrémité
+    se résout en un seul passage (`planned` devient `gps` ou un lieu connu, une adresse un
+    lieu connu ou un point, sans appel récursif) et ce qui l'empêche est levé avec son statut
+    (`_UnresolvedError`) au lieu d'un texte reclassé par son préfixe ; la vérification
+    « au moins une borne » de `_search`, déjà faite par ses deux appelants, est retirée ;
+  - `motis.MotisClient.plan` 21 → 17 : points d'accès par dictionnaire filtré, une seule
+    expression pour la fenêtre native ou entière, limite du trajet direct en une comparaison ;
+  - `departure.check_departure` 20 → 16 : la recherche à l'heure n'a lieu que si la marge
+    laisse du temps, puis le refus et l'absence de trajet sont distingués une fois.
+  Le reste des fonctions au-dessus de 10 du catalogue et du transport n'est pas touché : leur
+  complexité vient de chaînes de priorité, de validations distinctes ou d'opérateurs
+  booléens, ou elles servent la chaîne de trajets en reprise. Somme réelle des six fichiers
+  touchés 1 636 → 1 597 (`catalog.py` 685 → 670, `solver.py` 469 → 464, `service.py`
+  228 → 222, `rt_relay.py` 123 → 118, `motis.py` 111 → 107, `departure.py` 20 → 16) ;
+  fonctions au-dessus de 10 hors migrations, fonctions internes comprises, 122 → 121.
+- Vérification : sonde différentielle de l'ancien code contre le nouveau (3 840 états d'un
+  flux, 13 836 requêtes MOTIS avec leurs paramètres et leur corps, 3 528 contrôles de départ
+  couvrant tous les statuts : identiques) ; empreinte du texte des modèles CP-SAT,
+  indications comprises et identifiants aléatoires renommés, sur les tests du solveur, du
+  planificateur et de la planification (214 tests, 1 125 modèles) : le premier modèle de
+  chaque test est identique ; 12 tests diffèrent sur un modèle suivant, qui dépend de la
+  solution précédente, comme entre deux passages de la référence (variance du solveur).
+- **Seul écart de comportement** (décision prise seul) : une recherche dont l'origine ne se
+  résout pas (position absente, lieu prévu inconnu, lieu inconnu) et dont la destination est
+  une erreur de saisie (activité inexistante, coordonnées hors limites) répond désormais
+  `origin_unknown` (ou `place_unknown`) au lieu de l'erreur de la destination : la
+  destination n'est plus résolue ; corrigée l'origine, l'erreur de la destination suit. Toute autre combinaison
+  est inchangée.
+- **Durée d'accès sans borne haute** (décision 11, revue de G) : migration 0032, les
+  contraintes `access_minutes BETWEEN 1 AND 240` de `place` et `temporary_access` deviennent
+  `access_minutes > 0` ; la descente ramène à 240 min une durée plus longue (décision prise
+  seul : l'ancienne contrainte ne l'accepterait pas). Les entrées `upsert_place`,
+  `set_temporary_access` et `search_journey` perdent leur borne de 240 (gardent `ge=1`) :
+  `test_input_bounds` (300 min accepté, 0 refusé), `test_migration_data` (contrôle de 0032 et
+  descente).
+- **Bornes de marche de la recherche** (60, 60, 360 min) gardées : ce sont les plafonds de
+  la configuration de MOTIS, qui les applique en silence (§4).
+- Documentation : README (montée et descente de 0032), §4, §7 (`TravelProfile.reserve`
+  retiré), horizon de 60 jours (temps de construction estimé, non mesuré), §12 « étape G »
+  (sommes réelles, maximum = migration, indications de départ) ; commentaires de `SettingsChangeIn` (la limite de MOTIS porte sur
+  `searchWindow`, pas sur l'horizon ; `maxTravelTime` n'a pas de limite chez MOTIS) et de
+  `JourneyIn`.
+- Contrôles : Ruff, mypy, contrats d'import 6/6, pytest sur PostgreSQL 16 avec le contrat
+  Home Assistant : 1 058 réussis, 25 ignorés (après M2 : 1 057 et 25 ; en plus : la descente
+  de 0032).
+- Mesures `metrics` (`avant-G2` à 5d9f4c6, `apres-G2` à 1abe151, arbres propres ; l'écart
+  comprend les retouches de M2, dont `text.py` retiré) : SLOC 19 096 → 19 070, fonctions
+  816 → 814, modules 59 → 58, au-dessus de 10 : 131 → 130, au-dessus de 20 : 42 → 38 ;
+  complexité maximale 43 → 46 : `build_input` (46, sa partie flexible réintégrée) dépasse la
+  migration 0027 (43) ; complexité cognitive totale 4 039 → 4 028 (`catalog.py` 600 → 588,
+  `rt_relay.py` 104 → 97, `motis.py` 70 → 64, `solver.py` 336 → 336, mais `service.py`
+  144 → 155 et `departure.py` 20 → 21 : la complexité cognitive compte l'imbrication, que la
+  réintégration augmente, `build_input` 24 + 10 + 1 → 44, `replan` 15 + 0 + 1 → 17) ;
+  au-dessus de 15 : 64 → 65 (`replan`) ; code mort signalé 18 → 18 ; contrats d'import 6/6.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, `G2`) : 27 calculs, 27 publiés,
+  0 invalide, 0 sans solution, 23 tout placés, 0 activité non placée, 29 minutes non
+  planifiées en moyenne globale (`acces` s5-k8 135, `epingles` s5-k8 390, `fenetres-larges`
+  90 en moyenne) ; temps p50/p95/max 30,4/30,8/31,1 s (G : 25 tout placés, 9 min,
+  26,5/30,6/31,5 s). Les modèles du banc sont ceux de la référence : empreinte des 27
+  modèles (budget 1 s), 24 à 26 identiques selon les passages, comme entre deux passages de
+  la référence (25), et chaque modèle de G2 se retrouve dans une passe de la référence (trois
+  calculs, `epingles`, `gps` et `fenetres-larges`, changent d'un passage à l'autre quel que
+  soit le code). Rejoués (`G2-ae`, deux passages), `acces` et `epingles` sont tout placés,
+  0 minute non planifiée (20,7/30,5/30,5 et 30,4/30,8/30,9 s) : les écarts du banc sont la
+  variance du solveur.
+- Revue de G2 : `max_journey_minutes` borné à 7 200 min au lieu de 5 759 (`maxTravelTime`
+  ne dépend pas de la fenêtre de recherche ; plafond `kMaxTravelTime` de nigiri, 5 jours,
+  §4) ; statut des flux du relais par accès typés (plus de `getattr`) ;
+  `test_block_report_with_impossible_minutes_is_refused` vise une séance de l'étude (la
+  première séance trouvée pouvait être l'entraînement) ; la descente de 0032 recrée mot
+  pour mot les contraintes de 0007 et 0013 ; README, étape 11 : les migrations de données
+  enchaînées par l'étape 12.
+
+### Lot du 04/12, point 1 : corrections de la revue (04/12/2026)
+
+Demande de l'utilisateur (lot du 04/12, point 1), sur les reproductions de la revue du 04/12 :
+- **Alertes de départ en français** (`transport/departure.py`) : les raisons écrites par
+  Tempo (position du téléphone indisponible, trop ancienne ou imprécise ; événement déjà
+  commencé ; aucun trajet ; arrivée en deçà de la marge ; arrivée après le début) ; la cause
+  d'une panne ou d'un refus de MOTIS reste celle du client MOTIS (§10).
+- **Erreurs lues par l'utilisateur** (« Impossible : … ») : celles qui demandaient à Lia
+  d'interroger l'utilisateur disent ce qui manque (« durée non précisée », « titre non
+  précisé », « découpage en séances non précisé », « son heure de départ est nécessaire »,
+  durée pour rejoindre un point d'accès « non précisée ») ; la consigne de Lia couvre déjà la
+  question à poser. Le statut d'une activité (`activité annulée : non modifiable`, `activité
+  déjà terminée`…) et d'une proposition déjà décidée (`proposition déjà obsolète`) est en
+  français. Un lot interrompu dit « Lot interrompu : <erreur> » sans le nom de l'outil, et
+  « Lot interrompu à l'étape N » commence par une majuscule (reprise d'un brouillon, accord).
+- **Aperçus** : `upsert_place` rend le nom du lieu et, quand ils sont donnés, ses alias tels
+  qu'enregistrés (`aliases`, triés) ; l'aperçu les nomme. `update_event` rend `restored`
+  (activité annulée restaurée) ; l'aperçu dit « Restauration de l'activité », « Trajet aller
+  (ou retour) retiré / rétabli », le lieu de départ donné ou « sans point de départ imposé ».
+- **Consigne de Lia** et description de `search_journey` : un trajet appartient toujours à
+  son activité, jamais une activité à part (aucune activité « Trajet vers… ») ; la recherche
+  n'invite plus à « ajouter un trajet au planning ».
+- Tests (reproductions de la revue devenues tests) : `test_departure` (raisons, message du
+  worker), `test_assistant_characterization` (erreur de durée, lot repris interrompu, aperçus
+  d'un lieu et de ses alias, des trajets d'une modification, de la restauration),
+  `test_assistant` (lot interrompu sans nom d'outil), `test_operations` (proposition déjà
+  décidée), `test_planning_service` (sortie de nuit : le lendemain part du club, §7 ; étude
+  sans heures déclarées et objectif hebdomadaire placés hors de la nuit) ; adaptés aux
+  nouveaux messages : `test_catalog_characterization`, `test_decisions` (découpage non
+  précisé), `test_residences` (le point d'accès inconnu est maintenant vraiment testé : la
+  durée manquante masquait l'erreur du lieu).
+- Restaient rédigés pour Lia, hors de la liste de la revue : le lieu inconnu, les détails de
+  `search_journey`, « élargissez la fenêtre », les noms d'outils et de champs de certaines
+  erreurs et « identifiant activity invalide » ; réécrits au point 1b (ci-dessous).
+- Décisions prises seul : « non précisé » pour ce qui manque (lisible par l'utilisateur et par
+  Lia) ; un lot interrompu ne nomme plus l'opération (ses libellés finissant par « de » ne se
+  lisent pas seuls, l'erreur dit ce qui bloque) ; statut d'une proposition décidée : acceptée,
+  refusée, obsolète ; « Trajet aller/retour rétabli » pour un trajet redemandé, même s'il
+  n'avait pas été retiré ; les phrases des trajets passent dans `requests._journeys`
+  (complexité cyclomatique de `_effect` 24 avant ; avec ces phrases, 34 en une seule fonction,
+  22 et 13 séparées ; complexité cognitive 44 en une seule, 24 et 17 séparées).
+- Mesures `metrics` (`avant-lot1` à 4603f81, `apres-lot1` sur l'arbre modifié) : SLOC
+  19 071 → 19 108, fonctions 814 → 815, au-dessus de 10 : 130 → 131 (`_journeys`), complexité
+  cognitive totale 4 032 → 4 041 (`_effect` 32 → 24, `_journeys` 17), contrats d'import 6/6.
+- Contrôles : Ruff, mypy, pytest sur PostgreSQL 16 avec le contrat Home Assistant : 1 065
+  réussis, 25 ignorés, 1 échec (`test_decisions`, assertion sur l'ancien message, adaptée puis
+  fichier relancé : 32 réussis).
+
+### Lot du 04/12, point 1b : messages lisibles par l'utilisateur (04/12/2026)
+
+Défauts relevés au point 1 (lot du 04/12, point 1b) :
+- **Objectif récurrent** (`per`) : une série, donc un aperçu (§2 « sans série ») ;
+  `_simple_event` le traite comme une récurrence. Son aperçu dit la période (« Ajout de
+  l'activité « Lecture » (480 min par semaine) ») ; le résultat de `create_event` porte `per`.
+  L'échéance d'un travail est un jour comme les autres dates (« échéance le 12/12 »), plus une
+  date ISO ; un objectif récurrent n'en affiche pas (il n'en a pas).
+- **Heure hors de la fenêtre** (activité flexible, restauration comprise) : l'erreur donne la
+  fenêtre (« heure hors de la fenêtre de l'activité (le 07/12 de 14:00 à 20:00) ») au lieu de
+  « élargissez la fenêtre ». La fenêtre s'écrit comme dans un aperçu (`views.span_words`,
+  partagé avec `requests._effect`).
+- **Erreurs sans nom d'outil ni de champ, sans consigne à Lia** (Lia lit les mêmes textes ; sa
+  consigne dit quoi demander) : lieu inconnu (« Où est-ce ? Son adresse, une fois trouvée et
+  confirmée, sera enregistrée avec « X » comme alias, puis la demande reprendra » ; la
+  procédure reste dans la consigne de Lia, §4), détails de `search_journey` (« position du
+  téléphone indisponible, trop ancienne ou imprécise : point de départ non précisé », « lieu de
+  « X » non précisé », « heure de départ non précisée », « la position du téléphone ne sert
+  qu'à un départ immédiat », « aucune adresse correspondante »), cours (« seuls la présence,
+  l'examen et les trajets (aller, retour, lieu de départ) se modifient »), identifiant mal
+  formé (« activité introuvable : x », « séance », « rappel », « condition »,
+  « notification »), travail et compte rendu (« déclarez-le en minutes », « une autre activité
+  se déclare faite, faite en partie ou manquée »), verrouillage (« verrouillez une de ses
+  séances », état d'une séance en français : terminée, faite en partie, manquée, annulée,
+  passée), champs d'une création (« heure fixe ou flexible non précisée », « fenêtre non
+  précisée pour un événement flexible », « jour de l'événement journée entière non précisé »,
+  « heure de verrouillage non précisée », « objectif récurrent, échéance et découpage en
+  séances : pour l'étude et les tâches seulement »), présence partielle (« heure d'arrivée ou
+  de départ non précisée »), planification sans résidence (« aucune résidence configurée »,
+  plus d'anglais), étape d'une demande (« une consultation ou un recalcul n'en est pas une »),
+  décision (« une demande en attente se décide avant tout autre changement », « cette demande
+  n'attend pas de décision »).
+- **Majuscule** : chaque phrase d'un aperçu (dont « Trajets recalculés ») et la raison d'une
+  demande arrêtée (`_nothing`) ou d'une décision qui n'aboutit pas (`decide_request`)
+  commencent par une majuscule (`requests._sentence`) ; une décision qui n'aboutit pas se dit
+  seule (« Ce brouillon attend une précision… Aucune modification. »), sans « Impossible : ».
+  « trajets recalculés » reste en minuscule dans « Planning mis à jour : … ».
+- **Modification d'une série** (portée `series` ou `following`) : l'aperçu nomme l'activité,
+  ce qu'ont en commun ses occurrences (durée, heure quand elles bougent), lesquelles
+  (« toutes les occurrences à venir », « celle-ci et les suivantes ») et ce qui change
+  (« durée, notes », « heure »), puis ses trajets ; `update_event` rend `series` (modèle
+  partagé, `catalog._shared`), `scope`, `changed` et `per`. La création d'une récurrence (RRULE)
+  est décrite par sa première occurrence (`first`), plus « Ajout de l'activité » seul.
+- Restent techniques, hors de la conversation de l'utilisateur : les erreurs réservées aux
+  services connectés (`source`, `external_id`, `suggested_day`, `after`), les erreurs de
+  validation des arguments (« arguments invalides : champ : message » de Pydantic) et les
+  détails de `get_location` (lus par Lia seule).
+- Tests : `test_assistant_characterization` (objectif récurrent en aperçu, par période ;
+  échéance en jour ; fenêtre d'une restauration ; aperçu d'une série ; erreurs sans outil ni
+  champ ; majuscules), adaptés aux nouveaux textes : `test_catalog_characterization`
+  (identifiants), `test_operations` (lieu inconnu, recherche depuis le téléphone, activité sans
+  lieu), `test_domain_rules` (présence partielle), `test_assistant` (étape d'une demande, lot
+  interrompu à l'accord), `test_planning_service` (sans résidence),
+  `test_class_characterization` (cours), `test_review_d2` (découpage d'un entraînement).
+- Décisions prises seul : « introuvable » pour un identifiant mal formé (même mot qu'un
+  identifiant inconnu, la valeur reçue en plus) ; pas d'échéance affichée pour un objectif
+  récurrent ; la création d'une récurrence nommée par sa première occurrence (même défaut
+  d'aperçu muet) ; une décision qui n'aboutit pas sans « Impossible : » (sa raison et
+  « Aucune modification. » forment la phrase) ; la phrase d'erreur du lieu inconnu.
+- Mesures `metrics` (`avant-lot1b` à 5f8e2fe, `apres-lot1b` sur l'arbre modifié) : SLOC
+  19 108 → 19 195, fonctions 815 → 819 (`_sentence`, `_occurrences`, `_shared`, `span_words`),
+  au-dessus de 10 : 131 → 132 (`_propose` 10 → 11, la majuscule de chaque phrase), complexité
+  cognitive totale 4 041 → 4 043 (`_effect` 24 → 21, cyclomatique 22 → 24), contrats d'import
+  6/6.
+- Contrôles : Ruff, mypy, pytest sur PostgreSQL 16 avec le contrat Home Assistant : 1 069
+  réussis, 25 ignorés, 2 échecs (`test_class_characterization`, `test_review_d2` : assertions
+  sur les anciens messages, adaptées puis relancées avec `test_assistant_characterization` et
+  le test sans résidence : 40 réussis).
+
+### Lot du 04/12, point 2 : une seule alerte de départ visible par trajet (04/12/2026)
+
+Demande de l'utilisateur (lot du 04/12, point 2) : « pour un même trajet (rappels compris),
+seule la dernière reste visible dans Home Assistant et sur le téléphone. La nouvelle est remise
+normalement, avec le son. »
+- Une identité par trajet : les clés des alertes et rappels de départ deviennent
+  `departure:<fin du trajet en heure locale>:<statut ou seuil>` (les rappels étaient
+  `reminder:…`) ; `store.notification_tag` en tire l'étiquette du trajet, `departure:<trajet>`
+  (l'identifiant pour toute autre notification), que `list_notifications` sert (`tag`).
+  L'intégration s'en sert, sans autre règle, comme identifiant de la notification persistante
+  (`tempo_<tag>`) et `tag` du téléphone : la nouvelle remplace la précédente. L'application
+  compagnon remplace une notification de même `tag` et, sans `alert_once` (Android), la
+  présente de nouveau avec le son ; non vérifié sur un téléphone réel (aucun appareil de test).
+- Une seule remise par contrôle (`store.notify_trip`, appelé par `departure_job`) : parmi
+  l'alerte puis le rappel levés, la première qui n'est pas ouverte est remise et remplace les
+  autres du trajet ; ces autres sont acquittées (une alerte remplacée avant d'être remise ne
+  l'est jamais : Home Assistant lit les notifications non lues de la plus récente à la plus
+  ancienne) et celles que le contrôle ne lève plus sont résolues, si bien qu'une alerte qui
+  revient (« Partez plus tôt », puis « Arrivée juste », puis « Partez plus tôt ») est remise de
+  nouveau malgré son acquittement (`notify` rouvre une clé résolue). Une alerte ou un rappel
+  toujours levé garde son texte à jour sans être renvoyé, comme avant. L'autre levée en même
+  temps (un rappel atteint pendant une alerte nouvelle) attend le contrôle suivant, deux
+  minutes plus tard.
+- Tests : `test_worker` (une alerte puis le rappel au contrôle suivant, rien de nouveau,
+  une autre alerte, la première de nouveau ; une alerte remplacée avant sa remise ne l'est
+  jamais ; étiquette du trajet) et adaptés : le rappel du départ prévu sans position et
+  celui d'un itinéraire refusé arrivent au contrôle suivant l'alerte ; `test_ha_contract`
+  (étiquette servie au client de l'intégration) ; intégration : `test_notify_bridge` (la
+  nouvelle alerte d'un trajet remplace la précédente, notification persistante et téléphone,
+  et elle est poussée), données simulées avec `tag`.
+- Décisions prises seul : l'alerte passe avant le rappel quand les deux sont nouveaux au même
+  contrôle (elle porte le statut ; le rappel suit deux minutes plus tard) ; l'étiquette est
+  tirée de la clé (aucune colonne ni migration) ; les clés de rappel changent de préfixe (un
+  rappel déjà remis avant la mise à jour peut l'être une fois de plus) ; un statut qui oscille
+  entre deux alertes sonne à chaque changement (c'est une nouvelle alerte).
+- Mesures `metrics` (`apres-lot1b`, arbre de 1a14e69, `apres-lot2` sur l'arbre modifié) :
+  SLOC 19 195 → 19 221, fonctions 819 → 821 (`notify_trip`, `notification_tag`), au-dessus de
+  10 : 132 → 133 (`notify_trip`, 12), complexité cognitive totale 4 043 → 4 056
+  (`notify_trip` 11, `departure_job` 7 → 8), contrats d'import 6/6.
+- Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris, des
+  tests du départ, des rappels et du contrat (`test_worker`, `test_review_gaps`,
+  `test_ha_contract`, `test_travel_fields` : 19 réussis) ; intégration : Ruff, mypy strict,
+  pytest (71 réussis). La suite complète attend la fin du banc de la reprise de la chaîne.
+
+### Lot du 04/12, point 3 : bâtiments de l'UMONS en lieux (04/12/2026)
+
+Demande de l'utilisateur (lot du 04/12, point 3) : « un lieu par bâtiment avec son code en
+alias, sans doublon avec les lieux existants. Supprime les alias de salle (NiDeVinci.Vaughan) »
+(décisions du 04/12 : « dans la migration ajoute tous les bâtiments », « supprime ceux comme
+NiDeVinci.Vaughan dans la migration »).
+- Migration de données 0033 (`0033_umons_buildings.py`), ses données en elle-même
+  (`BUILDINGS`) : 26 bâtiments (identifiant `umons_…`, nom, coordonnées ; ni arrêt MOTIS ni
+  point d'accès) et leurs 36 codes en alias, normalisés comme tout alias (espaces réduits,
+  casse repliée). Source : liste des salles de l'Hyperplanning de l'UMONS et légende de ses
+  plans, entrée du bâtiment dans OpenStreetMap, sinon son centroïde (relevé du 04/12/2026) ;
+  `Pa`, `Pa19` et `Pa26` sont supposés (absents de la légende, rattachés aux autres locaux de
+  la place du Parc), les sous-bâtiments `EpB01`…`EpB12` partagent le point du site Épargne.
+  Aucune liste de bâtiments dans le code de l'application : seule la migration la porte.
+- Sans doublon ni écrasement, à la montée : un code va au lieu qui le nomme déjà (son nom,
+  un alias, ou le bâtiment d'un alias de salle : « nidevinci.vaughan » nomme « nidevinci »),
+  le premier par identifiant ; un alias déjà enregistré reste à son lieu. Les autres codes
+  d'un bâtiment vont à son lieu connu : celui de son identifiant (identifiant déjà pris :
+  réutilisé, ni nom ni coordonnées changés), sinon un lieu qui nomme un de ses codes, sinon un
+  lieu à ses coordonnées (même règle que `upsert_place`, qui refuse un second lieu au même
+  endroit). Un bâtiment sans lieu connu est ajouté.
+- Les alias de salle (tout alias qui contient un point) sont supprimés : le lieu qui portait
+  une salle de l'UMONS porte désormais le code de son bâtiment, que la synchronisation iCal
+  trouve (un cours « NiDeVinci.Vaughan » retrouve ce lieu). Un alias à point qui ne nomme pas
+  un bâtiment de l'UMONS (« auditoire a.1 », ou une adresse abrégée « av. … ») perd son lien :
+  la synchronisation ne le trouvait déjà plus depuis la coupure au premier point.
+- Biopark (Gosselies) n'est pas ajouté : sans code propre (« Cha.BioPark.GrandTP » est
+  « Cha »), aucun cours ne le trouverait ; ses cours vont au campus de Charleroi, à ~6,5 km
+  (limite connue de la règle du premier point, décidée par l'utilisateur).
+- Descente : un bâtiment ajouté et resté tel quel (nom, coordonnées, sans arrêt ni point
+  d'accès, aucun alias que ses codes) est supprimé avec ses alias, sauf si son identifiant
+  figure dans une autre ligne de la base (cours, série, condition, réglage, plan,
+  historique…) : il reste alors. Les codes donnés à des lieux existants restent (valides avant,
+  impossibles à distinguer d'un code donné par l'utilisateur) ; les alias de salle supprimés
+  sont perdus.
+- Tests (`test_migration_data`) : jeu représentatif 0012 → tête → 0012 (bâtiments ajoutés,
+  lieux et alias chargés intacts, retirés à la descente) ; base vide (26 lieux et 36 alias,
+  rien après la descente, puis un cours « NiDeVinci.Vaughan », « NiVésale.LaFontaine » et
+  « Cha.BioPark.GrandTP » placés par la synchronisation) ; lieux existants : alias de salle
+  « nidevinci.vaughan » et « nidevinci.russel » sur deux lieux, salle d'un autre bâtiment,
+  identifiant pris, lieu aux coordonnées d'un bâtiment, nom égal à un code, code déjà alias,
+  site à trois codes, alias à point hors UMONS ; synchronisation iCal après la montée ;
+  descente qui garde un bâtiment lieu d'un cours, un autre nommé par une série (JSON
+  seulement) et un renommé. La base partagée des tests d'intégration part de l'état de
+  `reset` dès sa création (`conftest.engine`), sans les bâtiments : un test qui crée
+  l'alias « NiDeVinci » (`test_decisions`) échouait s'il tournait avant le premier `reset`
+  (rejeu isolé des fichiers sans `reset`) ; aucun test ne dépend plus de l'ordre pour ces
+  données.
+- Décisions prises seul : le nom d'un lieu compte comme un alias pour reconnaître un
+  bâtiment déjà connu (la traduction le lit au même titre) ; un code nommé par deux lieux va
+  au premier par identifiant (la clé d'alias est unique) ; la règle des mêmes coordonnées
+  s'applique aux bâtiments ; « utilisé » à la descente = identifiant présent dans une autre
+  ligne (recherche textuelle sur toutes les tables, profils de trajet et alias exceptés, qui
+  partent avec le lieu) ; tiret demi-cadratin des noms relevés remplacé par un trait d'union
+  (règle Ruff RUF001).
+- Mesures `metrics` (`avant-lot3` sur l'arbre de 46405ae, `apres-lot3` sur l'arbre modifié) :
+  un fichier (la migration : 184 SLOC, dont 100 de données), fonctions 821 → 824
+  (`upgrade` CC 13, cognitive 16 ; `downgrade` 9 et 6 ; `_normalise`), au-dessus de 10 :
+  133 → 134 (`upgrade`), complexité cognitive totale 4 056 → 4 078, contrats d'import 6/6 ;
+  code de l'application inchangé.
+- Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris :
+  1074 réussis, 25 ignorés (MOTIS réel, passerelle réelle, redémarrage du conteneur d'audit) ;
+  rejeu isolé des 11 fichiers d'intégration sans `reset` : 226 réussis.
+
+### Lot du 04/12 : retouches de la revue des points 1 à 3 (04/12/2026)
+
+- Alerte et rappel nouveaux au même contrôle (décision de l'utilisateur du 04/12) : seule
+  l'alerte est remise et reste visible ; le rappel est compté comme remis (acquitté, jamais
+  livré, pas de second son). `store.notify_trip` enregistre tout ce que le contrôle lève, puis
+  acquitte toutes les notifications ouvertes du trajet sauf la plus urgente des nouvelles
+  (une seule boucle pour les anciennes et les autres nouvelles) ; l'attente du contrôle
+  suivant disparaît. Une alerte qui revient sonne de nouveau (décision : inchangé).
+- README de l'intégration : le backend qui sert `tag` se déploie avant l'intégration
+  (`notify_bridge` le lit ; sans lui, plus aucune notification relayée). Aucun mécanisme de
+  secours.
+- Alias déjà pris (`upsert_place`) : l'erreur nomme le lieu qui le porte (son nom, plus son
+  identifiant). Docstring de `PlaceAliasRow` à jour (code de bâtiment pour l'iCal, texte tel
+  quel en conversation).
+- Recherche de trajet sans résultat : le fait commence par une majuscule et finit par un
+  point (`_sentence`). « lot interrompu » s'écrit en minuscule à la source et `_sentence`
+  donne la majuscule partout : le détail d'une simulation impossible (« Simulation
+  impossible. … ») y passe aussi, si bien que toute erreur y commence par une majuscule.
+- `requests._journeys` : les clés à décrire d'abord (écarts au défaut pour une création,
+  `changed` pour une modification), puis une seule boucle ; textes inchangés.
+- Tests : `test_worker` (alerte et rappel nouveaux ensemble : l'alerte seule, le rappel
+  jamais remis ensuite ; rappel de 15 min qui remplace l'alerte non remise), rappel sans
+  position et itinéraire refusé revenus à un seul contrôle ; `test_api_planning` (nom du lieu
+  de l'alias) ; `test_assistant_characterization` (recherche sans résultat). Simulation du
+  relecteur : alerte et rappel ensemble, l'alerte seule puis rien ; oscillation inchangée.
+- Mesures `metrics` (`apres-lot3` → `apres-retouches-lot`, arbre modifié) : SLOC 19 405 →
+  19 406, fonctions 824 → 824, au-dessus de 10 : 134 → 133 (`notify_trip` 12 → 9),
+  complexité cognitive totale 4 078 → 4 076 (`notify_trip` 11 → 8, `_journeys` 9 → 9),
+  contrats d'import 6/6.
+- Contrôles : Ruff, mypy ; pytest sur PostgreSQL 16, contrat Home Assistant compris :
+  1 074 réussis, 25 ignorés (MOTIS réel, passerelle réelle, redémarrage du conteneur d'audit) ;
+  intégration : Ruff, mypy strict, pytest (71 réussis).
+
+### Correctif de chaîne : reprise après la revue refusée (04/12/2026)
+
+Revue de 4e710b4 refusée. Le fuzz étendu du relecteur (lieux prévus imbriqués, adjacents ou
+simultanés sur trois jours, heure donnée pour un changement ou pour tous, engagements de nuit,
+position GPS, dernier arrêt, tolérance, trajets de 10 à 90 minutes par paire) trouvait 98 plans
+invalides sur 4000 graines et, sur 1200 autres, 14 violations masquées par une position
+inconnue, dont 6 dans des plans publiés complets. Chaque constat a son test, rouge sur 6b14378.
+- **B1, régression : trajet de bascule perdu à la publication** (une activité qui commence à
+  l'arrivée du changement, par exemple le sport à la maison en arrivant). Le report comptait
+  l'arrivée comme « pendant le trajet » (`<=`) et la publication recalculait les reports sans
+  les appliquer : le trajet de bascule disparaissait. Un report exige maintenant un début
+  strictement avant l'arrivée, la publication n'en cherche plus aucun (`route_outings` les
+  cherche seulement sur la chaîne fixe, `starts` absent) et le modèle ne place pas une activité
+  au lieu même de la nouvelle base avant cette arrivée (`_Network._reach`).
+  `test_an_activity_at_the_arrival_of_a_change_of_base_keeps_its_journey`.
+- **B2, régression : « retour non » à l'intérieur d'un autre engagement au même lieu.** Rejoint
+  par les moyens de l'utilisateur, le court coupait la chaîne et le retour du long disparaissait
+  (dîner rejoint depuis la maison, utilisateur au club). Deux engagements simultanés restent
+  dans la même partie quelle que soit la façon de rejoindre le second ; le trajet suivant part
+  de celui qui finit le dernier (`_Legs.__call__`) ; le validateur place l'utilisateur à sa base
+  à la fin d'un arrêt en « retour non », non plus dès son début, sauf si un autre arrêt au même
+  lieu continue ou finit en même temps avec son retour planifié, ce que la chaîne suit aussi
+  (`engine._last`). `test_a_commitment_inside_another_at_the_same_place_keeps_the_chain`.
+- **B3 : lieux prévus simultanés, plans faux publiés complets.** Leur période commune rendait
+  la position inconnue sans question : une position inconnue excusait des trajets faux. Ils
+  donnent toujours une question (plan partiel), comme le disait le §7 ; la position devient
+  inconnue à la fin de la période sans base, quand la base est de nouveau connue, et le
+  validateur n'accepte une position inconnue que pour une raison que le plan signale : question,
+  alerte (trajet impossible) ou conflit. `test_planned_locations_at_once_are_asked`.
+- **B4 : jour de changement sans heure.** La position devenait inconnue au début du jour alors
+  que la chaîne repartait ensuite de la base déclarée. `last_change` rend la fin du jour une
+  fois passé (l'utilisateur à la résidence suivante), les périodes sans base sont exactes
+  (`base_at` sans lieu ; un lieu prévu ce jour-là a sa base) et la position devient inconnue à
+  leur fin. `test_the_day_after_a_change_day_without_time_starts_at_the_new_residence`.
+- **B4 : « même lieu = pas de changement »** n'était appliqué que dans `_since`. Une seule
+  notion, `engine._last_change` (changement après maintenant qui déplace la base), sert à
+  `_since`, `_changed` (donc `leaving` et `first_origin`), `_leaves_from`, l'ancre d'un
+  changement pendant un engagement, les trajets hors chaîne (`_changes`) et les segments du
+  modèle. `test_a_planned_location_at_the_residence_does_not_break_the_chain` (cas D).
+- **B4 : trajet vers un lieu prévu pendant un engagement en « retour non »** (cas E). Il part
+  une fois finie la partie de chaîne d'avant (`_move`, paramètre `free`) ; trop tard, il est
+  impossible et signalé, comme le retour direct vers ce lieu prévu quand l'engagement a un
+  retour. `test_the_journey_of_a_change_of_base_leaves_once_the_user_is_free`.
+- **M1 et décisions 1 et 2 : lieu prévu écarté en silence.** `joined` retirait un lieu prévu
+  dont le début reporté atteignait la fin. Il rend une alerte `stay_unreachable` par lieu
+  prévu (plan partiel : toute alerte rend le plan partiel, `_conclude`), qu'il s'agisse d'un
+  report après un engagement ou d'une base intermédiaire plus courte que le trajet vers la
+  suivante ; une base intermédiaire qui est une résidence n'a rien à signaler.
+  `test_a_planned_location_that_cannot_be_reached_is_reported`.
+- **Autres défauts trouvés par le fuzz étendu**, sans règle métier nouvelle :
+  - deux changements à moins d'un trajet n'étaient faits ensemble que hors chaîne ; une
+    activité insérée qui découvrait l'un d'eux à la publication rendait deux trajets
+    simultanés (graine 133). La règle s'applique à tous les changements, chaîne en sortie ou
+    non (`_made_later`) ;
+  - le modèle repartait du dernier nœud commencé, la chaîne de celui qui finit le dernier
+    (engagements simultanés, graine 507), et ignorait l'heure où la chaîne libère
+    l'utilisateur quand le retour va vers la base en vigueur à l'arrivée (`_late`) :
+    `_Network._back` rend cette heure (graine 1223) ;
+  - la tolérance d'un engagement servait à arriver en retard dans un autre, simultané et sans
+    tolérance (graine 2522) : la fenêtre de publication tient compte de tous les événements de
+    la partie (`_left`, `_reached`) ;
+  - une activité au début exact d'un changement fait à la fin d'un engagement (reporté après
+    lui) partait de la base d'avant, sans trajet, alors que l'arrêt de l'engagement avait
+    conduit l'utilisateur à la nouvelle base (graine 3575, solution du solveur sous charge) :
+    `_origin` prend la base en vigueur quand l'utilisateur n'est libre qu'à cet instant.
+    `test_an_activity_at_the_moment_a_change_is_made_is_reached_from_the_new_base` ;
+  - une activité insérée avant deux lieux prévus de suite au même endroit laissait
+    l'utilisateur ailleurs (retour vers le premier arrivé à sa fin, `_late`) alors que le
+    modèle le jugeait au second à sa fin, « ailleurs avant son début » : le début d'un lieu
+    prévu au même endroit que le précédent n'est pas un changement, `_at_end` compare au
+    dernier changement réel (graine 7864, solution du solveur sous charge).
+    `test_an_activity_never_leaves_the_user_away_from_planned_locations_in_a_row` ;
+  - le retour impossible sans durée n'était pas gardé : le validateur ignorait que la position
+    devenait inconnue (graines 1413, 2878 ; cas du plantage de C2, épinglé invalide depuis R3
+    par `test_an_impossible_way_back_from_a_commitment_under_way_is_reported`, partiel
+    désormais ; même correctif mis de côté par l'étape G).
+- Conception. La suggestion du relecteur (instants des changements calculés une fois, sans
+  boucle) a été examinée : reporter un changement modifie les bases que lisent `leaving`,
+  `_start`, `_since` et `_late` pour toute la chaîne ; un calcul en une passe devrait refaire
+  ces décisions. La chaîne fixe est donc encore routée jusqu'à ne plus rien reporter
+  (`_circuit`), une fois par calcul et jamais à la publication ; chaque report est plus tardif
+  (fin d'un engagement, changement suivant), la boucle s'arrête. Retenu de la suggestion : une
+  seule notion de changement (`_last_change`, `_changes`), une seule énumération des bascules
+  (`Alternation.changes`, à la place de `unknown_days` et de `_switches`), la recherche des
+  reports séparée de l'émission des trajets (`_made_later`).
+- Décisions prises seul : les lieux prévus simultanés donnent toujours une question (rares :
+  `set_planned_location` découpe les lignes existantes) ; le cas E est un trajet impossible
+  plutôt qu'un lieu prévu rejoint en retard, comme le même cas avec retour ; après un jour de
+  changement sans heure, l'utilisateur est à la résidence suivante, ce que lisent aussi
+  `planning.service` (lieu de départ initial) et `get_location` (dernier arrêt cherché depuis
+  la fin de ce jour) ; le filtre « même lieu » reste dans le moteur, borné à maintenant, et
+  `location.last_change` garde chaque changement déclaré pour ces deux lectures ; un
+  entraînement « à la résidence » peut être placé pendant un lieu prévu d'un jour de
+  changement sans heure (avant : tout le jour exclu sauf lieu prévu couvrant tout le jour).
+- Fuzz (`tests/test_chain_fuzz.py` : 400 graines de chaîne fixe, 150 avec activités, 400
+  étendues ; `benchmarks/chain_fuzz.py` pour plus). Contrôle ajouté : un plan dit complet est
+  validé une seconde fois sans aucune position inconnue (`problems`), ce qui démasque toute
+  excuse. 6b14378 (relevés du relecteur) : 98 invalides sur 4000 graines étendues, 14
+  violations masquées sur 1200 autres dont 6 dans des plans complets. Maintenant, sur 8000
+  graines étendues (0 à 7999, dont 4000 jamais utilisées pendant la mise au point) et les 550
+  du test : 0 invalide, 0 violation masquée, 0 ancre répétée (étendues : 1947 complets, 6053
+  partiels ; les graines sans solution sous la charge de quatre processus, rejouées seules, se
+  résolvent toutes, les trois dernières sur machine libre).
+  Statuts changés sur les 550 (149 complets et 251 partiels au lieu de 160 et 240 ; 44 et 106
+  au lieu de 47 et 103) : 14 complets devenus partiels, 9 par la question des lieux prévus
+  simultanés, 3 par deux engagements simultanés en deux lieux dont le second est rejoint par
+  les moyens de l'utilisateur (trajet impossible signalé ; avant, plan complet malgré le
+  conflit), 2 par un engagement ailleurs qui commence à l'instant même où le trajet de
+  changement arrive (décision prise seul : rejoint depuis la nouvelle base, donc impossible,
+  comme 15 ou 29 minutes après ; avant, compté « pendant » le trajet et rejoint depuis
+  l'ancienne base). Durée de la variante étendue du test : 124 s, mesurée pendant les calculs
+  d'autres arbres de travail.
+- Bilan de la branche sur 6b14378, travail de G compris : application +369/−264 lignes (SLOC
+  radon des quatre modules 2 103 → 2 147 : moteur 828 → 868, planificateur 963 → 957,
+  validateur 192 → 202, localisation 120 → 120 ; solveur +8/−5 par G), tests +440/−28 (neuf
+  tests du moteur rouges sur 6b14378, deux de G, le fuzz étendu), banc +64, documentation
+  +200. Complexité cognitive (complexipy) : moteur 219 → 228, planificateur 251 → 252,
+  validateur 91 → 91, localisation 31 → 31. `_base_changes` 18 → 11 (la recherche des reports
+  passe dans `_made_later`, 14), `_since` 5 → 3, `_move` 4 → 3, `_circuit` 3 → 1,
+  `route_outings` 55 → 54, `_Legs.back` 5 → 4 et `outbound` 8 → 7 (G) ; ajoutés
+  `_last_change` 2, `_changes` 6 (1 avant, `_switches` 6 retiré), `_unknown_bases` 7 → 9,
+  `_origin` 0 → 2, `_Network._back` 7 → 9, `_reach` 1 → 4, `last_change` 7 → 9 ; retirés
+  `Alternation.unknown_days`, `_switches`, `planner._after`. Le surcroît vient des règles qui
+  manquaient (alerte d'un lieu prévu perdu, question des lieux prévus simultanés, heure où la
+  chaîne libère l'utilisateur dans le modèle, fenêtres de tolérance des engagements
+  simultanés).
+- Fuzz forcé (hors dépôt : chaque activité placée tour à tour à chaque début de sa fenêtre,
+  toutes les 30 minutes, pour éprouver le modèle et la chaîne hors des choix du solveur) :
+  23 503 placements sur les graines étendues 0 à 399 et 4000 à 4399, 0 problème.
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, état final, machine libre) : 27
+  calculs, 27 publiés, 0 invalide, 0 sans solution, 26 tout placés (24 pour 4e710b4) ;
+  statuts complet ou partiel identiques instance par instance à 4e710b4 ; temps p50/p95/max
+  30,2/30,5/30,6 s ; `fenetres-larges` 50 minutes non planifiées en moyenne (90 pour 4e710b4,
+  variance connue). Rejeux `lieux` s5 (budget 30 s, machine libre) : 6 rejeux, 6 complets,
+  0 invalide (4e710b4 : 10 complets sur 12). Un premier passage du correctif, pendant les
+  tests d'un autre arbre de travail, donnait 4 complets sur 6 (120 et 180 minutes d'étude non
+  planifiées) : effet de la charge, sans invalide.
+- Intégré de l'étape G (travail mis de côté sur ces fichiers, commits séparés) : borne d'arrêt
+  du solveur plus serrée (`objective_lower_bound` : deux séances courtes quand le reste d'une
+  famille est plus court qu'une séance, 0 < besoin mod max < min ; borne toujours valide,
+  laisser du travail non planifié coûtant plus que toutes les préférences) ; test de la sonde
+  `stayin.py` (retour du lieu prévu et trajet vers le cours jamais dans le même train) ;
+  assertions du retour impossible sans durée.
+- Reste ouvert (signalé par l'étape G, aucun plan invalide sur cette branche, sonde
+  `p1p5.py`) : P1, une activité pendant un lieu prévu suivie d'une autre après sa fin le même
+  jour, ou un engagement pendant le lieu prévu suivi d'une activité le soir, repasse par le
+  lieu prévu (campus → ami → club) là où la chaîne d'engagements seuls va directement
+  (campus → club) ; certaines paires ne sont pas placées. La décision dépend du prédécesseur et
+  du successeur du nœud de fin de lieu prévu ; il faudrait des arcs qui le contournent et une
+  contrainte entre arc entrant et arc sortant dans le modèle.
+
+### Correctif de chaîne : reprise après la seconde revue (04/12/2026)
+
+Revue de 3f649b6 refusée. Validés : B1, B2, B3, les cas D et E, le chemin `joined`, la borne
+d'arrêt (vérifiée sur 246 256 cas) et l'absence de plan faux complet sur 5800 tirages. Le fuzz
+de variantes du relecteur (quatre jours, alternance de 1, 2 ou 7 jours entre 2 ou 3
+résidences, lieux prévus autour des bascules, fenêtres d'activité à la frontière d'un
+changement, « aller », « retour » et « départ depuis » combinés, GPS frais) trouvait une
+régression et des ancres répétées. Chaque constat a son test, rouge sur 3f649b6.
+- **B-1 (régression) : activité rejointe par les moyens de l'utilisateur entre deux
+  engagements d'une journée où la résidence change.** Sur la chaîne fixe, le changement de
+  12:00 est couvert (on va d'un engagement à l'autre) ; à la publication, la séance coupe la
+  chaîne, le changement n'est plus couvert et son trajet (12:00-12:30) chevauchait la séance de
+  12:15. Correctif (option a du relecteur, sous la forme de la décision 1) : un changement dont
+  la partie suivante doit partir avant l'arrivée de son trajet est joint après le premier
+  événement de cette partie (`_joined_after`) ; sur la chaîne fixe il est reporté (`_defer`), à
+  la publication il n'a pas de trajet, la chaîne continuant comme sur la chaîne fixe. B1 tient :
+  un événement à la nouvelle base qui commence à l'arrivée s'y tient.
+  `test_an_activity_reached_by_own_means_after_a_change_between_commitments`.
+- **Décision 1 : le report dépend du départ du trajet vers l'engagement suivant**, plus de son
+  heure de début (`_leaves` : départ au plus tard depuis la nouvelle base ou le lieu de départ ;
+  son début s'il n'a pas de trajet). Un rendez-vous au club à 10:45 après une bascule de 10:00
+  (arrivée chez Papa à 10:30, trajet de 30 min qui doit partir à 10:05) est rejoint depuis
+  l'ancienne base, Papa juste après ; avant, trajet impossible. Les graines 308 et 1080 (550
+  actuelles) redeviennent complètes. Trois tests adaptés (`…new_planned_location_leaves…`,
+  `…new_residence_leaves…`, `…departure_place_waits…`) et le test de la sonde `stayin.py` (le
+  cours, rejoint de chez l'ami par le train de 9:00, n'est plus impossible ; le retour se fait
+  après lui, impossible faute de train). La règle d'une activité placée par le modèle est
+  inchangée : elle part de la nouvelle base une fois l'utilisateur arrivé.
+- **M-a : ancres répétées.** `switch:` prenait la date de l'instant : avec une alternance
+  quotidienne, la fin d'un jour de changement sans heure (le lendemain 00:00) et la bascule du
+  lendemain avaient la même ancre. L'ancre d'un changement de résidence est son jour de
+  changement (`_switches`). `home:<jour>` se répétait quand la chaîne s'arrête avant la fin
+  d'un lieu prévu au milieu de la journée (graine étendue 5399, selon la solution) : ce retour
+  est ancré au lieu prévu (`back:<ref>`), le retour du soir garde `home:`. Le modèle garde
+  `home:` pour ce retour : la publication ne trouve pas la réservation par sa clé et le recalcule
+  (même fonction, même trajet). `test_the_anchors_of_residence_changes_are_their_change_days`,
+  `test_a_way_back_to_a_planned_location_before_its_end_has_its_own_anchor`.
+- **M-b et décision 2 : lieu prévu écarté en silence hors de `joined`.** Signalé maintenant
+  (`Outings.unreachable`, alerte `stay_unreachable`, plan partiel) : tout entier pendant un
+  événement ailleurs, ou commencé pendant une partie de la chaîne dont le retour y arriverait
+  une fois fini (`_late`), sans événement de la partie à ce lieu pendant lui.
+  `test_a_planned_location_the_user_never_reaches_is_reported`.
+- **m-1 : heures de l'alerte.** `joined` ne crée plus l'alerte ; `planner.plan` la crée pour
+  chaque lieu prévu perdu ou jamais rejoint à partir des lieux prévus déclarés
+  (`engine.unreachable`), jamais des heures reportées.
+- **m-2 : lieux prévus simultanés au même endroit** : aucune ambiguïté (`planned_place`), aucune
+  question. `test_planned_locations_at_once_in_the_same_place_are_not_asked`.
+- **m-3 : séance après l'horizon.** Une activité dont l'échéance dépasse l'horizon peut y être
+  placée (comportement existant du solveur) ; ses changements de base ne l'étaient pas
+  (`_changes` borné à l'horizon, `_since` non). Les changements, les périodes sans base et les
+  bascules vont jusqu'à la fin du calcul (`_until` : horizon, fin des engagements, échéances) ;
+  les trajets de changement jusqu'à la fin de la chaîne, les questions jusqu'au dernier
+  événement (aucune question pour un jour lointain où rien ne se passe).
+  `test_a_change_after_the_horizon_has_its_journey_for_a_session_there`.
+- **Boucle sans fin (variantes 629, 2026, 2147, trouvée en relançant le fuzz par tranches avec
+  un délai par graine).** Un changement de résidence reporté après minuit (fin d'un engagement
+  de nuit) : `Alternation.index_at` ne reculait que d'un changement, et pour un instant du
+  lendemain avant ce moment reporté `last_change` rendait un instant postérieur à celui demandé ;
+  `_last_change` ne reculait plus. `index_at` recule d'un changement de plus quand celui de la
+  veille n'est pas encore fait (un report ne dépasse jamais le changement suivant, `_defer`).
+  Le report d'un changement pendant un engagement exige aussi un changement déclaré
+  (`_declared` : début ou fin de lieu prévu, bascule à heure connue) : `joined` ne sait pas
+  déplacer la fin d'un jour de changement sans heure.
+  `test_a_change_made_after_midnight_is_never_after_the_instant_asked`.
+- **Activité qui laisse l'utilisateur là où plus aucun changement ne l'amène (variante 2699).**
+  `_at_end` jugeait l'utilisateur au lieu prévu à sa fin s'il était « ailleurs avant son
+  début », le changement l'y amenant ; mais une partie de la chaîne qui finit après ce
+  changement (retour allongé jusqu'à l'arrivée tardive, `_late`) le couvre, et aucun trajet
+  de changement n'est émis. `_at_end` reçoit l'heure où la partie est finie (fin de son étendue,
+  `_Network._back` dans le modèle) et exige qu'elle précède le changement.
+  `test_an_activity_never_leaves_the_user_where_a_change_no_longer_takes_them`.
+- Fuzz : les variantes du relecteur (`variants`, tirages identiques à son `fuzz3.py`) entrent
+  dans le test (150 graines) et dans `benchmarks/chain_fuzz.py` (3000 par défaut), qui sort son
+  avancement par tranches et arrête une graine au-delà d'un délai (le passage précédent, sans
+  sortie, avait tourné des heures sur la boucle ci-dessus). Sur 8000 graines étendues, 3000
+  variantes et les 550 du test : 0 invalide, 0 plan complet faux au contrôle strict, 0 ancre
+  répétée, aucun délai dépassé (passage final, état committé : étendues 2017 complets, 5983
+  partiels ; variantes 494 complets, 2506 partiels ; deux graines sans solution sous la charge,
+  résolues rejouées seules).
+  Fuzz forcé hors dépôt sur 200 variantes (chaque activité à chaque début de sa fenêtre, toutes
+  les heures) : 2 842 placements, 0 problème. Statuts changés sur les 550 depuis 3f649b6 :
+  5 complets devenus partiels (`stay_unreachable` : lieu prévu compris dans un engagement
+  ailleurs, ou rejoint après un engagement une fois fini), 9 partiels devenus complets (8 par la
+  décision 1, dont 308 et 1080 ; 1 par m-2).
+- Banc réduit (graines 0, 1, 2, budget 30 s, un passage, machine libre) : 27 calculs, 27
+  publiés, 0 invalide, 0 sans solution, 26 tout placés, statuts identiques instance par
+  instance au passage de 3f649b6 ; temps p50/p95/max 30,3/30,6/30,6 s ; `fenetres-larges` 50
+  minutes non planifiées en moyenne. Rejeux `lieux` s5 : 6 complets sur 6, 0 invalide.
+- Bilan depuis 3f649b6 : application +227/−109 lignes (SLOC radon des quatre modules 2 147 →
+  2 209 : moteur 868 → 925, planificateur 957 → 959, localisation 120 → 123), tests +440/−54
+  (onze tests rouges sur 3f649b6, cinq adaptés à la décision 1, la famille `variants`), banc
+  +57/−26, documentation +135. Complexité cognitive (complexipy) : moteur 228 → 242,
+  planificateur 252 → 253, localisation 31 → 32, validateur 91. `route_outings` 54 → 58,
+  `leaving` 10 → 12, `_made_later` 14 → 15, `_base_changes` 11 → 12, `index_at` 4 → 6,
+  `_changes` 6 → 2 ; ajoutés `_switches` 3, `_leaves` 3, `_joined_after` 2, `_declared` 2,
+  `_within` 2, `_overlaps` 1, `_until` et `unreachable` 0 ; `joined` 3 → 0. Le surcroît vient
+  des règles demandées (décisions 1 et 2, ancres uniques, fin du calcul) et des deux défauts
+  trouvés par le fuzz relancé.
+- Conception : la suggestion de dériver `_last_change` de `_changes` a été examinée ; `_since`
+  l'appelle environ 3 500 fois par calcul et `_changes` parcourt tous les lieux prévus et
+  bascules, d'où le parcours en arrière de `last_change` gardé. Les deux lisent désormais les
+  mêmes instants jusqu'à la fin du calcul, ce qui supprime l'écart de m-3. Le calcul des trajets
+  de changement une fois dans `_made_later` puis avec `free` dans `_base_changes` est gardé
+  (tables de trajets en cache). Le validateur garde sa propre règle de fin d'arrêt à fin égale
+  (indépendant du moteur, il n'en importe rien).
+- **Chevauchement de lieux prévus et jour de changement sans heure (troisième revue).** Dans
+  `_unknown_bases`, la boucle des chevauchements réaffectait la borne que lit la question d'un
+  jour de changement sans heure : un chevauchement de lieux prévus masquait la question d'un
+  jour de changement plus tardif. La borne a son propre nom (`bound`).
+  `test_planned_locations_at_once_do_not_hide_a_later_change_day`.
+- **Départ après une partie finie trop tard (variante 3036, troisième revue).** Quand la partie
+  précédente de la chaîne finit après le début de l'événement suivant (retour allongé jusqu'à
+  l'arrivée tardive, `_late`), `_origin` prenait la base au début de l'événement : un lieu
+  prévu prolongé par `joined` où l'utilisateur n'est jamais allé, d'où « déjà sur place » et un
+  plan invalide. Il prend la base à la fin de la partie, l'arrêt de son retour (`leaving`,
+  `_late`) ; le trajet reste impossible (départ après le début), signalé, plan partiel.
+  `test_a_commitment_after_a_late_way_back_leaves_from_where_it_went`. Fuzz limité (variantes
+  3000 à 3299, étendues 8000 à 8299) : 0 problème. Sur 600 tirages autour du cas (lieux prévus
+  successifs, cours puis rendez-vous, durées de 10 à 90 min) : 4 invalides avant, 0 après ; les
+  6 autres différences ne changent que l'origine d'un trajet impossible.
+
 ### Licence MIT et README en anglais (06/12/2026)
 
 - Demande de l'utilisateur : licence MIT (Copyright (c) 2026 Matis Gillet) dans `LICENSE` à la
@@ -2401,6 +5986,22 @@ autorisation de déploiement Swarm.
   demande de l'utilisateur : jusqu'à la fusion d'`integ`, il décrit des éléments absents de
   `main` (service coachbox, rôle PostgreSQL unique, migrations récentes, nouveau planificateur).
 - Code de l'application inchangé.
+
+### Fusion d'`integ` dans `main` (06/12/2026)
+
+- `integ` (refonte U jusqu'aux retouches de G2, lot du 04/12 points 1 à 3, correctif de la
+  chaîne de trajets) est fusionné dans `main`. Le README anglais de `main`, rédigé sur `integ` à
+  `cc7376a`, décrit désormais la branche principale ; seul le paragraphe du fuzz de la chaîne
+  (`benchmarks/chain_fuzz.py`), ajouté depuis, y est traduit.
+- Conflits documentaires seulement : ligne B17 du tableau des critères (texte d'`integ`, fin de
+  `main` sur HACS en dépôt public), sections de ce paragraphe (celles d'`integ`, puis « Licence
+  MIT et README en anglais »), en-tête de `deploy/stack.yml` (titre anglais du README et service
+  coachbox d'`integ`). Les docstrings des tests MOTIS réels citent toujours « MOTIS local »
+  (écart noté ci-dessus).
+- Le code fusionné est celui d'`integ` ; hors documentation et skills, seule la ligne
+  `license = "MIT"` de `backend/pyproject.toml` diffère (`uv lock --check` sans changement).
+  Suite complète d'`integ` à la fusion de la chaîne (Ruff, mypy, pytest sur PostgreSQL 16) :
+  1095 réussis, 26 ignorés.
 
 ## 13. Décisions techniques conservées
 
@@ -2426,12 +6027,16 @@ autorisation de déploiement Swarm.
   (`NULLS NOT DISTINCT`).
 - Image de routage : binaire officiel MOTIS v2.11.4 épinglé par SHA-256 ; reconstruction des
   graphes dans un volume séparé avec bascule atomique et conservation de la version précédente.
-- Les e-mails libres interprétés par LLM ne sont jamais appliqués sans approbation.
-- Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`).
-  L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_tasks`,
+- Les e-mails du coach sont lus hors de Tempo, par coachbox, qui écrit les séances par l'API
+  comme tout service connecté ; un élément protégé par l'utilisateur donne une proposition
+  (demande de l'utilisateur du 01/12 ; elle remplace la règle « un e-mail libre interprété par
+  LLM n'est jamais appliqué sans approbation »).
+- Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`),
+  celle des services connectés aussi (éléments de leur source).
+  L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_activities`,
   `list_proposals`, `list_notifications`, `get_context`, `list_places`) et règle ses paramètres
-  techniques par `update_settings`. L'interpréteur LLM `ai/llm.py` ne sert qu'aux e-mails libres
-  du coach (proposition à approuver).
+  techniques par `update_settings`. `ai/llm.py` ne porte que l'accès Vertex AI de la
+  conversation et de l'API.
 
 ### Refonte vers l'architecture E (décision du 30/11/2026)
 
@@ -2470,15 +6075,16 @@ mesures et prototypes de conception sont conservés hors dépôt.
     (`travel_profile`). Ces profils sont construits la nuit dans l'ordre de classement du
     routage, avec les préférences de transport.
   - L'origine GPS et les paires sans profil sont routées en direct.
-  - Une seule réparation bornée, puis plan partiel ou proposition. Le validateur reste
+  - Une seule réparation bornée, puis plan partiel ou proposition (réparation retirée à
+    l'étape R5 de la refonte U : un plan refusé laisse le plan publié). Le validateur reste
     indépendant.
 - **Objectif.**
   - Un objectif pondéré unique : la hiérarchie lexicographique a été mesurée moins bonne à
     budget égal.
-  - Placement à 5 000 × priorité par minute pour toute activité, dominance des préférences
-    vérifiée à la construction du modèle.
-  - Plus de plafond quotidien implicite par tâche ; la tolérance de cours n'est consommée que
-    si elle permet de placer.
+  - Placement à 5 000 par minute pour tout ce que Tempo place (poids unique, refonte U R2),
+    dominance des préférences vérifiée à la construction du modèle.
+  - Plus de plafond quotidien implicite par tâche ; la tolérance n'entre plus dans le modèle
+    (refonte U, R3) : elle ne sert qu'au choix du trajet publié.
   - Budgets initiaux : 30 s dans le worker, au plus 20 s en conversation, ajustés sur mesure.
     Les plans restent valides sans être identiques d'un calcul à l'autre.
 - **Routage.**

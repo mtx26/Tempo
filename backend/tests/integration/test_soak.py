@@ -18,17 +18,15 @@ from typing import Any
 import httpx2
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import tempo.worker.__main__ as worker
 from tempo.assistant.catalog import OpContext, run_operation
+from tempo.const import WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
-    Base,
-    FixedEventRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
@@ -40,6 +38,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version, set_setting
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.worker.jobs import fetch_ics
+from tests.integration.conftest import class_rows, one_class, reset, study_hours
 from tests.integration.test_planning_service import TZ
 from tests.test_engine import FakeRouting
 
@@ -88,9 +87,7 @@ class FlakyRouting(FakeRouting):
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def op(session: Session, name: str, **arguments: Any) -> dict[str, Any]:
@@ -111,10 +108,8 @@ def setup(sessions: sessionmaker[Session]) -> str:
             ]
         )
         s.flush()
-        s.add(PlaceAliasRow(alias="auditoire a.1", place_id="campus"))
-        s.add_all(
-            AvailabilityRow(weekday=d, start_minute=8 * 60, end_minute=20 * 60) for d in range(7)
-        )
+        s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
+        study_hours(s)
         set_setting(
             s,
             "residence_alternation",
@@ -129,12 +124,13 @@ def setup(sessions: sessionmaker[Session]) -> str:
         set_setting(s, "horizon_days", 7)
         task = op(
             s,
-            "create_task",
+            "create_event",
+            kind="study",
             title="maths",
-            estimated_minutes=900,
+            duration_minutes=900,
             splittable=True,
-            target_date="2026-12-12",
-        )["task"]
+            deadline="2026-12-12",
+        )["activity"]
         op(
             s,
             "create_event",
@@ -144,7 +140,6 @@ def setup(sessions: sessionmaker[Session]) -> str:
             duration_minutes=60,
             window_start="2026-12-08T00:00",
             window_end="2026-12-10T23:00",
-            preferred_start="2026-12-08T18:00",
             place_id="club",
         )
         race = op(
@@ -214,7 +209,13 @@ def test_worker_week_of_autonomous_operation(
             last_ics = Clock.now if due_ics else last_ics
             if local.hour == 20 and local.minute == 0:
                 with sessions() as s:
-                    op(s, "log_work", task_id=task_id, minutes=60, idempotency_key=f"{local:%F}")
+                    op(
+                        s,
+                        "log_work",
+                        activity_id=task_id,
+                        minutes=60,
+                        idempotency_key=f"{local:%F}",
+                    )
                     s.commit()
             Clock.now += STEP
 
@@ -243,18 +244,21 @@ def test_worker_week_of_autonomous_operation(
             == 1
         )
 
-        moved = s.scalars(select(FixedEventRow).where(FixedEventRow.uid == "class-4@u")).one()
-        assert moved.start_at.astimezone(TZ).hour == 14
-        classes = [(e.start_at, e.end_at) for e in s.scalars(select(FixedEventRow))]
+        moved = one_class(s, "class-4@u")
+        assert moved.earliest_start_at.astimezone(TZ).hour == 14
+        classes = [
+            (e.earliest_start_at, e.latest_end_at or e.earliest_start_at) for e in class_rows(s)
+        ]
         for block in s.scalars(
             select(PlanItemRow)
-            .where(PlanItemRow.kind == "study")
+            .where(PlanItemRow.kind == "session")
             .where(PlanItemRow.version_id == version.id)
         ):
             assert all(block.end_at <= a or block.start_at >= b for a, b in classes)
 
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        assert training.start_at is not None or training.latest_end_at < Clock.now
+        ended = training.latest_end_at is not None and training.latest_end_at < Clock.now
+        assert training.start_at is not None or ended
 
         assert (s.scalar(select(func.count()).select_from(NotificationRow)) or 0) < 150
         assert (s.scalar(select(func.count()).select_from(ScheduleVersion)) or 0) < 120
@@ -263,4 +267,6 @@ def test_worker_week_of_autonomous_operation(
     durations.sort()
     p95 = durations[int(len(durations) * 0.95)]
     print(f"\nsoak: {len(durations)} ticks, p95 {p95:.2f}s, max {durations[-1]:.2f}s")
-    assert durations[-1] < 15  # one tick never blocks the worker for long
+    # The planner has one solver budget per tick (one resolution); the margin covers the rest
+    # of the tick.
+    assert durations[-1] < 2 * WORKER_SOLVER_SECONDS

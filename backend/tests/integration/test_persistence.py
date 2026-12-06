@@ -5,21 +5,14 @@ from zoneinfo import ZoneInfo
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from tempo.db.models import (
-    AuditEntry,
-    Base,
-    CalendarSource,
-    FixedEventRow,
-    StudyTaskRow,
-    SyncRun,
-)
-from tempo.domain.models import TargetKind
+from tempo.db.models import ICAL, ActivityRow, AuditEntry, Base, SyncRun
 from tempo.sync.ics import Window, parse_ics
-from tempo.sync.ics_repository import apply_ics_sync, get_or_create_source
+from tempo.sync.ics_repository import apply_ics_sync
+from tests.integration.conftest import class_rows, study_task
 
 pytestmark = pytest.mark.integration
 
@@ -32,23 +25,21 @@ PARSE_MARGIN = timedelta(days=60)
 
 
 def sync(session: Session, data: bytes = FIXTURE, window: Window = WINDOW) -> SyncRun:
-    source = get_or_create_source(session, "university")
     imported = parse_ics(data, window[0], window[1] + PARSE_MARGIN, default_tz=BRUSSELS)
     run, _ = apply_ics_sync(
-        session, source, imported, window, now=datetime(2026, 11, 1, tzinfo=UTC)
+        session, "university", imported, window, now=datetime(2026, 11, 1, tzinfo=UTC)
     )
     return run
 
 
-def active_events(session: Session, source: CalendarSource) -> list[FixedEventRow]:
-    """Stored occurrences of a source that are not soft-deleted."""
-    return list(
-        session.scalars(
-            select(FixedEventRow).where(
-                FixedEventRow.source_id == source.id, FixedEventRow.deleted_at.is_(None)
-            )
-        )
-    )
+def active_events(session: Session, feed: str) -> list[ActivityRow]:
+    """Stored occurrences of a feed that are not cancelled."""
+    return [r for r in class_rows(session, feed) if r.status != "cancelled"]
+
+
+def labo(session: Session) -> ActivityRow:
+    (row,) = [r for r in class_rows(session) if r.title == "Labo"]
+    return row
 
 
 def test_migrations_match_orm_metadata(engine: Engine) -> None:
@@ -61,7 +52,7 @@ def test_first_sync_inserts_every_occurrence(session: Session) -> None:
     run = sync(session)
     expected = len(parse_ics(FIXTURE, *WINDOW, default_tz=BRUSSELS).events)
     assert run.added == expected
-    assert session.scalar(select(func.count()).select_from(FixedEventRow)) == expected
+    assert len(class_rows(session)) == expected
 
 
 def test_identical_resync_changes_nothing(session: Session) -> None:
@@ -76,14 +67,12 @@ def test_removed_occurrence_is_soft_deleted_and_restored(session: Session) -> No
     without_labo = FIXTURE.replace(b"SUMMARY:Labo", b"SUMMARY:Labo\r\nSTATUS:CANCELLED")
     run = sync(session, without_labo)
     assert run.removed == 1
-    source = get_or_create_source(session, "university")
-    assert all("Labo" not in e.summary for e in active_events(session, source))
-    labo = session.scalars(select(FixedEventRow).where(FixedEventRow.summary == "Labo")).one()
-    assert labo.deleted_at is not None  # history kept
+    assert all("Labo" not in e.title for e in active_events(session, "university"))
+    assert labo(session).status == "cancelled"  # history kept
 
     restored = sync(session)
     assert (restored.added, restored.restored) == (0, 1)
-    assert labo.deleted_at is None
+    assert labo(session).status == "active"
 
 
 def test_moved_occurrence_is_updated_in_place(session: Session) -> None:
@@ -91,8 +80,7 @@ def test_moved_occurrence_is_updated_in_place(session: Session) -> None:
     moved = FIXTURE.replace(b"DTSTART:20261022T130000", b"DTSTART:20261022T140000")
     run = sync(session, moved)
     assert run.changed == 1
-    labo = session.scalars(select(FixedEventRow).where(FixedEventRow.summary == "Labo")).one()
-    assert labo.start_at.astimezone(BRUSSELS).hour == 14
+    assert labo(session).earliest_start_at.astimezone(BRUSSELS).hour == 14
 
 
 def test_sync_writes_an_audit_entry(session: Session) -> None:
@@ -104,21 +92,20 @@ def test_sync_writes_an_audit_entry(session: Session) -> None:
 
 def test_timestamps_round_trip_exact_instants_across_dst(session: Session) -> None:
     sync(session)
-    rows = session.scalars(
-        select(FixedEventRow).where(FixedEventRow.uid == "analyse-weekly@univ.test")
-    ).all()
-    hours = sorted(r.start_at.astimezone(UTC).hour for r in rows if r.start_at.month == 10)
+    rows = class_rows(session, uid="analyse-weekly@univ.test")
+    hours = sorted(
+        r.earliest_start_at.astimezone(UTC).hour for r in rows if r.earliest_start_at.month == 10
+    )
     assert 6 in hours  # 08:00 CEST before the change
-    assert all(r.start_at.tzinfo is not None for r in rows)
+    assert all(r.earliest_start_at.tzinfo is not None for r in rows)
 
 
-def test_study_task_defaults_to_soft_target(session: Session) -> None:
-    task = StudyTaskRow(subject="Analyse", effort_minutes=600, target_date=date(2027, 1, 15))
+def test_study_task_defaults(session: Session) -> None:
+    task = study_task("Analyse", 600, date(2027, 1, 15))
     session.add(task)
     session.flush()
     session.refresh(task)
-    assert task.target_kind == TargetKind.SOFT
-    assert task.completed_minutes == 0
+    assert (task.status, task.session_min, task.session_max) == ("active", 30, 90)
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 
 
@@ -158,8 +145,7 @@ def test_invalid_source_event_does_not_delete_stored_occurrence(session: Session
     broken = FIXTURE.replace(b"DTEND:20261022T170000", b"DTEND:20261022T120000")
     run = sync(session, broken)
     assert run.removed == 0
-    labo = session.scalars(select(FixedEventRow).where(FixedEventRow.summary == "Labo")).one()
-    assert labo.deleted_at is None
+    assert labo(session).status == "active"
 
 
 def test_empty_feed_is_suspect_and_deletes_nothing(session: Session) -> None:
@@ -168,8 +154,7 @@ def test_empty_feed_is_suspect_and_deletes_nothing(session: Session) -> None:
     run = sync(session, empty)
     assert run.status == "suspect"
     assert run.removed == 0
-    source = get_or_create_source(session, "university")
-    assert len(active_events(session, source)) > 0
+    assert len(active_events(session, "university")) > 0
 
 
 def test_audit_lists_changed_occurrences_without_event_text(session: Session) -> None:
@@ -196,9 +181,8 @@ def test_concurrent_syncs_of_same_source_do_not_fail(engine: Engine) -> None:
         try:
             with Session(engine) as s:
                 barrier.wait()
-                source = get_or_create_source(s, name)
                 imported = parse_ics(FIXTURE, *WINDOW, default_tz=BRUSSELS)
-                apply_ics_sync(s, source, imported, WINDOW, now=datetime(2026, 11, 1, tzinfo=UTC))
+                apply_ics_sync(s, name, imported, WINDOW, now=datetime(2026, 11, 1, tzinfo=UTC))
                 s.commit()
         except BaseException as exc:
             errors.append(exc)
@@ -211,17 +195,18 @@ def test_concurrent_syncs_of_same_source_do_not_fail(engine: Engine) -> None:
     try:
         assert errors == []
         with Session(engine) as s:
-            source = get_or_create_source(s, name)
-            assert len(active_events(s, source)) == len(
+            assert len(active_events(s, name)) == len(
                 parse_ics(FIXTURE, *WINDOW, default_tz=BRUSSELS).events
             )
     finally:
         with Session(engine) as s:
-            source_id = get_or_create_source(s, name).id
             s.execute(delete(AuditEntry).where(AuditEntry.details["source"].astext == name))
-            s.execute(delete(SyncRun).where(SyncRun.source_id == source_id))
-            s.execute(delete(FixedEventRow).where(FixedEventRow.source_id == source_id))
-            s.execute(delete(CalendarSource).where(CalendarSource.id == source_id))
+            s.execute(delete(SyncRun).where(SyncRun.source == name))
+            s.execute(
+                delete(ActivityRow).where(
+                    ActivityRow.source == ICAL, ActivityRow.source_ref.startswith(f"{name}|")
+                )
+            )
             s.commit()
 
 

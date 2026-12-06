@@ -65,12 +65,12 @@ def test_description_uses_reported_tracks() -> None:
     )
 
 
-def test_stale_fallback_keeps_its_steps_and_marks_estimates() -> None:
+def test_an_expired_snapshot_keeps_its_steps_and_marks_estimates() -> None:
     rail = leg("RAIL", "06:00", "06:45", "Mons", "Bruxelles", "IC")
     rail.update(departure_track="4", skipped_stops=["Jurbise"])
     trip = {
         **TRIP,
-        "status": "stale",
+        "status": "routed",
         "stale_snapshot": True,
         "legs": [rail],
         "connections": [
@@ -84,4 +84,3 @@ def test_stale_fallback_keeps_its_steps_and_marks_estimates() -> None:
     assert "Arrêts signalés supprimés — Jurbise" in text
     assert "marge calculée 4 min, correspondance non garantie" in text
     assert "Alerte au moment du calcul" in text
-    assert "Trajet non calculé" not in text

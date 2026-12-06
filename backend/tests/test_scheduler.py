@@ -3,45 +3,43 @@
 Each test names the validated decision it checks (ARCHITECTURE.md §8)."""
 
 import itertools
+import random
 import time as clock
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from ortools.sat.python import cp_model
 
 from tempo.const import (
-    BETWEEN_CLASSES_COST,
-    CLASS_DAY_COST,
-    COACH_DAY_COST,
-    DARK_COST,
-    DISTRIBUTION_PER_MINUTE,
-    MISSING_BREAK_COST,
-    NO_DEADLINE_PER_MINUTE,
-    OUTSIDE_HOURS_COST,
-    PREFERRED_START_COST,
-    SAME_SUBJECT_COST,
+    CONDITION_PER_MINUTE,
+    DAYLIGHT_WEIGHT,
+    PREFERRED_WEIGHT,
     SHORT_BLOCK_COST,
     STABILITY_COST,
-    TIME_OF_DAY_COST,
-    UNPLANNED_PER_MINUTE,
 )
-from tempo.domain.models import TargetKind
 from tempo.scheduler.model import (
-    ClassSlot,
-    FlexibleActivity,
-    PlannedBlock,
+    Demand,
     PlanningProblem,
     PlanResult,
     PlanStatus,
-    StudyDemand,
-    TemporaryPreference,
-    TrainingPreferences,
+    Session,
+    SoftCondition,
 )
-from tempo.scheduler.solver import objective_lower_bound, same_subject, solve, stability_weight
+from tempo.scheduler.solver import (
+    _Block,
+    _Builder,
+    _Soft,
+    condition_cost,
+    objective_lower_bound,
+    solve,
+    stability_weight,
+)
 from tempo.scheduler.validate import validate_plan
 from tempo.timeutil import Interval, utc
+from tests.test_scheduler_travel import still
 
 TZ = ZoneInfo("Europe/Brussels")
 
@@ -54,16 +52,76 @@ def windows(first: int, last: int, start: int = 8, end: int = 20) -> list[Interv
     return [Interval(at(d, start), at(d, end)) for d in range(first, last + 1)]
 
 
+def study(
+    demand: str,
+    subject: str,
+    minutes: int,
+    target: datetime | None,
+    not_before: datetime | None = None,
+    **kw: Any,
+) -> Demand:
+    """Study work: split in sessions of 30 to 90 minutes, in the study windows of ``problem``
+    unless ``allowed`` is given."""
+    return Demand(
+        demand,
+        subject,
+        minutes,
+        30,
+        90,
+        not_before or at(7, 0),
+        target,
+        **{"allowed": STUDY_WINDOWS, "work": True, **kw},
+    )
+
+
+STUDY_WINDOWS = (Interval(at(7, 0), at(13, 23, 59)),)
+"""Marks a study demand whose allowed time is the study windows of ``problem``."""
+
+
+def block(
+    demand: str, subject: str, start: datetime, end: datetime, *, locked: bool = False
+) -> Session:
+    """A session of ``demand`` (``locked``: kept as it is)."""
+    return Session(
+        demand, subject, start, end, locked=locked, ref=f"block:{demand}" if locked else None
+    )
+
+
 def problem(**overrides: Any) -> PlanningProblem:
+    """The problem of a week: the study demands (``demands``) in ``availability`` (8:00-20:00
+    by default) with the ``study_conditions`` and their ``previous_blocks``, the other
+    demands (``activities``), the sessions kept (``fixed_blocks``); no journey (``still``)."""
+    availability = tuple(overrides.pop("availability", windows(7, 13)))
+    softs = tuple(overrides.pop("study_conditions", ()))
+    previous = overrides.pop("previous_blocks", [])
+    studies = [
+        replace(
+            d,
+            allowed=availability if d.allowed is STUDY_WINDOWS else d.allowed,
+            conditions=d.conditions or softs,
+            previous=d.previous or tuple(b.interval for b in previous if b.demand == d.id),
+        )
+        for d in overrides.pop("demands", [])
+    ]
     values: dict[str, Any] = {
         "horizon": Interval(at(7, 0), at(13, 23, 59)),
         "timezone": TZ,
-        "availability": windows(7, 13),
         "busy": [],
-        "training": TrainingPreferences(free_days=False, time_of_day=None, daylight=False),
+        "demands": studies + overrides.pop("activities", []),
+        "fixed": overrides.pop("fixed_blocks", []),
     }
     values.update(overrides)
+    values.setdefault("travel", still(values["horizon"].start))
     return PlanningProblem(**values)
+
+
+def again(p: PlanningProblem, result: PlanResult, **overrides: Any) -> PlanningProblem:
+    """``p`` once ``result`` is published (its sessions are the previous ones)."""
+    demands = [
+        replace(d, previous=tuple(s.interval for s in result.sessions if s.demand == d.id))
+        for d in p.demands
+    ]
+    return replace(p, demands=demands, **overrides)
 
 
 def run(p: PlanningProblem, seconds: float = 10) -> PlanResult:
@@ -73,21 +131,34 @@ def run(p: PlanningProblem, seconds: float = 10) -> PlanResult:
     return result
 
 
+def blocks(result: PlanResult) -> list[Session]:
+    """The sessions of the families and those kept."""
+    return [s for s in result.sessions if s.ref is None or s.locked]
+
+
+def placed(result: PlanResult) -> list[Session]:
+    """The sessions placed at enumerated starts."""
+    return [s for s in result.sessions if s.ref is not None and not s.locked]
+
+
 def minutes(result: PlanResult, task: str) -> int:
-    return sum(int(b.duration.total_seconds() // 60) for b in result.blocks if b.task_id == task)
+    return sum(s.minutes for s in result.sessions if s.demand == task)
 
 
-def training(activity_id: str = "t", **kw: Any) -> FlexibleActivity:
+def training(activity_id: str = "t", **kw: Any) -> Demand:
+    """A training of one block (60 minutes by default) in its window on the 8th."""
+    duration = kw.pop("duration", timedelta(minutes=60))
+    length = int(duration.total_seconds() // 60)
+    previous = kw.pop("previous_start", None)
     values: dict[str, Any] = {
-        "activity_id": activity_id,
         "title": "Entraînement",
-        "duration": timedelta(minutes=60),
-        "earliest_start": at(8, 0),
-        "latest_end": at(8, 23, 59),
-        "training": True,
+        "start": kw.pop("earliest_start", at(8, 0)),
+        "end": kw.pop("latest_end", at(8, 23, 59)),
+        "previous": () if previous is None else (Interval(previous, previous + duration),),
     }
     values.update(kw)
-    return FlexibleActivity(**values)
+    values.setdefault("allowed", (Interval(values["start"], values["end"] or at(13, 23, 59)),))
+    return Demand(activity_id, minutes=length, low=length, high=length, **values)
 
 
 # --- study blocks --------------------------------------------------------------------------------
@@ -95,79 +166,99 @@ def training(activity_id: str = "t", **kw: Any) -> FlexibleActivity:
 
 def test_study_splits_across_disjoint_windows_without_crossing_gap() -> None:
     availability = [Interval(at(7, 9), at(7, 10)), Interval(at(7, 11), at(7, 12))]
-    p = problem(availability=availability, demands=[StudyDemand("a", "maths", 90, at(7, 18))])
+    p = problem(availability=availability, demands=[study("a", "maths", 90, at(7, 18))])
     result = run(p)
-    assert len(result.blocks) == 2
+    assert len(blocks(result)) == 2
     assert minutes(result, "a") == 90
 
 
 def test_blocks_are_90_minutes_with_one_shorter_remainder() -> None:
-    """C21: 90-minute sessions preferred, 30-90 minutes when necessary."""
-    result = run(problem(demands=[StudyDemand("a", "maths", 210, at(13, 23, 59))]))
-    lengths = sorted(int(b.duration.total_seconds() // 60) for b in result.blocks)
+    """C21: sessions of the maximum length (90) preferred, 30-90 minutes when necessary."""
+    result = run(problem(demands=[study("a", "maths", 210, at(13, 23, 59))]))
+    lengths = sorted(int(b.duration.total_seconds() // 60) for b in blocks(result))
     assert lengths == [30, 90, 90]
 
 
-def test_late_locked_effort_is_reserved_but_does_not_meet_a_strict_deadline() -> None:
-    locked = PlannedBlock("a", "maths", at(7, 11), at(7, 12), locked=True)
+def test_overshoot_is_only_the_rounding_to_the_grid() -> None:
+    """The work placed exceeds the remaining work only by its rounding to the 15-min grid:
+    100 min give 105 (two sessions), never a third session of 30 min beyond it."""
+    result = run(problem(demands=[study("a", "maths", 100, at(13, 23, 59))]))
+    assert minutes(result, "a") == 105 and result.unplanned_minutes == {}
+
+
+def test_a_remainder_shorter_than_a_session_is_not_planned_nor_reported() -> None:
+    """20 min left, or 10 min left beside a locked session: nothing placed, no unplanned work,
+    no deadline miss, the plan is complete."""
+    locked = block("a", "maths", at(7, 9), at(7, 10, 30), locked=True)
+    for p in (
+        problem(demands=[study("a", "maths", 20, at(7, 23))]),
+        problem(demands=[study("a", "maths", 10, at(7, 23))], fixed_blocks=[locked]),
+    ):
+        result = run(p)
+        assert [b for b in blocks(result) if b not in p.fixed] == []
+        assert result.status is PlanStatus.COMPLETE
+        assert (result.unplanned_minutes, result.deadline_misses) == ({}, [])
+
+
+def test_late_locked_effort_is_reserved_but_does_not_meet_the_deadline() -> None:
+    locked = block("a", "maths", at(7, 11), at(7, 12), locked=True)
     result = run(
         problem(
             fixed_blocks=[locked],
-            demands=[
-                StudyDemand("a", "maths", 60, at(7, 10), TargetKind.HARD, completed_minutes=15)
-            ],
+            demands=[study("a", "maths", 0, at(7, 10))],  # all of it locked
         )
     )
-    assert result.blocks == [locked]
+    assert blocks(result) == [locked]
     assert result.status is PlanStatus.PARTIAL
-    assert result.hard_deadline_misses == ["a"]
-    effort = result.study_effort["a"]
+    assert result.deadline_misses == ["a"]
+    effort = result.effort["a"]
     assert (
         effort.reserved_minutes,
         effort.before_deadline_minutes,
         effort.after_deadline_minutes,
     ) == (60, 0, 60)
-    assert (effort.remaining_minutes, effort.unplanned_minutes, effort.completed_minutes) == (
-        60,
-        0,
-        15,
-    )
+    assert (effort.remaining_minutes, effort.unplanned_minutes) == (60, 0)
 
 
 def test_blocks_stay_in_availability_and_outside_busy_time() -> None:
     busy = [Interval(at(7, 9), at(7, 18))]
-    p = problem(
-        availability=windows(7, 7), busy=busy, demands=[StudyDemand("a", "a", 240, at(7, 23))]
-    )
+    p = problem(availability=windows(7, 7), busy=busy, demands=[study("a", "a", 240, at(7, 23))])
     result = run(p)
     assert minutes(result, "a") == 180  # 08:00-09:00 and 18:00-20:00 only
-    assert all(not b.interval.overlaps(busy[0]) for b in result.blocks)
+    assert all(not b.interval.overlaps(busy[0]) for b in blocks(result))
     assert result.unplanned_minutes == {"a": 60}
     assert result.deadline_misses == ["a"]
 
 
-@pytest.mark.parametrize("kind", [TargetKind.SOFT, TargetKind.HARD])
-def test_no_work_after_a_deadline_soft_or_strict(kind: TargetKind) -> None:
-    """C30: the feasible part is planned, never anything after the deadline."""
-    p = problem(demands=[StudyDemand("a", "a", 30 * 60, at(8, 23, 59), kind)])
+def test_no_study_where_the_strict_conditions_leave_no_time() -> None:
+    """No allowed interval left (``allowed=()``) is not the whole window: nothing is placed,
+    the work is left unplanned (as the empty study availability before D2)."""
+    p = problem(availability=(), demands=[study("a", "a", 120, at(9, 23))])
     result = run(p)
-    assert all(utc(b.end) <= utc(at(8, 23, 59)) for b in result.blocks)
+    assert result.sessions == []
+    assert result.unplanned_minutes == {"a": 120}
+
+
+def test_no_work_after_a_deadline() -> None:
+    """C30: the feasible part is planned, never anything after the deadline."""
+    p = problem(demands=[study("a", "a", 30 * 60, at(8, 23, 59))])
+    result = run(p)
+    assert all(utc(b.end) <= utc(at(8, 23, 59)) for b in blocks(result))
     assert result.unplanned_minutes["a"] > 0
     assert result.deadline_misses == ["a"]
-    assert result.hard_deadline_misses == (["a"] if kind is TargetKind.HARD else [])
 
 
 def test_no_daily_study_cap_beyond_the_availability() -> None:
     """C20: no six-hour limit; the configured availability is the only bound."""
-    p = problem(availability=windows(7, 7, 8, 20), demands=[StudyDemand("a", "a", 540, at(7, 23))])
+    p = problem(availability=windows(7, 7, 8, 20), demands=[study("a", "a", 540, at(7, 23))])
     assert minutes(run(p), "a") == 540
 
 
 def test_no_per_subject_daily_count() -> None:
     """C23: one subject may get many sessions a day when it needs them."""
-    p = problem(availability=windows(7, 7), demands=[StudyDemand("a", "maths", 450, at(7, 23))])
+    p = problem(availability=windows(7, 7), demands=[study("a", "maths", 450, at(7, 23))])
     result = run(p)
-    assert len(result.blocks) == 5 and result.unplanned_minutes == {}
+    assert len(blocks(result)) == 5 and result.unplanned_minutes == {}
 
 
 def test_break_between_sessions_when_room() -> None:
@@ -175,109 +266,99 @@ def test_break_between_sessions_when_room() -> None:
     p = problem(
         availability=windows(7, 7, 8, 15),
         demands=[
-            StudyDemand("a", "maths", 180, at(7, 23)),
-            StudyDemand("b", "chimie", 180, at(7, 23)),
+            study("a", "maths", 180, at(7, 23)),
+            study("b", "chimie", 180, at(7, 23)),
         ],
     )
-    blocks = sorted(run(p).blocks, key=lambda b: utc(b.start))
-    gaps = [utc(n.start) - utc(b.end) for b, n in itertools.pairwise(blocks)]
-    assert len(blocks) == 4 and all(g >= timedelta(minutes=15) for g in gaps)
+    ordered = sorted(blocks(run(p)), key=lambda b: utc(b.start))
+    gaps = [utc(n.start) - utc(b.end) for b, n in itertools.pairwise(ordered)]
+    assert len(ordered) == 4 and all(g >= timedelta(minutes=15) for g in gaps)
 
 
 def test_consecutive_sessions_when_necessary() -> None:
     """C27: the break gives way when the time is needed."""
-    p = problem(availability=windows(7, 7, 8, 11), demands=[StudyDemand("a", "a", 180, at(7, 23))])
+    p = problem(availability=windows(7, 7, 8, 11), demands=[study("a", "a", 180, at(7, 23))])
     assert minutes(run(p), "a") == 180
 
 
-def test_subjects_alternate_when_alternatives_exist() -> None:
-    """C22: the same subject is not repeated back to back."""
+def test_sessions_of_one_task_do_not_follow_each_other_when_another_can() -> None:
+    """C22: two sessions of the same task are not back to back when another task can come
+    between; two tasks are two demands, whatever their titles (no cost at all here)."""
     p = problem(
-        availability=windows(7, 7, 8, 15),
+        availability=windows(7, 7, 8, 13),
         demands=[
-            StudyDemand("a", "maths", 180, at(7, 23)),
-            StudyDemand("b", "chimie", 180, at(7, 23)),
+            study("a", "Chimie", 180, at(7, 23)),
+            study("b", "Chimie", 90, at(7, 23)),
         ],
     )
-    blocks = sorted(run(p).blocks, key=lambda b: utc(b.start))
-    subjects = [b.subject for b in blocks]
-    assert all(x != y for x, y in itertools.pairwise(subjects)), subjects
-
-
-def test_no_study_of_a_subject_right_after_its_class_when_alternatives_exist() -> None:
-    """C22: after the chemistry class, another subject first."""
-    p = problem(
-        availability=[Interval(at(7, 10), at(7, 13, 15))],
-        busy=[Interval(at(7, 8), at(7, 10))],
-        classes=[ClassSlot(at(7, 8), at(7, 10), "Chimie générale")],
-        demands=[
-            StudyDemand("c", "Chimie", 90, at(7, 23)),
-            StudyDemand("m", "Maths", 90, at(7, 23)),
-        ],
-    )
-    first = min(run(p).blocks, key=lambda b: utc(b.start))
-    assert first.subject == "Maths"
-    assert same_subject("Chimie", "CHIMIE générale (CM)") and not same_subject("Maths", "Chimie")
+    result = run(p)
+    order = [b.demand for b in sorted(blocks(result), key=lambda b: utc(b.start))]
+    assert order == ["a", "b", "a"] and result.objective == 0
 
 
 def test_work_is_distributed_regularly_until_the_deadline() -> None:
     """C13: regular distribution rather than everything as early as possible."""
-    p = problem(demands=[StudyDemand("a", "a", 360, at(10, 23, 59))])
+    p = problem(demands=[study("a", "a", 360, at(10, 23, 59))])
     per_day: dict[date, int] = {}
-    for b in run(p).blocks:
+    for b in blocks(run(p)):
         day = b.start.astimezone(TZ).date()
         per_day[day] = per_day.get(day, 0) + int(b.duration.total_seconds() // 60)
     assert len(per_day) == 4 and max(per_day.values()) == 90
 
 
-def test_task_without_deadline_uses_remaining_time_only() -> None:
-    """C24: no artificial deadline; real deadlines are never compromised."""
-    p = problem(
-        availability=windows(7, 7, 8, 11),
-        demands=[
-            StudyDemand("free", "lecture", 600, None, priority=3),
-            StudyDemand("due", "maths", 90, at(7, 23), priority=1),
-        ],
-    )
+def test_task_without_deadline_has_no_artificial_deadline() -> None:
+    """C24: the work uses the available time; what does not fit is unplanned, never a miss."""
+    p = problem(availability=windows(7, 7, 8, 11), demands=[study("free", "lecture", 600, None)])
     result = run(p)
-    assert minutes(result, "due") == 90 and minutes(result, "free") == 90
+    assert minutes(result, "free") == 180 and result.unplanned_minutes == {"free": 420}
     assert result.deadline_misses == []
 
 
-def test_priority_matters_only_when_time_runs_out() -> None:
-    """C9: everything fits -> both full; not enough -> the higher priority wins."""
-    roomy = problem(
-        demands=[
-            StudyDemand("a", "a", 180, at(9, 23), priority=1),
-            StudyDemand("b", "b", 180, at(9, 23), priority=3),
-        ]
-    )
-    result = run(roomy)
-    assert result.unplanned_minutes == {}
-    tight = replace(roomy, availability=windows(7, 7, 8, 11))
-    result = run(tight)
-    assert minutes(result, "b") == 180 and result.unplanned_minutes == {"a": 180}
+@pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
+def test_work_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
+    """C24, decision of the user (03/12): one slot (9:00-10:30) for two tasks of 90 minutes,
+    one due that day, one without deadline: the work due takes it (a tie-break of the unplaced
+    weight, ``UNPLANNED_DUE_PER_MINUTE``), whatever the order of the demands."""
+    demands = [study("due", "maths", 90, at(7, 23)), study("free", "lecture", 90, None)]
+    p = problem(availability=[Interval(at(7, 9), at(7, 10, 30))], demands=demands[::order])
+    result = run(p)
+    assert (minutes(result, "due"), minutes(result, "free")) == (90, 0)
+    assert result.unplanned_minutes == {"free": 90} and result.deadline_misses == []
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
+def test_a_task_session_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
+    """The same tie-break for work of one block (``Demand.due``: a deadline): one hour for
+    two, the one without deadline allowed only then too."""
+    hour = (Interval(at(8, 9), at(8, 10)),)
+    sessions = [
+        training("due", earliest_start=at(8, 9), latest_end=at(8, 10), work=True),
+        training("free", earliest_start=at(8, 9), latest_end=None, allowed=hour),
+    ]
+    result = run(problem(activities=sessions[::order]))
+    assert [a.demand for a in placed(result)] == ["due"] and result.unplaced == ["free"]
 
 
 def test_fixed_blocks_are_kept_and_count_toward_the_work() -> None:
-    kept = PlannedBlock("a", "a", at(7, 9), at(7, 10, 30), locked=True)
-    result = run(problem(demands=[StudyDemand("a", "a", 180, at(13, 23))], fixed_blocks=[kept]))
-    assert kept in result.blocks and minutes(result, "a") == 180
+    kept = block("a", "a", at(7, 9), at(7, 10, 30), locked=True)
+    result = run(problem(demands=[study("a", "a", 90, at(13, 23))], fixed_blocks=[kept]))
+    assert kept in blocks(result) and minutes(result, "a") == 180
 
 
 def test_dst_change_keeps_the_local_quarter_hour_grid() -> None:
     start = datetime(2027, 3, 27, 0, tzinfo=TZ)
+    hours = tuple(
+        Interval(datetime(2027, 3, d, 8, tzinfo=TZ), datetime(2027, 3, d, 12, tzinfo=TZ))
+        for d in (27, 28)
+    )
     p = PlanningProblem(
         horizon=Interval(start, start + timedelta(days=2)),
         timezone=TZ,
-        availability=[
-            Interval(datetime(2027, 3, d, 8, tzinfo=TZ), datetime(2027, 3, d, 12, tzinfo=TZ))
-            for d in (27, 28)
-        ],
         busy=[],
-        demands=[StudyDemand("a", "a", 360, datetime(2027, 3, 28, 23, tzinfo=TZ))],
+        demands=[study("a", "a", 360, datetime(2027, 3, 28, 23, tzinfo=TZ), start, allowed=hours)],
+        travel=still(start),
     )
-    for block in run(p).blocks:
+    for block in blocks(run(p)):
         local = block.start.astimezone(TZ)
         assert local.minute % 15 == 0 and 8 <= local.hour < 12
 
@@ -286,25 +367,52 @@ def test_dst_change_keeps_the_local_quarter_hour_grid() -> None:
 
 
 def test_identical_replan_keeps_every_block() -> None:
-    p = problem(
-        demands=[StudyDemand("a", "a", 360, at(11, 23)), StudyDemand("b", "b", 270, at(12, 23))]
-    )
+    p = problem(demands=[study("a", "a", 360, at(11, 23)), study("b", "b", 270, at(12, 23))])
     first = run(p)
-    second = run(replace(p, previous_blocks=list(first.blocks)))
-    assert {(b.task_id, b.start) for b in second.blocks} == {
-        (b.task_id, b.start) for b in first.blocks
+    second = run(again(p, first))
+    assert {(b.demand, b.start) for b in blocks(second)} == {
+        (b.demand, b.start) for b in blocks(first)
     }
 
 
 def test_a_new_commitment_moves_only_the_affected_block() -> None:
-    p = problem(demands=[StudyDemand("a", "a", 360, at(11, 23))])
+    p = problem(demands=[study("a", "a", 360, at(11, 23))])
     first = run(p)
-    hit = first.blocks[0]
-    second = run(replace(p, previous_blocks=list(first.blocks), busy=[hit.interval]))
-    kept = {(b.task_id, b.start) for b in first.blocks} & {
-        (b.task_id, b.start) for b in second.blocks
+    hit = blocks(first)[0]
+    second = run(again(p, first, busy=[hit.interval]))
+    kept = {(b.demand, b.start) for b in blocks(first)} & {
+        (b.demand, b.start) for b in blocks(second)
     }
-    assert len(kept) == len(first.blocks) - 1
+    assert len(kept) == len(blocks(first)) - 1
+
+
+@pytest.mark.parametrize("change", ["commitment", "disjoint windows", "new activity"])
+def test_a_published_plan_replanned_after_a_change_stays_valid_and_complete(change: str) -> None:
+    """The replanning cases of the former scheduler benchmark: from a published plan of three
+    subjects around the classes, a commitment over its first session, study windows split in
+    two each day, or a new activity: the plan is valid (``run``) and places all the work."""
+    classes = [Interval(at(d, 10), at(d, 12)) for d in range(7, 12)]
+    p = problem(
+        busy=classes,
+        demands=[
+            study("a", "a", 360, at(11, 23)),
+            study("b", "b", 270, at(12, 23)),
+            study("c", "c", 180, at(13, 23)),
+        ],
+    )
+    published = again(p, run(p))
+    split = tuple(
+        part for d in range(7, 14) for part in (windows(d, d, 8, 11)[0], windows(d, d, 16, 20)[0])
+    )
+    if change == "commitment":
+        hit = min((i for d in published.demands for i in d.previous), key=lambda i: utc(i.start))
+        changed = replace(published, busy=[*classes, hit])
+    elif change == "disjoint windows":
+        changed = replace(published, demands=[replace(d, allowed=split) for d in published.demands])
+    else:
+        changed = replace(published, demands=[*published.demands, training()])
+    result = run(changed)
+    assert result.unplanned_minutes == {} and result.unplaced == []
 
 
 def test_moving_is_cheaper_further_in_time() -> None:
@@ -316,21 +424,22 @@ def test_moving_is_cheaper_further_in_time() -> None:
 # --- flexible activities ---
 
 
-def test_activity_uses_its_preferred_time_with_travel_reserved() -> None:
-    item = training(
-        preferred_start=at(8, 18),
-        travel_before=timedelta(minutes=40),
-        travel_after=timedelta(minutes=30),
-        training=False,
+def wanted(*spans: tuple[datetime, datetime], **kw: Any) -> SoftCondition:
+    """A wanted soft condition over these spans (weight ``PREFERRED_WEIGHT`` by default)."""
+    return SoftCondition(
+        kw.pop("weight", PREFERRED_WEIGHT), True, tuple(Interval(*s) for s in spans), **kw
     )
+
+
+def test_activity_uses_its_preferred_time() -> None:
+    item = training(conditions=(wanted((at(8, 18), at(8, 19))),))
     result = run(problem(activities=[item]))
-    (placed,) = result.activities
-    assert placed.start == at(8, 18)
-    assert placed.reserved == Interval(at(8, 17, 20), at(8, 19, 30))
+    (session,) = placed(result)
+    assert (session.start, session.end) == (at(8, 18), at(8, 18) + timedelta(minutes=item.minutes))
 
 
 def test_activity_without_room_is_unplaced_not_forced() -> None:
-    item = training(earliest_start=at(8, 10), latest_end=at(8, 11), training=False)
+    item = training(earliest_start=at(8, 10), latest_end=at(8, 11))
     result = run(problem(activities=[item], busy=[Interval(at(8, 10), at(8, 10, 30))]))
     assert result.unplaced == ["t"] and result.status is PlanStatus.PARTIAL
 
@@ -338,187 +447,228 @@ def test_activity_without_room_is_unplaced_not_forced() -> None:
 def test_allowed_intervals_are_hard() -> None:
     allowed = (Interval(at(8, 7), at(8, 9)),)
     result = run(problem(activities=[training(allowed=allowed)]))
-    assert allowed[0].contains(Interval(result.activities[0].start, result.activities[0].end))
+    assert allowed[0].contains(Interval(placed(result)[0].start, placed(result)[0].end))
 
 
-def test_coach_order_and_explicit_recovery() -> None:
-    """C28: the coach's order and only explicit recovery days."""
-    first = training(
-        "a", earliest_start=at(7, 6), latest_end=at(13, 22), sequence_group="w", sequence_index=0
-    )
-    second = training(
-        "b",
-        earliest_start=at(7, 6),
-        latest_end=at(13, 22),
-        sequence_group="w",
-        sequence_index=1,
-        rest_days=2,
-    )
+def test_coach_order() -> None:
+    """C28: the coach's order: never before the end of the activity it follows."""
+    first = training("a", earliest_start=at(7, 6), latest_end=at(13, 22))
+    second = training("b", earliest_start=at(7, 6), latest_end=at(13, 22), after=("a",))
     result = run(problem(activities=[second, first]))
-    placed = {p.activity_id: p for p in result.activities}
-    gap = (placed["b"].start.date() - placed["a"].start.date()).days
-    assert utc(placed["a"].end) <= utc(placed["b"].start) and gap >= 2
+    placed_ = {p.demand: p for p in placed(result)}
+    assert utc(placed_["a"].end) <= utc(placed_["b"].start)
 
 
 def test_coach_order_survives_absent_middle_session() -> None:
+    """The order holds between the sessions placed when one in the middle is absent: every
+    pair, not only the adjacent ones."""
     items = [
-        training("a", earliest_start=at(8, 11), latest_end=at(8, 12), sequence_index=0),
-        training("b", allowed=(), sequence_index=1),
-        training("c", earliest_start=at(8, 9), latest_end=at(8, 10), sequence_index=2),
+        training("a", earliest_start=at(8, 11), latest_end=at(8, 12)),
+        training("b", allowed=(), after=("a",)),
+        training("c", earliest_start=at(8, 9), latest_end=at(8, 10), after=("a", "b")),
     ]
-    result = run(problem(activities=[replace(item, sequence_group="week") for item in items]))
+    result = run(problem(activities=items))
     assert "b" in result.unplaced
-    assert len(result.activities) == 1
+    assert len(placed(result)) == 1
 
 
-def test_recovery_after_a_fixed_race() -> None:
-    item = training(earliest_start=at(8, 6), latest_end=at(10, 22), rest_days=2)
-    result = run(problem(activities=[item], sport_days=[date(2026, 12, 7)]))
-    assert result.activities[0].start.date() >= date(2026, 12, 9)
-
-
-def test_training_prefers_days_without_classes_then_mornings() -> None:
-    """C11: free days first, then mornings, then afternoons, evenings last."""
-    week = training(earliest_start=at(7, 6), latest_end=at(9, 22))
-    prefs = TrainingPreferences(free_days=True, time_of_day="morning", daylight=False)
-    classes = [ClassSlot(at(d, 10), at(d, 12), "Cours") for d in (7, 9)]
-    result = run(problem(activities=[week], training=prefs, classes=classes))
-    start = result.activities[0].start.astimezone(TZ)
-    assert start.date() == date(2026, 12, 8) and start.hour < 12
-
-
-def test_evening_preference_is_supported() -> None:
-    """A user who prefers evenings gets the evening (same mechanism, other period)."""
-    week = training(earliest_start=at(8, 6), latest_end=at(8, 22))
-    prefs = TrainingPreferences(free_days=False, time_of_day="evening", daylight=False)
-    start = run(problem(activities=[week], training=prefs)).activities[0].start.astimezone(TZ)
-    assert start.hour >= 17
-
-
-def test_time_of_day_order_morning_afternoon_evening() -> None:
-    assert (
-        0
-        < TIME_OF_DAY_COST
-        < 2 * TIME_OF_DAY_COST
-        < CLASS_DAY_COST
-        < BETWEEN_CLASSES_COST
-        < DARK_COST
-    )
+def test_an_order_on_an_activity_not_placed_here_is_ignored() -> None:
+    """A predecessor locked, fixed or done is not a flexible activity of the problem."""
+    item = training("b", earliest_start=at(8, 9), latest_end=at(8, 10), after=("locked",))
+    assert run(problem(activities=[item])).unplaced == []
 
 
 def test_training_avoids_the_dark_but_is_not_forbidden_there() -> None:
-    sun = lambda _day: (at(8, 8, 30), at(8, 16, 40))  # noqa: E731 - test double
-    prefs = TrainingPreferences(free_days=False, time_of_day=None, daylight=True)
-    day = run(problem(activities=[training()], training=prefs, sun=sun))
-    start = day.activities[0].start
-    assert at(8, 8, 30) <= start and utc(day.activities[0].end) <= utc(at(8, 16, 40))
-    night = training(earliest_start=at(8, 18), latest_end=at(8, 21))
-    dark = run(problem(activities=[night], training=prefs, sun=sun))
-    assert dark.unplaced == []
-    indoor = run(problem(activities=[replace(night, outdoor=False)], training=prefs, sun=sun))
-    assert indoor.unplaced == []
+    """The daylight condition of one day (wanted, ``DAYLIGHT_WEIGHT``): kept in daylight when
+    possible, placed in the dark otherwise; it concerns only the sessions of its day."""
+    light = wanted(
+        (at(8, 8, 30), at(8, 16, 40)), weight=DAYLIGHT_WEIGHT, days=(Interval(at(8, 0), at(9, 0)),)
+    )
+    day = run(problem(activities=[training(conditions=(light,))]))
+    start = placed(day)[0].start
+    assert at(8, 8, 30) <= start and utc(placed(day)[0].end) <= utc(at(8, 16, 40))
+    night = training(earliest_start=at(8, 18), latest_end=at(8, 21), conditions=(light,))
+    assert run(problem(activities=[night])).unplaced == []
+    other_day = training(
+        earliest_start=at(9, 18),
+        latest_end=at(9, 21),
+        conditions=(light,),
+        previous_start=at(9, 18),
+    )
+    assert placed(run(problem(activities=[other_day])))[0].start == at(9, 18)
 
 
-def test_training_between_two_classes_is_avoided() -> None:
-    """C1: not between two classes, even when there would be time."""
-    classes = [ClassSlot(at(8, 8), at(8, 10), "A"), ClassSlot(at(8, 16), at(8, 18), "B")]
+def test_a_dated_condition_concerns_only_its_days() -> None:
+    """A wanted condition dated Tuesday does not pull a Wednesday session (no cost there)."""
+    tuesday = wanted((at(8, 9), at(8, 10)), days=(Interval(at(8, 0), at(9, 0)),))
+    item = training(earliest_start=at(9, 17), latest_end=at(9, 19), conditions=(tuesday,))
+    assert condition_cost(_soft(tuesday), *minutes_of(at(9, 17), at(9, 18))) == 0
+    assert placed(run(problem(activities=[item])))[0].start.date() == date(2026, 12, 9)
+
+
+def test_two_conditions_each_count_and_ranges_are_alternatives() -> None:
+    """The ranges of one condition: one of them suffices; two conditions: each counts."""
+    either = wanted((at(8, 9), at(8, 10)), (at(8, 15), at(8, 16)))
+    afternoon = wanted((at(8, 14), at(8, 17)))
+    result = run(problem(activities=[training(conditions=(either, afternoon))]))
+    assert placed(result)[0].start == at(8, 15)
+
+
+def test_an_avoided_soft_condition_costs_its_overlap() -> None:
+    avoided = SoftCondition(PREFERRED_WEIGHT, False, (Interval(at(8, 0), at(8, 21)),))
+    item = training(earliest_start=at(8, 20), latest_end=at(8, 22), conditions=(avoided,))
+    assert placed(run(problem(activities=[item])))[0].start == at(8, 21)
+    soft = _soft(avoided)
+    assert condition_cost(soft, *minutes_of(at(8, 20, 30), at(8, 21, 30))) == (
+        PREFERRED_WEIGHT + 30 * CONDITION_PER_MINUTE
+    )
+
+
+def test_the_distance_to_a_wanted_condition_counts_across_days() -> None:
+    """Outside its ranges, a session pays the weight and 10 per minute it must move to fit in
+    the nearest one, the day before or after included."""
+    monday = wanted((at(7, 9), at(7, 10)))
+    soft = _soft(monday)
+    assert condition_cost(soft, *minutes_of(at(7, 9), at(7, 10))) == 0
+    tuesday = condition_cost(soft, *minutes_of(at(8, 9), at(8, 10)))
+    assert tuesday == PREFERRED_WEIGHT + CONDITION_PER_MINUTE * 24 * 60
+    heavier = replace(monday, weight=60_000)
+    assert condition_cost(_soft(heavier), *minutes_of(at(8, 9), at(8, 10))) == tuesday + 45_000
+
+
+def _soft(condition: SoftCondition) -> _Soft:
+    return _Builder(problem())._soft(condition)
+
+
+def minutes_of(start: datetime, end: datetime) -> tuple[int, int]:
+    clock_ = _Builder(problem()).clock
+    return clock_.floor(start), clock_.floor(end)
+
+
+def test_a_session_of_study_follows_the_soft_conditions() -> None:
+    """Preferably in the morning (wanted) and not on Tuesday afternoon (avoided): the study
+    lies there when it fits."""
+    morning = SoftCondition(
+        PREFERRED_WEIGHT, True, tuple(Interval(at(d, 8), at(d, 12)) for d in range(1, 21))
+    )
+    afternoon = SoftCondition(PREFERRED_WEIGHT, False, (Interval(at(8, 12), at(8, 20)),))
+    p = problem(
+        horizon=Interval(at(8, 0), at(8, 23)),
+        demands=[study("s", "maths", 180, at(8, 23))],
+        study_conditions=[morning, afternoon],
+    )
+    result = run(p)
+    assert minutes(result, "s") == 180
+    assert all(at(8, 8) <= b.start and utc(b.end) <= utc(at(8, 12)) for b in blocks(result))
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_the_linear_cost_of_a_study_session_is_the_cost_of_a_condition(seed: int) -> None:
+    """The linear form of a soft condition on a study session of variable start and length
+    (``_Builder._condition``) costs exactly ``condition_cost`` (design-D ``check_linear.py``):
+    random ranges around the day, wanted or avoided, dated or not, the session forced to a
+    random start and length."""
+    rnd = random.Random(seed)  # noqa: S311 - reproducible cases, not security
+    for _ in range(30):
+        day = rnd.randrange(8, 12)
+        spans = []
+        for _ in range(rnd.randint(1, 3)):
+            begins = at(rnd.randrange(day - 1, day + 2), rnd.randrange(0, 22))
+            spans.append(Interval(begins, begins + timedelta(minutes=rnd.randrange(15, 600, 15))))
+        dated = rnd.random() < 0.3
+        other = day + rnd.choice((0, 1))  # its day, or the next one (not concerned)
+        days = (Interval(at(other, 0), at(other + 1, 0)),) if dated else None
+        condition = SoftCondition(
+            rnd.choice((1, PREFERRED_WEIGHT)), rnd.random() < 0.5, tuple(spans), days
+        )
+        builder = _Builder(problem())
+        soft, model = builder._soft(condition), builder.model
+        begin = builder.clock.floor(at(day, rnd.randrange(6, 20), rnd.choice((0, 15, 30, 45))))
+        length = rnd.randrange(30, 91, 15)
+        start = model.new_int_var(begin, begin, "start")
+        end = model.new_int_var(begin + length, begin + length, "end")
+        present = model.new_bool_var("present")
+        model.add(present == 1)
+        demand = study("s", "maths", length, None)
+        block = _Block(demand, day - 7, present, start, end, end, start, start)
+        builder._condition(soft, block, "t")
+        model.minimize(cp_model.LinearExpr.sum(builder.penalties))
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        assert solver.solve(model) == cp_model.OPTIMAL
+        found = round(solver.objective_value)
+        assert found == condition_cost(soft, begin, begin + length), (condition, begin, length)
+
+
+def test_no_category_is_planned_before_another() -> None:
+    """C25: one model: a training that could take the only study slot goes elsewhere, so the
+    study fits too."""
+    slot = Interval(at(8, 9), at(8, 10, 30))
     result = run(
         problem(
-            activities=[training()],
-            classes=classes,
-            busy=[Interval(c.start, c.end) for c in classes],
+            horizon=Interval(at(8, 0), at(8, 23)),
+            availability=[slot],
+            demands=[study("s", "maths", 90, at(8, 10, 30))],
+            activities=[training(earliest_start=at(8, 9))],
         )
     )
-    start = result.activities[0].start
-    assert utc(start) >= utc(at(8, 18)) or utc(start) < utc(at(8, 8))
-
-
-def test_temporary_preference_holds_then_expires() -> None:
-    """C29: a temporary preference overrides the permanent one only in its period."""
-    late = TemporaryPreference(at(8, 0), at(9, 0), activity_hours=(time(18), time(22)))
-    p = problem(activities=[training()], temporary=[late])
-    assert run(p).activities[0].start.astimezone(TZ).hour >= 18
-    later = replace(training(), earliest_start=at(9, 0), latest_end=at(9, 23, 59))
-    assert p.hours_on(date(2026, 12, 9)) == (time(6), time(22))
-    assert run(replace(p, activities=[later])).outside_hours == []
-
-
-def test_categories_compete_only_through_priority_and_deadline() -> None:
-    """C25: one free slot, a training and study with the same deadline: priority decides."""
-    slot = [Interval(at(8, 9), at(8, 10, 30))]
-    study = StudyDemand("s", "maths", 90, at(8, 10, 30), priority=3)
-    sport = training(
-        earliest_start=at(8, 9),
-        latest_end=at(8, 10, 30),
-        duration=timedelta(minutes=90),
-        priority=1,
-    )
-    base = problem(
-        horizon=Interval(at(8, 0), at(8, 23)),
-        availability=slot,
-        demands=[study],
-        activities=[sport],
-    )
-    result = run(base)
-    assert minutes(result, "s") == 90 and result.unplaced == ["t"]
-    swapped = replace(
-        base, demands=[replace(study, priority=1)], activities=[replace(sport, priority=3)]
-    )
-    result = run(swapped)
-    assert result.activities and result.unplanned_minutes == {"s": 90}
+    assert minutes(result, "s") == 90 and result.unplaced == []
+    assert not Interval(placed(result)[0].start, placed(result)[0].end).overlaps(slot)
 
 
 # --- objective balance ---
 
 
 def test_preferences_never_outweigh_placing_work() -> None:
-    """Every soft cost one item can accumulate stays below leaving it unplanned (C9, C11, C24)."""
-    general = CLASS_DAY_COST + 2 * TIME_OF_DAY_COST
-    assert general < PREFERRED_START_COST < DARK_COST  # an explicit time beats general prefs
-    activity_worst = (
-        PREFERRED_START_COST
-        + OUTSIDE_HOURS_COST
-        + DARK_COST
-        + BETWEEN_CLASSES_COST
-        + CLASS_DAY_COST
-        + 2 * TIME_OF_DAY_COST
-        + COACH_DAY_COST * 6
-        + 2 * STABILITY_COST
-    )
-    assert activity_worst < UNPLANNED_PER_MINUTE * 30  # shortest activity, priority 1
-    block_worst = SHORT_BLOCK_COST + MISSING_BREAK_COST + 2 * SAME_SUBJECT_COST + 2 * STABILITY_COST
-    block_worst += DISTRIBUTION_PER_MINUTE * 90
-    assert block_worst < NO_DEADLINE_PER_MINUTE * 30
-    assert NO_DEADLINE_PER_MINUTE * 3 < UNPLANNED_PER_MINUTE
+    """Placing dominates every preference and stability cost together, whatever the weights
+    (C9, C24): a 15-minute session placed against a huge wanted condition far away."""
+    far = wanted((at(13, 9), at(13, 10)), weight=10**9)
+    item = training(earliest_start=at(8, 9), latest_end=at(8, 10), duration=timedelta(minutes=15))
+    result = run(problem(activities=[item, replace(item, id="u", conditions=(far,))]))
+    assert result.unplaced == [] and len(placed(result)) == 2
 
 
 def test_lower_bound() -> None:
-    assert objective_lower_bound({"a": 180}, 90, 30) == 0
-    assert objective_lower_bound({"a": 210}, 90, 30) == SHORT_BLOCK_COST
-    assert objective_lower_bound({"a": 165}, 90, 30) == 30
+    """The cost no plan avoids (minutes to place, shortest and longest session): one shorter
+    session for a rest, two when the rest is shorter than one session (105 = 75 + 30)."""
+    assert objective_lower_bound([(180, 30, 90), (0, 30, 90)]) == 0
+    assert objective_lower_bound([(210, 30, 90), (165, 30, 90)]) == 2 * SHORT_BLOCK_COST
+    assert objective_lower_bound([(105, 30, 90)]) == 2 * SHORT_BLOCK_COST
 
 
 def test_two_week_realistic_plan_is_complete_in_time() -> None:
     subjects = [f"s{i}" for i in range(6)]
     classes = [
-        ClassSlot(at(d, 10), at(d, 12), "Analyse")
-        for d in range(7, 21)
-        if date(2026, 12, d).weekday() < 5
+        Interval(at(d, 10), at(d, 12)) for d in range(7, 21) if date(2026, 12, d).weekday() < 5
     ]
-    p = PlanningProblem(
+    p = problem(
         horizon=Interval(at(7, 0), at(20, 23, 59)),
-        timezone=TZ,
         availability=windows(7, 20),
-        busy=[Interval(c.start, c.end) for c in classes],
-        demands=[StudyDemand(s, s, 600, at(20, 23, 59)) for s in subjects],
+        busy=classes,
+        demands=[study(s, s, 600, at(20, 23, 59)) for s in subjects],
         activities=[
             training(f"t{d}", earliest_start=at(d, 6), latest_end=at(d + 2, 22))
             for d in (7, 10, 14, 17)
         ],
-        classes=classes,
-        training=TrainingPreferences(),
     )
     began = clock.monotonic()
     result = run(p, seconds=10)
     assert clock.monotonic() - began < 15
     assert result.status is PlanStatus.COMPLETE, (result.unplanned_minutes, result.unplaced)
+
+
+def test_the_greedy_places_study_under_two_disjoint_wanted_conditions() -> None:
+    """« Plutôt mardi » and « plutôt jeudi », two conditions: no time is free of every cost,
+    yet the greedy hints still place the work (D1 review, M5)."""
+    tuesday = SoftCondition(PREFERRED_WEIGHT, True, (Interval(at(8, 8), at(8, 20)),))
+    thursday = SoftCondition(PREFERRED_WEIGHT, True, (Interval(at(10, 8), at(10, 20)),))
+    p = problem(
+        demands=[study("s", "maths", 180, at(11, 23))],
+        study_conditions=[tuesday, thursday],
+    )
+    builder = _Builder(p)
+    builder.build()
+    builder.warm_start()
+    proto = builder.model.proto.solution_hint
+    hinted = dict(zip(proto.vars, proto.values, strict=True))
+    assert sum(hinted.get(b.present.index, 0) for b in builder.blocks) == 2  # 2 x 90 min

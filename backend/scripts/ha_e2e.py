@@ -178,7 +178,7 @@ def main() -> None:
         # Without Gemini credentials the conversation says so and changes nothing.
         answer = say(f"ajoute 2h de maths pour le {target}")
         check("Gemini outage reported to the user", "Rien n'a été modifié" in answer, answer)
-        tasks = op(http, "list_tasks")["tasks"]
+        tasks = op(http, "list_activities")["activities"]
         check("nothing changed without Gemini", "maths" not in [t["title"] for t in tasks])
 
         # Real GPS path: the phone tracker state changes in HA -> pushed to the backend.

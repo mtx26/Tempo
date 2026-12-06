@@ -3,12 +3,13 @@
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13): the assertions are
 observable invariants (no overlap, journeys between two different places, nothing after a
-deadline, pinned items kept, plan status), never an exact solver horizon nor an internal
+deadline, locked items kept, plan status), never an exact solver horizon nor an internal
 identifier. Defects known today are written as the EXPECTED behaviour and marked
 ``xfail(strict=True)`` with the step that fixes them: a fix turns them into a failure to be
 removed on purpose.
 """
 
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
@@ -18,29 +19,25 @@ import pytest
 from fastapi.testclient import TestClient
 from icalendar import Calendar
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
+from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
-    AvailabilityRow,
-    Base,
-    FixedEventRow,
+    ConditionRow,
     NotificationRow,
     PhonePositionRow,
     PlaceRow,
     ProposalRow,
-    StudyTaskRow,
 )
-from tempo.db.store import active_version, set_setting
-from tempo.domain.models import EventStatus
-from tempo.planning.proposals import decide
+from tempo.db.store import set_setting
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
 from tempo.worker.jobs import ics_sync
+from tests.integration.conftest import add_class, reset, study_hours, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
@@ -55,9 +52,7 @@ WEEK = {"start": at(7, 0).isoformat(), "end": at(14, 0).isoformat()}
 @pytest.fixture
 def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     yield sessionmaker(engine, expire_on_commit=False)
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def local(value: str) -> datetime:
@@ -153,22 +148,14 @@ def bare_week(
         {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
     )
     set_setting(session, "horizon_days", 4)
-    for weekday in range(7):
-        session.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
-    session.add(
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="class",
-            start_at=at(9, class_at[0]),
-            end_at=at(9, class_at[0]) + timedelta(minutes=minutes)
-            if minutes
-            else at(9, class_at[1]),
-            summary="Analyse",
-            location="Campus",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
+    study_hours(session)
+    add_class(
+        session,
+        "class",
+        at(9, class_at[0]),
+        at(9, class_at[0]) + timedelta(minutes=minutes) if minutes else at(9, class_at[1]),
+        "Analyse",
+        "Campus",
     )
     session.flush()
 
@@ -213,7 +200,7 @@ def test_unchanged_recalculation_republishes_the_same_plan_and_raises_nothing(
     assert again.state == "active"
     assert shape(schedule(session, NOW + timedelta(minutes=5))) == before
     after = ok(session, "get_summary", now=NOW + timedelta(minutes=5))
-    for key in ("plan_status", "issues", "unplanned_minutes", "questions", "pending_approval"):
+    for key in ("plan_status", "issues", "unplanned_minutes", "questions"):
         assert after[key] == summary[key], key
     assert {
         (n.id, n.dedupe_key, n.created_at, n.acknowledged_at, n.resolved_at)
@@ -273,29 +260,56 @@ def test_missed_study_sessions_stay_readable_after_a_recalculation(session: Sess
     assert past, "the session that was missed disappeared from the schedule"
 
 
+def test_a_recalculation_reopens_nothing_and_keeps_identifiers(session: Session) -> None:
+    """Step 6d: a published plan, recalculated, raises the same points (no notification new or
+    reopened) and keeps the identifiers of the items it leaves unchanged (since step 6e the
+    former planner is gone: both calculations are the planner's)."""
+    seed(session)
+    # a training no slot holds (during Wednesday's class): a point raised to keep
+    session.add(
+        ActivityRow(
+            kind="training",
+            title="Footing",
+            duration_minutes=120,
+            earliest_start_at=at(9, 10),
+            latest_end_at=at(9, 12),
+            place_id="campus",
+        )
+    )
+    session.flush()
+    replan(session, FakeRouting(), NOW, TZ, reason="former")
+    before = {shape([i])[0]: i["id"] for i in schedule(session)}
+    notifications = {
+        (n.id, n.dedupe_key, n.created_at, n.acknowledged_at, n.resolved_at)
+        for n in session.scalars(select(NotificationRow))
+    }
+    assert notifications
+    later = NOW + timedelta(minutes=5)
+    assert replan(session, FakeRouting(), later, TZ, reason="new").state == "active"
+    after = {shape([i])[0]: i["id"] for i in schedule(session, later)}
+    assert {k: after[k] for k in before.keys() & after.keys()} == {
+        k: before[k] for k in before.keys() & after.keys()
+    }
+    assert len(before.keys() & after.keys()) > len(before) // 2
+    assert {
+        (n.id, n.dedupe_key, n.created_at, n.acknowledged_at, n.resolved_at)
+        for n in session.scalars(select(NotificationRow))
+    } == notifications
+
+
 def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> None:
     seed(session)
     ok(
         session,
-        "create_task",
+        "create_event",
+        kind="study",
         title="Mémoire",
-        estimated_minutes=6000,
+        duration_minutes=9000,  # more than the 7 free days of 06:00-22:00 before the busy ones
         splittable=True,
-        target_date="2026-12-27",
+        deadline="2026-12-27",
     )
-    for day in range(14, 28):  # a full timetable after the horizon
-        session.add(
-            FixedEventRow(
-                source_id=get_or_create_source(session, "université").id,
-                uid=f"busy-{day}",
-                start_at=at(day, 8),
-                end_at=at(day, 20),
-                summary="Stage",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
+    for day in range(14, 28):  # a full timetable after the horizon (all but the night)
+        add_class(session, f"busy-{day}", at(day, 6), at(day, 22), "Stage", None)
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     alerts = [
@@ -330,21 +344,25 @@ def test_class_and_sessions_keep_their_local_time_on_a_clock_change_day(
     stamp = f"{day:%Y%m%d}"
     feed_ics = ics(("dst@u", f"{stamp}T100000", f"{stamp}T120000", "Auditoire A.1"))
     with sessions() as s:
-        s.add(
-            ActivityRow(
-                kind="training",
-                title="Fractionné",
-                duration_minutes=60,
-                earliest_start_at=datetime(day.year, day.month, day.day, tzinfo=TZ),
-                latest_end_at=datetime(day.year, day.month, day.day, 23, 59, tzinfo=TZ),
-                preferred_start_at=datetime(day.year, day.month, day.day, 14, tzinfo=TZ),
+        wished = ActivityRow(
+            id=uuid.uuid4(),
+            kind="training",
+            title="Fractionné",
+            duration_minutes=60,
+            earliest_start_at=datetime(day.year, day.month, day.day, tzinfo=TZ),
+            latest_end_at=datetime(day.year, day.month, day.day, 23, 59, tzinfo=TZ),
+        )
+        s.add(wished)
+        s.add(  # wished at 14:00 that day
+            ConditionRow(
+                wanted=True,
+                weight=PREFERRED_WEIGHT,
+                activity_id=wished.id,
+                ranges=[{"days": [day.weekday()], "start": "14:00", "end": "15:00"}],
             )
         )
-        s.add(
-            StudyTaskRow(subject="maths", effort_minutes=300, target_date=day + timedelta(days=3))
-        )
-        for weekday in range(7):
-            s.add(AvailabilityRow(weekday=weekday, start_minute=8 * 60, end_minute=20 * 60))
+        s.add(study_task("maths", 300, day + timedelta(days=3)))
+        study_hours(s)
         s.commit()
     assert ics_sync(sessions, feed_ics, now, TZ)["added"] == 1
     with sessions() as s:
@@ -378,7 +396,8 @@ def test_recurring_event_keeps_its_wall_clock_time_across_the_clock_change(
         scheduling="fixed",
         start="2026-10-18T19:00",
         duration_minutes=60,
-        remote=True,
+        travel_to=False,
+        travel_back=False,
         rrule="FREQ=WEEKLY;BYDAY=SU;COUNT=4",
         now=datetime(2026, 10, 12, 8, tzinfo=TZ),
     )
@@ -394,37 +413,6 @@ def test_recurring_event_keeps_its_wall_clock_time_across_the_clock_change(
         "08/11 19:00",
     ]
     assert starts[0].astimezone(UTC).hour == 17 and starts[1].astimezone(UTC).hour == 18
-
-
-# --- g. MOTIS outage during a recalculation ----
-
-
-def test_routing_outage_keeps_the_previous_journeys_marked_then_refreshes(
-    session: Session,
-) -> None:
-    seed(session)
-    replan(session, FakeRouting(), NOW, TZ, reason="first")
-    routed = [i for i in schedule(session) if i["type"] == "travel"]
-    assert routed and {i["status"] for i in routed} == {"routed"}
-    later = NOW + timedelta(minutes=1)
-    down = replan(session, FakeRouting(fail=True), later, TZ, reason="outage")
-    assert down.state == "active"
-    kept = [i for i in schedule(session, later) if i["type"] == "travel"]
-    assert {i["status"] for i in kept} == {"stale"}  # the previous itinerary, marked
-    assert sorted((i["origin"], i["destination"], i["start"]) for i in kept) == sorted(
-        (i["origin"], i["destination"], i["start"]) for i in routed
-    )
-    summary = ok(session, "get_summary", now=later)
-    assert summary["plan_status"] == "partial" and summary["unconfirmed_journeys"] > 0
-    assert any(n.kind == "routing_outage" for n in session.scalars(select(NotificationRow)))
-    study = [i for i in schedule(session, later) if i["type"] == "study"]
-    assert sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
-    back = replan(session, FakeRouting(), NOW + timedelta(minutes=20), TZ, reason="refresh")
-    assert back.state == "active"
-    refreshed = [i for i in schedule(session, NOW + timedelta(minutes=20)) if i["type"] == "travel"]
-    assert {i["status"] for i in refreshed} == {"routed"}
-    assert ok(session, "get_summary", now=NOW + timedelta(minutes=20))["plan_status"] == "complete"
-    assert active_version(session) == back
 
 
 # --- h. a fresh GPS position starts the immediate journey ----
@@ -555,91 +543,44 @@ def test_journey_between_two_located_activities_is_direct(session: Session) -> N
     assert all(t["destination"] != "home" and t["origin"] != "home" for t in between)
 
 
-# --- f. a block displaced the same day: proposal, held slot, observable plan after approval ----
+# --- f. a session displaced the same day: placed again, no proposal ----
 
 
-def _displaced_block(session: Session) -> tuple[ProposalRow, datetime]:
+def test_a_session_displaced_today_is_placed_again_without_a_proposal(session: Session) -> None:
+    """No pinning: a class added on today's study session moves it like any other placement;
+    the effort stays whole and nothing waits for the user."""
     seed(session)
     today = NOW + timedelta(days=1)  # Tuesday 8 December, 06:00
     first = replan(session, FakeRouting(), today, TZ, reason="first")
     block = min(study_rows(session, first), key=lambda b: b.start_at)
     assert block.start_at.astimezone(TZ).date() == today.date()
-    session.add(  # a new class lands on today's session
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="late-class",
-            start_at=block.start_at,
-            end_at=block.end_at,
-            summary="Séminaire",
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=today,
-            updated_at=today,
-        )
-    )
+    start, end = block.start_at, block.end_at
+    # a new class lands on today's session
+    add_class(session, "late-class", start, end, "Séminaire", "Auditoire A.1")
     session.flush()
     later = today + timedelta(minutes=5)
     replan(session, FakeRouting(), later, TZ, reason="class added")
-    proposal = session.scalars(select(ProposalRow).where(ProposalRow.kind == "move_block")).one()
-    return proposal, later
-
-
-def test_displaced_session_is_proposed_its_slot_is_held_and_applied_on_approval(
-    session: Session,
-) -> None:
-    proposal, now = _displaced_block(session)
-    target = datetime.fromisoformat(proposal.details["to_start"])
-    target_end = datetime.fromisoformat(proposal.details["to_end"])
-    minutes = proposal.details["minutes"]
-    study = [i for i in schedule(session, now, start=at(8, 0), days=6) if i["type"] == "study"]
-    total = sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study)
-    # While the user decides: the displaced session is not in the plan, its alternative slot
-    # is reserved (no other session takes it), the effort is held, not lost.
-    assert all(not (local(i["start"]) < target_end and target < local(i["end"])) for i in study)
-    assert total == 300 - minutes
-    assert ok(session, "get_summary", now=now)["plan_status"] == "pending_approval"
-    replan(session, FakeRouting(), now + timedelta(minutes=1), TZ, reason="meanwhile")
-    meanwhile = [
-        i
-        for i in schedule(session, now + timedelta(minutes=1), start=at(8, 0), days=6)
-        if i["type"] == "study"
-    ]
-    assert all(not (local(i["start"]) < target_end and target < local(i["end"])) for i in meanwhile)
-    decided = decide(session, proposal.id, True, actor="test", now=now)
-    assert decided["status"] == "approved"
-    for moment in (now, now + timedelta(minutes=10)):  # right after, and once recalculated
-        study = [
-            i for i in schedule(session, moment, start=at(8, 0), days=6) if i["type"] == "study"
-        ]
-        assert any(local(i["start"]) == target and local(i["end"]) == target_end for i in study)
-        assert (
-            sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
-        )
-        assert_coherent(schedule(session, moment, start=at(8, 0), days=6))
-        replan(session, FakeRouting(), now + timedelta(minutes=10), TZ, reason="after approval")
-
-
-def test_refused_displacement_does_not_place_the_session_again_today(session: Session) -> None:
-    proposal, now = _displaced_block(session)
-    decide(session, proposal.id, False, actor="test", now=now)
-    replan(session, FakeRouting(), now + timedelta(minutes=1), TZ, reason="refused")
-    study = [
-        i
-        for i in schedule(session, now + timedelta(minutes=1), start=at(8, 0), days=6)
-        if i["type"] == "study"
-    ]
-    assert all(local(i["start"]).date() != at(8, 0).date() for i in study)  # from tomorrow
+    items = schedule(session, later, start=at(8, 0), days=6)
+    assert_coherent(items)
+    study = [i for i in items if i["type"] == "study"]
+    assert all(not (local(i["start"]) < end and start < local(i["end"])) for i in study)
     assert sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
+    assert list(session.scalars(select(ProposalRow))) == []
+    assert ok(session, "get_summary", now=later)["plan_status"] in ("complete", "partial")
 
 
-def test_set_lock_accepts_the_activity_identifier_returned_by_the_schedule(
+def test_set_lock_accepts_the_identifiers_returned_by_the_schedule(
     session: Session,
 ) -> None:
+    """The session of an activity of one block (``block:<id>``, its calendar item), or the
+    activity itself (``activity:<id>``)."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
-    locked = ok(session, "set_lock", target_id=training["id"], locked=True)  # "activity:<id>"
-    assert locked["activity"]["locked"] is True
+    locked = ok(session, "set_lock", target_id=training["id"], locked=True)  # "block:<id>"
+    assert locked["locked"] is True
+    activity = f"activity:{training['activity_id']}"
+    assert ok(session, "set_lock", target_id=activity, locked=False)["activity"]["locked"] is False
 
 
 def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(
@@ -652,51 +593,50 @@ def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(
     assert ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)["locked"] is False
 
 
-def test_locked_training_under_a_new_class_is_kept_until_the_user_agrees_to_unlock_it(
+def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     session: Session,
 ) -> None:
-    """A lock is protected: the class does not move it, a proposal asks, the answer frees it
-    and the next plan no longer overlaps."""
+    """A lock is protected: the class does not move it, the conflict is notified (nothing is
+    proposed); once the user unlocks it, the next plan no longer overlaps and the conflict
+    notification is resolved."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
     ok(session, "set_lock", target_id=training["activity_id"], locked=True)
-    session.add(
-        FixedEventRow(
-            source_id=get_or_create_source(session, "université").id,
-            uid="clash",
-            start_at=local(training["start"]) - timedelta(minutes=15),
-            end_at=local(training["end"]) + timedelta(minutes=15),
-            summary="TP",
-            location="Auditoire A.1",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
+    add_class(
+        session,
+        "clash",
+        local(training["start"]) - timedelta(minutes=15),
+        local(training["end"]) + timedelta(minutes=15),
+        "TP",
+        "Auditoire A.1",
     )
     session.flush()
     replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="clash")
     kept = next(i for i in schedule(session) if i["type"] == "training")
     assert kept["locked"] is True and kept["start"] == training["start"]  # nothing moved it
-    (proposal,) = session.scalars(select(ProposalRow).where(ProposalRow.status == "pending"))
-    assert proposal.kind == "unlock_activity"
-    listed = ok(session, "list_proposals")["proposals"]
-    assert [p["kind"] for p in listed] == ["unlock_activity"]
-    decide(session, proposal.id, True, actor="test", now=NOW)
+    assert ok(session, "list_proposals")["proposals"] == []
+    notes = ok(session, "list_notifications")["notifications"]
+    assert [n["kind"] for n in notes if "TP" in n["message"]] == ["fixed_conflict"]
+    ok(session, "set_lock", target_id=training["activity_id"], locked=False)
     replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="unlocked")
     freed = next(i for i in schedule(session) if i["type"] == "training")
     assert freed["locked"] is False
     assert_coherent(schedule(session))
     assert ok(session, "list_proposals")["proposals"] == []
+    unread = ok(session, "list_notifications", unread_only=True)["notifications"]
+    assert not [n for n in unread if "TP" in n["message"]]  # the conflict is gone: resolved
 
 
-# --- activities without a deadline at the lowest priority ----
+# --- an activity possible only outside the activity hours ----
 
 
-def _outing(session: Session, priority: int) -> str:
+def test_an_outing_possible_only_outside_its_preferred_hours_is_placed(session: Session) -> None:
+    """Preferred hours (a wanted soft condition) are a preference, not a wall: the outing is
+    placed outside them."""
     seed(session)
-    ok(session, "update_settings", activity_hours={"start": "18:00", "end": "21:00"})
-    created = ok(
+    ok(session, "set_condition", wanted=True, ranges=[{"start": "18:00", "end": "21:00"}])
+    ok(
         session,
         "create_event",
         title="Sortie",
@@ -704,34 +644,13 @@ def _outing(session: Session, priority: int) -> str:
         duration_minutes=30,
         window_start="2026-12-09T08:00",
         window_end="2026-12-09T09:00",
-        remote=True,
-        priority=priority,
-    )["activity"]
+        travel_to=False,
+        travel_back=False,
+    )
     replan(session, FakeRouting(), NOW, TZ, reason="outing")
-    return str(created["id"])
-
-
-def test_a_normal_priority_outing_possible_only_outside_activity_hours_is_placed(
-    session: Session,
-) -> None:
-    """Activity hours are a preference, not a wall: the outing is placed outside them."""
-    _outing(session, priority=2)
     placed = [i for i in schedule(session) if i["title"] == "Sortie"]
     assert len(placed) == 1
     assert at(9, 8) <= local(placed[0]["start"]) and local(placed[0]["end"]) <= at(9, 9)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="défaut connu — corrigé à l'étape 6 (le poids d'une activité sans échéance ne doit "
-    "pas passer sous le coût d'un placement hors heures)",
-)
-def test_a_lowest_priority_outing_possible_only_outside_activity_hours_is_placed(
-    session: Session,
-) -> None:
-    _outing(session, priority=1)
-    placed = [i for i in schedule(session) if i["title"] == "Sortie"]
-    assert len(placed) == 1, "the outing was dropped instead of placed outside the hours"
 
 
 # --- k. no itinerary reaches the class in time ----
@@ -747,7 +666,7 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
 ) -> None:
     """Current observable outcome when routing answers but nothing arrives before the class:
     the journey is published ``impossible`` (no legs, no invented itinerary) and the plan is
-    ``partial`` with the connection named in its issues. Not an outage: nothing is ``stale``."""
+    ``partial`` with the connection named in its issues."""
     bare_week(session)
     version = replan(
         session, Timetable([at(9, h, m) for h, m in departures]), NOW, TZ, reason="late"
@@ -756,8 +675,9 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
     (trip,) = [i for i in schedule(session) if i["type"] == "travel"]
     assert (trip["origin"], trip["destination"], trip["status"]) == ("home", "campus", "impossible")
     assert trip["legs"] == [] and trip["departure"] is None and trip["arrival"] is None
-    assert local(trip["end"]) > at(9, 10)  # the gap before the class is blocked, not dropped
+    # The gap before the class is blocked up to its official start (the model plans on time,
+    # refonte U R3), not dropped.
+    assert local(trip["start"]) < local(trip["end"]) == at(9, 10)
     summary = ok(session, "get_summary")
     assert summary["plan_status"] == "partial"
     assert any(i.startswith("impossible connection Kot -> Campus") for i in summary["issues"])
-    assert summary["unconfirmed_journeys"] == 1

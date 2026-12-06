@@ -4,17 +4,19 @@ Small and dependency-free on purpose (database models only), so that synchronisa
 interpretation code never depends on the planning pipeline:
 - settings (``app_setting``): ``get_setting`` / ``set_setting``;
 - the re-plan request and attempt (``replan_state``);
-- audit trail (``audit_entry``, append-only for the runtime role): ``audit``;
-- notifications, created by ONE function, de-duplicated by key: ``notify``;
+- audit trail (``audit_entry``): ``audit``;
+- notifications, created by ONE function, de-duplicated by key: ``notify``; the alerts
+  of one trip shown one at a time (``notify_trip``, ``notification_tag``);
 - proposals for protected changes, stamped with their input revision: ``propose``;
 - read helpers: the active schedule version, the place directory.
 """
 
 import hashlib
 import uuid
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, NamedTuple
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, and_, case, or_, select, update
@@ -27,19 +29,16 @@ from tempo.const import (
     MAX_SCHEDULE_SPAN,
     SETTING_DEFAULTS,
     SWITCHES_SETTING,
-    TEMPORARY_SETTING,
 )
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
-    ClassAttendanceRow,
-    FixedEventRow,
+    ConditionRow,
     JobRunRow,
     NotificationRow,
     PhonePositionRow,
     PlaceAliasRow,
     PlaceRow,
-    PlanItemRow,
     PlannedLocationRow,
     ProposalRow,
     ReplanStateRow,
@@ -48,9 +47,10 @@ from tempo.db.models import (
     TemporaryAccessRow,
     column_length,
 )
-from tempo.domain.models import EventStatus
+from tempo.domain.models import Range
+from tempo.timeutil import utc
 from tempo.transport.access import Access, AccessRouting
-from tempo.transport.itinerary import TransportPreference, TransportPreferences
+from tempo.transport.itinerary import Criteria, TripCondition, TripConditions
 from tempo.transport.location import Alternation, DeclaredStay, PhonePosition
 from tempo.transport.places import Coordinates, Place, PlaceDirectory
 from tempo.transport.routing import RoutingProvider
@@ -90,12 +90,11 @@ def job_statuses(session: Session) -> list[dict[str, Any]]:
     return statuses
 
 
-def get_setting(session: Session, key: str, default: Any = None) -> Any:
-    """A setting, else ``default``, else its documented default (``SETTING_DEFAULTS``)."""
-    fallback = SETTING_DEFAULTS.get(key) if default is None else default
+def get_setting(session: Session, key: str) -> Any:
+    """A setting, else its documented default (``SETTING_DEFAULTS``), else None."""
     row = session.get(SettingRow, key)
     value = None if row is None else row.value.get("value")
-    return fallback if value is None else value
+    return SETTING_DEFAULTS.get(key) if value is None else value
 
 
 def set_setting(session: Session, key: str, value: Any) -> None:
@@ -112,24 +111,41 @@ def phone_position(session: Session) -> PhonePosition | None:
     )
 
 
-def transport_preferences(session: Session, now: datetime, tz: ZoneInfo) -> TransportPreferences:
-    permanent = {
-        key: TransportPreference.model_validate(value)
-        for key, value in get_setting(session, "transport_preferences").items()
-    }
-    temporary = tuple(
-        (
-            datetime.fromisoformat(item["start"]),
-            datetime.fromisoformat(item["end"]),
-            {
-                key: None if value is None else TransportPreference.model_validate(value)
-                for key, value in item["value"].items()
-            },
-        )
-        for item in temporary_preferences(session, now)
-        if item["key"] == "transport_preferences"
+def trip_conditions(session: Session, tz: ZoneInfo) -> TripConditions:
+    """The conditions of the journeys (``slot.trips``), each applying when the journey leaves
+    in one of its ranges (weekdays, dated period; none: always)."""
+
+    def when(ranges: list[Range]) -> Callable[[datetime], bool]:
+        def applies(instant: datetime) -> bool:
+            day = instant.astimezone(tz).date()
+            return not ranges or any(
+                (span := r.on(day, tz)) is not None
+                and utc(span.start) <= utc(instant) < utc(span.end)
+                for r in ranges
+            )
+
+        return applies
+
+    rows = session.scalars(
+        select(ConditionRow)
+        .where(ConditionRow.trips.is_(True))
+        .order_by(ConditionRow.created_at, ConditionRow.id)
     )
-    return TransportPreferences(permanent, temporary, tz)
+    return TripConditions(
+        tuple(
+            TripCondition(
+                str(row.id),
+                row.wanted,
+                row.weight,
+                None if row.activity_id is None else str(row.activity_id),
+                Criteria.model_validate(row.criteria),
+                when([Range.model_validate(item) for item in row.ranges]),
+                row.note,
+            )
+            for row in rows
+        ),
+        tz,
+    )
 
 
 def _upsert_setting(session: Session, key: str, payload: dict[str, Any]) -> None:
@@ -253,20 +269,57 @@ def notify(
     )
 
 
-def resolve_absent(
-    session: Session, kinds: tuple[str, ...], raised: set[str], now: datetime
+def notify_trip(
+    session: Session, trip: str, raised: Sequence[tuple[str, str, str, str]], now: datetime
 ) -> None:
-    """Points of ``kinds`` the latest computation no longer raises are resolved. Questions
-    asked in the conversation (``ask:``) or waiting for a proposal (``proposal:``) are
-    resolved by the conversation or the decision itself."""
-    for row in session.scalars(
-        select(NotificationRow).where(
-            NotificationRow.resolved_at.is_(None),
-            NotificationRow.kind.in_(kinds),
-            ~NotificationRow.dedupe_key.startswith("ask:"),
-            ~NotificationRow.dedupe_key.startswith("proposal:"),
-        )
-    ):
+    """The alerts and reminders of one trip (``trip``: its identity; keys
+    ``departure:<trip>:<alert>``) that a departure check raises, most urgent first, as (kind,
+    title, message, alert). One is shown at a time, under the trip's tag
+    (``notification_tag``): one still open keeps its text current without being delivered
+    again; only the most urgent new one is delivered and it replaces the others of the trip,
+    marked delivered (a reminder new with an alert never is); those the check no longer
+    raises are resolved, so that raised again they are delivered anew."""
+    group = f"departure:{trip}:"
+    keys = [f"{group}{alert}" for *_, alert in raised]
+    trip_open = select(NotificationRow).where(
+        NotificationRow.dedupe_key.startswith(group, autoescape=True),
+        NotificationRow.resolved_at.is_(None),
+    )
+    opened = set(session.scalars(trip_open.with_only_columns(NotificationRow.dedupe_key)))
+    new = [key for key in keys if key not in opened]
+    for (kind, title, message, _), key in zip(raised, keys, strict=True):
+        notify(session, kind, title, message, key)
+    if new:  # the most urgent one replaces the others
+        for row in session.scalars(trip_open.where(NotificationRow.dedupe_key != new[0])):
+            row.acknowledged_at = row.acknowledged_at or now  # never delivered after it
+            if row.dedupe_key not in keys:
+                row.resolved_at = now
+
+
+def notification_tag(row: NotificationRow) -> str:
+    """What a notification replaces where it is shown (Home Assistant, the phone): the alerts
+    and reminders of one trip replace each other (``departure:<trip>``), any other notification
+    is its own (its id)."""
+    key = row.dedupe_key
+    return key.rpartition(":")[0] if key.startswith("departure:") else str(row.id)
+
+
+def resolve_absent(
+    session: Session, kinds: tuple[str, ...], raised: set[str], now: datetime, prefix: str = ""
+) -> None:
+    """Points of ``kinds`` the latest computation no longer raises are resolved: those whose
+    key starts with ``prefix`` when given. Otherwise, questions asked in the conversation
+    (``ask:``) or by a synchronisation (``location:``, the place of a class) are resolved by the
+    conversation or that synchronisation itself."""
+    query = select(NotificationRow).where(
+        NotificationRow.resolved_at.is_(None), NotificationRow.kind.in_(kinds)
+    )
+    if prefix:
+        query = query.where(NotificationRow.dedupe_key.startswith(prefix, autoescape=True))
+    else:
+        for other in ("ask:", "location:"):
+            query = query.where(~NotificationRow.dedupe_key.startswith(other))
+    for row in session.scalars(query):
         if row.dedupe_key not in raised:
             row.resolved_at = now
             row.acknowledged_at = row.acknowledged_at or now
@@ -289,30 +342,22 @@ def open_questions(session: Session) -> list[NotificationRow]:
 
 def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> str | None:
     """Digest of the state a proposal was computed on (the plan for a conversation's preview, its
-    target block / activity otherwise). Approval recomputes it: a different value means the
-    inputs changed and the proposal is obsolete. A draft has none (it is never approved)."""
+    target activity otherwise). Approval recomputes it: a different value means the inputs
+    changed and the proposal is obsolete. A draft has none (it is never approved)."""
     if kind == "plan_changes":
         version = active_version(session)
         request = replan_request(session)
         return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
-    parts: list[str] = []
-    if "block_id" in details:
-        block = session.get(PlanItemRow, uuid.UUID(details["block_id"]))
-        parts.append(
-            "-"
-            if block is None
-            else f"{block.start_at}|{block.end_at}|{block.locked}|{block.state}"
-        )
-    if "activity_id" in details:
-        act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
-        placed = None if act is None or act.placement is None else act.placement.start_at
-        parts.append(
-            "-"
-            if act is None
-            else f"{act.status}|{act.locked}|{act.earliest_start_at}|{act.latest_end_at}|"
-            f"{act.duration_minutes}|{placed if act.locked else ''}"
-        )
-    return digest("#".join(parts)) if parts else None
+    if "activity_id" not in details:
+        return None
+    act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
+    placed = None if act is None else act.start_at
+    return digest(
+        "-"
+        if act is None
+        else f"{act.status}|{act.locked}|{act.earliest_start_at}|{act.latest_end_at}|"
+        f"{act.duration_minutes}|{placed if act.locked else ''}"
+    )
 
 
 def pending_proposals(now: datetime) -> ColumnElement[bool]:
@@ -380,49 +425,21 @@ def declared_stays(session: Session, directory: PlaceDirectory, tz: ZoneInfo) ->
     ]
 
 
-class AttendedClass(NamedTuple):
-    ref: str
-    title: str
-    start: datetime
-    end: datetime
-    location: str | None
-    uid: str
-    exact: bool
-    """Attendance stated: these times are the user's own (no class tolerance)."""
-
-
-def classes(
+def attended(
     session: Session, start: datetime, end: datetime
-) -> list[tuple[FixedEventRow, ClassAttendanceRow | None]]:
-    """University events in ``[start, end)``, each with the attendance stated for it."""
-    found = session.execute(
-        select(FixedEventRow, ClassAttendanceRow)
-        .outerjoin(ClassAttendanceRow, ClassAttendanceRow.event_id == FixedEventRow.id)
-        .where(
-            FixedEventRow.deleted_at.is_(None),
-            FixedEventRow.status != EventStatus.CANCELLED,
-            FixedEventRow.end_at > start,
-            FixedEventRow.start_at < end,
+) -> list[tuple[ActivityRow, datetime, datetime]]:
+    """The active fixed activities (classes included) overlapping ``[start, end)``, at the
+    times the user attends them (``ActivityRow.attended``): a class declared absent is left
+    out."""
+    rows = session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.status == "active",
+            ActivityRow.scheduling == "fixed",
+            ActivityRow.latest_end_at > start,
+            ActivityRow.earliest_start_at < end,
         )
     )
-    return [(event, stated) for event, stated in found]
-
-
-def attended_classes(session: Session, start: datetime, end: datetime) -> list[AttendedClass]:
-    """University events in ``[start, end)`` with the declared attendance applied."""
-    return [
-        AttendedClass(
-            f"event:{event.id}",
-            event.summary,
-            (stated and stated.arrive_at) or event.start_at,
-            (stated and stated.leave_at) or event.end_at,
-            event.location,
-            event.uid,
-            stated is not None,
-        )
-        for event, stated in classes(session, start, end)
-        if stated is None or not stated.absent
-    ]
+    return [(row, *times) for row in rows if (times := row.attended()) is not None]
 
 
 def residence_alternation(
@@ -447,10 +464,11 @@ def residence_alternation(
     moment = now or datetime.now(UTC)
     switches: dict[date, datetime] = {}
     if alternation.switch_at is None:  # after the last attended class of each change day
-        for lesson in attended_classes(
+        for lesson, _, end in attended(
             session, moment - timedelta(days=alternation.period_days), moment + MAX_SCHEDULE_SPAN
         ):
-            end = lesson.end
+            if lesson.kind != "class":
+                continue
             day = end.astimezone(tz).date()
             if (day - alternation.first_day).days % alternation.period_days == 0:
                 switches[day] = max(switches.get(day, end), end, key=lambda x: x.timestamp())
@@ -466,15 +484,6 @@ def reference_residence(session: Session, directory: PlaceDirectory | None = Non
     raw = get_setting(session, ALTERNATION_SETTING) or {}
     first = (raw.get("residences") or [None])[0]
     return directory.get(first) if first else None
-
-
-def temporary_preferences(session: Session, now: datetime) -> list[dict[str, Any]]:
-    """Temporary preferences still in force or to come (expired ones are ignored)."""
-    return [
-        item
-        for item in get_setting(session, TEMPORARY_SETTING) or []
-        if datetime.fromisoformat(item["end"]) > now
-    ]
 
 
 def temporary_accesses(session: Session) -> list[TemporaryAccessRow]:

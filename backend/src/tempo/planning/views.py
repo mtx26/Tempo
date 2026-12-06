@@ -1,113 +1,132 @@
 """Read models for Home Assistant: the merged calendar and the sensor summary."""
 
 import uuid
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tempo.const import TRIP_UPDATE_MAX_AGE
+from tempo.const import LEAVE_NOW_WINDOW, TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE, WORK_CATEGORIES
 from tempo.db.models import (
+    SHOWN,
     ActivityRow,
     ClassAttendanceRow,
     NotificationRow,
-    PlaceRow,
     PlanItemRow,
     ProposalRow,
-    StudyTaskRow,
 )
 from tempo.db.store import (
     active_version,
-    classes,
     get_setting,
     pending_proposals,
     place_directory,
 )
-from tempo.domain.ops import remaining_minutes
+from tempo.domain.ops import logged, remaining
 from tempo.timeutil import utc
-
-
-def task_label(key: str, names: dict[str, str]) -> str:
-    """The task of a study demand key; a recurring goal's later period (``<task>@<start>``)
-    with its start."""
-    task, _, start = key.partition("@")
-    name = names.get(task, task)
-    return f"{name} (dès le {date.fromisoformat(start):%d/%m})" if start else name
 
 
 def describe_changes(
     session: Session, diff: dict[str, Any], tz: ZoneInfo
 ) -> tuple[list[str], list[str]]:
-    """A re-plan in words: its concrete changes (old and new times, zero counts left out),
-    and only the problems it adds, never those the plan already had."""
-    moved = diff.get("moved_activities", [])
-    named = {m["id"] for m in moved} | set(diff.get("new_unplaced_activities", []))
-    late = {
-        key.partition("@")[0]
-        for key in (*diff.get("new_unplanned", {}), *diff.get("new_deadline_misses", []))
-    }
+    """A re-plan in words: its concrete changes (old and new times of an activity whose one
+    session moved, counts otherwise, zero counts left out), and only the problems it adds,
+    never those the plan already had."""
+    moved = diff.get("moved_sessions", [])
+    named = (
+        {m["id"] for m in moved}
+        | set(diff.get("added_sessions", []))
+        | set(diff.get("removed_sessions", []))
+        | set(diff.get("new_unplaced_activities", []))
+        | set(diff.get("new_unplanned", {}))
+        | set(diff.get("new_deadline_misses", []))
+    )
     titles = {
         str(row.id): row.title
         for row in session.scalars(
             select(ActivityRow).where(ActivityRow.id.in_([uuid.UUID(i) for i in named]))
         )
     }
-    tasks = {
-        str(row.id): row.subject
-        for row in session.scalars(
-            select(StudyTaskRow).where(StudyTaskRow.id.in_([uuid.UUID(i) for i in late]))
-        )
-    }
 
     def when(value: str) -> str:
         return f"{datetime.fromisoformat(value).astimezone(tz):%d/%m à %H:%M}"
 
+    by_activity: dict[str, list[dict[str, str]]] = {}
+    for m in moved:
+        by_activity.setdefault(m["id"], []).append(m)
     changes = [
-        f"« {titles.get(m['id'], m['id'])} » déplacée du {when(m['from'])} au {when(m['to'])}"
-        for m in moved
+        f"« {titles.get(a, a)} » déplacée du {when(ms[0]['from'])} au {when(ms[0]['to'])}"
+        if len(ms) == 1
+        else f"« {titles.get(a, a)} » : {len(ms)} séances déplacées"
+        for a, ms in by_activity.items()
     ]
-    counts = (
-        (diff.get("added_blocks", 0), "séance(s) d'étude ajoutée(s)"),
-        (diff.get("removed_blocks", 0), "séance(s) d'étude retirée(s)"),
-        (diff.get("moved_blocks", 0), "séance(s) d'étude déplacée(s)"),
-        (len(diff.get("resized_activities", [])), "durée(s) d'activité modifiée(s)"),
-    )
-    changes += [f"{count} {label}" for count, label in counts if count]
+    for key, label in (("added_sessions", "ajoutée(s)"), ("removed_sessions", "retirée(s)")):
+        counted: dict[str, int] = {}
+        for activity in diff.get(key, []):
+            counted[activity] = counted.get(activity, 0) + 1
+        changes += [f"« {titles.get(a, a)} » : {n} séance(s) {label}" for a, n in counted.items()]
+    if resized := diff.get("resized_sessions"):
+        changes.append(f"{len(resized)} durée(s) de séance modifiée(s)")
     if diff.get("journeys_changed"):
         changes.append("trajets recalculés")
     problems = [
-        f"« {task_label(task, tasks)} » : {minutes} min non planifiées"
-        for task, minutes in diff.get("new_unplanned", {}).items()
+        f"« {titles.get(a, a)} » : {minutes} min non planifiées"
+        for a, minutes in diff.get("new_unplanned", {}).items()
     ]
     problems += [
-        f"échéance de « {task_label(task, tasks)} » non tenue"
-        for task in diff.get("new_deadline_misses", [])
+        f"échéance de « {titles.get(a, a)} » non tenue" for a in diff.get("new_deadline_misses", [])
     ]
     problems += [
-        f"« {titles.get(ref, ref)} » sans créneau possible"
-        for ref in diff.get("new_unplaced_activities", [])
+        f"« {titles.get(a, a)} » sans créneau possible"
+        for a in diff.get("new_unplaced_activities", [])
     ]
     return changes, problems + list(diff.get("new_conflicts", []))
 
 
+def span_words(begin: datetime, end: datetime, tz: ZoneInfo) -> str:
+    """A time span in the user's words: « le 08/12 de 19:00 à 02:00 le 09/12 » (its last day
+    only when it is another one)."""
+    begin, end = begin.astimezone(tz), end.astimezone(tz)
+    words = f"le {begin:%d/%m} de {begin:%H:%M} à {end:%H:%M}"
+    return words if end.date() == begin.date() else f"{words} le {end:%d/%m}"
+
+
+def travel_out(act: ActivityRow) -> dict[str, Any]:
+    """The journeys of an activity as shown, when they are not the default ones (there and
+    back): ``travel_to`` or ``travel_back`` false, ``depart_from`` (a place id)."""
+    shown: dict[str, Any] = {}
+    if not act.travel_to:
+        shown["travel_to"] = False
+    if not act.travel_back:
+        shown["travel_back"] = False
+    if act.depart_place_id is not None:
+        shown["depart_from"] = act.depart_place_id
+    return shown
+
+
 def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
     """Most recent place reached by ``at``: a completed plan leg, or a class or activity attended
-    in person (never remote, all day or absent). Observed forecasts are display only."""
-    candidates: list[tuple[datetime, str]] = []
+    in person (never all day, absent or missed; after one the user goes back from by their own
+    means, their base: None). Observed forecasts are display only."""
+    candidates: list[tuple[datetime, str | None]] = []
     for item in items:
         end = datetime.fromisoformat(item["end"])
-        if utc(end) > utc(at) or (item.get("attendance") or {}).get("absent"):
+        if (
+            utc(end) > utc(at)
+            or (item.get("attendance") or {}).get("absent")
+            or item.get("state") == "missed"
+        ):
             continue
         if item["type"] == "travel":
-            if item["status"] in ("routed", "stale"):
+            if item["status"] == "routed":
                 candidates.append((utc(end), item["destination"]))
-        elif item.get("place_id") and not (item.get("remote") or item.get("all_day")):
-            candidates.append((utc(end), item["place_id"]))
+        elif item.get("place_id") and not item.get("all_day"):
+            back = item.get("travel_back", True)
+            candidates.append((utc(end), item["place_id"] if back else None))
     if not candidates:
         return None
-    return max(candidates)[1]
+    return max(candidates, key=lambda c: (c[0], c[1] or ""))[1]
 
 
 def attendance_out(stated: ClassAttendanceRow, tz: ZoneInfo) -> dict[str, Any]:
@@ -126,99 +145,67 @@ def schedule_items(
     *,
     tz: ZoneInfo,
     as_of: datetime | None = None,
-    done: bool = False,
 ) -> list[dict[str, Any]]:
-    """Every planned item overlapping ``[start, end)``, sorted by start. ``done`` adds the
-    activities reported done, even partly: places reached, absent from the plan."""
+    """Every planned item overlapping ``[start, end)``, sorted by start: the fixed activities
+    (classes included, ``class``), the sessions of the plan (their state: planned, done,
+    partly done or missed; a cancelled one is not shown), and the journeys."""
     items: list[dict[str, Any]] = []
     directory = place_directory(session)
-    for event, stated in classes(session, start, end):
-        place = directory.resolve(event.location)
+
+    def item(act: ActivityRow, begins: datetime, ends: datetime, row: PlanItemRow | None) -> None:
+        if utc(ends) <= utc(start) or utc(begins) >= utc(end):
+            return
+        where = directory.get(act.place_id)
+        stated = act.attendance
         items.append(
             {
-                "type": "class",
-                "id": f"event:{event.id}",
-                "title": event.summary,
-                "start": event.start_at.isoformat(),
-                "end": event.end_at.isoformat(),
-                "location": event.location,
-                "place_id": None if place is None else place.id,
-                "fixed": True,
+                "type": act.kind,
+                "id": f"activity:{act.id}" if row is None else f"block:{row.id}",
+                "activity_id": str(act.id),
+                "block_id": None if row is None else str(row.id),
+                "title": f"Étude : {act.title}" if act.kind == "study" else act.title,
+                "notes": act.notes,
+                "start": begins.isoformat(),
+                "end": ends.isoformat(),
+                "location": None if where is None else where.name,
+                "place_id": None if where is None else where.id,
+                "locked": row is not None and row.locked,
+                "state": act.status if row is None else row.state,
+                "fixed": act.scheduling == "fixed" or (row is not None and row.locked),
+                "all_day": act.all_day,
+                "busy": act.busy,
+                **travel_out(act),
+                "late_allowed": act.late_allowed,
+                "series_id": None if act.series_id is None else str(act.series_id),
                 **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
             }
         )
-    subjects: dict[uuid.UUID | None, str] = {
-        t.id: t.subject for t in session.scalars(select(StudyTaskRow))
-    }
-    for block in session.scalars(
-        select(PlanItemRow)
-        .where(
-            PlanItemRow.kind == "study",
-            PlanItemRow.state.in_(("planned", "done", "partial", "missed")),
-            PlanItemRow.end_at > start,
-            PlanItemRow.start_at < end,
-        )
-        .order_by(PlanItemRow.start_at, PlanItemRow.id)
-    ):
-        items.append(
-            {
-                "type": "study",
-                "id": f"block:{block.id}",
-                "block_id": str(block.id),
-                "task_id": str(block.task_id),
-                "title": f"Étude : {subjects.get(block.task_id, '?')}",
-                "start": block.start_at.isoformat(),
-                "end": block.end_at.isoformat(),
-                "locked": block.locked,
-                "state": block.state,
-                "fixed": False,
-            }
-        )
-    places = {p.id: p.name for p in session.scalars(select(PlaceRow))}
-    waiting = {
-        p.details.get("ref")
-        for p in session.scalars(
-            select(ProposalRow).where(
-                ProposalRow.status == "pending",
-                ProposalRow.kind.in_(("move_activity", "move_block")),
-            )
-        )
-    }
-    # Fixed and flexible activities both lie inside their window: filter on it in SQL.
+
+    # Fixed activities lie inside their window: filter on it in SQL; the sessions on theirs.
     for act in session.scalars(
         select(ActivityRow).where(
-            ActivityRow.status.in_(("active", "done", "partial") if done else ("active",)),
+            ActivityRow.scheduling == "fixed",
+            ActivityRow.status.in_(("active", "done", "partial")),
             ActivityRow.latest_end_at > start,
             ActivityRow.earliest_start_at < end,
         )
     ):
-        begins = act.start_at
-        if begins is None or act.duration_minutes is None:
-            continue
-        ends = begins + timedelta(minutes=act.duration_minutes)
-        if utc(ends) <= utc(start) or utc(begins) >= utc(end):
-            continue
-        items.append(
-            {
-                "type": act.kind,
-                "id": f"activity:{act.id}",
-                "activity_id": str(act.id),
-                "title": act.title,
-                "notes": act.notes,
-                "start": begins.isoformat(),
-                "end": ends.isoformat(),
-                "location": places.get(act.place_id or ""),
-                "place_id": act.place_id,
-                "locked": act.locked,
-                "fixed": act.scheduling == "fixed" or act.locked,
-                "all_day": act.all_day,
-                "busy": act.busy,
-                "remote": act.remote,
-                "series_id": None if act.series_id is None else str(act.series_id),
-                "task_id": None if act.task_id is None else str(act.task_id),
-                "pending_move": f"activity:{act.id}" in waiting,
-            }
+        assert act.latest_end_at is not None  # noqa: S101 - a fixed activity has its end
+        item(act, act.earliest_start_at, act.latest_end_at, None)
+    sessions = session.execute(
+        select(PlanItemRow, ActivityRow)
+        .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
+        .where(
+            PlanItemRow.kind == "session",
+            PlanItemRow.state.in_(SHOWN),
+            PlanItemRow.end_at > start,
+            PlanItemRow.start_at < end,
+            ActivityRow.status != "cancelled",
         )
+        .order_by(PlanItemRow.start_at, PlanItemRow.id)
+    )
+    for row, act in sessions:
+        item(act, row.start_at, row.end_at, row)
     version = active_version(session)
     planned_at = None if version is None else version.summary.get("planned_at")
     for row in session.scalars(
@@ -244,7 +231,7 @@ def schedule_items(
         expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
         legs = current.get("legs", [])
         realtime_snapshot = any(leg.get("realtime_reported", leg.get("realtime")) for leg in legs)
-        stale_snapshot = (expired and realtime_snapshot) or trip["status"] == "stale"
+        stale_snapshot = expired and realtime_snapshot
         if realtime_snapshot:
             legs = [
                 {
@@ -292,17 +279,19 @@ def schedule_items(
 
 
 def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:
-    """Why a class or activity has no journey: its own data, else the planner's decision
-    (``reasons``: the published plan's ``no_journey``)."""
+    """Why a class, an activity or a session has no journey: its own data, else the planner's
+    decision (``reasons``: the published plan's ``no_journey``, by item; the planned session of
+    an activity of one block kept as it is, by its activity)."""
     if (item.get("attendance") or {}).get("absent"):
         return "absence déclarée"
-    if item.get("remote"):
-        return "à distance : pas de trajet"
     if item.get("all_day"):
         return "journée entière : pas de trajet"
-    if item["type"] != "class" and not item.get("place_id"):
+    if not item.get("place_id"):  # a class whose location no alias translates: asked
         return "sans lieu : pas de trajet"
-    return reasons.get(item["id"])
+    if item.get("travel_to") is False:
+        return "aller par ses propres moyens : pas de trajet"
+    kept = f"activity:{item.get('activity_id')}" if item.get("state") == "planned" else None
+    return reasons.get(item["id"]) or reasons.get(kept or "")
 
 
 def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
@@ -314,7 +303,7 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             i
             for i in upcoming
             if i["type"] != "travel"
-            and i.get("state") != "done"  # a study session already done is behind the user
+            and i.get("state") != "done"  # a session already done is behind the user
             and utc(datetime.fromisoformat(i["end"])) > utc(now)
         ),
         None,
@@ -325,7 +314,7 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             for i in upcoming
             if i["type"] == "travel"
             and utc(datetime.fromisoformat(i["departure"] or i["start"]))
-            >= utc(now) - timedelta(minutes=5)
+            >= utc(now) - LEAVE_NOW_WINDOW
         ),
         None,
     )
@@ -336,12 +325,19 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         (datetime.fromisoformat(i["end"]) - datetime.fromisoformat(i["start"])).total_seconds()
         // 60
         for i in today_items
-        if i["type"] == "study"
+        if i["type"] in WORK_CATEGORIES
     )
-    remaining = sum(
-        remaining_minutes(t) or 0
-        for t in session.scalars(select(StudyTaskRow).where(StudyTaskRow.archived.is_(False)))
+    open_work = list(
+        session.scalars(
+            select(ActivityRow).where(
+                ActivityRow.kind.in_(WORK_CATEGORIES),
+                ActivityRow.status == "active",
+                ActivityRow.current(now),
+            )
+        )
     )
+    done = logged(session, [a.id for a in open_work])
+    left = sum(remaining(a, done) or 0 for a in open_work)
     version = active_version(session)
     plan = version.summary if version is not None else {}
     pending = session.scalar(
@@ -357,11 +353,13 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             "id": str(a.id),
             "kind": a.kind,
             "title": a.title,
-            "preferred_day": None if a.preferred_day is None else a.preferred_day.isoformat(),
         }
         for a in session.scalars(
             select(ActivityRow)
-            .where(ActivityRow.status == "to_confirm")
+            .where(
+                ActivityRow.status == "to_confirm",
+                ActivityRow.ends_after(now - TO_CONFIRM_PAST),
+            )
             .order_by(ActivityRow.earliest_start_at)
         )
     ]
@@ -373,13 +371,11 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         "warnings": plan.get("warnings", []),
         "unplanned_minutes": sum(plan.get("unplanned_minutes", {}).values()),
         "questions": plan.get("questions", []),
-        "pending_approval": plan.get("pending_approval", []),
-        "unconfirmed_journeys": plan.get("unconfirmed_journeys", 0),
         "missed_blocks": plan.get("missed_blocks", 0),
         "next_event": next_event,
         "next_departure": next_departure,
         "departure_check": get_setting(session, "departure_check"),
-        "remaining_study_minutes": remaining,
+        "remaining_study_minutes": left,
         "today_study_minutes": int(today_study),
         "pending_proposals": pending or 0,
         "unread_notifications": unread or 0,

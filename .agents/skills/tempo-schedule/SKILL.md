@@ -1,6 +1,6 @@
 ---
 name: tempo-schedule
-description: "Model and test planning constraints: fixed iCal, flexible study with soft targets, 90-minute preference, alternating subjects, training flexible except races, mandatory travel, protected approvals."
+description: "Model and test planning constraints: fixed iCal, flexible study with deadlines exceeded only with the user's approval, 90-minute preference, general session rules, training flexible except races, mandatory travel, protected approvals."
 ---
 
 # tempo-schedule
@@ -15,8 +15,8 @@ avoir vérifié son équivalence, y compris sur les cas limites. Garde un seul m
 le validateur indépendant du plan final.
 
 Vérifie les événements iCal et compétitions fixes, l'étude et les entraînements
-flexibles, les cibles souples sauf demande stricte, la préférence pour des blocs
-d'étude de 90 minutes et l'alternance des matières. Préserve l'absence de
+flexibles, aucune échéance dépassée sans accord, la préférence pour des blocs
+d'étude de 90 minutes et pas deux séances de la même tâche rapprochées. Préserve l'absence de
 chevauchements, les trajets obligatoires, les accords protégés et la stabilité du
 planning. Compare la faisabilité, la qualité du plan et les temps de résolution
 avant et après sur des scénarios représentatifs pour un changement significatif du modèle.

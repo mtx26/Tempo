@@ -76,6 +76,17 @@ def test_series_preserves_wall_time_and_bounds_across_dst(rule: str, days: list[
     assert all(item.start.hour == 9 and item.key.endswith("T09:00") for item in result)
 
 
+def test_series_expansion_is_bounded_by_its_window_only() -> None:
+    """Decision 11: no occurrence count bounds an expansion (formerly 400): the window does."""
+    tz = ZoneInfo("Europe/Brussels")
+    start = datetime(2026, 12, 7, 0, tzinfo=tz)
+    hours = ",".join(str(hour) for hour in range(24))
+    series = RecurrenceSeriesRow(
+        timezone=tz.key, dtstart=start, rrule=f"FREQ=DAILY;BYHOUR={hours};BYMINUTE=0"
+    )
+    assert len(occurrences(series, start, start + timedelta(days=30))) == 30 * 24
+
+
 def test_cut_series_can_still_expand_before_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     tz = ZoneInfo("Europe/Brussels")
     start = datetime(2027, 3, 26, 9, tzinfo=tz)

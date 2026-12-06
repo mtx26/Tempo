@@ -1,18 +1,19 @@
 """The single itinerary service: bounds, context objective, criteria, alternatives."""
 
+from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from tempo.const import JOURNEY_ALTERNATIVES
+from tempo.const import JOURNEY_ALTERNATIVES, PREFERRED_WEIGHT
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import (
-    CachedRouting,
+    Criteria,
     Objective,
-    TransportPreference,
-    TransportPreferences,
+    TripCondition,
+    TripConditions,
     TripQuery,
     connection_margins,
     find_trips,
@@ -137,14 +138,6 @@ def test_queries_are_validated() -> None:
         TripQuery(A, B)
     with pytest.raises(ValueError, match="empty"):
         TripQuery(A, B, depart_after=at(10), arrive_before=at(9))
-
-
-def test_cached_routing_calls_the_provider_once_per_request() -> None:
-    provider = Timetable()
-    cached = CachedRouting(provider)
-    for _ in range(3):
-        cached.plan(PlanRequest(A, B, at(9)))
-    assert len(provider.calls) == 1
 
 
 def test_objectives_opposite_to_the_search_direction_need_one_request() -> None:
@@ -432,9 +425,25 @@ def test_criteria_filter_and_reach_the_provider() -> None:
     assert none.best is None  # only the 15 min walking journey fits the window
 
 
-def _preferences(*, strict: bool) -> TransportPreferences:
-    rule = TransportPreference(max_transfers=0, strict=strict)
-    return TransportPreferences({"direct": rule}, (), TZ)
+def condition(
+    criteria: Mapping[str, object],
+    *,
+    wanted: bool = True,
+    weight: int | None = PREFERRED_WEIGHT,
+    activity: str | None = None,
+) -> TripCondition:
+    """A trip condition applying all the time (its ranges: ``db.store.trip_conditions``)."""
+    return TripCondition(
+        "c1", wanted, weight, activity, Criteria.model_validate(criteria), lambda _: True
+    )
+
+
+def conditions(*items: TripCondition) -> TripConditions:
+    return TripConditions(items, TZ)
+
+
+def _preferences(*, strict: bool) -> TripConditions:
+    return conditions(condition({"max_transfers": 0}, weight=None if strict else PREFERRED_WEIGHT))
 
 
 def test_soft_preference_ranks_but_never_excludes() -> None:
@@ -443,7 +452,7 @@ def test_soft_preference_ranks_but_never_excludes() -> None:
         B,
         depart_after=at(9),
         arrive_before=at(11),
-        preference=_preferences(strict=False).for_route("A", "B"),
+        preference=_preferences(strict=False).scorer(None, None),
     )
     result = find_trips(FullWindow(), query)
     assert result.best is not None and result.best.transfers == 0  # not the fast 2-transfer one
@@ -456,7 +465,7 @@ def test_strict_preference_filters() -> None:
         B,
         depart_after=at(9),
         arrive_before=at(11),
-        preference=_preferences(strict=True).for_route("A", "B"),
+        preference=_preferences(strict=True).scorer(None, None),
     )
     result = find_trips(FullWindow(), query)
     assert result.best is not None and all(j.transfers == 0 for j in result.journeys)
@@ -479,3 +488,114 @@ def test_door_to_door_limit_counts_a_personal_access_even_if_the_provider_ignore
     assert find_trips(with_access, query).best is None
     plain = find_trips(AccessRouting(OneTrip(), [], limit), query)
     assert plain.best is not None and plain.best.duration == timedelta(minutes=175)
+
+
+# --- trip conditions ------------------------------------------------------------------------------
+
+
+def _ride(
+    day: int | date, hour: int, minute: int, *legs: tuple[str, str | None, str, str, int]
+) -> Journey:
+    """A journey on ``day`` (of December 2026 for a number) leaving at ``hour:minute``: legs
+    (mode, line, from, to, minutes), the RAIL legs passing « Halte »."""
+    when = date(2026, 12, day) if isinstance(day, int) else day
+    cursor = start = datetime.combine(when, time(hour, minute), tzinfo=TZ)
+    built = []
+    for mode, line, origin, destination, minutes in legs:
+        end = cursor + timedelta(minutes=minutes)
+        stops = ("Halte",) if mode == "RAIL" else ()
+        built.append(
+            Leg(
+                mode,
+                origin,
+                destination,
+                cursor,
+                end,
+                cursor,
+                end,
+                False,
+                line=line,
+                intermediate_stops=stops,
+            )
+        )
+        cursor = end
+    transit = sum(leg.mode != "WALK" for leg in built)
+    return Journey(tuple(built), start, cursor, max(transit - 1, 0), "fake")
+
+
+TRAIN = (
+    ("WALK", None, "START", "Gare", 10),
+    ("RAIL", "S8", "Gare", "Halle", 20),
+    ("BUS", "71", "Halle", "Campus", 15),
+)
+RIDE = _ride(8, 7, 0, *TRAIN)
+"""Walk 07:00-07:10 to Gare, train S8 07:10-07:30 to Halle passing Halte, bus 71 07:30-07:45:
+one transfer, at Halle."""
+CRITERIA = [
+    ({"line": "S8"}, {"line": "12"}),
+    ({"mode": "rail"}, {"mode": "TRAM"}),
+    ({"stop": "Halte"}, {"stop": "Nulle part"}),
+    ({"stop": "gare"}, {"stop": "Campus Sud"}),  # boarding, any case
+    ({"via": "Halle"}, {"via": "Gare"}),  # Gare: boarded after a walk, not a transfer
+    ({"max_transfers": 1}, {"max_transfers": 0}),
+    (
+        {"boarding": [{"start": "07:05", "end": "07:10"}]},
+        {"boarding": [{"start": "07:11", "end": "07:29"}]},
+    ),
+    ({"leave_after": "07:00"}, {"leave_after": "07:01"}),
+    ({"arrive_by": "07:45"}, {"arrive_by": "07:44"}),
+    (
+        {"line": "71", "boarding": [{"start": "07:30", "end": "07:30"}]},
+        {"line": "S8", "boarding": [{"start": "07:30", "end": "07:30"}]},
+    ),
+]
+"""Criteria the ride meets, and criteria it misses (line, mode, stop and boarding time on one
+same leg)."""
+
+
+@pytest.mark.parametrize(("met", "missed"), CRITERIA, ids=[str(m) for m, _ in CRITERIA])
+@pytest.mark.parametrize("wanted", [True, False], ids=["wanted", "avoided"])
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "soft"])
+def test_each_criterion_wanted_or_avoided_strict_or_soft(
+    met: dict[str, object], missed: dict[str, object], wanted: bool, strict: bool
+) -> None:
+    """A wanted condition is missed by a journey that does not meet its criteria, an avoided one
+    by a journey that does; a strict one missed removes the journey (first of the score), a
+    soft one costs its weight."""
+    for criteria, meets in ((met, True), (missed, False)):
+        weight = None if strict else 7_000
+        score = conditions(condition(criteria, wanted=wanted, weight=weight)).scorer(None, None)
+        assert score is not None
+        failed = meets != wanted
+        assert score(RIDE) == ((int(failed), 0) if strict else (0, 7_000 * failed)), criteria
+
+
+def test_the_weights_of_the_soft_conditions_missed_add_up() -> None:
+    both = conditions(
+        condition({"line": "12"}, weight=100),
+        condition({"mode": "TRAM"}, weight=20),
+        condition({"line": "S8"}, wanted=False, weight=None),
+    )
+    score = both.scorer(None, None)
+    assert score is not None and score(RIDE) == (1, 120)
+
+
+def test_a_condition_concerns_its_places_and_its_activity_only() -> None:
+    """Every journey, those from or to a place, those to and from an activity."""
+    rule = {"line": "12"}
+    assert conditions(condition(rule)).scorer("kot", "campus") is not None
+    placed = conditions(condition({**rule, "from_place": "kot", "to_place": "campus"}))
+    assert placed.scorer("kot", "campus") is not None
+    assert placed.scorer("gare", "campus") is None and placed.scorer("kot", "gare") is None
+    assert placed.scorer(None, "campus") is None  # from the phone position: not a place
+    own = conditions(condition(rule, activity="a1"))
+    assert own.scorer(None, None, ("event:x", "activity:a1")) is not None
+    assert own.scorer(None, None, ("activity:a2",)) is None and own.scorer(None, None) is None
+    assert own.scope(("event:x", "activity:a1", "activity:a2")) == ("activity:a1",)
+
+
+def test_criteria_need_content_and_boarding_windows_do_not_cross_midnight() -> None:
+    with pytest.raises(ValueError, match="indiquez"):
+        Criteria.model_validate({"from_place": "kot"})
+    with pytest.raises(ValueError, match="minuit"):
+        Criteria.model_validate({"boarding": [{"start": "23:50", "end": "00:20"}]})

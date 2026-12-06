@@ -40,11 +40,14 @@ def place(session: Session, place_id: str, lat: float, lon: float, **extra: Any)
 def test_access_point_needs_a_known_place_and_a_stated_duration(session: Session) -> None:
     seed(session)
     place(session, "house_b", 50.30, 4.20)
-    missing = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b")
-    assert not missing["ok"] and "inconnu" in missing["error"]
+    missing = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=5)
+    assert not missing["ok"] and "lieu inconnu" in missing["error"]
     place(session, "stop_b", 50.32, 4.18)
     no_duration = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b")
-    assert not no_duration["ok"] and "durée d'accès inconnue" in no_duration["error"]
+    assert (
+        not no_duration["ok"]
+        and "durée pour rejoindre le point d'accès non précisée" in no_duration["error"]
+    )
     itself = place(session, "house_b", 50.30, 4.20, access_place_id="house_b", access_minutes=5)
     assert not itself["ok"]
     ok = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
@@ -173,6 +176,22 @@ def test_find_address_returns_matches_to_confirm(session: Session) -> None:
     )
 
 
+class RefusedGeocoding(FakeRouting):
+    def geocode(self, text: str, *, near: Any = None) -> list[Any]:
+        from tempo.transport.routing import RoutingRefusedError
+
+        raise RoutingRefusedError("MOTIS returned HTTP 404: geocoding not enabled", 404)
+
+
+def test_a_refused_address_search_is_not_a_routing_outage(session: Session) -> None:
+    """Review of R5 (M5): the geocoder refusing a request (HTTP 4xx) is not announced as the
+    routing being unavailable."""
+    seed(session)
+    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=RefusedGeocoding())
+    result = run_operation(ctx, "find_address", {"text": "rue x 1"})["result"]
+    assert result["status"] == "refused" and "HTTP 404" in result["detail"]
+
+
 class Recording(FakeRouting):
     def __init__(self) -> None:
         super().__init__()
@@ -204,7 +223,7 @@ def test_one_off_access_point_for_a_single_journey_is_never_saved(session: Sessi
     listed = {p["id"]: p for p in op(session, "list_places")["result"]["places"]}
     assert listed["home"]["access_place_id"] is None  # nothing saved
     no_duration = run_operation(ctx, "search_journey", {**journey, "access_minutes": None})
-    assert not no_duration["ok"] and "inconnue" in no_duration["error"]
+    assert not no_duration["ok"] and "non précisée" in no_duration["error"]
 
 
 def test_overlapping_exceptions_keep_their_unaffected_parts(session: Session) -> None:
@@ -273,44 +292,51 @@ def test_temporary_access_serves_planned_journeys_and_keeps_the_default(session:
 
 
 def test_question_blocks_only_the_affected_item(session: Session) -> None:
-    """C5: the rest is planned and published; only the unknown place waits (asked)."""
+    """C5: the rest is planned and published; only the class whose location no alias
+    translates waits, without journey, its time blocked: the synchronisation asks where it
+    is, and the next one places it once an alias says so."""
+    from contextlib import nullcontext
+
     from sqlalchemy import select
 
-    from tempo.db.models import FixedEventRow, NotificationRow
+    from tempo.db.models import ActivityRow, NotificationRow
     from tempo.db.store import active_version
-    from tempo.domain.models import EventStatus
-    from tempo.sync.ics_repository import get_or_create_source
+    from tempo.worker.jobs import ics_sync
+    from tests.integration.test_class_characterization import feed, vevent
 
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert first.state == "active"
-    source = get_or_create_source(session, "université")
-    session.add(
-        FixedEventRow(
-            source_id=source.id,
-            uid="mystery",
-            start_at=NOW + timedelta(days=1, hours=8),
-            end_at=NOW + timedelta(days=1, hours=10),
-            summary="Cours mystère",
-            location="NiInconnu.42",
-            status=EventStatus.CONFIRMED,
-            first_seen_at=NOW,
-            updated_at=NOW,
-        )
+    mystery = vevent(
+        "mystery",
+        "20261208T080000",
+        "20261208T100000",
+        summary="Cours mystère",
+        location="NiInconnu.42",
     )
-    session.flush()
+    sessions = lambda: nullcontext(session)  # noqa: E731
+    ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
     second = replan(session, FakeRouting(), NOW, TZ, reason="test")
-    assert second.state == "active" and second.summary["status"] == "partial"
-    assert second.summary["questions"] and "kept_previous_plan" not in second.summary
+    assert second.state == "active" and "kept_previous_plan" not in second.summary
     current = active_version(session)
     assert current is not None and current.id == second.id
     assert second.summary["unplanned_minutes"] == {}  # everything else is still planned
     questions = list(
         session.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
     )
-    assert questions and "NiInconnu.42" in questions[0].message
+    assert questions and "(lieu indiqué : « NiInconnu »)" in questions[0].message
     kinds = {n.kind for n in session.scalars(select(NotificationRow))}
     assert "plan_rejected" not in kinds
+    run_operation(
+        OpContext(session=session, now=NOW, tz=TZ, actor="t"),
+        "upsert_place",
+        {"place_id": "campus", "aliases": ["Auditoire A", "NiInconnu"]},
+    )
+    ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
+    lesson = session.scalars(select(ActivityRow).where(ActivityRow.title == "Cours mystère")).one()
+    assert lesson.place_id == "campus"
+    session.refresh(questions[0])
+    assert questions[0].resolved_at is not None
 
 
 def test_planned_journey_from_a_place_with_access_starts_before_the_first_transport(

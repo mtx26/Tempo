@@ -9,25 +9,19 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import Base, FixedEventRow, PlanItemRow, StudyTaskRow
-from tempo.db.store import replan_request
-from tempo.domain.models import EventStatus
+from tempo.const import WORK_CATEGORIES
+from tempo.db.models import ActivityRow, PlanItemRow
+from tempo.domain.ops import logged
 from tempo.planning.service import replan
-from tempo.sync.ics_repository import get_or_create_source
-from tests.integration.test_assistant import (
-    ScriptedModels,
-    assistant,
-    decision,
-    decision_turn,
-    response,
-    say,
-)
+from tempo.worker.jobs import ics_sync
+from tests.integration.conftest import add_class, reset
+from tests.integration.test_class_characterization import feed, vevent
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -45,9 +39,7 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 def api(database_url: str, engine: Engine) -> Iterator[TestClient]:
     with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as client:
         yield client
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-    with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
+    reset(engine)
 
 
 def op(api: TestClient, operation: str, /, **arguments: object) -> Response:
@@ -65,7 +57,7 @@ def done(api: TestClient, operation: str, /, **arguments: object) -> dict[str, A
 def configure(api: TestClient) -> None:
     for pid, name, lat, lon, aliases in (
         ("home", "Kot", 50.668, 4.612, []),
-        ("campus", "Campus", 50.85, 4.35, ["Auditoire A.1"]),
+        ("campus", "Campus", 50.85, 4.35, ["Auditoire A"]),
         ("club", "Club", 50.70, 4.60, []),
     ):
         done(
@@ -77,8 +69,8 @@ def configure(api: TestClient) -> None:
             longitude=lon,
             aliases=aliases,
         )
-    windows = [{"weekday": d, "start": "08:00", "end": "20:00"} for d in range(7)]
-    done(api, "set_weekly_availability", windows=windows)
+    study = [{"start": "08:00", "end": "20:00"}]
+    done(api, "set_condition", wanted=True, category="study", ranges=study)
     done(api, "set_residence_alternation", residences=["home"], from_date="2026-01-02")
     patch = {
         "horizon_days": 6,
@@ -90,31 +82,19 @@ def configure(api: TestClient) -> None:
 def add_maths(api: TestClient, minutes: int) -> None:
     done(
         api,
-        "create_task",
+        "create_event",
+        kind="study",
         title="maths",
-        estimated_minutes=minutes,
+        duration_minutes=minutes,
         splittable=True,
-        target_date="2026-12-11",
+        deadline="2026-12-11",
     )
 
 
 def seed_events(engine: Engine) -> None:
     with Session(engine) as s:
-        source = get_or_create_source(s, "université")
         for d in (7, 8):
-            s.add(
-                FixedEventRow(
-                    source_id=source.id,
-                    uid=f"c{d}",
-                    start_at=at(d, 10),
-                    end_at=at(d, 12),
-                    summary="Analyse",
-                    location="auditoire  a.1",
-                    status=EventStatus.CONFIRMED,
-                    first_seen_at=NOW,
-                    updated_at=NOW,
-                )
-            )
+            add_class(s, f"c{d}", at(d, 10), at(d, 12), "Analyse", "auditoire  a.1")
         s.commit()
 
 
@@ -164,18 +144,20 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     configure(api)
     places = done(api, "list_places")["places"]
     assert [p["id"] for p in places] == ["campus", "club", "home"]
-    assert places[0]["aliases"] == ["auditoire a.1"]
-    assert len(done(api, "get_rules")["weekly_windows"]) == 7
+    assert places[0]["aliases"] == ["auditoire a"]
+    conditions = done(api, "get_rules")["conditions"]
+    assert [c["category"] for c in conditions] == [None, "study"]  # the night, the study
     settings = done(api, "get_context")
     assert settings["residences"] == ["home"] and settings["horizon_days"] == 6
-    bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A.1"]}
-    assert "déjà utilisé" in op(api, "upsert_place", place_id="other", **bad).json()["detail"]
+    bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A"]}
+    conflict = op(api, "upsert_place", place_id="other", **bad).json()["detail"]
+    assert "alias « auditoire a » déjà utilisé par Campus" in conflict
     assert op(api, "upsert_place", place_id="Bad-Id", **bad).status_code == 422
     assert "résidence" in op(api, "delete_place", place_id="home").json()["detail"]
-    prefs = {"preferred_block_minutes": 7}
-    assert op(api, "update_settings", study_preferences=prefs).status_code == 422
-    window = [{"weekday": 0, "start": "08:00", "end": "07:00"}]
-    assert op(api, "set_weekly_availability", windows=window).status_code == 422
+    prefs = {"granularity_minutes": 7}
+    assert op(api, "update_settings", session_preferences=prefs).status_code == 422
+    window = [{"days": [0], "start": "08:00", "end": "07:00"}]
+    assert op(api, "set_condition", wanted=True, ranges=window).status_code == 422
 
 
 RACE = {
@@ -202,8 +184,9 @@ def test_activities(api: TestClient) -> None:
         duration_minutes=45,
         window_start=at(7, 0).isoformat(),
         window_end=at(9, 23).isoformat(),
-        preferred_start=at(8, 18).isoformat(),
     )["activity"]
+    wished = {"days": [1], "start": "18:00", "end": "18:45"}
+    done(api, "set_condition", wanted=True, activity_id=training["id"], ranges=[wished])
     assert training["notes"] == "45 min EF"
     listed = done(api, "list_activities")["activities"]
     assert {a["kind"] for a in listed} == {"race", "training"}
@@ -244,7 +227,7 @@ def locked_blocks(engine: Engine) -> list[PlanItemRow]:
         return list(
             s.scalars(
                 select(PlanItemRow)
-                .where(PlanItemRow.kind == "study")
+                .where(PlanItemRow.kind == "session")
                 .where(PlanItemRow.locked.is_(True))
             )
         )
@@ -255,7 +238,7 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
     add_maths(api, 180)
     run_replan(engine)
     with Session(engine) as s:
-        blocks = list(s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")))
+        blocks = list(s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")))
     first, second = blocks[0], blocks[1]
     done(api, "set_lock", target_id=f"block:{first.id}", locked=True)
     (locked,) = locked_blocks(engine)
@@ -263,66 +246,19 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
     done(api, "log_work", block_id=str(second.id))
     assert op(api, "log_work", block_id=str(second.id)).status_code == 422  # never twice
     with Session(engine) as s:
-        task = s.scalars(select(StudyTaskRow)).one()
-        assert task.completed_minutes == (second.end_at - second.start_at).total_seconds() // 60
+        task = s.scalars(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))).one()
+        assert (
+            logged(s, [task.id]).get(task.id, 0)
+            == (second.end_at - second.start_at).total_seconds() // 60
+        )
     done(api, "set_lock", target_id=f"block:{locked.id}", locked=False)
     assert locked_blocks(engine) == []
 
 
-def test_conflict_proposal_approval_flow(api: TestClient, engine: Engine) -> None:
-    configure(api)
-    seed_events(engine)
-    add_maths(api, 90)
-    with Session(engine) as s:
-        task = s.scalars(select(StudyTaskRow)).one()
-        s.add(
-            PlanItemRow(
-                kind="study",
-                state="planned",
-                task_id=task.id,
-                start_at=at(8, 11),
-                end_at=at(8, 12, 30),
-                locked=True,
-            )
-        )
-        s.commit()
-    run_replan(engine)
-    proposals = done(api, "list_proposals")["proposals"]
-    assert len(proposals) == 1 and proposals[0]["kind"] == "unlock_block"
-    assert done(api, "get_summary")["pending_proposals"] == 1
-    proposal_id = proposals[0]["id"]
-    api.app.state.assistant = assistant(ScriptedModels(*decision_turn(proposal_id)))  # type: ignore[attr-defined]
-    decided = api.post("/v1/conversation", json={"text": "oui"}, headers=AUTH)
-    assert decided.json()["status"] == "completed", decided.text
-    api.app.state.assistant = assistant(  # type: ignore[attr-defined]
-        ScriptedModels(decision(proposal_id, False), response(say("Elle est déjà décidée.")))
-    )
-    again = api.post("/v1/conversation", json={"text": "non finalement"}, headers=AUTH).json()
-    assert not again["changed"] and not again["operations"][0]["ok"]  # already decided
-    assert locked_blocks(engine) == []
-    with Session(engine) as s:
-        assert replan_request(s) is not None
-
-
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:
     configure(api)
-    with Session(engine) as s:
-        source = get_or_create_source(s, "université")
-        s.add(
-            FixedEventRow(
-                source_id=source.id,
-                uid="x",
-                start_at=at(9, 14),
-                end_at=at(9, 16),
-                summary="TP",
-                location="Salle inconnue",
-                status=EventStatus.CONFIRMED,
-                first_seen_at=NOW,
-                updated_at=NOW,
-            )
-        )
-        s.commit()
-    run_replan(engine)
+    tp = vevent("x", "20261209T140000", "20261209T160000", summary="TP", location="Salle inconnue")
+    ics_sync(sessionmaker(engine), feed(tp), NOW, TZ)  # where it is: asked by the sync
     notes = done(api, "list_notifications")["notifications"]
     target = next(n for n in notes if "Salle inconnue" in n["message"])
     done(api, "acknowledge_notification", id=target["id"])
@@ -335,18 +271,14 @@ def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> No
 def test_hardening_limits(api: TestClient) -> None:
     configure(api)
     assert op(api, "list_notifications", limit=-1).status_code == 422
-    assert op(api, "list_notifications", limit=500).status_code == 422
     huge = {
-        "study_preferences": {
+        "session_preferences": {
             "granularity_minutes": 1,
-            "min_block_minutes": 1,
-            "preferred_block_minutes": 1,
-            "max_block_minutes": 1,
+            "break_minutes": 1,
+            "min_gap_same_activity_minutes": 1,
         }
     }
     assert op(api, "update_settings", **huge).status_code == 422
-    many = {"name": "x", "latitude": 1, "longitude": 1, "aliases": [f"a{i}" for i in range(51)]}
-    assert op(api, "upsert_place", place_id="x", **many).status_code == 422
 
 
 def test_locking_the_same_block_twice_creates_one_lock(api: TestClient, engine: Engine) -> None:
@@ -354,7 +286,7 @@ def test_locking_the_same_block_twice_creates_one_lock(api: TestClient, engine: 
     add_maths(api, 90)
     run_replan(engine)
     with Session(engine) as s:
-        block = s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "study")).first()
+        block = s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")).first()
     assert block is not None
     for _ in range(2):
         done(api, "set_lock", target_id=f"block:{block.id}", locked=True)
