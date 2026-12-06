@@ -67,5 +67,6 @@ Une proposition non réfutée reste `supposée` tant que l'agent principal ne l'
    - une séquence de refactorisations en étapes réversibles, chacune avec critères
      d'acceptation, comportements à préserver et tests à écrire ;
    - les désaccords non résolus et les limites de l'audit (contrôles indisponibles).
-4. Livre la synthèse dans la conversation ; aucun fichier de plan. Une décision retenue par
-   l'utilisateur rejoint ARCHITECTURE.md par le skill `design-architecture` ou `refactor`.
+4. Livre la synthèse dans la conversation. Une décision retenue par l'utilisateur rejoint
+   ARCHITECTURE.md par le skill `design-architecture` ou `refactor` ; sa mise en œuvre peut
+   suivre les skills Superpowers `brainstorming` et `writing-plans` (`docs/superpowers/`).

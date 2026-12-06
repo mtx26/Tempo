@@ -124,7 +124,7 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 - Ne considère pas une décision historique ou une implémentation existante comme une exigence utilisateur sans justification.
 - Actualise les sections concernées d'ARCHITECTURE.md, notamment l'état réel au §12, et du README si le comportement ou l'exploitation évoluent.
 - Si une dépendance externe manque pour vérifier une capacité du produit, consigne l'écart au §12 et poursuis le travail indépendant.
-- Garde les informations à jour dans les documents existants et évite les fichiers de plan, de progression, de passation ou de feuille de route.
+- Garde les informations durables à jour dans les documents existants. Les specs et plans des skills Superpowers vont dans `docs/superpowers/`, leurs fichiers de travail dans `.superpowers/` (ignoré par Git) ; n'ajoute pas d'autre fichier de plan, de progression, de passation ou de feuille de route.
 
 ## Règles produit et architecture
 
@@ -151,7 +151,7 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 
 ## Git, sécurité et déploiement
 
-- Les commits locaux sont autorisés après validation, dans le respect de la demande. Un push requiert l'accord de l'utilisateur et un dépôt distant existant. Garde les secrets et les données personnelles réelles hors des commits et des journaux partagés.
+- Les commits locaux sont autorisés dans le respect de la demande, y compris les commits par tâche des workflows Superpowers une fois les tests de la tâche au vert. Exécute la validation complète (skill `validate`) avant une fusion, un push ou une déclaration de fin. Un push requiert l'accord de l'utilisateur et un dépôt distant existant. Garde les secrets et les données personnelles réelles hors des commits et des journaux partagés.
 - Demande un accord explicite avant de déployer, lancer une commande destructive, accéder à la production ou modifier la production ou sa sécurité. Accède aux secrets uniquement avec une autorisation.
 
 ## Chargement des instructions et des skills
@@ -159,7 +159,7 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 - `AGENTS.md` est la référence commune. Codex le charge comme instructions de dépôt. Claude Code le charge via l'import du [`CLAUDE.md`](CLAUDE.md) racine.
 - Les procédures de référence (skills) sont dans `.claude/skills/`. `.agents/skills/` expose les mêmes fichiers à Codex : jonction vers `.claude/skills/` dans l'arbre de travail, copie identique suivie par Git. Ajoute un nouveau skill aux deux chemins dans le même commit.
 - Modifie une procédure à un seul endroit. Depuis un sous-dossier, résous les liens à partir du fichier qui les contient.
-- Utilise les skills complémentaires installés lorsqu'ils apportent une aide pertinente. Ne duplique pas leurs instructions dans les procédures propres à Tempo.
+- Utilise les skills complémentaires installés lorsqu'ils apportent une aide pertinente, notamment le plugin Superpowers de Claude Code et Copilot (brainstorming, plans, TDD, débogage systématique, revue, worktrees). Ces instructions priment en cas de divergence. Ne duplique pas leurs instructions dans les procédures propres à Tempo.
 - Après un changement de chargement, vérifie la découverte et les instructions avec les clients concernés depuis la racine et un sous-dossier. Consulte la configuration des hooks en vigueur et distingue ce contrôle de la validation syntaxique.
 
 ## Agents spécialisés et orchestration
@@ -168,7 +168,7 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 - Les skills `audit`, `design-architecture`, `refactor`, `validate` et `metrics` orchestrent ces rôles. Lance un audit, une conception ou une refactorisation multi-agents uniquement à la demande de l'utilisateur, et proportionne le nombre d'agents à la portée.
 - L'agent principal cadre la demande, délègue, vérifie lui-même dans les sources les constats qui fondent une recommandation et rédige seul la synthèse. Un sous-agent ne voit pas la conversation : transmets-lui le périmètre, les critères et les chemins utiles.
 - Lance en parallèle, dans un seul message, les analyses indépendantes sans leur communiquer les conclusions des autres. Soumets ensuite chaque proposition significative à un agent chargé de la réfuter. Rapporte un désaccord non résolu avec les deux positions au lieu de le moyenner.
-- Les agents d'analyse restent en lecture seule. Seuls `refactorer` (code applicatif, étape approuvée) et `tester` (arborescences de tests) modifient des fichiers.
+- Parmi les rôles de `.claude/agents/`, seuls `refactorer` (code applicatif, étape approuvée) et `tester` (arborescences de tests) modifient des fichiers ; les autres restent en lecture seule. Les sous-agents d'implémentation des skills Superpowers modifient les fichiers de leur tâche selon le plan approuvé.
 - Format des constats d'un agent : emplacement (`fichier:ligne`), preuve (commande, mesure, extrait, ou source externe avec version), statut `vérifié` ou `supposé`, impact, proposition et garanties à préserver. Termine par les points non vérifiés et les questions destinées à l'utilisateur.
 
 ## Graphify

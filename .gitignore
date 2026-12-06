@@ -28,3 +28,7 @@ prompt/
 
 # Static analysis outputs (.claude/skills/metrics)
 .analysis/
+
+# Superpowers working files and project-local worktrees
+.superpowers/
+.worktrees/
