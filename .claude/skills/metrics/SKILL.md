@@ -21,7 +21,7 @@ uv run --project backend --group analysis python .claude/skills/metrics/scripts/
   Nomme la référence d'un chantier, par exemple `--label avant-planning`.
 - `--coverage` : ajoute pytest avec couverture des lignes et branches. Sans
   `TEMPO_TEST_DATABASE_URL`, les tests d'intégration sont ignorés et la couverture est
-  partielle (démarrage de PostgreSQL : README, « Développement local »).
+  partielle (démarrage de PostgreSQL : README, « Local development »).
 - `--compare NOM` : tableau des écarts avec `.analysis/NOM/summary.json` et listes des
   entrées apparues ou disparues.
 

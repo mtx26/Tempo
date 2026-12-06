@@ -1492,7 +1492,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, rôles, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; `scripts/backup.sh` et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend`, `tempo-routing`, `tempo-postgres` publiées par la CI sur étiquette de version, aucun fichier du dépôt monté ; images construites et image PostgreSQL vérifiée localement : rôle `tempo_app` créé, sauvegarde produite). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation HACS (dépôt privé : installation manuelle). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, rôles, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; `scripts/backup.sh` et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend`, `tempo-routing`, `tempo-postgres` publiées par la CI sur étiquette de version, aucun fichier du dépôt monté ; images construites et image PostgreSQL vérifiée localement : rôle `tempo_app` créé, sauvegarde produite). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
 
 Recette sur la pile complète (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels,
 worker actif) : 15/15 — rendez-vous en créneau libre sans aucun déplacement, rendez-vous sur un
@@ -2378,11 +2378,36 @@ autorisation de déploiement Swarm.
   préférences temporaires et le retrait de la borne de la fenêtre flexible, Ruff, mypy et
   tests ciblés (bornes, opérations, catalogue, décisions, worker : 154 réussis, 1 ignoré).
 
+### Licence MIT et README en anglais (06/12/2026)
+
+- Demande de l'utilisateur : licence MIT (Copyright (c) 2026 Matis Gillet) dans `LICENSE` à la
+  racine des deux dépôts ; `license = "MIT"` (expression SPDX) dans `backend/pyproject.toml`,
+  reprise par le paquet construit (`License-Expression: MIT`). Aucune dépendance ajoutée,
+  `uv.lock` inchangé.
+- Audit préalable : seuls les fichiers du skill Graphify (`.claude/skills/graphify/`, issus de
+  `graphifyy` 0.9.119) sont du code tiers ; ils restent sous les licences du projet d'origine
+  (Apache-2.0, parties antérieures sous MIT : `LICENSE`, `NOTICE` et `LICENSE-MIT` d'origine
+  ajoutés dans le dossier, décision de l'utilisateur). Licences des données (OSM ODbL,
+  Belgian Mobility CC BY 4.0) inchangées.
+- Intégration : le workflow `Validate` n'ignore plus la vérification HACS de la licence
+  (`topics` reste ignoré : le dépôt n'a pas encore de topics). Elle ne passe qu'une fois
+  `LICENSE` poussé et détecté par GitHub.
+- README des deux dépôts réécrits en anglais. Titres renommés (« Local MOTIS », « Local
+  development », « Swarm deployment (Portainer) ») : commentaires de `deploy/stack.yml` et
+  `deploy/compose.dev.yml` et skill `metrics` mis à jour. Les docstrings de
+  `backend/scripts/ha_e2e.py` et des tests MOTIS réels citent encore les anciens titres (code
+  non modifié).
+- Le README du backend a été rédigé sur l'état de la branche `integ` et placé sur `main` à la
+  demande de l'utilisateur : jusqu'à la fusion d'`integ`, il décrit des éléments absents de
+  `main` (service coachbox, rôle PostgreSQL unique, migrations récentes, nouveau planificateur).
+- Code de l'application inchangé.
+
 ## 13. Décisions techniques conservées
 
-- Deux dépôts : ce dépôt privé (backend, worker, base, routage, déploiement) et
-  `tempo-homeassistant` (HACS exige `custom_components/<domaine>/` à la racine d'un dépôt
-  public). Aucun des deux n'est publié sans accord.
+- Deux dépôts publics sous licence MIT : ce dépôt (backend, worker, base, routage,
+  déploiement) et `tempo-homeassistant` (HACS exige `custom_components/<domaine>/` à la racine
+  d'un dépôt public). Les fichiers du skill Graphify restent sous leur licence d'origine
+  (Apache-2.0, voir `.claude/skills/graphify/NOTICE`).
 - Python 3.13 + `uv` (verrou `backend/uv.lock`), Ruff, mypy `--strict`, pytest ; `tzdata`
   explicite ; client HTTP `httpx2` ; LLM : uniquement Gemini sur Google Cloud Vertex AI (SDK
   `google-genai`, facturé au projet Google Cloud, éligible à ses crédits). Modèle par défaut

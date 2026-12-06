@@ -1,0 +1,16 @@
+Graphify
+Copyright 2026 Safi Shamsi and the Graphify contributors.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Portions of this software were contributed under the MIT License prior to the
+relicensing and remain available under those terms. The original MIT license
+text is retained in LICENSE-MIT.
+
+Tempo addendum
+--------------
+The files in this directory come from the skill shipped with graphifyy 0.9.119
+(https://github.com/Graphify-Labs/graphify). SKILL.md and
+references/extraction-spec.md were modified to follow the Tempo project
+guidance; the other files are unmodified copies. They remain under the
+licenses above, not under the MIT License of the Tempo repository.

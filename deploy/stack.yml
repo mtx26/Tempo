@@ -1,7 +1,7 @@
 # Tempo production stack for Docker Swarm, deployed by the user through Portainer
 # (Stacks > Add stack > Web editor: paste this file). Self-contained: images from GHCR, no file
-# from the repository. Environment variables, secrets and networks: README.md "Déploiement
-# Swarm (Portainer)". Local check:
+# from the repository. Environment variables, secrets and networks: README.md "Swarm
+# deployment (Portainer)". Local check:
 #   set -a; . deploy/.env; set +a; docker stack config -c deploy/stack.yml
 #
 # Network model (Home Assistant is the only UI):
