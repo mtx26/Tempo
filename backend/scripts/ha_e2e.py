@@ -196,9 +196,7 @@ def main() -> None:
             },
         ).raise_for_status()
         time.sleep(3)
-        where = http.post(f"{BACKEND}/v1/operations/get_location", json={}, headers=BACK).json()[
-            "result"
-        ]
+        where = op(http, "get_location")
         check(
             "phone GPS pushed by HA is a reliable origin",
             bool(where.get("gps", {}).get("reliable_now")),

@@ -2004,21 +2004,31 @@ def _change_aliases(ctx: OpContext, place_id: str, add: list[str], remove: list[
     """Removes then adds the given aliases, stored like the texts they translate
     (``normalise``); the place's aliases afterwards."""
     gone = {normalise(alias) for alias in remove}
-    ctx.session.execute(
-        delete(PlaceAliasRow).where(
-            PlaceAliasRow.place_id == place_id, PlaceAliasRow.alias.in_(gone)
-        )
+    new = {normalise(alias) for alias in add} - {""}
+    owners = select(PlaceAliasRow.alias, PlaceRow.name).join(
+        PlaceRow, PlaceRow.id == PlaceAliasRow.place_id
     )
-    for alias in sorted({normalise(a) for a in add} - {""}):
-        existing = ctx.session.get(PlaceAliasRow, alias)
-        if existing is None:
-            ctx.session.add(PlaceAliasRow(alias=alias, place_id=place_id))
-        elif existing.place_id != place_id:
-            owner = ctx.session.get_one(PlaceRow, existing.place_id).name
-            raise OpError(f"alias « {alias} » déjà utilisé par {owner}")
+    taken = dict(
+        ctx.session.execute(
+            owners.where(PlaceAliasRow.alias.in_(new), PlaceAliasRow.place_id != place_id)
+        )
+        .tuples()
+        .all()
+    )
+    if taken:
+        alias = min(taken)
+        raise OpError(f"alias « {alias} » déjà utilisé par {taken[alias]}")
+    mine = select(PlaceAliasRow.alias).where(PlaceAliasRow.place_id == place_id)
+    current = set(ctx.session.scalars(mine))
+    if dropped := (current & gone) - new:
+        ctx.session.execute(
+            delete(PlaceAliasRow).where(
+                PlaceAliasRow.place_id == place_id, PlaceAliasRow.alias.in_(dropped)
+            )
+        )
+    ctx.session.add_all(PlaceAliasRow(alias=a, place_id=place_id) for a in new - current)
     ctx.session.flush()
-    stored = select(PlaceAliasRow.alias).where(PlaceAliasRow.place_id == place_id)
-    return list(ctx.session.scalars(stored.order_by(PlaceAliasRow.alias)))
+    return sorted((current - gone) | new)
 
 
 def _not_a_duplicate(

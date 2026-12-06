@@ -1654,6 +1654,35 @@ def test_aliases_are_added_and_removed_without_restating_the_others(session: Ses
     assert (listed["campus"], listed["club"]) == (["nidevinci", "wa"], [])
 
 
+def test_aliases_are_removed_before_they_are_added_and_a_conflict_changes_nothing(
+    session: Session,
+) -> None:
+    """Places, step 5: an alias both removed and added stays, a blank one is ignored and the
+    aliases come back in text order; an alias of another place is refused and the place keeps
+    the aliases the refused change would have removed."""
+    seed(session)  # campus: « auditoire a »
+    same = ok(
+        session,
+        "upsert_place",
+        place_id="campus",
+        remove_aliases=["Auditoire A"],
+        add_aliases=["auditoire  a", "  "],
+    )
+    assert same["aliases"] == ["auditoire a"]
+    club = ok(session, "upsert_place", place_id="club", add_aliases=["Salle1", "salle 10"])
+    assert club["aliases"] == ["salle 10", "salle1"]
+    taken = err(
+        session,
+        "upsert_place",
+        place_id="campus",
+        remove_aliases=["auditoire a"],
+        add_aliases=["zz", "salle1"],
+    )
+    assert "alias « salle1 » déjà utilisé par Club" in taken
+    listed = {p["id"]: p["aliases"] for p in ok(session, "list_places")["places"]}
+    assert (listed["campus"], listed["club"]) == (["auditoire a"], ["salle 10", "salle1"])
+
+
 def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Session) -> None:
     """Every place field takes a place's id, name or alias (rooms of one place included) and
     stores its id; an unknown text is an error that asks the user where it is and says it

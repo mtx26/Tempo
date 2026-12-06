@@ -288,7 +288,7 @@ Contrat (implémenté) :
   auditée par un test). Les faits annoncés viennent des changements conservés ou en échec
   non corrigé, de `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du
   modèle. Un changement y est dit par le libellé de son opération et l'élément visé
-  (activité, rappel, lieu avec les alias donnés), sa durée et son heure, la restauration d'une
+  (activité, rappel, lieu avec ses alias après le changement), sa durée et son heure, la restauration d'une
   activité annulée et ses trajets : ceux qu'une création écarte du défaut, ceux qu'une
   modification retire ou rétablit, le lieu de départ donné ou retiré. Un lot interrompu le dit
   sans nom d'outil (« Lot interrompu : … »). Les options du recalcul gardent la demande la plus
@@ -6057,7 +6057,12 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   ajoutés ; retirer un alias que le lieu n'a pas ne change rien, ajouter un alias déjà à lui
   non plus ; un alias d'un autre lieu reste refusé avec le nom de son lieu. Le résultat, et donc
   l'aperçu, liste les alias du lieu après le changement. `list_places.aliases` (contrat
-  Home Assistant) est inchangé. Test : `test_aliases_are_added_and_removed_without_restating_the_others`.
+  Home Assistant) est inchangé. Les alias sont renvoyés dans l'ordre des textes (tri Python,
+  comme `list_places`), pas dans celui de la collation de la base. Tests :
+  `test_aliases_are_added_and_removed_without_restating_the_others` et
+  `test_aliases_are_removed_before_they_are_added_and_a_conflict_changes_nothing`. Une demande
+  en attente enregistrée avant ce changement avec l'ancien champ `aliases` est refusée à sa
+  confirmation (champ inconnu, aucune écriture) : il suffit de la redemander.
 - L'opération `get_position` est retirée : `get_location` donnait déjà la même réponse sous
   `gps` près de l'instant présent (même fonction, sans les coordonnées), et sa description le
   dit désormais à Lia. `scripts/ha_e2e.py` lit la position par `get_location`.
