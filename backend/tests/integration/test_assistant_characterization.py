@@ -477,7 +477,7 @@ def test_a_place_preview_names_the_place_and_its_aliases(session: Session) -> No
     ).reply(ctx, "quel bus pour Erquelinnes jeudi ?", [])
     assert new.status == "pending_confirmation"
     assert new.text.startswith("Aperçu à confirmer. Enregistrement du lieu « Erquelinnes ». ")
-    aliases = {"place_id": "campus", "aliases": ["auditoire a", "NiDeVinci"]}
+    aliases = {"place_id": "campus", "add_aliases": ["NiDeVinci"]}
     named = assistant(
         ScriptedModels(response(tool_use("upsert_place", aliases)), response(say("C'est noté.")))
     ).reply(ctx, "oui c'est la plaine de Nimy", [])

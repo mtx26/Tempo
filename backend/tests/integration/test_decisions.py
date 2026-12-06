@@ -898,7 +898,7 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     lecture(session, "rooms", at(10, 14), at(10, 16), "Cours", rooms, feed="salles")
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert "nimy" not in [t["destination"] for t in published_trips(session)]
-    ok(session, "upsert_place", place_id="nimy", aliases=["NiDeVinci"])
+    ok(session, "upsert_place", place_id="nimy", add_aliases=["NiDeVinci"])
     # The next sync of the feed translates the location again: the class has its place.
     imported = IcsImport([FixedEvent("rooms", at(10, 14), at(10, 16), "Cours", rooms)])
     apply_ics_sync(session, "salles", imported, (NOW, at(14, 0)), now=NOW)
@@ -906,7 +906,7 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     assert [t["origin"] for t in published_trips(session) if t["destination"] == "nimy"] == [
         "campus"
     ]
-    for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "aliases": ["NiDeVinci"]}):
+    for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "add_aliases": ["NiDeVinci"]}):
         again = run_operation(
             ctx(session),
             "upsert_place",
@@ -952,7 +952,7 @@ def test_published_calendar_matches_the_validated_day(session: Session) -> None:
             "name": "Mons",
             "latitude": 50.45,
             "longitude": 3.95,
-            "aliases": ["Mons B12"],
+            "add_aliases": ["Mons B12"],
         },
     )
     assert created["ok"], created

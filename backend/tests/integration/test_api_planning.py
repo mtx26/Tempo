@@ -67,7 +67,7 @@ def configure(api: TestClient) -> None:
             name=name,
             latitude=lat,
             longitude=lon,
-            aliases=aliases,
+            add_aliases=aliases,
         )
     study = [{"start": "08:00", "end": "20:00"}]
     done(api, "set_condition", wanted=True, category="study", ranges=study)
@@ -149,7 +149,7 @@ def test_configuration_round_trip_and_validation(api: TestClient) -> None:
     assert [c["category"] for c in conditions] == [None, "study"]  # the night, the study
     settings = done(api, "get_context")
     assert settings["residences"] == ["home"] and settings["horizon_days"] == 6
-    bad = {"name": "x", "latitude": 1, "longitude": 1, "aliases": ["Auditoire A"]}
+    bad = {"name": "x", "latitude": 1, "longitude": 1, "add_aliases": ["Auditoire A"]}
     conflict = op(api, "upsert_place", place_id="other", **bad).json()["detail"]
     assert "alias « auditoire a » déjà utilisé par Campus" in conflict
     assert op(api, "upsert_place", place_id="Bad-Id", **bad).status_code == 422

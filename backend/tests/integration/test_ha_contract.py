@@ -101,7 +101,7 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                     "name": "Club",
                     "latitude": 50.7,
                     "longitude": 4.6,
-                    "aliases": ["Stade"],
+                    "add_aliases": ["Stade"],
                 },
             )
             assert {p["id"] for p in await client.places()} == {"home", "club"}

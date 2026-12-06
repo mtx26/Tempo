@@ -1924,11 +1924,14 @@ class PlaceIn(Strict):
         max_length=column_length(PlaceRow.motis_stop_id),
         description="Copy only the MOTIS stop ID from the geocoder result confirmed by the user",
     )
-    aliases: list[str] | None = Field(
-        default=None,
-        description="Full alias list (list_places gives the current ones); omitted = keep "
-        "them. For a university room (« NiDeVinci.Vaughan »), give its building code, the part "
-        "before the dot (« NiDeVinci »): the synchronisation places the classes by their building",
+    add_aliases: list[str] = Field(
+        default_factory=list,
+        description="Aliases to add (e.g. iCal location texts); the others are kept. For a "
+        "university room (« NiDeVinci.Vaughan »), give its building code, the part before the "
+        "dot (« NiDeVinci »): the synchronisation places the classes by their building",
+    )
+    remove_aliases: list[str] = Field(
+        default_factory=list, description="Aliases to remove (list_places gives the current ones)"
     )
     access_place_id: str | None = Field(
         default=None,
@@ -1996,22 +1999,30 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
             raise OpError("durée d'accès donnée sans point d'accès")
         access.access_minutes = body.access_minutes
     saved: dict[str, Any] = {"place_id": body.place_id, "name": row.name}
-    if body.aliases is not None:
-        saved["aliases"] = _replace_aliases(ctx, body.place_id, body.aliases)
+    if body.add_aliases or body.remove_aliases:
+        saved["aliases"] = _change_aliases(ctx, row.id, body.add_aliases, body.remove_aliases)
     return saved
 
 
-def _replace_aliases(ctx: OpContext, place_id: str, aliases: list[str]) -> list[str]:
-    """The place's aliases become ``aliases``, as stored (``normalise``)."""
-    ctx.session.execute(delete(PlaceAliasRow).where(PlaceAliasRow.place_id == place_id))
-    stored = sorted({normalise(a) for a in aliases if a.strip()})
-    for alias in stored:
+def _change_aliases(ctx: OpContext, place_id: str, add: list[str], remove: list[str]) -> list[str]:
+    """Removes then adds the given aliases, stored like the texts they translate
+    (``normalise``); the place's aliases afterwards."""
+    gone = {normalise(alias) for alias in remove}
+    ctx.session.execute(
+        delete(PlaceAliasRow).where(
+            PlaceAliasRow.place_id == place_id, PlaceAliasRow.alias.in_(gone)
+        )
+    )
+    for alias in sorted({normalise(a) for a in add} - {""}):
         existing = ctx.session.get(PlaceAliasRow, alias)
-        if existing is not None and existing.place_id != place_id:
+        if existing is None:
+            ctx.session.add(PlaceAliasRow(alias=alias, place_id=place_id))
+        elif existing.place_id != place_id:
             owner = ctx.session.get_one(PlaceRow, existing.place_id).name
             raise OpError(f"alias « {alias} » déjà utilisé par {owner}")
-        ctx.session.add(PlaceAliasRow(alias=alias, place_id=place_id))
-    return stored
+    ctx.session.flush()
+    stored = select(PlaceAliasRow.alias).where(PlaceAliasRow.place_id == place_id)
+    return list(ctx.session.scalars(stored.order_by(PlaceAliasRow.alias)))
 
 
 def _not_a_duplicate(

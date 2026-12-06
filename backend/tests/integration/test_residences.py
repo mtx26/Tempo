@@ -383,7 +383,7 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
     run_operation(
         OpContext(session=session, now=NOW, tz=TZ, actor="t"),
         "upsert_place",
-        {"place_id": "campus", "aliases": ["Auditoire A", "NiInconnu"]},
+        {"place_id": "campus", "add_aliases": ["NiInconnu"]},
     )
     ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
     lesson = session.scalars(select(ActivityRow).where(ActivityRow.title == "Cours mystère")).one()

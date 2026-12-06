@@ -386,7 +386,7 @@ Contrat (implémenté) :
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_position`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
-| Lieux et règles | `upsert_place` (dont point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
+| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés et point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
@@ -994,7 +994,8 @@ bloque le temps sans trajet et est demandé par la synchronisation (ajouter un a
 texte ou un champ de lieu est traduit avant l'écriture par une seule fonction
 (`PlaceDirectory.resolve` : identifiant, nom, alias). Un texte qui liste plusieurs
 salles (« A.1, A.2 ») désigne le lieu de ses salles quand chacune est un alias du même lieu.
-`upsert_place` ajoute des alias sans renvoyer les coordonnées ; un nouveau lieu aux mêmes
+`upsert_place` ajoute (`add_aliases`) ou retire (`remove_aliases`) des alias sans répéter
+les autres ni renvoyer les coordonnées ; un nouveau lieu aux mêmes
 coordonnées ou au même arrêt MOTIS qu'un lieu connu est refusé (alias à ajouter). La
 proximité n'est pas une identité : un arrêt d'accès près de la résidence est un lieu à part,
 et deux lieux peuvent porter le même nom. Coordonnées jamais devinées. Une
@@ -6037,6 +6038,26 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   défini : accès datés par début puis lieu, puis accès permanents par lieu. Le choix d'un
   accès reste celui de `transport.access` (accès daté prioritaire pendant sa période).
   `benchmarks/replay_bench.py` lit la nouvelle table.
+
+### Lieux, étape 2c : l'accès ponctuel d'une recherche prioritaire (06/12/2026)
+
+- Un point d'accès donné pour une seule recherche (`search_journey`, `access_place_id` et
+  `access_minutes`, jamais enregistré) n'avait pas de période : `transport.access` le classait
+  après un accès daté enregistré du même lieu, qui l'emportait. `Access.one_off` le place
+  désormais avant tout accès enregistré, daté compris (réponse 8 de l'utilisateur). Test :
+  `test_one_off_access_point_wins_over_a_dated_access`.
+
+### Lieux, étape 5 : nettoyages (06/12/2026)
+
+- Une seule normalisation des textes de lieu et des alias, `transport.places.normalise`
+  (espaces réduits, casse repliée), utilisée par la traduction et par `upsert_place`. Les
+  migrations 0028 et 0033 gardent leur copie figée.
+- `upsert_place` reçoit `add_aliases` et `remove_aliases` au lieu de la liste complète
+  `aliases` : seuls les alias donnés changent, les autres restent. Les alias sont retirés puis
+  ajoutés ; retirer un alias que le lieu n'a pas ne change rien, ajouter un alias déjà à lui
+  non plus ; un alias d'un autre lieu reste refusé avec le nom de son lieu. Le résultat, et donc
+  l'aperçu, liste les alias du lieu après le changement. `list_places.aliases` (contrat
+  Home Assistant) est inchangé. Test : `test_aliases_are_added_and_removed_without_restating_the_others`.
 
 ## 13. Décisions techniques conservées
 

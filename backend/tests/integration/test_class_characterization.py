@@ -197,7 +197,7 @@ def test_an_unknown_location_is_asked_once_and_placed_by_the_next_sync_after_its
             name="Labo",
             latitude=50.81,
             longitude=4.38,
-            aliases=["Salle 12"],
+            add_aliases=["Salle 12"],
         )
         s.commit()
     told = changes_told(sessions)
@@ -251,7 +251,7 @@ def test_a_room_is_placed_by_its_building(sessions: sessionmaker[Session]) -> No
             name="Nimy",
             latitude=50.47,
             longitude=3.96,
-            aliases=["NiDeVinci"],
+            add_aliases=["NiDeVinci"],
         )
         s.commit()
     ics_sync(sessions, feed(*rooms), NOW, TZ)

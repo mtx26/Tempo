@@ -1637,6 +1637,24 @@ def test_history_stays_in_base_but_lists_start_with_what_is_current(session: Ses
     assert {"Récente", "Ancienne"} <= {a["title"] for a in past["activities"]}
 
 
+def test_aliases_are_added_and_removed_without_restating_the_others(session: Session) -> None:
+    """Places, step 5: ``add_aliases`` and ``remove_aliases`` change only the aliases given,
+    normalised like the location texts they translate, and keep the others; removing an alias
+    the place does not have changes nothing. The result lists the place's aliases afterwards."""
+    seed(session)  # campus: « auditoire a »
+    added = ok(session, "upsert_place", place_id="campus", add_aliases=[" NiDeVinci ", "Wa"])
+    assert added["aliases"] == ["auditoire a", "nidevinci", "wa"]
+    again = ok(session, "upsert_place", place_id="campus", add_aliases=["nidevinci"])
+    assert again["aliases"] == added["aliases"]
+    removed = ok(session, "upsert_place", place_id="campus", remove_aliases=["AUDITOIRE  A", "x"])
+    assert removed["aliases"] == ["nidevinci", "wa"]
+    assert "aliases" not in ok(session, "upsert_place", place_id="campus", name="Campus")
+    taken = err(session, "upsert_place", place_id="club", add_aliases=["WA"])
+    assert "alias « wa » déjà utilisé par Campus" in taken
+    listed = {p["id"]: p["aliases"] for p in ok(session, "list_places")["places"]}
+    assert (listed["campus"], listed["club"]) == (["nidevinci", "wa"], [])
+
+
 def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Session) -> None:
     """Every place field takes a place's id, name or alias (rooms of one place included) and
     stores its id; an unknown text is an error that asks the user where it is and says it
@@ -1660,7 +1678,7 @@ def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Sess
         name="Léa",
         latitude=50.6,
         longitude=4.5,
-        aliases=["Chez Léa"],
+        add_aliases=["Chez Léa"],
     )
     again = ok(session, "create_event", **unknown)["activity"]
     assert (again["place_id"], again["depart_from"]) == ("lea", "home")
