@@ -227,6 +227,14 @@ Les lieux et alias enregistrés sont recherchés avant le géocodeur local.
 L'identifiant de l'arrêt confirmé sert directement au routage ; pour un point d'accès, le
 transport part de ses quais ou y arrive. Un homonyme demande une clarification.
 
+Le fuzz de la chaîne de trajets (`benchmarks/chain_fuzz.py`, ARCHITECTURE.md §12) rejoue les
+tirages de `tests/test_chain_fuzz.py` sur plus de graines, en parallèle, sans base ni MOTIS :
+`uv run python -m benchmarks.chain_fuzz` (4000 graines étendues, 3000 variantes et les 550 du
+test ; `--extended N`, `--variants N`, `--processes N`, `--timeout S` par graine, `--slice N`
+pour l'avancement, `--seeds variants:542,extended:156`). Il signale au fil de l'eau tout plan
+invalide, toute ancre répétée, tout plan complet invalide sans position inconnue et toute
+graine qui dépasse le délai ; une graine sans solution sous la charge est rejouée seule.
+
 Le banc de rejeu du planificateur (`benchmarks/replay_bench.py`, ARCHITECTURE.md §12) se lance
 depuis `backend/` et exécute `replan` comme en production. Il utilise une base jetable du
 serveur PostgreSQL de test et des réponses MOTIS enregistrées, gardées hors dépôt :

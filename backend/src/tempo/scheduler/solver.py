@@ -1369,11 +1369,14 @@ def _first_fit(free: list[Span], placed: list[Span], length: int, g: int) -> int
     return None
 
 
-def objective_lower_bound(needs: list[tuple[int, int]]) -> int:
+def objective_lower_bound(needs: list[tuple[int, int, int]]) -> int:
     """Cost no plan can avoid (every other term is >= 0): work of a family (minutes to place,
-    longest session) that is not a multiple of its longest (preferred) session needs a shorter
-    one, or leaves work unplanned (dearer)."""
-    return SHORT_BLOCK_COST * sum(1 for need, longest in needs if need % longest)
+    shortest and longest session) that is not a multiple of its longest (preferred) session
+    needs a shorter one, two when the rest is shorter than one session (one of the longest
+    gives way), or leaves work unplanned (dearer)."""
+    return SHORT_BLOCK_COST * sum(
+        0 if not need % high else 1 if need % high >= low else 2 for need, low, high in needs
+    )
 
 
 class _StopAtBound(cp_model.CpSolverSolutionCallback):
@@ -1414,7 +1417,7 @@ def solve(
     prefs = problem.preferences
     families = [d for d in problem.demands if d.id in builder.to_plan]
     stopper = _StopAtBound(
-        objective_lower_bound([(builder.to_plan[d.id], prefs.lengths(d)[1]) for d in families])
+        objective_lower_bound([(builder.to_plan[d.id], *prefs.lengths(d)) for d in families])
     )
     status = solver.solve(builder.model, stopper)
     status_name = solver.status_name(status)

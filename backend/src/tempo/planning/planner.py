@@ -33,7 +33,6 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    published and the published plan stays (``planning.service.replan``). One resolution.
 """
 
-import itertools
 import time as clock
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Sequence
@@ -41,13 +40,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from tempo.const import (
-    BUFFER,
-    DEPARTURE_LOOKAHEAD,
-    JOURNEY_ALTERNATIVES,
-    MAX_JOURNEY,
-    MAX_TRAVEL,
-)
+from tempo.const import DEPARTURE_LOOKAHEAD, JOURNEY_ALTERNATIVES, MAX_TRAVEL
 from tempo.planning.engine import (
     MINUTE,
     ActivityRequest,
@@ -63,6 +56,7 @@ from tempo.planning.engine import (
     _current,
     _demand,
     _events,
+    _last_change,
     _late,
     _leaves_from,
     _origin,
@@ -73,6 +67,7 @@ from tempo.planning.engine import (
     joined,
     leaving,
     route_outings,
+    unreachable,
 )
 from tempo.planning.profiles import day_query
 from tempo.scheduler.model import (
@@ -95,7 +90,7 @@ from tempo.transport.itinerary import (
     _move_direct,
     search,
 )
-from tempo.transport.location import DeclaredStay, LocatedEvent, last_change
+from tempo.transport.location import DeclaredStay, LocatedEvent
 from tempo.transport.places import Place
 from tempo.transport.routing import Journey
 from tempo.transport.travel import (
@@ -220,7 +215,7 @@ class _Day:
 
     def latest(self, deadline: datetime, not_before: datetime | None = None) -> Ranked | None:
         """The latest departure arriving by ``deadline`` within the door-to-door limit, not
-        before ``not_before``, with its ranking key (without it: ``TravelProfile.reserve``)."""
+        before ``not_before``, with its ranking key."""
         deadline = utc(deadline)
         low = deadline - self.profile.max_journey
         if not_before is not None:
@@ -474,9 +469,16 @@ def _best(found: Iterable[Ranked | None]) -> Journey | None:
     return min(ranked, key=lambda r: r[0])[1] if ranked else None
 
 
-def _after(by: datetime | None, back: list[TravelBlock]) -> datetime | None:
-    """When the way on may leave a stop: once there (``by``, else the arrival of ``back``)."""
-    return max([*([by] if by else []), *(b.end for b in back[-1:])], key=utc, default=None)
+def _left(events: Iterable[LocatedEvent]) -> datetime:
+    """When the user may leave ``events``: once the attended part of each is over (its end less
+    its tolerance)."""
+    return max((e.end - e.tolerance for e in events), key=utc)
+
+
+def _reached(events: Iterable[LocatedEvent]) -> datetime:
+    """When the user must be at ``events``: before the attended part of each begins (its start
+    and its tolerance)."""
+    return min((e.start + e.tolerance for e in events), key=utc)
 
 
 def _key(block: TravelBlock) -> LegKey:
@@ -507,16 +509,14 @@ class _Legs:
         *,
         after: str = "",
         buffer: timedelta | None = None,
-        max_journey: timedelta | None = None,
         anchor: str = "",
     ) -> TravelBlock:
         """To ``target`` (``after``: the ref of the event it leaves): the latest departure
-        arriving ``buffer`` before its start, not before ``not_before``. Impossible, the block
-        keeps the time it may take."""
+        arriving ``buffer`` (by default ``PlanningInput.buffer``) before its start, not before
+        ``not_before``. Impossible, the block keeps the time it may take."""
         place = target.place
         assert place is not None  # noqa: S101 - unknown places are never routed
         buffer = self.data.buffer if buffer is None else buffer
-        max_journey = self.data.max_journey if max_journey is None else max_journey
         deadline = target.start - buffer
         serves = _toward(after, target)
 
@@ -536,7 +536,7 @@ class _Legs:
                 anchor=f"to:{target.ref}" if target.ref else anchor,
             )
 
-        worst = deadline - max_journey
+        worst = deadline - self.data.max_journey
         gap_start = worst if not_before is None else max(not_before, worst, key=utc)
         if not_before is not None and utc(not_before) >= utc(deadline):
             return block(not_before, target.start, TravelStatus.IMPOSSIBLE)
@@ -556,14 +556,11 @@ class _Legs:
         where: Place,
         by: datetime,
         anchor: str,
-        *,
-        max_journey: timedelta | None = None,
     ) -> TravelBlock:
         """From ``last`` to its stop ``where``: the earliest arrival by ``by`` leaving after its
         end. Impossible, the block keeps the time it may take (none: no time left)."""
         origin = last.place
         assert origin is not None  # noqa: S101 - unknown places are never routed
-        max_journey = self.data.max_journey if max_journey is None else max_journey
         start = last.end
         journey = None
         status = TravelStatus.IMPOSSIBLE
@@ -573,7 +570,7 @@ class _Legs:
             if journey is not None:
                 start, end, status = journey.departure, journey.arrival, TravelStatus.ROUTED
             else:
-                end = min(by, last.end + max_journey, key=utc)
+                end = min(by, last.end + self.data.max_journey, key=utc)
         return TravelBlock(
             start,
             end,
@@ -591,18 +588,20 @@ class _Legs:
         self,
         events: Iterable[LocatedEvent],
         *,
-        buffer: timedelta = BUFFER,
+        buffer: timedelta | None = None,
         start_place: Place | None = None,
         end_place: Place | None = None,
         return_by: datetime | None = None,
-        max_journey: timedelta = MAX_JOURNEY,
         avoid: tuple[Interval, ...] = (),
         earliest_departure: datetime | None = None,
         anchor: str = "",
     ) -> TravelPlan:
         """The journeys of one part of the chain (``engine.Legs``): from ``start_place`` through
-        ``events`` to ``end_place``, by ``return_by``; read in the tables, nothing published
+        ``events`` to ``end_place``, by ``return_by``, arriving ``buffer`` (by default
+        ``PlanningInput.buffer``) before each event; read in the tables, nothing published
         before is kept."""
+        buffer = self.data.buffer if buffer is None else buffer
+        max_journey = self.data.max_journey
         plan = TravelPlan()
         ordered = sorted((e for e in events if e.place is not None), key=lambda e: utc(e.start))
         if not ordered:
@@ -622,16 +621,17 @@ class _Legs:
                     not_before,
                     after=after,
                     buffer=buffer,
-                    max_journey=max_journey,
                     anchor=anchor,
                 )
             label = journey_label(origin, target.place, target.start - buffer)
             if self.chosen is not None:
-                # With the tolerance: leaving ``before`` that early, arriving that late.
-                early = timedelta(0) if before is None else before.tolerance
+                # With the tolerance: leaving ``before`` that early, arriving that late, never
+                # within the attended part of another event of the part (commitments at once).
+                index = ordered.index(target)
+                left = None if before is None else _left(ordered[:index])
                 worst = target.start - buffer - max_journey
-                lowest = worst if not_before is None else max(not_before - early, worst, key=utc)
-                latest = target.start - buffer + target.tolerance
+                lowest = worst if not_before is None else max(left or not_before, worst, key=utc)
+                latest = _reached(ordered[index:]) - buffer
                 found = class_trip(
                     origin,
                     target.place,
@@ -646,14 +646,14 @@ class _Legs:
                 # No earlier than the model's departure, or the tolerance of ``before`` when
                 # the model leaves it at its end.
                 leaves = before is not None and utc(block.start) <= utc(before.end)
+                early = before is not None and left is not None and utc(left) < utc(before.end)
+                late = utc(latest) > utc(target.start - buffer)
                 block = self._publish(
                     plan,
                     block,
                     label,
                     found,
-                    window=(lowest if leaves else block.start, latest)
-                    if early or target.tolerance
-                    else None,
+                    window=(lowest if leaves else block.start, latest) if early or late else None,
                     ends=lambda j: arrival_end(j, target.start, buffer),
                     avoid=avoid,
                 )
@@ -678,10 +678,12 @@ class _Legs:
         first = ordered[0]
         if start_place is not None and start_place != first.place:
             reach(start_place, first, None)
-        for before, current in itertools.pairwise(ordered):
+        before = first  # the event ending last so far (commitments at once: the longest)
+        for current in ordered[1:]:
             if before.place != current.place:
                 assert before.place is not None  # noqa: S101 - filtered above
                 reach(before.place, current, before)
+            before = max(before, current, key=lambda e: utc(e.end))
         last = max(ordered, key=lambda e: utc(e.end))
         if end_place is None or end_place == last.place:
             return plan
@@ -689,13 +691,11 @@ class _Legs:
         until = return_by or last.end + MAX_TRAVEL
         origin, serves = last.place, _serves(last)
         key = (True, anchor, serves, origin.id, end_place.id)
-        block = self._taken(key) or self.back(
-            last, end_place, until, anchor, max_journey=max_journey
-        )
+        block = self._taken(key) or self.back(last, end_place, until, anchor)
         label = journey_label(last.place, end_place, last.end)
         if self.chosen is not None:
             # With the tolerance: leaving ``last`` that early, arriving no later than the model.
-            lowest = utc(last.end - last.tolerance)
+            lowest = utc(_left(ordered))
             found = class_trip(
                 last.place,
                 end_place,
@@ -712,7 +712,7 @@ class _Legs:
                 block,
                 label,
                 found,
-                window=(lowest, block.end) if last.tolerance else None,
+                window=(lowest, block.end) if lowest < utc(last.end) else None,
                 ends=lambda j: j.arrival,
                 avoid=avoid,
             )
@@ -732,8 +732,7 @@ class _Legs:
                     ),
                 )
             )
-        if utc(block.end) > utc(block.start) or routed:
-            plan.blocks.append(block)
+        plan.blocks.append(block)  # impossible, even with no time: the user's place unknown
         return plan
 
     def _taken(self, key: LegKey) -> TravelBlock | None:
@@ -862,8 +861,10 @@ class _Network:
     def _reach(
         self, origin: Place, target: LocatedEvent, not_before: datetime | None, after: str = ""
     ) -> list[TravelBlock] | None:
+        """The way from ``origin`` to ``target``, leaving no earlier than ``not_before``: none
+        already there, if there by its start. None: impossible."""
         if origin == target.place:
-            return []
+            return [] if not_before is None or utc(not_before) <= utc(target.start) else None
         return _routed(self.legs.outbound(origin, target, not_before, after=after))
 
     def _into(
@@ -881,26 +882,30 @@ class _Network:
         if not target.travel_to:
             return []
         if target.depart_from is not None or origin is None:
-            origin = target.depart_from or _origin(self.data, target.start)
+            origin = target.depart_from or _origin(self.data, target.start, not_before)
             not_before = _since(self.data, target.start, not_before, self.legs)
             after = ""
         return None if origin is None else self._reach(origin, target, not_before, after)
 
     def _back(
         self, last: LocatedEvent, stop: tuple[Place | None, datetime | None, str]
-    ) -> list[TravelBlock] | None:
+    ) -> tuple[list[TravelBlock], datetime] | None:
+        """The way from ``last`` to its stop and when the user is free there, as the chain
+        has it (the end of a part, ``route_outings``). None: impossible."""
         where, by, anchor = stop
+        free = by or last.end
         if where is None or where == last.place:
-            return []
+            return [], free
         until = by or last.end + MAX_TRAVEL
         block = self.legs.back(last, where, until, anchor)
         if (late := _late(self.data, block, by)) is not None:
             # That base has changed on arrival: back to the one in force then (``engine._late``).
-            where = _base(self.data, late)
+            where, free = _base(self.data, late), late
             if where is None or where == last.place:
-                return []
+                return [], free
             block = self.legs.back(last, where, until, anchor)
-        return _routed(block)
+        way = _routed(block)
+        return None if way is None else (way, max(free, block.end, key=utc))
 
     def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
         event = self._event(activity, start)
@@ -912,7 +917,8 @@ class _Network:
                 return Passage()
             legs = None if origin is None else self._reach(origin, event, after)
             return None if legs is None else Passage.of(legs)
-        node = self.fixed_nodes[gap - 1]
+        # The chain goes on from the node ending last (commitments at once: the longest).
+        node = max(self.fixed_nodes[:gap], key=lambda n: utc(n.event.end))
         if utc(start) < utc(node.event.end):
             return None
         if node.stay is None:
@@ -925,8 +931,8 @@ class _Network:
             legs = self._into(event, node.event.end, node.place, node.event.ref)
             return None if legs is None else Passage.of(legs)
         back = self._back(node.event, stop)
-        out = None if back is None else self._into(event, _after(stop[1], back))
-        return None if back is None or out is None else Passage.of(back + out)
+        out = None if back is None else self._into(event, back[1])
+        return None if back is None or out is None else Passage.of(back[0] + out)
 
     def leave(self, activity: int, start: datetime, gap: int) -> Passage | None:
         event = self._event(activity, start)
@@ -939,18 +945,19 @@ class _Network:
         if stay is not None:
             following = None  # the end of a planned location: the chain stops before it
         stop = leaving(self.data, event, None if following is None else following.event.start)
-        before = [] if stop is None else self._back(event, stop)
-        if before is None:
+        back = ([], event.end) if stop is None else self._back(event, stop)
+        if back is None:
             return None
+        before, free = back
         if stay is not None:  # the user is there when it ends (the node), or not inserted here
-            ended = (event, before[-1] if before else None)
+            ended = (event, before[-1] if before else None, free)
             return Passage.of(before) if _at_end(self.data, stay, ended) else None
         if following is None:
             return Passage.of(before)
         if stop is None:
             into = self._into(following.event, event.end, event.place, event.ref)
         else:
-            into = self._into(following.event, _after(stop[1], before))
+            into = self._into(following.event, free)
         return None if into is None else Passage.of(before + into)
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
@@ -985,8 +992,8 @@ class _Network:
         stop = leaving(self.data, event, following)
         if stop is None or stop[0] is None or stay != stop[2].startswith("stay-in:"):
             return None
-        legs = self._back(event, stop)
-        return None if legs is None else Passage.of(legs)
+        back = self._back(event, stop)
+        return None if back is None else Passage.of(back[0])
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
         key = (activity, start)
@@ -1011,7 +1018,7 @@ class _Network:
             return None
 
         def segment(at: datetime) -> int:
-            moment = last_change(at, data.stays, data.alternation)
+            moment = _last_change(data, at)
             return self._segments.setdefault(utc(moment), len(self._segments))
 
         if not request.travel_back:  # nothing after it but its base (``engine.leaving``)
@@ -1100,12 +1107,10 @@ class _Circuit:
 
 def _circuit(data: PlanningInput, legs: _Legs, items: list[Commitment]) -> _Circuit:
     """The fixed chain of ``items``, once the changes of base the user cannot make on time are
-    made when they can (``Outings.later``: each is made later, so this ends)."""
-    while True:
-        events = _events(data, items)
-        outings = route_outings(events, data, legs=legs)
-        if not outings.later:
-            break
+    made when they can (``Outings.later``). Each one moved changes what the chain reads of the
+    bases (``leaving``, ``_start``), so the chain is routed again with it; each is made later,
+    at the end of a commitment or with the next change, so this ends."""
+    while (outings := route_outings(events := _events(data, items), data, legs=legs)).later:
         data = joined(data, outings.later)
     nodes = [_Node(e) for e in events] + [
         _Node(LocatedEvent(s.end - MINUTE, s.end, s.place), stay=s) for s in outings.starts
@@ -1126,6 +1131,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         check()
     tables = Tables(data, routing)
     legs = _Legs(data, tables)
+    declared = data.stays
     fixed = _current(data)
     kept = [k for k in data.kept if utc(k.end) > now]
     conflicts = find_conflicts(fixed, kept, data.now)
@@ -1176,6 +1182,12 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     avoid = tuple(s.interval for s in result.sessions)
     final = route_outings(
         events, data, avoid=avoid, legs=_Legs(data, tables, chosen), starts=outings.starts
+    )
+    # The planned locations the user is never at, those the changes made later leave with no
+    # time among them: reported with their declared hours.
+    planned = {s.ref for s in data.stays}
+    final.issues += unreachable(
+        data, [s for s in declared if s.ref not in planned or s.ref in final.unreachable]
     )
     # The validator decides last: with violations the outcome is ``invalid`` and the published
     # plan stays (``planning.service.replan``).

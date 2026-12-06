@@ -1,16 +1,24 @@
 """Random chains of journeys (ARCHITECTURE.md §7-8, §12 « Correctif de chaîne »): whatever the
-commitments (overlapping included), planned locations, residence change, « aller », « retour »
-and « départ depuis », the plan is never invalid (an impossible journey or a conflict is
-reported) and no anchor, the identity of a published journey, is repeated. The draws are those
-of the reviewer's differential fuzz: 400 seeds of fixed chain, 150 with activities."""
+commitments (overlapping included), planned locations (overlapping, in a row, nested),
+residence change (stated for one day or for every change, or asked), « aller », « retour »,
+« départ depuis », phone position and journey lengths, the plan is never invalid (an impossible
+journey, a conflict or an unreachable planned location is reported), no anchor, the identity of
+a published journey, is repeated, and a plan said complete is valid with no place unknown: the
+validator excuses an unknown place only for a reason the plan reports (``problems``).
+
+The draws are those of the reviewers' fuzzes: 400 seeds of fixed chain and 150 with activities
+(``instance``), the extended draws (``extended``) on 400 seeds and the variants (``variants``)
+on 150 here; ``benchmarks/chain_fuzz.py`` runs them on thousands of seeds."""
 
 import random
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+from tempo.planning import engine
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -19,14 +27,30 @@ from tempo.planning.engine import (
     PlanningInput,
 )
 from tempo.planning.planner import plan
+from tempo.scheduler.validate import Leg, Stop, validate_journeys
 from tempo.timeutil import Interval
-from tempo.transport.location import DeclaredStay
-from tests.test_engine import ALTERNATION, CAMPUS, CLUB, DAD, FRIEND, HOME, FakeRouting, at, data
+from tempo.transport.location import Alternation, DeclaredStay, PhonePosition
+from tempo.transport.places import Coordinates
+from tests.test_engine import (
+    ALTERNATION,
+    CAMPUS,
+    CLUB,
+    DAD,
+    FRIEND,
+    HOME,
+    TZ,
+    FakeRouting,
+    at,
+    data,
+)
 
 PLACES = [HOME, DAD, CAMPUS, CLUB, FRIEND]
+KINDS = (CommitmentKind.OTHER, CommitmentKind.CLASS)
+
+type Draw = tuple[PlanningInput, FakeRouting]
 
 
-def instance(seed: int, activities: bool) -> PlanningInput:
+def instance(seed: int, activities: bool) -> Draw:
     """Thursday 10 and Friday 11 December: up to two planned locations, a stated residence
     change on Friday or none (asked), one to four commitments, one or two activities."""
     r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
@@ -55,7 +79,7 @@ def instance(seed: int, activities: bool) -> PlanningInput:
             travel["travel_to"] = False
         elif draw < 0.32:
             travel["depart_from"] = r.choice(PLACES)
-        kind = r.choice((CommitmentKind.OTHER, CommitmentKind.CLASS))
+        kind = r.choice(KINDS)
         place = r.choice(PLACES)
         late = r.random() < 0.5
         commitments.append(
@@ -82,7 +106,7 @@ def instance(seed: int, activities: bool) -> PlanningInput:
                 **travel,
             )
         )
-    return data(
+    drawn = data(
         alternation=alternation,
         stays=stays,
         commitments=commitments,
@@ -91,14 +115,272 @@ def instance(seed: int, activities: bool) -> PlanningInput:
         horizon_end=at(11, 23, 59),
         solver_seconds=2.0,
     )
+    return drawn, FakeRouting()
 
 
-@pytest.mark.parametrize(("seeds", "activities"), [(range(400), False), (range(1000, 1150), True)])
-def test_random_chains_are_never_invalid(seeds: range, activities: bool) -> None:
-    found: dict[int, list[str]] = {}
-    for seed in seeds:
-        outcome = plan(instance(seed, activities), FakeRouting())
-        anchors = [b.anchor for b in outcome.travel]
-        if outcome.status is OutcomeStatus.INVALID or len(anchors) != len(set(anchors)):
-            found[seed] = outcome.violations or anchors
+def extended(seed: int) -> Draw:
+    """Thursday 10 to Saturday 12 December: up to three planned locations (nested, in a row or
+    apart), a residence change stated on Friday, at one time for every change or asked, one to
+    seven commitments (some through the night), up to three activities (a training at the
+    residence among them), a phone position or a last stop, the tolerance, journeys of 10 to 90
+    minutes by pair of places."""
+    r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
+
+    def moment(day: int, low: int = 7, high: int = 21) -> datetime:
+        return at(day, r.randint(low, high), r.choice((0, 15, 30, 45)))
+
+    stays: list[DeclaredStay] = []
+    for i in range(r.randint(0, 3)):
+        mode = r.random()
+        span = 0 if not stays else (stays[-1].end - stays[-1].start) // timedelta(minutes=1)
+        if mode < 0.25 and span >= 60:  # inside the one before
+            start = stays[-1].start + timedelta(minutes=r.choice(range(0, span - 30, 15)))
+            end = min(stays[-1].end, start + timedelta(minutes=r.choice((30, 60, 120))))
+            stays.append(DeclaredStay(r.choice(PLACES), start, end, ref=f"s{i}"))
+            continue
+        start = stays[-1].end if stays and mode < 0.45 else moment(r.choice((10, 11, 12)))
+        end = start + timedelta(minutes=r.choice((15, 30, 60, 120, 240, 600, 900)))
+        stays.append(DeclaredStay(r.choice(PLACES), start, end, ref=f"s{i}"))
+    alternation = ALTERNATION
+    stated = r.random()
+    if stated < 0.4:
+        alternation = replace(ALTERNATION, switches={date(2026, 12, 11): moment(11, 6, 23)})
+    elif stated < 0.6:
+        switch_at = time(r.randint(8, 22), r.choice((0, 30)))
+        alternation = replace(ALTERNATION, switch_at=switch_at)
+    commitments = []
+    for i in range(r.randint(1, 7)):
+        if r.random() < 0.1:  # through the night
+            start = at(r.choice((10, 11)), r.choice((22, 23)), r.choice((0, 30)))
+            end = start + timedelta(minutes=r.choice((90, 120, 180)))
+        else:
+            start = moment(r.choice((10, 11, 11, 12)))
+            end = start + timedelta(minutes=r.choice((15, 45, 60, 120, 300)))
+        travel: dict[str, Any] = {}
+        draw = r.random()
+        if draw < 0.12:
+            travel["travel_back"] = False
+        elif draw < 0.22:
+            travel["travel_to"] = False
+        elif draw < 0.27:
+            travel.update(travel_to=False, travel_back=False)
+        elif draw < 0.37:
+            travel["depart_from"] = r.choice(PLACES)
+        elif draw < 0.42:
+            travel.update(depart_from=r.choice(PLACES), travel_back=False)
+        place = r.choice(PLACES)
+        if "depart_from" in travel and r.random() < 0.3:
+            travel["depart_from"] = place  # from the place itself
+        kind = r.choice(KINDS)
+        late = r.random() < 0.5
+        commitments.append(
+            Commitment(f"c{i}", f"C{i}", start, end, kind, place, late_allowed=late, **travel)
+        )
+    requests = []
+    for i in range(r.choice((0, 0, 1, 2, 3))):
+        day = r.choice((10, 11, 12))
+        low, high = at(day, 8), at(day, 21)
+        travel = {}
+        if r.random() < 0.2:
+            travel["travel_back"] = False
+        if r.random() < 0.15:
+            travel["depart_from"] = r.choice(PLACES)
+        if r.random() < 0.1:
+            travel["travel_to"] = False
+        window = {"allowed": (Interval(low, high),), **travel}
+        if r.random() < 0.25:
+            minutes = timedelta(minutes=r.choice((45, 60)))
+            request = ActivityRequest(f"a{i}", f"A{i}", minutes, low, high, training=True, **window)
+        else:
+            minutes = timedelta(minutes=r.choice((30, 60, 90)))
+            place = r.choice([CLUB, FRIEND, CAMPUS, HOME, DAD])
+            request = ActivityRequest(f"a{i}", f"A{i}", minutes, low, high, place=place, **window)
+        requests.append(request)
+    now = r.choice((at(9, 6), at(10, 9, 40), at(11, 7, 50), at(10, 21, 10), at(11, 12, 5)))
+    lengths = {
+        frozenset({a.id, b.id}): r.choice((10, 20, 30, 45, 60, 90))
+        for a in PLACES
+        for b in PLACES
+        if a.id < b.id
+    }
+    extra: dict[str, Any] = {}
+    if r.random() < 0.3:
+        near = r.choice(PLACES).coordinates
+        coordinates = Coordinates(near.lat + r.choice((0, 0.0005, 0.05)), near.lon)
+        extra["position"] = PhonePosition(coordinates, 30.0, now, "device_tracker.x")
+    if r.random() < 0.3:
+        extra["initial_place"] = r.choice(PLACES)
+    drawn = data(
+        alternation=alternation,
+        stays=stays,
+        commitments=commitments,
+        activities=requests,
+        now=now,
+        horizon_end=at(12, 23, 59),
+        solver_seconds=1.0,
+        class_tolerance=timedelta(minutes=r.choice((0, 10))),
+        **extra,
+    )
+    return drawn, FakeRouting(lengths)
+
+
+def variants(seed: int) -> Draw:
+    """Thursday 10 to Sunday 13 December (review of 3f649b6): a residence changing every 1, 2
+    or 7 days among 2 or 3 residences, at a time stated for most days, for every change or
+    asked; up to four planned locations (nested, in a row, around the changes); one to eight
+    commitments, some around a change or through the night; up to four activities, some with a
+    window across a change; « aller », « retour » and « départ depuis » combined; a fresh phone
+    position; journeys of 5 to 150 minutes by pair of places."""
+    r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
+    days = (10, 11, 12, 13)
+
+    def moment(day: int, low: int = 6, high: int = 22) -> datetime:
+        return at(day, r.randint(low, high), r.choice((0, 10, 15, 30, 45, 50)))
+
+    period = r.choice((1, 2, 7))
+    residences = (HOME, DAD) if r.random() < 0.6 else (HOME, DAD, FRIEND)
+    first = date(2026, 12, r.choice((4, 9, 10)))
+    switches = {}
+    for day in days:
+        if r.random() < 0.8:
+            switches[date(2026, 12, day)] = moment(day, 7, 22)
+    switch_at = time(r.randint(8, 21), r.choice((0, 30))) if r.random() < 0.3 else None
+    alternation = Alternation(residences, first, period, TZ, switch_at=switch_at, switches=switches)
+    stays: list[DeclaredStay] = []
+    switched = list(switches.values())
+    for i in range(r.randint(0, 4)):
+        mode = r.random()
+        span = 0 if not stays else (stays[-1].end - stays[-1].start) // timedelta(minutes=1)
+        if mode < 0.2 and span >= 45:  # inside the one before
+            start = stays[-1].start + timedelta(minutes=r.choice(range(0, span - 15, 15)))
+            end = min(stays[-1].end, start + timedelta(minutes=r.choice((15, 30, 60, 120))))
+            stays.append(DeclaredStay(r.choice(PLACES), start, end, ref=f"s{i}"))
+            continue
+        if stays and mode < 0.4:  # in a row
+            start = stays[-1].end + timedelta(minutes=r.choice((0, 0, 10, 20)))
+        elif switched and mode < 0.6:  # around a residence change
+            start = r.choice(switched) + timedelta(minutes=r.choice((-30, -10, 0, 10, 20, 40)))
+        else:
+            start = moment(r.choice(days))
+        end = start + timedelta(minutes=r.choice((10, 20, 30, 60, 120, 240, 600, 1500)))
+        stays.append(DeclaredStay(r.choice(PLACES), start, end, ref=f"s{i}"))
+    changes = switched + [s.start for s in stays] + [s.end for s in stays]
+    commitments = []
+    for i in range(r.randint(1, 8)):
+        draw = r.random()
+        if changes and draw < 0.35:  # around a change
+            change = r.choice(changes)
+            start = change + timedelta(minutes=r.choice((-90, -45, -30, -15, 0, 10, 20, 30)))
+        elif draw < 0.45:  # through the night
+            start = at(r.choice(days), r.choice((22, 23)), r.choice((0, 30)))
+        else:
+            start = moment(r.choice(days), 7, 21)
+        end = start + timedelta(minutes=r.choice((15, 30, 45, 60, 120, 300)))
+        travel: dict[str, Any] = {}
+        draw = r.random()
+        if draw < 0.12:
+            travel["travel_back"] = False
+        elif draw < 0.22:
+            travel["travel_to"] = False
+        elif draw < 0.28:
+            travel.update(travel_to=False, travel_back=False)
+        elif draw < 0.38:
+            travel["depart_from"] = r.choice(PLACES)
+        elif draw < 0.45:
+            travel.update(depart_from=r.choice(PLACES), travel_back=False)
+        place = r.choice(PLACES)
+        if "depart_from" in travel and r.random() < 0.3:
+            travel["depart_from"] = place
+        kind = r.choice(KINDS)
+        late = r.random() < 0.5
+        commitments.append(
+            Commitment(f"c{i}", f"C{i}", start, end, kind, place, late_allowed=late, **travel)
+        )
+    requests = []
+    for i in range(r.choice((0, 1, 2, 3, 4))):
+        if changes and r.random() < 0.5:  # a window across a change
+            change = r.choice(changes)
+            low = change - timedelta(minutes=r.choice((30, 60, 90)))
+            high = change + timedelta(minutes=r.choice((30, 60, 120)))
+        else:
+            day = r.choice(days)
+            low, high = at(day, 8), at(day, 21)
+        travel = {}
+        if r.random() < 0.2:
+            travel["travel_back"] = False
+        if r.random() < 0.15:
+            travel["depart_from"] = r.choice(PLACES)
+        if r.random() < 0.1:
+            travel["travel_to"] = False
+        duration = timedelta(minutes=r.choice((20, 30, 45, 60)))
+        window = {"allowed": (Interval(low, high),), **travel}
+        if r.random() < 0.35:
+            request = ActivityRequest(
+                f"a{i}", f"A{i}", duration, low, high, training=True, **window
+            )
+        else:
+            place = r.choice(PLACES)
+            request = ActivityRequest(f"a{i}", f"A{i}", duration, low, high, place=place, **window)
+        requests.append(request)
+    now = r.choice((at(9, 6), at(10, 7, 50), at(10, 21, 10), at(11, 12, 5), at(11, 0, 30)))
+    lengths = {
+        frozenset({a.id, b.id}): r.choice((5, 10, 20, 30, 45, 60, 90, 150))
+        for a in PLACES
+        for b in PLACES
+        if a.id < b.id
+    }
+    extra: dict[str, Any] = {}
+    if r.random() < 0.4:
+        near = r.choice(PLACES).coordinates
+        coordinates = Coordinates(near.lat + r.choice((0, 0.0005, 0.05)), near.lon)
+        seen = now - timedelta(minutes=r.choice((0, 2)))
+        extra["position"] = PhonePosition(coordinates, 30.0, seen, "device_tracker.x")
+    if r.random() < 0.3:
+        extra["initial_place"] = r.choice(PLACES)
+    drawn = data(
+        alternation=alternation,
+        stays=stays,
+        commitments=commitments,
+        activities=requests,
+        now=now,
+        horizon_end=at(13, 23, 59),
+        solver_seconds=3.0,
+        class_tolerance=timedelta(minutes=r.choice((0, 10))),
+        **extra,
+    )
+    return drawn, FakeRouting(lengths)
+
+
+def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
+    """The status of the plan and what is wrong with it: its violations, a repeated anchor and,
+    said complete, what the validator finds of its journeys with no place unknown."""
+    strict: list[str] = []
+
+    def spy(legs: list[Leg], stops: list[Stop], unknown: list[datetime]) -> list[str]:
+        strict[:] = validate_journeys(legs, stops)
+        return validate_journeys(legs, stops, unknown)
+
+    with patch.object(engine, "validate_journeys", spy):
+        outcome = plan(*drawn)
+    anchors = [b.anchor for b in outcome.travel]
+    found = list(outcome.violations)
+    if len(anchors) != len(set(anchors)):
+        found.append(f"anchor repeated: {anchors}")
+    if outcome.status is OutcomeStatus.COMPLETE:
+        found += strict
+    return outcome.status, found
+
+
+@pytest.mark.parametrize(
+    ("draw", "seeds"),
+    [
+        (lambda seed: instance(seed, False), range(400)),
+        (lambda seed: instance(seed, True), range(1000, 1150)),
+        (extended, range(400)),
+        (variants, range(150)),
+    ],
+    ids=["fixed", "activities", "extended", "variants"],
+)
+def test_random_chains_are_never_invalid(draw: Any, seeds: range) -> None:
+    found = {seed: wrong for seed in seeds if (wrong := problems(draw(seed))[1])}
     assert found == {}

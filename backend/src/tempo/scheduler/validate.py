@@ -192,8 +192,8 @@ def validate_journeys(
     tolerance after its start and before its end). From each instant of ``unknown`` (an
     uncertain period, a base unknown, an impossible journey, whatever its length), and during
     two commitments at once, the user's place is unknown. A stop the user goes to by their own
-    means follows whatever was before; after one they go back from by their own means, they
-    are at their base."""
+    means follows whatever was before; once one they go back from by their own means ends, they
+    are at their base, unless another stop at that place goes on."""
     found: list[str] = []
     # Two commitments at once (different places) are a source conflict, reported for
     # arbitration: where the user is then, and until both are over, is unknown, never a journey
@@ -216,9 +216,31 @@ def validate_journeys(
             overlaps = utc(leg.interval.start) < ends and begins < utc(leg.interval.end)
             if overlaps and id(stop) not in conflicted:
                 found.append(f"journey {leg.label} overlaps {stop.label}")
-    # First at the same instant: the place becoming unknown, then the journeys, then the stops.
+    # First at the same instant: the end of a stop the user goes back from by their own means
+    # (at their base then, unless another stop there goes on, or ends then with its way back
+    # planned), the place becoming unknown, then the journeys, then the stops.
+    steps = [
+        _Step(
+            s.interval.end,
+            "",
+            "",
+            True,
+            s.place
+            if any(
+                o is not s
+                and o.place == s.place
+                and utc(o.interval.start) < utc(s.interval.end)
+                and (utc(o.interval.end), o.travel_back) > (utc(s.interval.end), False)
+                for o in stops
+            )
+            else s.base,
+            first=True,
+        )
+        for s in stops
+        if not s.travel_back and id(s) not in conflicted
+    ]
     unknown = [*unknown, *(s.interval.end for s in stops if id(s) in conflicted)]
-    steps = [_Step(at, "", "", True, None, first=True) for at in unknown]
+    steps += [_Step(at, "", "", True, None, first=True) for at in unknown]
     steps += [
         _Step(
             g.interval.start,
@@ -230,24 +252,13 @@ def validate_journeys(
         )
         for g in legs
     ]
-    # Back by their own means: at their base once it ends, unless another stop there goes on.
-    stay = {
-        id(s)
-        for s in stops
-        for o in stops
-        if o.place == s.place
-        and _overlap(o.interval, s.interval)
-        and utc(o.interval.end) > utc(s.interval.end)
-    }
     steps += [
-        _Step(s.interval.start, s.place, f"{s.label} at {s.place}", True, None)
-        if id(s) in conflicted
-        else _Step(
+        _Step(
             s.interval.start,
             s.place,
             f"{s.label} at {s.place}",
-            not s.travel_to,
-            s.place if s.travel_back or id(s) in stay else s.base,
+            id(s) in conflicted or not s.travel_to,
+            None if id(s) in conflicted else s.place,
         )
         for s in stops
     ]
@@ -261,9 +272,9 @@ def validate_journeys(
 
 @dataclass(frozen=True, slots=True)
 class _Step:
-    """A moment of the user's day for ``validate_journeys``: a stop, a journey or the instant
-    the user's place becomes unknown (both first at the same instant), beginning at ``at``
-    from ``place``."""
+    """A moment of the user's day for ``validate_journeys``: a stop, a journey, the end of a
+    stop left by the user's own means or the instant the user's place becomes unknown (all but
+    the stop first at the same instant), beginning at ``at`` from ``place``."""
 
     at: datetime
     place: str
@@ -275,4 +286,5 @@ class _Step:
     then: str | None
     """Where the user is after it (None: unknown)."""
     first: bool = False
-    """Before the stops at the same instant: a journey, or the place becoming unknown."""
+    """Before the stops at the same instant: the end of a stop left by the user's own means,
+    the place becoming unknown, or a journey (in that order)."""
