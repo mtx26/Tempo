@@ -5367,6 +5367,21 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   de changement une fois dans `_made_later` puis avec `free` dans `_base_changes` est gardé
   (tables de trajets en cache). Le validateur garde sa propre règle de fin d'arrêt à fin égale
   (indépendant du moteur, il n'en importe rien).
+- **Chevauchement de lieux prévus et jour de changement sans heure (troisième revue).** Dans
+  `_unknown_bases`, la boucle des chevauchements réaffectait la borne que lit la question d'un
+  jour de changement sans heure : un chevauchement de lieux prévus masquait la question d'un
+  jour de changement plus tardif. La borne a son propre nom (`bound`).
+  `test_planned_locations_at_once_do_not_hide_a_later_change_day`.
+- **Départ après une partie finie trop tard (variante 3036, troisième revue).** Quand la partie
+  précédente de la chaîne finit après le début de l'événement suivant (retour allongé jusqu'à
+  l'arrivée tardive, `_late`), `_origin` prenait la base au début de l'événement : un lieu
+  prévu prolongé par `joined` où l'utilisateur n'est jamais allé, d'où « déjà sur place » et un
+  plan invalide. Il prend la base à la fin de la partie, l'arrêt de son retour (`leaving`,
+  `_late`) ; le trajet reste impossible (départ après le début), signalé, plan partiel.
+  `test_a_commitment_after_a_late_way_back_leaves_from_where_it_went`. Fuzz limité (variantes
+  3000 à 3299, étendues 8000 à 8299) : 0 problème. Sur 600 tirages autour du cas (lieux prévus
+  successifs, cours puis rendez-vous, durées de 10 à 90 min) : 4 invalides avant, 0 après ; les
+  6 autres différences ne changent que l'origine d'un trajet impossible.
 
 ## 13. Décisions techniques conservées
 

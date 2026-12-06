@@ -371,10 +371,10 @@ def _base(data: PlanningInput, at: datetime) -> Place | None:
 def _origin(data: PlanningInput, start: datetime, after: datetime | None) -> Place | None:
     """Where a chain whose first event starts at ``start`` leaves from, the user free from
     ``after``: the base just before it (an event at the very start of a planned location is
-    reached from where the user was), or the base then when the part before only ends then
-    (its stop is that base: ``leaving``, ``_late``)."""
-    busy = after is not None and utc(after) >= utc(start)
-    return base_at(start if busy else start - MINUTE, data.stays, data.alternation)
+    reached from where the user was), or the base when the part before ends if it only ends
+    then or later (its stop is that base: ``leaving``, ``_late``)."""
+    free = start - MINUTE if after is None or utc(after) < utc(start) else after
+    return base_at(free, data.stays, data.alternation)
 
 
 def _last_change(data: PlanningInput, at: datetime) -> datetime:

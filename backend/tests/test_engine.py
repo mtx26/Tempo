@@ -1595,6 +1595,52 @@ def test_a_planned_location_the_user_never_reaches_is_reported() -> None:
         assert outcome.status is OutcomeStatus.PARTIAL
 
 
+def test_a_commitment_after_a_late_way_back_leaves_from_where_it_went() -> None:
+    """Fuzz variants 3036 (third review of the chain): at the friend's until 13:15, then at
+    the club until 14:15 while in class on campus from 12:45 to 14:45 (never there), a meeting
+    at the club from 15:15, 90 minutes away. The change at 14:15 is made after the meeting
+    (``_made_later``); the way to the club then arrives once it has ended, so the user goes
+    home instead (``_late``). The meeting is reached from home, its journey impossible
+    (reported, the plan partial); before, from the club where the user never was: refused."""
+    lesson = Commitment(
+        "cours",
+        "Cours",
+        at(10, 12, 45),
+        at(10, 14, 45),
+        CommitmentKind.CLASS,
+        CAMPUS,
+        late_allowed=True,
+    )
+    meeting = Commitment(
+        "rdv",
+        "Rdv",
+        at(10, 15, 15),
+        at(10, 16, 15),
+        CommitmentKind.OTHER,
+        CLUB,
+        late_allowed=False,
+        travel_back=False,
+    )
+    minutes = {frozenset({"club", p}): 90 for p in ("campus", "home")}
+    minutes |= {frozenset({"friend", "campus"}): 20, frozenset({"friend", "home"}): 10}
+    outcome = plan(
+        data(
+            commitments=[lesson, meeting],
+            stays=[
+                DeclaredStay(FRIEND, at(10, 11, 15), at(10, 13, 15), ref="ami"),
+                DeclaredStay(CLUB, at(10, 13, 15), at(10, 14, 15), ref="club"),
+            ],
+            now=at(9, 6),
+            horizon_end=at(10, 23),
+        ),
+        FakeRouting(minutes),
+    )
+    check(outcome)
+    there = next(b for b in outcome.travel if b.anchor == "to:rdv")
+    assert (there.origin, there.status) == (HOME, TravelStatus.IMPOSSIBLE)
+    assert outcome.status is OutcomeStatus.PARTIAL
+
+
 def test_planned_locations_at_once_in_the_same_place_are_not_asked() -> None:
     """At the friend's from 10:00 to 14:00 and from 12:00 to 16:00: the same place, no
     ambiguity, no question (review of 3f649b6, m-2)."""
