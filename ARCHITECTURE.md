@@ -153,9 +153,7 @@ M -- T
   source des cours (`PUT /v1/ics`) ; la position du téléphone (`POST /v1/location`) ; le
   modèle Gemini (`PUT /v1/llm`) ; la lecture de `/v1/status`, dont `calendar_path` contient le
   jeton du calendrier, de `/v1/diagnostics` et du schéma `/v1/openapi.json`. coachbox, qui lit
-  des contenus externes (e-mails), détient donc ce jeton. Aucune protection supplémentaire
-  n'est prévue (usage personnel, choix de l'utilisateur) ; un jeton par service reste sa
-  décision.
+  des contenus externes (e-mails), le détient tant qu'il n'a pas basculé sur le sien.
 
 ## 3. Architecture logique
 

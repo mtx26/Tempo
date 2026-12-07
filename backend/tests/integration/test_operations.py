@@ -1772,6 +1772,25 @@ def test_free_time_is_the_empty_time_of_the_published_plan(session: Session) -> 
     check({lecture["id"], f"activity:{created['activity']['id']}"})
     assert "intervalle" in err(session, "free_time", start=last, end=first)
 
+    # Arriving after the end of the range at a class that overlaps it (review of 08/12): the
+    # range bounds the free time, the class time before the arrival is free.
+    nine = ok(session, "get_schedule", start="2026-12-09T00:00", end="2026-12-10T00:00")
+    other = next(i for i in nine["items"] if i["type"] == "class")
+    begins = datetime.fromisoformat(other["start"])
+    ok(
+        session,
+        "set_class_attendance",
+        activity_id=other["activity_id"],
+        attendance="partial",
+        arrive_at=(begins + timedelta(minutes=60)).isoformat(),
+    )
+    cut = (begins + timedelta(minutes=30)).isoformat()
+    window = ok(session, "free_time", start=begins.isoformat(), end=cut)
+    for slot in window["free"]:
+        assert begins <= datetime.fromisoformat(slot["start"]) < datetime.fromisoformat(slot["end"])
+        assert datetime.fromisoformat(slot["end"]) <= datetime.fromisoformat(cut)
+    assert window["free_minutes"] <= 30
+
 
 def _union(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
     merged: list[tuple[datetime, datetime]] = []

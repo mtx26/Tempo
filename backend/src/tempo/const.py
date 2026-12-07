@@ -219,6 +219,8 @@ CONVERSATION_DRAFT_VALIDITY = timedelta(hours=24)
 CONVERSATION_DRAFT_KIND = "conversation_draft"
 
 # --- assistant and API --------------------------------------------------------------------------
+API_CLIENTS = ("api", "ha")
+"""Tokens that open the whole REST API: the shared one (until retired) and Home Assistant's."""
 SERVICE_SOURCES = {"coachbox": "coach"}
 """A service with its own token writes only the elements of its source (``source`` +
 ``external_id``), by ``SOURCE_OPERATIONS`` (user's decision of 07/12, ARCHITECTURE.md §2)."""

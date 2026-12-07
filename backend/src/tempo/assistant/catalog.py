@@ -122,7 +122,7 @@ from tempo.planning.views import (
     travel_out,
 )
 from tempo.scheduler.model import SESSION_PREFERENCE_KEYS, Preferences
-from tempo.timeutil import end_of_day, utc
+from tempo.timeutil import Interval, end_of_day, subtract, utc
 from tempo.transport.access import Access, Routing
 from tempo.transport.itinerary import (
     Criteria,
@@ -362,21 +362,18 @@ def free_time(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
         stated = item.get("attendance", {})
         if stated.get("absent") or (item.get("all_day") and not item.get("busy")):
             continue
+        # As attended (``ActivityRow.attended``): the stated arrival and departure.
         begins = datetime.fromisoformat(stated.get("arrive_at", item["start"]))
-        ends = datetime.fromisoformat(stated.get("leave_at", item["end"]))
-        busy.append((max(utc(begins), utc(start)), min(utc(ends), utc(end))))
-    free, cursor = [], utc(start)
-    for begins, ends in sorted(busy):
-        if begins > cursor:
-            free.append((cursor, begins))
-        cursor = max(cursor, ends)
-    if cursor < utc(end):
-        free.append((cursor, utc(end)))
+        busy.append(Interval(begins, datetime.fromisoformat(stated.get("leave_at", item["end"]))))
+    free = subtract(Interval(start, end), busy)
     return {
-        "free_minutes": sum((e - b for b, e in free), timedelta()) // timedelta(minutes=1),
+        "free_minutes": sum((i.end - i.start for i in free), timedelta()) // timedelta(minutes=1),
         "free": [
-            {"start": b.astimezone(ctx.tz).isoformat(), "end": e.astimezone(ctx.tz).isoformat()}
-            for b, e in free
+            {
+                "start": i.start.astimezone(ctx.tz).isoformat(),
+                "end": i.end.astimezone(ctx.tz).isoformat(),
+            }
+            for i in free
         ],
     }
 

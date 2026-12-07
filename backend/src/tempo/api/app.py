@@ -28,7 +28,12 @@ from tempo.api.llm import router as llm_router
 from tempo.api.location import router as location_router
 from tempo.application.gemini import build_assistant
 from tempo.config import Settings
-from tempo.const import SERVICE_SOURCES, SOURCE_OPERATIONS, WORKER_HEARTBEAT_MAX_AGE
+from tempo.const import (
+    API_CLIENTS,
+    SERVICE_SOURCES,
+    SOURCE_OPERATIONS,
+    WORKER_HEARTBEAT_MAX_AGE,
+)
 from tempo.db.store import job_statuses, replan_request
 from tempo.transport.feeds import FEEDS, Operator
 from tempo.transport.motis import HEALTH_PATH, MotisClient
@@ -244,7 +249,6 @@ def create_app(settings: Settings) -> FastAPI:
         client: token.get_secret_value().encode()
         for client, token in settings.service_tokens().items()
     }
-    source_paths = {f"/v1/operations/{name}" for name in SOURCE_OPERATIONS}
 
     def require_token(
         request: Request,
@@ -262,10 +266,12 @@ def create_app(settings: Settings) -> FastAPI:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         client = request.state.client = found[0]
-        allowed = client in {"api", "ha"} or (
+        route = getattr(request.scope.get("route"), "path", None)
+        allowed = client in API_CLIENTS or (
             client in SERVICE_SOURCES
             and request.method == "POST"
-            and request.url.path in source_paths
+            and route == "/v1/operations/{name}"
+            and request.path_params.get("name") in SOURCE_OPERATIONS
         )
         if not allowed:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "token not allowed here")

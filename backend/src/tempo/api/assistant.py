@@ -103,14 +103,14 @@ def call_operation(
     operation = CATALOG.get(name)
     if operation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown operation")
+    client: str = request.state.client
+    if client in SERVICE_SOURCES and body.get("source") != SERVICE_SOURCES[client]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "token not allowed for this source")
     key = fingerprint = None
     if idempotency_key and operation.mutates:
         key, fingerprint, previous = _idempotency(session, name, idempotency_key, body)
         if previous is not None:
             return previous
-    client: str = request.state.client
-    if client in SERVICE_SOURCES and body.get("source") != SERVICE_SOURCES[client]:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "token not allowed for this source")
     outcome = run_operation(_context(request, session, client), name, body)
     if not outcome["ok"]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, outcome["error"])
