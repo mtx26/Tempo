@@ -566,8 +566,7 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
 
 def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: Session) -> None:
     """« Et si j'ajoutais… » in one turn: the model adds then simulates (plan_now dry_run); the
-    addition is previewed (the change asked, never the moves of the re-plan: 06/12, C), not
-    applied; « oui » applies it."""
+    addition is previewed with the plan's diff, not applied; « oui » applies it."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
     task = {"kind": "study", "title": "Chimie", "duration_minutes": 120, "splittable": True}
@@ -579,17 +578,16 @@ def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: S
     reply = assistant(llm).reply(ctx, "et si j'ajoutais 2 h de chimie ?", [])
     assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
     assert reply.text.startswith("Aperçu à confirmer. Ajout de l'activité « Chimie » (120 min).")
-    assert "Aucun autre changement du planning" not in reply.text
-    assert "déplacée" not in reply.text and "Trajets recalculés" not in reply.text
+    assert "Aucun autre changement du planning" not in reply.text  # the plan's diff is told
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Chimie")) is None
     applied = assistant(ScriptedModels(*decision_turn(reply.proposal_id))).reply(ctx, "oui", [])
     assert applied.status == "completed", applied.text
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Chimie")).one()
 
 
-def test_a_preview_of_absences_names_each_class_and_only_what_is_asked(session: Session) -> None:
-    """06/12, C: absences previewed by class, day and attendance; the moves, sessions and
-    journeys of the re-plan are not changes the user asked for and are not shown."""
+def test_a_preview_of_absences_names_each_class_and_its_attendance(session: Session) -> None:
+    """06/12, C: absences previewed by class, day and attendance, then everything the re-plan
+    changes (the user's correction of 07/12: « montre tout ce qui change »)."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
     classes = session.scalars(
@@ -619,8 +617,7 @@ def test_a_preview_of_absences_names_each_class_and_only_what_is_asked(session: 
         "Présence au cours « Analyse » le 08/12 de 10:00 à 12:00 : absent. "
         "Présence au cours « Analyse » le 09/12 de 10:00 à 12:00 : arrivée 11:00, départ 12:00."
     ), reply.text
-    for moved in ("déplacée", "ajoutée", "durée", "Trajets recalculés", "Aucun autre"):
-        assert moved not in reply.text, reply.text
+    assert reply.text.endswith("Êtes-vous d'accord ?")
 
 
 def test_a_preview_of_a_planned_location_names_the_place_and_its_period(

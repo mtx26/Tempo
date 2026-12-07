@@ -439,7 +439,8 @@ def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
 def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
     preview created, then its re-plan; the activities it keeps must be as they were. Returns
-    what it did in words, like its preview (``_told``)."""
+    what it did in words (``_told``): its changes and the new problems of its re-plan, the
+    plan's diff only for a reorganisation (the re-plan is then what was asked)."""
     kept = details["kept_activities"]
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("une activité à conserver a changé depuis l'aperçu")
@@ -459,7 +460,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
     ctx.changed.extend(execution.changed)
-    return _told(effects, result, plan)
+    return _told(effects, result, plan != PlanIn())
 
 
 def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[Decided, str]:
@@ -537,9 +538,8 @@ def _propose(
     turn: Turn, kept: list[dict[str, Any]], keep: list[str], draft: ProposalRow | None
 ) -> Reply:
     """Preview the changes of the turn: re-plan them (the last re-plan of the turn when nothing
-    followed it), check the activities to keep, tell the changes asked and the new problems of
-    the re-plan (its moves only when the re-plan is what is asked: a reorganisation), roll
-    everything back and save the request to confirm."""
+    followed it), check the activities to keep, tell the changes, everything the re-plan
+    changes and its new problems, roll everything back and save the request to confirm."""
     ctx = turn.ctx
     result = turn.planned
     if result is None:
@@ -558,7 +558,7 @@ def _propose(
     for activity in kept:
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
         effects.append(f"Conserver « {activity['title']} » le {at:%d/%m à %H:%M}")
-    told = _told(effects, result, turn.plan)
+    told = _told(effects, result, True)
     _rollback(turn)
     details = {
         "plan_changes": _stored(turn.steps),
@@ -576,11 +576,10 @@ def _propose(
     return _close(turn, reply)
 
 
-def _told(effects: list[str], result: dict[str, Any], plan: PlanIn) -> str:
-    """The words of a request, previewed or applied: its changes (``effects``), the moves of its
-    re-plan only when the re-plan is what is asked (a reorganisation), and the new problems
-    of the re-plan."""
-    if plan != PlanIn():
+def _told(effects: list[str], result: dict[str, Any], diff: bool) -> str:
+    """The words of a request, previewed or applied: its changes (``effects``), with ``diff``
+    everything its re-plan changes, then the new problems of the re-plan."""
+    if diff:
         effects = [*effects, *(result.get("changes") or ["Aucun autre changement du planning"])]
     problems = result.get("new_problems") or []
     warning = f" Attention : {' ; '.join(problems)}." if problems else ""

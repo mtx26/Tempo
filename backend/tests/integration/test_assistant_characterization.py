@@ -736,8 +736,7 @@ def test_a_reason_starts_a_sentence(session: Session) -> None:
             response(say("Prêt.")),
         )
     ).reply(ctx, "ajoute la visite au campus", [])
-    # Only the change asked is previewed, never the journeys the re-plan changes (06/12, C).
-    assert "Trajets recalculés" not in moved.text, moved.text
+    assert ". Trajets recalculés. " in moved.text, moved.text
     lost = ScriptedModels(  # an error the model reads (B2, 06/12)
         response(tool_use("resume_request", {"draft_id": str(uuid.uuid4())})), response(say("?"))
     )
