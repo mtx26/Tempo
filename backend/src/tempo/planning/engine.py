@@ -602,11 +602,11 @@ def leaving(
     end = last.end
     if not last.travel_back:
         return None, end, ""
+    if _taken_back(data, last):
+        return None, end, ""
     after = _base(data, end)
     moment = _last_change(data, end)
     changed = after is not None and after != _base(data, last.start)
-    if changed and _taken(data, moment, last.place):
-        return None, end, ""
     start = None if following is None else following.start
     night = start is None or utc(start) >= utc(end_of_day(evening(end, tz), tz))
     tonight = night and home_tonight(data, end)
@@ -1259,6 +1259,14 @@ def _move(
     return legs([leave], end_place=after, anchor=anchor)
 
 
+def _taken_back(data: PlanningInput, event: LocatedEvent) -> bool:
+    """Whether the user is at their base with no journey once ``event`` is over: the last
+    change of base during it or at its end has none for them there (``_taken``), even when the
+    base ends as it began (a planned location there that ends with it, variants 41351)."""
+    moment = _last_change(data, event.end)
+    return utc(moment) > utc(event.start) and _taken(data, moment, event.place)
+
+
 def _taken(data: PlanningInput, moment: datetime, at: Place | None = None) -> bool:
     """Whether the change of base at ``moment`` has no journey for the user at ``at`` (None:
     at the base before it), at the new base from then, as if teleported (decision of the user,
@@ -1444,10 +1452,7 @@ def _validate(
         assert e.place is not None  # noqa: S101 - located
         # Back by their own means, or the base changed during it with no journey for the user
         # there (``leaving``): at the base from its end.
-        back = e.travel_back and not (
-            _base(data, e.end) != _base(data, e.start)
-            and _taken(data, _last_change(data, e.end), e.place)
-        )
+        back = e.travel_back and not _taken_back(data, e)
         base = None if back else _base(data, e.end)
         return Stop(
             label,

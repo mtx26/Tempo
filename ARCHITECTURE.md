@@ -6612,6 +6612,14 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   l'instant), déjà celle du changement de résidence de ce jour. `_switches` part de la veille
   de maintenant (`_changes` ne garde toujours que les changements après maintenant).
   `test_the_change_day_before_now_keeps_its_own_anchor` (rouge avant).
+- `variants` 41351 (invalide, « journey Campus -> Maman leaves campus but the user is at
+  home », depuis les champs aller/retour des lieux prévus du point 4) : un lieu prévu « je
+  rentre avec ma mère » commencé et fini pendant un cours au même lieu laissait la même base
+  au début et à la fin du cours ; la chaîne et le validateur ne cherchaient le changement sans
+  trajet que quand la base différait, d'où un retour depuis le campus alors que l'utilisateur
+  était ramené à la maison. Un seul critère pour les deux : `engine._taken_back` (le dernier
+  changement pendant l'événement ou à sa fin, sans trajet pour l'utilisateur là).
+  `test_taken_back_from_a_planned_location_ending_with_an_event_there` (rouge avant).
 
 ## 13. Décisions techniques conservées
 

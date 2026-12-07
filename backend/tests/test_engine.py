@@ -632,6 +632,20 @@ def test_a_change_with_no_journey_follows_where_the_user_is() -> None:
         assert trips(outcome, 8) == expected
 
 
+def test_taken_back_from_a_planned_location_ending_with_an_event_there() -> None:
+    """Long fuzz of the counter review of 07/12 (variants 41351, from the point 4): a class on
+    campus from 16:00 to 18:00, at the campus from 17:00 to 18:00 « je rentre avec ma mère »
+    (taken or not there). The base is the same at the start and at the end of the class, yet
+    its last change, at its end, takes the user home with no journey: no way back (before, a
+    way back from the campus while the user was home: plan refused)."""
+    for to in (True, False):
+        stay = DeclaredStay(CAMPUS, at(8, 17), at(8, 18), ref="s", travel_to=to, travel_back=False)
+        outcome = plan(data(commitments=[lecture(8, 16, 18)], stays=[stay]), FakeRouting())
+        check(outcome)
+        assert trips(outcome, 8) == [("home", "campus")]
+        assert outcome.status is OutcomeStatus.COMPLETE
+
+
 def test_a_journey_arriving_after_a_change_with_no_journey_is_made_with_it() -> None:
     """Long fuzz of 07/12 (variants 737 and 838): at the father's until 16:30, 90 minutes from
     home, taken to the club at 16:40; the way home would arrive at 18:00, after the user is
