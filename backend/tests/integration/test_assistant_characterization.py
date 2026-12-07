@@ -459,13 +459,16 @@ def test_a_failure_is_told_in_the_users_words(session: Session) -> None:
         )
     ).reply(ctx, "renomme le fractionné", [])
     assert run_operation(ctx, "cancel_event", {"activity_id": str(training.id)})["ok"]
-    resumed = assistant(
-        ScriptedModels(response(tool_use("resume_request", {"draft_id": kept.draft_id})))
-    ).reply(ctx, "mardi", [])
-    assert resumed.text.startswith(
-        "Simulation impossible. Lot interrompu à l'étape 1 : activité annulée : non modifiable "
-        "(seule une activité annulée se restaure). Aucune modification appliquée."
-    ), resumed.text
+    # A resumed batch stopped at a step is an error the model reads (B2, 06/12), in words.
+    llm = ScriptedModels(
+        response(tool_use("resume_request", {"draft_id": kept.draft_id})), response(say("Ok."))
+    )
+    assistant(llm).reply(ctx, "mardi", [])
+    (told,) = tool_results(llm.requests[1])
+    assert told["error"] == (
+        "lot interrompu à l'étape 1 : activité annulée : non modifiable (seule une activité "
+        "annulée se restaure)"
+    ), told
 
 
 def test_a_place_preview_names_the_place_and_its_aliases(session: Session) -> None:
@@ -735,12 +738,13 @@ def test_a_reason_starts_a_sentence(session: Session) -> None:
         )
     ).reply(ctx, "ajoute la visite au campus", [])
     assert ". Trajets recalculés. " in moved.text, moved.text
-    lost = assistant(
-        ScriptedModels(response(tool_use("resume_request", {"draft_id": str(uuid.uuid4())})))
-    ).reply(ctx, "et pour la visite ?", [])
-    assert lost.text.startswith(
-        "Demande introuvable ou expirée dans cette conversation. Aucune modification appliquée."
-    ), lost.text
+    lost = ScriptedModels(  # an error the model reads (B2, 06/12)
+        response(tool_use("resume_request", {"draft_id": str(uuid.uuid4())})), response(say("?"))
+    )
+    assistant(lost).reply(ctx, "et pour la visite ?", [])
+    assert tool_results(lost.requests[1]) == [
+        {"ok": False, "error": "demande introuvable ou expirée dans cette conversation"}
+    ]
     asked = assistant(
         ScriptedModels(
             response(

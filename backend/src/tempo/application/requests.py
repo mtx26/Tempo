@@ -341,13 +341,14 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
 
 def ask(turn: Turn, arguments: dict[str, Any]) -> Reply:
     """``clarify_request``: the changes of the turn and those the model declares wait in a draft
-    for the user's answer; nothing is applied."""
+    for the user's answer; nothing is applied. Invalid arguments raise, for the model to
+    correct (``OpError``, ``ValidationError``)."""
+    body = ClarifyIn.model_validate(arguments)
+    steps = _declared(list(turn.steps), body.changes)
+    reply = Reply("", turn.operations, status=body.reason)
     try:
-        body = ClarifyIn.model_validate(arguments)
-        steps = _declared(list(turn.steps), body.changes)
-        reply = Reply("", turn.operations, status=body.reason)
         return _suspend(turn, reply, steps, body.keep_activities, None, body.question)
-    except (OpError, ValidationError) as exc:
+    except OpError as exc:  # the draft cannot be saved (no owner): the turn stops
         return abort(turn, validation_detail(exc))
 
 
@@ -355,59 +356,57 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
     """``resume_request``: a draft or a preview of the thread, with the user's additions and
     corrections. Waiting for another answer, it stays a draft; otherwise its steps run again in
     the turn (with the identifiers they created) and it is previewed: a draft keeps its row and
-    its id, a revised preview gets a new one."""
+    its id, a revised preview gets a new one. A request that cannot be resumed, or whose steps
+    fail when they run again, raises for the model to correct (``OpError``,
+    ``ValidationError``): the changes are undone and the request keeps waiting as it was."""
     ctx = turn.ctx
-    try:
-        body = ResumeIn.model_validate(arguments)
-        previous = turn.requests.get(str(body.draft_id))
-        if previous is None or previous.status != "pending":  # decided this turn
-            raise OpError("demande introuvable ou expirée dans cette conversation")
-        turn.resumed = str(previous.id)
-        details = previous.details
-        edits: dict[int, ChangeEdit] = {}
-        for edit in body.edits:
-            if edit.step > len(details["plan_changes"]) or edit.step in edits:
-                raise OpError(f"étape de brouillon introuvable ou répétée : {edit.step}")
-            edits[edit.step] = edit
-        released = set(body.release_activities)
-        if released.difference(details["keep_activities"]):
-            raise OpError("activité à retirer des contraintes introuvable")
-        steps = []
-        for index, step in enumerate(details["plan_changes"], start=1):
-            edited = edits.get(index, ChangeEdit(step=index))
-            if not edited.remove:
-                values = {**step["arguments"], **edited.arguments}
-                steps.append(_step(step["name"], values, step["ids"]))
-        steps = _declared(steps, body.changes)
-        retained = [activity for activity in details["keep_activities"] if activity not in released]
-        keep = list(dict.fromkeys([*retained, *body.keep_activities]))
-        kept = kept_activities(ctx, keep)
-        if kept[: len(retained)] != [
-            activity for activity in details["kept_activities"] if activity["id"] not in released
-        ]:
-            raise OpError("une activité à conserver a changé depuis la clarification")
-        turn.plan, turn.planned = PlanIn.model_validate(details["plan"]), None
-    except (OpError, ValidationError) as exc:
-        return abort(turn, validation_detail(exc))
+    body = ResumeIn.model_validate(arguments)
+    previous = turn.requests.get(str(body.draft_id))
+    if previous is None or previous.status != "pending":  # decided this turn
+        raise OpError("demande introuvable ou expirée dans cette conversation")
+    details = previous.details
+    edits: dict[int, ChangeEdit] = {}
+    for edit in body.edits:
+        if edit.step > len(details["plan_changes"]) or edit.step in edits:
+            raise OpError(f"étape de brouillon introuvable ou répétée : {edit.step}")
+        edits[edit.step] = edit
+    released = set(body.release_activities)
+    if released.difference(details["keep_activities"]):
+        raise OpError("activité à retirer des contraintes introuvable")
+    steps = []
+    for index, step in enumerate(details["plan_changes"], start=1):
+        edited = edits.get(index, ChangeEdit(step=index))
+        if not edited.remove:
+            values = {**step["arguments"], **edited.arguments}
+            steps.append(_step(step["name"], values, step["ids"]))
+    steps = _declared(steps, body.changes)
+    retained = [activity for activity in details["keep_activities"] if activity not in released]
+    keep = list(dict.fromkeys([*retained, *body.keep_activities]))
+    kept = kept_activities(ctx, keep)
+    if kept[: len(retained)] != [
+        activity for activity in details["kept_activities"] if activity["id"] not in released
+    ]:
+        raise OpError("une activité à conserver a changé depuis la clarification")
+    plan = PlanIn.model_validate(details["plan"])
+    if body.question is None and not steps and plan == PlanIn():
+        raise OpError("aucune modification à prévisualiser")
+    asked = turn.plan
+    turn.resumed, turn.plan, turn.planned = str(previous.id), plan, None
     draft = previous if previous.kind == CONVERSATION_DRAFT_KIND else None
     if body.question is not None:
         reply = Reply("", turn.operations, status=body.reason)
         return _suspend(turn, reply, steps, keep, draft, body.question)
     try:
-        if not steps and turn.plan == PlanIn():
-            raise OpError("aucune modification à prévisualiser")
         for index, step in enumerate(steps, start=1):
             outcome = _run(turn, step["name"], step["arguments"], step["ids"])
             if not outcome["ok"]:
                 raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         return _propose(turn, kept, keep, draft)
-    except (OpError, ValidationError) as exc:
-        failed = Reply(
-            _nothing(f"Simulation impossible. {_sentence(validation_detail(exc))}"),
-            turn.operations,
-            status="interrupted",
-        )
-        return _suspend(turn, failed, steps, keep, draft, "Que faut-il corriger ?")
+    except (OpError, ValidationError):
+        _rollback(turn)
+        turn.steps.clear()
+        turn.resumed, turn.plan, turn.planned = None, asked, None
+        raise
 
 
 def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:

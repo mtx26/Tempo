@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from tempo.application.requests import (
@@ -30,7 +31,7 @@ from tempo.application.requests import (
     resume,
     stage,
 )
-from tempo.assistant.catalog import OpContext, pending_question
+from tempo.assistant.catalog import OpContext, OpError, pending_question, validation_detail
 from tempo.const import (
     CONVERSATION_BUDGET_SECONDS,
     CONVERSATION_DRAFT_KIND,
@@ -278,10 +279,12 @@ class ToolLoopAssistant:
                 # The user's decisions first, before the changes this step prepares.
                 for call in sorted(answer.calls, key=lambda call: call.name != "decide_proposal"):
                     if call.name in {"clarify_request", "resume_request"}:
-                        if len(answer.calls) != 1 or (turn.steps and call.name == "resume_request"):
-                            return abort(turn, "L'aperçu doit contenir toutes les étapes du lot")
-                        control = ask if call.name == "clarify_request" else resume
-                        return control(turn, call.arguments)
+                        # Its error is the model's to correct, like that of any other tool.
+                        try:
+                            return _control(turn, call, len(answer.calls))
+                        except (OpError, ValidationError) as exc:
+                            results.append((call, {"ok": False, "error": validation_detail(exc)}))
+                            continue
                     outcome = (
                         decide(turn, call.arguments)
                         if call.name == "decide_proposal"
@@ -291,6 +294,18 @@ class ToolLoopAssistant:
                 self._model.add_results(conversation, results)
         except TurnInterruptedError as exc:
             return abort(turn, str(exc))
+
+
+def _control(turn: Turn, call: ToolCall, calls: int) -> Reply:
+    """``clarify_request`` or ``resume_request``: called alone, a resumed request before any
+    change of the turn."""
+    if calls != 1 or (turn.steps and call.name == "resume_request"):
+        raise OpError(
+            "clarify_request ou resume_request s'appelle seul, avec toutes les étapes du lot ; "
+            "resume_request avant tout autre changement"
+        )
+    control = ask if call.name == "clarify_request" else resume
+    return control(turn, call.arguments)
 
 
 def _message(turn: Turn) -> str:

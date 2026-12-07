@@ -337,9 +337,12 @@ def test_revise_workday_preview_after_question_about_hours(
                 )
             )
         )
+        script.script.append(response(say("Quel lieu ?")))
         invalid = agent.reply(ctx, "De 8 à 17 h.", [])
-        assert invalid.status == "interrupted" and invalid.proposal_id is None
-        assert "validation error" not in invalid.text and "pydantic.dev" not in invalid.text
+        assert invalid.proposal_id is None and invalid.draft_id is None
+        (told,) = tool_results(script.requests[-1])  # the model reads the error (B2, 06/12)
+        assert told["ok"] is False
+        assert "validation error" not in told["error"] and "pydantic.dev" not in told["error"]
         assert original_row.status == "pending"
     script.script.append(
         response(
@@ -582,16 +585,98 @@ def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: S
 
 
 def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:
-    """The re-plan of a request is its options, never a declared step."""
+    """The re-plan of a request is its options, never a declared step: the model reads why
+    (like the error of any other tool) and answers in the same turn."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
     declared = {"changes": [{"name": "plan_now", "arguments": {}}], "question": "Quand ?"}
-    llm = ScriptedModels(response(tool_use("clarify_request", declared)))
+    llm = ScriptedModels(
+        response(tool_use("clarify_request", declared)), response(say("Quand veux-tu ?"))
+    )
     reply = assistant(llm).reply(ctx, "réorganise plus tard", [])
-    assert reply.status == "interrupted" and not reply.draft_id
-    assert reply.text.startswith(  # never a tool name (review of 04/12, point 1b)
-        "Étape impossible dans une demande : une consultation ou un recalcul n'en est pas une."
-    ), reply.text
+    (told,) = tool_results(llm.requests[1])
+    assert told == {
+        "ok": False,
+        "error": "étape impossible dans une demande : une consultation ou un recalcul n'en est "
+        "pas une",
+    }
+    assert reply.text == "Quand veux-tu ?" and not reply.draft_id
+    assert list(session.scalars(select(ProposalRow))) == []
+
+
+def test_a_clarification_with_an_invalid_step_is_corrected_in_the_turn(session: Session) -> None:
+    """B2 (06/12): a step with invalid arguments in ``clarify_request`` is an error the model
+    reads; corrected in the same turn, the draft is made (one turn, no interruption)."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+
+    def asked(at: str) -> dict[str, Any]:
+        change = {"name": "set_residence_switch_time", "arguments": {"at": at}}
+        return {"changes": [change], "question": "À partir de quel vendredi ?"}
+
+    llm = ScriptedModels(
+        response(tool_use("clarify_request", asked("midi"))),
+        response(tool_use("clarify_request", asked("12:00"))),
+    )
+    reply = assistant(llm).reply(ctx, "je change de résidence à midi", [])
+    (told,) = tool_results(llm.requests[1])
+    assert told["ok"] is False and "at" in told["error"], told
+    assert reply.status == "clarification" and reply.draft_id is not None, reply.text
+    draft = session.get(ProposalRow, uuid.UUID(reply.draft_id))
+    assert draft is not None
+    assert [step["arguments"] for step in draft.details["plan_changes"]] == [{"at": "12:00"}]
+
+
+def test_a_resumed_request_whose_step_fails_is_told_to_the_model_and_kept(
+    session: Session,
+) -> None:
+    """B2 (06/12): a step of a resumed draft that fails when it runs again is an error the
+    model reads; the draft keeps its steps and waits, nothing is written."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    rename = {"name": "update_event", "arguments": {"activity_id": str(training.id), "title": "X"}}
+    kept = assistant(
+        ScriptedModels(
+            response(tool_use("clarify_request", {"changes": [rename], "question": "Quand ?"}))
+        )
+    ).reply(ctx, "renomme le fractionné", [])
+    assert kept.draft_id is not None
+    assert run_operation(ctx, "cancel_event", {"activity_id": str(training.id)})["ok"]
+    llm = ScriptedModels(
+        response(tool_use("resume_request", {"draft_id": kept.draft_id})),
+        response(say("Le fractionné est annulé : que veux-tu faire ?")),
+    )
+    reply = assistant(llm).reply(ctx, "mardi", [])
+    (told,) = tool_results(llm.requests[1])
+    assert told["ok"] is False and told["error"].startswith("lot interrompu à l'étape 1 : ")
+    assert reply.text == "Le fractionné est annulé : que veux-tu faire ?", reply.text
+    draft = session.get(ProposalRow, uuid.UUID(kept.draft_id))
+    assert draft is not None and draft.status == "pending"
+    assert draft.details["plan_changes"][0]["arguments"] == rename["arguments"]
+    assert session.get(ActivityRow, training.id).title != "X"  # type: ignore[union-attr]
+    assert list(session.scalars(select(ProposalRow))) == [draft]
+
+
+def test_a_control_tool_called_with_others_is_an_error_the_model_reads(session: Session) -> None:
+    """``clarify_request`` is called alone: with another call, the model reads why, the other
+    call runs, and a second ``clarify_request`` keeps it in the draft."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    task = {"kind": "study", "title": "Chimie", "duration_minutes": 60, "splittable": True}
+    question = {"question": "Pour quand ?"}
+    llm = ScriptedModels(
+        response(tool_use("create_event", task), tool_use("clarify_request", question)),
+        response(tool_use("clarify_request", question)),
+    )
+    reply = assistant(llm).reply(ctx, "ajoute de la chimie", [])
+    results = tool_results(llm.requests[1])
+    assert [r["ok"] for r in results] == [True, False], results
+    assert reply.status == "clarification" and reply.draft_id is not None, reply.text
+    draft = session.get(ProposalRow, uuid.UUID(reply.draft_id))
+    assert draft is not None
+    assert [step["name"] for step in draft.details["plan_changes"]] == ["create_event"]
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Chimie")) is None
 
 
 @pytest.fixture
@@ -1273,10 +1358,13 @@ def test_only_owner_and_thread_can_resume_or_cancel(
         draft_id = first["draft_id"]
         public = api.post("/v1/operations/list_proposals", headers=AUTH, json={}).json()
         assert draft_id not in str(public)
-        llm.script.append(response(tool_use("resume_request", {"draft_id": draft_id})))
+        llm.script += [
+            response(tool_use("resume_request", {"draft_id": draft_id})),
+            response(say("Je ne trouve pas cette demande.")),
+        ]
         wrong = api.post("/v1/conversation", headers=AUTH, json={**other, "text": "oui"}).json()
-        assert not wrong["changed"] and "introuvable" in wrong["reply"]
-        sent = llm.requests[-1]["contents"]
+        assert not wrong["changed"] and "introuvable" in tool_results(llm.requests[-1])[0]["error"]
+        sent = llm.requests[-2]["contents"]
         assert len(sent) == 1 and "rapport 3 h" not in sent[0].parts[0].text
         # Another user or thread cannot decide it; its owner cannot confirm a draft (it waits
         # for its answer), only abandon it.
@@ -1416,9 +1504,12 @@ def test_expired_draft_cannot_be_resumed(session: Session) -> None:
         ScriptedModels(response(tool_use("clarify_request", {"question": "Quelle date ?"})))
     ).reply(ctx, "Ajoute un rendez-vous", [])
     assert first.draft_id is not None
-    later = ScriptedModels(response(tool_use("resume_request", {"draft_id": first.draft_id})))
-    result = assistant(later).reply(replace(ctx, now=NOW + timedelta(hours=24)), "demain", [])
-    assert result.status == "interrupted" and "expiré" in result.text
+    later = ScriptedModels(
+        response(tool_use("resume_request", {"draft_id": first.draft_id})),
+        response(say("Cette demande a expiré.")),
+    )
+    assistant(later).reply(replace(ctx, now=NOW + timedelta(hours=24)), "demain", [])
+    assert "expirée" in tool_results(later.requests[1])[0]["error"]
     assert "Quelle date" not in later.requests[0]["contents"][-1].parts[0].text
 
 

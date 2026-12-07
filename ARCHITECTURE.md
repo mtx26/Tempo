@@ -305,6 +305,11 @@ Contrat (implémenté) :
   le lieu des activités à conserver. Un lot devient une seule proposition `plan_changes`
   après simulation.
   La même ligne et le même identifiant sont utilisés quand le lot vient d'un brouillon.
+- `clarify_request` et `resume_request` s'appellent seuls dans une réponse du modèle, et
+  `resume_request` avant tout changement du tour. Leur erreur (appel accompagné, arguments ou
+  étape invalides, demande introuvable, étape rejouée en échec, aperçu impossible) est rendue
+  au modèle comme celle de tout autre outil, sans interrompre le tour : les changements
+  rejoués sont annulés et la demande reprise reste en attente telle quelle.
 - Un événement qui bloque une journée entière exige un aperçu. Une question sur un aperçu
   le laisse en attente. Une correction explicite dans
   le même fil reprend les opérations de cet aperçu. Après préparation de la demande révisée,
@@ -6183,6 +6188,10 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   le 08/12 à 09:50 »). Le sujet, identité de la clé `issue:<code>:<sujet>`, reste le libellé
   du trajet en UTC : une notification ouverte garde sa clé et son texte est mis à jour sans
   nouvel envoi. Les expressions anglaises de la migration 0014 (historique) restent.
+- Erreurs de `clarify_request` et `resume_request` rendues au modèle (décision de
+  l'utilisateur, B2) : il les corrige dans le même tour, comme celles des autres outils (§4).
+  Supprimés : l'arrêt du tour sur ces erreurs et le brouillon « Simulation impossible… Que
+  faut-il corriger ? » d'une reprise en échec, qui reste en attente telle qu'elle était.
 
 ## 13. Décisions techniques conservées
 
