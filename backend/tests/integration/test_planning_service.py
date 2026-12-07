@@ -271,20 +271,20 @@ def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> Non
 
 
 def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Session) -> None:
-    """Review of R1 (M1): 40 min due after the horizon are planned now in full (rounded to the
-    grid), not a 30-min share leaving 10 min that would never be planned."""
+    """Review of R1 (M1): 70 min due after the horizon are planned now in full (rounded to the
+    grid), not a 60-min share leaving 10 min that would never be planned."""
     seed(session)  # horizon_days = 6 from 2026-12-07
-    far = study_task("lecture", 40, date(2027, 3, 7))
+    far = study_task("lecture", 70, date(2027, 3, 7))
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")
-    assert version.summary["spread"][str(far.id)] == 40
+    assert version.summary["spread"][str(far.id)] == 70
     planned = sum(
         (b.end_at - b.start_at) // timedelta(minutes=1)
         for b in study_rows(session, version)
         if b.activity_id == far.id
     )
-    assert planned == 45
+    assert planned == 75
 
 
 def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Session) -> None:

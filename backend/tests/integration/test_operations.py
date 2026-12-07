@@ -505,7 +505,8 @@ def test_task_without_duration_then_estimated_then_partial_progress(session: Ses
 
 
 def test_study_volume_with_correction_never_double_counts(session: Session) -> None:
-    """B05: 15 h before Friday, blocks near 90 min; done blocks and corrections."""
+    """B05: 15 h before Friday, in sessions of 60 to 120 min (the defaults, decision of 07/12),
+    the longest preferred; done blocks and corrections."""
     seed(session)
     task = ok(
         session,
@@ -520,7 +521,8 @@ def test_study_volume_with_correction_never_double_counts(session: Session) -> N
     blocks = [b for b in study_rows(session, version) if str(b.activity_id) == task["id"]]
     lengths = [(b.end_at - b.start_at).total_seconds() // 60 for b in blocks]
     assert sum(lengths) + version.summary["unplanned_minutes"].get(task["id"], 0) == 900
-    assert sum(1 for x in lengths if x == 90) >= len(lengths) - 2
+    assert all(60 <= x <= 120 for x in lengths)
+    assert sum(1 for x in lengths if x == 120) >= len(lengths) // 2
     first = blocks[0]
     ok(session, "log_work", block_id=str(first.id))
     assert "déjà" in err(session, "log_work", block_id=str(first.id))

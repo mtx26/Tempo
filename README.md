@@ -128,7 +128,7 @@ flowchart LR
   fixed. Changes and cancellations are applied without duplicates. Room names are mapped to
   buildings through aliases.
 - **Study and tasks.** Workload per subject or task, with optional deadlines, split into
-  sessions of 30 to 90 minutes and spread regularly until the deadline. Nothing is scheduled
+  sessions of 60 to 120 minutes by default and spread regularly until the deadline. Nothing is scheduled
   after a deadline without your approval. You report the minutes actually worked.
 - **Sport.** Training sessions are flexible; competitions are fixed. The coach's sessions arrive
   through coachbox. A coach update to a session you protected becomes a proposal.
@@ -747,6 +747,9 @@ operation fails cleanly when replayed, with the French error message quoted belo
   for existing places: unchanged behaviour); the unused `home_place_id` setting is removed. The
   downgrade drops both columns (a planned place stated without a trip has its trips again)
   and does not restore the setting.
+- **0037**: a study (activity or study series) still split into the former default sessions,
+  30 to 90 minutes exactly, gets the new defaults, 60 to 120 minutes; other bounds were stated
+  and stay. The downgrade does the reverse, under the same conditions.
 
 ## Operations
 

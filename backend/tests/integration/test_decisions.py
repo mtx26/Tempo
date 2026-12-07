@@ -716,7 +716,7 @@ def test_located_splittable_task_gets_several_sessions(session: Session) -> None
     row = session.get(ActivityRow, uuid.UUID(task["id"]))
     assert row is not None
     lengths = sorted((s.end_at - s.start_at) // timedelta(minutes=1) for s in row.sessions)
-    assert lengths == [60, 90, 90]  # cut by ``split``, the longest first
+    assert lengths == [120, 120]  # cut by ``split``, the longest first (60 to 120 min)
     # Each session has its journeys, routed and anchored to it (status complete: the validator
     # placed the user on campus for each), none when already there: after a class on campus,
     # or the night after it (no implicit return). Which, depends on the solution found among

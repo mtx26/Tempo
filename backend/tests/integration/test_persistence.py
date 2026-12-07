@@ -105,7 +105,8 @@ def test_study_task_defaults(session: Session) -> None:
     session.add(task)
     session.flush()
     session.refresh(task)
-    assert (task.status, task.session_min, task.session_max) == ("active", 30, 90)
+    # Sessions of 60 to 120 minutes by default (decision of the user, 07/12).
+    assert (task.status, task.session_min, task.session_max) == ("active", 60, 120)
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 
 

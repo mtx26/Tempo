@@ -113,6 +113,7 @@ def test_an_update_applies_what_it_is_given(session: Session) -> None:
         splittable=True,
         deadline="2026-12-11",
     )["activity"]
+    assert task["session_minutes"] == [60, 120]  # the defaults (decision of the user, 07/12)
     done = ok(session, "update_event", activity_id=task["id"], completed=True, notes="rendu")
     assert (done["activity"]["status"], done["activity"]["notes"]) == ("done", "rendu")
     first = goal(session)

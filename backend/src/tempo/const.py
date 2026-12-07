@@ -50,10 +50,11 @@ WORK_CATEGORIES = ("study", "task")
 its work, it stays open until done, its past sessions never reported are missed and a deadline
 it misses is reported. The other categories (training, race, personal) are events: what
 happened is reported once (``report_activity``)."""
-SESSION_MINUTES = 90
+SESSION_MINUTES = 120
 """Longest session of a split activity by default (study, splittable task), also the
-preferred one (shorter allowed when necessary)."""
-MIN_SESSION_MINUTES = 30
+preferred one (shorter allowed when necessary). 60 to 120 minutes: decision of the user
+(07/12), 30 to 90 before (migration 0037)."""
+MIN_SESSION_MINUTES = 60
 """Shortest session of a split activity by default; a rest shorter is not planned."""
 GRID_MINUTES = 15
 """Planning grid (default of the setting ``session_preferences.granularity_minutes``)."""

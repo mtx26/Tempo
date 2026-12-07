@@ -1172,6 +1172,20 @@ def planned_location_ways_added(engine: Engine, loaded: Snapshot) -> None:
     assert "home_place_id" not in {r["key"] for r in migrated["app_setting"]}
 
 
+def study_sessions_widened(engine: Engine, loaded: Snapshot) -> None:
+    """0037: no study activity nor study series template is left at the former default
+    sessions, 30 to 90 minutes."""
+    migrated = snapshot(engine)
+    bounds = [
+        (r["session_min"], r["session_max"]) for r in migrated["activity"] if r["kind"] == "study"
+    ] + [
+        (t.get("session_min"), t.get("session_max"))
+        for t in (r["template"] for r in migrated["recurrence_series"])
+        if t.get("kind") == "study"
+    ]
+    assert bounds and (30, 90) not in bounds
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1197,6 +1211,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0034": access_points_merged,
     "0035": base_locations_migrated,
     "0036": planned_location_ways_added,
+    "0037": study_sessions_widened,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -3914,5 +3929,70 @@ def test_0036_a_planned_location_goes_there_and_back_by_default(scratch_url: str
         assert [r["place_id"] for r in back["planned_location"]] == ["mum"]
         assert not {"travel_to", "travel_back"} & back["planned_location"][0].keys()
         assert back["app_setting"] == []
+    finally:
+        engine.dispose()
+
+
+def test_0037_study_sessions_at_the_former_defaults_take_the_new_ones_and_back(
+    scratch_url: str,
+) -> None:
+    """0037: a split study activity, or a study series template, still at the former default
+    sessions (30 to 90 minutes) takes the new ones (60 to 120); stated bounds, a task and one
+    block keep theirs. The downgrade gives the former defaults back, under the same
+    conditions."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0036")
+    engine = create_engine(scratch_url)
+    activities = [
+        ("study", "Former", 30, 90),
+        ("study", "Stated", 45, 90),
+        ("task", "Task", 30, 90),
+        ("study", "Block", None, None),
+    ]
+    templates = [
+        {"kind": "study", "title": "Weekly", "per": "week", "session_min": 30, "session_max": 90},
+        {"kind": "task", "title": "Chores", "per": "week", "session_min": 30, "session_max": 90},
+    ]
+    try:
+        with engine.begin() as conn:
+            for kind, title, low, high in activities:
+                conn.execute(
+                    text(
+                        "INSERT INTO activity (id, kind, title, duration_minutes, session_min, "
+                        "session_max, earliest_start_at, latest_end_at) VALUES "
+                        "(gen_random_uuid(), :kind, :title, 180, :low, :high, "
+                        "'2026-12-08T08:00Z', '2026-12-20T00:00Z')"
+                    ),
+                    {"kind": kind, "title": title, "low": low, "high": high},
+                )
+            for template in templates:
+                conn.execute(
+                    text(
+                        "INSERT INTO recurrence_series (id, rrule, dtstart, timezone, template) "
+                        "VALUES (gen_random_uuid(), 'FREQ=WEEKLY', '2026-12-07T00:00Z', "
+                        "'Europe/Brussels', CAST(:template AS jsonb))"
+                    ),
+                    {"template": json.dumps(template)},
+                )
+        before = snapshot(engine)
+
+        def bounds(state: Snapshot) -> dict[str, tuple[int | None, int | None]]:
+            found = {r["title"]: (r["session_min"], r["session_max"]) for r in state["activity"]}
+            for row in state["recurrence_series"]:
+                template = row["template"]
+                found[template["title"]] = (template["session_min"], template["session_max"])
+            return found
+
+        command.upgrade(config, "0037")
+        assert bounds(snapshot(engine)) == {
+            "Former": (60, 120),
+            "Stated": (45, 90),
+            "Task": (30, 90),
+            "Block": (None, None),
+            "Weekly": (60, 120),
+            "Chores": (30, 90),
+        }
+        command.downgrade(config, "0036")
+        assert differences(before, snapshot(engine)) == []
     finally:
         engine.dispose()

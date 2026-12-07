@@ -124,8 +124,9 @@ def study_task(
     since: datetime | None = None,
     **values: object,
 ) -> ActivityRow:
-    """Study work (an activity of the category study, split in sessions of 30 to 90 minutes)
-    of ``minutes`` (None: to confirm) until the end of its ``deadline`` day (None: none)."""
+    """Study work (an activity of the category study, split in the default sessions, 60 to 120
+    minutes) of ``minutes`` (None: to confirm) until the end of its ``deadline`` day (None:
+    none)."""
     tz = ZoneInfo("Europe/Brussels")
     return ActivityRow(
         kind="study",

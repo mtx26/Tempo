@@ -582,7 +582,7 @@ Règles du modèle :
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre, dont la fin est
   son échéance (`latest_end_at` NULL : sans échéance, elle utilise le temps disponible), en
   séances : un seul bloc de toute sa durée, ou découpée en séances de `session_min` à
-  `session_max` minutes (étude et tâches fractionnables : 30 à 90 par défaut) pour sa durée
+  `session_max` minutes (étude et tâches fractionnables : 60 à 120 par défaut) pour sa durée
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
   sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure demandée
   par `update_event` ou création verrouillée d'une activité d'un seul bloc : la séance est
@@ -1458,7 +1458,7 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   entre deux engagements : il est signalé, le plan est partiel) ; un départ depuis le lieu
   même de l'engagement n'a pas de trajet. Un plan n'est jamais refusé pour ces cas ;
 - longueur des séances : une activité d'un bloc toute sa durée ; découpée, entre les bornes de
-  son activité (30 à 90 min par défaut pour l'étude et les tâches), sur la grille
+  son activité (60 à 120 min par défaut pour l'étude et les tâches), sur la grille
   (`session_preferences.granularity_minutes`, 15 min) ; jamais plus de travail que le reste
   arrondi à la grille (`Preferences.to_plan`, appliqué aussi par le validateur) : un reste plus
   court qu'une séance minimale n'est pas placé et ne donne aucune alerte (ni travail non
@@ -1509,7 +1509,7 @@ aucune de leurs conditions souples ne coûte (séances coupées par `split`), et
 linéaires (`_Builder.hinters`) : le départ est une solution complète.
 
 La part quotidienne régulière vaut le travail restant divisé par les jours utiles avant
-l'échéance, au moins une séance de la durée maximale (90 min).
+l'échéance, au moins une séance de la durée maximale (120 min par défaut).
 
 **Valeurs par défaut configurables** (`const.py`, `SETTING_DEFAULTS`, modifiables en
 conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 min (examens
@@ -1517,8 +1517,8 @@ compris), tolérance 10 min (seulement si le retard est toléré : jamais pour u
 défaut, une compétition ; au choix du trajet publié), rappels de départ 60 et 15 min,
 trajet maximal 180 min ; valeurs générales des séances (`session_preferences`) : grille
 15 min, pause 15 min, écart de 60 min entre deux séances d'une même activité
-(`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (30 à
-90 min, la plus longue préférée, pour l'étude et les tâches fractionnables).
+(`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (60 à
+120 min, la plus longue préférée, pour l'étude et les tâches fractionnables).
 
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Une
 activité découpée dont l'échéance est plus lointaine planifie maintenant la plus grande de deux
@@ -1976,7 +1976,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
-| B05 Études | Vérifié | Séances de 30 à 90 min (90 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
+| B05 Études | Vérifié | Séances de 60 à 120 min par défaut (120 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé ; non déployé.** |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par la migration 0033, sans doublon (`test_migration_data.py`). |
@@ -6341,6 +6341,14 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   la fin de ce lieu prévu le même jour gardent le trajet direct entre les deux, sans que la
   règle du retour (1 h 30) soit jugée à la fin du lieu prévu (`leaving` ne s'arrête à un
   changement de base entre deux événements que la nuit).
+- Séances d'étude de 60 à 120 min par défaut (décision de l'utilisateur du 07/12, au lieu de
+  30 à 90) : `const.MIN_SESSION_MINUTES` et `SESSION_MINUTES`, bornes par défaut d'une activité
+  fractionnée (`catalog._bounds`), donc aussi d'une tâche fractionnable créée ensuite (une
+  seule paire de constantes : décision prise seul, sans constante de plus). Migration de
+  données 0037 : une activité d'étude, ou le gabarit d'une série d'étude (source de ses
+  occurrences suivantes, ajouté par décision prise seul), encore exactement à 30/90 passe à
+  60/120, la descente fait l'inverse aux mêmes conditions ; les tâches et les bornes énoncées
+  restent.
 - Recalcul et refus (A6, §3, §8, partie C) : la consigne de Lia ne fait plus appeler `plan_now`
   après des changements (le code recalcule en fin de tour, pour l'aperçu et à la
   confirmation) ; la description de `plan_now` le dit aussi. `replay` rend l'effet des étapes

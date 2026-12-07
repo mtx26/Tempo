@@ -546,7 +546,9 @@ def test_a_session_displaced_today_is_placed_again_without_a_proposal(session: S
     """No pinning: a class added on today's study session moves it like any other placement;
     the effort stays whole and nothing waits for the user."""
     seed(session)
-    today = NOW + timedelta(days=1)  # Tuesday 8 December, 06:00
+    # Wednesday 9 December, 06:00: 300 min of study until Friday in sessions of 60 to 120 min
+    # (the defaults since 07/12) take every day left (on Tuesday, a day could stay without).
+    today = NOW + timedelta(days=2)
     first = replan(session, FakeRouting(), today, TZ, reason="first")
     block = min(study_rows(session, first), key=lambda b: b.start_at)
     assert block.start_at.astimezone(TZ).date() == today.date()
