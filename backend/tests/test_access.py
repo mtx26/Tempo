@@ -288,6 +288,49 @@ def test_exceptions_win_without_shifting_the_recurrence() -> None:
     assert base_at(local(5, 20, 12), [stay], alt) == HOUSE
 
 
+THIRD = Place("house_c", "Maison C", Coordinates(50.10, 4.40))
+
+
+@pytest.mark.parametrize(
+    ("first", "order"),
+    [(date(2026, 11, 27), (HOUSE, OTHER, THIRD)), (date(2026, 12, 11), (THIRD, HOUSE, OTHER))],
+)
+def test_a_rotation_runs_before_and_after_its_stated_day(
+    first: date, order: tuple[Place, ...]
+) -> None:
+    """The rhythm is already running before the stated change (a phase anchor both ways): the
+    same residences whether the stated Friday is past (27/11) or ahead (11/12), a change every
+    Friday at 18:00."""
+    alt = Alternation(order, first, 7, TZ, switch_at=time(18, 0))
+    expected = {
+        local(27, 17): THIRD,
+        local(27, 19): HOUSE,
+        local(4, 17, 12): HOUSE,
+        local(4, 19, 12): OTHER,
+        local(10, 12, 12): OTHER,
+        local(11, 17, 12): OTHER,
+        local(11, 18, 12): THIRD,
+        local(18, 19, 12): HOUSE,
+        local(25, 19, 12): OTHER,
+    }
+    assert {when: alt.residence_at(when) for when in expected} == expected
+    assert alt.changes(local(10, 0, 12), local(26, 0, 12)) == [
+        (date(2026, 12, day), datetime(2026, 12, day, 18, 0, tzinfo=TZ)) for day in (4, 11, 18, 25)
+    ]
+    assert alt.residences_on(date(2026, 12, 11)) == (OTHER, THIRD)
+    assert alt.residences_on(date(2026, 12, 12)) == (THIRD,)
+    assert last_change(local(12, 9, 12), [], alt) == datetime(2026, 12, 11, 18, 0, tzinfo=TZ)
+
+
+def test_a_moment_found_for_a_day_wins_over_the_time_for_every_change() -> None:
+    """A moment known for one change day (the last class, or a change made later by the chain)
+    comes before the time stated for every change; the other days keep that time."""
+    alt = friday_alternation(switch_at=time(18, 0), switches={date(2026, 12, 4): local(4, 9, 12)})
+    assert alt.residence_at(local(4, 10, 12)) == HOUSE
+    assert alt.residence_at(local(11, 10, 12)) == HOUSE
+    assert alt.residence_at(local(11, 19, 12)) == OTHER
+
+
 def test_alternation_needs_residences() -> None:
     with pytest.raises(ValueError, match="residences"):
         Alternation((), date(2026, 11, 27), 7, TZ)

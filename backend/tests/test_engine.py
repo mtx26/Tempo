@@ -1194,6 +1194,22 @@ def test_a_change_day_without_time_leaves_the_place_unknown() -> None:
     assert outcome.questions
 
 
+def test_a_change_day_without_time_is_asked_by_its_start() -> None:
+    """The question of a change day without class nor stated time is needed by the start of
+    that day; one residence only never asks."""
+    outcome = plan(data(now=at(9, 6), horizon_end=at(12, 23, 59)), FakeRouting())
+    check(outcome)
+    (question,) = [q for q in outcome.questions if "jour de changement" in q]
+    assert question == (
+        "Le 11/12 est un jour de changement de résidence sans cours : à quelle heure changez-vous "
+        "de résidence ?"
+    )
+    assert outcome.question_due[question] == at(11, 0)
+    alone = replace(ALTERNATION, residences=(HOME,))
+    outcome = plan(data(alternation=alone, now=at(9, 6), horizon_end=at(12, 23, 59)), FakeRouting())
+    assert not [q for q in outcome.questions if "jour de changement" in q]
+
+
 def test_the_end_of_a_planned_location_is_left_once() -> None:
     """The planned location at the club ends at 11:00; an activity on campus at 11:45, left by
     the user's own means (home afterwards), then a dinner at the friend's at 20:15: the dinner

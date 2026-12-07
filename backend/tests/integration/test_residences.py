@@ -195,6 +195,55 @@ def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> No
     assert op(session, "get_residence_schedule")["result"] == {"residence_alternation": None}
 
 
+def test_residences_in_order_and_their_next_periods(session: Session) -> None:
+    """``get_context.residences`` (Home Assistant) lists the residences in rotation order; the
+    schedule gives each period from the one in force now, its exceptions, the change moments
+    (here the time stated for every change, the period in force starting now)."""
+    seed(session)  # NOW = Monday 07/12/2026 06:00 local
+    place(session, "house_b", 50.30, 4.20)
+    assert op(
+        session,
+        "set_residence_alternation",
+        {"residences": ["house_b", "home"], "from_date": "2026-12-11", "switch_at": "18:00"},
+    )["ok"]
+    assert op(session, "get_context")["result"]["residences"] == ["house_b", "home"]
+    stay = {"place_id": "campus", "start": "2026-12-12T09:00", "end": "2026-12-12T12:00"}
+    assert op(session, "set_planned_location", stay)["ok"]
+    periods = op(session, "get_residence_schedule", {"periods": 2})["result"]["periods"]
+    assert periods == [
+        {
+            "start": NOW.isoformat(),
+            "start_day": "2026-12-04",
+            "end": "2026-12-11T18:00:00+01:00",
+            "end_day": "2026-12-11",
+            "place_id": "home",
+            "place_name": "Kot",
+            "exceptions": [],
+        },
+        {
+            "start": "2026-12-11T18:00:00+01:00",
+            "start_day": "2026-12-11",
+            "end": "2026-12-18T18:00:00+01:00",
+            "end_day": "2026-12-18",
+            "place_id": "house_b",
+            "place_name": "House_B",
+            "exceptions": [
+                {
+                    "place_id": "campus",
+                    "start": "2026-12-12T09:00:00+01:00",
+                    "end": "2026-12-12T12:00:00+01:00",
+                }
+            ],
+        },
+    ]
+    where = op(session, "get_location", {"at": "2026-12-06T12:00"})["result"]
+    assert (where["source"], where["place_id"], where["position"]) == (
+        "residence_alternation",
+        "home",
+        "residence",
+    )
+
+
 def test_alternation_refuses_unknown_or_repeated_residences(session: Session) -> None:
     seed(session)
     unknown = op(
