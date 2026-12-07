@@ -49,7 +49,7 @@ from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
-from tests.integration.conftest import class_rows, one_class, reset, study_task
+from tests.integration.conftest import class_rows, one_class, reset, residences, study_task
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 
@@ -107,16 +107,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
         )
         s.flush()
         s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
-        set_setting(
-            s,
-            "residence_alternation",
-            {
-                "residences": ["home"],
-                "first_day": "2026-01-02",
-                "switch_at": "12:00",
-                "period_days": 7,
-            },
-        )
+        residences(s, "home", switch_at="12:00")
         set_setting(s, "horizon_days", 4)
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         s.commit()

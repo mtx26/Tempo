@@ -13,6 +13,7 @@ Times: an input datetime without offset is local time in the configured timezone
 (Europe/Brussels). Results always carry ISO 8601 with offset.
 """
 
+import itertools
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -27,7 +28,6 @@ from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, object_session
 
 from tempo.const import (
-    ALTERNATION_SETTING,
     CALENDAR_FUTURE,
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
@@ -40,13 +40,14 @@ from tempo.const import (
     SEARCH_SPAN,
     SESSION_MINUTES,
     SESSION_SETTING,
-    SWITCHES_SETTING,
+    SWITCH_AT_SETTING,
     WORK_CATEGORIES,
 )
 from tempo.db.models import (
     ICAL,
     ActivityRow,
     AuditEntry,
+    BaseLocationRow,
     ClassAttendanceRow,
     ConditionRow,
     NotificationRow,
@@ -67,6 +68,8 @@ from tempo.db.store import (
     access_routing,
     active_version,
     audit,
+    base_locations,
+    base_place,
     declared_stays,
     digest,
     get_setting,
@@ -77,9 +80,9 @@ from tempo.db.store import (
     pending_proposals,
     phone_position,
     place_directory,
-    reference_residence,
     request_replan,
     residence_alternation,
+    set_base_locations,
     set_setting,
     temporary_accesses,
     trip_conditions,
@@ -132,13 +135,16 @@ from tempo.transport.itinerary import (
 )
 from tempo.transport.location import (
     AmbiguousLocationError,
+    BaseLocation,
+    DeclaredStay,
     PositionStatus,
     assess_position,
     last_change,
     planned_place,
+    rotation,
 )
 from tempo.transport.motis import MAX_SEARCH_WINDOW
-from tempo.transport.places import Coordinates, Place, normalise
+from tempo.transport.places import Coordinates, Place, PlaceDirectory, normalise
 from tempo.transport.routing import (
     Journey,
     RoutingProvider,
@@ -257,7 +263,12 @@ def _uuid(value: str, what: str) -> uuid.UUID:
 
 
 def _place(ctx: OpContext, text: str) -> str:
-    """The id of the place a field names, translated before anything is written
+    """The id of the place a field names (``_known_place``)."""
+    return _known_place(ctx, text).id
+
+
+def _known_place(ctx: OpContext, text: str) -> Place:
+    """The place a field names, translated before anything is written
     (``PlaceDirectory.resolve``, as the iCal sync does: its id, name or alias, or rooms of one
     place). Unknown: the user says where it is; the address found and confirmed, the place is
     saved with this text as an alias and the change made again (the steps are in Lia's
@@ -268,7 +279,7 @@ def _place(ctx: OpContext, text: str) -> str:
             f"lieu inconnu : « {text} ». Où est-ce ? Son adresse, une fois trouvée et confirmée, "
             f"sera enregistrée avec « {text} » comme alias, puis la demande reprendra"
         )
-    return place.id
+    return place
 
 
 def _travel(ctx: OpContext, body: "EventIn | EventUpdateIn") -> dict[str, Any]:
@@ -289,16 +300,17 @@ def _travel(ctx: OpContext, body: "EventIn | EventUpdateIn") -> dict[str, Any]:
 
 @operation(
     "get_context",
-    "Current date/time and timezone, residences (equal, in rotation order), phone tracker, "
-    "planning settings, planned locations. Call first when dates or places are involved.",
+    "Current date/time and timezone, residences (the places of the base locations, by start "
+    "day), base locations, time of every change, phone tracker, planning settings, planned "
+    "locations. Call first when dates or places are involved.",
     NoInput,
     mutates=False,
 )
 def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     local = ctx.now.astimezone(ctx.tz)
-    alternation = get_setting(ctx.session, ALTERNATION_SETTING)
+    bases = _bases_out(ctx)
     return {
-        "residences": alternation["residences"] if alternation else [],
+        "residences": list(dict.fromkeys(base["place_id"] for base in bases)),
         "now": local.isoformat(timespec="minutes"),
         "weekday": local.strftime("%A"),
         "timezone": str(ctx.tz),
@@ -309,7 +321,8 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
         "session_preferences": get_setting(ctx.session, SESSION_SETTING) or {},
         "planned_locations": _planned_locations(ctx),
-        "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
+        "base_locations": bases,
+        "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
         "temporary_access": _access_periods(ctx),
     }
 
@@ -576,7 +589,8 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     "get_rules",
     "The conditions of the schedule and of the journeys (wanted or avoided, strict or with a "
     "weight, scope, ranges, criteria of a journey, source, note; the night is one), planned "
-    "locations (where the user will be), residence change times, temporary access points, "
+    "locations (where the user will be), base locations and the time of every change, "
+    "temporary access points, "
     "session preferences, reminder settings.",
     NoInput,
     mutates=False,
@@ -585,8 +599,8 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     return {
         "conditions": _conditions(ctx),
         "planned_locations": _planned_locations(ctx),
-        "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
-        "residence_change_times": get_setting(ctx.session, SWITCHES_SETTING) or {},
+        "base_locations": _bases_out(ctx),
+        "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
         "temporary_access": _access_periods(ctx),
         "session_preferences": {
             **asdict(Preferences()),
@@ -2071,7 +2085,7 @@ def find_address(ctx: OpContext, body: AddressIn) -> dict[str, Any]:
     geocode = getattr(ctx.routing, "geocode", None)
     if geocode is None:
         return {"status": "unavailable", "detail": "recherche d'adresse indisponible"}
-    near = near or reference_residence(ctx.session, directory)
+    near = near or base_place(ctx.session, ctx.now.astimezone(ctx.tz).date(), directory)
     try:
         matches = geocode(body.text, near=None if near is None else near.coordinates)
     except RoutingUnavailableError as exc:
@@ -2134,8 +2148,9 @@ def _access_of(place_id: str) -> ColumnElement[bool]:
 def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> list[str]:
     """What still refers to a place (deleting it would silently change or drop these)."""
     uses: list[str] = []
-    if place_id in (get_setting(session, ALTERNATION_SETTING) or {}).get("residences", []):
-        uses.append("résidence de l'alternance")
+    base = select(BaseLocationRow.id).where(BaseLocationRow.place_id == place_id).limit(1)
+    if session.scalar(base) is not None:
+        uses.append("résidence (lieu de base)")
     uses += [
         f"point d'accès de {name}"
         for name in session.scalars(
@@ -2514,7 +2529,7 @@ class LocationIntentIn(Strict):
 @operation(
     "set_planned_location",
     "Where the user WILL be (base for the days covered, e.g. 'tomorrow I sleep at dad's'). "
-    "Temporary exception to the residence alternation: it never shifts the recurrence. Used "
+    "Temporary exception to the base locations: it never shifts the recurrence. Used "
     "to infer future travel origins; never changes the real GPS position.",
     LocationIntentIn,
     mutates=True,
@@ -2726,6 +2741,94 @@ def clear_place_access(ctx: OpContext, body: ClearPlaceAccessIn) -> dict[str, An
     return _place_access(ctx, place)
 
 
+def _bases_out(ctx: OpContext, directory: PlaceDirectory | None = None) -> list[dict[str, Any]]:
+    """The base locations as stated, by start day."""
+    return [
+        {
+            "place_id": base.place.id,
+            "start_day": base.start_day.isoformat(),
+            "length_days": base.length_days,
+            "every_days": base.every_days,
+        }
+        for base in base_locations(ctx.session, directory or place_directory(ctx.session))
+    ]
+
+
+def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
+    """The base locations, the time of every change and the next ``periods`` periods from the
+    one in force today (one place: a single period without bounds), each with the planned
+    locations overlapping it."""
+    directory = place_directory(ctx.session)
+    alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
+    out: dict[str, Any] = {
+        "base_locations": _bases_out(ctx, directory),
+        "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
+        "periods": [],
+    }
+    if alternation is None:
+        return out
+    stays = declared_stays(ctx.session, directory, ctx.tz)
+    today = ctx.now.astimezone(ctx.tz).date()
+    first = alternation.change_before(today)
+    if first is None:
+        place = alternation.residences[0]
+        exceptions = [stay for stay in stays if stay.end > ctx.now]
+        out["periods"] = [_period(place, None, None, None, None, exceptions)]
+        return out
+    days = [first]
+    while len(days) <= periods:
+        day = days[-1] + timedelta(days=1)
+        while not alternation.is_change(day):
+            day += timedelta(days=1)
+        days.append(day)
+    for day, following in itertools.pairwise(days):
+        start, end = alternation.switch_moment(day), alternation.switch_moment(following)
+        low = start or datetime.combine(day, time(0), tzinfo=ctx.tz)
+        high = end or datetime.combine(following + timedelta(days=1), time(0), tzinfo=ctx.tz)
+        # start/end None: change time unknown (no class that day): to ask the user.
+        out["periods"].append(
+            _period(
+                alternation.place_on(day),
+                None if start is None else max(start, ctx.now),
+                day,
+                end,
+                following,
+                [stay for stay in stays if stay.start < high and low < stay.end],
+            )
+        )
+    return out
+
+
+def _period(
+    place: Place,
+    start: datetime | None,
+    start_day: date | None,
+    end: datetime | None,
+    end_day: date | None,
+    exceptions: list[DeclaredStay],
+) -> dict[str, Any]:
+    return {
+        "start": None if start is None else start.isoformat(),
+        "start_day": None if start_day is None else start_day.isoformat(),
+        "end": None if end is None else end.isoformat(),
+        "end_day": None if end_day is None else end_day.isoformat(),
+        "place_id": place.id,
+        "place_name": place.name,
+        "exceptions": [
+            {"place_id": x.place.id, "start": x.start.isoformat(), "end": x.end.isoformat()}
+            for x in exceptions
+        ],
+    }
+
+
+def _write_bases(ctx: OpContext, bases: list[BaseLocation]) -> dict[str, Any]:
+    try:
+        set_base_locations(ctx.session, bases)
+    except ValueError as exc:
+        raise OpError(str(exc)) from exc
+    return _alternation_out(ctx, 4)
+
+
 class ResidenceAlternationIn(Strict):
     residences: list[str] = Field(
         min_length=1,
@@ -2736,139 +2839,99 @@ class ResidenceAlternationIn(Strict):
         description="Local date of ONE change the user stated (e.g. 'this Friday evening I go "
         "to dad's' -> that Friday, residences=[dad, mum])"
     )
-    switch_at: str | None = Field(
-        default=None,
-        pattern=r"^\d{2}:\d{2}$",
-        description="Omit (default): the change happens after the last class of the change day; "
-        "a change day without classes is asked. Only an explicit time the user gives for EVERY "
-        "change",
-    )
     period_days: int = Field(default=7, ge=1, description="7 = one week each")
-
-
-def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
-    directory = place_directory(ctx.session)
-    alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
-    if alternation is None:
-        return {"residence_alternation": None}
-    stays = declared_stays(ctx.session, directory, ctx.tz)
-    today = ctx.now.astimezone(ctx.tz).date()
-    first = (today - alternation.first_day).days // alternation.period_days
-    upcoming = []
-    for index in range(first, first + periods):
-        place = alternation.residences[index % len(alternation.residences)]
-        start, end = alternation.switch_moment(index), alternation.switch_moment(index + 1)
-        low = start or datetime.combine(alternation.change_day(index), time(0), tzinfo=ctx.tz)
-        high = end or datetime.combine(
-            alternation.change_day(index + 1) + timedelta(days=1), time(0), tzinfo=ctx.tz
-        )
-        exceptions = [
-            {"place_id": x.place.id, "start": x.start.isoformat(), "end": x.end.isoformat()}
-            for x in stays
-            if x.start < high and low < x.end
-        ]
-        upcoming.append(
-            {
-                "start": None if start is None else max(start, ctx.now).isoformat(),
-                "start_day": alternation.change_day(index).isoformat(),
-                "end": None if end is None else end.isoformat(),
-                "end_day": alternation.change_day(index + 1).isoformat(),
-                "place_id": place.id,
-                "place_name": place.name,
-                "exceptions": exceptions,
-            }
-        )
-        # start/end None: change time unknown (no class that day): to ask the user.
-    return {
-        "residence_alternation": get_setting(ctx.session, ALTERNATION_SETTING),
-        "periods": upcoming,
-    }
 
 
 @operation(
     "set_residence_alternation",
-    "Recurring residence schedule from ONE dated statement: residences rotate every period_days "
-    "(e.g. weekly on Friday: the user leaves from the current residence, attends university "
-    "and goes to the next one after the last class). Replaces the current schedule (permanent "
-    "change). One-off changes are planned locations (set_planned_location) and never shift "
-    "this recurrence.",
+    "Residences in equal turns from ONE dated statement: they rotate every period_days (e.g. "
+    "weekly on Friday: the user leaves from the current residence, attends university and goes "
+    "to the next one after the last class). Unequal rhythms: set_base_locations. Replaces the "
+    "current base locations (permanent change). One-off changes are planned locations "
+    "(set_planned_location) and never shift this recurrence.",
     ResidenceAlternationIn,
     mutates=True,
     replan=True,
     label="alternance de résidence",
 )
 def set_residence_alternation(ctx: OpContext, body: ResidenceAlternationIn) -> dict[str, Any]:
-    residences = [_place(ctx, place) for place in body.residences]
+    residences = [_known_place(ctx, place) for place in body.residences]
     if len(set(residences)) != len(residences):
         raise OpError("une résidence est citée deux fois")
-    if body.switch_at is not None:
-        try:
-            time.fromisoformat(body.switch_at)
-        except ValueError as exc:
-            raise OpError(f"heure de changement invalide : {body.switch_at}") from exc
-    set_setting(
-        ctx.session,
-        ALTERNATION_SETTING,
-        {
-            "residences": residences,
-            "first_day": body.from_date.isoformat(),
-            "switch_at": body.switch_at,
-            "period_days": body.period_days,
-        },
+    return _write_bases(ctx, list(rotation(residences, body.from_date, body.period_days)))
+
+
+class BaseLocationIn(Strict):
+    place_id: str
+    start_day: date = Field(
+        description="Local date one of its periods starts (the rhythm runs before it too)"
     )
-    return _alternation_out(ctx, 4)
+    length_days: int = Field(ge=1, description="Days at that place each time")
+    every_days: int = Field(ge=1, description="Days from the start of one period to the next")
 
 
-class ResidenceSwitchIn(Strict):
-    day: date = Field(description="A change day (get_residence_schedule)")
+class BaseLocationsIn(Strict):
+    bases: list[BaseLocationIn] = Field(min_length=1)
+
+
+@operation(
+    "set_base_locations",
+    "Base locations (residences) with any rhythm, e.g. dad's one weekend in two: dad from "
+    "Friday 2 days every 14, mum from Sunday 12 days every 14. Replaces all of them: every "
+    "day must have exactly one (no gap, no overlap over a whole cycle); several rows may name "
+    "one place. Equal turns: set_residence_alternation.",
+    BaseLocationsIn,
+    mutates=True,
+    replan=True,
+    label="lieux de base",
+)
+def set_base_locations_op(ctx: OpContext, body: BaseLocationsIn) -> dict[str, Any]:
+    bases = [
+        BaseLocation(_known_place(ctx, b.place_id), b.start_day, b.length_days, b.every_days)
+        for b in body.bases
+    ]
+    return _write_bases(ctx, bases)
+
+
+class SwitchTimeIn(Strict):
     at: str | None = Field(
         default=None,
         pattern=r"^\d{2}:\d{2}$",
-        description="Local time of the change that day; omit to remove a stated time",
+        description="Local time; omit: after the last class of each change day (a change day "
+        "without class is asked)",
     )
 
 
 @operation(
-    "set_residence_switch",
-    "Time of the residence change on ONE change day, as the user states it (typically a "
-    "change day without classes, which Tempo asks about).",
-    ResidenceSwitchIn,
+    "set_residence_switch_time",
+    "Time of EVERY change of base location, as the user states it. The answer to the question "
+    "about a change day without class is such a time: it then applies to every change.",
+    SwitchTimeIn,
     mutates=True,
     replan=True,
     label="heure de changement de résidence",
 )
-def set_residence_switch(ctx: OpContext, body: ResidenceSwitchIn) -> dict[str, Any]:
-    alternation = residence_alternation(ctx.session, place_directory(ctx.session), ctx.tz, ctx.now)
-    if alternation is None:
-        raise OpError("aucune alternance de résidences : rien à régler")
-    if (body.day - alternation.first_day).days % alternation.period_days:
-        raise OpError("ce jour n'est pas un jour de changement de résidence")
-    switches = dict(get_setting(ctx.session, SWITCHES_SETTING) or {})
-    if body.at is None:
-        switches.pop(body.day.isoformat(), None)
-    else:
+def set_residence_switch_time(ctx: OpContext, body: SwitchTimeIn) -> dict[str, Any]:
+    if body.at is not None:
         try:
             time.fromisoformat(body.at)
         except ValueError as exc:
-            raise OpError(f"heure invalide : {body.at}") from exc
-        switches[body.day.isoformat()] = body.at
-    today = ctx.now.astimezone(ctx.tz).date()
-    switches = {d: t for d, t in switches.items() if date.fromisoformat(d) >= today}
-    set_setting(ctx.session, SWITCHES_SETTING, switches)
-    return {"residence_change_times": switches}
+            raise OpError(f"heure de changement invalide : {body.at}") from exc
+    set_setting(ctx.session, SWITCH_AT_SETTING, body.at)
+    return {"residence_switch_at": body.at}
 
 
 @operation(
     "clear_residence_alternation",
-    "Remove the recurring residence schedule (planned locations are kept).",
+    "Remove the base locations (planned locations and the time of every change are kept).",
     NoInput,
     mutates=True,
     replan=True,
     label="retrait de l'alternance de résidence",
 )
 def clear_residence_alternation(ctx: OpContext, _: NoInput) -> dict[str, Any]:
-    set_setting(ctx.session, ALTERNATION_SETTING, None)
-    return {"residence_alternation": None}
+    ctx.session.execute(delete(BaseLocationRow))
+    return {"base_locations": []}
 
 
 class ResidenceScheduleIn(Strict):
@@ -2877,8 +2940,9 @@ class ResidenceScheduleIn(Strict):
 
 @operation(
     "get_residence_schedule",
-    "The residence alternation and its next periods (residence, start, end), with the planned "
-    "locations (temporary exceptions) overlapping each period.",
+    "The base locations, the time of every change and the next periods (residence, start, "
+    "end; one place: a single period without bounds), with the planned locations (temporary "
+    "exceptions) overlapping each period.",
     ResidenceScheduleIn,
     mutates=False,
 )

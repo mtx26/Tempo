@@ -14,7 +14,15 @@ from tempo.transport.itinerary import (
     find_trips,
     journey_payload,
 )
-from tempo.transport.location import Alternation, DeclaredStay, base_at, last_change
+from tempo.transport.location import (
+    Alternation,
+    BaseLocation,
+    DeclaredStay,
+    base_at,
+    last_change,
+    rotation,
+    tiling_problem,
+)
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 
@@ -211,7 +219,7 @@ def test_unrealistic_journeys_are_rejected_and_motis_limit_is_used() -> None:
 
 def friday_alternation(**kw: object) -> Alternation:
     """'Friday 27/11 I go to B after class', then weekly."""
-    return Alternation((OTHER, HOUSE), date(2026, 11, 27), 7, TZ, **kw)  # type: ignore[arg-type]
+    return Alternation(rotation((OTHER, HOUSE), date(2026, 11, 27), 7), TZ, **kw)  # type: ignore[arg-type]
 
 
 def local(day: int, hour: int, month: int = 11) -> datetime:
@@ -242,7 +250,7 @@ def test_change_day_without_known_moment_is_unknown_and_asked() -> None:
         (date(2026, 11, 27), None),
         (date(2026, 12, 4), None),
     ]
-    single = Alternation((HOUSE,), date(2026, 11, 27), 7, TZ)
+    single = Alternation(rotation((HOUSE,), date(2026, 11, 27), 7), TZ)
     assert (
         single.residence_at(local(27, 9)) == HOUSE
         and single.changes(local(26, 0), local(5, 0, 12)) == []
@@ -256,9 +264,7 @@ def test_a_change_made_after_midnight_is_never_after_the_instant_asked() -> None
     returned was Saturday's, after the instant asked: the chain looped forever (review of
     3f649b6, variant 629)."""
     daily = Alternation(
-        (HOUSE, OTHER),
-        date(2026, 12, 10),
-        1,
+        rotation((HOUSE, OTHER), date(2026, 12, 10), 1),
         TZ,
         switches={
             date(2026, 12, 11): local(11, 18, 12),
@@ -273,8 +279,8 @@ def test_a_change_made_after_midnight_is_never_after_the_instant_asked() -> None
 
 
 def test_a_stated_time_for_every_change_keeps_local_time_across_daylight_saving() -> None:
-    alt = Alternation((OTHER, HOUSE), date(2026, 3, 20), 7, TZ, switch_at=time(18, 0))
-    moment = alt.switch_moment(1)
+    alt = Alternation(rotation((OTHER, HOUSE), date(2026, 3, 20), 7), TZ, switch_at=time(18, 0))
+    moment = alt.switch_moment(date(2026, 3, 27))
     assert moment is not None and moment.astimezone(TZ).hour == 18
     assert alt.residence_at(datetime(2026, 3, 27, 17, 59, tzinfo=TZ)) == OTHER
     assert alt.residence_at(datetime(2026, 3, 27, 18, 0, tzinfo=TZ)) == HOUSE
@@ -301,7 +307,7 @@ def test_a_rotation_runs_before_and_after_its_stated_day(
     """The rhythm is already running before the stated change (a phase anchor both ways): the
     same residences whether the stated Friday is past (27/11) or ahead (11/12), a change every
     Friday at 18:00."""
-    alt = Alternation(order, first, 7, TZ, switch_at=time(18, 0))
+    alt = Alternation(rotation(order, first, 7), TZ, switch_at=time(18, 0))
     expected = {
         local(27, 17): THIRD,
         local(27, 19): HOUSE,
@@ -331,9 +337,64 @@ def test_a_moment_found_for_a_day_wins_over_the_time_for_every_change() -> None:
     assert alt.residence_at(local(11, 19, 12)) == OTHER
 
 
+def test_unequal_rhythms_change_only_where_the_place_changes() -> None:
+    """The father's one weekend in two (Friday 11/12, 2 days every 14), home the 12 other
+    days as two rows in a row (no change between them): changes only on Friday 11 and Sunday
+    13, then a fortnight later; before 11/12 the rhythm already runs."""
+    weekend = BaseLocation(OTHER, date(2026, 12, 11), 2, 14)
+    week = BaseLocation(HOUSE, date(2026, 12, 13), 5, 14)
+    rest = BaseLocation(HOUSE, date(2026, 12, 18), 7, 14)
+    alt = Alternation((weekend, week, rest), TZ, switch_at=time(18, 0))
+    assert alt.residences == (OTHER, HOUSE)
+    assert [d for d, _ in alt.changes(local(9, 0, 12), local(31, 0, 12))] == [
+        date(2026, 11, 29),  # the change in force on 9/12
+        date(2026, 12, 11),
+        date(2026, 12, 13),
+        date(2026, 12, 25),
+        date(2026, 12, 27),
+    ]
+    assert alt.residence_at(local(28, 19)) == OTHER  # 27/11: two weeks before
+    assert alt.residence_at(local(18, 19, 12)) == HOUSE  # start of the second row: no change
+    assert alt.residence_at(local(13, 17, 12)) == OTHER
+    assert alt.residence_at(local(13, 19, 12)) == HOUSE
+    assert alt.residences_on(date(2026, 12, 18)) == (HOUSE,)
+    assert last_change(local(20, 9, 12), [], alt) == datetime(2026, 12, 13, 18, 0, tzinfo=TZ)
+
+
+def test_base_locations_give_exactly_one_place_to_every_day() -> None:
+    """Checked over a whole cycle, whatever the cycles: an overlap, a gap or a period longer
+    than its cycle is refused with its reason; one place for every day is never a change."""
+    weekend = BaseLocation(OTHER, date(2026, 12, 11), 2, 14)
+    assert tiling_problem([weekend, BaseLocation(HOUSE, date(2026, 12, 13), 12, 14)]) is None
+    assert "chevauchent" in str(
+        tiling_problem([weekend, BaseLocation(HOUSE, date(2026, 12, 12), 12, 14)])
+    )
+    assert "sans lieu de base" in str(
+        tiling_problem([weekend, BaseLocation(HOUSE, date(2026, 12, 13), 11, 14)])
+    )
+    # Cycles of 2 and 3 days always meet (gcd 1), whatever their starts.
+    odd = [
+        BaseLocation(OTHER, date(2026, 12, 1), 1, 2),
+        BaseLocation(HOUSE, date(2026, 12, 2), 1, 3),
+    ]
+    assert "chevauchent" in str(tiling_problem(odd))
+    assert "au plus le cycle" in str(tiling_problem([BaseLocation(HOUSE, date(2026, 12, 1), 8, 7)]))
+    with pytest.raises(ValueError, match="sans lieu de base"):
+        Alternation((weekend,), TZ)
+    alone = Alternation(
+        (
+            BaseLocation(HOUSE, date(2026, 12, 1), 3, 7),
+            BaseLocation(HOUSE, date(2026, 12, 4), 4, 7),
+        ),
+        TZ,
+    )
+    assert alone.changes(local(1, 0, 12), local(31, 0, 12)) == []
+    assert alone.residence_at(local(4, 9, 12)) == HOUSE
+
+
 def test_alternation_needs_residences() -> None:
-    with pytest.raises(ValueError, match="residences"):
-        Alternation((), date(2026, 11, 27), 7, TZ)
+    with pytest.raises(ValueError, match="aucun lieu de base"):
+        Alternation((), TZ)
 
 
 def test_temporary_access_applies_in_its_period_and_wins_over_the_default() -> None:

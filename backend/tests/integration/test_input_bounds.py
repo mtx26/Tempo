@@ -134,7 +134,7 @@ def test_residence_alternation_has_no_artificial_cap(session: Session) -> None:
         )
     five = ["home", "campus", "club", "a", "b"]
     stated = ok(session, "set_residence_alternation", residences=five, from_date="2026-12-11")
-    assert stated["residence_alternation"]["residences"] == five
+    assert [b["place_id"] for b in stated["base_locations"]] == five
     monthly = ok(
         session,
         "set_residence_alternation",
@@ -142,7 +142,7 @@ def test_residence_alternation_has_no_artificial_cap(session: Session) -> None:
         from_date="2026-12-11",
         period_days=29,
     )
-    assert monthly["residence_alternation"]["period_days"] == 29
+    assert {(b["length_days"], b["every_days"]) for b in monthly["base_locations"]} == {(29, 58)}
     assert len(ok(session, "get_residence_schedule", periods=13)["periods"]) == 13
 
 

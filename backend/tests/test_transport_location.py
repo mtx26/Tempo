@@ -17,6 +17,7 @@ from tempo.transport.location import (
     PositionStatus,
     assess_position,
     base_at,
+    rotation,
 )
 from tempo.transport.places import Coordinates, Place, PlaceDirectory
 
@@ -97,7 +98,7 @@ def test_missing_position_is_unavailable() -> None:
 # --- base at an instant ---------------------------------------------------------------------
 
 
-ALT = Alternation((HOME,), date(2026, 11, 27), 7, ZoneInfo("Europe/Brussels"))
+ALT = Alternation(rotation((HOME,), date(2026, 11, 27), 7), ZoneInfo("Europe/Brussels"))
 
 
 def test_base_is_the_planned_location_covering_the_instant_else_the_residence() -> None:

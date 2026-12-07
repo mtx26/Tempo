@@ -1143,6 +1143,26 @@ def access_points_merged(engine: Engine, loaded: Snapshot) -> None:
     ) == Counter(permanent + dated)
 
 
+def base_locations_migrated(engine: Engine, loaded: Snapshot) -> None:
+    """0035: the alternation of the loaded state (two residences, weekly from 23/10, no time of
+    every change) becomes one row per residence, a week every two from its turn; the setting
+    and the times stated for one date (dropped, answers 4 and 11 of the user) are gone."""
+    alternation = setting(loaded, "residence_alternation")["value"]
+    assert alternation["switch_at"] is None and setting(loaded, "residence_switches")["value"]
+    migrated = snapshot(engine)
+    first, period = date.fromisoformat(alternation["first_day"]), alternation["period_days"]
+    count = len(alternation["residences"])
+    assert [
+        (r["place_id"], r["start_day"], r["length_days"], r["every_days"])
+        for r in sorted(migrated["base_location"], key=lambda r: r["start_day"])
+    ] == [
+        (place, first + timedelta(days=i * period), period, count * period)
+        for i, place in enumerate(alternation["residences"])
+    ]
+    keys = {r["key"] for r in migrated["app_setting"]}
+    assert not keys & {"residence_alternation", "residence_switches", "residence_switch_at"}
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1166,6 +1186,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0032": access_minutes_unbounded,
     "0033": umons_buildings_added,
     "0034": access_points_merged,
+    "0035": base_locations_migrated,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -1952,7 +1973,18 @@ def back_without_mail_import(loaded: Snapshot, head: Snapshot) -> Snapshot:
     return back_classes(without_mail_import(loaded), head)
 
 
-ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_mail_import
+def back_without_switch_times(loaded: Snapshot, head: Snapshot) -> Snapshot:
+    """What the downgrade from 0035 gives back: as from 0031, but the times stated for one date
+    of a residence change (``residence_switches``), dropped by 0035, stay gone; the alternation
+    itself comes back as it was."""
+    expected = back_without_mail_import(loaded, head)
+    expected["app_setting"] = [
+        r for r in expected["app_setting"] if r["key"] != "residence_switches"
+    ]
+    return expected
+
+
+ROUND_TRIP: Callable[[Snapshot, Snapshot], Snapshot] = back_without_switch_times
 """What the downgrade to 0012 gives back from (loaded state, state at the head)."""
 
 
@@ -3729,5 +3761,71 @@ def test_0033_a_known_place_takes_its_building_code_and_keeps_it_down(scratch_ur
             known | kept,
             given | {"nib4": "umons_nimy_b4", "jo": "umons_joncquois", "pcm": "umons_pcm"},
         )
+    finally:
+        engine.dispose()
+
+
+def test_0035_moves_the_alternation_and_refuses_a_lossy_downgrade(scratch_url: str) -> None:
+    """0035 with a stated Friday still ahead and a time of every change: the rotation is read
+    the same before that Friday (the rhythm already runs), the time becomes the setting of every
+    change, the times of one date go; the downgrade gives the alternation back, and refuses
+    unequal rhythms rather than lose them."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0034")
+    engine = create_engine(scratch_url)
+    alternation = {
+        "residences": ["mum", "dad"],
+        "first_day": "2026-12-18",
+        "switch_at": "18:00",
+        "period_days": 7,
+    }
+    stored = {"residence_alternation": alternation, "residence_switches": {"2026-12-18": "09:00"}}
+    try:
+        with engine.begin() as conn:
+            for place_id, latitude in (("mum", 50.1), ("dad", 50.2)):
+                conn.execute(
+                    text(
+                        "INSERT INTO place (id, name, latitude, longitude) "
+                        "VALUES (:id, :id, :latitude, 4)"
+                    ),
+                    {"id": place_id, "latitude": latitude},
+                )
+            for key, value in stored.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"
+                    ),
+                    {"key": key, "value": json.dumps({"value": value})},
+                )
+        command.upgrade(config, "0035")
+        migrated = snapshot(engine)
+        assert sorted(
+            (r["place_id"], r["start_day"], r["length_days"], r["every_days"])
+            for r in migrated["base_location"]
+        ) == [("dad", date(2026, 12, 25), 7, 14), ("mum", date(2026, 12, 18), 7, 14)]
+        assert {r["key"]: r["value"] for r in migrated["app_setting"]} == {
+            "residence_switch_at": {"value": "18:00"}
+        }
+        with Session(engine) as session:
+            where = read(session, "get_location", at="2026-12-11T19:00")
+            assert (where["place_id"], where["position"]) == ("dad", "residence")
+            assert read(session, "get_location", at="2026-12-18T17:00")["place_id"] == "dad"
+            assert read(session, "get_location", at="2026-12-18T18:00")["place_id"] == "mum"
+        command.downgrade(config, "0034")
+        back = {r["key"]: r["value"] for r in snapshot(engine)["app_setting"]}
+        assert back == {"residence_alternation": {"value": alternation}}
+        command.upgrade(config, "0035")
+        with engine.begin() as conn:  # the father's one weekend in two
+            conn.execute(text("DELETE FROM base_location"))
+            conn.execute(
+                text(
+                    "INSERT INTO base_location (id, place_id, start_day, length_days, every_days) "
+                    "VALUES (gen_random_uuid(), 'dad', '2026-12-18', 2, 14), "
+                    "(gen_random_uuid(), 'mum', '2026-12-20', 12, 14)"
+                )
+            )
+        with pytest.raises(RuntimeError, match="downgrade refused"):
+            command.downgrade(config, "0034")
+        assert len(snapshot(engine)["base_location"]) == 2
     finally:
         engine.dispose()

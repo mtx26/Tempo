@@ -47,7 +47,7 @@ from tempo.db.models import (
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import notify, propose, reference_residence
+from tempo.db.store import base_place, notify, propose
 from tempo.domain.models import Range
 from tempo.timeutil import local_midnight, utc
 
@@ -486,35 +486,30 @@ def set_conditions(
 def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
     """The daylight conditions of an activity (ARCHITECTURE.md §8): for an active flexible
     outdoor training, one wanted condition per local day of its window, sunrise to sunset at
-    its place (else the first residence), weight ``DAYLIGHT_WEIGHT``; none otherwise. Called
-    when such a training is created or its window, place, indoor, kind, scheduling or status
-    changes, never at each calculation: a daylight condition changed by hand holds until then.
-    Only its daylight conditions are replaced."""
+    its place (else the base location of that day), weight ``DAYLIGHT_WEIGHT``; none
+    otherwise. Called when such a training is created or its window, place, indoor, kind,
+    scheduling or status changes, never at each calculation: a daylight condition changed by
+    hand holds until then. Only its daylight conditions are replaced."""
     from astral import Observer
     from astral.sun import sun
 
     session.flush()  # a new row gets its id and defaults (status)
     conditions: list[tuple[int | None, list[Range]]] = []
     outdoor = row.kind == "training" and row.scheduling == "flexible" and not row.indoor
-    where = None
     if outdoor and row.status == "active" and row.latest_end_at is not None:
         place = None if row.place_id is None else session.get(PlaceRow, row.place_id)
-        if place is not None:
-            where = place.coordinates
-        elif (residence := reference_residence(session)) is not None:
-            where = residence.coordinates
-    if where is not None:
-        observer = Observer(where.lat, where.lon)
         day = row.earliest_start_at.astimezone(tz).date()
-        while utc(local_midnight(day, tz)) < utc(row.latest_end_at or row.earliest_start_at):
-            times = sun(observer, date=day, tzinfo=tz)
-            light = Range(
-                from_=day.isoformat(),
-                to=day.isoformat(),
-                start=times["sunrise"].strftime("%H:%M"),
-                end=times["sunset"].strftime("%H:%M"),
-            )
-            conditions.append((DAYLIGHT_WEIGHT, [light]))
+        while utc(local_midnight(day, tz)) < utc(row.latest_end_at):
+            if (where := place or base_place(session, day)) is not None:
+                spot = where.coordinates
+                times = sun(Observer(spot.lat, spot.lon), date=day, tzinfo=tz)
+                light = Range(
+                    from_=day.isoformat(),
+                    to=day.isoformat(),
+                    start=times["sunrise"].strftime("%H:%M"),
+                    end=times["sunset"].strftime("%H:%M"),
+                )
+                conditions.append((DAYLIGHT_WEIGHT, [light]))
             day += timedelta(days=1)
     set_conditions(session, row.id, "daylight", True, conditions)
 

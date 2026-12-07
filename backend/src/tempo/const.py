@@ -38,9 +38,9 @@ SETTING_DEFAULTS: dict[str, object] = {
 }
 
 # Setting keys (stored in ``app_setting``).
-ALTERNATION_SETTING = "residence_alternation"
-SWITCHES_SETTING = "residence_switches"
-"""Change times stated by the user for given dates (``{"YYYY-MM-DD": "HH:MM"}``)."""
+SWITCH_AT_SETTING = "residence_switch_at"
+"""Time of every change of base location the user stated (``"HH:MM"``); absent: after the last
+class of each change day, asked on a change day without class."""
 LLM_MODEL_SETTING = "llm_model"
 
 # --- activities and their sessions --------------------------------------------------------------
@@ -220,7 +220,7 @@ MAX_NOTES_CHARS = 10_000
 conversation and cut in imported content. Other texts are bounded by their column."""
 CALENDAR_PAST = timedelta(days=14)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
-"""How far ahead the change moments of the residence alternation are read from the classes."""
+"""How far ahead the change moments of the base locations are read from the classes."""
 DOCKER_SECRETS_DIR = Path("/run/secrets")
 
 BUFFER = timedelta(minutes=BUFFER_MINUTES)

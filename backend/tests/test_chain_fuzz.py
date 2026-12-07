@@ -1,6 +1,7 @@
 """Random chains of journeys (ARCHITECTURE.md §7-8, §12 « Correctif de chaîne »): whatever the
 commitments (overlapping included), planned locations (overlapping, in a row, nested),
-residence change (stated for one day or for every change, or asked), « aller », « retour »,
+residence change (equal turns or unequal rhythms; stated for one day or for every change, or
+asked), « aller », « retour »,
 « départ depuis », phone position and journey lengths, the plan is never invalid (an impossible
 journey, a conflict or an unreachable planned location is reported), no anchor, the identity of
 a published journey, is repeated, and a plan said complete is valid with no place unknown: the
@@ -29,7 +30,13 @@ from tempo.planning.engine import (
 from tempo.planning.planner import plan
 from tempo.scheduler.validate import Leg, Stop, validate_journeys
 from tempo.timeutil import Interval
-from tempo.transport.location import Alternation, DeclaredStay, PhonePosition
+from tempo.transport.location import (
+    Alternation,
+    BaseLocation,
+    DeclaredStay,
+    PhonePosition,
+    rotation,
+)
 from tempo.transport.places import Coordinates
 from tests.test_engine import (
     ALTERNATION,
@@ -224,13 +231,32 @@ def extended(seed: int) -> Draw:
     return drawn, FakeRouting(lengths)
 
 
+def uneven(first: date, r: random.Random) -> tuple[BaseLocation, ...]:
+    """Unequal rhythms (base locations, step 3 of the places): the father's 1 to 3 days every 7
+    or 14 from a day after ``first``, sometimes a day at the friend's right after, home the
+    rest, sometimes as two rows in a row (no change between them)."""
+    cycle = r.choice((7, 14))
+    start = first + timedelta(days=r.randint(0, cycle - 1))
+    rows = [BaseLocation(DAD, start, r.randint(1, 3), cycle)]
+    if r.random() < 0.3:
+        rows.append(BaseLocation(FRIEND, start + timedelta(days=rows[0].length_days), 1, cycle))
+    begin = rows[-1].start_day + timedelta(days=rows[-1].length_days)
+    rest = cycle - sum(row.length_days for row in rows)
+    split = r.randint(1, rest - 1) if rest >= 2 and r.random() < 0.5 else rest
+    rows.append(BaseLocation(HOME, begin, split, cycle))
+    if split < rest:
+        rows.append(BaseLocation(HOME, begin + timedelta(days=split), rest - split, cycle))
+    return tuple(rows)
+
+
 def variants(seed: int) -> Draw:
     """Thursday 10 to Sunday 13 December (review of 3f649b6): a residence changing every 1, 2
-    or 7 days among 2 or 3 residences, at a time stated for most days, for every change or
-    asked; up to four planned locations (nested, in a row, around the changes); one to eight
-    commitments, some around a change or through the night; up to four activities, some with a
-    window across a change; « aller », « retour » and « départ depuis » combined; a fresh phone
-    position; journeys of 5 to 150 minutes by pair of places."""
+    or 7 days among 2 or 3 residences, or in unequal rhythms (``uneven``, drawn apart so that
+    the other draws stay those of the reviewers), at a time stated for most days, for every
+    change or asked; up to four planned locations (nested, in a row, around the changes); one
+    to eight commitments, some around a change or through the night; up to four activities,
+    some with a window across a change; « aller », « retour » and « départ depuis » combined; a
+    fresh phone position; journeys of 5 to 150 minutes by pair of places."""
     r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
     days = (10, 11, 12, 13)
 
@@ -245,7 +271,12 @@ def variants(seed: int) -> Draw:
         if r.random() < 0.8:
             switches[date(2026, 12, day)] = moment(day, 7, 22)
     switch_at = time(r.randint(8, 21), r.choice((0, 30))) if r.random() < 0.3 else None
-    alternation = Alternation(residences, first, period, TZ, switch_at=switch_at, switches=switches)
+    alternation = Alternation(
+        rotation(residences, first, period), TZ, switch_at=switch_at, switches=switches
+    )
+    shape = random.Random(f"bases-{seed}")  # noqa: S311 - reproducible cases, not security
+    if shape.random() < 0.3:
+        alternation = replace(alternation, bases=uneven(first, shape))
     stays: list[DeclaredStay] = []
     switched = list(switches.values())
     for i in range(r.randint(0, 4)):

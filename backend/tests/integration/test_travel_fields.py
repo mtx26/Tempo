@@ -17,7 +17,7 @@ from tempo.db.models import PhonePositionRow, PlaceAliasRow, PlaceRow
 from tempo.db.store import get_setting, set_setting
 from tempo.planning.service import replan
 from tempo.worker.jobs import departure_job
-from tests.integration.conftest import add_class, class_rows
+from tests.integration.conftest import add_class, class_rows, residences
 from tests.integration.test_decisions import ctx, ok
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
 from tests.test_engine import CLUB, FRIEND, FakeRouting
@@ -52,11 +52,7 @@ def week(session: Session) -> None:
     )
     session.flush()
     session.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["home"], "first_day": "2026-01-02", "period_days": 7},
-    )
+    residences(session, "home")
     set_setting(session, "horizon_days", 2)
     for day in (7, 8):
         add_class(session, f"class-{day}", at(day, 10), at(day, 12), "Analyse", "Auditoire A.1")

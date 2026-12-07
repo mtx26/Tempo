@@ -38,7 +38,7 @@ from tempo.db.models import (
 from tempo.db.store import active_version, set_setting
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.worker.jobs import fetch_ics
-from tests.integration.conftest import class_rows, one_class, reset, study_hours
+from tests.integration.conftest import class_rows, one_class, reset, residences, study_hours
 from tests.integration.test_planning_service import TZ
 from tests.test_engine import FakeRouting
 
@@ -110,16 +110,7 @@ def setup(sessions: sessionmaker[Session]) -> str:
         s.flush()
         s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
         study_hours(s)
-        set_setting(
-            s,
-            "residence_alternation",
-            {
-                "residences": ["home"],
-                "first_day": "2026-01-02",
-                "switch_at": "12:00",
-                "period_days": 7,
-            },
-        )
+        residences(s, "home", switch_at="12:00")
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         set_setting(s, "horizon_days", 7)
         task = op(

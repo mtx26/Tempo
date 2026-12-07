@@ -22,7 +22,7 @@ from tempo.transport.itinerary import (
     journey_payload,
     search,
 )
-from tempo.transport.location import Alternation
+from tempo.transport.location import Alternation, rotation
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tests.test_itinerary import condition, conditions
@@ -277,9 +277,9 @@ def test_the_passenger_payload_is_unchanged_without_complete() -> None:
 
 def test_residences_of_a_day_include_both_on_a_change_day() -> None:
     dad = Place("dad", "Papa", Coordinates(50.5, 4.5))
-    alternation = Alternation((HOME, dad), date(2026, 12, 4), 7, TZ)
+    alternation = Alternation(rotation((HOME, dad), date(2026, 12, 4), 7), TZ)
     assert alternation.residences_on(date(2026, 12, 8)) == (HOME,)
     assert alternation.residences_on(date(2026, 12, 11)) == (HOME, dad)
     assert alternation.residences_on(date(2026, 12, 12)) == (dad,)
-    alone = Alternation((HOME,), date(2026, 12, 4), 7, TZ)
+    alone = Alternation(rotation((HOME,), date(2026, 12, 4), 7), TZ)
     assert alone.residences_on(date(2026, 12, 11)) == (HOME,)

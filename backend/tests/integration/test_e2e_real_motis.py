@@ -22,7 +22,7 @@ from tempo.db.models import (
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
 from tempo.transport.motis import MotisClient
-from tests.integration.conftest import add_class, reset, study_hours, study_task
+from tests.integration.conftest import add_class, reset, residences, study_hours, study_task
 from tests.integration.test_planning_service import published_trips
 
 MOTIS_URL = os.environ.get("TEMPO_TEST_MOTIS_URL")
@@ -52,11 +52,7 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     )
     session.flush()
     session.add(PlaceAliasRow(alias="ulb - auditoire janson", place_id="ulb"))
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
-    )
+    residences(session, "home", switch_at="12:00")
     set_setting(session, "horizon_days", 2)
     study_hours(session)
     start = datetime.combine(day, time(10), tzinfo=TZ)

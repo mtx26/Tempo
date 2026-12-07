@@ -13,7 +13,7 @@ from tempo.planning.engine import PlanningInput
 from tempo.planning.planner import Tables, _Legs
 from tempo.timeutil import Interval
 from tempo.transport.itinerary import TripConditions
-from tempo.transport.location import Alternation, LocatedEvent
+from tempo.transport.location import Alternation, LocatedEvent, rotation
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.transport.travel import TravelPlan, TravelStatus
@@ -48,7 +48,7 @@ def day_travel(
         horizon_end=datetime(2026, 12, 3, tzinfo=UTC),
         timezone=tz,
         alternation=Alternation(
-            (Place("base", "Base", Coordinates(50.0, 4.0)),), date(2026, 11, 30), 7, tz, switches={}
+            rotation((Place("base", "Base", Coordinates(50.0, 4.0)),), date(2026, 11, 30), 7), tz
         ),
         commitments=[],
         activities=[],

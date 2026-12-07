@@ -32,7 +32,7 @@ from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableErr
 from tempo.worker import __main__ as worker
 from tempo.worker import jobs
 from tempo.worker.jobs import PROFILES_JOB, run_job, travel_profile_job, travel_profiles_due
-from tests.integration.conftest import add_class, reset
+from tests.integration.conftest import add_class, reset, residences
 from tests.test_itinerary import condition, conditions
 from tests.test_travel_profile import Network, latest
 
@@ -119,11 +119,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
                 PlannedLocationRow(place_id="dad", start_at=at(10, 18), end_at=at(11, 18)),
             ]
         )
-        set_setting(
-            s,
-            "residence_alternation",
-            {"residences": ["home"], "first_day": "2026-01-02", "period_days": 7},
-        )
+        residences(s, "home")
         set_setting(s, "horizon_days", 3)
         s.commit()
 

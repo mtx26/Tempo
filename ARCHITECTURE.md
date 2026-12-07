@@ -90,10 +90,10 @@ M -- T
 - Une seule sorte d'échéance : rien n'est planifié après une échéance sans l'accord de
   l'utilisateur (le réalisable est planifié ; Lia propose une nouvelle échéance, la simule et ne
   l'applique qu'avec son accord).
-- Une seule présence : l'utilisateur est à sa résidence (alternance, lieux prévus) sauf
+- Une seule présence : l'utilisateur est à sa résidence (lieux de base, lieux prévus) sauf
   pendant ses sorties ; il étudie là où il est. La position réelle vient uniquement du
   `device_tracker` du téléphone ; fraîche et précise, elle prime sur la présence prévue pour un
-  trajet immédiat, sans modifier l'alternance.
+  trajet immédiat, sans modifier les lieux de base.
 - Les trajets nécessaires sont obligatoires et directs entre deux activités ; un retour à une
   résidence entre deux activités n'existe que sur demande explicite.
 - **Clarification** : une information manquante, ambiguë ou contradictoire fait l'objet d'une
@@ -192,7 +192,7 @@ supplémentaire.
 | `timeutil.py` | Primitives de temps uniques : conversion UTC (refus des dates sans fuseau), bornes de jour locales sûres aux changements d'heure, `Interval`. |
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues, profils de trajet (`profiles.py` : lieux utilisés par jour, contexte, versions, lecture, §7). |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
-| `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, alternance des résidences avec changement après le dernier cours, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
+| `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, lieux de base avec changement après le dernier cours et contrôle du pavage, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
 | `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
 | `../tempo-homeassistant` | Intégration HACS `custom_components/tempo` (dépôt séparé). |
@@ -249,7 +249,7 @@ Contrat (implémenté) :
   flexible n'a pas de borne haute (le planificateur ne regarde que son horizon). Un texte
   enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
   `MAX_NOTES_CHARS` (refusées au-delà, dans la conversation comme pour un service).
-  L'alternance de résidences n'a ni nombre de résidences, ni période, ni nombre de périodes
+  Les lieux de base n'ont ni nombre de lignes, ni durée, ni cycle, ni nombre de périodes
   affichées plafonnés. Les réglages et options gardent seulement une borne technique :
   horizon au plus `CALENDAR_FUTURE` (le calendrier n'est connu que jusque-là), fenêtre de
   recherche sous la fenêtre de MOTIS (`motis.MAX_SEARCH_WINDOW`), trajet maximal d'au plus
@@ -386,7 +386,7 @@ Contrat (implémenté) :
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
-| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam` |
+| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch_time` (heure de tous les changements), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
@@ -441,6 +441,11 @@ classDiagram
   start
   end
  }
+ class BaseLocation {
+  startDay
+  lengthDays
+  everyDays
+ }
  class Condition {
   wanted
   weight
@@ -486,6 +491,7 @@ classDiagram
  Activity --> "0..1" Place
  RecurrenceSeries "1" --> "0..*" Activity : occurrences
  PlannedLocation --> Place
+ BaseLocation --> Place
  ScheduleVersion "1" --> "0..*" PlanItem : dernière publication
  Condition --> "0..1" Activity : portée une activité
  ScheduleVersion ..> Condition
@@ -499,13 +505,15 @@ par contrainte de base ; un cours est une activité fixe de catégorie `class`, 
 seule synchronisation iCal, de source `ical`),
 `work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
 flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
-différences de chaque calcul), `place`, `place_alias`, `planned_location` (lieux prévus),
+différences de chaque calcul), `place`, `place_alias`, `base_location` (lieux de base, les
+résidences), `planned_location` (lieux prévus),
 `place_access` (points d'accès aux transports, permanents ou temporaires), `class_attendance` (présence déclarée à une
 occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
 `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
 `sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
-demande de recalcul et dernière tentative du worker), `app_setting` (réglages, alternance et
-heures de changement, valeurs générales des séances `session_preferences`).
+demande de recalcul et dernière tentative du worker), `app_setting` (réglages, heure de tous
+les changements de lieu de base `residence_switch_at`, valeurs générales des séances
+`session_preferences`).
 
 Règles du modèle :
 - **Conditions** (`slot`, une ligne par condition ; un seul mécanisme depuis l'étape D1 de la
@@ -542,8 +550,8 @@ Règles du modèle :
   jamais pris ; souple : il paie son poids (`PREFERRED_WEIGHT` par défaut). Évaluées hors du
   modèle CP-SAT (§7, §8).
 - Lumière du jour : un entraînement flexible actif dehors (`indoor` faux) reçoit une condition
-  voulue par jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon la
-  première résidence ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000), source `daylight`, écrites
+  voulue par jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon le lieu
+  de base de ce jour ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000), source `daylight`, écrites
   par `domain.ops.daylight` à sa création et quand sa fenêtre, son lieu, `indoor`, sa catégorie,
   son mode ou son statut change (catalogue, séries, services, propositions),
   jamais à chaque calcul ; supprimées s'il n'est plus un entraînement dehors actif.
@@ -609,11 +617,11 @@ Règles du modèle :
   date de début. Au recalcul, l'occurrence d'un objectif dont la période est finie est close
   (`service.close_periods` : en partie faite ou manquée selon son travail ; faite dès que son
   travail atteint sa durée).
-- Rien n'est supprimé en silence : un lieu encore utilisé (résidence de l'alternance, activités,
+- Rien n'est supprimé en silence : un lieu encore utilisé (lieu de base, activités,
   séries ayant encore une occurrence à venir, conditions de trajet qui en partent ou y
   arrivent, disponibilités, lieux prévus et accès temporaires en cours ou à venir) ne peut pas
-  être supprimé ; les clés étrangères `RESTRICT` de `planned_location` et `place_access` le
-  garantissent en base, et leurs lignes passées, comme son propre point d'accès permanent,
+  être supprimé ; les clés étrangères `RESTRICT` de `base_location`, `planned_location` et
+  `place_access` le garantissent en base, et leurs lignes passées, comme son propre point d'accès permanent,
   partent avec le lieu ; ses alias sont conservés quand une
   mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
@@ -908,7 +916,7 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   signale : question, alerte (trajet impossible) ou conflit.
 `get_location` donne à l'assistant où l'utilisateur est ou sera à un instant (GPS réel
 maintenant, sinon trajet ou activité située, présence déclarée, dernier arrêt connu
-ou résidence de l'alternance), avec la source utilisée et sa nature (`position`) :
+ou lieu de base du moment, source `residence_alternation`), avec la source utilisée et sa nature (`position`) :
 `real` (GPS frais confirmé), `planned` (déduite du planning, jamais présentée comme
 confirmée), `residence` (résidence active) ou `unknown`. `search_journey` peut reprendre
 ce point de départ avec `origin="planned"` et une heure. Un GPS fiable qui change la
@@ -916,20 +924,38 @@ faisabilité du prochain trajet déclenche une nouvelle vérification. Le calcul
 le GPS pour le premier trajet proche et laisse les étapes futures intactes.
 
 Résidences multiples (générique, rien de personnel dans le code) :
-- **Alternance** (`Alternation`, réglage `residence_alternation`) : résidences dans l'ordre de
-  rotation, changement tous les `period_days` jours ; le jour du changement, l'utilisateur part
-  de la résidence en cours, va à l'université et rejoint la suivante **après la fin officielle
-  du dernier cours** (`db.store.residence_alternation` résout ce moment depuis l'emploi du temps,
-  présence partielle comprise). Sans cours ce jour-là, Tempo demande l'heure
-  (`set_residence_switch`, réglage `residence_switches` par date) ; jamais d'heure fixe
-  arbitraire (`switch_at` seulement si l'utilisateur donne une heure pour tous les
-  changements). Une seule déclaration datée initialise l'alternance
-  (`set_residence_alternation`), la redéclarer est un changement définitif,
-  `get_residence_schedule` la montre avec ses exceptions. Les **lieux prévus**
+- **Lieux de base** (table `base_location`, `transport.location.Alternation`) : une ligne par
+  lieu et par rythme, `place_id` pendant `length_days` jours tous les `every_days` jours, une
+  de ses périodes commençant le `start_day` ; le rythme court aussi avant ce jour (ancre de
+  phase dans les deux sens : « ce vendredi je vais chez papa » vaut aussi pour les semaines
+  d'avant). Les rythmes peuvent être inégaux (« un week-end sur deux ») et un lieu peut avoir
+  plusieurs lignes. À l'écriture (`db.store.set_base_locations`, `tiling_problem`), chaque
+  jour a exactement un lieu de base : durée d'au moins un jour et au plus le cycle, deux lignes
+  ne partagent aucun jour sur un cycle complet (test arithmétique par le PGCD des cycles,
+  théorème chinois des restes), et leurs parts de jours font exactement un (fractions
+  exactes) ; sinon refus avec la raison. Un jour de changement est un jour dont le lieu
+  diffère de celui de la veille (deux lignes du même lieu qui se suivent ne font pas de
+  changement). Le jour du changement, l'utilisateur part du lieu en cours, va à l'université
+  et rejoint le suivant **après la fin officielle du dernier cours** (`db.store.residence_alternation`
+  résout ce moment depuis l'emploi du temps, présence partielle comprise). Seule l'heure
+  donnée pour **tous** les changements reste (`set_residence_switch_time`, réglage
+  `residence_switch_at`) ; elle remplace alors la recherche du dernier cours. Sans elle, un
+  jour de changement sans cours fait poser la question « à quelle heure ? » (échéance : le
+  début de ce jour) ; la réponse devient l'heure de tous les changements (réponse 11 de
+  l'utilisateur). Jamais d'heure fixe arbitraire. Un seul lieu = jamais de changement ni de
+  question. `set_residence_alternation` reste l'entrée du cas courant (résidences à tour
+  égal depuis une déclaration datée : la ligne `i` de `n` commence `i·period_days` jours
+  après, dure `period_days` jours tous les `n·period_days`) ; `set_base_locations` écrit des
+  lignes pour un rythme quelconque ; chacune remplace toutes les lignes (changement définitif).
+  `get_residence_schedule` montre les lignes, l'heure commune et les périodes à venir entre
+  deux changements (un seul lieu : une période sans bornes), avec leurs exceptions ;
+  `get_context.residences` (Home Assistant) donne les lieux par `start_day`. Les **lieux prévus**
   (`set_planned_location`, table `planned_location`) sont des exceptions temporaires : ils
   priment sans décaler la récurrence ; une nouvelle exception (ou `clear_planned_location`)
   ne retire que la période qu'elle recouvre, en découpant les lignes existantes, et retire les
-  lieux prévus déjà passés. Une seule résidence = alternance d'un lieu (jamais de question).
+  lieux prévus déjà passés. Deux lieux prévus qui se chevauchent (données antérieures, ou
+  entrées directes du moteur comme le fuzz) rendent la base inconnue et font poser une
+  question (`AmbiguousLocationError`, gardée).
 - **Point d'accès aux transports** par lieu, un seul par défaut et persistant. Une seule
   opération l'enregistre, `set_place_access` : le point d'accès (`access_place_id`) et la
   durée pour le rejoindre (`access_minutes`, donnée par l'utilisateur, jamais devinée) sont
@@ -956,9 +982,11 @@ Résidences multiples (générique, rien de personnel dans le code) :
   plan publié reste (§8). La conversation répond `error`.
   Les durées d'accès réduisent le budget natif et décalent les bornes transmises à MOTIS.
   Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel.
-- **Résidences** : uniquement l'alternance, toutes à égalité ; plus de réglage
-  `home_place_id` ni d'option HA « zone domicile ». Sans résidence, la planification demande où
-  l'utilisateur habite.
+- **Résidences** : uniquement les lieux de base, tous à égalité ; plus de réglage
+  `home_place_id` ni d'option HA « zone domicile ». Sans lieu de base, la planification demande
+  où l'utilisateur habite. Le lieu de base du jour concerné sert de référence à la lumière du
+  jour d'un entraînement dehors sans lieu et à `find_address` sans `near_place_id` (le jour
+  même).
 - **Trajets** : automatiques pour toute activité qui a un lieu, cours compris ; l'utilisateur
   dit qu'il s'y rend ou en rentre par ses propres moyens, ou d'où il part (`travel_to`,
   `travel_back`, `depart_from` de `create_event` et `update_event` ; pour un cours, seuls
@@ -1246,7 +1274,7 @@ production) :
   égal à un champ gardé sur l'horaire théorique (heures et quais prévus ; ni temps réel, ni
   étape supprimée, ni arrêt supprimé, mesuré sur 3 306 étapes). Les avis de service, le temps
   réel et la position GPS ne sont jamais stockés.
-- **Lieux utilisés un jour donné** : la ou les résidences de l'alternance (les deux un jour de
+- **Lieux utilisés un jour donné** : le ou les lieux de base (les deux un jour de
   changement, quelle que soit l'heure), les lieux prévus qui couvrent une partie du jour, les
   lieux des cours suivis (traduits à la synchronisation) et des activités actives avec trajet (lieu connu,
   aller ou retour, pas sur la journée, durée connue) dont la fenêtre rencontre le jour, avec
@@ -6099,6 +6127,54 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   la durée seule), `test_permanent_and_dated_access_points_are_independent` (caractérisation
   écrite sur l'ancien code, puis portée), tests du catalogue, des libellés et des bornes
   adaptés aux nouvelles opérations.
+
+### Lieux, étape 3 : lieux de base `base_location` (07/12/2026)
+
+- La migration 0035 remplace le réglage JSON `residence_alternation` par la table
+  `base_location` (une ligne par lieu et par rythme : `place_id` en `RESTRICT`, `start_day`,
+  `length_days`, `every_days`) : la résidence `i` de `n` devient la ligne (`first_day +
+  i·period_days`, `period_days`, `n·period_days`), mêmes lieux et mêmes jours de changement,
+  le rythme courant avant la date déclarée qu'elle soit passée ou à venir (réponse 2). Une
+  alternance qui citait un lieu supprimé n'était pas lue : aucune ligne. `switch_at` devient le
+  réglage `residence_switch_at`. Les heures données pour une date (`residence_switches`) sont
+  abandonnées (réponses 4 et 11) : un jour de changement sans cours ni heure commune est de
+  nouveau demandé. La descente rend l'alternance quand les lignes forment un tour égal et
+  refuse sinon (rythmes inégaux, plusieurs lignes d'un lieu, heure commune sans ligne),
+  plutôt que de perdre (réponse 9).
+- `Alternation` (moteur, chaîne, profils) est construite depuis les lignes : lieu de chaque
+  jour, jour de changement = lieu différent de la veille, changement en vigueur à un instant
+  (`change_at`, qui remplace l'indice `index_at`), changements de la période, deux lieux un
+  jour de changement. Le contrôle du pavage (`tiling_problem`) est arithmétique : deux lignes
+  se chevauchent s'il existe un jour commun modulo le PGCD de leurs cycles, et la somme exacte
+  des parts vaut un. Les ancres `switch:<jour>` sont les jours de changement, uniques.
+- Opérations : `set_residence_alternation` garde l'entrée simple du cas courant (résidences,
+  date, période), sans `switch_at` ; `set_base_locations` écrit des lignes pour un rythme
+  quelconque ; `set_residence_switch_time` règle l'heure de tous les changements et remplace
+  `set_residence_switch`. `clear_residence_alternation` retire les lignes et garde l'heure
+  commune. `get_context` et `get_rules` donnent `base_locations` et `residence_switch_at` au
+  lieu de `residence_alternation` (et `residence_change_times`) ; `get_context.residences`
+  (Home Assistant) reste la liste des lieux, par `start_day` ; `get_context.planned_locations`
+  et `list_places` sont inchangés. `get_residence_schedule` donne les lignes, l'heure commune
+  et les périodes entre deux changements (forme de chaque période inchangée ; un seul lieu :
+  une période sans bornes au lieu de périodes artificielles d'une semaine).
+- Référence de la lumière du jour (entraînement dehors sans lieu) et de `find_address` sans
+  `near_place_id` : le lieu de base du jour concerné (réponse 13), au lieu de la première
+  résidence. `place_uses` signale « résidence (lieu de base) ».
+- `AmbiguousLocationError` est gardée : `set_planned_location` découpe déjà les lieux prévus à
+  l'écriture, mais le moteur reçoit aussi des lieux prévus qui se chevauchent (données
+  antérieures, que 0035 ne traite pas, et entrées directes comme le fuzz « nested »).
+- Tests : caractérisation écrite sur l'ancien code puis portée (rythme avant et après une date
+  passée ou à venir, priorité du moment d'un jour sur l'heure commune, échéance de la question,
+  ordre de `get_context.residences`, forme de `get_residence_schedule`) ; contrôle de migration
+  `base_locations_migrated`, aller-retour complet, `test_0035_moves_the_alternation_and_refuses_a_lossy_downgrade` ;
+  le fuzz de la chaîne tire aussi des rythmes inégaux, dont deux lignes de suite d'un même lieu
+  (`uneven`, générateur à part : les autres tirages restent ceux des relecteurs).
+- Décisions prises seul : l'heure commune est un réglage à part, réglé par sa propre opération
+  (une seule écriture, et la réponse à la question n'oblige pas à redonner les lieux) ;
+  redéclarer les lieux de base ou les retirer ne l'efface plus ; une résidence citée deux fois
+  dans `set_residence_alternation` reste refusée ; supprimer tous les lieux de base reste
+  permis (état « aucune résidence configurée ») ; les moments du dernier cours sont lus depuis
+  le changement d'avant celui en vigueur.
 
 ## 13. Décisions techniques conservées
 

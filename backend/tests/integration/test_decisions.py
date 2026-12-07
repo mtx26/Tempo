@@ -28,7 +28,7 @@ from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics import IcsImport
 from tempo.sync.ics_repository import apply_ics_sync
-from tests.integration.conftest import add_class, one_class
+from tests.integration.conftest import add_class, one_class, residences
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -224,16 +224,7 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     seed(session)
     session.add(PlaceRow(id="dad", name="Papa", latitude=50.60, longitude=4.70))
     session.flush()
-    set_setting(
-        session,
-        "residence_alternation",
-        {
-            "residences": ["dad", "home"],
-            "first_day": "2026-12-11",
-            "switch_at": None,
-            "period_days": 7,
-        },
-    )
+    residences(session, "dad", "home", first_day=date(2026, 12, 11))
     set_setting(session, "horizon_days", 9)
     lecture(session, "fri-1", at(11, 8), at(11, 10), "Chimie")
     lecture(session, "fri-2", at(11, 14), at(11, 16), "Physique")
@@ -248,7 +239,8 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     # implicit return home); the residence changes after the last class of the change day.
     assert friday == [("campus", "dad")]
     assert any("18/12" in q for q in version.summary["questions"])
-    ok(session, "set_residence_switch", now=now, day="2026-12-18", at="17:00")
+    # The answer is the time of every change (answer 11 of the user, 06/12).
+    ok(session, "set_residence_switch_time", now=now, at="17:00")
     version = replan(session, FakeRouting(), now, TZ, reason="t")
     assert version.state == "active", version.summary["violations"]
     assert not any("18/12" in q for q in version.summary["questions"])
@@ -770,7 +762,9 @@ def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_
             rows: dict[str, Any] = dict(
                 conn.execute(text("SELECT key, value->'value' FROM app_setting")).all()
             )
-        assert rows["residence_alternation"]["switch_at"] is None
+        # 0008 drops the arbitrary 12:00; 0035 keeps no time of every change (and no base
+        # location: the alternation named no saved place).
+        assert "residence_switch_at" not in rows and "residence_alternation" not in rows
         assert rows["session_preferences"] == {"break_minutes": 10}  # 0008, 0020, then 0027
         engine.dispose()
     finally:
@@ -858,9 +852,9 @@ def test_migrations_0008_0009_round_trip_keeps_user_data(database_url: str) -> N
                     "INSERT INTO slot (id, wanted, weight, category, ranges) VALUES "
                     "(gen_random_uuid(), true, 15000, 'study', "
                     '\'[{"days": [0], "start": "08:00", "end": "20:00"}]\');'
+                    "INSERT INTO base_location (id, place_id, start_day, length_days, "
+                    "every_days) VALUES (gen_random_uuid(), 'home', '2026-11-27', 7, 7);"
                     "INSERT INTO app_setting (key, value) VALUES "
-                    '(\'residence_alternation\', \'{"value": {"residences": ["home"], '
-                    '"first_day": "2026-11-27", "switch_at": null, "period_days": 7}}\'),'
                     '(\'training_preferences\', \'{"value": {"time_of_day": "evening"}}\')'
                 )
             )

@@ -62,7 +62,7 @@ from tempo.db.models import (
     PlanItemRow,
     PlannedLocationRow,
 )
-from tempo.db.store import access_routing, place_directory, set_setting
+from tempo.db.store import access_routing, place_directory, set_base_locations, set_setting
 from tempo.domain.models import FixedEvent, Range
 from tempo.domain.ops import daylight, set_conditions
 from tempo.planning import engine, planner, service
@@ -72,6 +72,7 @@ from tempo.sync.ics_repository import class_row
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
+from tempo.transport.location import rotation
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.transport.travel import TravelStatus
@@ -339,11 +340,7 @@ def seed(session: Session, number: int, tolerance: int) -> None:
         for p in PLACES
     )
     session.flush()
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["r1", "r2"], "first_day": "2026-12-04", "period_days": 7},
-    )
+    set_base_locations(session, rotation(PLACES[:2], date(2026, 12, 4), 7))
     set_setting(session, "horizon_days", HORIZON_DAYS)
     set_setting(session, "class_tolerance_minutes", tolerance)
     session.add(  # the study preferably 08:00-21:00 every day

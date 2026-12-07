@@ -24,7 +24,7 @@ from tempo.db.models import (
 from tempo.db.store import set_setting
 from tempo.domain.ops import daylight, logged
 from tempo.planning.service import PlanningNotConfiguredError, replan
-from tests.integration.conftest import add_class, class_rows, study_hours, study_task
+from tests.integration.conftest import add_class, class_rows, residences, study_hours, study_task
 from tests.test_engine import FakeRouting
 
 TZ = ZoneInfo("Europe/Brussels")
@@ -65,11 +65,7 @@ def seed(session: Session) -> ActivityRow:
     )
     session.flush()
     session.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
-    )
+    residences(session, "home", switch_at="12:00")
     set_setting(session, "horizon_days", 6)
     study_hours(session)
     for d in (7, 8, 9):

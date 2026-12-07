@@ -16,13 +16,14 @@ from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES
+from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES, SWITCH_AT_SETTING
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
-from tempo.db.store import place_directory
+from tempo.db.store import place_directory, set_base_locations, set_setting
 from tempo.domain.models import FixedEvent
 from tempo.sync.ics_repository import class_row
 from tempo.timeutil import end_of_day
+from tempo.transport.location import rotation
 
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
 """The night migration 0025 writes in an empty database (the former default activity hours)."""
@@ -83,6 +84,23 @@ def reset(engine: Engine) -> None:
         conn.execute(
             insert(ConditionRow).values(id=uuid.uuid4(), wanted=False, ranges=NIGHT, note="Nuit")
         )
+
+
+def residences(
+    session: Session,
+    *places: str,
+    first_day: date = date(2026, 1, 2),
+    period_days: int = 7,
+    switch_at: str | None = None,
+) -> None:
+    """The residences in rotation order, the first one from ``first_day``
+    (``set_residence_alternation``), and the time of every change (None: after the last class,
+    as the former setting stated them together)."""
+    directory = place_directory(session)
+    found = [directory.get(place) for place in places]
+    assert None not in found, places
+    set_base_locations(session, rotation([p for p in found if p], first_day, period_days))
+    set_setting(session, SWITCH_AT_SETTING, switch_at)
 
 
 def study_hours(session: Session, start: str = "08:00", end: str = "20:00") -> None:

@@ -37,7 +37,7 @@ from tempo.db.models import (
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
 from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import add_class, reset, study_hours, study_task
+from tests.integration.conftest import add_class, reset, residences, study_hours, study_task
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.integration.test_worker import configure, ics
@@ -142,11 +142,7 @@ def bare_week(
         ]
     )
     session.flush()
-    set_setting(
-        session,
-        "residence_alternation",
-        {"residences": ["home"], "first_day": "2026-01-02", "switch_at": "12:00", "period_days": 7},
-    )
+    residences(session, "home", switch_at="12:00")
     set_setting(session, "horizon_days", 4)
     study_hours(session)
     add_class(

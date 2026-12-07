@@ -136,7 +136,7 @@ flowchart LR
   locations.
 - **Scheduling conditions.** A single kind of rule: wanted or avoided, strict or weighted, for
   everything, a category or one activity, permanent or temporary.
-- **Places and presence.** Known places and aliases, alternating residences, planned stays, and
+- **Places and presence.** Known places and aliases, residences in any rhythm, planned stays, and
   the real GPS position, taken only from the configured phone tracker.
 - **Transport.** Mandatory, direct trips between consecutive commitments. Door-to-door
   itineraries by arrival deadline, earliest departure or time window. Preferred or avoided
@@ -174,8 +174,9 @@ assistant is instructed to answer in French. Example requests, with English tran
 - « J'alterne entre chez maman et chez papa chaque vendredi : ce vendredi je vais chez papa après
   les cours » (*I alternate between Mum's and Dad's every Friday: this Friday I go to Dad's
   after classes*; the switch happens after the last class, and without classes that day Tempo
-  asks for the time); « Cette semaine je reste chez maman » (*this week I stay at Mum's*: an
-  exception); « Où je dors la semaine prochaine ? » (*where do I sleep next week?*).
+  asks for the time, which then applies to every switch); « Chez papa un week-end sur deux »
+  (*Dad's one weekend in two*: unequal rhythms); « Cette semaine je reste chez maman » (*this
+  week I stay at Mum's*: an exception); « Où je dors la semaine prochaine ? » (*where do I sleep next week?*).
 - « Ajoute le lieu Chez papa : rue de l'Exemple 12, 7000 Mons » (*add the place "Chez papa": rue
   de l'Exemple 12, 7000 Mons*; the address is looked up in the local geocoder and must be
   confirmed); « Depuis chez maman, on me dépose à l'arrêt de bus du village en 10 minutes »

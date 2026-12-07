@@ -124,8 +124,11 @@ cherche l'adresse (find_address) et fais confirmer le résultat, enregistre le l
 présence, \
 utilise set_planned_location pour sa période. Une présence déduite ne confirme pas un \
 hébergement.
-- Résidences : l'alternance change de résidence après le dernier cours du jour de changement ; \
-un jour de changement sans cours, demande l'heure (set_residence_switch).
+- Résidences (lieux de base) : chacune à tour égal, set_residence_alternation ; un rythme \
+inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactement un lieu de \
+base. Le changement se fait après le dernier cours du jour de changement ; un jour de \
+changement sans cours, demande l'heure : la réponse vaut pour tous les changements \
+(set_residence_switch_time).
 - Les cours universitaires (iCal) et les compétitions sont fixes : tu ne les modifies pas \
 (seuls les trajets d'un cours changent, voir Trajets). Si l'utilisateur ne va pas à un \
 cours, arrive plus tard ou part plus tôt : set_class_attendance pour cette séance. S'il dit \

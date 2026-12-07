@@ -1,13 +1,16 @@
 """Residences, alternation and transport access points through the operation catalogue
 (what the AI uses in conversation), on a real PostgreSQL. Generic test data only."""
 
+import uuid
 from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import OpContext, run_operation
+from tempo.db.models import ConditionRow
 from tempo.db.store import access_routing
 from tempo.planning.service import build_input, replan
 from tempo.transport.itinerary import TripQuery, find_trips
@@ -149,10 +152,11 @@ def test_access_routing_reads_places_and_the_journey_limit(session: Session) -> 
 def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> None:
     seed(session)  # NOW = Monday 07/12/2026 06:00 local
     place(session, "house_b", 50.30, 4.20)
+    assert op(session, "set_residence_switch_time", {"at": "12:00"})["ok"]
     result = op(
         session,
         "set_residence_alternation",
-        {"residences": ["house_b", "home"], "from_date": "2026-12-04", "switch_at": "12:00"},
+        {"residences": ["house_b", "home"], "from_date": "2026-12-04"},
     )
     assert result["ok"], result
     periods = result["result"]["periods"]
@@ -192,7 +196,11 @@ def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> No
         == "home"
     )
     assert op(session, "clear_residence_alternation")["ok"]
-    assert op(session, "get_residence_schedule")["result"] == {"residence_alternation": None}
+    assert op(session, "get_residence_schedule")["result"] == {
+        "base_locations": [],
+        "residence_switch_at": "12:00",
+        "periods": [],
+    }
 
 
 def test_residences_in_order_and_their_next_periods(session: Session) -> None:
@@ -201,10 +209,11 @@ def test_residences_in_order_and_their_next_periods(session: Session) -> None:
     (here the time stated for every change, the period in force starting now)."""
     seed(session)  # NOW = Monday 07/12/2026 06:00 local
     place(session, "house_b", 50.30, 4.20)
+    assert op(session, "set_residence_switch_time", {"at": "18:00"})["ok"]
     assert op(
         session,
         "set_residence_alternation",
-        {"residences": ["house_b", "home"], "from_date": "2026-12-11", "switch_at": "18:00"},
+        {"residences": ["house_b", "home"], "from_date": "2026-12-11"},
     )["ok"]
     assert op(session, "get_context")["result"]["residences"] == ["house_b", "home"]
     stay = {"place_id": "campus", "start": "2026-12-12T09:00", "end": "2026-12-12T12:00"}
@@ -522,3 +531,57 @@ def test_planned_journey_from_a_place_with_access_starts_before_the_first_transp
         first_transit = next(leg for leg in rest if leg["mode"] not in ("WALK", "ACCESS"))
         assert access["end"] <= first_transit["start"]
         assert describe_travel(trip, TZ).splitlines()[0] == "Dépôt 10 min"
+
+
+def test_unequal_base_locations_and_the_base_location_of_the_day(session: Session) -> None:
+    """« Chez Est un week-end sur deux » (Friday 11/12, 2 days every 14), home the rest: the
+    rows are written whole or refused with the reason; Home Assistant gets the places by start
+    day; the schedule goes from change to change; the daylight of an outdoor training without
+    place and the geocoding focus follow the base location of the day concerned (answer 13)."""
+    seed(session)  # home only, a time for every change (12:00); NOW = Monday 07/12 06:00
+    place(session, "east", 50.0, 15.0)  # far east: an earlier sunrise
+    weekend = {"place_id": "east", "start_day": "2026-12-11", "length_days": 2, "every_days": 14}
+    rest = {"place_id": "home", "start_day": "2026-12-13", "length_days": 12, "every_days": 14}
+    overlap = op(session, "set_base_locations", {"bases": [weekend, {**rest, "length_days": 13}]})
+    assert not overlap["ok"] and "se chevauchent" in overlap["error"]
+    gap = op(session, "set_base_locations", {"bases": [weekend, {**rest, "length_days": 11}]})
+    assert not gap["ok"] and "sans lieu de base" in gap["error"]
+    stated = op(session, "set_base_locations", {"bases": [rest, weekend]})
+    assert stated["ok"], stated
+    assert stated["result"]["base_locations"] == [weekend, rest]
+    assert op(session, "get_context")["result"]["residences"] == ["east", "home"]
+    periods = op(session, "get_residence_schedule", {"periods": 2})["result"]["periods"]
+    assert [(p["place_id"], p["start_day"], p["end_day"]) for p in periods] == [
+        ("home", "2026-11-29", "2026-12-11"),
+        ("east", "2026-12-11", "2026-12-13"),
+    ]
+    assert periods[1]["end"] == "2026-12-13T12:00:00+01:00"
+    training = op(
+        session,
+        "create_event",
+        {
+            "kind": "training",
+            "title": "Footing",
+            "scheduling": "flexible",
+            "duration_minutes": 45,
+            "window_start": "2026-12-12T06:00",
+            "window_end": "2026-12-13T22:00",
+            "travel_to": False,
+            "travel_back": False,
+        },
+    )["result"]["activity"]["id"]
+    light = {
+        c.ranges[0]["from"]: c.ranges[0]["start"]
+        for c in session.scalars(
+            select(ConditionRow).where(
+                ConditionRow.activity_id == uuid.UUID(training), ConditionRow.source == "daylight"
+            )
+        )
+    }
+    assert light["2026-12-12"] < "08:00" < light["2026-12-13"]  # east, then home
+    routing = Geocoding([])
+    for now, where in ((NOW, "home"), (NOW + timedelta(days=5), "east")):
+        ctx = OpContext(session=session, now=now, tz=TZ, actor="assistant", routing=routing)
+        run_operation(ctx, "find_address", {"text": "rue x 1 ville"})
+        near = routing.queries[-1][1]
+        assert near is not None and near.lon == (15.0 if where == "east" else 4.612)

@@ -217,9 +217,28 @@ class PlaceAliasRow(Base):
     place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="CASCADE"))
 
 
+class BaseLocationRow(Base):
+    """A base location (residence): ``place_id`` for ``length_days`` days every
+    ``every_days`` days, one of those periods starting on ``start_day``, the rhythm running
+    before it too (``transport.location.BaseLocation``). Several rows may name one place. The
+    rows give exactly one place to every day, checked when they are written
+    (``db.store.set_base_locations``). A place with a row cannot be deleted."""
+
+    __tablename__ = "base_location"
+    __table_args__ = (
+        CheckConstraint("length_days >= 1", name="length_positive"),
+        CheckConstraint("every_days >= length_days", name="within_cycle"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
+    start_day: Mapped[date] = mapped_column(Date)
+    length_days: Mapped[int]
+    every_days: Mapped[int]
+
+
 class PlannedLocationRow(Base):
     """Where the user will be for a period (``set_planned_location``): a temporary exception to
-    the residence alternation, never the real GPS position. A new period is cut out of the
+    the base locations, never the real GPS position. A new period is cut out of the
     existing ones. A place still planned cannot be deleted."""
 
     __tablename__ = "planned_location"

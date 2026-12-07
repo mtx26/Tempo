@@ -4,18 +4,23 @@
   (``assess_position``); used for immediate trips (journey search, departure monitoring).
 - Future presence follows the chronological chain of commitments and declared locations.
   The planned location or usual residence (``base_at``) provides an initial base.
-- Residence alternation: residences rotate every ``period_days`` days; the change happens
-  after the last class of the change day (the user leaves from the current residence, attends
-  university and goes to the next one). Without classes that day and without a time stated by
-  the user, the moment is unknown: Tempo asks, never guesses. Planned locations are temporary
-  exceptions: they never shift the recurrence.
+- Base locations (residences): each place for some days of a recurring cycle, exactly one each
+  day; the change happens after the last class of the change day (the user leaves from the
+  current residence, attends university and goes to the next one). Without classes that day
+  and without a time stated by the user for every change, the moment is unknown: Tempo asks,
+  never guesses. Planned locations are temporary exceptions: they never shift the
+  recurrence.
 - An explicit origin given in the conversation is a known place.
 Ambiguity is reported, never guessed.
 """
 
+import itertools
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
+from fractions import Fraction
 from zoneinfo import ZoneInfo
 
 from tempo.const import MAX_POSITION_ACCURACY_M, MAX_POSITION_AGE
@@ -82,78 +87,162 @@ class DeclaredStay:
 
 
 @dataclass(frozen=True, slots=True)
+class BaseLocation:
+    """A base location (table ``base_location``): ``place`` for ``length_days`` days every
+    ``every_days`` days, one of those periods starting on ``start_day``. The rhythm runs before
+    that day as after it (a phase anchor, never a beginning)."""
+
+    place: Place
+    start_day: date
+    length_days: int
+    every_days: int
+
+    def covers(self, day: date) -> bool:
+        return (day - self.start_day).days % self.every_days < self.length_days
+
+    def start_before(self, day: date) -> date:
+        """The latest start of one of its periods on or before ``day``."""
+        return day - timedelta(days=(day - self.start_day).days % self.every_days)
+
+
+def _overlap(a: BaseLocation, b: BaseLocation) -> bool:
+    """Whether two rhythms ever share a day: a + x = b + y (mod gcd of their cycles) for some
+    day x of a period of ``a`` and y of ``b`` (Chinese remainder theorem)."""
+    cycle = math.gcd(a.every_days, b.every_days)
+    gap = (b.start_day - a.start_day).days % cycle
+    return gap < a.length_days or cycle - gap < b.length_days
+
+
+def tiling_problem(bases: Sequence[BaseLocation]) -> str | None:
+    """Why ``bases`` do not give exactly one base location to every day (None: they do): each
+    period at least one day and at most its cycle, no two sharing a day over a whole cycle, and
+    together every day (their shares of the days sum to one)."""
+    for base in bases:
+        if not 1 <= base.length_days <= base.every_days:
+            return (
+                f"lieu de base {base.place.name} : la durée ({base.length_days} j) doit être d'au "
+                f"moins un jour et au plus le cycle ({base.every_days} j)"
+            )
+    for a, b in itertools.combinations(bases, 2):
+        if _overlap(a, b):
+            return f"les lieux de base {a.place.name} et {b.place.name} se chevauchent"
+    if sum(Fraction(b.length_days, b.every_days) for b in bases) != 1:
+        return "les lieux de base laissent des jours sans lieu de base"
+    return None
+
+
+def rotation(
+    residences: Sequence[Place], first_day: date, period_days: int
+) -> tuple[BaseLocation, ...]:
+    """Residences in rotation order, ``residences[0]`` in force from the change of
+    ``first_day``, the next one every ``period_days`` days (``set_residence_alternation``)."""
+    cycle = len(residences) * period_days
+    return tuple(
+        BaseLocation(place, first_day + timedelta(days=i * period_days), period_days, cycle)
+        for i, place in enumerate(residences)
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class Alternation:
-    """Residences in rotation order; ``residences[0]`` is in force from the change of
-    ``first_day``, then the next one every ``period_days`` days.
+    """The base locations (residences), exactly one each day (``tiling_problem``); a change
+    day is a day whose place differs from the day before's (two periods of one place in a row
+    are no change).
 
-    The change moment of a change day is, in order: a time the user stated for that date
-    (``switches``), the time the user stated for every change (``switch_at``), else the end of
-    the last class that day (``switches`` too, resolved from the timetable by the caller).
-    Otherwise it is unknown and the whole change day has no known residence."""
+    The change moment of a change day is, in order: a moment known for that day (``switches``:
+    the end of the last class that day, resolved by the caller, or a change made later by the
+    chain), the time the user stated for every change (``switch_at``). Otherwise it is unknown
+    and the whole change day has no known residence."""
 
-    residences: tuple[Place, ...]
-    first_day: date
-    period_days: int
+    bases: tuple[BaseLocation, ...]
     timezone: ZoneInfo
     switch_at: time | None = None
     switches: dict[date, datetime] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.residences or self.period_days < 1:
-            raise ValueError("an alternation needs residences and a positive period")
+        if not self.bases:
+            raise ValueError("aucun lieu de base")
+        if (problem := tiling_problem(self.bases)) is not None:
+            raise ValueError(problem)
 
-    def change_day(self, index: int) -> date:
-        return self.first_day + timedelta(days=index * self.period_days)
+    @property
+    def residences(self) -> tuple[Place, ...]:
+        """The places, by the start day of their first base location."""
+        ordered = sorted(self.bases, key=lambda b: b.start_day)
+        return tuple(dict.fromkeys(b.place for b in ordered))
 
-    def switch_moment(self, index: int) -> datetime | None:
-        """Instant of the ``index``-th change (0 = the declared one); None when unknown."""
-        day = self.change_day(index)
+    def place_on(self, day: date) -> Place:
+        """The base location of ``day`` (on a change day, the one the user changes to)."""
+        return next(b.place for b in self.bases if b.covers(day))
+
+    def is_change(self, day: date) -> bool:
+        return self.place_on(day) != self.place_on(day - timedelta(days=1))
+
+    def change_before(self, day: date) -> date | None:
+        """The latest change day on or before ``day`` (None with one place: no change ever)."""
+        return None if len(self.residences) == 1 else self._change_before(day)
+
+    def _change_before(self, day: date) -> date:
+        """``change_before`` with several places. Every change day starts a period of some
+        base location: the latest such start that is a change."""
+        while not self.is_change(day := max(b.start_before(day) for b in self.bases)):
+            day -= timedelta(days=1)
+        return day
+
+    def switch_moment(self, day: date) -> datetime | None:
+        """Instant of the change of change day ``day``; None when unknown."""
         if day in self.switches:
             return self.switches[day]
         if self.switch_at is not None:
             return datetime.combine(day, self.switch_at, tzinfo=self.timezone)
         return None
 
-    def index_at(self, at: datetime) -> int | None:
-        """Number of changes since the declared one (negative before it); None when ``at``
-        falls on a change day whose moment is unknown. A moment may fall after its change day
-        (a change made after an event that ends past midnight, ``engine.joined``): before it,
-        the change before is in force."""
-        local = utc(at, "at").astimezone(self.timezone)
-        index = (local.date() - self.first_day).days // self.period_days
-        moment = self.switch_moment(index)
+    def change_at(self, at: datetime) -> date | None:
+        """The change day whose change is in force at ``at``; None when ``at`` falls on a
+        change day whose moment is unknown. A moment may fall after its change day (a change
+        made after an event that ends past midnight, ``engine.joined``): before it, the change
+        before is in force. With one place: None too (no change, ``residence_at``)."""
+        local = utc(at, "at").astimezone(self.timezone).date()
+        day = self.change_before(local)
+        if day is None:
+            return None
+        moment = self.switch_moment(day)
         if moment is None:
-            return None if local.date() == self.change_day(index) else index
+            return None if local == day else day
         if utc(at) >= utc(moment):
-            return index
-        previous = self.switch_moment(index - 1)
-        return index - 2 if previous is not None and utc(at) < utc(previous) else index - 1
+            return day
+        previous = self._change_before(day - timedelta(days=1))
+        before = self.switch_moment(previous)
+        if before is not None and utc(at) < utc(before):
+            return self._change_before(previous - timedelta(days=1))
+        return previous
 
     def residences_on(self, day: date) -> tuple[Place, ...]:
         """Residences the user is based at during ``day``: both on a change day, whatever the
         moment of the change."""
-        index = (day - self.first_day).days // self.period_days
-        indices = (index - 1, index) if day == self.change_day(index) else (index,)
-        return tuple(dict.fromkeys(self.residences[i % len(self.residences)] for i in indices))
+        if self.is_change(day):
+            return (self.place_on(day - timedelta(days=1)), self.place_on(day))
+        return (self.place_on(day),)
 
     def residence_at(self, at: datetime) -> Place | None:
         if len(self.residences) == 1:
-            return self.residences[0]  # one residence: no change ever
-        index = self.index_at(at)
-        return None if index is None else self.residences[index % len(self.residences)]
+            return self.residences[0]  # one place: no change ever
+        day = self.change_at(at)
+        return None if day is None else self.place_on(day)
 
     def changes(self, start: datetime, end: datetime) -> list[tuple[date, datetime | None]]:
         """The residence changes from the one in force at ``start`` to the day of ``end``:
-        each change day with its moment (None: unknown, asked). None with one residence."""
-        if len(self.residences) == 1:
-            return []
+        each change day with its moment (None: unknown, asked). None with one place."""
         first = utc(start).astimezone(self.timezone).date()
         last = utc(end).astimezone(self.timezone).date()
-        index = (first - self.first_day).days // self.period_days
+        day = self.change_before(first)
+        if day is None:
+            return []
         found: list[tuple[date, datetime | None]] = []
-        while (day := self.change_day(index)) <= last:
-            found.append((day, self.switch_moment(index)))
-            index += 1
+        while day <= last:
+            if day <= first or self.is_change(day):
+                found.append((day, self.switch_moment(day)))
+            day = max(day, first) + timedelta(days=1)
         return found
 
 
@@ -195,10 +284,10 @@ def last_change(
     those: ``engine._last_change``)."""
     moments = [moment for s in stays for moment in (s.start, s.end) if utc(moment) <= utc(at)]
     if alternation is not None and len(alternation.residences) > 1:
-        index, tz = alternation.index_at(at), alternation.timezone
-        day = utc(at).astimezone(tz).date() if index is None else alternation.change_day(index)
-        moment = None if index is None else alternation.switch_moment(index)
-        after = timedelta(days=0 if index is None else 1)  # its end once the day is over
+        change, tz = alternation.change_at(at), alternation.timezone
+        day = utc(at).astimezone(tz).date() if change is None else change
+        moment = None if change is None else alternation.switch_moment(change)
+        after = timedelta(days=0 if change is None else 1)  # its end once the day is over
         moments.append(moment or datetime.combine(day + after, time(0), tzinfo=tz))
     return max(moments, key=utc, default=datetime.min.replace(tzinfo=UTC))
 

@@ -19,20 +19,20 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, and_, case, or_, select, update
+from sqlalchemy import ColumnElement, and_, case, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from tempo.const import (
-    ALTERNATION_SETTING,
     CONVERSATION_DRAFT_KIND,
     MAX_SCHEDULE_SPAN,
     SETTING_DEFAULTS,
-    SWITCHES_SETTING,
+    SWITCH_AT_SETTING,
 )
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
+    BaseLocationRow,
     ConditionRow,
     JobRunRow,
     NotificationRow,
@@ -48,10 +48,16 @@ from tempo.db.models import (
     column_length,
 )
 from tempo.domain.models import Range
-from tempo.timeutil import utc
+from tempo.timeutil import local_midnight, utc
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.itinerary import Criteria, TripCondition, TripConditions
-from tempo.transport.location import Alternation, DeclaredStay, PhonePosition
+from tempo.transport.location import (
+    Alternation,
+    BaseLocation,
+    DeclaredStay,
+    PhonePosition,
+    tiling_problem,
+)
 from tempo.transport.places import Coordinates, Place, PlaceDirectory
 from tempo.transport.routing import RoutingProvider
 
@@ -442,48 +448,65 @@ def attended(
     return [(row, *times) for row in rows if (times := row.attended()) is not None]
 
 
+def base_locations(session: Session, directory: PlaceDirectory) -> list[BaseLocation]:
+    """The base locations (residences), by start day."""
+    places = {place.id: place for place in directory.places}  # a base location is kept
+    return [
+        BaseLocation(places[row.place_id], row.start_day, row.length_days, row.every_days)
+        for row in session.scalars(select(BaseLocationRow).order_by(BaseLocationRow.start_day))
+    ]
+
+
+def set_base_locations(session: Session, bases: Sequence[BaseLocation]) -> None:
+    """Replace the base locations. ``ValueError`` (its reason, for the user) unless they give
+    exactly one place to every day (``tiling_problem``)."""
+    if (problem := tiling_problem(bases)) is not None:
+        raise ValueError(problem)
+    session.execute(delete(BaseLocationRow))
+    session.add_all(
+        BaseLocationRow(
+            place_id=b.place.id,
+            start_day=b.start_day,
+            length_days=b.length_days,
+            every_days=b.every_days,
+        )
+        for b in bases
+    )
+    session.flush()
+
+
 def residence_alternation(
     session: Session, directory: PlaceDirectory, tz: ZoneInfo, now: datetime | None = None
 ) -> Alternation | None:
-    """The recurring residence schedule stated in the conversation, with the change moment of
-    each change day resolved: a time the user stated for that date, the time stated for every
-    change, else the end of the last attended class that day (unknown otherwise)."""
-    raw = get_setting(session, ALTERNATION_SETTING)
-    if not raw:
+    """The base locations stated in the conversation, with the change moment of each change
+    day resolved: the time stated for every change, else the end of the last attended class
+    that day (unknown otherwise). None without base location."""
+    bases = base_locations(session, directory)
+    if not bases:
         return None
-    places = [directory.get(pid) for pid in raw["residences"]]
-    if any(p is None for p in places):
-        return None  # a residence was deleted: no schedule rather than a wrong one
-    alternation = Alternation(
-        tuple(p for p in places if p is not None),
-        date.fromisoformat(raw["first_day"]),
-        int(raw["period_days"]),
-        tz,
-        None if not raw.get("switch_at") else time.fromisoformat(raw["switch_at"]),
-    )
+    clock = get_setting(session, SWITCH_AT_SETTING)
+    alternation = Alternation(tuple(bases), tz, None if not clock else time.fromisoformat(clock))
     moment = now or datetime.now(UTC)
-    switches: dict[date, datetime] = {}
-    if alternation.switch_at is None:  # after the last attended class of each change day
-        for lesson, _, end in attended(
-            session, moment - timedelta(days=alternation.period_days), moment + MAX_SCHEDULE_SPAN
-        ):
-            if lesson.kind != "class":
-                continue
-            day = end.astimezone(tz).date()
-            if (day - alternation.first_day).days % alternation.period_days == 0:
-                switches[day] = max(switches.get(day, end), end, key=lambda x: x.timestamp())
-    for day_text, clock in (get_setting(session, SWITCHES_SETTING) or {}).items():
-        day = date.fromisoformat(day_text)
-        switches[day] = datetime.combine(day, time.fromisoformat(clock), tzinfo=tz)
+    current = alternation.change_before(moment.astimezone(tz).date())
+    if alternation.switch_at is not None or current is None:
+        return alternation
+    # From the change before the one in force on (``Alternation.change_at`` may look back).
+    since = alternation.change_before(current - timedelta(days=1)) or current
+    switches: dict[date, datetime] = {}  # after the last attended class of each change day
+    for lesson, _, end in attended(session, local_midnight(since, tz), moment + MAX_SCHEDULE_SPAN):
+        day = end.astimezone(tz).date()
+        if lesson.kind == "class" and alternation.is_change(day):
+            switches[day] = max(switches.get(day, end), end, key=lambda x: x.timestamp())
     return replace(alternation, switches=switches)
 
 
-def reference_residence(session: Session, directory: PlaceDirectory | None = None) -> Place | None:
-    """The first residence of the alternation (daylight reference, geocoding focus)."""
-    directory = directory or place_directory(session)
-    raw = get_setting(session, ALTERNATION_SETTING) or {}
-    first = (raw.get("residences") or [None])[0]
-    return directory.get(first) if first else None
+def base_place(
+    session: Session, day: date, directory: PlaceDirectory | None = None
+) -> Place | None:
+    """The base location of ``day`` (daylight reference, geocoding focus); None without base
+    location."""
+    bases = base_locations(session, directory or place_directory(session))
+    return next((b.place for b in bases if b.covers(day)), None)
 
 
 def temporary_accesses(session: Session) -> list[PlaceAccessRow]:

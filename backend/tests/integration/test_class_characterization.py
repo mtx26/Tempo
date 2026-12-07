@@ -5,7 +5,7 @@ conflict labels (ARCHITECTURE.md §6), and the exceptions of a series of persona
 is read from the schedule, never built."""
 
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,12 +15,12 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.db.models import ActivityRow, ClassAttendanceRow, NotificationRow
-from tempo.db.store import place_directory, residence_alternation, set_setting
+from tempo.db.models import ActivityRow, ClassAttendanceRow, NotificationRow, PlaceRow
+from tempo.db.store import place_directory, residence_alternation
 from tempo.planning.service import build_input, replan
 from tempo.planning.views import schedule_items
 from tempo.worker.jobs import ics_sync, reminders_job, series_job
-from tests.integration.conftest import class_rows, reset
+from tests.integration.conftest import class_rows, reset, residences
 from tests.integration.test_planning_service import published_trips
 from tests.integration.test_worker import configure
 from tests.test_engine import FakeRouting
@@ -283,12 +283,10 @@ def test_declared_attendance_shapes_the_class_and_the_residence_change(
     """Absent: no commitment, shown as absent; partial: the stated times, no lateness
     tolerated; the residence changes after the last class attended on a change day."""
     configure(sessions)
-    with sessions() as s:
-        set_setting(
-            s,
-            "residence_alternation",
-            {"residences": ["home"], "first_day": "2026-12-01", "period_days": 7},
-        )
+    with sessions() as s:  # Tuesday 8 a change day, its moment after the last class attended
+        s.add(PlaceRow(id="dad", name="Papa", latitude=50.60, longitude=4.70))
+        s.flush()
+        residences(s, "home", "dad", first_day=date(2026, 12, 1))
         s.commit()
     tuesday = vevent("t@u", "20261208T080000", "20261208T120000", summary="Algèbre")
     ics_sync(sessions, feed(ANALYSE, LABO, tuesday), NOW, TZ)

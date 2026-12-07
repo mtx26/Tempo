@@ -22,7 +22,7 @@ from tempo.planning.engine import (
 from tempo.planning.planner import plan
 from tempo.scheduler.model import Session, SoftCondition
 from tempo.timeutil import Interval, utc
-from tempo.transport.location import Alternation, DeclaredStay, LocatedEvent
+from tempo.transport.location import Alternation, DeclaredStay, LocatedEvent, rotation
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
 from tempo.transport.travel import TravelStatus
@@ -80,7 +80,7 @@ class FakeRouting:
 
 
 # Monday 7 December 2026; residences change every Friday (11, 18...) after the last class.
-ALTERNATION = Alternation((HOME, DAD), date(2026, 12, 4), 7, TZ, switches={})
+ALTERNATION = Alternation(rotation((HOME, DAD), date(2026, 12, 4), 7), TZ, switches={})
 
 
 def prefers(start: datetime, minutes: int) -> tuple[SoftCondition, ...]:
@@ -1205,7 +1205,7 @@ def test_a_change_day_without_time_is_asked_by_its_start() -> None:
         "de résidence ?"
     )
     assert outcome.question_due[question] == at(11, 0)
-    alone = replace(ALTERNATION, residences=(HOME,))
+    alone = Alternation(rotation((HOME,), date(2026, 12, 4), 7), TZ)
     outcome = plan(data(alternation=alone, now=at(9, 6), horizon_end=at(12, 23, 59)), FakeRouting())
     assert not [q for q in outcome.questions if "jour de changement" in q]
 
@@ -1538,7 +1538,9 @@ def test_the_anchors_of_residence_changes_are_their_change_days() -> None:
     anchor (review of 3f649b6, M-a)."""
     stated = {date(2026, 12, 9): at(9, 9), date(2026, 12, 10): at(10, 9)}
     daily = Alternation(
-        (HOME, DAD), date(2026, 12, 9), 1, TZ, switches={**stated, date(2026, 12, 12): at(12, 10)}
+        rotation((HOME, DAD), date(2026, 12, 9), 1),
+        TZ,
+        switches={**stated, date(2026, 12, 12): at(12, 10)},
     )
     night = replace(MEETING, start=at(11, 22), end=at(12, 1))
     outcome = plan(
