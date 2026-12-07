@@ -384,7 +384,9 @@ def test_impossible_connection_issue_is_identified_by_the_places_and_the_arrival
 
 def test_no_return_issue() -> None:
     """A declared presence at home 15:00-18:00 and no train after the class: the way back is
-    reported (``no_return``) and the gap is blocked."""
+    reported (``no_return``) and the gap is blocked. At the residence, that presence changes
+    no base (``engine._changes``): the way back is the one after the class (counter review of
+    07/12; before, anchored to the presence, ``stay-in:``)."""
     outcome = plan(
         data(commitments=[lecture(9, 10, 12)], stays=[DeclaredStay(HOME, at(9, 15), at(9, 18))]),
         Timetable([at(9, 9)]),
@@ -394,7 +396,7 @@ def test_no_return_issue() -> None:
     assert outcome.issues[0].text == "Aucun trajet de retour : Campus → Maman, le 09/12 à 12:00"
     back = journey_of(outcome, "campus", "home")
     assert back.status is TravelStatus.IMPOSSIBLE and back.returning
-    assert back.anchor.startswith("stay-in:")
+    assert back.anchor == "home:class-9-10"
 
 
 def test_unplaced_issue_names_the_session() -> None:

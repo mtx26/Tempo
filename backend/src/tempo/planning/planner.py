@@ -55,6 +55,7 @@ from tempo.planning.engine import (
     _at_end,
     _back_to,
     _base,
+    _changes,
     _conclude,
     _current,
     _demand,
@@ -73,6 +74,7 @@ from tempo.planning.engine import (
     find_conflicts,
     home_tonight,
     joined,
+    joins,
     leaving,
     route_outings,
     unreachable,
@@ -941,7 +943,11 @@ class _Network:
         day_end = end_of_day(evening(last.end, tz), tz)
         limit = min(following or day_end, day_end, key=utc)
         stay = min(
-            (s for s in self.data.stays if utc(last.end) <= utc(s.start) < utc(limit)),
+            (
+                s
+                for s in self.data.stays
+                if utc(last.end) <= utc(s.start) < utc(limit) and s.start in _changes(self.data)
+            ),
             key=lambda s: utc(s.start),
             default=None,
         )
@@ -1050,7 +1056,9 @@ class _Network:
             # Back to a base, whatever later (``engine._back_to``): the model decides when
             # (``Chain.home_tonight`` for the night, ``returns`` within the day).
             day = evening(event.end, self.data.timezone).isoformat()
-            stop = (self._returns(activity, start)[0], None, f"home:{day}")
+            place, since = self._returns(activity, start)
+            by = since if joins(self.data, event.end, since) else None  # as ``leaving``
+            stop = (place, by, f"home:{day}")
         taken = stop is not None and stop[0] is None and stop[1] is not None
         if taken and event.travel_back:  # to the new base with no journey (``engine._taken``)
             return Passage()
@@ -1068,7 +1076,10 @@ class _Network:
 
     def _returns(self, activity: int, start: datetime) -> tuple[Place | None, datetime]:
         """The base the user goes back to after the activity starting at ``start`` whatever
-        later (``engine._back_to``), and when it is in force."""
+        later (``engine._back_to`` with no following event, unlike the chain), and when it is in
+        force. The bases before the last change preceding the next activity are those the chain
+        decides; that last one the model judges itself, its period and arrival against the
+        departure of that activity (``returns``, ``departs``, ``solver._rule``)."""
         key = (activity, start)
         if key not in self._backs:
             event = self._event(activity, start)

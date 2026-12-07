@@ -506,9 +506,9 @@ def _leaves_from(
     ``event`` leaves from, after its end: the user is there then (``_at_end``, ``ended``),
     that end is the last change of base before (no planned location begins then:
     ``_change_anchor``), later than now, the event is that day and, by the rule of the way
-    back (``_fits``), the user cannot stay at the base at least ``HOME_STAY`` between its return
-    and their departure for the event (``_departure``). The journey to the event replaces its
-    return; the user stays there until it leaves."""
+    back (``_back_to``, from its end), the user cannot stay at the base at least ``HOME_STAY``
+    between its return and their departure for the event. The journey to the event replaces
+    its return; the user stays there until it leaves."""
     tz = data.timezone
     start = event.start
     moment = _last_change(data, start - MINUTE)
@@ -531,9 +531,8 @@ def _leaves_from(
     )
     if stay is None or _taken(data, moment):  # left by other means: no journey to replace
         return None
-    back = _move(data, moment, legs).blocks
-    arrival = back[-1].end if back and back[-1].status is TravelStatus.ROUTED else None
-    return None if _fits(arrival, _departure(data, event, legs)) else stay
+    end = LocatedEvent(moment - MINUTE, moment, stay.place)
+    return stay if _back_to(data, end, event, legs)[0] is None else None
 
 
 def _late(data: PlanningInput, place: Place | None, arrival: datetime) -> datetime | None:
@@ -588,61 +587,46 @@ def leaving(
     means or is taken to the next base with no journey (``_taken``; ``by``: its end, whatever
     else). None: the chain goes on directly to ``following``.
 
-    The rule of the way back (decision of the user, 07/12) decides every return: back to where
-    the user must be, the planned location in force, else the residence (``_back_to``), when
-    they can stay there at least ``HOME_STAY`` before their next departure, else directly to
-    the next place. That return is anchored to ``last`` (``home:<ref>``); after the evening's
-    last event (``home_tonight``) it is anchored to its day (``home:<day>``) and always made;
-    a planned location beginning later that day is the next place (``stay-in:``), then joined
-    from the base by its own journey (``_base_changes``)."""
+    The rule of the way back (decision of the user, 07/12) decides every return, by one call
+    of ``_back_to``: back to where the user must be, the planned location in force, else the
+    residence, when they can stay there at least ``HOME_STAY`` before their next departure,
+    else directly to the next place. A planned location beginning after ``last`` is reached by
+    its start (``stay-in:``, ``by`` its start: a late arrival is reported), or taken there
+    with no journey. A change of base during ``last`` is joined after it (its anchor); a
+    planned location that begins then is never passed. Otherwise the return is anchored to
+    ``last`` (``home:<ref>``); after the evening's last event (``home_tonight``) to its day
+    (``home:<day>``) and always made."""
     tz = data.timezone
     end = last.end
     if not last.travel_back:
         return None, end, ""
     after = _base(data, end)
-    day_end = end_of_day(evening(end, tz), tz)
-    start = None if following is None else following.start
-    night = start is None or utc(start) >= utc(day_end)
-    if after is not None and after != _base(data, last.start):
-        moment = _last_change(data, end)
-        if _taken(data, moment, last.place):
-            return None, end, ""
-        # A planned location that begins is never passed (``_back_to``): no direct way on.
-        anchor = _change_anchor(data, moment)
-        joined = night or anchor.startswith("stay-in:")
-        back = _back_to(data, last, None if joined else following, legs)[0]
-        return None if back is None and not joined else (back or after, None, anchor)
-    if after is not None and night and home_tonight(data, end):
-        day = evening(end, tz).isoformat()
-        where = _back_to(data, last, None, legs)[0] or after
-        return where, None, f"home:{day}" if ending is None else f"back:{ending.ref}"
-    # Taken back from the planned location the user is at before the next event: from the base.
-    if start is not None and any(
-        utc(end) < utc(s.end) < utc(start) and _taken(data, s.end, last.place) for s in data.stays
-    ):
+    moment = _last_change(data, end)
+    changed = after is not None and after != _base(data, last.start)
+    if changed and _taken(data, moment, last.place):
         return None, end, ""
-    limit = min(start or day_end, day_end, key=utc)  # a planned location of that day
-    stay = min(
-        (s for s in data.stays if utc(end) <= utc(s.start) < utc(limit)),
-        key=lambda s: utc(s.start),
-        default=None,
-    )
-    if stay is not None:
-        taken = _taken(data, stay.start, last.place)
-        departure = stay.start if taken else _change_departure(data, stay.start, legs)
-        if not _changed(data, end, stay.start - MINUTE) and _fits(
-            _arrival_at(data, last, after, legs), departure
-        ):
-            return after, None, f"home:{last.ref}"
-        return (None, end, "") if taken else (stay.place, stay.start, f"stay-in:{stay.ref}")
-    # A change of base strictly before the next event: one at its very start (a planned
-    # location beginning with it) leaves it reached from where the user is (``_origin``).
-    if night:
-        return (
-            (None, None, "") if start is not None and _changed(data, end, start - MINUTE) else None
-        )
-    back = _back_to(data, last, following, legs)[0]
-    return None if back is None else (back, None, f"home:{last.ref}")
+    start = None if following is None else following.start
+    night = start is None or utc(start) >= utc(end_of_day(evening(end, tz), tz))
+    tonight = night and home_tonight(data, end)
+    joined = night or (changed and _change_anchor(data, moment).startswith("stay-in:"))
+    back, since = _back_to(data, last, None if joined else following, legs)
+    if joins(data, end, since):
+        if back is not None:
+            return back, since, _change_anchor(data, since)
+        if not tonight:  # taken there with no journey, wherever the user is
+            return None, end, ""
+    if back is None and not joined:
+        return None
+    back = back or after
+    if back is None:  # the base unknown (asked): no return
+        changes = start is not None and _changed(data, end, start - MINUTE)
+        return (None, None, "") if night and changes else None
+    if changed:
+        return back, None, _change_anchor(data, moment)
+    if tonight:
+        day = evening(end, tz).isoformat()
+        return back, None, f"home:{day}" if ending is None else f"back:{ending.ref}"
+    return back, None, f"home:{last.ref}"
 
 
 def _back_to(
@@ -661,7 +645,7 @@ def _back_to(
     there once it begins (``stay-in:``; taken there, with no journey: no stop), the base before
     it following the rule; one they would reach once over is. Also gives when that base is in force
     (its change, or the end of ``last``: the period of the base, ``_Network.returns``). None:
-    a base unknown."""
+    a base unknown (passed only when a planned location begins next)."""
     end = last.end
     until = None if following is None else following.start
     changes = [
@@ -669,8 +653,10 @@ def _back_to(
     ]
     for since, change in itertools.zip_longest([end, *changes], changes):
         base = _base(data, since)
-        if base is None:
-            return None, since
+        if base is None:  # unknown (asked): passed only for a planned location that begins
+            if change is None or not _change_anchor(data, change).startswith("stay-in:"):
+                return None, since
+            continue
         if base == last.place:  # already there: no journey to save, the user stays
             return base, since
         if since is not end and _change_anchor(data, since).startswith("stay-in:"):
@@ -693,6 +679,13 @@ def _back_to(
         ):
             return base, since
     return None, end  # never reached: the last base is decided above
+
+
+def joins(data: PlanningInput, end: datetime, since: datetime) -> bool:
+    """Whether the base ``_back_to`` chose after an event ending at ``end``, in force from
+    ``since``, is a planned location beginning after it: reached by its start (``leaving``,
+    ``planner._Network.pause``), a late arrival reported."""
+    return utc(since) != utc(end) and _change_anchor(data, since).startswith("stay-in:")
 
 
 def _arrival_at(

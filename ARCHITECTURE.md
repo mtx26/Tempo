@@ -847,7 +847,8 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   (décision de l'utilisateur du 07/12, qui remplace la règle du 29/11 « entre deux journées, le
   dernier lieu reste l'origine ; aucun retour n'est inventé », C19 « jamais de retour
   seulement parce qu'il y a le temps » et le « retour à la base chaque soir » du 06/12), une
-  seule décision pour la chaîne (`engine.leaving`) et le modèle (`_Network`, solveur) :
+  seule décision pour la chaîne (`engine.leaving`, un seul appel dont se déduisent la
+  destination, l'heure limite et l'ancre) et le modèle (`_Network`, solveur) :
   `engine._back_to`. Quand un lieu est fini (activité ou lieu prévu), l'utilisateur retourne
   au lieu où il doit être : les bases en vigueur après la fin (le lieu prévu en vigueur, sinon
   le lieu de base : `engine._base`) sont parcourues dans l'ordre et il s'arrête à la première
@@ -859,8 +860,11 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   Une résidence où il ne peut pas rester assez est passée : directement à la base suivante,
   ou à l'événement suivant quand il n'en reste pas ; un lieu prévu en vigueur n'est jamais
   passé (sa fin est l'arrêt suivant, `_leaves_from`), un lieu prévu qui commence non plus (il
-  y est conduit ou le rejoint par son trajet `stay-in:`) ; un lieu prévu atteint une fois fini
-  l'est. S'il n'y a plus de lieu ensuite ce soir-là, il retourne toujours à la base d'après le
+  y est conduit, ou le rejoint par son trajet `stay-in:` qui doit arriver à son début : une
+  arrivée plus tardive est signalée, `no_return`, plan partiel ; `engine.joins`, aussi pour
+  l'arrêt `home` du modèle), ni passé pour une base inconnue avant lui ; un lieu prévu
+  atteint une fois fini l'est. Un lieu prévu là où est déjà la base (à la résidence) ne change
+  rien (`_changes`) : ni heure limite ni trajet. S'il n'y a plus de lieu ensuite ce soir-là, il retourne toujours à la base d'après le
   dernier changement. Le lieu suivant est le prochain engagement situé du même jour
   (activité, cours), ou un lieu prévu qui commence plus tard ce jour-là ; une séance d'étude
   sans lieu n'en est pas un. Exemples : cours jusqu'à 10 h puis événement à 19 h rejoint par
@@ -6524,6 +6528,51 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   https à l'enregistrement (la règle de `fetch_ics`, signalée sur le champ), synchronisation au
   tour suivant du worker plutôt que dans l'API, cours importés gardés quand l'URL est effacée.
   Marche à suivre après la mise à jour : README, étape 13 du déploiement.
+
+### Point 4 : retouches de la contre-revue (07/12/2026)
+
+Contre-revue de `bcf5b45` (refusée). Un commit par constat ; les tests changés le sont parce
+qu'ils figeaient un trou ou l'ancienne règle, cités ici.
+
+- Vérification ajoutée au fuzz (décision de l'agent principal, question 5 de la contre-revue :
+  un lieu prévu atteint après son début rend toujours le plan partiel, avec une alerte) :
+  `tests/test_chain_fuzz.late`, appliquée par `problems` (test et `benchmarks/chain_fuzz.py`)
+  à tout plan dit complet : aucun trajet routé en route vers un lieu prévu (avec trajet aller,
+  la base changeant vers lui) à son début. C'est une vérification, pas une règle : le
+  validateur de production n'en a pas (il rendrait invalide, donc non publié, un plan que la
+  chaîne doit signaler ; décision prise seul). Un lieu prévu qui commence pendant un
+  engagement ou à sa fin reste rejoint après lui sans alerte (§7, inchangé).
+- M1 et M2 (retards non signalés) : `leaving` ne fait plus qu'un appel à `_back_to` et en
+  déduit destination, heure limite et ancre (`stay-in:` et son début pour un lieu prévu qui
+  commence après l'événement, `engine.joins` ; sinon l'ancre du changement pendant
+  l'événement, `home:<jour>`/`back:<lieu>` le soir, `home:<événement>`). Retirés : la
+  branche « la base change pendant l'événement » qui partait vers un lieu prévu plus tardif
+  sans heure limite (club prévu à 21:05 atteint à 21:30, dit complet), le retour du soir vers
+  un lieu prévu du lendemain sans heure limite (ami dès 00:10 atteint à 00:30, dit complet),
+  la recherche à part du lieu prévu suivant (avec sa propre règle `_fits`/
+  `_change_departure`) et celle du retour sans trajet avant l'événement suivant (cas d'une base
+  où l'utilisateur est déjà). Le modèle suit : l'arrêt `home` d'une activité insérée vers un
+  lieu prévu qui commence a la même heure limite (`_Network.pause`), une activité du soir est
+  donc placée pour que le lieu prévu de la nuit soit atteint à temps
+  (`test_an_activity_is_placed_so_that_the_planned_location_after_it_is_reached`).
+  `_leaves_from` juge la fin d'un lieu prévu par `_back_to` (un appel au lieu de son propre
+  calcul du retour). Changements de comportement : un lieu prévu à la résidence où la base
+  est déjà n'impose plus d'y être à son début (ce n'est pas un changement, §7 ; avant, la
+  branche à part l'imposait) ; une base inconnue (période demandée) avant un lieu prévu qui
+  commence est passée vers lui, comme avant cette branche. Tests :
+  `test_a_planned_location_beginning_before_the_user_is_home_is_reached_directly` (partiel,
+  `no_return`), `test_a_planned_location_beginning_after_the_evening_is_reached_by_its_start`,
+  le test du modèle ci-dessus (rouges avant) ; changés : `test_no_return_issue`
+  (caractérisation : ancre `home:class-9-10`, la présence à la maison n'étant pas un
+  changement), `test_an_impossible_way_back_from_a_commitment_under_way_is_reported` (lieu
+  prévu chez l'ami à 17:10 au lieu de la maison à 17:00, même garantie),
+  `test_a_change_with_no_journey_follows_where_the_user_is` (premier cas : cours jusqu'à 13:00,
+  sinon l'utilisateur retourne chez l'ami, lieu prévu en vigueur jamais passé, et le cas ne
+  teste plus « au campus quand le lieu prévu finit »). Décision prise seul : `_Network._joined`
+  ignore un lieu prévu qui ne change pas la base (sinon il cherchait un trajet de la maison à
+  la maison et rendait l'arc impossible). `_Network._returns` garde `_back_to` sans événement
+  suivant : le modèle juge lui-même la dernière base avant l'activité suivante (`departs`,
+  `solver._rule`), commenté.
 
 ## 13. Décisions techniques conservées
 
