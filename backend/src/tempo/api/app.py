@@ -3,7 +3,7 @@
 import hmac
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from functools import cache
 from time import monotonic
@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.base import RequestResponseEndpoint
+from starlette.routing import Route
 
 from tempo import __version__
 from tempo.ai.llm import build_gemini_client
@@ -26,6 +27,7 @@ from tempo.api.calendar_feed import calendar_router
 from tempo.api.ics import router as ics_router
 from tempo.api.llm import router as llm_router
 from tempo.api.location import router as location_router
+from tempo.api.mcp import ClaudeOnly, mcp_manager
 from tempo.application.gemini import build_assistant
 from tempo.config import Settings
 from tempo.const import (
@@ -207,7 +209,10 @@ def create_app(settings: Settings) -> FastAPI:
         if settings.database_url is not None:
             engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
             app.state.sessions = sessionmaker(engine, expire_on_commit=False)
-        yield
+        async with AsyncExitStack() as stack:
+            if manager is not None:
+                await stack.enter_async_context(manager.run())
+            yield
         if engine is not None:
             engine.dispose()
 
@@ -249,6 +254,10 @@ def create_app(settings: Settings) -> FastAPI:
         client: token.get_secret_value().encode()
         for client, token in settings.service_tokens().items()
     }
+    # Claude's MCP server, with its token only (step 7.3.2).
+    manager = None if "claude" not in tokens else mcp_manager(app)
+    if manager is not None:
+        app.router.routes.append(Route("/mcp", ClaudeOnly(tokens, manager)))
 
     def require_token(
         request: Request,

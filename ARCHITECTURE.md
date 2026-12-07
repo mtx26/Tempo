@@ -142,7 +142,15 @@ M -- T
   jeton de Home Assistant (`tempo_ha_token`) ouvre l'API ; celui de coachbox
   (`tempo_coachbox_token`) seulement `POST /v1/operations/create_event` et `delete_event` avec
   sa source (`coach`, `const.SERVICE_SOURCES`), sinon 403 ; celui de Claude
-  (`tempo_claude_token`) rien de l'API REST (`/mcp` à l'étape 7.3.2). L'acteur du journal est
+  (`tempo_claude_token`) rien de l'API REST, seulement `/mcp`.
+- **Serveur MCP** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`) : monté seulement
+  si `tempo_claude_token` est défini, ouvert à ce seul jeton (401 sinon, 403 pour le jeton
+  d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
+  transaction, exécutée par `run_operation` comme `POST /v1/operations/{name}` (mêmes noms,
+  descriptions, schémas et résultats ; erreur métier = résultat `isError` avec le message),
+  acteur `claude`. Pour l'instant, seulement les opérations de lecture (`mutates=False`) ;
+  les modifications attendent les décisions de l'utilisateur sur la façon dont Claude les
+  applique (conception : `.analysis/refonte/mcp-design/conception-7.3.2-0812.md`, hors Git). L'acteur du journal est
   le service. Le jeton commun (`tempo_api_token`) reste accepté avec tous ses pouvoirs tant que
   Home Assistant et coachbox n'ont pas basculé sur le leur (production : sur accord), puis il
   est retiré ; tant qu'un service le détient, la limite à sa source reste une convention de
@@ -6754,6 +6762,9 @@ Revue de `eaef313`.
   par HACS depuis `mtx26/Tempo` (racine chargée de fichiers non HA, `render_readme` qui affiche
   le README du dépôt) et passage d'une installation venue de `tempo-homeassistant` en gardant
   l'entrée de configuration ; à essayer sur un Home Assistant de test avant la production, une fois la release v0.11.0 publiée (HACS installe depuis la dernière release ; les précédentes ne contiennent pas l'intégration).
+- 08/12 : jetons par service et `/mcp` en lecture seule (§2), testés avec le client officiel
+  `mcp` sur HTTP réel (`tests/integration/test_mcp.py`) ; non essayé depuis Claude (pas encore
+  exposé ni déployé).
 - 08/12 : outil de lecture `free_time` (§4), sur le planning publié tel que `get_schedule` le
   montre (`test_operations.py::test_free_time_is_the_empty_time_of_the_published_plan`).
 

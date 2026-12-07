@@ -12,6 +12,7 @@ dependencies = [
     "gtfs-realtime-bindings>=2.0",
     "httpx2>=2.16",
     "icalendar>=7.3.2",
+    "mcp>=2.3.0",
     "ortools>=9.15",
     "psycopg[binary]>=3.2",
     "pydantic>=2.10",
