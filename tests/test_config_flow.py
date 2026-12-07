@@ -398,6 +398,26 @@ async def test_refused_ics_url_is_reported_and_never_shown_again(
     assert "k3y" not in caplog.text
 
 
+async def test_another_ics_url_failure_is_the_generic_error(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    init_integration: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only a URL the backend refuses (422) is an invalid iCal URL; any other answer is the
+    generic error of the options, logged without the URL nor the backend's words."""
+    aioclient_mock.clear_requests()
+    aioclient_mock.put(f"{BASE}/v1/ics", status=400, json={"detail": "k3y"})
+    mock_backend(aioclient_mock)
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**OPTIONS, CONF_ICS_URL: "https://uni.example/ical/k3y.ics"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown"}
+    assert "k3y" not in caplog.text
+
+
 async def test_backend_without_ics_hides_the_ics_fields(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:

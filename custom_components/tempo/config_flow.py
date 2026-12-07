@@ -338,8 +338,11 @@ async def _save_ics_url(client: TempoApiClient, user_input: dict[str, Any]) -> d
         await client.set_ics_url(url or None)
     except TempoAuthError:
         return {"base": "invalid_auth"}
-    except TempoApiError:
-        return {CONF_ICS_URL: "invalid_ics_url"}
+    except TempoApiError as err:
+        if err.status == 422:  # the backend refuses the URL itself
+            return {CONF_ICS_URL: "invalid_ics_url"}
+        LOGGER.error("Tempo did not save the iCal URL (HTTP %s)", err.status)
+        return {"base": "unknown"}
     except TempoError:
         return {"base": "cannot_connect"}
     return {}
