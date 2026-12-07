@@ -1094,7 +1094,10 @@ def test_a_confirmation_and_a_new_request_in_one_message(
         ]
         both = talk(api, "oui, et ajoute le dentiste demain")
     assert (both["status"], both["changed"]) == ("completed", True), both
-    assert both["reply"].startswith("Confirmé : les changements de l'aperçu.\nFait : Ajout")
+    assert both["reply"].startswith(  # what was confirmed, in words (06/12, A6)
+        "Confirmé : Ajout de l'activité « Physique » (60 min). Ajout de l'activité « Coiffeur » "
+        "(30 min) le 10/12 de 21:00 à 21:30. Aucun trajet ajouté pour « Coiffeur ».\nFait : Ajout"
+    ), both["reply"]
     assert "Dentiste" in both["reply"] and "d'accord" not in both["reply"]
     assert _applied(sessions) == (True, ["Coiffeur", "Dentiste"])
 
@@ -1118,8 +1121,10 @@ def test_a_confirmation_and_a_request_to_preview_in_one_message(
         both = talk(api, "oui, et annule mon rendez-vous de jeudi")
         assert (both["status"], both["changed"]) == ("pending_confirmation", True), both
         assert both["reply"].startswith(
-            "Confirmé : les changements de l'aperçu.\nAperçu à confirmer"
-        )
+            "Confirmé : Ajout de l'activité « Physique » (60 min). Ajout de l'activité "
+            "« Coiffeur » (30 min) le 10/12 de 21:00 à 21:30. Aucun trajet ajouté pour "
+            "« Coiffeur ».\nAperçu à confirmer"
+        ), both["reply"]
         assert both["reply"].endswith("Êtes-vous d'accord ?") and both["proposal_id"] != preview
         assert _applied(sessions) == (True, ["Coiffeur", "À annuler"])
         models.script += decision_turn(both["proposal_id"])

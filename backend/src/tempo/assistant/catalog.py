@@ -3087,8 +3087,10 @@ class PlanIn(Strict):
 @operation(
     "plan_now",
     "Re-plan now and return the REAL outcome: status, completeness, unplanned minutes, "
-    "conflicts and what moved. Local mode keeps the existing plan as much as possible. "
-    "dry_run simulates an alternative without publishing it.",
+    "conflicts and what moved. Tempo re-plans by itself after a change (and for a preview "
+    "and at confirmation): call it only when the user asks for a re-plan, a simulation or a "
+    "reorganisation. Local mode keeps the existing plan as much as possible. dry_run "
+    "simulates an alternative without publishing it.",
     PlanIn,
     mutates=True,
 )

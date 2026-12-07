@@ -36,6 +36,7 @@ from tempo.db.models import (
     NotificationRow,
     ProposalRow,
     ReminderRow,
+    ScheduleVersion,
     SettingRow,
 )
 from tempo.db.store import active_version, replan_request
@@ -680,6 +681,98 @@ def test_a_preview_keeps_the_new_problems_of_its_replan(session: Session) -> Non
     )
     reply = assistant(llm).reply(ctx, "et si j'ajoutais ça mercredi ?", [])
     assert "Attention : « Bloquée » sans créneau possible." in reply.text, reply.text
+
+
+def _absence_preview(session: Session, ctx: OpContext, day: int = 0) -> str:
+    """A preview of the absence from the seed's class of ``day`` (0: Monday 07/12)."""
+    lessons = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.kind == "class")
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()
+    absent = {"activity_id": f"activity:{lessons[day].id}", "attendance": "absent"}
+    llm = ScriptedModels(response(tool_use("set_class_attendance", absent)), response(say("Prêt.")))
+    preview = assistant(llm).reply(ctx, "je ne vais pas au cours", [])
+    assert preview.proposal_id is not None, preview.text
+    return preview.proposal_id
+
+
+def _versions(session: Session) -> int:
+    return len(session.scalars(select(ScheduleVersion.id)).all())
+
+
+def test_a_confirmation_tells_what_it_did_with_one_replan(session: Session) -> None:
+    """06/12 (A6, §8): the confirmation tells the changes made and the new problems of its
+    re-plan (the model has no reason to re-plan again): one version, never « Planning
+    inchangé »."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    proposal = _absence_preview(session, ctx)
+    before = _versions(session)
+    llm = ScriptedModels(*decision_turn(proposal))
+    reply = assistant(llm).reply(ctx, "oui", [])
+    assert reply.status == "completed", reply.text
+    assert reply.text.startswith(
+        "Confirmé : Présence au cours « Analyse » le 07/12 de 10:00 à 12:00 : absent."
+    ), reply.text
+    assert "Planning inchangé" not in reply.text
+    (told,) = tool_results(llm.requests[1])
+    assert told["result"] == reply.text.split("\n")[0]
+    assert _versions(session) == before + 1
+
+
+def test_a_refusal_ends_the_turn_without_replan(session: Session) -> None:
+    """06/12 (A6, C): « un refus abandonne tout » : after a refusal, nothing else is prepared
+    or computed in the message; the model reads why, the user reads the refusal alone."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    proposal = _absence_preview(session, ctx)
+    before = _versions(session)
+    llm = ScriptedModels(
+        decision(proposal, approve=False),
+        response(tool_use("plan_now", {})),
+        response(say("J'ai recalculé les trajets.")),
+    )
+    reply = assistant(llm).reply(ctx, "non", [])
+    (told,) = tool_results(llm.requests[2])
+    assert told["ok"] is False and "refus" in told["error"], told
+    assert reply.status == "rejected" and reply.text == "Refusé : les changements de l'aperçu."
+    assert _versions(session) == before and replan_request(session) is None
+
+
+def test_a_refusal_never_prepares_a_new_preview(session: Session) -> None:
+    """06/12 (C): a refusal read as a new request made a new preview; the refusal ends the
+    turn (decision D3: a new request waits for the next message)."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    proposal = _absence_preview(session, ctx)
+    lesson = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.kind == "class")
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()[1]
+    again = {"activity_id": f"activity:{lesson.id}", "attendance": "absent"}
+    llm = ScriptedModels(
+        decision(proposal, approve=False),
+        response(tool_use("set_class_attendance", again)),
+        response(tool_use("clarify_request", {"question": "Et mardi ?"})),
+        response(say("Voici un nouvel aperçu.")),
+    )
+    reply = assistant(llm).reply(ctx, "non, corrige l'interprétation des absences", [])
+    assert [r["ok"] for r in tool_results(llm.requests[2])] == [False]
+    assert [r["ok"] for r in tool_results(llm.requests[3])] == [False]
+    assert reply.status == "rejected" and reply.proposal_id is None and reply.draft_id is None
+    assert reply.text == "Refusé : les changements de l'aperçu.", reply.text
+    statuses = session.scalars(select(ProposalRow.status)).all()
+    assert statuses == ["rejected"]
+    assert lesson.attendance is None
+
+
+def test_the_instructions_leave_the_replan_to_tempo() -> None:
+    """The code re-plans after a change, for a preview and at confirmation: the model is not
+    told to call plan_now after changes (06/12, A6)."""
+    assert "Après des changements qui touchent le planning, appelle plan_now" not in SYSTEM
+    assert "Un refus clôt la demande" in SYSTEM
 
 
 def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:

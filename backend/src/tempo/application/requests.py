@@ -216,7 +216,14 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run an operation the model asked for and give back its outcome. A change runs for real in
     the turn's savepoint and becomes a step; a failure records nothing and the model reads the
     error. A failed change corrected later in the turn (the same operation succeeds) is not told;
-    otherwise the batch is not applied. The same change twice interrupts the turn."""
+    otherwise the batch is not applied. The same change twice interrupts the turn. After a
+    refusal, nothing that changes or computes runs (``refused``)."""
+    op = CATALOG.get(name)
+    if op is not None and op.mutates:
+        try:
+            refused(turn)
+        except OpError as exc:
+            return {"ok": False, "error": str(exc)}
     if any(step["name"] == name and step["arguments"] == arguments for step in turn.steps):
         raise TurnInterruptedError("Opération répétée pendant la préparation")
     outcome = _run(turn, name, arguments, [])
@@ -225,6 +232,16 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             earlier.pop("summary", None)
     turn.operations.append(_operation_fact(name, outcome, turn.ctx))
     return outcome
+
+
+def refused(turn: Turn) -> None:
+    """A refusal ends the turn (the user's instruction « un refus abandonne tout »): nothing
+    is prepared, simulated or re-planned after it in the same message."""
+    if "rejected" in turn.decided:
+        raise OpError(
+            "un refus clôt la demande : rien d'autre ne se prépare, ne se simule ni ne se "
+            "recalcule dans ce message"
+        )
 
 
 def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any]:
@@ -419,24 +436,30 @@ def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
     return _close(turn, reply)
 
 
-def replay(ctx: OpContext, details: dict[str, Any]) -> None:
+def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
-    preview created, then its re-plan; the activities it keeps must be as they were."""
+    preview created, then its re-plan; the activities it keeps must be as they were. Returns
+    what it did in words, like its preview (``_told``)."""
     kept = details["kept_activities"]
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("une activité à conserver a changé depuis l'aperçu")
     execution = replace(ctx, changed=[])
+    effects = []
     for index, step in enumerate(details["plan_changes"], start=1):
         execution.replay = [uuid.UUID(value) for value in step["ids"]]
         outcome = run_operation(execution, step["name"], step["arguments"])
         if not outcome["ok"]:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
+        effects += _effect(step["name"], outcome["result"], ctx.tz, ctx.session)
     execution.replay = []
-    if plan_now(execution, PlanIn.model_validate(details["plan"])).get("state") != "active":
+    plan = PlanIn.model_validate(details["plan"])
+    result = plan_now(execution, plan)
+    if result.get("state") != "active":
         raise OpError("le recalcul n'a pas abouti, le lot est annulé")
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
     ctx.changed.extend(execution.changed)
+    return _told(effects, result, plan)
 
 
 def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[Decided, str]:
@@ -445,6 +468,7 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
     nothing. Returns the outcome (``completed``, ``rejected``, ``obsolete`` or
     ``interrupted``) and its fact, in Tempo's words."""
     lock_replan(ctx.session)
+    done: list[str] = []
     try:
         with ctx.session.begin_nested():
             state = decide_proposal(
@@ -457,7 +481,9 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
                 user_id=ctx.user_id,
                 conversation_id=ctx.conversation_id,
                 apply_plan_changes=(
-                    (lambda details: replay(ctx, details)) if row.kind == "plan_changes" else None
+                    (lambda details: done.append(replay(ctx, details)))
+                    if row.kind == "plan_changes"
+                    else None
                 ),
             )["status"]
     except (OpError, ValidationError, DomainError) as exc:
@@ -473,7 +499,7 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
         return "rejected", "Demande abandonnée."
     subject = "les changements de l'aperçu" if preview else f"« {row.title.rstrip(' .?!')} »"
     if state == "approved":
-        return "completed", f"Confirmé : {subject}."
+        return "completed", f"Confirmé : {done[0] if done else subject + '.'}"
     return "rejected", f"Refusé : {subject}."
 
 
@@ -532,11 +558,7 @@ def _propose(
     for activity in kept:
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
         effects.append(f"Conserver « {activity['title']} » le {at:%d/%m à %H:%M}")
-    if turn.plan != PlanIn():
-        effects += result.get("changes") or ["Aucun autre changement du planning"]
-    problems = result.get("new_problems") or []
-    warning = f" Attention : {' ; '.join(problems)}." if problems else ""
-    told = ". ".join(_sentence(effect) for effect in effects)
+    told = _told(effects, result, turn.plan)
     _rollback(turn)
     details = {
         "plan_changes": _stored(turn.steps),
@@ -546,12 +568,23 @@ def _propose(
         "diff": result.get("diff"),
     }
     reply = Reply(
-        f"Aperçu à confirmer. {told}.{warning} Êtes-vous d'accord ?",
+        f"Aperçu à confirmer. {told} Êtes-vous d'accord ?",
         turn.operations,
         status="pending_confirmation",
     )
     reply.proposal_id = _save(turn, "plan_changes", details, draft)
     return _close(turn, reply)
+
+
+def _told(effects: list[str], result: dict[str, Any], plan: PlanIn) -> str:
+    """The words of a request, previewed or applied: its changes (``effects``), the moves of its
+    re-plan only when the re-plan is what is asked (a reorganisation), and the new problems
+    of the re-plan."""
+    if plan != PlanIn():
+        effects = [*effects, *(result.get("changes") or ["Aucun autre changement du planning"])]
+    problems = result.get("new_problems") or []
+    warning = f" Attention : {' ; '.join(problems)}." if problems else ""
+    return ". ".join(_sentence(effect) for effect in effects) + "." + warning
 
 
 def _suspend(

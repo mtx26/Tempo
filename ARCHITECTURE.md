@@ -264,8 +264,10 @@ Contrat (implémenté) :
   d'un rappel, alternatives, correspondances et options de correspondance n'ont pas de borne
   haute.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
-  le planning, demande une replanification (nouvelle révision dans `replan_state`) ; l'assistant appelle
-  `plan_now` pour obtenir le résultat réel.
+  le planning, demande une replanification (nouvelle révision dans `replan_state`). Tempo
+  recalcule lui-même : en fin de tour après un changement direct, pour un aperçu et à la
+  confirmation ; l'assistant n'appelle `plan_now` que sur demande de l'utilisateur
+  (recalcul, simulation, réorganisation).
 - `POST /v1/conversation` et `POST /v1/operations/{name}` (mutations) acceptent
   `Idempotency-Key`. La requête et sa réponse sont enregistrées dans la même transaction.
   Les retries simultanés avec la même clé sont sérialisés, la réponse est rejouée pendant
@@ -359,8 +361,12 @@ Contrat (implémenté) :
   demandes peuvent être visées, elle demande laquelle. Garde : seule une demande en attente
   avant le message de l'utilisateur peut être décidée (une proposition d'une source créée
   entre deux tours l'est, une demande préparée pendant le tour non : Lia ne confirme pas ses
-  propres propositions). Un même message peut confirmer une demande et en formuler une
-  nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
+  propres propositions). Un refus termine le tour (consigne « un refus abandonne tout ») :
+  après lui, aucun changement, simulation, recalcul, brouillon ni aperçu ne se prépare dans le
+  même message (erreur rendue au modèle, jamais annoncée) ; une nouvelle demande attend le
+  message suivant. La confirmation dit l'effet de chaque étape rejouée et les nouveaux
+  problèmes de son recalcul (« Confirmé : … »). Un même message peut confirmer une demande et
+  en formuler une nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
   accord déjà clair, puis traite la nouvelle demande selon la règle habituelle (création simple
   directe, sinon aperçu et accord au message suivant). La décision s'applique aussitôt, au
   niveau du tour, avant les changements qu'il prépare : rien de ce qui est annulé ensuite
@@ -6208,7 +6214,16 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   activité flexible non placée n'a plus d'heure tirée du début de sa fenêtre (« 00:00 »).
   L'alternance garde son libellé seul (décision de l'utilisateur : pas d'aperçu détaillé).
   Conséquence : l'utilisateur ne voit plus, avant d'accepter, les séances que le recalcul
-  déplacera (question D2 de l'audit, non tranchée).
+  déplacera. Décision de l'utilisateur (D2) : le créneau libéré peut servir à d'autres
+  activités, le recalcul local cherchant déjà à bouger le moins possible (coût de stabilité) :
+  rien n'est figé.
+- Recalcul et refus (A6, §3, §8, partie C) : la consigne de Lia ne fait plus appeler `plan_now`
+  après des changements (le code recalcule en fin de tour, pour l'aperçu et à la
+  confirmation) ; la description de `plan_now` le dit aussi. `replay` rend l'effet des étapes
+  et les nouveaux problèmes, que la confirmation annonce (plus de second recalcul ni de
+  « Planning inchangé »). Un refus termine le tour (D3, garde `refused` dans `stage` et pour
+  `clarify_request`/`resume_request`) : plus de « Planning mis à jour : trajets recalculés »
+  ni de nouvel aperçu après un refus.
 
 ## 13. Décisions techniques conservées
 

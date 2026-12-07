@@ -28,6 +28,7 @@ from tempo.application.requests import (
     decide,
     finish,
     open_turn,
+    refused,
     resume,
     stage,
 )
@@ -135,9 +136,10 @@ changement sans cours, demande l'heure : la réponse vaut pour tous les changeme
 cours, arrive plus tard ou part plus tôt : set_class_attendance pour cette séance. S'il dit \
 qu'un cours est (ou n'est pas) un examen : set_exam. Ce qu'aucun outil n'a enregistré n'est \
 pas « noté » : dis-le. Les entraînements et l'étude sont flexibles.
-- Après des changements qui touchent le planning, appelle plan_now (mode local) pour obtenir \
-le résultat réel ; mode global seulement si l'utilisateur demande explicitement de tout \
-réorganiser. Annonce ce qui a été planifié, ce qui reste non planifié et pourquoi \
+- Tempo recalcule lui-même le planning après un changement, pour un aperçu et à la \
+confirmation : n'appelle plan_now que si l'utilisateur demande un recalcul, une simulation \
+(dry_run) ou de tout réorganiser (mode global, seulement sur sa demande explicite). Annonce \
+ce qui a été planifié, ce qui reste non planifié et pourquoi \
 (explain_plan), les questions et les propositions en attente, sans présenter un plan partiel \
 comme complet.
 - Avant une annulation, une modification de plusieurs éléments, un événement qui bloque une \
@@ -152,8 +154,10 @@ données avec leur id. Appelle decide_proposal seulement si le DERNIER message d
 exprime clairement son accord ou son refus sur l'une d'elles ; si le message est ambigu ou si \
 plusieurs demandes peuvent être visées, demande laquelle. Ne décide jamais de ta propre \
 initiative ni sur une demande que tu viens de préparer. Un brouillon ne se confirme pas : il \
-attend sa précision ; l'utilisateur peut l'abandonner. Si le message contient aussi une \
-nouvelle demande, traite les deux parties : décide d'abord la demande existante, puis traite \
+attend sa précision ; l'utilisateur peut l'abandonner. Un refus clôt la demande : tout ce \
+qu'elle proposait est abandonné et tu n'appelles rien d'autre dans ce message (ni nouvel \
+aperçu, ni simulation, ni recalcul) ; une nouvelle demande attend le message suivant. Si un \
+accord s'accompagne d'une nouvelle demande, décide d'abord la demande existante, puis traite \
 la nouvelle selon les règles habituelles ; ne redemande pas un accord déjà exprimé clairement.
 - Si un outil renvoie une erreur, explique-la ; ne prétends jamais qu'une modification a \
 réussi sans résultat ok. Distingue impossibilité, calcul inconclusif et panne (routage, LLM).
@@ -299,6 +303,7 @@ class ToolLoopAssistant:
 def _control(turn: Turn, call: ToolCall, calls: int) -> Reply:
     """``clarify_request`` or ``resume_request``: called alone, a resumed request before any
     change of the turn."""
+    refused(turn)
     if calls != 1 or (turn.steps and call.name == "resume_request"):
         raise OpError(
             "clarify_request ou resume_request s'appelle seul, avec toutes les étapes du lot ; "
