@@ -1,6 +1,6 @@
-"""Prepare the eight Docker secrets of the Swarm stack in deploy/secrets/swarm/ (git-ignored).
+"""Prepare the seven Docker secrets of the Swarm stack in deploy/secrets/swarm/ (git-ignored).
 
-Seven are Tempo's; ``coachbox_imap_password`` is the mailbox password of coachbox (formerly
+Six are Tempo's; ``coachbox_imap_password`` is the mailbox password of coachbox (formerly
 ``tempo_training_imap_password``: rename the file in deploy/secrets/).
 
 One file per secret, named like the secret: create each in Portainer (Secrets > Add secret,
@@ -18,7 +18,6 @@ from pathlib import Path
 SOURCE = Path(__file__).parent / "secrets"
 TARGET = SOURCE / "swarm"
 COPIED = (
-    "tempo_ics_url",
     "tempo_bmc_partner_key",
     "tempo_gcp_credentials",
     "coachbox_imap_password",
@@ -55,7 +54,7 @@ def main() -> int:
     if missing:
         print("MISSING (put them in deploy/secrets/ first):", ", ".join(missing))
         return 1
-    print(f"8 secrets ready in {TARGET}")
+    print(f"7 secrets ready in {TARGET}")
     return 0
 
 

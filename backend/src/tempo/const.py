@@ -42,6 +42,9 @@ SWITCH_AT_SETTING = "residence_switch_at"
 """Time of every change of base location the user stated (``"HH:MM"``); absent: after the last
 class of each change day, asked on a change day without class."""
 LLM_MODEL_SETTING = "llm_model"
+ICS_URL_SETTING = "ics_url"
+"""University iCal URL saved from Home Assistant (``PUT /v1/ics``), stored in clear; never
+returned, logged, nor read by the operation catalogue."""
 
 # --- activities and their sessions --------------------------------------------------------------
 

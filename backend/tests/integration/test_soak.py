@@ -17,14 +17,13 @@ from typing import Any
 
 import httpx2
 import pytest
-from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import tempo.worker.__main__ as worker
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import WORKER_SOLVER_SECONDS
+from tempo.const import ICS_URL_SETTING, WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
     JobRunRow,
@@ -113,6 +112,7 @@ def setup(sessions: sessionmaker[Session]) -> str:
         residences(s, "home", switch_at="12:00")
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         set_setting(s, "horizon_days", 7)
+        set_setting(s, ICS_URL_SETTING, FEED_URL)  # saved from Home Assistant (PUT /v1/ics)
         task = op(
             s,
             "create_event",
@@ -179,12 +179,10 @@ def test_worker_week_of_autonomous_operation(
     monkeypatch.setattr(
         worker, "fetch_ics", lambda http, url: fetch_ics(http, url, host_check=lambda _: True)
     )
-    settings = worker.WorkerSettings(
-        database_url=SecretStr("postgresql://unused"), ics_url=SecretStr(FEED_URL)
-    )
     routing = FlakyRouting()
     durations: list[float] = []
     last_ics = datetime.min.replace(tzinfo=UTC)
+    ics_url: str | None = None
     with httpx2.Client(transport=httpx2.MockTransport(serve)) as http:
         while Clock.now < START + timedelta(days=DAYS):
             local = Clock.now.astimezone(TZ)
@@ -193,9 +191,7 @@ def test_worker_week_of_autonomous_operation(
             push_position(sessions)
             due_ics = Clock.now - last_ics >= timedelta(minutes=30)
             began = clock.perf_counter()
-            worker.tick(
-                sessions, http, routing, settings, TZ, Clock.now, due_ics, due_departure=True
-            )
+            ics_url = worker.tick(sessions, http, routing, TZ, Clock.now, due_ics, True, ics_url)
             durations.append(clock.perf_counter() - began)
             last_ics = Clock.now if due_ics else last_ics
             if local.hour == 20 and local.minute == 0:

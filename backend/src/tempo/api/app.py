@@ -23,6 +23,7 @@ from tempo.ai.llm import build_gemini_client
 from tempo.api.assistant import document_operations
 from tempo.api.assistant import router as assistant_router
 from tempo.api.calendar_feed import calendar_router
+from tempo.api.ics import router as ics_router
 from tempo.api.llm import router as llm_router
 from tempo.api.location import router as location_router
 from tempo.application.gemini import build_assistant
@@ -295,6 +296,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(location_router, dependencies=[Depends(require_token)])
     app.include_router(assistant_router, dependencies=[Depends(require_token)])
     app.include_router(llm_router, dependencies=[Depends(require_token)])
+    app.include_router(ics_router, dependencies=[Depends(require_token)])
     if settings.calendar_token is not None:
         token = settings.calendar_token.get_secret_value().encode()
         app.include_router(calendar_router(token, ZoneInfo(settings.timezone)))

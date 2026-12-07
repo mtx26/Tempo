@@ -9,7 +9,6 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
-from pydantic import SecretStr
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -520,9 +519,8 @@ def test_profiles_are_the_last_job_of_a_worker_round(
     client = MotisClient(
         "http://routing:8080", http_client=httpx2.Client(transport=httpx2.MockTransport(motis))
     )
-    settings = worker.WorkerSettings(database_url=SecretStr("postgresql://unused"))
     with httpx2.Client() as http:
-        worker.tick(sessions, http, client, settings, TZ, NOW, due_ics=False, due_departure=True)
+        worker.tick(sessions, http, client, TZ, NOW, False, True, None)
     with sessions() as s:
         runs = {j.name: j for j in s.scalars(select(JobRunRow))}
     assert runs[PROFILES_JOB].last_status == "ok"

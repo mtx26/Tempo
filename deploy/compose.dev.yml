@@ -68,7 +68,7 @@ services:
     command: ["python", "-m", "tempo.worker"]
     environment:
       TEMPO_MOTIS_URL: http://routing:8080
-    # University timetable: add the secret tempo_ics_url (file ./secrets/tempo_ics_url).
+    # University timetable: its iCal URL is saved from Home Assistant (PUT /v1/ics).
     secrets: [tempo_database_url]
     read_only: true
     tmpfs: [/tmp]

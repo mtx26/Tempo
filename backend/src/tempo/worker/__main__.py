@@ -1,12 +1,13 @@
 """Worker process: ``python -m tempo.worker`` (one replica).
 
-Runs without Home Assistant or any LLM. Missing optional configuration (iCal URL, MOTIS URL)
-disables the matching job with a logged reason; nothing is invented.
+Runs without Home Assistant or any LLM. Without a MOTIS URL, routing is an explicit outage;
+without an iCal URL (saved from Home Assistant, ``PUT /v1/ics``), the timetable is not
+synchronised. Nothing is invented.
 """
 
-import logging
 import signal
 import threading
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -15,14 +16,17 @@ import httpx2
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.const import (
     DEPARTURE_INTERVAL_MINUTES,
     DOCKER_SECRETS_DIR,
     ICS_INTERVAL_MINUTES,
+    ICS_URL_SETTING,
     TICK_SECONDS,
 )
+from tempo.db.store import get_setting
 from tempo.transport.motis import MotisClient
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, RoutingUnavailableError
 from tempo.worker.jobs import (
@@ -42,7 +46,6 @@ from tempo.worker.jobs import (
     travel_profiles_due,
 )
 
-logger = logging.getLogger("tempo.worker")
 HEARTBEAT = Path("/tmp/tempo-worker.alive")  # noqa: S108 - tmpfs of the read-only container
 """Touched after every round: the container health check fails when it gets old."""
 
@@ -56,8 +59,6 @@ class WorkerSettings(BaseSettings):
     )
 
     database_url: SecretStr
-    ics_url: SecretStr | None = None
-    """University iCal feed (Docker secret ``tempo_ics_url``): often embeds a personal token."""
     motis_url: str | None = None
     timezone: str = "Europe/Brussels"
     ics_interval_minutes: int = ICS_INTERVAL_MINUTES
@@ -75,17 +76,20 @@ def tick(
     sessions: sessionmaker[Session],
     http: httpx2.Client,
     routing: RoutingProvider,
-    settings: WorkerSettings,
     tz: ZoneInfo,
     now: datetime,
     due_ics: bool,
     due_departure: bool,
-) -> None:
-    """One scheduling round; each job records its own outcome in ``job_run``."""
-    ics_url = settings.ics_url
-    if due_ics and ics_url is not None:
-        url = ics_url.get_secret_value()
-        run_job(sessions, "ics_sync", lambda: ics_sync(sessions, fetch_ics(http, url), now, tz))
+    previous_ics_url: str | None,
+) -> str | None:
+    """One scheduling round; each job records its own outcome in ``job_run``. Returns the iCal
+    URL saved from Home Assistant: one that differs from the previous round's is synchronised at
+    once, without waiting for ``due_ics``."""
+    ics_url = previous_ics_url
+    with suppress(SQLAlchemyError), sessions() as session:  # outage: recorded by the jobs below
+        ics_url = get_setting(session, ICS_URL_SETTING)
+    if ics_url is not None and (due_ics or ics_url != previous_ics_url):
+        run_job(sessions, "ics_sync", lambda: ics_sync(sessions, fetch_ics(http, ics_url), now, tz))
     if due_ics:
         run_job(sessions, "series", lambda: series_job(sessions, now))
     if isinstance(routing, MotisClient):
@@ -120,6 +124,7 @@ def tick(
             lambda: travel_profile_job(sessions, routing, routing.timetable, now, tz),
             due=lambda: travel_profiles_due(sessions, now),
         )
+    return ics_url
 
 
 def main() -> None:  # pragma: no cover - process loop, jobs are tested individually
@@ -133,12 +138,11 @@ def main() -> None:  # pragma: no cover - process loop, jobs are tested individu
     routing: RoutingProvider = (
         MotisClient(settings.motis_url) if settings.motis_url else NoRouting()
     )
-    if settings.ics_url is None:
-        logger.warning("TEMPO_ICS_URL not set: university timetable sync disabled")
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     last_ics = last_departure = datetime.min.replace(tzinfo=UTC)
+    ics_url: str | None = None
     with httpx2.Client(timeout=60.0, headers={"User-Agent": "tempo-worker"}) as http:
         while not stop.is_set():
             now = datetime.now(UTC)
@@ -146,7 +150,7 @@ def main() -> None:  # pragma: no cover - process loop, jobs are tested individu
             due_departure = now - last_departure >= timedelta(
                 minutes=settings.departure_interval_minutes
             )
-            tick(sessions, http, routing, settings, tz, now, due_ics, due_departure)
+            ics_url = tick(sessions, http, routing, tz, now, due_ics, due_departure, ics_url)
             last_ics = now if due_ics else last_ics
             last_departure = now if due_departure else last_departure
             HEARTBEAT.touch()

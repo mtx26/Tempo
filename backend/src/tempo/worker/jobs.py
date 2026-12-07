@@ -1,8 +1,9 @@
 """Background jobs. Each job is a plain function over a session factory so it can
 be tested against a real PostgreSQL without the scheduling loop.
 
-- ``ics_sync``: download the university feed (URL is a secret, never stored), parse window +
-  margin, reconcile, notify near-term changes and request a re-plan when anything changed.
+- ``ics_sync``: download the university feed (URL saved from Home Assistant, ``PUT /v1/ics``;
+  it often embeds a personal token: never logged), parse window + margin, reconcile, notify
+  near-term changes and request a re-plan when anything changed.
   Protected commitments are never moved here: the re-plan turns conflicts into proposals.
 - ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
   round, ``planning.profiles``).

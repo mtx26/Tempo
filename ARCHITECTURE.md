@@ -190,7 +190,7 @@ supplémentaire.
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client Vertex AI de `ai/llm.py` ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Accès Vertex AI (`llm.py`) partagé par l'adaptateur de la conversation et l'API : client (`build_gemini_client`), modèles du projet, modèle choisi dans Home Assistant, ligne d'usage de chaque appel. Tempo n'interprète plus aucun e-mail (coachbox, §6). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), `/v1/ics` (`api/ics.py`, réglage technique : URL iCal de l'université saisie dans les options de HA, en écriture seule ; `GET` dit si une URL est enregistrée et donne la dernière synchronisation (`job_statuses`), jamais l'URL ; `PUT` l'enregistre (https seulement) ou l'efface (`null`), un refus 422 ne cite pas la valeur ; stockée en clair dans `app_setting`, donc dans les sauvegardes ; jamais journalisée, auditée sans sa valeur, jamais lue par le catalogue ni exposée au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -754,7 +754,11 @@ flowchart TD
   signalés seulement s'ils tombent dans la fenêtre synchronisée ; verrou consultatif par
   source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
   première occurrence, avec avertissement ; une série déplacée est appariée par UID et mise à
-  jour en place. Une panne ou un import partiel n'est jamais une suppression générale.
+  jour en place. Une panne ou un import partiel n'est jamais une suppression générale. L'URL
+  du flux est saisie dans les options de l'intégration HA (`PUT /v1/ics`, §3) ; le worker la lit
+  en base à chaque tour et synchronise une URL nouvelle dès ce tour, sans attendre
+  `ICS_INTERVAL_MINUTES`. Sans URL, rien n'est synchronisé ; effacer l'URL laisse les cours
+  déjà importés.
 - **Sport** : entraînements et compétitions se disent dans la conversation ou arrivent d'un
   service connecté (§4). Tempo ne lit plus les e-mails du coach (demande de l'utilisateur du
   01/12) : le service indépendant coachbox (dépôt séparé) lit la boîte (expéditeur exact,
@@ -1812,7 +1816,7 @@ stateDiagram-v2
 ```mermaid
 flowchart TD
  W[Worker, tick 30 s] --> J[job_run : état et erreur de chaque job]
- J --> SYNC[iCal toutes les 30 min]
+ J --> SYNC[iCal toutes les 30 min ; une URL nouvelle au tour suivant]
  J --> SER[Expansion des séries]
  J --> RP[Replanification : demandée, nocturne 03:00, périmée ; nouvel essai après une panne MOTIS]
  J --> CHECK[Contrôle de départ toutes les 2 min]
@@ -1957,7 +1961,9 @@ flowchart TD
   la base et la sauvegarde, un seul rôle PostgreSQL propriétaire du schéma ; journalisation
   standard (`logging.basicConfig`, `httpx2` limité aux avertissements car certaines URL sont
   secrètes, pas de journal d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni
-  données personnelles.
+  données personnelles. L'URL iCal de l'université, saisie dans HA, n'est pas un secret
+  Docker : elle est stockée en clair en base (choix de l'utilisateur), donc dans les
+  sauvegardes.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
   sauvegarde ; versions de planning ; sauvegarde quotidienne + exercice de restauration ;
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
@@ -1968,7 +1974,8 @@ flowchart TD
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
   proportionnelle), séries matérialisées sur 60 jours, calcul limité à 30 s (worker) ou 20 s
   (conversation). Le worker
-  synchronise l'iCal toutes les 30 min (`ICS_INTERVAL_MINUTES`) et contrôle le
+  synchronise l'iCal toutes les 30 min (`ICS_INTERVAL_MINUTES`), une URL nouvelle dès le tour
+  suivant (tick de 30 s), et contrôle le
   départ toutes les 2 min (`DEPARTURE_INTERVAL_MINUTES`), réglables par l'environnement.
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
   `/v1/diagnostics` authentifié combine les statistiques PostgreSQL, l'historique `job_run`,
@@ -2000,7 +2007,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B01 Conversation | Partiel | Client Gemini simulé et PostgreSQL réel (`tests/integration/test_assistant.py`). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Gemini réel a été testé le 26/11/2026 sur les anciens parcours. La nouvelle sélection des outils de clarification par Gemini réel reste à vérifier. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
-| B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (secret `tempo_ics_url`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
+| B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
 | B05 Études | Vérifié | Séances de 60 à 120 min par défaut (120 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé ; non déployé.** |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
@@ -6436,6 +6443,26 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   (`test_assistant.py`, `test_assistant_characterization.py`, `test_decisions.py`,
   `test_operations.py`, `test_review_gaps.py`, `test_without_gemini.py`,
   `test_api_planning.py`, contrat Home Assistant) ; non vérifié avec le vrai Gemini.
+- URL iCal dans Home Assistant (point 5 de la file, réponse 14 de `u/brief-lieux.md`, option
+  B). Route technique `/v1/ics` (`api/ics.py`), hors catalogue, sur le modèle de `/v1/llm` :
+  `PUT` (`SecretStr`, https seulement, `null` efface ; corps validé dans la route avec des
+  détails Pydantic sans `input`, le 422 de FastAPI citant sinon la valeur), `GET`
+  (`configured` et l'entrée `ics_sync` de `job_statuses`). Réglage `ics_url` en clair dans
+  `app_setting` (donc dans les sauvegardes), audit sans la valeur, jamais lu par le catalogue.
+  Le worker lit l'URL en base à chaque tour (`tick` rend l'URL lue ; base indisponible : l'URL
+  du tour précédent, la boucle continue et chaque job enregistre sa panne) et synchronise une
+  URL différente de celle du tour précédent sans attendre l'intervalle : l'API ne peut pas lancer
+  `ics_sync` elle-même (contrat d'import, `api` et `worker` indépendants). Retirés : le secret
+  `tempo_ics_url` et `TEMPO_ICS_URL` (`WorkerSettings.ics_url`, avertissement de démarrage,
+  pile, scripts de secrets, README), sans lecture du secret en repli. Intégration : champ URL
+  jamais prérempli (même après une erreur ; vide = inchangé), case « effacer » quand une URL
+  est enregistrée, dernière synchronisation dans la description des options, champs absents si
+  le backend ne sert pas `/v1/ics`. Tests : `test_ics_settings.py` (écriture seule, lectures du
+  catalogue et audit sans l'URL, 422 sans la valeur, synchronisation au tour suivant, journaux),
+  contrat HA, `test_soak` (URL en base), flux d'options HA. Décisions prises seul : contrôle
+  https à l'enregistrement (la règle de `fetch_ics`, signalée sur le champ), synchronisation au
+  tour suivant du worker plutôt que dans l'API, cours importés gardés quand l'URL est effacée.
+  Marche à suivre après la mise à jour : README, étape 13 du déploiement.
 
 ## 13. Décisions techniques conservées
 

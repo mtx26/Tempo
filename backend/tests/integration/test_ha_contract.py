@@ -117,6 +117,13 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             settings = await client.context()
             assert settings["residences"] == ["home"]
             assert settings["tracker_entity_id"] == "device_tracker.phone"
+            # iCal URL of the options: write-only, a refusal never quotes it.
+            assert await client.ics() == {"configured": False, "sync": None}
+            assert (await client.set_ics_url("https://uni.example/k3y.ics"))["configured"]
+            with pytest.raises(api_module.TempoApiError) as refused:
+                await client.set_ics_url("webcal://uni.example/k3y.ics")
+            assert "k3y" not in str(refused.value)
+            assert (await client.set_ics_url(None)) == {"configured": False, "sync": None}
             soon = (datetime.now(UTC) + timedelta(days=3)).date().isoformat()
             task = (
                 await op(

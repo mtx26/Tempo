@@ -89,12 +89,12 @@ flowchart LR
 
 | Component | Role |
 |---|---|
-| **FastAPI** (`python -m tempo.api`) | Authenticated HTTP API. Every read and change goes through a single typed operation catalog (`tempo.assistant.catalog`), shared by the conversation, Home Assistant and connected services. `/health` is public. `/v1/status`, `/v1/diagnostics`, `/v1/conversation`, `/v1/operations`, `/v1/openapi.json`, `/v1/llm` and `/v1/location` require the bearer token. `/calendar/<token>.ics` is an optional read-only iCalendar feed. |
+| **FastAPI** (`python -m tempo.api`) | Authenticated HTTP API. Every read and change goes through a single typed operation catalog (`tempo.assistant.catalog`), shared by the conversation, Home Assistant and connected services. `/health` is public. `/v1/status`, `/v1/diagnostics`, `/v1/conversation`, `/v1/operations`, `/v1/openapi.json`, `/v1/llm`, `/v1/ics` and `/v1/location` require the bearer token. `/calendar/<token>.ics` is an optional read-only iCalendar feed. |
 | **PostgreSQL 16** | Single source of truth: activities, places, scheduling conditions, published plans, proposals, notifications, conversations and job state. Home Assistant never stores planning data. The schema is managed by Alembic migrations (`python -m tempo.db upgrade`). |
 | **OR-Tools CP-SAT** | Runs inside the API and the worker. **One** constraint model places study and every flexible activity around fixed events and mandatory travel over a 14-day horizon. An independent validator checks the final plan before it is published. Time limit: 30 s in the worker, 20 s during a conversation. |
 | **MOTIS** (v2.11.4, official binary pinned by SHA-256) | Self-hosted door-to-door routing on Belgian GTFS timetables and OpenStreetMap, plus local geocoding for address search. Real-time data for SNCB, TEC and De Lijn arrive through the GTFS-RT relay. STIB is routed on its static GTFS only. GPS coordinates are never sent to an external routing service. |
 | **Gemini** on Google Cloud Vertex AI | Interprets the conversation only. It calls catalog operations as tools; the code validates each call and applies the business rules. The default model is `gemini-3.5-flash-lite`, selectable from Home Assistant. A conversation turn has a 60 s budget. If Gemini is unavailable, Tempo says so and changes nothing. |
-| **Worker** (`python -m tempo.worker`) | Runs without the LLM: iCal synchronisation (every 30 min), recurring series, travel profiles, replanning, reminders, departure check (every 2 min) and data retention. Job state is stored in the `job_run` table. |
+| **Worker** (`python -m tempo.worker`) | Runs without the LLM: iCal synchronisation (every 30 min, and at its next round for a new URL), recurring series, travel profiles, replanning, reminders, departure check (every 2 min) and data retention. Job state is stored in the `job_run` table. |
 | **GTFS-RT relay** (`python -m tempo.transport.rt_relay`) | Polls the Belgian Mobility real-time feeds within the portal quota and serves them to MOTIS on the internal network (port 8090, never published). |
 | **Routing data updater** (`python -m tempo.transport.gtfs_update`) | Downloads GTFS timetables from the Belgian Mobility portal and OpenStreetMap extracts, validates them and replaces them atomically. The MOTIS supervisor then rebuilds the graph while the previous one keeps serving. |
 | **Home Assistant integration** ([separate repository](https://github.com/mtx26/tempo-homeassistant)) | Conversation agent, read-only calendar and task list, sensors, notifications, and the phone position from the configured `device_tracker`. |
@@ -316,7 +316,8 @@ Tempo's Swarm stack runs it (see [Swarm deployment](#swarm-deployment-portainer)
 - For routing data: a Belgian Mobility Standard key (data.belgianmobility.io). It is mandatory
   for the real-time relay and the routing data updater.
 - Optional: a Google Cloud project with Vertex AI and a service account key, for the
-  conversation; the university iCal URL, for the timetable.
+  conversation; the university iCal URL, for the timetable (entered in the Home Assistant
+  integration options).
 
 The commands below use Bash. On Windows they are written for Git Bash (`cygpath`,
 `MSYS_NO_PATHCONV`).
@@ -463,8 +464,8 @@ docker compose -f deploy/compose.dev.yml up -d # postgres -> migrate -> api (127
 
 The stack also needs the Belgian Mobility key in `deploy/secrets/tempo_bmc_partner_key` and the
 `tempo-routing-belgium` volume (see [Local MOTIS](#local-motis)). For the university timetable,
-add the `tempo_ics_url` secret as described in `deploy/compose.dev.yml`. The development stack
-does not pass Vertex AI settings to the API.
+enter its iCal URL in the Home Assistant integration options (`PUT /v1/ics`). The development
+stack does not pass Vertex AI settings to the API.
 
 ### Real Home Assistant acceptance test
 
@@ -491,8 +492,9 @@ development data only:
 
 ## Configuration
 
-All configuration goes through Docker secrets (`/run/secrets/<name>`) or `TEMPO_*` variables. No
-secret is stored in Git or written to the logs.
+The server configuration goes through Docker secrets (`/run/secrets/<name>`) or `TEMPO_*`
+variables. The technical settings chosen in Home Assistant (AI model, university iCal URL) are
+stored in the database. No secret is stored in Git or written to the logs.
 
 | Setting | Service | Purpose |
 |---|---|---|
@@ -503,14 +505,18 @@ secret is stored in Git or written to the logs.
 | `TEMPO_MOTIS_URL` | api, worker | `http://routing:8080`. |
 | `TEMPO_RT_RELAY_URL` | api | Optional internal URL of the relay for diagnostics; `http://tempo-rt-relay:8090` in the provided stacks. |
 | `TEMPO_TIMEZONE` | api, worker | `Europe/Brussels` by default. |
-| `tempo_ics_url` (secret) | worker | iCal URL of the university timetable (it often contains a personal token). |
 | `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE`, secret `coachbox_imap_password` | coachbox | Coach e-mail service (see the coachbox README): image version; IMAP mailbox, read in read-only mode; exact address of the coach; receiving server whose DMARC/DKIM verdict alone is trusted (first word of its `Authentication-Results` header, for example `mx.google.com`); ISO 8601 date-time with time zone before which no sent e-mail is read (mandatory in the stack: the time Tempo without e-mails was deployed, see [step 12](#swarm-deployment-portainer); an empty value prevents coachbox from starting); application password of the mailbox. The stack also gives it `COACHBOX_TEMPO_URL` (`http://api:8000`), `tempo_api_token` mounted as `coachbox_tempo_token`, `TEMPO_VERTEX_PROJECT_ID`, and `tempo_gcp_credentials` mounted as `coachbox_gcp_credentials`. |
 | `tempo_bmc_partner_key` (secret, **mandatory**) | relay, routing data update | Belgian Mobility Standard key (data.belgianmobility.io), sent only to `api-management-opendata-production.azure-api.net` in the `bmc-partner-key` header. It provides static and real-time timetables for SNCB, TEC and De Lijn (trip updates every minute, alerts every 5 min: 43 % of the 12,000 requests/day quota). Without the key, the relay refuses to start and the update stops with an explicit message; a rejected key (401/403) is reported as such. Status and any pause after a 429: `GET /health` on the relay (`paused_until`, `requests_last_24h`, `last_error`). |
 
 On the Home Assistant side, the integration takes the internal backend URL, the token, the
-phone's `device_tracker`, an optional `notify` service, the AI model and the public calendar
-address. Everything else (places, residences, scheduling conditions, preferences, reminders) is
-said to the assistant. The coordinates of a place come from the user and are never guessed.
+phone's `device_tracker`, an optional `notify` service, the AI model, the public calendar
+address and the university timetable iCal URL. That URL often contains a personal token: it is
+write-only (`PUT /v1/ics`, https only; `GET /v1/ics` only says whether one is saved and gives the
+last synchronisation, from `job_run`), never logged, audited without its value and never read by
+the operation catalogue. It is stored in clear in the `app_setting` table, hence in the database
+backups. The worker reads it at each round and synchronises a new URL at once. Everything else
+(places, residences, scheduling conditions, preferences, reminders) is said to the assistant.
+The coordinates of a place come from the user and are never guessed.
 
 ## Observability
 
@@ -543,14 +549,14 @@ to mount.
    `api` publishes a single port on the node, `TEMPO_API_PORT` (default `18000`, `host` mode).
    The integration uses `http://<server IP>:18000`; the token is mandatory. Do not open this port
    to the Internet (router or firewall): Tempo has no limit on failed attempts.
-4. **Secrets**: `python deploy/make_swarm_secrets.py` writes the 8 files into
+4. **Secrets**: `python deploy/make_swarm_secrets.py` writes the 7 files into
    `deploy/secrets/swarm/` (ignored by Git). The database password, the database URL and the
    tokens are generated once. The validated keys are copied from `deploy/secrets/`, where
-   `tempo_ics_url`, `tempo_bmc_partner_key`, `tempo_gcp_credentials` and `coachbox_imap_password`
+   `tempo_bmc_partner_key`, `tempo_gcp_credentials` and `coachbox_imap_password`
    (the password of the mailbox read by coachbox) must exist first. Then
    `sh deploy/push_secrets.sh <ssh host>` creates them on the server through SSH standard input
    (no value is displayed; existing secrets are kept): `tempo_owner_db_password`,
-   `tempo_owner_database_url`, `tempo_api_token`, `tempo_calendar_token`, `tempo_ics_url`,
+   `tempo_owner_database_url`, `tempo_api_token`, `tempo_calendar_token`,
    `tempo_bmc_partner_key`, `tempo_gcp_credentials` and `coachbox_imap_password`. There is a
    single PostgreSQL role, `tempo_owner`, which owns the schema: `migrate`, `api` and `worker`
    receive `tempo_owner_database_url` under the name `tempo_database_url`. This role is a
@@ -571,7 +577,8 @@ to mount.
    `https://github.com/mtx26/tempo-homeassistant` (category *Integration*), download "Tempo",
    restart, then add the Tempo integration: URL `http://<server IP>:18000`, token =
    `deploy/secrets/swarm/tempo_api_token`, "Verify SSL certificate" unchecked (internal network),
-   then the phone's `device_tracker`.
+   then the phone's `device_tracker`. Then, in the integration options (*Configure*), paste the
+   university timetable iCal URL (https).
 8. **Upgrade**: take a backup, create a new `vX.Y.Z` tag, then *Update the stack* with
    `TEMPO_VERSION` (stop-first, automatic rollback if the start fails).
    **Rolling back to a version with an older schema**: first downgrade the schema with the
@@ -632,6 +639,17 @@ to mount.
     updates them: a correction or cancellation sent by the coach after the switch for one of them
     (sources `coach_plan`, `email`) creates a duplicate `coach` session or cancels nothing. Clean
     it up manually in the conversation.
+13. **University iCal URL in Home Assistant** (Tempo 0.10.0: the worker no longer reads the
+    `tempo_ics_url` secret). Update the integration first (HACS): its options show the iCal
+    fields once the backend serves `/v1/ics`. Then upgrade (step 8) with the new
+    `deploy/stack.yml`, which no longer mounts the secret; the former stack also works, the
+    worker ignores it. Until the URL is entered, the timetable is no longer synchronised (the
+    classes already imported stay). In Home Assistant, *Settings > Devices & services > Tempo >
+    Configure*: paste the URL (the content of `deploy/secrets/tempo_ics_url`) into "University
+    timetable iCal URL" and submit. The worker synchronises it at its next round: reopen the
+    options a minute or two later, the last synchronisation reads `ok`. Then remove the unused
+    secret (`docker secret rm tempo_ics_url`) and the files `deploy/secrets/tempo_ics_url` and
+    `deploy/secrets/swarm/tempo_ics_url`.
 
 ### Schema migration notes
 
@@ -774,7 +792,8 @@ operation fails cleanly when replayed, with the French error message quoted belo
   a schema downgrade below 0015 drops it.
 - **Health**: health checks on `api` and `rt-relay`; the `job_run` table (exposed by
   `get_sources_status` and the Home Assistant sensors).
-- **Backups**: a daily backup (kept 14 days) in the `backups` volume; copy it off the node.
+- **Backups**: a daily backup (kept 14 days) in the `backups` volume; copy it off the node. It
+  contains the university iCal URL in clear, like the rest of the database: keep copies private.
   Monthly drill, from a copy of the repository on the node running the `backup` task:
   `docker exec -i <backup container> sh -s < deploy/backup/restore_drill.sh` (restores the latest
   dump into a temporary database, compares the counts, then drops it).
