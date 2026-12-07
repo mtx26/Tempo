@@ -439,7 +439,7 @@ Contrat (implémenté) :
 
 | Domaine | Opérations |
 |---|---|
-| Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
+| Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch_time` (heure de tous les changements), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
@@ -6750,6 +6750,8 @@ Revue de `eaef313`.
   par HACS depuis `mtx26/Tempo` (racine chargée de fichiers non HA, `render_readme` qui affiche
   le README du dépôt) et passage d'une installation venue de `tempo-homeassistant` en gardant
   l'entrée de configuration ; à essayer sur un Home Assistant de test avant la production, une fois la release v0.11.0 publiée (HACS installe depuis la dernière release ; les précédentes ne contiennent pas l'intégration).
+- 08/12 : outil de lecture `free_time` (§4), sur le planning publié tel que `get_schedule` le
+  montre (`test_operations.py::test_free_time_is_the_empty_time_of_the_published_plan`).
 
 ## 13. Décisions techniques conservées
 

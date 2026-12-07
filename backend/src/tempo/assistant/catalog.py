@@ -348,6 +348,40 @@ def get_schedule(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
 
 
 @operation(
+    "free_time",
+    "Free time over a range: the gaps of the published plan (classes attended, fixed "
+    "activities, placed sessions and journeys are busy; the night is free; an informative "
+    "all-day event blocks nothing). For « combien j'ai de temps libre ».",
+    RangeIn,
+    mutates=False,
+)
+def free_time(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
+    start, end = _range(ctx, body)
+    busy = []
+    for item in schedule_items(ctx.session, start, end, tz=ctx.tz, as_of=ctx.now):
+        stated = item.get("attendance", {})
+        if stated.get("absent") or (item.get("all_day") and not item.get("busy")):
+            continue
+        begins = datetime.fromisoformat(stated.get("arrive_at", item["start"]))
+        ends = datetime.fromisoformat(stated.get("leave_at", item["end"]))
+        busy.append((max(utc(begins), utc(start)), min(utc(ends), utc(end))))
+    free, cursor = [], utc(start)
+    for begins, ends in sorted(busy):
+        if begins > cursor:
+            free.append((cursor, begins))
+        cursor = max(cursor, ends)
+    if cursor < utc(end):
+        free.append((cursor, utc(end)))
+    return {
+        "free_minutes": sum((e - b for b, e in free), timedelta()) // timedelta(minutes=1),
+        "free": [
+            {"start": b.astimezone(ctx.tz).isoformat(), "end": e.astimezone(ctx.tz).isoformat()}
+            for b, e in free
+        ],
+    }
+
+
+@operation(
     "get_summary",
     "Short state: next item, today's study, remaining work, pending proposals, unread "
     "notifications, plan status and next departure check.",

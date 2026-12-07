@@ -1722,3 +1722,62 @@ def test_a_place_is_translated_by_its_aliases_before_it_is_written(session: Sess
         start="2026-12-10T08:00",
         end="2026-12-10T18:00",
     )
+
+
+def test_free_time_is_the_empty_time_of_the_published_plan(session: Session) -> None:
+    """``free_time`` (decisions of 04/12 and 07/12): classes, fixed activities, placed sessions
+    (flexible ones too) and journeys are busy; the night is not; a class the user does not
+    attend and an informative all-day event leave their time free."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    first, last = "2026-12-08T00:00", "2026-12-09T00:00"
+    start, end = at(8, 0), at(9, 0)  # from midnight: the night counts as free
+
+    def check(skipped: set[str]) -> dict[str, Any]:
+        items = ok(session, "get_schedule", start=first, end=last)["items"]
+        busy = _union(
+            [
+                (max(datetime.fromisoformat(i["start"]), start),
+                 min(datetime.fromisoformat(i["end"]), end))
+                for i in items
+                if i["id"] not in skipped
+            ]
+        )  # fmt: skip
+        free = ok(session, "free_time", start=first, end=last)
+        slots = [
+            (datetime.fromisoformat(s["start"]), datetime.fromisoformat(s["end"]))
+            for s in free["free"]
+        ]
+        bounds = zip([start, *(e for _, e in busy)], [*(b for b, _ in busy), end], strict=True)
+        gaps = [(b, e) for b, e in bounds if b < e]
+        assert slots == gaps
+        assert free["free_minutes"] == sum((e - b for b, e in slots), timedelta()) // timedelta(
+            minutes=1
+        )
+        return {i["id"]: i for i in items}
+
+    items = check(set())
+    lecture = next(i for i in items.values() if i["type"] == "class")
+    ok(session, "set_class_attendance", activity_id=lecture["activity_id"], attendance="absent")
+    created = ok(
+        session,
+        "create_event",
+        title="Anniversaire",
+        kind="personal",
+        scheduling="fixed",
+        start="2026-12-08",
+        all_day=True,
+        busy=False,
+    )
+    check({lecture["id"], f"activity:{created['activity']['id']}"})
+    assert "intervalle" in err(session, "free_time", start=last, end=first)
+
+
+def _union(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    merged: list[tuple[datetime, datetime]] = []
+    for begins, ends in sorted(spans):
+        if merged and begins <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], ends))
+        else:
+            merged.append((begins, ends))
+    return merged
