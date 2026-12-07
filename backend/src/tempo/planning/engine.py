@@ -1082,9 +1082,11 @@ def _base_changes(
         _made_later(data, parts, changes, out, legs)
     until = max([data.horizon_end, *(span.end for span, _, _ in parts)], key=utc)
     for moment in changes:
-        if utc(moment) in out.later or utc(moment) >= utc(until) or _covered(parts, moment):
+        if utc(moment) in out.later or utc(moment) >= utc(until) or _covered(data, parts, moment):
             continue
-        free = max((s.end for s, _, _ in parts if utc(s.end) < utc(moment)), key=utc, default=None)
+        free = max(
+            (s.end for s, _, _ in parts if utc(s.start) < utc(moment)), key=utc, default=None
+        )
         plan = _move(data, moment, legs, _since(data, moment, free, legs))
         if not plan.blocks or _joined_after(data, parts, moment, plan, legs) is not None:
             continue
@@ -1112,10 +1114,17 @@ def _base_changes(
             out.starts.append(stay)
 
 
-def _covered(parts: _Parts, moment: datetime) -> bool:
+def _covered(data: PlanningInput, parts: _Parts, moment: datetime) -> bool:
     """Whether a part of the chain is under way at ``moment``: begun strictly before (from its
-    first journey, or just before its first event) and not over."""
-    return any(utc(span.start) < utc(moment) <= utc(span.end) for span, _, _ in parts)
+    first journey, or just before its first event) and not over, the change at ``moment`` one
+    of its stops. Not when it takes the user away from the part's last event with no journey
+    (``_taken_back``): they are where it takes them (``_taken_to``), its own journey leaving
+    from there once the part is over (``_move``; review of the point 4, M-A)."""
+    return any(
+        utc(span.start) < utc(moment) <= utc(span.end)
+        and not (_taken_back(data, last) and utc(_last_change(data, last.end)) == utc(moment))
+        for span, _, (last, _) in parts
+    )
 
 
 def _joined_after(
@@ -1175,12 +1184,12 @@ def _made_later(
     # then, a departure for the change before it.
     moves = [(m, plan) for m in changes if (plan := _move(data, m, legs)).blocks or _taken(data, m)]
     for (moment, plan), after in itertools.zip_longest(moves, moves[1:]):
-        if utc(moment) in out.later or not plan.blocks:
+        if utc(moment) in out.later or _taken(data, moment):
             continue
-        covered = _covered(parts, moment)
+        covered = _covered(data, parts, moment)
         stay = timedelta(0) if covered else _stay(data, moment)
         event = None if covered else _joined_after(data, parts, moment, plan, legs, stay)
-        if after is None or not after[1].blocks:
+        if after is None or _taken(data, after[0]):
             leaves = None if after is None else after[0]
         else:
             first = after[1].blocks[0]
@@ -1260,10 +1269,15 @@ def _move(
     """The journey of the change of base at ``moment`` from the declared base before it to the
     one after (none when either is unknown: asked elsewhere), anchored to that change
     (``_change_anchor``): arriving by then when a planned location begins, leaving no earlier
-    than ``free`` (the user busy until then: impossible if too late), else leaving then. None
-    either when the user is taken to the new base (``_taken``)."""
+    than ``free`` (the user busy until then: impossible if too late), else leaving then. A
+    change with no journey (``_taken``) takes the user where it does at its moment
+    (``_taken_to``): none when that is the new base, else the journey leaves from there, no
+    earlier than then (a late arrival reported)."""
     before, after = _base(data, moment - MINUTE), _base(data, moment)
-    if before is None or after is None or _taken(data, moment):
+    if _taken(data, moment):
+        before = _taken_to(data, moment)
+        free = max(moment, free or moment, key=utc)
+    if before is None or after is None or before == after:
         return TravelPlan()
     anchor = _change_anchor(data, moment)
     title = f"Vers {after.name}"
@@ -1299,6 +1313,19 @@ def _taken(data: PlanningInput, moment: datetime, at: Place | None = None) -> bo
         or (utc(s.end) == utc(moment) and not s.travel_back and at in (None, s.place))
         for s in data.stays
     )
+
+
+def _taken_to(data: PlanningInput, moment: datetime) -> Place | None:
+    """Where the change of base with no journey at ``moment`` (``_taken``) takes the user, at
+    its moment: the planned location beginning then that they are taken to, else the base the
+    end of one left by other means takes them back to, as if none began then (decision 2 of the
+    review of the point 4, M-A: only back to the base, a planned location beginning then
+    reached from there, ``_move``). None: the base unknown."""
+    begun = [s for s in data.stays if utc(s.start) == utc(moment)]
+    if any(not s.travel_to for s in begun):
+        return _base(data, moment)
+    left = [s for s in data.stays if utc(s.start) != utc(moment)]
+    return base_at(moment, left, data.alternation)
 
 
 def _change_anchor(data: PlanningInput, moment: datetime) -> str:
@@ -1511,10 +1538,10 @@ def _validate(
         min(b.start, b.end, key=utc) for b in final.travel if b.status is not TravelStatus.ROUTED
     ]
     # A change of base with no journey (``_taken``): taken to a planned location from wherever
-    # the user is, or back to the base from one.
+    # the user is, or back to the base from one (``_taken_to``).
     moved: list[tuple[datetime, str | None, str]] = []
     for moment in _changes(data):
-        after, left = _base(data, moment), _base(data, moment - MINUTE)
+        after, left = _taken_to(data, moment), _base(data, moment - MINUTE)
         if after is None or not _taken(data, moment):
             continue
         to = any(utc(s.start) == utc(moment) and not s.travel_to for s in data.stays)
