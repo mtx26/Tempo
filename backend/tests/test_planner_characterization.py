@@ -386,7 +386,10 @@ def test_no_return_issue() -> None:
     """A declared presence at home 15:00-18:00 and no train after the class: the way back is
     reported (``no_return``) and the gap is blocked. At the residence, that presence changes
     no base (``engine._changes``): the way back is the one after the class (counter review of
-    07/12; before, anchored to the presence, ``stay-in:``)."""
+    07/12; before, anchored to the presence, ``stay-in:``). Reached late, that presence is not
+    reported either (decision of the user of 07/12, m2 of the review of the point 4: « Non,
+    plan complet sans alerte », an explicit exception to « a planned location reached after
+    its start makes the plan partial »)."""
     outcome = plan(
         data(commitments=[lecture(9, 10, 12)], stays=[DeclaredStay(HOME, at(9, 15), at(9, 18))]),
         Timetable([at(9, 9)]),

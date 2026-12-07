@@ -925,7 +925,11 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   trajet (`_taken` : lieu prévu où l'utilisateur est conduit, fin d'un lieu prévu « je rentre
   avec ma mère ») n'est jamais fait plus tard : il ramène ou conduit l'utilisateur à son
   instant, le trajet suivant part de là une fois ce changement fait (`_since`), une arrivée
-  en retard signalée (décision du 07/12, contre-revue du point 4) ; ramené sans trajet au
+  en retard signalée (décision du 07/12, contre-revue du point 4) ; ramené de la sorte quand
+  un lieu prévu avec trajet aller commence au même instant, il est à la base comme si ce lieu
+  ne commençait pas et le trajet vers celui-ci part de là, son début pour heure limite, une
+  fois finie la partie de chaîne en cours (ce changement n'en est pas un arrêt, `_covered`)
+  (`_taken_to`, `_move`, chaîne et validateur ; revue du point 4) ; ramené sans trajet au
   moment où finit un événement au même lieu, l'utilisateur n'a pas de retour
   (`_taken_back`, chaîne et validateur). Le calcul fixe ces changements sur la chaîne des
   engagements (`Outings.later`, `engine.joined`) et planifie tout avec eux, modèle compris ; la
@@ -6543,11 +6547,20 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
 - Vérification ajoutée au fuzz (décision de l'agent principal, question 5 de la contre-revue :
   un lieu prévu atteint après son début rend toujours le plan partiel, avec une alerte) :
   `tests/test_chain_fuzz.late`, appliquée par `problems` (test et `benchmarks/chain_fuzz.py`)
-  à tout plan dit complet : aucun trajet routé en route vers un lieu prévu (avec trajet aller,
-  la base changeant vers lui) à son début. C'est une vérification, pas une règle : le
-  validateur de production n'en a pas (il rendrait invalide, donc non publié, un plan que la
-  chaîne doit signaler ; décision prise seul). Un lieu prévu qui commence pendant un
-  engagement ou à sa fin reste rejoint après lui sans alerte (§7, inchangé).
+  à tout plan dit complet : l'utilisateur est au lieu prévu (avec trajet aller, la base
+  changeant vers lui, l'un des changements calculés) à son début. Depuis la revue du point 4
+  (m1), elle juge sa position par le validateur des trajets lui-même (`validate_journeys`,
+  le début du lieu prévu ajouté comme un arrêt d'un instant, avant ce qui part alors) : avant,
+  elle ne retenait qu'un trajet routé en route à ce début et ratait un lieu prévu atteint sans
+  aucun trajet (M-A ci-dessous) ou par un trajet parti après. Décision de l'utilisateur
+  (07/12, « fuzz seulement ») : cette règle est vérifiée par le fuzz seul, pas par le
+  validateur de production (qui rendrait invalide, donc non publié, un plan que la chaîne doit
+  signaler). Un lieu prévu qui commence pendant un engagement ailleurs, à son début ou à sa
+  fin reste rejoint après lui sans alerte (§7, inchangé). Exception explicite, décision de
+  l'utilisateur (07/12, m2 de la revue du point 4 : « Non, plan complet sans alerte ») : une
+  présence déclarée à la résidence atteinte en retard (maison de 15:00 à 18:00, arrivée à 15:20
+  après un cours fini à 14:50) n'est pas signalée ; rester à la base n'est pas un changement
+  (B4, `engine._changes`), le plan reste complet (`test_no_return_issue`, caractérisation).
 - M1 et M2 (retards non signalés) : `leaving` ne fait plus qu'un appel à `_back_to` et en
   déduit destination, heure limite et ancre (`stay-in:` et son début pour un lieu prévu qui
   commence après l'événement, `engine.joins` ; sinon l'ancre du changement pendant
@@ -6572,8 +6585,8 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   changement), `test_an_impossible_way_back_from_a_commitment_under_way_is_reported` (lieu
   prévu chez l'ami à 17:10 au lieu de la maison à 17:00, même garantie),
   `test_a_change_with_no_journey_follows_where_the_user_is` (premier cas : cours jusqu'à 13:00,
-  sinon l'utilisateur retourne chez l'ami, lieu prévu en vigueur jamais passé, et le cas ne
-  teste plus « au campus quand le lieu prévu finit »). Décision prise seul : `_Network._joined`
+  pour tester encore « au campus quand le lieu prévu finit » ; le cas du cours jusqu'à 11:00,
+  rétabli par la revue du point 4, M-A ci-dessous). Décision prise seul : `_Network._joined`
   ignore un lieu prévu qui ne change pas la base (sinon il cherchait un trajet de la maison à
   la maison et rendait l'arc impossible). `_Network._returns` garde `_back_to` sans événement
   suivant : le modèle juge lui-même la dernière base avant l'activité suivante (`departs`,
@@ -6655,8 +6668,10 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   après la contre-revue) : `leaving` 36 → 26 (un seul appel à `_back_to`) ; `route_outings`
   71 → 41 (la partie routée devient `_route`, avec `_origin_unknown` et `_no_journey`) ;
   `_Builder._linked` 48 → 28 (la règle du retour du lien devient `_Builder._back_rule`, même
-  modèle CP-SAT, variables créées dans le même ordre) ; `_leaves_from` 8 → 6 ; `_leaves`
-  retiré. Non réduits : `_stay`/`_joined_after` de `_made_later` (la règle ne s'applique qu'à
+  modèle CP-SAT, variables créées dans le même ordre) ; `_leaves` retiré. `_leaves_from`
+  (8 → 6) n'en est pas une : il juge la fin d'un lieu prévu par `_back_to` (M1/M2), donc avec
+  son départ depuis le lieu de départ de l'événement suivant et ses trajets à l'heure
+  (`on_time`, M3), un changement de comportement. Non réduits : `_stay`/`_joined_after` de `_made_later` (la règle ne s'applique qu'à
   la fin d'un lieu, `_stay` ; passer par `_back_to` changerait les reports d'un changement de
   résidence ou d'un lieu prévu qui commence, qui ne demandent que d'être à la base avant de
   repartir).
@@ -6666,6 +6681,45 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   d'après) ; un lieu prévu en vigueur n'est jamais passé (après un cours fini à 11:00, retour
   chez l'ami jusqu'à la fin du lieu prévu à 12:00, même pour 30 min) ; un engagement tenu à la
   base même compte son début comme départ (pas de trajet).
+
+### Point 4 : retouches de la revue (07/12/2026)
+
+Revue de `eaef313`.
+
+- M-A (chez l'ami de 9:00 à 12:00 « je rentre avec ma mère », club dès 12:00 avec trajet
+  aller : plan dit complet sans aucun trajet vers le club, l'utilisateur téléporté). Le cas
+  de M4 avec un écart nul : `_taken` est vrai à 12:00 (la fin sans retour) et `_move` ne
+  rendait rien, le changement vers le club passant pour un changement sans trajet ; le
+  validateur recevait la même téléportation (de chez l'ami au club). Décision de
+  l'utilisateur (décision 2, la même que M4) : un retour sans trajet ramène seulement à la
+  base, à son instant ; le lieu prévu suivant a son trajet depuis cette base, avec son début
+  pour heure limite, et le retard est signalé (plan partiel). Une seule règle :
+  `engine._taken_to` donne où un changement sans trajet conduit l'utilisateur (le lieu prévu
+  où il est conduit, sinon la base comme si aucun lieu prévu ne commençait à cet instant) ;
+  `_move` part de là, pas avant cet instant (aucun trajet quand c'est la nouvelle base, comme
+  avant), et le validateur (`moved` de `_validate`) y place l'utilisateur. Même défaut quand
+  un événement chez l'ami finit à 12:00 ou après (`_taken_back` : pas de retour) : le
+  changement passait pour un arrêt de la partie de chaîne en cours (`_covered`), qui ne le
+  rejoint pas ; il n'en est plus un, son trajet part une fois la partie finie. `_made_later`
+  écarte un changement sans trajet par `_taken` (avant, par l'absence de trajet, ce qui
+  revenait au même). Tests rouges avant :
+  `test_a_change_with_no_journey_takes_the_user_back_to_the_base_only` (cas du club dès
+  12:00) et, dans `test_a_change_with_no_journey_follows_where_the_user_is`, le cas rétabli du
+  cours de 10:00 à 11:00 (retour chez l'ami, lieu prévu en vigueur jamais passé, ramené à la
+  maison à 12:00, club atteint depuis la maison en retard, `impossible_connection` ; sur
+  `bcf5b45`, campus → club directement ; sur `eaef313`, aucun trajet vers le club) et les cas
+  d'une réunion chez l'ami jusqu'à 12:00 et 13:00 ; tous ses cas vérifient maintenant aussi
+  les alertes et le statut.
+- m1 : vérification `late` du fuzz par le validateur des trajets (entrée de la contre-revue
+  ci-dessus), limitée aux lieux prévus qui commencent avant l'horizon (`_base_changes` ne
+  planifie pas les changements d'après, `extended` 46122) ; elle trouve M-A sur `eaef313`.
+  Fuzz long (`variants` et `extended` 46000-46299, graines rejouées) : un seul constat,
+  `variants` 46112, non déterministe (budget du solveur sous charge), déjà sur `eaef313` et
+  non corrigé (hors de M-A) : une activité au campus finie à 21:45, une séance sans lieu « départ
+  depuis » l'ami à 22:30 et un lieu prévu chez l'ami dès 22:30 ; aucun trajet vers l'ami, plan
+  dit complet (l'utilisateur reste au campus).
+- m4 : l'entrée des simplifications de la contre-revue (`_leaves_from`) et la description du
+  premier cas du test ci-dessus, corrigées.
 
 ## 13. Décisions techniques conservées
 
