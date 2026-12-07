@@ -13,6 +13,7 @@ The draws are those of the reviewers' fuzzes: 400 seeds of fixed chain and 150 w
 on 150 here; ``benchmarks/chain_fuzz.py`` runs them on thousands of seeds."""
 
 import random
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -435,6 +436,12 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     return outcome.status, found
 
 
+LONG_FUZZ = (737, 838, 10238, 40223, 40448, 40503, 40759, 40846, 41351)
+"""The ``variants`` seeds the long fuzz (``benchmarks/chain_fuzz.py``) found wrong, each
+fixed at its source (ARCHITECTURE.md §12): 737 and 838 (07/12), 10238 (review of the point
+4), the others (its counter review)."""
+
+
 @pytest.mark.parametrize(
     ("draw", "seeds"),
     [
@@ -442,10 +449,11 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
         (lambda seed: instance(seed, True), range(1000, 1150)),
         (extended, range(400)),
         (variants, range(150)),
+        (variants, LONG_FUZZ),
     ],
-    ids=["fixed", "activities", "extended", "variants"],
+    ids=["fixed", "activities", "extended", "variants", "long-fuzz"],
 )
-def test_random_chains_are_never_invalid(draw: Any, seeds: range) -> None:
+def test_random_chains_are_never_invalid(draw: Any, seeds: Sequence[int]) -> None:
     found = {}
     again = []
     for seed in seeds:

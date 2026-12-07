@@ -6620,6 +6620,14 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   était ramené à la maison. Un seul critère pour les deux : `engine._taken_back` (le dernier
   changement pendant l'événement ou à sa fin, sans trajet pour l'utilisateur là).
   `test_taken_back_from_a_planned_location_ending_with_an_event_there` (rouge avant).
+- `variants` 40448, 40503 et 40846 (invalides, depuis les champs aller/retour des lieux
+  prévus du point 4 : leurs tirages ont un lieu prévu sans aller ; les mêmes tirages sans ces
+  champs passent sur 88cc993) : corrigés par la réécriture de `leaving` (M1/M2), sans autre
+  changement. Les graines trouvées par le fuzz long (737, 838, 10238 et celles de la
+  contre-revue) sont rejouées par `test_random_chains_are_never_invalid[long-fuzz]` (toutes
+  sauf 737, 838 et 10238 rouges sur `bcf5b45`). m4 : une graine sans solution y est rejouée
+  une fois les autres faites, comme le banc (sous `-n 8`, les premières graines d'un
+  processus manquaient leur budget de 1 s).
 
 ## 13. Décisions techniques conservées
 
