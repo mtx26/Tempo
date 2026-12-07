@@ -30,7 +30,7 @@ from tempo.planning.engine import (
 )
 from tempo.planning.planner import plan
 from tempo.scheduler.validate import Leg, Stop, validate_journeys
-from tempo.timeutil import Interval
+from tempo.timeutil import Interval, utc
 from tempo.transport.location import (
     Alternation,
     BaseLocation,
@@ -39,6 +39,7 @@ from tempo.transport.location import (
     rotation,
 )
 from tempo.transport.places import Coordinates
+from tempo.transport.travel import TravelBlock, TravelStatus
 from tests.test_engine import (
     ALTERNATION,
     CAMPUS,
@@ -389,9 +390,29 @@ def variants(seed: int) -> Draw:
     return drawn, FakeRouting(lengths)
 
 
+def late(data: PlanningInput, travel: list[TravelBlock]) -> list[str]:
+    """The planned locations of ``data`` (as declared, reached with a journey: ``travel_to``,
+    the base changing to their place as they begin) that a routed journey of ``travel`` reaches
+    once begun: under way to its place at its start, the user free before. Only reported, the
+    plan partial (decision of 07/12): never in a plan said complete."""
+    return [
+        f"planned location {s.ref} at {s.place.id} from {s.start:%d %H:%M} reached at "
+        f"{b.end.astimezone(s.start.tzinfo):%d %H:%M} ({b.anchor})"
+        for s in data.stays
+        if s.travel_to
+        and utc(s.start) > utc(data.now)
+        and engine._base(data, s.start - timedelta(minutes=1)) != s.place
+        for b in travel
+        if b.status is TravelStatus.ROUTED
+        and b.destination == s.place
+        and utc(b.start) < utc(s.start) < utc(b.end)
+    ]
+
+
 def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     """The status of the plan and what is wrong with it: its violations, a repeated anchor and,
-    said complete, what the validator finds of its journeys with no place unknown."""
+    said complete, what the validator finds of its journeys with no place unknown and a planned
+    location reached once begun (``late``)."""
     strict: list[str] = []
 
     def spy(
@@ -410,7 +431,7 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     if len(anchors) != len(set(anchors)):
         found.append(f"anchor repeated: {anchors}")
     if outcome.status is OutcomeStatus.COMPLETE:
-        found += strict
+        found += strict + late(drawn[0], outcome.travel)
     return outcome.status, found
 
 
