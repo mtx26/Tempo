@@ -832,7 +832,8 @@ def _unknown_bases(data: PlanningInput, out: Outings, last: datetime) -> None:
             _ask(
                 out,
                 f"Le {day:%d/%m} est un jour de changement de résidence sans cours : "
-                "à quelle heure changez-vous de résidence ?",
+                "à quelle heure changez-vous de résidence ? L'heure donnée vaudra pour tous les "
+                "changements.",
                 start,
             )
 

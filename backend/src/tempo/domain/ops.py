@@ -47,7 +47,7 @@ from tempo.db.models import (
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import base_place, notify, propose
+from tempo.db.store import base_locations, notify, place_directory, propose
 from tempo.domain.models import Range
 from tempo.timeutil import local_midnight, utc
 
@@ -498,9 +498,11 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
     outdoor = row.kind == "training" and row.scheduling == "flexible" and not row.indoor
     if outdoor and row.status == "active" and row.latest_end_at is not None:
         place = None if row.place_id is None else session.get(PlaceRow, row.place_id)
+        bases = [] if place is not None else base_locations(session, place_directory(session))
         day = row.earliest_start_at.astimezone(tz).date()
         while utc(local_midnight(day, tz)) < utc(row.latest_end_at):
-            if (where := place or base_place(session, day)) is not None:
+            base = next((b.place for b in bases if b.covers(day)), None)
+            if (where := place or base) is not None:
                 spot = where.coordinates
                 times = sun(Observer(spot.lat, spot.lon), date=day, tzinfo=tz)
                 light = Range(

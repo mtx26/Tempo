@@ -3829,3 +3829,37 @@ def test_0035_moves_the_alternation_and_refuses_a_lossy_downgrade(scratch_url: s
         assert len(snapshot(engine)["base_location"]) == 2
     finally:
         engine.dispose()
+
+
+def test_0035_an_alternation_naming_a_residence_twice_gives_no_row(scratch_url: str) -> None:
+    """An inherited alternation citing the same residence twice writes no base location, like
+    one naming a deleted place; the time of every change is kept."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0034")
+    engine = create_engine(scratch_url)
+    alternation = {
+        "residences": ["mum", "mum"],
+        "first_day": "2026-12-18",
+        "switch_at": "18:00",
+        "period_days": 7,
+    }
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO place (id, name, latitude, longitude) "
+                    "VALUES ('mum', 'mum', 50.1, 4)"
+                )
+            )
+            conn.execute(
+                text("INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"),
+                {"key": "residence_alternation", "value": json.dumps({"value": alternation})},
+            )
+        command.upgrade(config, "0035")
+        migrated = snapshot(engine)
+        assert migrated["base_location"] == []
+        assert {r["key"]: r["value"] for r in migrated["app_setting"]} == {
+            "residence_switch_at": {"value": "18:00"}
+        }
+    finally:
+        engine.dispose()

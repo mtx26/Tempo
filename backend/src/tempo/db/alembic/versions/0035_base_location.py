@@ -9,7 +9,8 @@ have several rows; the rows give exactly one place to every day, checked when th
 
 Upgrade: residence ``i`` of ``n`` becomes the row (``first_day + i·period_days``,
 ``period_days``, ``n·period_days``): the same residence every day and the same change days. An
-alternation naming a deleted place was not read by the application: no row. The time stated for
+alternation naming a deleted place, or the same residence twice, was not read by the
+application: no row. The time stated for
 every change (``switch_at``) becomes the setting ``residence_switch_at``. The times stated for
 one date (setting ``residence_switches``) are dropped: only the time of every change remains
 (answers 4 and 11); a change day without class nor that time is asked again.
@@ -83,7 +84,7 @@ def upgrade() -> None:
     alternation = _setting(conn, ALTERNATION) or {}
     residences = alternation.get("residences") or []
     known = set(conn.execute(sa.text("SELECT id FROM place")).scalars())
-    if residences and set(residences) <= known:
+    if residences and set(residences) <= known and len(set(residences)) == len(residences):
         first, period = (
             date.fromisoformat(alternation["first_day"]),
             int(alternation["period_days"]),

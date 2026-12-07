@@ -1202,7 +1202,7 @@ def test_a_change_day_without_time_is_asked_by_its_start() -> None:
     (question,) = [q for q in outcome.questions if "jour de changement" in q]
     assert question == (
         "Le 11/12 est un jour de changement de résidence sans cours : à quelle heure changez-vous "
-        "de résidence ?"
+        "de résidence ? L'heure donnée vaudra pour tous les changements."
     )
     assert outcome.question_due[question] == at(11, 0)
     alone = Alternation(rotation((HOME,), date(2026, 12, 4), 7), TZ)

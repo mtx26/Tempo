@@ -6329,8 +6329,9 @@ faisabilité et inventaire des règles avant implémentation (04/12).
 - Gardé : `AmbiguousLocationError`, tant que des lieux prévus qui se chevauchent peuvent
   exister en base.
 
-**Conséquences.** Migrations 0034 (`place_access`) et 0035 (`base_location`) ; les descentes
-refusent explicitement une perte (rythmes inégaux, heures par date abandonnées à la montée).
+**Conséquences.** Migrations 0034 (`place_access`) et 0035 (`base_location`) ; la descente de
+0035 refuse une perte (rythmes inégaux, plusieurs lignes d'un lieu, heure commune sans ligne) ;
+les heures par date, abandonnées à la montée, ne reviennent pas.
 `get_context.residences`, `planned_locations` et `list_places` gardent leur forme (contrat HA),
 les clés `residence_alternation` et `residence_change_times` de `get_context` / `get_rules`
 sont remplacées par `base_locations` et `residence_switch_at`. Une demande en attente qui
