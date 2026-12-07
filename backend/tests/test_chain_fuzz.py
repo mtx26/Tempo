@@ -462,6 +462,10 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     return outcome.status, found
 
 
+REPLAY_SECONDS = 30.0
+"""The solver's budget for a seed played again after it ran out of its own (enough for the
+CI runner, where the seeds without solution take 1 to 2 s)."""
+
 LONG_FUZZ = (355, 449, 737, 838, 10238, 40223, 40448, 40503, 40759, 40846, 41351, 42074)
 """The ``variants`` seeds the long fuzz (``benchmarks/chain_fuzz.py``) found wrong, each
 fixed at its source (ARCHITECTURE.md §12): 737 and 838 (07/12), 10238 (review of the point
@@ -488,11 +492,14 @@ def test_random_chains_are_never_invalid(draw: Any, seeds: Sequence[int]) -> Non
             again.append(seed)
         if wrong:
             found[seed] = wrong
-    # A seed without solution (inconclusive: the solver's budget of 1 to 3 s under the load of
-    # the other tests, the first seeds of a process included) is played again once the others
-    # are done, as ``benchmarks/chain_fuzz.py`` does; still without solution, it fails.
+    # A seed without solution is inconclusive: the solver's budget of 1 to 3 s ran out, under
+    # the load of the other tests, on a slower machine (2 cores and coverage on the CI runner:
+    # building the model and solving 20 or 205 of ``extended`` take 1.1 s of its 1 s) or in the
+    # first seeds of a process. It is played again once the others are done, with a budget
+    # enough for such a machine; still without solution, it fails.
     for seed in again:
-        status, wrong = problems(draw(seed))
+        data, routing = draw(seed)
+        status, wrong = problems((replace(data, solver_seconds=REPLAY_SECONDS), routing))
         if status is OutcomeStatus.NO_SOLUTION:
             wrong = [*wrong, "no solution"]
         if wrong:
