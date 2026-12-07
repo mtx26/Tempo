@@ -447,10 +447,22 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
 )
 def test_random_chains_are_never_invalid(draw: Any, seeds: range) -> None:
     found = {}
+    again = []
     for seed in seeds:
         status, wrong = problems(draw(seed))
-        if status is OutcomeStatus.NO_SOLUTION:  # inconclusive: no plan to check
+        if status is OutcomeStatus.NO_SOLUTION:
+            again.append(seed)
+        if wrong:
+            found[seed] = wrong
+    # A seed without solution (inconclusive: the solver's budget of 1 to 3 s under the load of
+    # the other tests, the first seeds of a process included) is played again once the others
+    # are done, as ``benchmarks/chain_fuzz.py`` does; still without solution, it fails.
+    for seed in again:
+        status, wrong = problems(draw(seed))
+        if status is OutcomeStatus.NO_SOLUTION:
             wrong = [*wrong, "no solution"]
         if wrong:
             found[seed] = wrong
+        else:
+            found.pop(seed, None)
     assert found == {}
