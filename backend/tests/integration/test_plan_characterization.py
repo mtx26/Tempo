@@ -168,7 +168,9 @@ def test_published_plan_is_readable_end_to_end(session: Session) -> None:
     assert {"class", "training", "race", "study", "travel"} <= {i["type"] for i in items}
     assert_coherent(items)
     study = [i for i in items if i["type"] == "study"]
-    assert sum((local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study) == 300
+    lengths = [(local(i["end"]) - local(i["start"])).total_seconds() // 60 for i in study]
+    assert sum(lengths) == 300
+    assert all(60 <= n <= 120 for n in lengths), lengths  # the default sessions (07/12)
     deadline = at(11, 23, 59)
     assert all(local(i["end"]) <= deadline for i in study)  # nothing after the target date
     summary = ok(session, "get_summary")

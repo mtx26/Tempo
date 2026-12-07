@@ -238,6 +238,45 @@ def test_a_trip_with_nothing_to_do_there_is_a_planned_location(session: Session)
     ]
 
 
+def test_a_planned_location_cut_keeps_the_journeys_described(session: Session) -> None:
+    """Review of 07/12 (m5): a new period cuts a planned location described « on m'y conduit,
+    je rentre avec ma mère » (no journey there nor back): the part before keeps no journey there
+    and has one back, the part after has one there and keeps none back; the ends the cut makes
+    were never described."""
+    week(session)
+    ok(
+        session,
+        "set_planned_location",
+        place_id="friend",
+        start=at(7, 14).isoformat(),
+        end=at(7, 20).isoformat(),
+        travel_to=False,
+        travel_back=False,
+    )
+    stated = ok(
+        session,
+        "set_planned_location",
+        place_id="home",
+        start=at(7, 16).isoformat(),
+        end=at(7, 17).isoformat(),
+    )
+    assert stated["planned_locations"] == [
+        {
+            "place_id": "friend",
+            "start": at(7, 14).isoformat(),
+            "end": at(7, 16).isoformat(),
+            "travel_to": False,
+        },
+        {"place_id": "home", "start": at(7, 16).isoformat(), "end": at(7, 17).isoformat()},
+        {
+            "place_id": "friend",
+            "start": at(7, 17).isoformat(),
+            "end": at(7, 20).isoformat(),
+            "travel_back": False,
+        },
+    ]
+
+
 @BOTH
 def test_neither_there_nor_back_is_on_site_then_at_the_base(
     session: Session, scheduling: str

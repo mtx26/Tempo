@@ -2557,20 +2557,28 @@ def _cut_period[Row: (PlannedLocationRow, PlaceAccessRow)](
     """Dated temporary instructions (``where``) with ``[start, end)`` cut out: the parts of an
     overlapping one outside that period are kept (past ones are dropped). Shared by planned
     locations and temporary access points (a permanent access point, without dates, is never
-    selected)."""
+    selected). A planned location cut keeps the journeys the user described: the part before
+    keeps its way there and has a way back, the part after has a way there and keeps its way
+    back (the ends the cut makes were never described)."""
     ctx.session.execute(delete(model).where(*where, model.end_at <= ctx.now))
     overlapping = select(model).where(*where, model.start_at < end, model.end_at > start)
     for row in ctx.session.scalars(overlapping):
         row_start, row_end = row.start_at, row.end_at
         assert row_start is not None and row_end is not None  # noqa: S101 - compared above
         before, after = utc(row_start) < utc(start), utc(end) < utc(row_end)
+        planned = isinstance(row, PlannedLocationRow)
         if before and after:  # the part after the period becomes a row of its own
             kept = {c.key: getattr(row, c.key) for c in inspect(model).column_attrs}
-            ctx.session.add(model(**{**kept, "id": uuid.uuid4(), "start_at": end}))
+            ways = {"travel_to": True} if planned else {}
+            ctx.session.add(model(**{**kept, "id": uuid.uuid4(), "start_at": end, **ways}))
         if before:
             row.end_at = start
+            if isinstance(row, PlannedLocationRow):
+                row.travel_back = True
         elif after:
             row.start_at = end
+            if isinstance(row, PlannedLocationRow):
+                row.travel_to = True
         else:
             ctx.session.delete(row)
 

@@ -321,6 +321,32 @@ def test_after_a_planned_location_the_same_rule_applies() -> None:
         assert outcome.status is OutcomeStatus.COMPLETE
 
 
+def test_a_change_with_no_journey_is_made_later_like_the_others() -> None:
+    """At the friend's from 9:00 to 12:00, left by the user's own means (no way back), then at
+    the club from 12:10: the journey there (30 minutes) leaves at 11:40, before the end of the
+    friend's that takes the user home with no journey (``_taken``), so that change is made with
+    the next one (``_made_later``): from the friend's straight to the club, both at once, the
+    user there as taken (no journey, the plan complete). From 12:40, it leaves home once the
+    user is taken there."""
+    for start, between in (
+        (at(8, 12, 10), []),
+        (at(8, 12, 40), [("home", "club")]),
+    ):
+        outcome = plan(
+            data(
+                stays=[
+                    DeclaredStay(FRIEND, at(8, 9), at(8, 12), ref="f", travel_back=False),
+                    DeclaredStay(CLUB, start, at(8, 18), ref="c"),
+                ],
+                horizon_end=at(8, 23),
+            ),
+            FakeRouting(),
+        )
+        check(outcome)
+        assert outcome.status is OutcomeStatus.COMPLETE, outcome.issues
+        assert trips(outcome, 8) == [("home", "friend"), *between, ("club", "home")]
+
+
 def test_a_planned_location_left_by_other_means_has_no_journey_back() -> None:
     """« Je rentre avec ma mère » (``travel_back`` false, decision of 07/12): no journey back
     from the planned location (``stay-out:``); the user is at the base from its end, where
