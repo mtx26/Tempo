@@ -1,3 +1,5 @@
+# Home Assistant integration (custom_components/tempo at the root, where HACS looks for it;
+# its development project in homeassistant/). The contract with the backend runs in ci.yml.
 name: Validate
 
 on:
@@ -33,12 +35,15 @@ jobs:
   tests:
     name: Lint, types and tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: homeassistant
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv python install 3.13
       - run: uv sync --frozen
-      - run: uv run --frozen ruff check .
-      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen ruff check . ../custom_components
+      - run: uv run --frozen ruff format --check . ../custom_components
       - run: uv run --frozen mypy
       - run: uv run --frozen pytest -q

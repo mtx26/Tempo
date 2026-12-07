@@ -1,6 +1,6 @@
 [project]
 name = "tempo-homeassistant"
-version = "0.10.0"
+version = "0.11.0"
 description = "Development environment for the Tempo Home Assistant integration (not a package)"
 requires-python = ">=3.13.2,<3.14"
 
@@ -17,12 +17,14 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# custom_components/ is at the root of the repository (where HACS looks for it).
+pythonpath = [".."]
 asyncio_mode = "auto"
 
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["custom_components/tempo"]
+files = ["../custom_components/tempo"]
 
 [tool.ruff]
 line-length = 100
@@ -30,6 +32,9 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ASYNC"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["custom_components"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]

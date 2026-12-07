@@ -133,13 +133,14 @@ def graph(data: dict[str, Any]) -> None:
 
 
 def in_test_tree(path: Path) -> bool:
-    """Under the ``tests`` tree of the backend or of the Home Assistant integration, in the main
-    checkout or in an agent worktree."""
+    """Under the ``tests`` tree of the backend or of the Home Assistant integration
+    (``homeassistant/tests``, next to ``custom_components/`` at the root), in the main checkout
+    or in an agent worktree."""
     return any(
         tests.name == "tests"
         and (
             ((tests.parent / "pyproject.toml").exists() and (tests.parent / "src/tempo").is_dir())
-            or (tests.parent / "custom_components/tempo").is_dir()
+            or (tests.parent.parent / "custom_components/tempo").is_dir()
         )
         for tests in path.parents
     )
@@ -150,7 +151,7 @@ def tests_only(data: dict[str, Any]) -> None:
     if raw and in_test_tree(Path(raw).resolve()):
         return
     reason = (
-        "L'agent tester écrit uniquement sous backend/tests ou tempo-homeassistant/tests, "
+        "L'agent tester écrit uniquement sous backend/tests ou homeassistant/tests, "
         f"pas dans {raw!r}. Décris le changement applicatif nécessaire dans ton rapport."
     )
     emit(

@@ -20,7 +20,7 @@ from custom_components.tempo.sensor import SENSORS
 
 from .conftest import BASE, TOKEN, mock_backend, setup_entry
 
-REPO = Path(__file__).parents[1]
+REPO = Path(__file__).parents[2]
 COMPONENT = REPO / "custom_components" / DOMAIN
 TESTED_HA = ("2026.2.3", "2026.10.4")
 
@@ -56,8 +56,10 @@ def test_manifest() -> None:
         assert manifest[key], key
     assert manifest["domain"] == DOMAIN
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
-    project = re.search(r'^version = "([^"]+)"', (REPO / "pyproject.toml").read_text(), re.M)
-    assert project is not None and manifest["version"] == project.group(1)  # one version
+    for project_file in ("homeassistant/pyproject.toml", "backend/pyproject.toml"):
+        text = (REPO / project_file).read_text()
+        project = re.search(r'^version = "([^"]+)"', text, re.M)
+        assert project is not None and manifest["version"] == project.group(1)  # one version
     assert manifest["config_flow"] is True
     assert "conversation" in manifest["dependencies"]
     assert manifest["documentation"].startswith("https://")

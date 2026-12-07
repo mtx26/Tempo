@@ -1,6 +1,6 @@
 ---
 name: integrations
-description: Home Assistant and sync specialist (HACS integration in ../tempo-homeassistant, internal API contract, ICS sync, connected services such as coachbox). Use when a scope touches tempo.api, tempo.sync or the HA contract, and to counter-review proposals affecting them. Read-only.
+description: Home Assistant and sync specialist (HACS integration in custom_components/tempo with its tests in homeassistant/, internal API contract, ICS sync, connected services such as coachbox). Use when a scope touches tempo.api, tempo.sync or the HA contract, and to counter-review proposals affecting them. Read-only.
 tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 model: sonnet
 skills:

@@ -1,13 +1,12 @@
-"""Contract test: the REAL Home Assistant integration client (``../tempo-homeassistant``
-``custom_components/tempo/api.py``) against the REAL backend (uvicorn + PostgreSQL).
+"""Contract test: the REAL Home Assistant integration client (``custom_components/tempo/api.py``
+at the root of the repository) against the REAL backend (uvicorn + PostgreSQL).
 
-Requires TEMPO_TEST_DATABASE_URL and TEMPO_TEST_HA_REPO (path of the integration repository);
-SKIPPED otherwise. Catches any drift between the two repositories (paths, payloads, statuses).
+Requires TEMPO_TEST_DATABASE_URL. Catches any drift between the client and the backend (paths,
+payloads, statuses).
 """
 
 import asyncio
 import importlib.util
-import os
 import socket
 import sys
 import threading
@@ -33,11 +32,8 @@ from tests.integration.conftest import reset
 from tests.integration.test_llm_settings import FakeModels
 from tests.test_engine import Timetable
 
-HA_REPO = os.environ.get("TEMPO_TEST_HA_REPO")
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(not HA_REPO, reason="TEMPO_TEST_HA_REPO not set: contract not tested"),
-]
+COMPONENT = Path(__file__).resolve().parents[3] / "custom_components" / "tempo"
+pytestmark = pytest.mark.integration
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 
 # The keys the integration reads in the answers of the backend (``.get`` on a missing key gives
@@ -96,13 +92,11 @@ def has_keys(found: dict[str, Any], keys: set[str]) -> None:
 
 
 def load_client_module() -> Any:
-    assert HA_REPO is not None
-    folder = Path(HA_REPO) / "custom_components" / "tempo"
     package = types.ModuleType("tempo_ha")
-    package.__path__ = [str(folder)]
+    package.__path__ = [str(COMPONENT)]
     sys.modules["tempo_ha"] = package
     for name in ("const", "api"):
-        spec = importlib.util.spec_from_file_location(f"tempo_ha.{name}", folder / f"{name}.py")
+        spec = importlib.util.spec_from_file_location(f"tempo_ha.{name}", COMPONENT / f"{name}.py")
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         sys.modules[f"tempo_ha.{name}"] = module

@@ -6,10 +6,12 @@ timetable, study workload, tasks, sports training and competitions, personal eve
 public transport into a single plan. It recomputes the plan automatically when something
 changes and tells you when to leave.
 
-This repository contains the backend: the HTTP API, the autonomous worker, the database schema,
-the planner, the routing setup and the deployment files. The Home Assistant integration
-(conversation agent, calendar, sensors, notifications, phone location) is maintained in a
-separate repository: **[mtx26/tempo-homeassistant](https://github.com/mtx26/tempo-homeassistant)**.
+This repository contains the backend (the HTTP API, the autonomous worker, the database schema,
+the planner, the routing setup and the deployment files) and, since 0.11.0, the Home Assistant
+integration (conversation agent, calendar, sensors, notifications, phone location):
+`custom_components/tempo` at the root, where HACS looks for it, and its development project in
+[`homeassistant/`](homeassistant) ([its README](homeassistant/README.md)). Up to 0.10.0 the
+integration lived in [mtx26/tempo-homeassistant](https://github.com/mtx26/tempo-homeassistant).
 
 > [!NOTE]
 > The reference specification, [ARCHITECTURE.md](ARCHITECTURE.md), and the development rules,
@@ -98,7 +100,7 @@ flowchart LR
 | **Worker** (`python -m tempo.worker`) | Runs without the LLM: iCal synchronisation (every 30 min, and at its next round for a new URL), recurring series, travel profiles, replanning, reminders, departure check (every 2 min) and data retention. Job state is stored in the `job_run` table. |
 | **GTFS-RT relay** (`python -m tempo.transport.rt_relay`) | Polls the Belgian Mobility real-time feeds within the portal quota and serves them to MOTIS on the internal network (port 8090, never published). |
 | **Routing data updater** (`python -m tempo.transport.gtfs_update`) | Downloads GTFS timetables from the Belgian Mobility portal and OpenStreetMap extracts, validates them and replaces them atomically. The MOTIS supervisor then rebuilds the graph while the previous one keeps serving. |
-| **Home Assistant integration** ([separate repository](https://github.com/mtx26/tempo-homeassistant)) | Conversation agent, read-only calendar and task list, sensors, notifications, and the phone position from the configured `device_tracker`. |
+| **Home Assistant integration** ([`custom_components/tempo`](custom_components/tempo), [README](homeassistant/README.md)) | Conversation agent, read-only calendar and task list, sensors, notifications, and the phone position from the configured `device_tracker`. |
 | **coachbox** (separate service) | Reads the coach's e-mails and writes the training sessions through the API, like any connected service. Tempo itself reads no mailbox. |
 
 ### How the components interact
@@ -305,7 +307,8 @@ Tempo's Swarm stack runs it (see [Swarm deployment](#swarm-deployment-portainer)
 | [`deploy/`](deploy) | `stack.yml` (Swarm), `compose.dev.yml` (local stack), secret helper scripts, backup restore drill. |
 | [`.github/workflows/`](.github/workflows) | CI: format, lint, type checks, tests, dependency audit and image publication. |
 | [`.claude/`](.claude), [`.agents/`](.agents) | Development agents, skills and hooks (see [Static analysis and development agents](#static-analysis-and-development-agents)). |
-| [mtx26/tempo-homeassistant](https://github.com/mtx26/tempo-homeassistant) | Home Assistant integration `custom_components/tempo` (separate repository). |
+| [`custom_components/tempo/`](custom_components/tempo), [`hacs.json`](hacs.json) | Home Assistant integration, at the root as HACS requires. |
+| [`homeassistant/`](homeassistant) | Development project of the integration: tests, `pyproject.toml`, `uv.lock`, brand script, [README](homeassistant/README.md). |
 
 ## Local development
 
@@ -340,7 +343,6 @@ never silently passed:
 
 - `TEMPO_TEST_MOTIS_URL`: MOTIS Brussels.
 - `TEMPO_TEST_MOTIS_BE_URL`: national MOTIS.
-- `TEMPO_TEST_HA_REPO=../../tempo-homeassistant`: contract with the real Home Assistant client.
 - `TEMPO_TEST_BMC_KEY`: real Belgian Mobility gateway (3 requests).
 - `TEMPO_TEST_POSTGRES_CONTAINER`: PostgreSQL restart test. It uses a disposable Docker
   container named `tempo-audit-…`, published on a fixed local port, and restarts it.
@@ -349,11 +351,13 @@ If `dev_postgres.py` times out after an abrupt stop, PostgreSQL often starts any
 displayed port (see `.pgdata/log`).
 
 CI (`.github/workflows/ci.yml`) runs the same checks on pushes to `main`, on `v*` tags and on
-pull requests: Ruff format and lint, mypy, pytest on PostgreSQL 16 with at least 90 % coverage,
-and `pip-audit`.
+pull requests: Ruff format and lint, mypy, pytest on PostgreSQL 16 with at least 90 % coverage
+(the contract with the real Home Assistant client of `custom_components/tempo` included), and
+`pip-audit`.
 
-The Home Assistant integration is tested on Linux or WSL only: see the
-[tempo-homeassistant README](https://github.com/mtx26/tempo-homeassistant#development).
+The Home Assistant integration is tested on Linux or WSL only, from `homeassistant/`
+(`.github/workflows/validate.yml`: hassfest, HACS, Ruff, mypy strict, pytest): see
+[its README](homeassistant/README.md#development).
 
 ### Static analysis and development agents
 
@@ -478,7 +482,7 @@ export PATH="$LOCALAPPDATA/Programs/DockerDesktop/resources/bin:$PATH"
 docker build -t tempo-backend:dev backend
 docker compose -f deploy/compose.dev.yml up -d postgres migrate api
 CFG=/tmp/tempo-ha && mkdir -p $CFG/custom_components/tempo
-cp -r ../tempo-homeassistant/custom_components/tempo/. $CFG/custom_components/tempo/
+cp -r custom_components/tempo/. $CFG/custom_components/tempo/
 printf 'default_config:\n' > $CFG/configuration.yaml
 MSYS_NO_PATHCONV=1 docker run -d --name tempo-ha-e2e --network tempo-dev_front \
   -p 127.0.0.1:18123:8123 -v "$(cygpath -w $CFG):/config" ghcr.io/home-assistant/home-assistant:2026.11.2
@@ -575,7 +579,7 @@ to mount.
    until then). Check that `tempo_api` is healthy and that the `/health` endpoint of
    `tempo_rt-relay` shows no `last_error`.
 7. **Home Assistant**: in HACS, add the custom repository
-   `https://github.com/mtx26/tempo-homeassistant` (category *Integration*), download "Tempo",
+   `https://github.com/mtx26/Tempo` (category *Integration*), download "Tempo",
    restart, then add the Tempo integration: URL `http://<server IP>:18000`, token =
    `deploy/secrets/swarm/tempo_api_token`, "Verify SSL certificate" unchecked (internal network),
    then the phone's `device_tracker`. Then, in the integration options (*Configure*), paste the

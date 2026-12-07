@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-OUT = Path(__file__).resolve().parents[1] / "custom_components" / "tempo" / "brand"
+OUT = Path(__file__).resolve().parents[2] / "custom_components" / "tempo" / "brand"
 SCALE = 4  # supersampling factor for smooth edges
 
 TEAL = (14, 116, 144, 255)

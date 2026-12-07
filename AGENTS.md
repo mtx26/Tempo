@@ -142,8 +142,8 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 
 - Réutilise la couverture et les fixtures existantes. Vérifie le comportement via les points d'entrée habituels. Si un comportement ou une régression reste sans couverture, écris le test avant l'implémentation quand c'est praticable.
 - Pour un changement de schéma, prépare une migration Alembic et vérifie la montée et la descente.
-- Pour un changement de code backend, exécute depuis `backend/` `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy src tests` et `uv run pytest` avec `TEMPO_TEST_DATABASE_URL` sur un PostgreSQL réel. Renseigne aussi `TEMPO_TEST_MOTIS_URL` si le routage est touché et `TEMPO_TEST_HA_REPO` si le contrat Home Assistant est touché.
-- Pour une modification de l'intégration dans `../tempo-homeassistant`, exécute pytest, mypy strict et Ruff sous Linux ou WSL.
+- Pour un changement de code backend, exécute depuis `backend/` `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy src tests` et `uv run pytest` avec `TEMPO_TEST_DATABASE_URL` sur un PostgreSQL réel. Renseigne aussi `TEMPO_TEST_MOTIS_URL` si le routage est touché ; le contrat Home Assistant (`tests/integration/test_ha_contract.py`) s'exécute avec la base de test.
+- Pour une modification de l'intégration (`custom_components/tempo`), exécute depuis `homeassistant/` `uv run ruff format --check . ../custom_components`, `uv run ruff check . ../custom_components`, `uv run mypy` (strict) et `uv run pytest` sous Linux ou WSL.
 - Pour une modification d'instructions ou de documentation, vérifie le contenu, les chemins, les liens et les formats ou mécanismes de chargement concernés. Lors d'une revue, lance les vérifications qui éclairent les constats.
 - Pour une refactorisation, vérifie que les comportements attendus, les contrats et les garanties restent équivalents, y compris les cas d'échec.
 - Le skill `validate` exécute ces contrôles selon la portée et en rapporte le statut. Sous Claude Code, les hooks de `.claude/settings.json` signalent Ruff après chaque édition Python du backend et rejouent Ruff et mypy en fin de tour ; ils ne remplacent pas pytest.

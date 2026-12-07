@@ -211,7 +211,7 @@ supplémentaire.
 | `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, lieux de base avec changement après le dernier cours et contrôle du pavage, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
 | `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
-| `../tempo-homeassistant` | Intégration HACS `custom_components/tempo` (dépôt séparé). |
+| `custom_components/tempo` (racine du dépôt) | Intégration HACS, à la racine comme HACS l'exige ; son projet de développement (tests, `pyproject.toml`, `uv.lock`) est dans `homeassistant/`. Jusqu'à 0.10.0 : dépôt séparé `tempo-homeassistant`. |
 
 ## 4. Conversation et contrat d'opérations
 
@@ -6742,12 +6742,23 @@ Revue de `eaef313`.
   dans le solveur. Le solveur traduit en contraintes la décision de `engine._back_to` ;
   `_stay` en reste séparé par choix documenté (entrée de la contre-revue ci-dessus, « Non
   réduits »). Duplication assumée, gardée par le fuzz de chaîne (`tests/test_chain_fuzz.py`).
+- 0.11.0 (07/12, non publiée) : intégration Home Assistant fusionnée dans ce dépôt avec son
+  historique Git (`custom_components/tempo` et `hacs.json` à la racine, projet de tests dans
+  `homeassistant/`, workflow `validate.yml` adapté) ; le contrat avec le vrai client
+  (`tests/integration/test_ha_contract.py`) s'exécute désormais avec la base de test, donc en
+  CI, sans variable ; une seule version backend et intégration. **Non vérifié** : installation
+  par HACS depuis `mtx26/Tempo` (racine chargée de fichiers non HA, `render_readme` qui affiche
+  le README du dépôt) et passage d'une installation venue de `tempo-homeassistant` en gardant
+  l'entrée de configuration ; à essayer sur un Home Assistant de test avant la production.
 
 ## 13. Décisions techniques conservées
 
-- Deux dépôts publics sous licence MIT : ce dépôt (backend, worker, base, routage,
-  déploiement) et `tempo-homeassistant` (HACS exige `custom_components/<domaine>/` à la racine
-  d'un dépôt public). coachbox, service séparé qui écrit par l'API, a son propre dépôt public
+- Un dépôt public sous licence MIT depuis 0.11.0 : backend, worker, base, routage,
+  déploiement et intégration Home Assistant (`custom_components/tempo` et `hacs.json` à la
+  racine, où HACS les cherche, projet de développement dans `homeassistant/`). L'intégration
+  vient du dépôt `tempo-homeassistant`, fusionné avec son historique Git ; ce dépôt n'est
+  archivé ou supprimé qu'après la bascule HACS de la production, sur accord explicite. Une
+  seule version pour le backend et l'intégration (`tests/test_metadata.py`). coachbox, service séparé qui écrit par l'API, a son propre dépôt public
   sous licence MIT, `mtx26/coachbox`. Les fichiers du skill Graphify restent sous leur licence d'origine
   (Apache-2.0, voir `.claude/skills/graphify/NOTICE`).
 - Python 3.13 + `uv` (verrou `backend/uv.lock`), Ruff, mypy `--strict`, pytest ; `tzdata`

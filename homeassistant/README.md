@@ -1,7 +1,11 @@
 # Tempo for Home Assistant
 
 Home Assistant custom integration for **[Tempo](https://github.com/mtx26/Tempo)**, a self-hosted
-personal planner that you manage only through conversation, by text or voice.
+personal planner that you manage only through conversation, by text or voice. Since 0.11.0 it
+lives in the Tempo repository: the integration in
+[`custom_components/tempo`](../custom_components/tempo) at the root (where HACS looks for it), its
+development project here, in `homeassistant/`. Up to 0.10.0 it was in the
+`mtx26/tempo-homeassistant` repository.
 
 The Tempo backend combines a university timetable, study workload, tasks, sports training and
 competitions, personal events, places and public transport into a single plan. This integration
@@ -33,9 +37,9 @@ The backend, its architecture, its configuration and its deployment are document
 
 | Area | Status |
 |---|---|
-| Integration (version 0.10.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
+| Integration (version 0.11.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
 | Contract with the backend | **Tested** from the backend repository: a contract test runs this integration's real API client against the real backend. |
-| Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
+| Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py`). |
 | Installation through HACS | **Not verified yet** in a real HACS instance. |
 | Production | **Not deployed.** The Tempo backend is not running on a server yet. |
 
@@ -104,10 +108,11 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 | Home Assistant | Python | Result |
 |---|---|---|
 | 2026.2.3 | 3.13 | Full test suite passes, with mypy strict and Ruff. |
-| 2026.11.2 (local container) | — | Real acceptance run against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
+| 2026.11.2 (local container) | — | Real acceptance run against the backend development stack (`backend/scripts/ha_e2e.py`). |
 
-**Upgrade order.** Integration 0.10.0 is released together with Tempo backend **0.10.0**.
-Update the backend first, then the integration right after. The university timetable iCal URL
+**Upgrade order.** Since 0.11.0 the integration and the backend share one version and one
+release. Update the backend first, then the integration right after. From 0.9.x: integration
+0.10.0 came with Tempo backend **0.10.0**; with it, the university timetable iCal URL
 moves from the backend's Docker secret to this integration's options (`/v1/ics`): enter it
 again in the options once both are updated, the field appears only when the backend serves
 `/v1/ics`.
@@ -120,15 +125,21 @@ budget plus one replanning.
 ### HACS (custom repository)
 
 1. In HACS, open the menu (⋮) and choose **Custom repositories**.
-2. Add `https://github.com/mtx26/tempo-homeassistant` with the category **Integration**.
+2. Add `https://github.com/mtx26/Tempo` with the category **Integration**.
 3. Download **Tempo**, then restart Home Assistant.
+
+An installation made from `mtx26/tempo-homeassistant` (0.10.0 or earlier) moves to the new
+repository: remove that custom repository and the downloaded Tempo from HACS, add
+`https://github.com/mtx26/Tempo`, download **Tempo**, then restart. The domain stays `tempo`;
+that the existing configuration entry is kept has not been verified in a real HACS instance yet
+(to check on a test Home Assistant before the production one).
 
 The repository follows the HACS layout and passes the HACS checks in GitHub Actions. Installation
 in a real HACS instance has not been verified yet.
 
 ### Manual
 
-Copy [`custom_components/tempo`](custom_components/tempo) into the `custom_components/` folder of
+Copy [`custom_components/tempo`](../custom_components/tempo) into the `custom_components/` folder of
 your Home Assistant configuration directory, then restart Home Assistant.
 
 ## Configuration
@@ -200,10 +211,11 @@ development environment pins Home Assistant through `pytest-homeassistant-custom
 (currently Home Assistant 2026.2.3).
 
 ```bash
+cd homeassistant
 uv sync
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy              # strict, on custom_components/tempo
+uv run ruff check . ../custom_components
+uv run ruff format --check . ../custom_components
+uv run mypy              # strict, on ../custom_components/tempo
 uv run pytest            # Linux or WSL only: Home Assistant does not import on Windows
 ```
 
@@ -214,14 +226,14 @@ uv run pytest            # Linux or WSL only: Home Assistant does not import on 
   be checked locally: manifest, translation parity, absence of business services and buttons,
   and brand image sizes.
 - [`scripts/make_brand.py`](scripts/make_brand.py) generates the brand icons in
-  [`custom_components/tempo/brand/`](custom_components/tempo/brand).
-- The [Validate](.github/workflows/validate.yml) workflow runs hassfest, the HACS action, Ruff,
+  [`custom_components/tempo/brand/`](../custom_components/tempo/brand).
+- The [Validate](../.github/workflows/validate.yml) workflow runs hassfest, the HACS action, Ruff,
   mypy and pytest on pushes to `main`, on pull requests, weekly and on demand.
-- The backend repository runs a contract test against this integration's real client
-  (`TEMPO_TEST_HA_REPO`) and provides the real Home Assistant acceptance script
-  `backend/scripts/ha_e2e.py`. See the
-  [backend README](https://github.com/mtx26/Tempo#local-development).
+- The backend runs a contract test against this integration's real client
+  (`backend/tests/integration/test_ha_contract.py`, in its CI) and provides the real Home
+  Assistant acceptance script `backend/scripts/ha_e2e.py`. See the
+  [repository README](../README.md#local-development).
 
 ## License
 
-Released under the [MIT License](LICENSE). Copyright (c) 2026 Matis Gillet.
+Released under the [MIT License](../LICENSE). Copyright (c) 2026 Matis Gillet.

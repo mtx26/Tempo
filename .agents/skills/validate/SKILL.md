@@ -17,7 +17,7 @@ Ne modifie aucun fichier pendant la validation.
 1. **Portée.** Dans le dépôt ou le worktree indiqué, lis `git status --short` et
    `git diff --stat`. Classe les zones touchées : backend, schéma (`db/models.py`,
    `db/alembic`), routage (`transport`), contrat Home Assistant (`api`, catalogue),
-   intégration `../tempo-homeassistant`, documentation seule.
+   intégration Home Assistant (`custom_components/tempo`, `homeassistant/`), documentation seule.
 2. **Base de test.** Si `TEMPO_TEST_DATABASE_URL` est absent, démarre la base jetable du
    README en arrière-plan depuis `backend/`
    (`uv run --no-project --python 3.12 --with pgserver python scripts/dev_postgres.py .pgdata`)
@@ -29,11 +29,11 @@ Ne modifie aucun fichier pendant la validation.
    - `uv run mypy src tests`
    - `uv run pytest -q --cov=tempo --cov-fail-under=90` (seuil de la CI)
    - `uv run --group analysis lint-imports`
-4. **Selon la portée** : `TEMPO_TEST_MOTIS_URL` pour le routage, `TEMPO_TEST_HA_REPO` pour le
-   contrat Home Assistant, pour un schéma `uv run python -m tempo.db upgrade`, puis
+4. **Selon la portée** : `TEMPO_TEST_MOTIS_URL` pour le routage (le contrat Home Assistant
+   s'exécute avec les tests backend), pour un schéma `uv run python -m tempo.db upgrade`, puis
    `downgrade <révision précédente>` et de nouveau `upgrade` sur la base de test (jamais une
-   autre base), et pour l'intégration Home Assistant pytest, mypy strict et Ruff
-   sous Linux ou WSL pour l'intégration Home Assistant. Une variable absente rend le contrôle
+   autre base), et pour l'intégration Home Assistant, depuis `homeassistant/`, Ruff
+   (`. ../custom_components`), mypy strict et pytest sous Linux ou WSL. Une variable absente rend le contrôle
    « indisponible », jamais « réussi ».
 5. **Refactorisation.** Si une référence de mesure est donnée, lance le skill `metrics` avec
    `--compare <référence>`. Vérifie que les tests de caractérisation existaient avant la

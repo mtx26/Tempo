@@ -36,6 +36,6 @@ qu'on le touche et les résultats tels qu'observés.
 
 - N'affaiblis, ne saute et ne supprime aucun test pour obtenir un succès : un échec est un
   résultat.
-- Écris uniquement dans `backend/tests` ou `../tempo-homeassistant/tests` (le hook refuse le
+- Écris uniquement dans `backend/tests` ou `homeassistant/tests` (le hook refuse le
   reste). Décris dans ton rapport le changement applicatif nécessaire.
 - Rapporte les commandes, les résultats chiffrés et les tests ignorés avec leur raison.
