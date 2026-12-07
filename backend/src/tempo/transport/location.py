@@ -80,6 +80,12 @@ class DeclaredStay:
     end: datetime
     ref: str = ""
     """Identifier of the planned location (the identity of the journeys it brings)."""
+    travel_to: bool = True
+    """« Aller »: a journey takes the user there; False: they are taken there (« on m'y
+    conduit »), at the place from its start wherever they were, with no journey."""
+    travel_back: bool = True
+    """« Retour »: a journey takes the user from there at its end; False: they leave by other
+    means (« je rentre avec ma mère ») and are at their base from its end, with no journey."""
 
     def __post_init__(self) -> None:
         if utc(self.end, "end") <= utc(self.start, "start"):

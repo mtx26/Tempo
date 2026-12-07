@@ -127,7 +127,11 @@ cherche l'adresse (find_address) et fais confirmer le résultat, enregistre le l
 (« NiDeVinci.Vaughan »), donne en alias son code de bâtiment, la partie avant le point \
 (« NiDeVinci ») : la synchronisation place les cours par leur bâtiment. Pour enregistrer une \
 présence, \
-utilise set_planned_location pour sa période. Une présence déduite ne confirme pas un \
+utilise set_planned_location avec le début et la fin que la personne donne (jamais une \
+journée entière par défaut ; fin inconnue : demande-la) ; dormir ailleurs est un lieu prévu \
+qui couvre la nuit. « On m'y conduit » : travel_to=false ; « je rentre avec ma mère » : \
+travel_back=false. Un trajet sans rien à faire sur place (« l'aller en bus, le retour en \
+voiture ») est un lieu prévu, jamais une activité. Une présence déduite ne confirme pas un \
 hébergement.
 - Résidences (lieux de base) : chacune à tour égal, set_residence_alternation ; un rythme \
 inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactement un lieu de \

@@ -183,16 +183,22 @@ class Leg:
 
 
 def validate_journeys(
-    legs: Sequence[Leg], stops: Sequence[Stop], unknown: Sequence[datetime] = ()
+    legs: Sequence[Leg],
+    stops: Sequence[Stop],
+    unknown: Sequence[datetime] = (),
+    moved: Sequence[tuple[datetime, str | None, str]] = (),
 ) -> list[str]:
     """The journeys of the final plan are physically possible: no two at once, each leaves
     from where the user is (previous stop or arrival) and leads to the next stop, and a
     journey overlaps a stop only within its tolerance (never its attended part, between the
     tolerance after its start and before its end). From each instant of ``unknown`` (an
     uncertain period, a base unknown, an impossible journey, whatever its length), and during
-    two commitments at once, the user's place is unknown. A stop the user goes to by their own
-    means follows whatever was before; once one they go back from by their own means ends, they
-    are at their base, unless another stop at that place goes on."""
+    two commitments at once, the user's place is unknown. From each instant of ``moved`` ``(at,
+    left, place)``, a change of base with no journey, they are at ``place``: taken there from
+    wherever they are (``left`` None), or taken back from planned location ``left`` as it ends,
+    if they are there and no stop there goes on. A stop the user goes to by their own means
+    follows whatever was before; once one they go back from by their own means ends, they are
+    at their base, unless another stop at that place goes on."""
     found: list[str] = []
     # Two commitments at once (different places) are a source conflict, reported for
     # arbitration: where the user is then, and until both are over, is unknown, never a journey
@@ -239,6 +245,14 @@ def validate_journeys(
         if not s.travel_back and id(s) not in conflicted
     ]
     unknown = [*unknown, *(s.interval.end for s in stops if id(s) in conflicted)]
+    steps += [
+        _Step(at, left or "", "", True, place, first=True, only=left is not None)
+        for at, left, place in moved
+        if not any(
+            s.place == left and utc(s.interval.start) <= utc(at) < utc(s.interval.end)
+            for s in stops
+        )
+    ]
     steps += [_Step(at, "", "", True, None, first=True) for at in unknown]
     steps += [
         _Step(
@@ -265,7 +279,8 @@ def validate_journeys(
     for step in sorted(steps, key=lambda s: (utc(s.at), not s.first)):
         if where is not None and where != step.place and not step.anywhere:
             found.append(f"{step.told} but the user is at {where}")
-        where = step.then
+        if not step.only or where == step.place:
+            where = step.then
     return found
 
 
@@ -285,5 +300,7 @@ class _Step:
     then: str | None
     """Where the user is after it (None: unknown)."""
     first: bool = False
-    """Before the stops at the same instant: the end of a stop left by the user's own means,
-    the place becoming unknown, or a journey (in that order)."""
+    """Before the stops at the same instant: the end of a stop left by the user's own means, a
+    change with no journey, the place becoming unknown, or a journey (in that order)."""
+    only: bool = False
+    """It moves the user only from ``place`` (nothing otherwise)."""

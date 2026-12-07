@@ -255,7 +255,8 @@ def variants(seed: int) -> Draw:
     the other draws stay those of the reviewers), at a time stated for most days, for every
     change or asked; up to four planned locations (nested, in a row, around the changes); one
     to eight commitments, some around a change or through the night; up to four activities,
-    some with a window across a change; « aller », « retour » and « départ depuis » combined; a
+    some with a window across a change; « aller », « retour » and « départ depuis » combined,
+    also « aller » and « retour » of the planned locations (decision of 07/12, drawn apart); a
     fresh phone position; journeys of 5 to 150 minutes by pair of places."""
     r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
     days = (10, 11, 12, 13)
@@ -295,6 +296,11 @@ def variants(seed: int) -> Draw:
             start = moment(r.choice(days))
         end = start + timedelta(minutes=r.choice((10, 20, 30, 60, 120, 240, 600, 1500)))
         stays.append(DeclaredStay(r.choice(PLACES), start, end, ref=f"s{i}"))
+    ways = random.Random(f"ways-{seed}")  # noqa: S311 - reproducible cases, not security
+    stays = [
+        replace(s, travel_to=ways.random() >= 0.15, travel_back=ways.random() >= 0.15)
+        for s in stays
+    ]
     changes = switched + [s.start for s in stays] + [s.end for s in stays]
     commitments = []
     for i in range(r.randint(1, 8)):
@@ -387,9 +393,14 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     said complete, what the validator finds of its journeys with no place unknown."""
     strict: list[str] = []
 
-    def spy(legs: list[Leg], stops: list[Stop], unknown: list[datetime]) -> list[str]:
-        strict[:] = validate_journeys(legs, stops)
-        return validate_journeys(legs, stops, unknown)
+    def spy(
+        legs: list[Leg],
+        stops: list[Stop],
+        unknown: list[datetime],
+        moved: list[tuple[datetime, str | None, str]],
+    ) -> list[str]:
+        strict[:] = validate_journeys(legs, stops, moved=moved)
+        return validate_journeys(legs, stops, unknown, moved)
 
     with patch.object(engine, "validate_journeys", spy):
         outcome = plan(*drawn)

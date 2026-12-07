@@ -2523,15 +2523,28 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
 
 class LocationIntentIn(Strict):
     place_id: str
-    start: datetime
-    end: datetime
+    start: datetime = Field(description="As the user states it (never a whole day by default)")
+    end: datetime = Field(description="As the user states it; not stated: ask it")
+    travel_to: bool = Field(
+        default=True,
+        description="False: the user is taken there (« on m'y conduit »): no journey there, "
+        "there from the start wherever they were",
+    )
+    travel_back: bool = Field(
+        default=True,
+        description="False: the user leaves by other means (« je rentre avec ma mère »): no "
+        "journey back, at their base from the end",
+    )
 
 
 @operation(
     "set_planned_location",
-    "Where the user WILL be (base for the days covered, e.g. 'tomorrow I sleep at dad's'). "
-    "Temporary exception to the base locations: it never shifts the recurrence. Used "
-    "to infer future travel origins; never changes the real GPS position.",
+    "Where the user WILL be, from the start to the end they state (their base for that period; "
+    "e.g. 'tomorrow I sleep at dad's' covers the night: without one, the user goes back to "
+    "their base every evening). Temporary exception to the base locations: it never shifts "
+    "the recurrence. A trip with nothing to do there ('there by bus, back by car') is a "
+    "planned location (travel_back false), never an activity. Used to infer future travel "
+    "origins; never changes the real GPS position.",
     LocationIntentIn,
     mutates=True,
     replan=True,
@@ -2543,12 +2556,20 @@ def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, An
     if end <= start:
         raise OpError("période invalide")
     _cut_period(ctx, PlannedLocationRow, start, end)
-    ctx.session.add(PlannedLocationRow(place_id=place.id, start_at=start, end_at=end))
-    # The place and period written (the preview's words), then every planned location.
+    row = PlannedLocationRow(
+        place_id=place.id,
+        start_at=start,
+        end_at=end,
+        travel_to=body.travel_to,
+        travel_back=body.travel_back,
+    )
+    ctx.session.add(row)
+    # The place, period and journeys written (the preview's words), then every planned location.
     return {
         "name": place.name,
         "start": start.isoformat(),
         "end": end.isoformat(),
+        **_ways(row),
         "planned_locations": _planned_locations(ctx),
     }
 
@@ -2581,13 +2602,21 @@ def _cut_period[Row: (PlannedLocationRow, PlaceAccessRow)](
             ctx.session.delete(row)
 
 
+def _ways(row: PlannedLocationRow) -> dict[str, bool]:
+    """The journeys of a planned location left out (``travel_to``, ``travel_back`` false),
+    shown as for an activity (``views.travel_out``): never the defaults."""
+    return {key: False for key in ("travel_to", "travel_back") if not getattr(row, key)}
+
+
 def _planned_locations(ctx: OpContext) -> list[dict[str, Any]]:
-    """Planned locations as stated: place, local start and end, by start."""
+    """Planned locations as stated: place, local start and end, the journeys left out
+    (``_ways``), by start."""
     return [
         {
             "place_id": row.place_id,
             "start": row.start_at.astimezone(ctx.tz).isoformat(),
             "end": row.end_at.astimezone(ctx.tz).isoformat(),
+            **_ways(row),
         }
         for row in ctx.session.scalars(
             select(PlannedLocationRow).order_by(PlannedLocationRow.start_at)

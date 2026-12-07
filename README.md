@@ -216,10 +216,14 @@ of a session you protected) appear in the "Pending approvals" sensor.
 
 When a place is over (an activity or a planned place), Tempo sends you back to where you
 should be (the planned place in force, else your residence) if you can stay there at least an
-hour and a half before leaving for the next place, margins included; otherwise it goes straight to the
-next place. After the last one of the evening you always go back; the next day starts from
-there. To sleep elsewhere, or to stay somewhere for a while, state the place and the period (a
-planned place). For an activity, classes included, say « je rentre par
+hour and a half before leaving for the next place, margins included; otherwise it goes
+straight to the next place. After the last one of the evening you always go back; the next day
+starts from there. To sleep elsewhere, or to stay somewhere for a while, state the place and the period (a
+planned place, from the start to the end you give; Tempo asks for an end you did not give).
+Say « on m'y conduit » (*I'm driven there*: no trip there, you are there from its start) or
+« je rentre avec ma mère » (*my mother takes me home*: no trip back, you are home from its
+end); a trip with nothing to do there (« l'aller en bus, le retour en voiture ») is a planned
+place too. For an activity, classes included, say « je rentre par
 mes propres moyens » (*I'll get home on my own*: no return trip is booked, and you are home
 afterwards), « j'y vais par mes propres moyens » (*I'll get there on my own*) or « je pars de
 chez Léa » (*I'm leaving from Léa's*: the trip starts there). You can say « Privilégie toujours le bus E110 de 7 h 14 »
@@ -739,6 +743,10 @@ operation fails cleanly when replayed, with the French error message quoted belo
   a dot) are deleted. The downgrade removes the added buildings that were left unchanged and are
   used nowhere; codes given to existing places remain, and room aliases are lost
   (ARCHITECTURE.md §12, "Lot du 04/12, point 3").
+- **0036**: a planned place gets its trips there and back (`travel_to`, `travel_back`, both on
+  for existing places: unchanged behaviour); the unused `home_place_id` setting is removed. The
+  downgrade drops both columns (a planned place stated without a trip has its trips again)
+  and does not restore the setting.
 
 ## Operations
 

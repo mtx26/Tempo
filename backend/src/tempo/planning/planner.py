@@ -1037,6 +1037,9 @@ class _Network:
             # for the night, ``home`` within the day: ``engine.back_home``).
             day = evening(event.end, self.data.timezone).isoformat()
             structural = (_base(self.data, event.end), None, f"home:{day}")
+        taken = structural is not None and structural[0] is None and structural[1] is not None
+        if taken and event.travel_back:  # to the new base with no journey (``engine._taken``)
+            return Passage()
         if structural is None or stay != structural[2].startswith("stay-in:"):
             return None
         stop = back_home(self.data, event, structural, None, self.legs) if stay else structural

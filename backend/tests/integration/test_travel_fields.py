@@ -9,11 +9,12 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.application.requests import _effect
 from tempo.assistant.catalog import run_operation
-from tempo.db.models import PhonePositionRow, PlaceAliasRow, PlaceRow
+from tempo.db.models import ActivityRow, PhonePositionRow, PlaceAliasRow, PlaceRow
 from tempo.db.store import get_setting, set_setting
 from tempo.planning.service import replan
 from tempo.worker.jobs import departure_job
@@ -184,6 +185,56 @@ def test_a_planned_location_left_by_own_means_has_no_return(
         ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
         ("08 09:20", "home", "campus"),
         ("08 12:00", "campus", "home"),
+    ]
+
+
+def test_a_trip_with_nothing_to_do_there_is_a_planned_location(session: Session) -> None:
+    """« L'aller en bus, le retour en voiture » with nothing to do there (decision of 07/12): a
+    planned location with its journey there and none back (``travel_back`` false), never an
+    activity; the preview and the list say so. At Léa's from 14:00 to 17:00 after the class:
+    directly from the campus once it ends (no hour and a half at home in between), no journey
+    back at 17:00."""
+    week(session)
+    activities = set(session.scalars(select(ActivityRow.id)))
+    stated = ok(
+        session,
+        "set_planned_location",
+        place_id="friend",
+        start=at(7, 14).isoformat(),
+        end=at(7, 17).isoformat(),
+        travel_back=False,
+    )
+    assert set(session.scalars(select(ActivityRow.id))) == activities
+    assert stated["planned_locations"] == [
+        {
+            "place_id": "friend",
+            "start": at(7, 14).isoformat(),
+            "end": at(7, 17).isoformat(),
+            "travel_back": False,
+        }
+    ]
+    assert _effect("set_planned_location", stated, TZ, session) == [
+        "Lieu prévu « Chez Léa » le 07/12 de 14:00 à 17:00, retour par ses propres moyens"
+    ]
+    assert status(session) == "complete"
+    assert legs(session) == [
+        ("07 09:20", "home", "campus"),
+        ("07 12:00", "campus", "friend"),
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
+    ]
+    driven = ok(
+        session,
+        "set_planned_location",
+        place_id="friend",
+        start=at(8, 14).isoformat(),
+        end=at(8, 17).isoformat(),
+        travel_to=False,
+        travel_back=False,
+    )
+    assert _effect("set_planned_location", driven, TZ, session) == [
+        "Lieu prévu « Chez Léa » le 08/12 de 14:00 à 17:00, sans trajet aller, retour par ses "
+        "propres moyens"
     ]
 
 

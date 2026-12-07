@@ -1163,6 +1163,15 @@ def base_locations_migrated(engine: Engine, loaded: Snapshot) -> None:
     assert not keys & {"residence_alternation", "residence_switches", "residence_switch_at"}
 
 
+def planned_location_ways_added(engine: Engine, loaded: Snapshot) -> None:
+    """0036: every planned location goes there and back (the defaults, the behaviour so far);
+    the setting ``home_place_id`` is gone (none in the loaded state)."""
+    migrated = snapshot(engine)
+    assert migrated["planned_location"]
+    assert all(r["travel_to"] and r["travel_back"] for r in migrated["planned_location"])
+    assert "home_place_id" not in {r["key"] for r in migrated["app_setting"]}
+
+
 UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0013": dated_data_typed,
     "0014": plan_published,
@@ -1187,6 +1196,7 @@ UPGRADE_CHECKS: dict[str, Callable[[Engine, Snapshot], None]] = {
     "0033": umons_buildings_added,
     "0034": access_points_merged,
     "0035": base_locations_migrated,
+    "0036": planned_location_ways_added,
 }
 """Revision -> checks of the data once that revision is applied, from the state loaded at 0012."""
 
@@ -3806,6 +3816,7 @@ def test_0035_moves_the_alternation_and_refuses_a_lossy_downgrade(scratch_url: s
         assert {r["key"]: r["value"] for r in migrated["app_setting"]} == {
             "residence_switch_at": {"value": "18:00"}
         }
+        command.upgrade(config, "head")  # read by the application as it is now
         with Session(engine) as session:
             where = read(session, "get_location", at="2026-12-11T19:00")
             assert (where["place_id"], where["position"]) == ("dad", "residence")
@@ -3861,5 +3872,47 @@ def test_0035_an_alternation_naming_a_residence_twice_gives_no_row(scratch_url: 
         assert {r["key"]: r["value"] for r in migrated["app_setting"]} == {
             "residence_switch_at": {"value": "18:00"}
         }
+    finally:
+        engine.dispose()
+
+
+def test_0036_a_planned_location_goes_there_and_back_by_default(scratch_url: str) -> None:
+    """0036: a planned location stated before has its journeys there and back (the defaults);
+    the unread setting ``home_place_id`` goes. The downgrade drops the two columns, the
+    planned location stays; the setting does not come back."""
+    config = alembic_config(scratch_url)
+    command.upgrade(config, "0035")
+    engine = create_engine(scratch_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO place (id, name, latitude, longitude) "
+                    "VALUES ('mum', 'mum', 50.1, 4)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO planned_location (id, place_id, start_at, end_at) VALUES "
+                    "(gen_random_uuid(), 'mum', '2026-12-18T09:15Z', '2026-12-18T15:00Z')"
+                )
+            )
+            conn.execute(
+                text("INSERT INTO app_setting (key, value) VALUES (:key, CAST(:value AS jsonb))"),
+                {"key": "home_place_id", "value": json.dumps({"value": "mum"})},
+            )
+        command.upgrade(config, "0036")
+        migrated = snapshot(engine)
+        assert [
+            (r["place_id"], r["travel_to"], r["travel_back"]) for r in migrated["planned_location"]
+        ] == [("mum", True, True)]
+        assert migrated["app_setting"] == []
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE planned_location SET travel_back = false"))
+        command.downgrade(config, "0035")
+        back = snapshot(engine)
+        assert [r["place_id"] for r in back["planned_location"]] == ["mum"]
+        assert not {"travel_to", "travel_back"} & back["planned_location"][0].keys()
+        assert back["app_setting"] == []
     finally:
         engine.dispose()

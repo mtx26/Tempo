@@ -426,6 +426,8 @@ def declared_stays(session: Session, directory: PlaceDirectory, tz: ZoneInfo) ->
             row.start_at.astimezone(tz),
             row.end_at.astimezone(tz),
             str(row.id),
+            row.travel_to,
+            row.travel_back,
         )
         for row in session.scalars(select(PlannedLocationRow).order_by(PlannedLocationRow.start_at))
     ]

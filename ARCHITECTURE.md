@@ -608,7 +608,8 @@ Règles du modèle :
   Le calendrier montre chaque séance par `block:<séance>` (une activité fixe par
   `activity:<activité>`) ; la raison d'une séance sans trajet est gardée sous cet identifiant
   à la publication. Un trajet (`travel`) est identifié par son ancre : ce qu'il
-  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `back:<lieu prévu>` pour le
+  dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>` sauf `travel_to` /
+  `travel_back` faux, `back:<lieu prévu>` pour le
   retour vers un lieu prévu avant sa fin dans la journée, `switch:<jour>` pour le changement de
   résidence de ce jour de changement, `home:<événement>` pour un retour à la base entre deux
   lieux du même jour, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
@@ -999,8 +1000,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
   `get_residence_schedule` montre les lignes, l'heure commune et les périodes à venir entre
   deux changements (un seul lieu : une période sans bornes), avec leurs exceptions ;
   `get_context.residences` (Home Assistant) donne les lieux par `start_day`. Les **lieux prévus**
-  (`set_planned_location`, table `planned_location`) sont des exceptions temporaires : ils
-  priment sans décaler la récurrence ; une nouvelle exception (ou `clear_planned_location`)
+  (`set_planned_location`, table `planned_location`) sont des exceptions temporaires, du début
+  à la fin que l'utilisateur donne (jamais une journée entière par défaut ; une fin inconnue
+  se demande ; dormir ailleurs est un lieu prévu qui couvre la nuit) : ils priment sans
+  décaler la récurrence ; une nouvelle exception (ou `clear_planned_location`)
   ne retire que la période qu'elle recouvre, en découpant les lignes existantes, et retire les
   lieux prévus déjà passés. Deux lieux prévus qui se chevauchent (données antérieures, ou
   entrées directes du moteur comme le fuzz) rendent la base inconnue et font poser une
@@ -1039,7 +1042,12 @@ Résidences multiples (générique, rien de personnel dans le code) :
 - **Trajets** : automatiques pour toute activité qui a un lieu, cours compris ; l'utilisateur
   dit qu'il s'y rend ou en rentre par ses propres moyens, ou d'où il part (`travel_to`,
   `travel_back`, `depart_from` de `create_event` et `update_event` ; pour un cours, seuls
-  ces champs se modifient, pour l'occurrence, les suivantes ou toute sa série).
+  ces champs se modifient, pour l'occurrence, les suivantes ou toute sa série). Un lieu prévu
+  a les mêmes `travel_to` et `travel_back` (décision de l'utilisateur du 07/12, migration
+  0036) : faux, « on m'y conduit » (l'utilisateur y est dès son début, d'où qu'il vienne,
+  comme téléporté, sans trajet `stay-in:`) ou « je rentre avec ma mère » (à sa base dès sa
+  fin, sans trajet `stay-out:`) ; un trajet sans rien à faire sur place (« l'aller en bus, le
+  retour en voiture ») est un lieu prévu, jamais une activité.
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
   Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
@@ -6302,6 +6310,37 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   précédent, l'utilisateur est à sa base. Profils de trajet : les paires depuis les lieux du
   dernier jour antérieur qui en utilisait (`profiles.wanted`, règle du 29/11) sont retirées
   (aucun jour n'en part plus ; tests des profils inchangés).
+- Lieux prévus sans aller ou sans retour (G5, décision de l'utilisateur du 07/12) :
+  `planned_location.travel_to` / `travel_back` (migration 0036, vrais par défaut : le
+  comportement d'avant ; la descente retire les colonnes), champs de `set_planned_location`,
+  de `DeclaredStay` et du chargement (`store.declared_stays`). Faux : « on m'y conduit »,
+  l'utilisateur est au lieu dès son début d'où qu'il vienne, comme téléporté ; « je rentre
+  avec ma mère », il est à sa base dès sa fin. Une seule définition, `engine._taken` (le
+  changement de base de cet instant n'a pas de trajet) : `_move` n'en crée pas (`stay-in:`,
+  `stay-out:`, ni le trajet unique entre deux lieux prévus de suite si l'un des deux est sans
+  trajet) ; `leaving` rend « nulle part jusqu'à la fin de l'événement » (`(None, fin, "")`,
+  comme un retour par ses propres moyens) au lieu de rejoindre un tel lieu prévu ou une base
+  changée pendant l'événement, et quand le lieu prévu où se tient l'événement finit sans
+  trajet avant l'événement suivant (le trajet suivant part alors de la base) ; `_leaves_from` ne part jamais de la fin d'un lieu prévu quitté
+  autrement ; le modèle (`_Network.pause`) prend ce même arrêt sans trajet ; le validateur
+  reçoit ces changements (`validate_journeys(moved=...)`) : conduit au lieu prévu dès son
+  début, d'où qu'il vienne ; ramené à sa base à sa fin s'il y est et qu'aucun engagement n'y
+  continue ou n'y commence à cet instant (une activité au même lieu juste après : il y reste,
+  puis rentre par un trajet). La règle du retour ne s'y applique pas : pas de départ de la base à
+  comparer, l'utilisateur est pris là où il est (décision prise seul, comme pour un
+  engagement rejoint par ses propres moyens). `set_planned_location` et la liste des lieux
+  prévus ne montrent ces champs que faux (comme `views.travel_out` pour une activité) ;
+  l'aperçu ajoute « sans trajet aller » / « retour par ses propres moyens ». Description de
+  l'opération et consigne de Lia : début et fin tels que dits (jamais une journée entière par
+  défaut), fin inconnue demandée, dormir ailleurs = un lieu prévu qui couvre la nuit, un
+  trajet sans rien à faire sur place = un lieu prévu (aller oui, retour non), jamais une
+  activité. Le réglage orphelin `home_place_id` (lu par rien depuis 0.6.4) est supprimé par
+  la même migration (la descente ne le rétablit pas). Le fuzz `variants` tire aussi ces deux
+  champs (flux à part : les autres tirages restent ceux des relecteurs). Limite connue,
+  antérieure et hors de G5 : en « retour oui », un événement au lieu prévu puis un autre après
+  la fin de ce lieu prévu le même jour gardent le trajet direct entre les deux, sans que la
+  règle du retour (1 h 30) soit jugée à la fin du lieu prévu (`leaving` ne s'arrête à un
+  changement de base entre deux événements que la nuit).
 - Recalcul et refus (A6, §3, §8, partie C) : la consigne de Lia ne fait plus appeler `plan_now`
   après des changements (le code recalcule en fin de tour, pour l'aperçu et à la
   confirmation) ; la description de `plan_now` le dit aussi. `replay` rend l'effet des étapes

@@ -321,6 +321,63 @@ def test_after_a_planned_location_the_same_rule_applies() -> None:
         assert outcome.status is OutcomeStatus.COMPLETE
 
 
+def test_a_planned_location_left_by_other_means_has_no_journey_back() -> None:
+    """« Je rentre avec ma mère » (``travel_back`` false, decision of 07/12): no journey back
+    from the planned location (``stay-out:``); the user is at the base from its end, where
+    the next journey leaves from. At the friend's until 16:00, a class at 18:00: by default,
+    from the friend's (no hour and a half at home), also after a meeting there; with nothing
+    after it, its return."""
+    meeting = replace(lecture(8, 14, 15), ref="meeting", place=FRIEND)
+    for back in (True, False):
+        stay = DeclaredStay(FRIEND, at(8, 10, 15), at(8, 16), ref="s", travel_back=back)
+        origin = "friend" if back else "home"
+        for before in ([], [meeting]):
+            commitments = [*before, lecture(8, 18, 19)]
+            outcome = plan(data(commitments=commitments, stays=[stay]), FakeRouting())
+            check(outcome)
+            assert trips(outcome, 8) == [
+                ("home", "friend"),
+                (origin, "campus"),
+                ("campus", "home"),
+            ]
+            assert outcome.status is OutcomeStatus.COMPLETE and outcome.questions == []
+        outcome = plan(data(stays=[stay]), FakeRouting())
+        check(outcome)
+        assert trips(outcome, 8) == [("home", "friend"), *([("friend", "home")] if back else [])]
+        assert ("stay-out:s" in [b.anchor for b in outcome.travel]) is back
+
+
+def test_a_planned_location_one_is_taken_to_has_no_journey_there() -> None:
+    """« On m'y conduit » (``travel_to`` false, decision of 07/12): no journey to the planned
+    location, the user there from its start wherever they were, as if teleported; its return
+    stays. At the friend's from 18:00 to 22:00 after a class on campus until 16:00: by default
+    directly from the campus (no hour and a half at home); taken there, no journey between. The
+    same through the chain (a class), through the model (an activity on campus, then one at
+    the club from the friend's) and with nothing before it."""
+    run, pool = _exactly("run", CAMPUS, at(8, 15)), _exactly("pool", CLUB, at(8, 19))
+    for to in (True, False):
+        stay = DeclaredStay(FRIEND, at(8, 18), at(8, 22), ref="s", travel_to=to)
+        between = [("campus", "friend")] if to else []
+        outcome = plan(data(commitments=[lecture(8, 14, 16)], stays=[stay]), FakeRouting())
+        check(outcome)
+        assert trips(outcome, 8) == [("home", "campus"), *between, ("friend", "home")]
+        assert outcome.status is OutcomeStatus.COMPLETE and outcome.questions == []
+        outcome = plan(data(activities=[run, pool], stays=[stay]), FakeRouting())
+        check(outcome)
+        assert sorted(a.demand for a in placed(outcome)) == ["pool", "run"]
+        assert trips(outcome, 8) == [
+            ("home", "campus"),
+            *between,
+            ("friend", "club"),
+            ("club", "friend"),
+            ("friend", "home"),
+        ]
+        outcome = plan(data(stays=[stay]), FakeRouting())
+        check(outcome)
+        assert trips(outcome, 8) == [*([("home", "friend")] if to else []), ("friend", "home")]
+        assert ("stay-in:s" in [b.anchor for b in outcome.travel]) is to
+
+
 def test_an_evening_return_without_transport_is_reported() -> None:
     """No train back on Tuesday evening: the return is impossible, reported (``no_return``),
     the plan partial (never complete)."""

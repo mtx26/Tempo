@@ -248,6 +248,12 @@ class PlannedLocationRow(Base):
     place_id: Mapped[str] = mapped_column(ForeignKey("place.id", ondelete="RESTRICT"))
     start_at: Mapped[datetime]
     end_at: Mapped[datetime]
+    travel_to: Mapped[bool] = mapped_column(default=True, server_default="true")
+    """« Aller »: a journey takes the user there; False: taken there, with no journey
+    (``transport.location.DeclaredStay``)."""
+    travel_back: Mapped[bool] = mapped_column(default=True, server_default="true")
+    """« Retour »: a journey takes the user back at its end; False: they leave by other means
+    and are at their base from its end."""
 
 
 class PlaceAccessRow(Base):

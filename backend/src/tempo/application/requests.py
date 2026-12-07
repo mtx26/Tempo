@@ -772,6 +772,10 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     if not entity and result.get("start") and result.get("end"):
         begin, until = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
         action += f" {span_words(begin, until, tz)}"
+        if result.get("travel_to") is False:  # a planned location (``set_planned_location``)
+            action += ", sans trajet aller"
+        if result.get("travel_back") is False:
+            action += ", retour par ses propres moyens"
     if start is not None:
         at = datetime.fromisoformat(start)
         if fixed and (end := entity.get("window_end")):

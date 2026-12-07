@@ -206,6 +206,13 @@ def test_physically_impossible_journey_sequences_are_rejected() -> None:
     # A change of base leaves from the declared base: the previous place is no return to invent.
     move = Leg("LLN -> Mons", "lln", "mons", Interval(at(12), at(14)), from_base=True)
     assert validate_journeys([wrong_origin[0], move], stops) == []
+    # Taken to a planned location at LLN at 11:30, with no journey (« on m'y conduit »): the
+    # next journey leaves from there.
+    assert validate_journeys(wrong_origin, stops, moved=[(at(11, 30), None, "lln")]) == []
+    # Taken back from a planned location at Mons ending at 11:30 (« je rentre avec ma mère »):
+    # only when the user is there.
+    assert validate_journeys(wrong_origin, stops, moved=[(at(11, 30), "mons", "lln")]) == []
+    assert validate_journeys(wrong_origin, stops, moved=[(at(11, 30), "bxl", "lln")]) != []
     tolerated = [Leg("LLN -> Mons", "lln", "mons", Interval(at(7, 50), at(9, 10)))]
     assert validate_journeys(tolerated, stops) == []
     too_late = [Leg("LLN -> Mons", "lln", "mons", Interval(at(8), at(9, 11)))]
