@@ -35,17 +35,18 @@ separate repository: **[mtx26/tempo-homeassistant](https://github.com/mtx26/temp
 ## Status
 
 Tempo is functional and tested locally against a real PostgreSQL, a real MOTIS and a real Home
-Assistant client. It is **not deployed on a server yet**.
+Assistant client. Version 0.9.0 runs in production since 2026-12-06; 0.10.0, released on
+2026-12-07, is not deployed yet.
 
 | Area | Status |
 |---|---|
 | Events, tasks, study planning, scheduling conditions, places, transport routing, combined planning, plan stability, conflicts, approvals, notifications, autonomous worker, explanations | **Implemented and tested.** Automated tests run on a real PostgreSQL 16, and on a real MOTIS where routing is involved. |
 | Conversation (Gemini) | **Implemented, partially verified.** The tests use a simulated Gemini client. Real Gemini was exercised on 2026-11-26 on earlier conversation flows. The newer clarification tool selection has not been verified against real Gemini yet. |
-| University timetable (iCal) | **Implemented, partially verified.** Tested on fixtures. The real university feed was validated locally on 2026-11-25. It is not in continuous service yet. |
-| Coach sessions (coachbox) | **Implemented, partially verified.** The API path used by connected services is tested. coachbox itself (separate repository) is tested against simulated services. The real coachbox has not been tested against Tempo and is not deployed. |
+| University timetable (iCal) | **Implemented, partially verified.** Tested on fixtures. The real university feed was validated locally on 2026-11-25. The worker runs in production since 2026-12-06 (0.9.0). |
+| Coach sessions (coachbox) | **Implemented, partially verified.** The API path used by connected services is tested. coachbox itself (separate repository) is tested against simulated services. The real coachbox has not been tested against Tempo. It is deployed in production since 2026-12-06 (one replica, with 0.9.0). |
 | Docker stack | **Run locally.** The full stack (PostgreSQL, migrations, API, worker, real-time relay, national MOTIS) has been started and used locally, including a backup and a restore drill against its database. |
 | Home Assistant integration | **Implemented and tested.** Its tests use a simulated backend. A backend contract test runs the real integration client against the real backend. A disposable Home Assistant 2026.11.2 container was driven against the development stack. Installation through HACS in a real instance has not been verified yet. |
-| Production | **Not deployed.** Versions are tagged `vX.Y.Z` and CI publishes the container images to GHCR. The Docker Swarm deployment and the restore drill on the server are left to the owner. |
+| Production | **Deployed.** 0.9.0 runs since 2026-12-06 (Swarm stack `tempo` in Portainer, worker active, coachbox 1/1); 0.10.0, released on 2026-12-07, is not deployed yet. Versions are tagged `vX.Y.Z` and CI publishes the container images to GHCR. The restore drill on the server is left to the owner. |
 
 The detailed status, requirement by requirement and with the tests that prove each one, is in
 [ARCHITECTURE.md §12](ARCHITECTURE.md#12-état-réel-et-recette).
@@ -587,7 +588,9 @@ to mount.
    ghcr.io/mtx26/tempo-backend:<newer> python -m tempo.db downgrade <revision>` (for 0.6.x:
    `0007`). The downgrade keeps the data the older schema can hold; otherwise, restore the
    backup taken before the upgrade. Read the [schema migration notes](#schema-migration-notes)
-   before upgrading or rolling back.
+   before upgrading or rolling back. Rolling back from 0.10.0 or later to 0.9.x: the 0.9.x stack
+   declares `tempo_ics_url` as an external secret, and Swarm refuses to deploy a stack whose
+   external secret is missing; create it again first if it was removed (step 13).
 9. **Phone calendar** (optional): publish only the `/calendar/` path through a Cloudflare tunnel
    (*Zero Trust > Networks > Tunnels > Public Hostname*: path `^/calendar/`, service
    `http://localhost:18000`, without a Cloudflare Access application on that hostname, because a
@@ -647,9 +650,12 @@ to mount.
     classes already imported stay). In Home Assistant, *Settings > Devices & services > Tempo >
     Configure*: paste the URL (the content of `deploy/secrets/tempo_ics_url`) into "University
     timetable iCal URL" and submit. The worker synchronises it at its next round: reopen the
-    options a minute or two later, the last synchronisation reads `ok`. Then remove the unused
-    secret (`docker secret rm tempo_ics_url`) and the files `deploy/secrets/tempo_ics_url` and
-    `deploy/secrets/swarm/tempo_ics_url`.
+    options a minute or two later, the last synchronisation reads `ok`. The secret is then
+    unused, but the 0.9.x stack declares `tempo_ics_url` as an external secret, and Swarm refuses
+    to deploy a stack whose external secret is missing: keep it as long as a rollback to 0.9.x
+    remains possible, or create it again before such a rollback (step 8). Once no rollback is
+    planned, remove it (`docker secret rm tempo_ics_url`) and the files
+    `deploy/secrets/tempo_ics_url` and `deploy/secrets/swarm/tempo_ics_url`.
 
 ### Schema migration notes
 

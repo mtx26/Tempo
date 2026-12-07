@@ -45,7 +45,7 @@ left to right direction
 actor Utilisateur as U
 actor "Home Assistant" as HA
 actor "iCal université" as IC
-actor "Messagerie autorisée" as MAIL
+actor "coachbox (e-mails du coach, par l'API)" as CB
 actor MOTIS as M
 actor "Fournisseur LLM" as L
 rectangle Tempo {
@@ -73,7 +73,7 @@ C ..> N : <<extend>>
 HA -- R
 HA -- N
 IC -- W
-MAIL -- W
+CB -- SP
 M -- T
 @enduml
 ```
@@ -139,7 +139,17 @@ M -- T
   jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (une nouvelle
   version du service devient une proposition à approuver). Le jeton d'API étant commun, la
   limite aux éléments de sa source est une convention de confiance, non vérifiée, tant qu'il
-  n'y a pas de jeton par service (suite possible, §12).
+  n'y a pas de jeton par service (suite possible, §12). Ce que permet réellement ce jeton
+  (Home Assistant et coachbox le détiennent) : toute opération du catalogue par
+  `POST /v1/operations/{name}`, appliquée directement, sans aperçu ni accord
+  (`api/assistant.py`, `run_operation`) ; un message à Lia par `POST /v1/conversation`, donc
+  aussi un « oui » qui confirme un aperçu en attente ; le remplacement ou l'effacement de la
+  source des cours (`PUT /v1/ics`) ; la position du téléphone (`POST /v1/location`) ; le
+  modèle Gemini (`PUT /v1/llm`) ; la lecture de `/v1/status`, dont `calendar_path` contient le
+  jeton du calendrier, de `/v1/diagnostics` et du schéma `/v1/openapi.json`. coachbox, qui lit
+  des contenus externes (e-mails), détient donc ce jeton. Aucune protection supplémentaire
+  n'est prévue (usage personnel, choix de l'utilisateur) ; un jeton par service reste sa
+  décision.
 
 ## 3. Architecture logique
 
@@ -431,7 +441,7 @@ Contrat (implémenté) :
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
-| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch_time` (heure de tous les changements), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam` |
+| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch_time` (heure de tous les changements), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
@@ -1998,7 +2008,10 @@ flowchart TD
   secrètes, pas de journal d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni
   données personnelles. L'URL iCal de l'université, saisie dans HA, n'est pas un secret
   Docker : elle est stockée en clair en base (choix de l'utilisateur), donc dans les
-  sauvegardes.
+  sauvegardes. Elle transite de HA au backend en HTTP clair sur le réseau local (`PUT /v1/ics`
+  sur le port publié de l'API, sans TLS : `deploy/stack.yml`, README « Swarm deployment »).
+  Le jeton d'API est commun (§2, « Services connectés ») : son détenteur, coachbox compris,
+  peut aussi remplacer la source des cours.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
   sauvegarde ; versions de planning ; sauvegarde quotidienne + exercice de restauration ;
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
@@ -2042,20 +2055,20 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B01 Conversation | Partiel | Client Gemini simulé et PostgreSQL réel (`tests/integration/test_assistant.py`). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Gemini réel a été testé le 26/11/2026 sur les anciens parcours. La nouvelle sélection des outils de clarification par Gemini réel reste à vérifier. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
-| B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas encore en service continu (worker non déployé). |
+| B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas en service continu au 25/11 (worker non déployé). Worker déployé et actif en production depuis le 06/12 (0.9.0, URL lue alors dans le secret `tempo_ics_url`) ; la 0.10.0, qui prend l'URL saisie dans HA, est publiée le 07/12 mais pas encore déployée. |
 | B05 Études | Vérifié | Séances de 60 à 120 min par défaut (120 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
-| B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé ; non déployé.** |
+| B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé.** Déployé en production le 06/12 avec la 0.9.0 (pile `tempo`, une réplique, 1/1) ; aucun import réel d'un e-mail du coach n'est consigné ici. |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par la migration 0033, sans doublon (`test_migration_data.py`). |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (sorties sans retour automatique, retour intermédiaire sur demande, étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (règle du retour du §7, décision de l'utilisateur du 07/12 : après chaque lieu, retour là où il doit être s'il peut y rester au moins 1 h 30 avant son départ suivant, `const.HOME_STAY`, sinon directement plus loin ; sans lieu ensuite ce soir-là, retour à la base ; une seule décision, `engine._back_to` ; étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). **Non fait** : déploiement sur le serveur et exercice de restauration (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). Déploiement : la 0.9.0 tourne en production depuis le 06/12 (pile Swarm `tempo` sur Portainer, worker actif, coachbox 1/1) ; la 0.10.0, publiée le 07/12, n'est pas encore déployée. **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
 
 Recette sur la pile complète du 24/11/2026, rejouée le 26/11 en 0.8.2
 (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels, worker actif ; ancien
@@ -2071,7 +2084,11 @@ MOTIS v2.11.4. Les tests du planning vérifient l'occupation du trajet et la cap
 avant un retour fixe ou flexible. Le contrat avec le client Home Assistant vérifie l'heure
 de début du retour publiée par PostgreSQL et l'heure du prochain départ.
 
-Dernière exécution complète (26/11/2026, version 0.8.2 : 573 tests, couverture 94 %), sans aucun test ignoré : backend
+Dernière exécution complète (07/12/2026) : 1 174 réussis, 25 ignorés (MOTIS réel, passerelle
+Belgian Mobility, redémarrage du conteneur PostgreSQL d'audit), contrat HA compris,
+PostgreSQL 16 réel, sans MOTIS réel.
+
+Exécution complète du 26/11/2026 (version 0.8.2 : 573 tests, couverture 94 %), sans aucun test ignoré : backend
 PostgreSQL 16 réel, vrai client HA, MOTIS national (et les tests « MOTIS réel » sur ce graphe),
 GreenMail IMAP, passerelle Belgian Mobility réelle ; Ruff et mypy strict propres (chiffres
 dans la note de version). Pile Docker complète : `scripts/live_scenario.py` 15/15 ; vrai Home
@@ -6720,12 +6737,18 @@ Revue de `eaef313`.
   dit complet (l'utilisateur reste au campus).
 - m4 : l'entrée des simplifications de la contre-revue (`_leaves_from`) et la description du
   premier cas du test ci-dessus, corrigées.
+- Audit du 07/12 : le seuil de 1 h 30 (`const.HOME_STAY`) est appliqué à quatre endroits,
+  `engine._fits` et `engine._stay` dans la chaîne, `_Builder._rule` et `_Builder._back_rule`
+  dans le solveur. Le solveur traduit en contraintes la décision de `engine._back_to` ;
+  `_stay` en reste séparé par choix documenté (entrée de la contre-revue ci-dessus, « Non
+  réduits »). Duplication assumée, gardée par le fuzz de chaîne (`tests/test_chain_fuzz.py`).
 
 ## 13. Décisions techniques conservées
 
 - Deux dépôts publics sous licence MIT : ce dépôt (backend, worker, base, routage,
   déploiement) et `tempo-homeassistant` (HACS exige `custom_components/<domaine>/` à la racine
-  d'un dépôt public). Les fichiers du skill Graphify restent sous leur licence d'origine
+  d'un dépôt public). coachbox, service séparé qui écrit par l'API, a son propre dépôt public
+  sous licence MIT, `mtx26/coachbox`. Les fichiers du skill Graphify restent sous leur licence d'origine
   (Apache-2.0, voir `.claude/skills/graphify/NOTICE`).
 - Python 3.13 + `uv` (verrou `backend/uv.lock`), Ruff, mypy `--strict`, pytest ; `tzdata`
   explicite ; client HTTP `httpx2` ; LLM : uniquement Gemini sur Google Cloud Vertex AI (SDK
@@ -6779,7 +6802,8 @@ mesures et prototypes de conception sont conservés hors dépôt.
   - Pas de paquet `core` : les types de base restent dans `transport` (qui ne dépend que de
     `timeutil`, `const` et `logs`) et `domain/models` ; les déplacer relocaliserait sans
     simplifier. Les couches du §3 sont vérifiées par les contrats d'import.
-  - Un registre unique décrit chaque opération (libellé, exposition, confirmation, recalcul).
+  - Un registre unique décrit chaque opération (`Operation` : `label`, `mutates`, `replan` ;
+    les champs d'exposition et de confirmation n'existent plus).
     L'entité touchée se lit dans le résultat typé de l'opération.
 - **Plan publié unique** (`plan_item`).
   - Identifiants stables : une séance garde son identifiant par appariement à la

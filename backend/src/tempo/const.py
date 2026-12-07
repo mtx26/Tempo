@@ -228,8 +228,9 @@ CONVERSATION_BUDGET_SECONDS = 60.0
 MIN_CALL_SECONDS = 5.0
 MAX_TOOL_RESULT_CHARS = 30_000
 MAX_NOTES_CHARS = 10_000
-"""Notes of an activity or a task (a column without length): longer is refused in the
-conversation and cut in imported content. Other texts are bounded by their column."""
+"""Notes of an activity or a task (a column without length): longer is refused by the
+catalogue, in the conversation as for a connected service (422 from ``/v1/operations``, coachbox
+included). Other texts are bounded by their column."""
 CALENDAR_PAST = timedelta(days=14)
 MAX_SCHEDULE_SPAN = timedelta(days=62)
 """How far ahead the change moments of the base locations are read from the classes."""

@@ -3,8 +3,9 @@
 ``GET /v1/ics``: whether a URL is saved (never the URL) and the last synchronisation
 (``job_statuses``). ``PUT /v1/ics``: save an https URL, or erase it with ``null``; the worker
 synchronises a new URL at its next round. The URL often embeds a personal token: stored in clear
-in ``app_setting`` (hence in the backups), it is never returned, logged, audited nor read by the
-operation catalogue. Not a business operation: never exposed to the LLM.
+in ``app_setting`` (hence in the backups), it is never returned nor read by the operation
+catalogue, and never written to the audit (the change is audited without its value) or to the
+logs. Not a business operation: never exposed to the LLM.
 """
 
 from typing import Annotated, Any
