@@ -789,6 +789,10 @@ def first_origin(
     return base, None
 
 
+type _Parts = list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock | None]]]
+"""The parts of the chain (``route_outings``): span, first event, last event and way back."""
+
+
 def route_outings(
     events: list[LocatedEvent],
     data: PlanningInput,
@@ -828,79 +832,13 @@ def route_outings(
     A planned location the user is never at (``Outings.unreachable``): within an event
     elsewhere, or begun during a part of the chain whose way back to it arrives once it is
     over (``_late``)."""
-    tz, now = data.timezone, utc(data.now)
+    tz = data.timezone
     out = Outings()
     # Each part of the chain: its span (from its first journey, or just before its first event
     # where ``_origin`` places the user, to its last stop), its first event, its last event and
     # way back (``_at_end``).
-    parts: list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock | None]]] = []
-
-    def route(
-        outing: list[LocatedEvent],
-        start_base: Place | None,
-        start_known: bool,
-        depart_after: datetime | None,
-        stop: Exit | None,
-    ) -> None:
-        first = outing[0]
-        last = _last(outing)
-        if start_known and start_base is None:
-            when = first.start.isoformat(timespec="minutes")
-            local = first.start.astimezone(tz)
-            text = f"Lieu de départ inconnu le {local:%d/%m} à {local:%H:%M}"
-            out.issues.append(Issue("origin_unknown", when, text))
-            _ask(
-                out,
-                f"D'où partez-vous / où rentrez-vous le {local.strftime('%d/%m')} vers "
-                f"{local.strftime('%H:%M')} ? (lieu prévu inconnu ou ambigu)",
-                first.start,
-            )
-            low = first.start - data.max_journey - data.buffer
-            out.uncertain.append(Interval(low, first.start))
-        # Already under way: the departure check (worker) handles the current trip.
-        start_place = None if utc(first.start) <= now or not start_known else start_base
-        before = start_place
-        for event in outing:
-            own = not event.travel_to  # its own data says why (``views.no_journey``)
-            if event.ref and utc(event.start) > now and not own and before in (None, event.place):
-                out.no_journey[event.ref] = (
-                    "point de départ inconnu"
-                    if before is None
-                    else f"déjà sur place : {before.name}, lieu de la présence précédente"
-                )
-            before = event.place
-        end_place, return_by, anchor = (None, None, "") if stop is None else stop
-        way = functools.partial(
-            legs,
-            outing,
-            start_place=start_place,
-            return_by=return_by,
-            avoid=avoid,
-            earliest_departure=depart_after,
-            anchor=anchor,
-        )
-        plan = way(end_place=end_place)
-        back = next((b for b in plan.blocks if b.returning), None)
-        arrived = last.end if back is None else back.end
-        routed = back is None or back.status is TravelStatus.ROUTED
-        late = _late(data, end_place, arrived) if return_by is None and routed else None
-        passed = _base(data, last.end)
-        if return_by is None and end_place is not None and passed not in (None, end_place):
-            out.unreachable += [  # the base at its end passed (``_back_to``): never there
-                s.ref
-                for s in data.stays
-                if s.place == passed
-                and utc(first.start) <= utc(s.start) <= utc(last.end) < utc(s.end)
-                and not any(e.place == s.place and _overlaps(e, s) for e in outing)
-            ]
-        out.travel += plan.blocks
-        out.issues += plan.issues
-        out.warnings += [w for w in plan.warnings if w not in out.warnings]
-        span = Interval(  # up to that change of base too: one of the chain's stops (``_late``)
-            min([first.start - MINUTE, *(b.start for b in plan.blocks)], key=utc),
-            max([late or return_by or last.end, *(b.end for b in plan.blocks)], key=utc),
-        )
-        parts.append((span, first, (last, back)))
+    parts: _Parts = []
+    route = functools.partial(_route, data, out, parts, legs, avoid)
 
     chain: list[LocatedEvent] = []
     departure: tuple[Place | None, bool, datetime | None] = (None, True, None)
@@ -934,7 +872,7 @@ def route_outings(
             if overlap or (stop is None and ending is None and not own):
                 chain.append(event)
                 continue
-            route(chain, *departure, stop)
+            route(chain, departure, stop)
             chain = []
         # A new part: from a planned location the user is at when it ends (once each, by the
         # first event after its end; the circuit's ``starts``: ``_Network.leave``), else as
@@ -951,19 +889,109 @@ def route_outings(
             out.starts.append(stay)
             departure = (stay.place, True, None)
         if own and chain:  # the end of a planned location left by the user's own means: no return
-            route(chain, *departure, None)
+            route(chain, departure, None)
             chain = []
         if not chain:
             departure = _start(data, event, events, parts[-1][0] if parts else None, legs)
         chain.append(event)
     if chain:
         last = _last(chain)
-        route(chain, *departure, leaving(data, last, None, legs))
+        route(chain, departure, leaving(data, last, None, legs))
     _base_changes(data, parts, out, legs, defer=starts is None)
     last_end = max([data.now, *(e.end for e in events)], key=utc)
     _unknown_bases(data, out, last_end)
     out.unreachable += _within(data, events)
     return out
+
+
+def _route(
+    data: PlanningInput,
+    out: Outings,
+    parts: _Parts,
+    legs: Legs,
+    avoid: tuple[Interval, ...],
+    outing: list[LocatedEvent],
+    departure: tuple[Place | None, bool, datetime | None],
+    stop: Exit | None,
+) -> None:
+    """Route one part of the chain (``route_outings``): ``outing`` from ``departure``
+    (``_start``: its base, whether it is known, its earliest departure) to ``stop``
+    (``leaving``); its journeys, issues and span go to ``out`` and ``parts``."""
+    first, last = outing[0], _last(outing)
+    start_base, start_known, depart_after = departure
+    if start_known and start_base is None:
+        _origin_unknown(data, out, first.start)
+    # Already under way: the departure check (worker) handles the current trip.
+    start_place = None if utc(first.start) <= utc(data.now) or not start_known else start_base
+    _no_journey(data, out, outing, start_place)
+    end_place, return_by, anchor = (None, None, "") if stop is None else stop
+    plan = legs(
+        outing,
+        start_place=start_place,
+        end_place=end_place,
+        return_by=return_by,
+        avoid=avoid,
+        earliest_departure=depart_after,
+        anchor=anchor,
+    )
+    back = next((b for b in plan.blocks if b.returning), None)
+    arrived = last.end if back is None else back.end
+    routed = back is None or back.status is TravelStatus.ROUTED
+    late = _late(data, end_place, arrived) if return_by is None and routed else None
+    passed = _base(data, last.end)
+    if return_by is None and end_place is not None and passed not in (None, end_place):
+        out.unreachable += [  # the base at its end passed (``_back_to``): never there
+            s.ref
+            for s in data.stays
+            if s.place == passed
+            and utc(first.start) <= utc(s.start) <= utc(last.end) < utc(s.end)
+            and not any(e.place == s.place and _overlaps(e, s) for e in outing)
+        ]
+    out.travel += plan.blocks
+    out.issues += plan.issues
+    out.warnings += [w for w in plan.warnings if w not in out.warnings]
+    span = Interval(  # up to that change of base too: one of the chain's stops (``_late``)
+        min([first.start - MINUTE, *(b.start for b in plan.blocks)], key=utc),
+        max([late or return_by or last.end, *(b.end for b in plan.blocks)], key=utc),
+    )
+    parts.append((span, first, (last, back)))
+
+
+def _origin_unknown(data: PlanningInput, out: Outings, start: datetime) -> None:
+    """A part of the chain beginning at ``start`` leaves from an unknown place: reported,
+    asked, and the time before it uncertain (nothing planned)."""
+    local = start.astimezone(data.timezone)
+    text = f"Lieu de départ inconnu le {local:%d/%m} à {local:%H:%M}"
+    out.issues.append(Issue("origin_unknown", start.isoformat(timespec="minutes"), text))
+    _ask(
+        out,
+        f"D'où partez-vous / où rentrez-vous le {local.strftime('%d/%m')} vers "
+        f"{local.strftime('%H:%M')} ? (lieu prévu inconnu ou ambigu)",
+        start,
+    )
+    out.uncertain.append(Interval(start - data.max_journey - data.buffer, start))
+
+
+def _no_journey(
+    data: PlanningInput, out: Outings, outing: list[LocatedEvent], start_place: Place | None
+) -> None:
+    """Why each upcoming event of ``outing`` reached with a journey has none
+    (``Outings.no_journey``): no known place before it, or already there."""
+    before = start_place
+    for event in outing:
+        own = not event.travel_to  # its own data says why (``views.no_journey``)
+        if (
+            event.ref
+            and utc(event.start) > utc(data.now)
+            and not own
+            and before in (None, event.place)
+        ):
+            out.no_journey[event.ref] = (
+                "point de départ inconnu"
+                if before is None
+                else f"déjà sur place : {before.name}, lieu de la présence précédente"
+            )
+        before = event.place
 
 
 def _within(data: PlanningInput, events: list[LocatedEvent]) -> list[str]:
@@ -1037,10 +1065,6 @@ def _unknown_bases(data: PlanningInput, out: Outings, last: datetime) -> None:
                 "changements.",
                 start,
             )
-
-
-type _Parts = list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock | None]]]
-"""The parts of the chain (``route_outings``): span, first event, last event and way back."""
 
 
 def _base_changes(
