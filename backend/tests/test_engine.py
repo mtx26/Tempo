@@ -435,6 +435,22 @@ def test_a_change_with_no_journey_follows_where_the_user_is() -> None:
         assert trips(outcome, 8) == expected
 
 
+def test_a_journey_arriving_after_a_change_with_no_journey_is_made_with_it() -> None:
+    """Long fuzz of 07/12 (variants 737 and 838): at the father's until 16:30, 90 minutes from
+    home, taken to the club at 16:40; the way home would arrive at 18:00, after the user is
+    taken away. The change of 16:30 is made with the one of 16:40 (``_made_later``), as before
+    a change with a journey: the user stays at the father's until taken to the club, then goes
+    home from there."""
+    stays = [
+        DeclaredStay(DAD, at(8, 15, 30), at(8, 16, 30), ref="d"),
+        DeclaredStay(CLUB, at(8, 16, 40), at(8, 17, 10), ref="c", travel_to=False),
+    ]
+    routing = FakeRouting({frozenset({"home", "dad"}): 90})
+    outcome = plan(data(stays=stays), routing)
+    check(outcome)
+    assert trips(outcome, 8) == [("home", "dad"), ("club", "home")]
+
+
 def test_an_evening_return_without_transport_is_reported() -> None:
     """No train back on Tuesday evening: the return is impossible, reported (``no_return``),
     the plan partial (never complete)."""

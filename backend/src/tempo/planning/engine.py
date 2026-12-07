@@ -1061,9 +1061,9 @@ def _made_later(
     (``_defer``; the whole calculation plans with them so made: ``joined``): after the first
     event of the next part when its journey has to leave before the user is at the new base
     (after the way back from the event the change happens during, or the change's own journey:
-    ``_joined_after``), else with the next change when its journey leaves before the user is
-    at the new base, the chain out then or not (from the base before the first to the one
-    after the second)."""
+    ``_joined_after``), else with the next change when its journey leaves, or the user is
+    taken away with no journey (``_taken``), before the user is at the new base, the chain out
+    then or not (from the base before the first to the one after the second)."""
     for (_, _, (last, back)), (_, following, _) in itertools.pairwise(parts):
         moment = _last_change(data, last.end)
         if (
@@ -1075,20 +1075,20 @@ def _made_later(
         ):  # the journey to ``following`` leaves before the way to the new base arrives
             _defer(out, changes, moment, following.end)
     # A change with no journey (``_taken``) counts too: made later like the others when the
-    # journey of the next change leaves before it.
+    # journey of the next change leaves before it, and it takes the user away at its moment.
     moves = [(m, plan) for m in changes if (plan := _move(data, m, legs)).blocks or _taken(data, m)]
     for (moment, plan), after in itertools.zip_longest(moves, moves[1:]):
         if utc(moment) in out.later:
             continue
         event = None if _covered(parts, moment) else _joined_after(data, parts, moment, plan, legs)
-        leaves = None if after is None or not after[1].blocks else after[1].blocks[0]
+        if after is None or not after[1].blocks:
+            leaves = None if after is None else after[0]
+        else:
+            first = after[1].blocks[0]
+            leaves = first.start if first.status is TravelStatus.ROUTED else None
         if event is not None:
             _defer(out, changes, moment, event.end)
-        elif (
-            leaves is not None
-            and leaves.status is TravelStatus.ROUTED
-            and utc(leaves.start) < utc(_arrival(moment, plan))
-        ):
+        elif leaves is not None and utc(leaves) < utc(_arrival(moment, plan)):
             _defer(out, changes, moment, after[0])
 
 

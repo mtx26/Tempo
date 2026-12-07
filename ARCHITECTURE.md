@@ -866,8 +866,9 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   à l'arrivée s'y tient. À la publication, une activité insérée qui coupe la chaîne là où la
   chaîne fixe passait un changement (rejointe par les moyens de l'utilisateur) ne fait pas
   apparaître le trajet de ce changement : il reste joint après la partie, comme sur la chaîne
-  fixe (`engine._joined_after`). S'il arrive après le départ du trajet du changement suivant, les deux changements se
-  font ensemble, de l'ancienne base à la dernière, que l'utilisateur soit en sortie ou non
+  fixe (`engine._joined_after`). S'il arrive après le départ du trajet du changement suivant,
+  ou après un changement suivant sans trajet (l'utilisateur y est conduit ou ramené à cet
+  instant), les deux changements se font ensemble, de l'ancienne base à la dernière, que l'utilisateur soit en sortie ou non
   (`engine._made_later`, `_defer`). Le calcul fixe ces changements sur la chaîne des
   engagements (`Outings.later`, `engine.joined`) et planifie tout avec eux, modèle compris ; la
   publication ne les cherche plus. Un lieu prévu où l'utilisateur n'est jamais est signalé
@@ -6335,8 +6336,13 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   retour sans trajet appliqué alors que l'utilisateur était ailleurs, un changement sans
   trajet pendant un engagement) ; 636 (le trajet du changement suivant partait avant un
   changement sans trajet : celui-ci est désormais fait plus tard comme les autres,
-  `_made_later`, le lieu prévu jamais atteint étant signalé). La règle du retour ne s'y
-  applique pas : pas de départ de la base à comparer, l'utilisateur est pris là où il est
+  `_made_later`, le lieu prévu jamais atteint étant signalé). Ce dernier correctif masquait
+  le report d'un changement dont le trajet arrive après un changement suivant sans trajet
+  (`variants` 737, modèle sans solution, et 838, trajets qui se chevauchent : au père jusqu'à
+  16:30, à 90 min, conduit au club à 16:40) : un changement sans trajet compte désormais
+  comme un départ à son instant, les deux changements se font ensemble
+  (`test_a_journey_arriving_after_a_change_with_no_journey_is_made_with_it`). La règle du
+  retour ne s'y applique pas : pas de départ de la base à comparer, l'utilisateur est pris là où il est
   (décision prise seul, comme pour un engagement rejoint par ses propres moyens).
   `set_planned_location` et la liste des lieux prévus ne montrent ces champs que faux (comme
   `views.travel_out` pour une activité) ; l'aperçu ajoute « sans trajet aller » / « retour par
