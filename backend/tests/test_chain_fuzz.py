@@ -41,7 +41,6 @@ from tempo.transport.location import (
     rotation,
 )
 from tempo.transport.places import Coordinates
-from tempo.transport.travel import TravelBlock, TravelStatus
 from tests.test_engine import (
     ALTERNATION,
     CAMPUS,
@@ -392,24 +391,39 @@ def variants(seed: int) -> Draw:
     return drawn, FakeRouting(lengths)
 
 
-def late(data: PlanningInput, travel: list[TravelBlock]) -> list[str]:
+def late(
+    data: PlanningInput,
+    legs: list[Leg],
+    stops: list[Stop],
+    moved: list[tuple[datetime, str | None, str]],
+) -> list[str]:
     """The planned locations of ``data`` (the data the chain was made with, the changes of
     base made later included: ``planner._circuit``; reached with a journey: ``travel_to``, the
-    base changing to their place as they begin) that a routed journey of ``travel`` reaches
-    once begun: under way to its place at its start, the user free before. Only reported, the
-    plan partial (decision of 07/12): never in a plan said complete."""
-    return [
-        f"planned location {s.ref} at {s.place.id} from {s.start:%d %H:%M} reached at "
-        f"{b.end.astimezone(s.start.tzinfo):%d %H:%M} ({b.anchor})"
+    base changing to their place as they begin, one of the changes the calculation plans:
+    ``_changes``, within the horizon: ``_base_changes``) the user is not at as they begin:
+    each an instant stop at its start for the validator of the final plan's journeys
+    (``validate_journeys``, with its stops and changes with no journey), what it finds of them
+    kept: the user elsewhere then (no journey there, or one leaving after) or a journey under
+    way. One beginning during an event elsewhere, at its start or at its end is joined after
+    it (two stops at once: never judged), its journey leaving as the event ends. Only
+    reported, the plan partial (decision of 07/12): never in a plan said complete."""
+    begins = [
+        Stop(
+            f"planned location {s.ref} from {s.start:%d %H:%M}",
+            s.place.id,
+            # Judged just before it begins, before what leaves then; a journey overlaps it
+            # only under way at its start (all of it is tolerance), an event only at it.
+            Interval(s.start - timedelta(seconds=1), s.start + timedelta(seconds=1)),
+            timedelta(seconds=1),
+        )
         for s in data.stays
         if s.travel_to
-        and utc(s.start) > utc(data.now)
+        and s.start in engine._changes(data)
+        and utc(s.start) < utc(data.horizon_end)
         and engine._base(data, s.start - timedelta(minutes=1)) != s.place
-        for b in travel
-        if b.status is TravelStatus.ROUTED
-        and b.destination == s.place
-        and utc(b.start) < utc(s.start) < utc(b.end)
     ]
+    found = validate_journeys(legs, [*stops, *begins], moved=moved)
+    return [f for f in found if any(b.label in f for b in begins)]
 
 
 def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
@@ -417,6 +431,7 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     said complete, what the validator finds of its journeys with no place unknown and a planned
     location reached once begun (``late``)."""
     strict: list[str] = []
+    reached: list[str] = []
     made: list[PlanningInput] = []
 
     def conclude(data: PlanningInput, *args: Any, **kwargs: Any) -> PlanningOutcome:
@@ -430,6 +445,7 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
         moved: list[tuple[datetime, str | None, str]],
     ) -> list[str]:
         strict[:] = validate_journeys(legs, stops, moved=moved)
+        reached[:] = late(made[-1], legs, stops, moved)
         return validate_journeys(legs, stops, unknown, moved)
 
     with (
@@ -442,7 +458,7 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     if len(anchors) != len(set(anchors)):
         found.append(f"anchor repeated: {anchors}")
     if outcome.status is OutcomeStatus.COMPLETE:
-        found += strict + late(made[0], outcome.travel)
+        found += strict + reached
     return outcome.status, found
 
 
