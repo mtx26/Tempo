@@ -416,6 +416,32 @@ def test_a_planned_location_beginning_after_the_evening_is_reached_by_its_start(
         assert (outcome.status is OutcomeStatus.COMPLETE) is (not issues)
 
 
+def test_the_departure_from_a_departure_place_is_its_journey() -> None:
+    """Counter review of 07/12, M3: at the club until 9:00, then an appointment on campus at
+    11:45 leaving from the friend's, 2 h 30 away: the user leaves the friend's at 9:05, so no
+    hour and a half at home (back at 9:30) before: no way home, the user goes to the friend's
+    by their own means (no journey there) and the plan is complete. Before, the departure
+    counted was the start of the appointment: home first, then an impossible connection."""
+    meeting = Commitment(
+        "a", "A", at(8, 8), at(8, 9), CommitmentKind.OTHER, CLUB, late_allowed=False
+    )
+    appointment = Commitment(
+        "b",
+        "B",
+        at(8, 11, 45),
+        at(8, 12, 15),
+        CommitmentKind.OTHER,
+        CAMPUS,
+        late_allowed=False,
+        depart_from=FRIEND,
+    )
+    routing = FakeRouting({frozenset({"friend", "campus"}): 150})
+    outcome = plan(data(commitments=[meeting, appointment]), routing)
+    check(outcome)
+    assert trips(outcome, 8) == [("home", "club"), ("friend", "campus"), ("campus", "home")]
+    assert outcome.status is OutcomeStatus.COMPLETE, outcome.issues
+
+
 def test_an_activity_is_placed_so_that_the_planned_location_after_it_is_reached() -> None:
     """Counter review of 07/12, M2 in the model: an hour at the club between 21:00 and 23:30,
     wanted from 22:30, then at the friend's (an hour away) from 00:10. Ending at 23:30 the user

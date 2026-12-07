@@ -306,15 +306,15 @@ def test_the_journey_there_leaves_from_its_departure_place(
     session: Session, scheduling: str
 ) -> None:
     """« Je pars de chez Léa » (a place's name or id): the journey there leaves from that
-    place, after the previous event, with no journey to that place before it. Home after the
-    class (12:30), an hour and a half before the appointment, the departure counted for a
-    start from a departure place (rule of the way back, review of 07/12, M1 D)."""
+    place, after the previous event, with no journey to that place before it. The departure
+    counted by the rule of the way back is that journey (13:20, the user at Léa's then): home
+    at 12:30 leaves less than an hour and a half, so no way home after the class (counter
+    review of 07/12, M3: the start of the appointment, 14:00, was counted)."""
     week(session)
     assert physio(session, scheduling, depart_from="Chez Léa")["depart_from"] == "friend"
     assert status(session) == "complete"
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
-        ("07 12:00", "campus", "home"),
         ("07 13:20", "friend", "pool"),
         ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
         ("08 09:20", "home", "campus"),

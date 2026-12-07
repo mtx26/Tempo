@@ -703,16 +703,19 @@ def _arrival_at(
 
 
 def _departure(data: PlanningInput, event: LocatedEvent, legs: Legs) -> datetime | None:
-    """When the user leaves the base in force just before ``event`` for it: the latest journey
-    arriving on time (``on_time``), else its start when they take no journey from there (it is
-    held there, reached by their own means or from its departure place). None: the base
+    """When the user leaves where they are for ``event``: the latest journey arriving on time
+    (``on_time``) from its departure place (the user must be there then; counter review of
+    07/12, M3), else from the base in force just before it; its start when they take no
+    journey (reached by their own means, or held where they leave from). None: the base
     unknown or no journey."""
-    base = _base(data, event.start - MINUTE)
-    if not event.travel_to or event.depart_from is not None or event.place == base:
+    if not event.travel_to:
         return event.start
-    if base is None or event.place is None:
+    origin = event.depart_from or _base(data, event.start - MINUTE)
+    if event.place == origin:
+        return event.start
+    if origin is None or event.place is None:
         return None
-    (out,) = legs([event], start_place=base, on_time=True).blocks
+    (out,) = legs([event], start_place=origin, on_time=True).blocks
     return out.start if out.status is TravelStatus.ROUTED else None
 
 
@@ -1092,16 +1095,6 @@ def _covered(parts: _Parts, moment: datetime) -> bool:
     return any(utc(span.start) < utc(moment) <= utc(span.end) for span, _, _ in parts)
 
 
-def _leaves(data: PlanningInput, event: LocatedEvent, legs: Legs) -> datetime:
-    """When the journey to ``event`` has to leave to be there on time, from its departure
-    place, else from the declared base before it (``_origin``); its start when it has none
-    (already there, or by the user's own means)."""
-    origin = event.depart_from or _origin(data, event.start, None)
-    if not event.travel_to or origin is None or origin == event.place:
-        return event.start
-    return next((b.start for b in legs([event], start_place=origin).blocks), event.start)
-
-
 def _joined_after(
     data: PlanningInput,
     parts: _Parts,
@@ -1110,14 +1103,22 @@ def _joined_after(
     legs: Legs,
     stay: timedelta = timedelta(0),
 ) -> LocatedEvent | None:
-    """The first event of the next part when its journey has to leave before the user has been
-    ``stay`` at the new base of the change at ``moment`` (its own journey ``move``): the change
-    is joined after that event (decision 1 of the review of 3f649b6; with ``HOME_STAY``, the
-    rule of the way back: ``_made_later``). None: the change is made on time."""
+    """The first event of the next part when the user has to leave for it before they have
+    been ``stay`` at the new base of the change at ``moment`` (its own journey ``move``,
+    ``_early``): the change is joined after that event (decision 1 of the review of 3f649b6;
+    with ``HOME_STAY``, the rule of the way back: ``_made_later``). None: the change is made
+    on time."""
     event = next((e for _, e, _ in parts if utc(moment) < utc(e.start)), None)
-    if event is None or utc(_leaves(data, event, legs)) >= utc(_arrival(moment, move) + stay):
+    if event is None or not _early(data, event, _arrival(moment, move) + stay, legs):
         return None
     return event
+
+
+def _early(data: PlanningInput, event: LocatedEvent, ready: datetime, legs: Legs) -> bool:
+    """Whether the user has to leave for ``event`` (``_departure``; no journey: as early as
+    can be) before ``ready``."""
+    leaves = _departure(data, event, legs)
+    return leaves is None or utc(leaves) < utc(ready)
 
 
 def _made_later(
@@ -1142,7 +1143,7 @@ def _made_later(
             and _base(data, last.end) not in (None, _base(data, last.start))
             and _declared(data, moment)
             and utc(last.end) <= utc(following.start)
-            and utc(_leaves(data, following, legs)) < utc(back.end)
+            and _early(data, following, back.end, legs)
         ):  # the journey to ``following`` leaves before the way to the new base arrives
             _defer(out, changes, moment, following.end)
     # A change with no journey (``_taken``) counts too: made later like the others when the

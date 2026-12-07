@@ -854,9 +854,11 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   le lieu de base : `engine._base`) sont parcourues dans l'ordre et il s'arrête à la première
   où il est déjà, ou qu'il atteint avant qu'elle change et où il peut rester au moins
   `const.HOME_STAY` (1 h 30, valeur de l'utilisateur, pas un réglage) avant son départ
-  suivant, marges comprises, quel qu'il soit : le trajet vers l'événement suivant, le début
-  de cet événement quand l'utilisateur y va par ses propres moyens, y est conduit ou part d'un
-  lieu de départ (`_departure`), ou le trajet d'un changement de base (`_change_departure`).
+  suivant, marges comprises, quel qu'il soit : le trajet vers l'événement suivant, depuis son
+  lieu de départ s'il en a un (l'utilisateur doit y être à ce moment), le début de cet
+  événement quand l'utilisateur y va par ses propres moyens ou y est conduit (`_departure`,
+  seul calcul de ce départ, aussi pour les changements faits plus tard : `_early`), ou le
+  trajet d'un changement de base (`_change_departure`).
   Une résidence où il ne peut pas rester assez est passée : directement à la base suivante,
   ou à l'événement suivant quand il n'en reste pas ; un lieu prévu en vigueur n'est jamais
   passé (sa fin est l'arrêt suivant, `_leaves_from`), un lieu prévu qui commence non plus (il
@@ -6573,6 +6575,18 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   la maison et rendait l'arc impossible). `_Network._returns` garde `_back_to` sans événement
   suivant : le modèle juge lui-même la dernière base avant l'activité suivante (`departs`,
   `solver._rule`), commenté.
+- M3 (régression : trajets qui se chevauchent, `variants` 40759, et fausse correspondance
+  impossible) : pour un événement avec un lieu de départ, le départ compté par la règle du
+  retour est le début du trajet depuis ce lieu (décision de l'agent principal : l'utilisateur
+  doit y être à ce moment), plus le début de l'événement ; sans trajet (par ses propres
+  moyens, ou lieu de départ au lieu même) il reste le début. `_departure` est le seul calcul
+  de ce départ : `_leaves`, son double sans heure à l'heure ni cas impossible, est retiré
+  (`_joined_after` et `_made_later` passent par `_early` ; un trajet impossible ou une base
+  inconnue comptent comme un départ au plus tôt, comme le début au plus tôt que `_leaves`
+  prenait pour un trajet impossible). Le solveur lit le même départ (`departs`). Tests :
+  `test_the_departure_from_a_departure_place_is_its_journey` (rouge avant) ; changé :
+  `test_the_journey_there_leaves_from_its_departure_place` (intégration), qui figeait le
+  retour à la maison à 12:30 avant un départ de chez Léa à 13:20.
 
 ## 13. Décisions techniques conservées
 
