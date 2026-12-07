@@ -417,9 +417,11 @@ def _per_input[T](compute: Callable[[PlanningInput], T]) -> Callable[[PlanningIn
 @_per_input
 def _switches(data: PlanningInput) -> dict[datetime, date]:
     """The residence changes of the calculation by UTC instant, with their change day (a
-    change day without known moment: its start and its end, the base unknown in between)."""
+    change day without known moment: its start and its end, the base unknown in between),
+    from the day before now: the change in force at now may be the end of yesterday's
+    (``_last_change``, its anchor ``_change_anchor``)."""
     tz, found = data.timezone, {}
-    for day, moment in data.alternation.changes(data.now, _until(data)):
+    for day, moment in data.alternation.changes(data.now - timedelta(days=1), _until(data)):
         days = (day, day + timedelta(days=1))
         bounds = (
             [datetime.combine(d, time(0), tzinfo=tz) for d in days] if moment is None else [moment]

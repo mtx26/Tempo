@@ -6605,6 +6605,13 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   calcul avait fait à l'heure, et son trajet disparaissait). Test changé :
   `test_a_change_with_no_journey_takes_the_user_back_to_the_base_only` (ancien
   `test_a_change_with_no_journey_is_made_later_like_the_others`).
+- Fuzz long de la contre-revue, `variants` 40223 (« anchor repeated: switch:2026-12-11 »,
+  déjà sur 88cc993, avant le point 4) : maintenant au milieu d'une sortie de nuit, le jour de
+  changement d'avant (heure inconnue) manquait à `_switches`, qui partait de maintenant ; la
+  fin de ce jour prenait l'ancre du jour suivant (`_change_anchor` retombe sur la date de
+  l'instant), déjà celle du changement de résidence de ce jour. `_switches` part de la veille
+  de maintenant (`_changes` ne garde toujours que les changements après maintenant).
+  `test_the_change_day_before_now_keeps_its_own_anchor` (rouge avant).
 
 ## 13. Décisions techniques conservées
 

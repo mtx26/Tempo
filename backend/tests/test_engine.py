@@ -469,6 +469,50 @@ def test_an_activity_is_placed_so_that_the_planned_location_after_it_is_reached(
     assert outcome.status is OutcomeStatus.COMPLETE
 
 
+def test_the_change_day_before_now_keeps_its_own_anchor() -> None:
+    """Long fuzz of the counter review of 07/12 (variants 40223, also before the point 4): a
+    residence changing every day, Thursday's at an unknown time, Friday's at 17:30; now Friday
+    00:30, during a night out at the club until 01:30. The way back after it joins the end of
+    Thursday's change day (``switch:2026-12-10``), never Friday's anchor, which the way back
+    after the meeting across 17:30 takes: one anchor each (before, both ``switch:2026-12-11``,
+    the change day before now being missing from ``_switches``)."""
+    alternation = Alternation(
+        rotation((HOME, DAD), date(2026, 12, 4), 1),
+        TZ,
+        switches={date(2026, 12, 11): at(11, 17, 30)},
+    )
+    night = Commitment(
+        "night",
+        "Sortie",
+        at(10, 23, 30),
+        at(11, 1, 30),
+        CommitmentKind.OTHER,
+        CLUB,
+        late_allowed=False,
+    )
+    meeting = Commitment(
+        "meeting",
+        "Réunion",
+        at(11, 16, 45),
+        at(11, 18, 45),
+        CommitmentKind.OTHER,
+        FRIEND,
+        late_allowed=False,
+    )
+    outcome = plan(
+        data(
+            now=at(11, 0, 30),
+            alternation=alternation,
+            commitments=[night, meeting],
+            horizon_end=at(11, 23, 59),
+        ),
+        FakeRouting(),
+    )
+    check(outcome)
+    anchors = [b.anchor for b in sorted(outcome.travel, key=lambda b: utc(b.start))]
+    assert anchors == ["switch:2026-12-10", "to:meeting", "switch:2026-12-11"]
+
+
 def test_a_planned_location_left_by_other_means_has_no_journey_back() -> None:
     """« Je rentre avec ma mère » (``travel_back`` false, decision of 07/12): no journey back
     from the planned location (``stay-out:``); the user is at the base from its end, where
