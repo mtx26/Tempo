@@ -482,9 +482,9 @@ def test_a_place_preview_names_the_place_and_its_aliases(session: Session) -> No
     assert new.status == "pending_confirmation"
     assert new.text.startswith("Aperçu à confirmer. Enregistrement du lieu « Erquelinnes ». ")
     aliases = {"place_id": "campus", "add_aliases": ["NiDeVinci"]}
-    named = assistant(
+    named = assistant(  # in another thread: a request of this one would join the first
         ScriptedModels(response(tool_use("upsert_place", aliases)), response(say("C'est noté.")))
-    ).reply(ctx, "oui c'est la plaine de Nimy", [])
+    ).reply(lia_context(session, thread="other"), "oui c'est la plaine de Nimy", [])
     assert named.text.startswith(
         "Aperçu à confirmer. Enregistrement du lieu « Campus » "
         "(alias : « auditoire a », « nidevinci »). "
@@ -635,11 +635,12 @@ def test_a_change_to_a_series_names_it_and_what_changes(session: Session) -> Non
     ctx = lia_context(session)
     weekly = {**SIMPLE_EVENT, "title": "Solfège", "start": "2026-12-08T19:00"}
     weekly["rrule"] = "FREQ=WEEKLY;BYDAY=TU;COUNT=4"
+    threads = (f"thread-{n}" for n in range(4))  # one request waits per thread: one each
 
     def previewed(name: str, arguments: dict[str, Any]) -> str:
         reply = assistant(
             ScriptedModels(response(tool_use(name, arguments)), response(say("Prêt.")))
-        ).reply(ctx, "fais-le", [])
+        ).reply(lia_context(session, thread=next(threads)), "fais-le", [])
         assert reply.status == "pending_confirmation", reply.text
         return reply.text.split(". Êtes-vous", 1)[0].split(". Aucun", 1)[0].split(". « ", 1)[0]
 
@@ -665,7 +666,7 @@ def test_a_change_to_a_series_names_it_and_what_changes(session: Session) -> Non
             response(tool_use("update_event", {**all_of_them, "travel_back": True})),
             response(say("Prêt.")),
         )
-    ).reply(ctx, "je rentrerai en bus", [])
+    ).reply(lia_context(session, thread=next(threads)), "je rentrerai en bus", [])
     assert back.text.startswith(
         "Aperçu à confirmer. Modification de l'activité « Solfège » (30 min), toutes les "
         "occurrences à venir. Trajet retour rétabli pour « Solfège ». "

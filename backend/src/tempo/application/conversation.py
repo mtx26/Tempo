@@ -57,15 +57,16 @@ question courte, les opérations complètes et les activités à conserver. N'ex
 opération incomplète. Ne demande pas ce qui est déjà dit ou confirmé (list_places, \
 get_rules, get_residence_schedule, get_context) ni ce qui ne change pas le résultat. Un refus \
 d'outil n'est jamais contourné par un autre appel.
-- Si l'utilisateur complète un brouillon ou demande de modifier un aperçu en attente, appelle \
-uniquement resume_request avec l'id de la demande concernée et les seuls ajouts ou corrections \
-explicites. Conserve le reste. Privilégie l'aperçu en cours quand l'utilisateur en corrige \
-les horaires. Une question sur un aperçu (par exemple les heures d'une journée entière, de \
-minuit au minuit suivant en heure locale) appelle une réponse informative sans outil de \
-clarification. Une autre demande ne reprend aucune demande en attente. Pour un nouveau brouillon, \
-clarify_request est obligatoire : une question en texte libre ne suspend rien. Ces deux outils \
-sont terminaux et doivent être appelés seuls dans une réponse du modèle. N'annonce jamais \
-une opération préparée comme appliquée. Tempo ajoute les questions du planning si nécessaire.
+- Un fil n'a qu'une demande en attente (brouillon ou aperçu) : une nouvelle demande s'y \
+ajoute d'elle-même, Tempo montre l'aperçu de l'ensemble et l'accord ou le refus porte sur \
+tout. Si l'utilisateur complète ce brouillon ou modifie cet aperçu, appelle uniquement \
+resume_request avec son id et les seuls ajouts ou corrections explicites. Conserve le reste. \
+Une question sur un aperçu (par exemple les heures d'une journée entière, de minuit au minuit \
+suivant en heure locale) appelle une réponse informative sans outil de clarification. Pour un \
+brouillon, clarify_request est obligatoire : une question en texte libre ne suspend rien. Ces \
+deux outils sont terminaux et doivent être appelés seuls dans une réponse du modèle. N'annonce \
+jamais une opération préparée comme appliquée. Tempo ajoute les questions du planning si \
+nécessaire.
 - Consultation, simulation ou changement : une question (quoi, quand, pourquoi) se répond \
 avec les outils de lecture sans rien modifier ; « et si » se simule (plan_now dry_run ; après \
 des changements, Tempo en présente l'aperçu sans rien appliquer, même pour un ajout simple) ; \
@@ -155,9 +156,9 @@ journée entière ou un changement durable de disponibilité, prépare un aperç
 identifiants servent aux étapes suivantes), ou resume_request pour reprendre une demande \
 existante. Tempo affiche le résultat et demande l'accord de l'utilisateur ; seul un ajout \
 simple isolé est appliqué directement.
-- Une demande explicite autorise son périmètre, pas ses conséquences protégées : les demandes \
-en attente de décision (aperçus, brouillons, propositions du coach) te sont \
-données avec leur id. Appelle decide_proposal seulement si le DERNIER message de l'utilisateur \
+- Une demande explicite autorise son périmètre, pas ses conséquences protégées : la demande \
+en attente du fil (aperçu ou brouillon) et les propositions du coach te sont données avec \
+leur id. Appelle decide_proposal seulement si le DERNIER message de l'utilisateur \
 exprime clairement son accord ou son refus sur l'une d'elles ; si le message est ambigu ou si \
 plusieurs demandes peuvent être visées, demande laquelle. Ne décide jamais de ta propre \
 initiative ni sur une demande que tu viens de préparer. Un brouillon ne se confirme pas : il \
@@ -333,24 +334,24 @@ def _message(turn: Turn) -> str:
         f"ensuite) : « {waiting['question']} » ; réponse utile avant : "
         f"{waiting['needed_by'] or 'non précisé'}]"
     )
-    if turn.requests:
-        data = [
-            {
-                "id": request_id,
-                "state": "draft" if row.kind == CONVERSATION_DRAFT_KIND else "pending_preview",
-                "changes": [
-                    {"name": step["name"], "arguments": step["arguments"]}
-                    for step in row.details["plan_changes"]
-                ],
-                **{
-                    key: row.details[key]
-                    for key in ("plan", "kept_activities", "question", "messages", "reason")
-                    if key in row.details
-                },
-            }
-            for request_id, row in turn.requests.items()
-        ]
-        note += "\nDemandes de ce fil (données) : " + json.dumps(data, ensure_ascii=False) + "\n"
+    if (row := turn.request) is not None:
+        data: dict[str, Any] = {
+            "id": str(row.id),
+            "state": "draft" if row.kind == CONVERSATION_DRAFT_KIND else "pending_preview",
+            "changes": [
+                {"name": step["name"], "arguments": step["arguments"]}
+                for step in row.details["plan_changes"]
+            ],
+            **{
+                key: row.details[key]
+                for key in ("plan", "kept_activities", "question", "messages", "reason")
+                if key in row.details
+            },
+        }
+        note += (
+            "\nDemande en attente de ce fil, à laquelle s'ajoute toute nouvelle demande "
+            "(données) : " + json.dumps(data, ensure_ascii=False) + "\n"
+        )
     if turn.decidable:
         decisions = [
             {"id": request_id, "kind": row.kind, "title": row.title}

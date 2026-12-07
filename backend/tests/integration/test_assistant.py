@@ -1441,12 +1441,12 @@ def test_open_questions_are_asked_one_at_a_time_by_urgency(session: Session) -> 
     assert following.text == "C'est noté.\nEst-ce un examen ?"
 
 
-def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
-    session: Session,
-) -> None:
-    """Several requests may wait in a thread: a new one replaces none of them, the model
-    receives each with its id and records the user's decision on the one meant; a refusal
-    leaves the others waiting (decisions 9 and 10)."""
+@pytest.mark.parametrize("approve", [True, False])
+def test_a_new_request_joins_the_one_waiting_in_its_thread(session: Session, approve: bool) -> None:
+    """One request waits in a thread (the user's decision of 07/12, D4: « l'aperçu, c'est tous
+    les changements en attente de validation »): a new request adds its steps to the waiting
+    preview, which gets a new id; the preview tells the effects of both, then everything the
+    re-plan changes; an agreement applies both, a refusal nothing."""
     seed(session)
     ctx = OpContext(
         session=session,
@@ -1457,8 +1457,14 @@ def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
         user_id="u",
         conversation_id="c",
     )
-    first = {"kind": "study", "title": "Projet A", "duration_minutes": 60, "splittable": True}
-    second = {
+    lesson = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.kind == "class")
+        .order_by(ActivityRow.earliest_start_at)
+    ).first()
+    assert lesson is not None
+    absent = {"activity_id": f"activity:{lesson.id}", "attendance": "absent"}
+    weekly = {
         "title": "Projet B",
         "scheduling": "fixed",
         "start": "2026-12-10T21:00",
@@ -1468,40 +1474,71 @@ def test_requests_of_a_thread_wait_together_and_are_decided_one_by_one(
         "rrule": "FREQ=WEEKLY;COUNT=3",
     }
     models = ScriptedModels(
-        response(
-            tool_use(
-                "clarify_request",
-                {
-                    "changes": [{"name": "create_event", "arguments": first}],
-                    "question": "Quelle échéance ?",
-                },
-            )
-        ),
+        response(tool_use("set_class_attendance", absent)),
+        response(say("Prêt.")),
         response(say("Il fera beau.")),
-        response(tool_use("create_event", second)),
+        response(tool_use("create_event", weekly)),
         response(say("Prêt.")),
     )
     bot = assistant(models)
-    draft = bot.reply(ctx, "Ajoute le projet A", [])
-    assert draft.draft_id is not None
+    pending = select(ProposalRow.id).where(ProposalRow.status == "pending")
+    first = bot.reply(ctx, "Je ne vais pas au cours lundi", [])
+    assert first.proposal_id is not None, first.text
     bot.reply(ctx, "Quel temps fera-t-il demain ?", [])
-    waiting = session.get(ProposalRow, uuid.UUID(draft.draft_id))
-    assert waiting is not None and waiting.status == "pending"
-    preview = bot.reply(ctx, "Prépare aussi le projet B", [])
-    assert preview.proposal_id is not None and waiting.status == "pending"
-    assert "abandonnée" not in preview.text
-    models.script += decision_turn(draft.draft_id, approve=False)
-    refused = bot.reply(ctx, "Laisse tomber le projet A", [])
-    sent = models.requests[-2]["contents"][-1].parts[0].text
-    assert draft.draft_id in sent and preview.proposal_id in sent
-    assert refused.text.startswith("Demande abandonnée.")
-    pending = session.get(ProposalRow, uuid.UUID(preview.proposal_id))
-    assert waiting.status == "rejected" and pending is not None and pending.status == "pending"
-    models.script += decision_turn(preview.proposal_id)
-    confirmed = bot.reply(ctx, "Oui pour le projet B", [])
-    assert confirmed.status == "completed" and pending.status == "approved"
+    both = bot.reply(ctx, "Ajoute aussi le projet B chaque jeudi", [])
+    assert first.proposal_id in models.requests[-2]["contents"][-1].parts[0].text
+    assert both.status == "pending_confirmation", both.text
+    assert both.proposal_id not in (None, first.proposal_id)
+    assert both.text.startswith(
+        "Aperçu à confirmer. Présence au cours « Analyse » le 07/12 de 10:00 à 12:00 : absent. "
+        "Ajout de l'activité « Projet B »"
+    ), both.text
+    assert [str(row) for row in session.scalars(pending)] == [both.proposal_id]
+    former = session.get(ProposalRow, uuid.UUID(first.proposal_id))
+    row = session.get(ProposalRow, uuid.UUID(both.proposal_id))
+    assert former is not None and former.status == "obsolete"
+    assert row is not None
+    assert [step["arguments"] for step in row.details["plan_changes"]] == [absent, weekly]
+    models.script += decision_turn(both.proposal_id, approve)
+    decided = bot.reply(ctx, "oui" if approve else "non", [])
+    assert decided.status == ("completed" if approve else "rejected"), decided.text
+    assert (lesson.attendance is not None) == approve
     titles = session.scalars(select(ActivityRow.title).where(ActivityRow.status == "active"))
-    assert "Projet B" in set(titles)
+    assert ("Projet B" in set(titles)) == approve
+    assert list(session.scalars(pending)) == []
+
+
+def test_a_clarification_joins_the_preview_waiting_in_its_thread(session: Session) -> None:
+    """A new request paused for a question joins the waiting preview: one draft holds the steps
+    of both, once each (the preview it replaces becomes obsolete); once answered, one preview of
+    everything."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    proposal = _absence_preview(session, ctx)
+    former = session.get(ProposalRow, uuid.UUID(proposal))
+    assert former is not None
+    (absence,) = [
+        {"name": step["name"], "arguments": step["arguments"]}
+        for step in former.details["plan_changes"]
+    ]
+    task = {"kind": "study", "title": "Projet A", "duration_minutes": 60, "splittable": True}
+    paused = {  # the model declares the waiting step again: it is not added twice
+        "changes": [absence, {"name": "create_event", "arguments": task}],
+        "question": "Quelle échéance ?",
+    }
+    asked = assistant(ScriptedModels(response(tool_use("clarify_request", paused)))).reply(
+        ctx, "ajoute le projet A", []
+    )
+    assert asked.status == "clarification" and asked.draft_id not in (None, proposal)
+    draft = session.get(ProposalRow, uuid.UUID(str(asked.draft_id)))
+    assert draft is not None and former.status == "obsolete"
+    names = [step["name"] for step in draft.details["plan_changes"]]
+    assert names == ["set_class_attendance", "create_event"]
+    resumed = assistant(
+        ScriptedModels(response(tool_use("resume_request", {"draft_id": asked.draft_id})))
+    ).reply(ctx, "vendredi", [])
+    assert resumed.proposal_id == asked.draft_id, resumed.text
+    assert ": absent. Ajout de l'activité « Projet A »" in resumed.text, resumed.text
 
 
 def test_an_open_question_is_asked_once_per_conversation(session: Session) -> None:
@@ -1624,9 +1661,12 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
     ]
 
 
-def test_independent_request_and_idempotent_clarification(
+def test_a_new_request_joins_the_draft_of_its_thread_and_a_clarification_is_idempotent(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
+    """A clarification retried with the same key is made once. Another request while the draft
+    waits joins it: the draft's row becomes the preview of both (its question unanswered, the
+    preview shows everything before any agreement)."""
     with sessions.begin() as session:
         seed(session)
     work = {
@@ -1676,13 +1716,14 @@ def test_independent_request_and_idempotent_clarification(
             "/v1/conversation", headers=AUTH, json={"text": "Prépare un autre projet indépendant"}
         ).json()
     assert len(llm.requests) == 3
+    assert second["status"] == "pending_confirmation", second
+    assert second["proposal_id"] == first["draft_id"]
+    assert all(f"« {title} »" in second["reply"] for title in (work["title"], other["title"]))
     with sessions() as session:
-        draft = session.get(ProposalRow, uuid.UUID(first["draft_id"]))
-        independent = session.get(ProposalRow, uuid.UUID(second["proposal_id"]))
-        assert draft is not None and independent is not None and draft.id != independent.id
-        assert draft.details["plan_changes"][0]["arguments"] == work
-        (step,) = independent.details["plan_changes"]
-        assert (step["name"], step["arguments"]) == ("create_event", other)
+        row = session.get(ProposalRow, uuid.UUID(second["proposal_id"]))
+        assert row is not None and row.kind == "plan_changes" and row.status == "pending"
+        steps = [(step["name"], step["arguments"]) for step in row.details["plan_changes"]]
+        assert steps == [("create_event", work), ("create_event", other)]
 
 
 def test_expired_draft_cannot_be_resumed(session: Session) -> None:

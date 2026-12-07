@@ -228,7 +228,7 @@ sequenceDiagram
  A->>DB: Convertir le brouillon en proposition
  A-->>U: Aperçu complet. Êtes-vous d'accord ?
  U->>A: Oui, vas-y
- A->>L: Demandes en attente et réponse
+ A->>L: Demande en attente et réponse
  L-->>A: decide_proposal (accord)
  A->>DB: Vérifier fil, échéance et révision
  alt Proposition valide
@@ -346,9 +346,24 @@ Contrat (implémenté) :
   souples du coach) ; `after` : identifiants externes d'éléments déjà envoyés que celui-ci ne
   précède jamais (condition évitée stricte). Un élément de service est une seule activité
   (ni `rrule`, ni `per`), jamais verrouillée par le service.
-- Plusieurs demandes peuvent attendre dans un fil : une nouvelle demande n'en remplace
-  aucune, seule la révision d'un aperçu remplace l'aperçu révisé. Chaque demande est
-  décidée seule ; un refus ne concerne que la demande refusée. Une question ouverte du
+- Une seule demande attend par fil (décision de l'utilisateur du 07/12 : « l'aperçu, c'est
+  tous les changements en attente de validation ») : la plus récente des demandes non
+  expirées du fil (`active_requests`), aperçu ou brouillon. Une nouvelle demande du fil qui
+  exige un aperçu ou une précision s'y ajoute : ses étapes suivent celles de la demande en
+  attente (une étape qu'elle contient déjà, même opération et mêmes arguments, n'est pas
+  ajoutée deux fois), qui garde ses activités à conserver et ses options de recalcul (sauf
+  demande plus forte du tour). Pour un aperçu, toutes les étapes s'exécutent de nouveau dans le tour avec
+  leurs identifiants, comme pour `resume_request`, et l'aperçu dit l'effet de chacune puis
+  tout ce que le recalcul change ; une précision (`clarify_request`) ou une interruption les
+  garde dans un brouillon. Un brouillon garde sa ligne et son identifiant (sa question reste
+  sans réponse si la nouvelle demande est prévisualisée : l'aperçu montre tout avant
+  l'accord) ; un aperçu complété reçoit son propre identifiant et l'ancien devient obsolète
+  (`superseded_by`). L'accord ou le refus porte sur l'ensemble. Si une étape échoue une fois
+  jointe, le tour l'annonce (« Lot interrompu à l'étape N : … ») et la demande en attente
+  reste telle quelle. Ne s'y ajoutent pas : une demande décidée dans le même message
+  (« oui, et ajoute… »), expirée ou d'un autre fil, ni un changement appliqué directement
+  (création simple isolée, compte rendu) ; un tel changement qui modifie le planning publié
+  rend l'aperçu en attente obsolète à l'accord (révision, §9). Une question ouverte du
   planning n'est posée qu'une fois par conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
@@ -358,7 +373,7 @@ Contrat (implémenté) :
   règle d'identification par utilisateur.
 - Confirmation en langage naturel (« oui », « vas-y », « non merci »...). Lia reçoit comme
   données, avec leurs identifiants, les demandes en attente de la décision de l'utilisateur :
-  aperçus et brouillons non expirés du fil (`active_requests`) et propositions des sources
+  la demande en attente du fil (aperçu ou brouillon) et les propositions des sources
   (coach). Elle estime si le DERNIER message de l'utilisateur exprime son accord ou son
   refus et l'enregistre par `decide_proposal`, outil de contrôle de la conversation (hors
   catalogue : ni `/v1/operations`, ni autre client) ; si le message est ambigu ou si plusieurs
@@ -6373,6 +6388,22 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   « Planning inchangé »). Un refus termine le tour (D3, garde `refused` dans `stage` et pour
   `clarify_request`/`resume_request`) : plus de « Planning mis à jour : trajets recalculés »
   ni de nouvel aperçu après un refus.
+- Une seule demande en attente par fil, cumulative (décision de l'utilisateur D4, §9 et A7
+  de l'analyse du 07/12) : une nouvelle demande s'ajoute à celle qui attend (§4) au lieu d'en
+  créer une seconde ; l'aperçu montre l'ensemble, l'accord ou le refus porte sur tout. Même
+  mécanisme que `resume_request` (étapes rejouées avec leurs identifiants, `_propose`,
+  `_suspend`, `_save`, `_close`), généralisé à `finish`, `clarify_request` et à
+  l'interruption ; supprimés : la règle « une nouvelle demande n'en remplace aucune », le
+  choix entre plusieurs demandes du fil (consigne, données du message) et le marqueur
+  `resumed` du tour. Cas limites décidés par l'agent : brouillon en attente + nouvelle demande
+  prévisualisée = aperçu de tout sur la ligne du brouillon (question laissée sans réponse) ;
+  demande expirée ou d'un autre fil non concernée ; plusieurs demandes déjà en attente dans un
+  fil avant cette version : la plus récente est celle du fil, les autres expirent seules
+  (15 min pour un aperçu, 24 h pour un brouillon). Non traité, à trancher : un changement
+  appliqué directement pendant qu'un aperçu attend ne s'y ajoute pas et peut le rendre
+  obsolète à l'accord (comportement inchangé). Vérifié par les tests ciblés
+  (`test_assistant.py`, `test_assistant_characterization.py`, `test_decisions.py`,
+  `test_operations.py`) ; non vérifié avec le vrai Gemini.
 
 ## 13. Décisions techniques conservées
 

@@ -236,20 +236,20 @@ To review a compound request, ask for example « Simule l'annulation de mon rend
 et le déplacement de ma séance de physique » (*simulate cancelling my sports appointment and
 moving my physics session*). Tempo records the batch after the simulation and asks for your
 approval: answer simply (« oui, vas-y », « non merci ») within 15 minutes in the same Assist
-thread. Nothing is applied in the reply that prepares the request. Several requests can wait at
-the same time: a new request does not abandon the previous ones, a refusal only concerns the
-refused request, and if your answer could apply to several requests, Tempo asks which one. You
-can confirm and ask for something else in the same sentence (« oui, et ajoute le dentiste
-demain », *yes, and add the dentist tomorrow*): the confirmation applies to the pending request,
-and the new request follows the usual rules. If the plan or one of its inputs has changed, ask
-for a new preview. The decision goes through Gemini: during an outage, nothing is decided.
+thread. Nothing is applied in the reply that prepares the request. One request waits per thread:
+a new request in the same thread is added to it, the preview shows everything that changes, and
+your answer applies to all of it. You can confirm and ask for something else in the same
+sentence (« oui, et ajoute le dentiste demain », *yes, and add the dentist tomorrow*): the
+confirmation applies to the pending request, and the new request follows the usual rules. If
+the plan or one of its inputs has changed, ask for a new preview. The decision goes through
+Gemini: during an outage, nothing is decided.
 
 If Tempo asks for a clarification, answer in the same thread. Prepared operations and their
 constraints stay as a draft for 24 hours after the last clarification. The preview groups the
-steps once the answers are in. To abandon the draft, just say so. Another request can be handled
-in the meantime. An event that blocks a whole day goes through a preview. You can specify its
-times in the same thread after receiving the preview; Tempo edits the prepared steps and
-computes a new preview.
+steps once the answers are in. To abandon the draft, just say so. Another request in the
+meantime is added to the draft. An event that blocks a whole day goes through a preview. You
+can specify its times in the same thread after receiving the preview; Tempo edits the prepared
+steps and computes a new preview.
 
 A place is given by its name or an alias. If Tempo does not know it, it asks where it is, has
 you confirm the address found and saves it under that name. A class location is translated the
