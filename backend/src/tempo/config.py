@@ -47,8 +47,8 @@ class Settings(LlmSettings):
     coachbox_token: SecretStr | None = None
     """Token of coachbox (``tempo_coachbox_token``): only the elements of its source."""
     claude_token: SecretStr | None = None
-    """Token of Claude (``tempo_claude_token``): nothing of the REST API (its ``/mcp`` comes
-    with step 7.3.2)."""
+    """Token of Claude (``tempo_claude_token``): only ``/mcp`` (``api/mcp.py``), nothing of the
+    REST API."""
 
     calendar_token: SecretStr | None = None
     """Secret path segment of the read-only iCalendar feed ``/calendar/<token>.ics`` (Docker

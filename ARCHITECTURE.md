@@ -150,7 +150,12 @@ M -- T
   descriptions, schémas et résultats ; erreur métier = résultat `isError` avec le message),
   acteur `claude`. Pour l'instant, seulement les opérations de lecture (`mutates=False`) ;
   les modifications attendent les décisions de l'utilisateur sur la façon dont Claude les
-  applique (conception : `.analysis/refonte/mcp-design/conception-7.3.2-0812.md`, hors Git). L'acteur du journal est
+  applique. Une exception imprévue reste dans le journal, le client reçoit « Internal Server
+  Error » comme en REST ; une même fonction (`token_client`, jeton vide refusé) identifie le
+  jeton pour `/mcp` et l'API REST. Pas de contrôle `Host`/`Origin` du SDK (protection
+  DNS rebinding désactivée) : le jeton porteur, qu'un navigateur n'ajoute pas seul, en tient
+  lieu ; à revoir avec l'exposition par le tunnel. `GET /mcp` ouvre un flux SSE que le
+  client ferme lui-même (comportement du SDK). L'acteur du journal est
   le service. Le jeton commun (`tempo_api_token`) reste accepté avec tous ses pouvoirs tant que
   Home Assistant et coachbox n'ont pas basculé sur le leur (production : sur accord), puis il
   est retiré ; tant qu'un service le détient, la limite à sa source reste une convention de

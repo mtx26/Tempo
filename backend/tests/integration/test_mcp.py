@@ -64,6 +64,7 @@ def test_claude_reads_tempo_through_mcp(server: str) -> None:
             json={"place_id": "campus", "name": "Campus", "latitude": 50.85, "longitude": 4.35},
         ).raise_for_status()
         places = rest.post("/v1/operations/list_places", json={}).json()["result"]
+        rest_error = rest.post("/v1/operations/free_time", json={}).json()["detail"]
 
     async def scenario() -> None:
         async with connect(server, CLAUDE) as client:
@@ -79,22 +80,50 @@ def test_claude_reads_tempo_through_mcp(server: str) -> None:
             assert json.loads(listed.content[0].text) == places  # type: ignore[union-attr]
             # A change is not served (step 7.3.2 S2: reads only), a wrong input is an error.
             assert CATALOG["upsert_place"].mutates
-            for name, arguments in (("upsert_place", {"place_id": "x"}), ("free_time", {})):
-                refused = await client.call_tool(name, arguments)
+            for name in ("upsert_place", "decide_proposal", "plan_now"):
+                refused = await client.call_tool(name, {})
                 assert refused.is_error
+            # A wrong input gives the message of /v1/operations.
+            wrong = await client.call_tool("free_time", {})
+            assert wrong.is_error
+            assert wrong.content[0].text == rest_error  # type: ignore[union-attr]
 
     asyncio.run(scenario())
 
 
 def test_mcp_opens_to_claude_token_only(server: str) -> None:
     probe: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-    for token, code in ((None, 401), ("w" * 40, 401), (TOKEN, 403), (HA, 403)):
-        headers = {"Accept": "application/json, text/event-stream"}
-        if token is not None:
-            headers["Authorization"] = f"Bearer {token}"
+    cases: list[tuple[bytes | None, int]] = [
+        (None, 401),
+        (b"Bearer " + b"w" * 40, 401),
+        (b"Bearer \xff\xfe", 401),
+        (f"Basic {CLAUDE}".encode(), 401),
+        (f"Bearer {TOKEN}".encode(), 403),
+        (f"Bearer {HA}".encode(), 403),
+    ]
+    for authorization, code in cases:
+        headers = {b"Accept": b"application/json, text/event-stream"}
+        if authorization is not None:
+            headers[b"Authorization"] = authorization
         answer = httpx2.post(f"{server}/mcp", json=probe, headers=headers)
-        assert answer.status_code == code, (token, answer.text)
+        assert answer.status_code == code, (authorization, answer.text)
     # Claude's token still opens nothing of the REST API.
     with TestClient(create_app(Settings(api_token=TOKEN, claude_token=CLAUDE))) as rest:
         status = rest.get("/v1/status", headers={"Authorization": f"Bearer {CLAUDE}"})
         assert status.status_code == 403
+
+
+def test_an_empty_claude_token_opens_nothing() -> None:
+    """An empty secret names no client: no request reaches /mcp (review of 462b9d6)."""
+    probe: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    with TestClient(create_app(Settings(api_token=TOKEN, claude_token=""))) as client:
+        for authorization in ("Bearer ", "Bearer"):
+            answer = client.post(
+                "/mcp",
+                json=probe,
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": authorization,
+                },
+            )
+            assert answer.status_code == 401, (authorization, answer.text)

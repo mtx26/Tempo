@@ -5,6 +5,7 @@ read operations; the changes come with the user's decisions on how Claude applie
 
 import hmac
 import json
+import logging
 from typing import Any
 
 from fastapi import FastAPI
@@ -21,6 +22,17 @@ from tempo import __version__
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
 
 ACTOR = "claude"
+logger = logging.getLogger(__name__)
+
+
+def token_client(tokens: dict[str, bytes], given: str) -> str | None:
+    """The client whose token is ``given`` (constant-time comparison), ``None`` for an empty or
+    unknown one: the one identification of ``/mcp`` and the REST API (``require_token``)."""
+    if not given:
+        return None
+    raw = given.encode("latin-1", "replace")
+    found = [client for client, token in tokens.items() if hmac.compare_digest(raw, token)]
+    return found[0] if found else None
 
 
 def _served() -> list[dict[str, Any]]:
@@ -45,9 +57,7 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
         )
 
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        factory: sessionmaker[Session] | None = getattr(app.state, "sessions", None)
-        if factory is None:
-            return {"ok": False, "error": "base de données non configurée"}
+        factory: sessionmaker[Session] = app.state.sessions
         with factory() as session, session.begin():
             ctx = OpContext(
                 session=session,
@@ -63,7 +73,12 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
             outcome: dict[str, Any] = {"ok": False, "error": f"opération inconnue : {params.name}"}
         else:
             arguments = dict(params.arguments or {})
-            outcome = await run_in_threadpool(call, params.name, arguments)
+            try:
+                outcome = await run_in_threadpool(call, params.name, arguments)
+            except Exception:
+                # As the REST API's 500: the detail stays in the log, not with the client.
+                logger.exception("mcp tool=%s failed", params.name)
+                outcome = {"ok": False, "error": "Internal Server Error"}
         if not outcome["ok"]:
             text = types.TextContent(type="text", text=str(outcome["error"]))
             return types.CallToolResult(content=[text], isError=True)
@@ -86,16 +101,14 @@ class ClaudeOnly:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = dict(scope.get("headers") or [])
-        scheme, _, given = headers.get(b"authorization", b"").decode().partition(" ")
-        bearer = scheme.lower() == "bearer"
-        found = [c for c, t in self.tokens.items() if hmac.compare_digest(given.encode(), t)]
-        if bearer and found == ["claude"]:
+        scheme, _, given = headers.get(b"authorization", b"").decode("latin-1").partition(" ")
+        client = token_client(self.tokens, given.strip()) if scheme.lower() == "bearer" else None
+        if client == ACTOR:
             await self.manager.handle_request(scope, receive, send)
             return
-        refused = bearer and bool(found)
         response = (
             JSONResponse({"detail": "token not allowed here"}, status_code=403)
-            if refused
+            if client is not None
             else JSONResponse(
                 {"detail": "invalid or missing token"},
                 status_code=401,

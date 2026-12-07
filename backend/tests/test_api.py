@@ -77,7 +77,7 @@ def service_client() -> TestClient:
 def test_each_service_token_opens_only_its_own_use() -> None:
     """One token per service (user's decision of 07/12): Home Assistant and the shared token
     open the API; coachbox only writes its elements (create_event, delete_event); Claude's
-    token opens nothing of the REST API (its /mcp comes later)."""
+    token opens nothing of the REST API (only /mcp, tests/integration/test_mcp.py)."""
     client = service_client()
     for token in (TOKEN, HA):
         assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).is_success

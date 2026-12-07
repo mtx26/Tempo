@@ -1,6 +1,5 @@
 """FastAPI application factory for the private Tempo API."""
 
-import hmac
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -27,7 +26,7 @@ from tempo.api.calendar_feed import calendar_router
 from tempo.api.ics import router as ics_router
 from tempo.api.llm import router as llm_router
 from tempo.api.location import router as location_router
-from tempo.api.mcp import ClaudeOnly, mcp_manager
+from tempo.api.mcp import ClaudeOnly, mcp_manager, token_client
 from tempo.application.gemini import build_assistant
 from tempo.config import Settings
 from tempo.const import (
@@ -266,15 +265,14 @@ def create_app(settings: Settings) -> FastAPI:
         """The client the token names (``request.state.client``), within its own use: the
         shared token and Home Assistant's open the API, a service of ``SERVICE_SOURCES`` only
         writes its elements (its source checked with the body), Claude's nothing here."""
-        given = b"" if credentials is None else credentials.credentials.encode()
-        found = [client for client, token in tokens.items() if hmac.compare_digest(given, token)]
-        if credentials is None or not found:
+        found = None if credentials is None else token_client(tokens, credentials.credentials)
+        if found is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="invalid or missing token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        client = request.state.client = found[0]
+        client = request.state.client = found
         route = getattr(request.scope.get("route"), "path", None)
         allowed = client in API_CLIENTS or (
             client in SERVICE_SOURCES
