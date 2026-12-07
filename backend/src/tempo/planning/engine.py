@@ -647,7 +647,7 @@ def _back_to(
     there once it begins (``stay-in:``; taken there, with no journey: no stop), the base before
     it following the rule; one they would reach once over is. Also gives when that base is in force
     (its change, or the end of ``last``: the period of the base, ``_Network.returns``). None:
-    a base unknown (passed only when a planned location begins next)."""
+    a base unknown."""
     end = last.end
     until = None if following is None else following.start
     changes = [
@@ -655,10 +655,8 @@ def _back_to(
     ]
     for since, change in itertools.zip_longest([end, *changes], changes):
         base = _base(data, since)
-        if base is None:  # unknown (asked): passed only for a planned location that begins
-            if change is None or not _change_anchor(data, change).startswith("stay-in:"):
-                return None, since
-            continue
+        if base is None:
+            return None, since
         if base == last.place:  # already there: no journey to save, the user stays
             return base, since
         if since is not end and _change_anchor(data, since).startswith("stay-in:"):

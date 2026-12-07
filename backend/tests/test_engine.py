@@ -1873,6 +1873,31 @@ def test_a_change_day_without_time_leaves_the_place_unknown() -> None:
     assert outcome.questions
 
 
+def test_an_unknown_base_overnight_is_never_passed_for_a_planned_location() -> None:
+    """At the club on Thursday until 21:00, two hours from home; Friday is a change day
+    without time (the base unknown from midnight) and the user is at the friend's from 15:00:
+    they go home on Thursday evening (back at 23:00), never to the friend's the day before
+    (variants 355 of the long fuzz, regression of the counter review of 07/12: home passed,
+    no hour and a half there before midnight, then the unknown base passed since a planned
+    location began next, whenever it did)."""
+    club = Commitment(
+        "c", "Club", at(10, 20), at(10, 21), CommitmentKind.OTHER, CLUB, late_allowed=False
+    )
+    outcome = plan(
+        data(
+            commitments=[club],
+            stays=[DeclaredStay(FRIEND, at(11, 15), at(11, 16), ref="s")],
+            now=at(10, 9, 40),
+            horizon_end=at(11, 23, 59),
+        ),
+        FakeRouting({frozenset({"club", "home"}): 120}),
+    )
+    check(outcome)
+    back = next(b for b in outcome.travel if b.origin == CLUB)
+    assert (back.destination, back.anchor) != (FRIEND, "stay-in:s")
+    assert utc(back.end) < utc(at(11, 0))
+
+
 def test_a_change_day_without_time_is_asked_by_its_start() -> None:
     """The question of a change day without class nor stated time is needed by the start of
     that day; one residence only never asks."""
