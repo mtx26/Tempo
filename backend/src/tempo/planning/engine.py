@@ -663,8 +663,9 @@ def _back_to(
             return base, since
         if since is not end and _change_anchor(data, since).startswith("stay-in:"):
             # A planned location that begins is never passed; one the user is taken to is
-            # reached with no journey from wherever they are.
-            return (None, since) if _taken(data, since) else (base, since)
+            # reached with no journey from wherever they are, the end of one left by other
+            # means only from there (the bases before passed: the user is still at ``last``).
+            return (None, since) if _taken(data, since, last.place) else (base, since)
         arrival = _arrival_at(data, last, base, legs)
         if change is None:
             if following is None or _fits(arrival, _departure(data, following, legs)):

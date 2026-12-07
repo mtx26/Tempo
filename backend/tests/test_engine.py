@@ -347,6 +347,35 @@ def test_a_change_with_no_journey_takes_the_user_back_to_the_base_only() -> None
         assert (outcome.status is OutcomeStatus.COMPLETE) is (not issues)
 
 
+def test_a_planned_location_left_with_no_way_back_takes_the_user_only_from_there() -> None:
+    """At the friend's from 9:00 to 12:00 with no way back (« je rentre avec ma mère »), at
+    the club from 12:00, a class on campus from 11:00 to 11:30 in between, 90 minutes from
+    the friend's: back there after it is over, the user is not at the friend's at 12:00 and
+    nobody takes them to the club; they go there from campus, arriving by 12:00
+    (``_back_to``; variants 449 of the long fuzz, regression of the counter review of 07/12:
+    no journey after the class, the user left on campus)."""
+    outcome = plan(
+        data(
+            commitments=[replace(lecture(8, 11, 12), end=at(8, 11, 30))],
+            stays=[
+                DeclaredStay(FRIEND, at(8, 9), at(8, 12), ref="f", travel_back=False),
+                DeclaredStay(CLUB, at(8, 12), at(8, 18), ref="c"),
+            ],
+            horizon_end=at(8, 23),
+        ),
+        FakeRouting({frozenset({"friend", "campus"}): 90}),
+    )
+    check(outcome)
+    assert trips(outcome, 8) == [
+        ("home", "friend"),
+        ("friend", "campus"),
+        ("campus", "club"),
+        ("club", "home"),
+    ]
+    to_club = next(b for b in outcome.travel if b.destination == CLUB)
+    assert (to_club.anchor, utc(to_club.end) <= utc(at(8, 12))) == ("stay-in:c", True)
+
+
 def test_after_an_event_at_a_planned_location_its_end_follows_the_rule_of_the_way_back() -> None:
     """A meeting at the friend's at 12:00 during the planned location there (9:00 to 15:00),
     a class on campus later that day: at 17:00 the user leaves from the friend's at its end
