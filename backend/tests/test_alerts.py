@@ -170,7 +170,7 @@ def test_live_delay_that_breaks_the_buffer_makes_the_journey_infeasible() -> Non
     too_late = journey(8, 5, delay=10, realtime=True)  # now arrives 08:55 > 08:50 deadline
     plan = day_travel([lecture()], Fixed([too_late]), start_place=HOME)
     assert plan.blocks[0].journey is None
-    assert plan.issues and "impossible connection" in plan.issues[0].text
+    assert plan.issues and "Correspondance impossible" in plan.issues[0].text
 
 
 def test_return_trip_warnings() -> None:

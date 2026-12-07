@@ -676,4 +676,4 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
     assert local(trip["start"]) < local(trip["end"]) == at(9, 10)
     summary = ok(session, "get_summary")
     assert summary["plan_status"] == "partial"
-    assert any(i.startswith("impossible connection Kot -> Campus") for i in summary["issues"])
+    assert any(i.startswith("Correspondance impossible : Kot → Campus") for i in summary["issues"])

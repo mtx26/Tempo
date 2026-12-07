@@ -353,17 +353,18 @@ def test_origin_unknown_issue() -> None:
     )
     (issue,) = outcome.issues
     assert (issue.code, issue.subject) == ("origin_unknown", "2026-12-11T08:00+01:00")
-    assert issue.text == "travel origin unknown at 2026-12-11T08:00+01:00"
+    assert issue.text == "Lieu de départ inconnu le 11/12 à 08:00"
 
 
 def test_impossible_connection_issue_is_identified_by_the_places_and_the_arrival_deadline() -> None:
-    """The subject carries the arrival deadline in UTC (current identity of the issue)."""
+    """The subject carries the arrival deadline in UTC (current identity of the issue), the
+    text the same deadline in French and local time."""
     label = "Maman -> Campus (2026-12-09T08:50:00+00:00)"
     for routing in (Timetable([]), Timetable([at(9, 10, 30)])):
         outcome = plan(data(commitments=[lecture(9, 10, 12)]), routing)
         (issue,) = outcome.issues
         assert (issue.code, issue.subject) == ("impossible_connection", label)
-        assert issue.text == f"impossible connection {label}"
+        assert issue.text == "Correspondance impossible : Maman → Campus, le 09/12 à 09:50"
         (block,) = outcome.travel
         assert block.status is TravelStatus.IMPOSSIBLE and block.journey is None
         assert outcome.status is OutcomeStatus.PARTIAL
@@ -378,7 +379,7 @@ def test_no_return_issue() -> None:
     )
     label = "Campus -> Maman (2026-12-09T11:00:00+00:00)"
     assert _kept_issues(outcome) == [("no_return", label)]
-    assert outcome.issues[0].text == f"no return journey found {label}"
+    assert outcome.issues[0].text == "Aucun trajet de retour : Campus → Maman, le 09/12 à 12:00"
     back = journey_of(outcome, "campus", "home")
     assert back.status is TravelStatus.IMPOSSIBLE and back.returning
     assert back.anchor.startswith("stay-in:")
@@ -432,7 +433,9 @@ def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPa
     assert outcome.status is OutcomeStatus.NO_SOLUTION and outcome.result is None
     (issue,) = outcome.issues
     assert (issue.code, issue.subject) == ("no_answer", "")
-    assert issue.text.startswith("no answer within the solver time limit (UNKNOWN): inconclusive")
+    assert issue.text.startswith(
+        "Aucune réponse du solveur dans le temps imparti (UNKNOWN) : non concluant"
+    )
     assert outcome.travel == []
 
 

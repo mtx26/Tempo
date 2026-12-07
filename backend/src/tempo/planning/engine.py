@@ -663,8 +663,9 @@ def route_outings(
         last = _last(outing)
         if start_known and start_base is None:
             when = first.start.isoformat(timespec="minutes")
-            out.issues.append(Issue("origin_unknown", when, f"travel origin unknown at {when}"))
             local = first.start.astimezone(tz)
+            text = f"Lieu de départ inconnu le {local:%d/%m} à {local:%H:%M}"
+            out.issues.append(Issue("origin_unknown", when, text))
             _ask(
                 out,
                 f"D'où partez-vous / où rentrez-vous le {local.strftime('%d/%m')} vers "

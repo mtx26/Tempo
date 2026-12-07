@@ -177,7 +177,7 @@ def test_way_back_has_a_deadline_and_is_reported_when_it_cannot_be_kept() -> Non
     assert back.status is TravelStatus.ROUTED and back.end <= at(11)
     late = day_travel(events, routing, start_place=CAMPUS, end_place=CAMPUS, return_by=at(10, 30))
     assert late.blocks[-1].status is TravelStatus.IMPOSSIBLE
-    assert any("no return journey" in issue.text for issue in late.issues)
+    assert any("Aucun trajet de retour" in issue.text for issue in late.issues)
 
 
 def test_no_journey_arriving_in_time_is_impossible_whatever_the_provider_returns() -> None:

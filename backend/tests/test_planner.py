@@ -311,9 +311,9 @@ def test_an_issue_names_only_a_refusal_of_the_days_it_read() -> None:
     texts = [i.text for i in outcome.issues if i.code == "impossible_connection"]
     cause = " (MOTIS returned HTTP 400: refused on Tuesday)"
     assert texts == [
-        f"impossible connection Maman -> Campus (2026-12-08T08:50:00+00:00){cause}",
-        f"impossible connection Campus -> Maman (2026-12-08T13:50:00+00:00){cause}",
-        "impossible connection Maman -> Campus (2026-12-09T08:50:00+00:00)",
+        f"Correspondance impossible : Maman → Campus, le 08/12 à 09:50{cause}",
+        f"Correspondance impossible : Campus → Maman, le 08/12 à 14:50{cause}",
+        "Correspondance impossible : Maman → Campus, le 09/12 à 09:50",
     ]
 
 

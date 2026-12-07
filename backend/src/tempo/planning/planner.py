@@ -404,7 +404,7 @@ class Tables:
     def issue(
         self,
         code: str,
-        label: str,
+        when: datetime,
         origin: Place,
         destination: Place,
         what: str,
@@ -412,11 +412,12 @@ class Tables:
         serves: Sequence[str],
         relaxed: Callable[[], Journey | None],
     ) -> Issue:
-        """An impossible journey of this pair, with why the routing refused one of the
-        searches of its tables (the days of ``departures``, ``_dates``) if it did
-        (``Answer.refused``: no journey, not an outage), and the strict trip conditions that
-        removed the journey found without them (``relaxed``: the same choice with
-        ``strict=False``, made only then)."""
+        """An impossible journey of this pair at ``when``, its subject the journey label (UTC,
+        the stable identity of the issue), its text in French and local time; with why the
+        routing refused one of the searches of its tables (the days of ``departures``,
+        ``_dates``) if it did (``Answer.refused``: no journey, not an outage), and the strict
+        trip conditions that removed the journey found without them (``relaxed``: the same
+        choice with ``strict=False``, made only then)."""
         profiles = (
             self.profiles.get((origin.id, destination.id, day))
             for day in self._dates(origin, *departures)
@@ -425,15 +426,17 @@ class Tables:
             (a.refused for p in profiles if p is not None for a in p.answers if a.refused),
             None,
         )
-        text = f"{what} {label}" + ("" if refused is None else f" ({refused})")
+        tz = self.data.timezone
+        local = when.astimezone(tz)
+        text = f"{what} : {origin.name} → {destination.name}, le {local:%d/%m} à {local:%H:%M}"
+        text += "" if refused is None else f" ({refused})"
         strict = [
             c for c in self.data.trips.of(origin.id, destination.id, serves) if c.weight is None
         ]
         if strict and (found := relaxed()) is not None:
-            tz = self.data.timezone
             names = [c.label for c in strict if c.missed(found, tz)]
             text += f" ; exclu par la condition de trajet stricte {', '.join(names)}"
-        return Issue(code, label, text)
+        return Issue(code, journey_label(origin, destination, when), text)
 
     def trips(
         self,
@@ -663,10 +666,10 @@ class _Legs:
                 plan.issues.append(
                     self.tables.issue(
                         "impossible_connection",
-                        label,
+                        deadline,
                         origin,
                         place,
-                        "impossible connection",
+                        "Correspondance impossible",
                         (deadline - max_journey, deadline - MINUTE),
                         serves,
                         lambda: self.tables.latest(
@@ -721,10 +724,10 @@ class _Legs:
             plan.issues.append(
                 self.tables.issue(
                     "no_return",
-                    label,
+                    last.end,
                     origin,
                     end_place,
-                    "no return journey found",
+                    "Aucun trajet de retour",
                     (last.end, until),
                     serves,
                     lambda: self.tables.earliest(
@@ -1157,8 +1160,8 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         answer = Issue(
             "no_answer",
             "",
-            f"no answer within the solver time limit ({result.solver_status}): "
-            "inconclusive, not a proof of impossibility; the previous plan is kept",
+            f"Aucune réponse du solveur dans le temps imparti ({result.solver_status}) : non "
+            "concluant, pas une preuve d'impossibilité ; le plan précédent est conservé",
         )
         return PlanningOutcome(
             OutcomeStatus.NO_SOLUTION,

@@ -155,7 +155,7 @@ def test_trip_conditions_choose_the_published_journey(
         # The class unreachable: an alert naming the condition, the plan valid (partial).
         assert made is not None and trip["status"] == "impossible" and trip["legs"] == []
         assert summary["plan_status"] == "partial"
-        (issue,) = [i for i in summary["issues"] if i.startswith("impossible connection Kot")]
+        (issue,) = [i for i in summary["issues"] if i.startswith("Correspondance impossible : Kot")]
         named = f"condition de trajet stricte « seulement ligne NOPE » ({made['id']})"
         assert issue.endswith(named)
     else:
@@ -228,7 +228,8 @@ def _keys(session: Session) -> dict[str, str]:
 
 def test_issue_keys_are_the_code_and_the_subject_never_the_wording(session: Session) -> None:
     """An impossible connection is notified as ``issue:<code>:<digest(subject)>``; the same
-    connection at another recalculation (other wording of its figures) keeps its key."""
+    connection at another recalculation (other wording of its figures) keeps its key. The
+    subject stays in UTC; the message is in French and local time."""
     bare_week(session)
     replan(session, Timetable([]), NOW, TZ, reason="no service")
     label = "Kot -> Campus (2026-12-09T08:50:00+00:00)"
@@ -238,7 +239,8 @@ def test_issue_keys_are_the_code_and_the_subject_never_the_wording(session: Sess
     replan(session, Timetable([]), NOW + timedelta(minutes=5), TZ, reason="again")
     assert len(_keys(session)) == count and key in _keys(session)
     (note,) = [n for n in session.scalars(select(NotificationRow)) if n.dedupe_key == key]
-    assert note.message == f"impossible connection {label}" and note.resolved_at is None
+    assert note.message == "Correspondance impossible : Kot → Campus, le 09/12 à 09:50"
+    assert note.resolved_at is None
     replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="service back")
     session.refresh(note)
     assert note.resolved_at is not None  # no longer raised: resolved, not repeated

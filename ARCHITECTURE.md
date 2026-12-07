@@ -6176,6 +6176,14 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   permis (état « aucune résidence configurée ») ; les moments du dernier cours sont lus depuis
   le changement d'avant celui en vigueur.
 
+### Lot du 06/12 : corrections (07/12/2026)
+
+- Textes des points du plan : `impossible_connection`, `no_return`, `origin_unknown` et
+  `no_answer` sont écrits en français, à l'heure locale (« Correspondance impossible : A → B,
+  le 08/12 à 09:50 »). Le sujet, identité de la clé `issue:<code>:<sujet>`, reste le libellé
+  du trajet en UTC : une notification ouverte garde sa clé et son texte est mis à jour sans
+  nouvel envoi. Les expressions anglaises de la migration 0014 (historique) restent.
+
 ## 13. Décisions techniques conservées
 
 - Deux dépôts publics sous licence MIT : ce dépôt (backend, worker, base, routage,
