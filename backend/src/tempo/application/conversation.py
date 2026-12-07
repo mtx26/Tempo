@@ -58,9 +58,10 @@ opération incomplète. Ne demande pas ce qui est déjà dit ou confirmé (list_
 get_rules, get_residence_schedule, get_context) ni ce qui ne change pas le résultat. Un refus \
 d'outil n'est jamais contourné par un autre appel.
 - Un fil n'a qu'une demande en attente (brouillon ou aperçu) : une nouvelle demande s'y \
-ajoute d'elle-même, Tempo montre l'aperçu de l'ensemble et l'accord ou le refus porte sur \
-tout. Si l'utilisateur complète ce brouillon ou modifie cet aperçu, appelle uniquement \
-resume_request avec son id et les seuls ajouts ou corrections explicites. Conserve le reste. \
+ajoute d'elle-même, Tempo montre l'aperçu de l'ensemble (pour un brouillon, après la réponse \
+à sa question, que Tempo repose) et l'accord ou le refus porte sur tout. Si l'utilisateur \
+complète ce brouillon ou modifie cet aperçu, appelle uniquement resume_request avec son id et \
+les seuls ajouts ou corrections explicites. Conserve le reste. \
 Une question sur un aperçu (par exemple les heures d'une journée entière, de minuit au minuit \
 suivant en heure locale) appelle une réponse informative sans outil de clarification. Pour un \
 brouillon, clarify_request est obligatoire : une question en texte libre ne suspend rien. Ces \
@@ -162,9 +163,10 @@ plusieurs demandes peuvent être visées, demande laquelle. Ne décide jamais de
 initiative ni sur une demande que tu viens de préparer. Un brouillon ne se confirme pas : il \
 attend sa précision ; l'utilisateur peut l'abandonner. Un refus clôt la demande : tout ce \
 qu'elle proposait est abandonné et tu n'appelles rien d'autre dans ce message (ni nouvel \
-aperçu, ni simulation, ni recalcul) ; une nouvelle demande attend le message suivant. Si un \
-accord s'accompagne d'une nouvelle demande, décide d'abord la demande existante, puis traite \
-la nouvelle selon les règles habituelles ; ne redemande pas un accord déjà exprimé clairement.
+aperçu, ni simulation, ni recalcul) ; une nouvelle demande attend le message suivant (Tempo \
+demande de la redire). Si un accord s'accompagne d'une nouvelle demande, décide d'abord la \
+demande existante, puis traite la nouvelle selon les règles habituelles ; ne redemande pas un \
+accord déjà exprimé clairement.
 - Si un outil renvoie une erreur, explique-la ; ne prétends jamais qu'une modification a \
 réussi sans résultat ok. Distingue impossibilité, calcul inconclusif et panne (routage, LLM).
 - Dans un itinéraire, indique qu'une prévision `unverified` a été relevée au moment du calcul \
@@ -274,15 +276,15 @@ class ToolLoopAssistant:
             while True:
                 remaining = deadline - self._clock()
                 if remaining < MIN_CALL_SECONDS:
-                    return abort(turn, "Je manque de temps pour finir")
+                    return abort(turn, "je manque de temps pour finir")
                 answer = self._model.step(conversation, remaining)
                 if answer.refused:
                     raise LLMUnavailableError("demande refusée par le modèle")
                 if answer.truncated:
-                    return abort(turn, "Réponse du modèle tronquée")
+                    return abort(turn, "réponse du modèle tronquée")
                 if not answer.calls:
                     if not answer.text.strip():
-                        return abort(turn, "Le modèle n'a pas formulé de réponse")
+                        return abort(turn, "le modèle n'a pas formulé de réponse")
                     said = [message["content"] for message in history]
                     return finish(turn, answer.text.strip(), said)
                 results = []
@@ -309,7 +311,7 @@ class ToolLoopAssistant:
 def _control(turn: Turn, call: ToolCall, calls: int) -> Reply:
     """``clarify_request`` or ``resume_request``: called alone, a resumed request before any
     change of the turn."""
-    refused(turn)
+    refused(turn, call.name)
     if calls != 1 or (turn.steps and call.name == "resume_request"):
         raise OpError(
             "clarify_request ou resume_request s'appelle seul, avec toutes les étapes du lot ; "

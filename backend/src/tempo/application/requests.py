@@ -6,7 +6,8 @@ every change is previewed with the re-plan (none is applied directly: ARCHITECTU
 back and saved as a request (``plan_changes``) with the identifiers its steps created, so that
 the user's own decision replays the same changes. A clarification rolls the
 changes back and keeps them in a draft (``conversation_draft``) until the user answers. One
-request waits in a thread: a new one joins it, after its steps, and is decided with it.
+request waits in a thread: a new one joins it, after its steps, and is decided with it; a draft
+keeps its question, a preview that the new one cannot join stays as it was.
 
 The user's decision on a waiting request is recorded by the model (``decide_proposal``): only a
 request that waited before the user's message can be decided, never one prepared in the turn.
@@ -106,8 +107,8 @@ CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
         "when the user's LAST message clearly agrees or refuses it. Never on your own initiative, "
         "never on a request prepared in this turn; if the message is ambiguous or several "
         "requests may be meant, ask which one instead. A draft can only be refused. Applied "
-        "at once: call it before preparing other changes; a new request in the same message "
-        "is then handled as usual.",
+        "at once: call it before preparing other changes; after an agreement, a new request in "
+        "the same message is then handled as usual; after a refusal, nothing else is prepared.",
     ),
     "clarify_request": (
         ClarifyIn,
@@ -223,11 +224,11 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     op = CATALOG.get(name)
     if op is not None and op.mutates:
         try:
-            refused(turn)
+            refused(turn, name)
         except OpError as exc:
             return {"ok": False, "error": str(exc)}
     if any(step["name"] == name and step["arguments"] == arguments for step in turn.steps):
-        raise TurnInterruptedError("Opération répétée pendant la préparation")
+        raise TurnInterruptedError("opération répétée pendant la préparation")
     outcome = _run(turn, name, arguments, [])
     for earlier in turn.operations if outcome["ok"] else ():
         if earlier["name"] == name and not earlier["ok"]:
@@ -236,14 +237,23 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return outcome
 
 
-def refused(turn: Turn) -> None:
+def refused(turn: Turn, name: str) -> None:
     """A refusal ends the turn (the user's instruction « un refus abandonne tout »): nothing
-    is prepared, simulated or re-planned after it in the same message."""
+    is prepared, simulated or re-planned after it in the same message. The attempt (``name``)
+    is recorded; the reply tells the user once to say the other request again (07/12)."""
     if "rejected" in turn.decided:
-        raise OpError(
+        error = (
             "un refus clôt la demande : rien d'autre ne se prépare, ne se simule ni ne se "
             "recalcule dans ce message"
         )
+        fact = {"name": name, "ok": False, "error": error}
+        if not any(operation.get("summary") == _AFTER_REFUSAL for operation in turn.operations):
+            fact["summary"] = _AFTER_REFUSAL
+        turn.operations.append(fact)
+        raise OpError(error)
+
+
+_AFTER_REFUSAL = "Rien d'autre n'est préparé après un refus : redites votre autre demande."
 
 
 def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any]:
@@ -317,9 +327,11 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
 def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
     """The model's answer ends the turn. Its changes, and a re-plan with options, are previewed
     (ARCHITECTURE.md §2: none is applied directly), with the request waiting in the thread when
-    there is one (its steps run again first, then the turn's); a failed change not corrected in
-    the turn stops the batch. Without them, the answer, told by its facts, keeps a re-plan the
-    user asked for. The most urgent open question is added once per conversation (``said``)."""
+    there is one: after the steps of a waiting preview, which run again first; in a waiting
+    draft, which keeps its question (nothing incomplete is previewed). A failed change not
+    corrected in the turn stops the batch. Without them, the answer, told by its facts, keeps a
+    re-plan the user asked for. The most urgent open question is added once per conversation
+    (``said``)."""
     ctx = turn.ctx
     failed = [
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
@@ -331,9 +343,14 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
             steps, keep, previous = _join(turn, turn.steps, [])
             if previous is None:
                 return _propose(turn, [], [], None)
+            if previous.kind == CONVERSATION_DRAFT_KIND:  # previewed once its question answered
+                missing = previous.details["reason"] == "missing_information"
+                status: ClarificationStatus = "missing_information" if missing else "clarification"
+                reply = Reply("", turn.operations, status=status)
+                return _suspend(turn, reply, steps, keep, previous, previous.details["question"])
             _rollback(turn)
             turn.steps.clear()
-            return _rerun(turn, steps, kept_activities(ctx, keep), keep, previous)
+            return _rerun(turn, steps, kept_activities(ctx, keep), keep, previous, numbered=False)
         except (OpError, ValidationError) as exc:
             return abort(turn, validation_detail(exc), keep=False)
     changed: list[str] = []
@@ -358,14 +375,18 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
 
 def ask(turn: Turn, arguments: dict[str, Any]) -> Reply:
     """``clarify_request``: the changes of the turn and those the model declares wait in a draft
-    for the user's answer, with the request waiting in the thread; nothing is applied. Invalid
-    arguments raise, for the model to correct (``OpError``, ``ValidationError``)."""
+    for the user's answer, with the request waiting in the thread (a waiting draft's question
+    is asked with the new one); nothing is applied. Invalid arguments raise, for the model to
+    correct (``OpError``, ``ValidationError``)."""
     body = ClarifyIn.model_validate(arguments)
     steps = _declared(list(turn.steps), body.changes)
     steps, keep, previous = _join(turn, steps, body.keep_activities)
+    question = body.question
+    if previous is not None and previous.kind == CONVERSATION_DRAFT_KIND:
+        question = " ".join(dict.fromkeys([previous.details["question"], question]))
     reply = Reply("", turn.operations, status=body.reason)
     try:
-        return _suspend(turn, reply, steps, keep, previous, body.question)
+        return _suspend(turn, reply, steps, keep, previous, question)
     except OpError as exc:  # the draft cannot be saved (no owner): the turn stops
         return abort(turn, validation_detail(exc))
 
@@ -425,16 +446,20 @@ def _rerun(
     kept: list[dict[str, Any]],
     keep: list[str],
     previous: ProposalRow,
+    *,
+    numbered: bool = True,
 ) -> Reply:
     """The steps of the request waiting in the thread (``previous``), with those that join it,
     run again in the turn with the identifiers they created, then are previewed
-    (``_propose``). A step that fails raises (``OpError``): everything is undone and the request
+    (``_propose``). A step that fails raises its error (``OpError``), ``numbered`` for the model
+    that edits the steps by their number (``resume``): everything is undone and the request
     keeps waiting as it was."""
     try:
         for index, step in enumerate(steps, start=1):
             outcome = _run(turn, step["name"], step["arguments"], step["ids"])
             if not outcome["ok"]:
-                raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
+                at = f"lot interrompu à l'étape {index} : " if numbered else ""
+                raise OpError(f"{at}{outcome['error']}")
         return _propose(turn, kept, keep, previous)
     except (OpError, ValidationError):
         _rollback(turn)
@@ -444,13 +469,28 @@ def _rerun(
 
 
 def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
-    """The turn stops: nothing it prepared is applied. With ``keep``, the changes it ran wait in
-    a draft of their owner, with the request waiting in the thread."""
+    """The turn stops: nothing it prepared is applied. A preview waiting in the thread stays as
+    it was: what the turn prepared is not added to it, and the reply says so (07/12). Otherwise,
+    with ``keep``, the changes it ran wait in a draft of their owner: the draft waiting in the
+    thread, under its own question, or a new one."""
     _rollback(turn)
     reply = Reply(_nothing(reason), turn.operations, status="interrupted")
+    previous = turn.request
+    if (
+        previous is not None
+        and previous.status == "pending"
+        and previous.kind != CONVERSATION_DRAFT_KIND
+        and any(operation.get("rolled_back") for operation in turn.operations)
+    ):
+        reply.text = (
+            "Votre nouvelle demande n'a pas pu être ajoutée à l'aperçu en attente : "
+            f"{reason.rstrip('.')}. L'aperçu en attente reste inchangé."
+        )
+        return _close(turn, reply)
     if keep and turn.steps and turn.ctx.user_id is not None:
         steps, to_keep, previous = _join(turn, turn.steps, [])
-        return _suspend(turn, reply, steps, to_keep, previous, "Que faut-il compléter ?")
+        question = "Que faut-il compléter ?" if previous is None else previous.details["question"]
+        return _suspend(turn, reply, steps, to_keep, previous, question)
     return _close(turn, reply)
 
 
@@ -702,8 +742,9 @@ def _rollback(turn: Turn) -> None:
 
 
 def _close(turn: Turn, reply: Reply) -> Reply:
-    """End a turn that kept none of its changes, the decisions first. The request waiting in
-    the thread, saved again under another id (a preview revised or joined), is replaced."""
+    """End a turn that kept none of its changes, the decisions first (and what a refusal left
+    unprepared). The request waiting in the thread, saved again under another id (a preview
+    revised or joined), is replaced."""
     ctx = turn.ctx
     current = reply.draft_id or reply.proposal_id
     revised = turn.request
@@ -723,7 +764,11 @@ def _close(turn: Turn, reply: Reply) -> Reply:
             kind=revised.kind,
             superseded_by=current,
         )
-    told = [op["summary"] for op in turn.operations if op["name"] == "decide_proposal"]
+    told = [
+        op["summary"]
+        for op in turn.operations
+        if op["name"] == "decide_proposal" or op.get("summary") == _AFTER_REFUSAL
+    ]
     reply.text = "\n".join([*told, reply.text])
     return reply
 

@@ -347,20 +347,28 @@ Contrat (implémenté) :
 - Une seule demande attend par fil (décision de l'utilisateur du 07/12 : « l'aperçu, c'est
   tous les changements en attente de validation ») : la plus récente des demandes non
   expirées du fil (`active_requests`), aperçu ou brouillon. Une nouvelle demande du fil s'y
-  ajoute (aucun changement n'étant appliqué directement, §2) : ses étapes suivent celles de la demande en
-  attente (une étape qu'elle contient déjà, même opération et mêmes arguments, n'est pas
-  ajoutée deux fois), qui garde ses activités à conserver et ses options de recalcul (sauf
-  demande plus forte du tour). Pour un aperçu, toutes les étapes s'exécutent de nouveau dans le tour avec
-  leurs identifiants, comme pour `resume_request`, et l'aperçu dit l'effet de chacune puis
-  tout ce que le recalcul change ; une précision (`clarify_request`) ou une interruption les
-  garde dans un brouillon. Un brouillon garde sa ligne et son identifiant (sa question reste
-  sans réponse si la nouvelle demande est prévisualisée : l'aperçu montre tout avant
-  l'accord) ; un aperçu complété reçoit son propre identifiant et l'ancien devient obsolète
-  (`superseded_by`). L'accord ou le refus porte sur l'ensemble. Si une étape échoue une fois
-  jointe, le tour l'annonce (« Lot interrompu à l'étape N : … ») et la demande en attente
-  reste telle quelle. Ne s'y ajoute pas une demande décidée dans le même message (« oui, et
-  ajoute… »), expirée ou d'un autre fil. Une question ouverte du planning n'est posée qu'une
-  fois par conversation.
+  ajoute (aucun changement n'étant appliqué directement, §2) : ses étapes suivent celles de
+  la demande en attente (une étape qu'elle contient déjà, même opération et mêmes arguments,
+  n'est pas ajoutée deux fois), qui garde ses activités à conserver et ses options de
+  recalcul (sauf demande plus forte du tour). L'accord ou le refus porte sur l'ensemble
+  (décisions de l'utilisateur du 07/12 en réponse à la revue) :
+  - aperçu en attente : toutes les étapes s'exécutent de nouveau dans le tour avec leurs
+    identifiants, comme pour `resume_request`, et l'aperçu dit l'effet de chacune puis tout
+    ce que le recalcul change ; l'aperçu complété reçoit son propre identifiant et l'ancien
+    devient obsolète (`superseded_by`). Une précision (`clarify_request`) garde l'ensemble
+    dans un brouillon. Si la nouvelle demande ne peut pas s'y ajouter (étape en échec une
+    fois jointe, recalcul impossible) ou si le tour est interrompu (ci-dessous), rien du
+    tour n'est gardé et l'aperçu reste tel quel, confirmable : « Votre nouvelle demande n'a
+    pas pu être ajoutée à l'aperçu en attente : <motif>. L'aperçu en attente reste
+    inchangé. », sans numéro d'étape du lot fusionné ;
+  - brouillon en attente : il garde sa ligne, son identifiant et sa question ; la nouvelle
+    demande, complète, interrompue ou elle-même en attente d'une précision (les deux
+    questions sont alors posées), y attend la réponse : rien d'incomplet ne devient
+    confirmable, l'aperçu de l'ensemble vient avec la réponse (`resume_request`).
+
+  Ne s'y ajoute pas une demande décidée dans le même message (« oui, et ajoute… »), expirée
+  ou d'un autre fil. Une question ouverte du planning n'est posée qu'une fois par
+  conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
@@ -376,10 +384,12 @@ Contrat (implémenté) :
   demandes peuvent être visées, elle demande laquelle. Garde : seule une demande en attente
   avant le message de l'utilisateur peut être décidée (une proposition d'une source créée
   entre deux tours l'est, une demande préparée pendant le tour non : Lia ne confirme pas ses
-  propres propositions). Un refus termine le tour (consigne « un refus abandonne tout ») :
-  après lui, aucun changement, simulation, recalcul, brouillon ni aperçu ne se prépare dans le
-  même message (erreur rendue au modèle, jamais annoncée) ; une nouvelle demande attend le
-  message suivant. La confirmation dit l'effet de chaque étape rejouée et les nouveaux
+  propres propositions). Un refus termine le tour (consigne « un refus abandonne tout »), quoi
+  qu'il refuse (demande du fil, brouillon abandonné, proposition du coach) : après lui, aucun
+  changement, simulation, recalcul, brouillon ni aperçu ne se prépare dans le même message
+  (erreur rendue au modèle) ; si le modèle l'a tenté, la réponse le dit une fois, même quand
+  les faits remplacent son texte : « Rien d'autre n'est préparé après un refus : redites
+  votre autre demande. ». La confirmation dit l'effet de chaque étape rejouée et les nouveaux
   problèmes de son recalcul (« Confirmé : … »). Un même message peut confirmer une demande et
   en formuler une nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
   accord déjà clair, puis traite la nouvelle demande selon la règle habituelle (aperçu et
@@ -395,9 +405,12 @@ Contrat (implémenté) :
   passe par Gemini : pendant une panne, rien n'est décidé (`llm_unavailable`).
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
   tronquée, le budget de temps épuisé, une opération répétée ou un changement en échec non
-  corrigé annule aussi toutes les écritures métier du tour. Les opérations préparées et validées avant
-  l'interruption restent disponibles pour reprise. La planification et le worker
-  fonctionnent indépendamment de Gemini.
+  corrigé annule aussi toutes les écritures métier du tour. Les opérations préparées et
+  validées avant l'interruption restent disponibles pour reprise : dans le brouillon en
+  attente du fil, sous sa question, sinon dans un nouveau brouillon (« Que faut-il
+  compléter ? ») ; un aperçu en attente reste tel quel et la réponse dit que la nouvelle
+  demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
+  de Gemini.
 - Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
   temps restant) ; Home Assistant attend jusqu'à 150 s, de sorte que l'utilisateur entend le
   résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique. Ce
@@ -6391,21 +6404,38 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   `_suspend`, `_save`, `_close`), généralisé à `finish`, `clarify_request` et à
   l'interruption ; supprimés : la règle « une nouvelle demande n'en remplace aucune », le
   choix entre plusieurs demandes du fil (consigne, données du message) et le marqueur
-  `resumed` du tour. Cas limites décidés par l'agent : brouillon en attente + nouvelle demande
-  prévisualisée = aperçu de tout sur la ligne du brouillon (question laissée sans réponse) ;
-  demande expirée ou d'un autre fil non concernée ; plusieurs demandes déjà en attente dans un
-  fil avant cette version : la plus récente est celle du fil, les autres expirent seules
-  (15 min pour un aperçu, 24 h pour un brouillon). Plus aucune application directe en
-  conversation (décision de l'utilisateur du 07/12, réponse à la revue de G6) : une création
-  simple et isolée, un rappel, du travail déclaré, un compte rendu d'activité ou un accusé de
-  notification passent aussi par un aperçu et rejoignent la demande qui attend dans le fil
-  (ils ne la rendent plus obsolète à l'accord) ; supprimés : le prédicat `_requires_approval`,
-  la propriété `direct` du catalogue, l'état `simulated` du tour, le recalcul de fin de tour
-  après un changement direct et le fait « Fait : … ». Seul un recalcul sans option demandé
-  par l'utilisateur (`plan_now`) reste appliqué dans le tour. Les écritures des services
-  (`/v1/operations`) et les recalculs du worker n'utilisaient pas ce prédicat : inchangés.
-  Vérifié par les tests ciblés (`test_assistant.py`, `test_assistant_characterization.py`,
-  `test_decisions.py`, `test_operations.py`) ; non vérifié avec le vrai Gemini.
+  `resumed` du tour. Cas limites décidés par l'agent : demande expirée ou d'un autre fil non
+  concernée ; plusieurs demandes déjà en attente dans un fil avant cette version : la plus
+  récente est celle du fil, les autres expirent seules (15 min pour un aperçu, 24 h pour un
+  brouillon). Décisions de l'utilisateur du 07/12 en réponse à la revue de G6 et G2 :
+  - plus aucune application directe en conversation : une création simple et isolée, un
+    rappel, du travail déclaré, un compte rendu d'activité ou un accusé de notification
+    passent aussi par un aperçu et rejoignent la demande qui attend dans le fil (ils ne la
+    rendent plus obsolète à l'accord, R5) ; supprimés : le prédicat `_requires_approval`, la
+    propriété `direct` du catalogue, l'état `simulated` du tour, le recalcul de fin de tour
+    après un changement direct et le fait « Fait : … ». Seul un recalcul sans option demandé
+    par l'utilisateur (`plan_now`) reste appliqué dans le tour. Les écritures des services
+    (`/v1/operations`) et les recalculs du worker n'utilisaient pas ce prédicat : inchangés ;
+  - brouillon en attente + nouvelle demande (M1, R2) : tout reste dans le brouillon, sous sa
+    question (`_suspend`), au lieu d'un aperçu confirmable qui laissait la question sans
+    réponse ; l'aperçu de l'ensemble vient avec la réponse (`resume_request`) ;
+  - nouvelle demande qui ne peut pas s'ajouter à l'aperçu en attente (M2, R1) ou tour
+    interrompu pendant qu'il attend (m1, R3) : l'aperçu reste tel quel et confirmable (plus de
+    brouillon « Que faut-il compléter ? » à sa place) ; la réponse le dit, sans numéro d'étape
+    du lot fusionné. Un tour interrompu pendant qu'un brouillon attend y ajoute ses
+    changements, sous la question du brouillon ;
+  - refus + autre demande dans le même message (M3, R4) : la garde `refused` (G2) est gardée
+    pour tout refus et la réponse l'annonce une fois (« Rien d'autre n'est préparé après un
+    refus : redites votre autre demande. »), même quand les faits remplacent le texte du
+    modèle (`_close` compris).
+
+  Décision de l'agent : une précision (`clarify_request`) d'une nouvelle demande pendant
+  qu'un brouillon attend pose les deux questions (celle du brouillon d'abord), pour que rien
+  d'incomplet ne devienne confirmable. Non retenu (m2 de la revue) : empêcher un `plan_now`
+  du modèle après un accord, règle nouvelle non demandée. Vérifié par les tests ciblés
+  (`test_assistant.py`, `test_assistant_characterization.py`, `test_decisions.py`,
+  `test_operations.py`, `test_review_gaps.py`, `test_without_gemini.py`,
+  `test_api_planning.py`, contrat Home Assistant) ; non vérifié avec le vrai Gemini.
 
 ## 13. Décisions techniques conservées
 

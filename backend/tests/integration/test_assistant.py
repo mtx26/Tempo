@@ -717,9 +717,13 @@ def test_a_confirmation_tells_what_it_did_with_one_replan(session: Session) -> N
     assert _versions(session) == before + 1
 
 
+AFTER_REFUSAL = "Rien d'autre n'est préparé après un refus : redites votre autre demande."
+
+
 def test_a_refusal_ends_the_turn_without_replan(session: Session) -> None:
     """06/12 (A6, C): « un refus abandonne tout » : after a refusal, nothing else is prepared
-    or computed in the message; the model reads why, the user reads the refusal alone."""
+    or computed in the message; the model reads why, the user reads the refusal and that
+    nothing else was prepared (07/12, M3)."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
     proposal = _absence_preview(session, ctx)
@@ -732,7 +736,8 @@ def test_a_refusal_ends_the_turn_without_replan(session: Session) -> None:
     reply = assistant(llm).reply(ctx, "non", [])
     (told,) = tool_results(llm.requests[2])
     assert told["ok"] is False and "refus" in told["error"], told
-    assert reply.status == "rejected" and reply.text == "Refusé : les changements de l'aperçu."
+    assert reply.status == "rejected"
+    assert reply.text == f"Refusé : les changements de l'aperçu.\n{AFTER_REFUSAL}", reply.text
     assert _versions(session) == before and replan_request(session) is None
 
 
@@ -758,7 +763,7 @@ def test_a_refusal_never_prepares_a_new_preview(session: Session) -> None:
     assert [r["ok"] for r in tool_results(llm.requests[2])] == [False]
     assert [r["ok"] for r in tool_results(llm.requests[3])] == [False]
     assert reply.status == "rejected" and reply.proposal_id is None and reply.draft_id is None
-    assert reply.text == "Refusé : les changements de l'aperçu.", reply.text
+    assert reply.text == f"Refusé : les changements de l'aperçu.\n{AFTER_REFUSAL}", reply.text
     statuses = session.scalars(select(ProposalRow.status)).all()
     assert statuses == ["rejected"]
     assert lesson.attendance is None
@@ -772,6 +777,66 @@ DENTIST = {
     "travel_to": False,
     "travel_back": False,
 }
+
+
+@pytest.mark.parametrize("waiting", ["preview", "draft", "coach"])
+def test_a_refusal_says_once_that_the_other_request_was_not_prepared(
+    session: Session, waiting: str
+) -> None:
+    """07/12 (M3 of the review, R4): a refusal ends the message, whatever is refused (the
+    thread's preview or draft, a proposal of the coach); another request of the same message
+    is not prepared and the reply says so, once, even when facts replace the model's text."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    if waiting == "preview":
+        refused, told = _absence_preview(session, ctx), "Refusé : les changements de l'aperçu."
+    elif waiting == "draft":
+        asked = assistant(
+            ScriptedModels(response(tool_use("clarify_request", {"question": "Quand ?"})))
+        ).reply(ctx, "ajoute un rendez-vous", [])
+        refused, told = str(asked.draft_id), "Demande abandonnée."
+    else:
+        coach = ProposalRow(
+            kind="coach_plan_change", title="Séance du coach", dedupe_key="c", created_at=NOW
+        )
+        session.add(coach)
+        session.flush()
+        refused, told = str(coach.id), "Refusé : « Séance du coach »."
+    llm = ScriptedModels(
+        response(
+            tool_use("decide_proposal", {"proposal_id": refused, "approve": False}),
+            tool_use("create_event", DENTIST),
+        ),
+        response(tool_use("plan_now", {})),
+        response(say("C'est noté, le dentiste est ajouté.")),
+    )
+    reply = assistant(llm).reply(ctx, "non, et ajoute le dentiste jeudi à 21 h", [])
+    assert reply.status == "rejected", reply.text
+    assert reply.text == f"{told}\n{AFTER_REFUSAL}", reply.text
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Dentiste")) is None
+    assert session.scalars(select(ProposalRow).where(ProposalRow.status == "pending")).all() == []
+
+
+def test_a_refusal_alone_and_a_refusal_cut_short_are_told_as_they_are(session: Session) -> None:
+    """The announcement follows an attempt only: a refusal alone is told alone; a turn that
+    runs out of time after an attempt tells it before the interruption."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    alone = assistant(ScriptedModels(*decision_turn(_absence_preview(session, ctx), False)))
+    assert alone.reply(ctx, "non", []).text == "Refusé : les changements de l'aperçu."
+    proposal = _absence_preview(session, ctx, day=1)
+    ticks = iter([0.0, 0.0, 58.0])
+    llm = ScriptedModels(
+        response(
+            tool_use("decide_proposal", {"proposal_id": proposal, "approve": False}),
+            tool_use("create_event", DENTIST),
+        )
+    )
+    cut = assistant(llm, clock=lambda: next(ticks)).reply(ctx, "non, et le dentiste", [])
+    assert cut.text == (
+        f"Refusé : les changements de l'aperçu.\n{AFTER_REFUSAL}\n"
+        "Je manque de temps pour finir. Aucune modification appliquée."
+    ), cut.text
 
 
 def test_the_instructions_leave_the_replan_to_tempo() -> None:
@@ -1574,6 +1639,153 @@ def test_a_simple_creation_is_previewed_and_joins_the_waiting_preview(session: S
     assert lesson is not None and lesson.attendance is not None
 
 
+NOT_ADDED = "Votre nouvelle demande n'a pas pu être ajoutée à l'aperçu en attente : "
+UNCHANGED = ". L'aperçu en attente reste inchangé."
+
+
+def test_a_request_that_cannot_join_the_waiting_preview_leaves_it_as_it_was(
+    session: Session,
+) -> None:
+    """07/12 (M2 of the review, R1): a new request whose steps fail once added to the waiting
+    preview is not kept, the reply says why (no step number of the merged batch) and the
+    preview waits as it was, confirmable by « oui »."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    setup = OpContext(session, NOW, TZ, "assistant", FakeRouting())
+    activity = run_operation(setup, "create_event", DENTIST)["result"]["activity"]["id"]
+    cancel = ScriptedModels(
+        response(tool_use("cancel_event", {"activity_id": activity})), response(say("Prêt."))
+    )
+    preview = assistant(cancel).reply(ctx, "annule le dentiste", []).proposal_id
+    assert preview is not None
+    rename = {"activity_id": activity, "title": "Contrôle"}
+    later = assistant(
+        ScriptedModels(response(tool_use("update_event", rename)), response(say("Prêt.")))
+    ).reply(ctx, "renomme le dentiste en contrôle", [])
+    assert later.status == "interrupted" and later.proposal_id is later.draft_id is None
+    assert later.text == (
+        f"{NOT_ADDED}activité annulée : non modifiable (seule une activité annulée se "
+        f"restaure){UNCHANGED}"
+    ), later.text
+    assert _pending(session) == [preview] and ctx.changed == []
+    row = session.get(ProposalRow, uuid.UUID(preview))
+    assert row is not None and [step["name"] for step in row.details["plan_changes"]] == [
+        "cancel_event"
+    ]
+    done = assistant(ScriptedModels(*decision_turn(preview))).reply(ctx, "oui", [])
+    assert done.status == "completed", done.text
+    dentist = session.get(ActivityRow, uuid.UUID(activity))
+    assert dentist is not None and (dentist.status, dentist.title) == ("cancelled", "Dentiste")
+
+
+def test_an_interruption_leaves_the_waiting_preview_as_it_was(session: Session) -> None:
+    """07/12 (m1 of the review, R3): a turn interrupted while a preview waits keeps none of its
+    changes and says so; the preview waits as it was (no draft takes its place)."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    proposal = _absence_preview(session, ctx)
+    lesson = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.kind == "class")
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()[1]
+    second = {"activity_id": f"activity:{lesson.id}", "attendance": "absent"}
+    lost = {"activity_id": str(uuid.uuid4()), "title": "x"}
+    llm = ScriptedModels(
+        response(tool_use("set_class_attendance", second), tool_use("update_event", lost)),
+        response(say("Prêt.")),
+    )
+    reply = assistant(llm).reply(ctx, "ni mardi, et renomme l'autre", [])
+    assert reply.status == "interrupted" and reply.proposal_id is reply.draft_id is None
+    assert reply.text.startswith(f"{NOT_ADDED}lot interrompu : activité introuvable"), reply.text
+    assert reply.text.endswith(UNCHANGED), reply.text
+    assert _pending(session) == [proposal] and lesson.attendance is None
+    row = session.get(ProposalRow, uuid.UUID(proposal))
+    assert row is not None and len(row.details["plan_changes"]) == 1
+    assert assistant(ScriptedModels(*decision_turn(proposal))).reply(ctx, "oui", []).status == (
+        "completed"
+    )
+
+
+def _draft(ctx: OpContext) -> str:
+    """A draft of work, waiting for the answer to « Quelle échéance ? »."""
+    work = {"kind": "study", "title": "Projet en attente", "duration_minutes": 60}
+    paused = {
+        "changes": [{"name": "create_event", "arguments": {**work, "splittable": True}}],
+        "question": "Quelle échéance ?",
+    }
+    asked = assistant(ScriptedModels(response(tool_use("clarify_request", paused)))).reply(
+        ctx, "ajoute le projet", []
+    )
+    assert asked.draft_id is not None, asked.text
+    return asked.draft_id
+
+
+def test_an_interruption_adds_its_changes_to_the_waiting_draft_under_its_question(
+    session: Session,
+) -> None:
+    """07/12 (m1 of the review): a turn interrupted while a draft waits adds its changes to the
+    draft, which keeps its own question."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    draft = _draft(ctx)
+    lost = {"activity_id": str(uuid.uuid4()), "title": "x"}
+    llm = ScriptedModels(
+        response(tool_use("create_event", DENTIST), tool_use("update_event", lost)),
+        response(say("Prêt.")),
+    )
+    reply = assistant(llm).reply(ctx, "et le dentiste jeudi, et renomme l'autre", [])
+    assert reply.status == "interrupted" and reply.draft_id == draft, reply.text
+    assert reply.text.startswith("Lot interrompu : activité introuvable"), reply.text
+    assert reply.text.endswith(
+        "Aucune modification appliquée. Quelle échéance ? Pour abandonner la demande, "
+        "dites-le simplement."
+    ), reply.text
+    row = session.get(ProposalRow, uuid.UUID(draft))
+    assert row is not None and row.details["question"] == "Quelle échéance ?"
+    titles = [step["arguments"]["title"] for step in row.details["plan_changes"]]
+    assert titles == ["Projet en attente", "Dentiste"] and _pending(session) == [draft]
+
+
+def test_a_new_request_while_a_draft_waits_stays_in_it_under_its_question(
+    session: Session,
+) -> None:
+    """07/12 (M1 of the review, R2): a new request while a draft waits for its answer joins the
+    draft, which keeps its question: nothing incomplete becomes confirmable; the preview of
+    everything follows the answer. A new request that needs its own answer adds its question
+    to the draft's."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    draft = _draft(ctx)
+    models = ScriptedModels(response(tool_use("create_event", DENTIST)), response(say("Prêt.")))
+    joined = assistant(models).reply(ctx, "ajoute aussi le dentiste jeudi à 21 h", [])
+    assert (joined.status, joined.draft_id, joined.proposal_id) == ("clarification", draft, None)
+    assert joined.text == (
+        "Demande en attente. Aucune modification appliquée. Quelle échéance ? Pour abandonner "
+        "la demande, dites-le simplement."
+    ), joined.text
+    early = assistant(ScriptedModels(*decision_turn(draft))).reply(ctx, "oui", [])
+    assert early.status == "interrupted" and _pending(session) == [draft], early.text
+    outing = {"name": "create_event", "arguments": {"title": "Sortie", "scheduling": "fixed"}}
+    paused = {"changes": [outing], "question": "À quelle heure, la sortie ?"}
+    asked = assistant(ScriptedModels(response(tool_use("clarify_request", paused)))).reply(
+        ctx, "et une sortie samedi", []
+    )
+    assert asked.draft_id == draft, asked.text
+    row = session.get(ProposalRow, uuid.UUID(draft))
+    assert row is not None
+    assert row.details["question"] == "Quelle échéance ? À quelle heure, la sortie ?"
+    titles = [step["arguments"]["title"] for step in row.details["plan_changes"]]
+    assert titles == ["Projet en attente", "Dentiste", "Sortie"]
+    deadline = {"step": 1, "arguments": {"deadline": "2026-12-11"}}
+    answer = {"draft_id": draft, "edits": [deadline, {"step": 3, "remove": True}]}
+    resumed = assistant(ScriptedModels(response(tool_use("resume_request", answer)))).reply(
+        ctx, "vendredi, et oublie la sortie", []
+    )
+    assert resumed.proposal_id == draft, resumed.text
+    assert "« Projet en attente »" in resumed.text and "« Dentiste »" in resumed.text
+
+
 def test_an_open_question_is_asked_once_per_conversation(session: Session) -> None:
     from tempo.db.store import notify
 
@@ -1698,8 +1910,8 @@ def test_a_new_request_joins_the_draft_of_its_thread_and_a_clarification_is_idem
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
     """A clarification retried with the same key is made once. Another request while the draft
-    waits joins it: the draft's row becomes the preview of both (its question unanswered, the
-    preview shows everything before any agreement)."""
+    waits joins it and waits with it for the answer to its question (07/12, M1 of the review);
+    once answered, the draft's row becomes the preview of both."""
     with sessions.begin() as session:
         seed(session)
     work = {
@@ -1748,15 +1960,25 @@ def test_a_new_request_joins_the_draft_of_its_thread_and_a_clarification_is_idem
         second = api.post(
             "/v1/conversation", headers=AUTH, json={"text": "Prépare un autre projet indépendant"}
         ).json()
-    assert len(llm.requests) == 3
-    assert second["status"] == "pending_confirmation", second
-    assert second["proposal_id"] == first["draft_id"]
-    assert all(f"« {title} »" in second["reply"] for title in (work["title"], other["title"]))
+        assert len(llm.requests) == 3
+        assert second["status"] == "clarification", second
+        assert second["draft_id"] == first["draft_id"] and "proposal_id" not in second
+        assert "Quelle échéance ?" in second["reply"]
+        with sessions() as session:
+            row = session.get(ProposalRow, uuid.UUID(second["draft_id"]))
+            assert row is not None and row.kind == "conversation_draft"
+            steps = [(step["name"], step["arguments"]) for step in row.details["plan_changes"]]
+            assert steps == [("create_event", work), ("create_event", other)]
+        deadline = {"step": 1, "arguments": {"deadline": "2026-12-11"}}
+        answer = {"draft_id": first["draft_id"], "edits": [deadline]}
+        llm.script.append(response(tool_use("resume_request", answer)))
+        third = api.post("/v1/conversation", headers=AUTH, json={"text": "Vendredi"}).json()
+    assert third["status"] == "pending_confirmation", third
+    assert third["proposal_id"] == first["draft_id"]
+    assert all(f"« {title} »" in third["reply"] for title in (work["title"], other["title"]))
     with sessions() as session:
-        row = session.get(ProposalRow, uuid.UUID(second["proposal_id"]))
+        row = session.get(ProposalRow, uuid.UUID(third["proposal_id"]))
         assert row is not None and row.kind == "plan_changes" and row.status == "pending"
-        steps = [(step["name"], step["arguments"]) for step in row.details["plan_changes"]]
-        assert steps == [("create_event", work), ("create_event", other)]
 
 
 def test_expired_draft_cannot_be_resumed(session: Session) -> None:
