@@ -309,9 +309,9 @@ def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Se
 
 
 def test_after_a_night_out_the_next_morning_leaves_from_there(session: Session) -> None:
-    """Review of 04/12: an evening out until 02:00 (way back not declared « par ses propres
-    moyens »): the last place reached stays the origin across midnight (§7), the next morning's
-    class is reached from the club, no way home is invented in the night."""
+    """An evening out until 02:00 (way back not declared « par ses propres moyens »): back home
+    at 02:30, leaving for the morning class at 8:20, long enough there (``HOME_STAY``, rule of
+    07/12; before, the review of 04/12 kept the club as the origin across midnight)."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting())
     outing = {
@@ -326,10 +326,10 @@ def test_after_a_night_out_the_next_morning_leaves_from_there(session: Session) 
     after = [
         (t["origin"], t["destination"], datetime.fromisoformat(t["end"]))
         for t in published_trips(session)
-        if at(8, 15) <= datetime.fromisoformat(t["start"]) < at(9, 12)
+        if at(8, 19) <= datetime.fromisoformat(t["start"]) < at(9, 12)
     ]
-    assert [(origin, destination) for origin, destination, _ in after] == [("club", "campus")]
-    assert at(9, 9) <= after[0][2] <= at(9, 10)
+    assert [(o, d) for o, d, _ in after] == [("club", "home"), ("home", "campus")]
+    assert at(9, 9) <= after[-1][2] <= at(9, 10)
 
 
 def _study_without_declared_hours(session: Session, **work: Any) -> list[tuple[datetime, int]]:

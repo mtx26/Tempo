@@ -137,7 +137,7 @@ PLACES = {
 
 def pairs(day: int) -> set[tuple[str, str]]:
     """The profiles of a day: to a place used that day, from one used that day or the day
-    before (the first journey of a day leaves from where the previous one ended)."""
+    before (a way back after midnight)."""
     return {(a, b) for a in PLACES[day] | PLACES[day - 1] for b in PLACES[day] if a != b}
 
 

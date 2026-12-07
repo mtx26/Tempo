@@ -81,13 +81,14 @@ def solves(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
 
 def test_every_commitment_elsewhere_is_reached_directly_by_a_journey_ready_before_it() -> None:
     """A journey is mandatory for each commitment held elsewhere than where the user is: from
-    the previous commitment (never via the residence), leaving after it ends, arriving a buffer
-    before the commitment starts; the block runs up to the official start."""
+    the previous commitment (through the residence only with an hour and a half there,
+    ``HOME_STAY``: not here), leaving after it ends, arriving a buffer before the commitment
+    starts; the block runs up to the official start."""
     race = Commitment(
-        "race", "10 km", at(8, 14), at(8, 15), CommitmentKind.RACE, CLUB, late_allowed=False
+        "race", "10 km", at(8, 11), at(8, 12), CommitmentKind.RACE, CLUB, late_allowed=False
     )
     visit = Commitment(
-        "visit", "Visite", at(8, 18), at(8, 19), CommitmentKind.OTHER, FRIEND, late_allowed=True
+        "visit", "Visite", at(8, 13), at(8, 14), CommitmentKind.OTHER, FRIEND, late_allowed=True
     )
     commitments = [lecture(8, 8, 10), race, visit]
     outcome = plan(data(commitments=commitments), FakeRouting())

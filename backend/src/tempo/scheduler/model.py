@@ -312,12 +312,19 @@ class TravelNetwork(Protocol):
     def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
         """After the activity starting at ``start``, when the chain stops before the next
         activity: back to the base in force at its end (``stay`` False), or to the planned
-        location beginning after it (``Chain.stay``) by its start. None: impossible."""
+        location beginning after it (``Chain.stay``) by its start, through the base when the
+        user can stay there long enough (``const.HOME_STAY``). None: impossible."""
         ...
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
         """To the activity starting at ``start`` from the base in force then, the chain having
         stopped before it. None: impossible."""
+        ...
+
+    def home(self, activity: int, start: datetime) -> tuple[datetime | None, datetime | None]:
+        """For the rule of the way back within a day (``const.HOME_STAY``): when the user,
+        back from the activity starting at ``start``, is at the base, and when the journey
+        from the base to it leaves (None: no such journey)."""
         ...
 
 

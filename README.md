@@ -214,10 +214,12 @@ fixes it at that time: it is locked, and its conditions have no effect until it 
 conflict with a locked item is notified and nothing moves. The coach's proposals (a new version
 of a session you protected) appear in the "Pending approvals" sensor.
 
-Within a day, Tempo links each commitment directly to the next one. After the last one of the
-evening, you go back to your base (residence, or the planned place covering that evening); the
-next day starts from there. To sleep elsewhere, or to stay somewhere for a while, state the
-place and the period (a planned place). For an activity, classes included, say « je rentre par
+When a place is over (an activity or a planned place), Tempo sends you back to where you
+should be (the planned place in force, else your residence) if you can stay there at least an
+hour and a half before leaving for the next place, margins included; otherwise it goes straight to the
+next place. After the last one of the evening you always go back; the next day starts from
+there. To sleep elsewhere, or to stay somewhere for a while, state the place and the period (a
+planned place). For an activity, classes included, say « je rentre par
 mes propres moyens » (*I'll get home on my own*: no return trip is booked, and you are home
 afterwards), « j'y vais par mes propres moyens » (*I'll get there on my own*) or « je pars de
 chez Léa » (*I'm leaving from Léa's*: the trip starts there). You can say « Privilégie toujours le bus E110 de 7 h 14 »

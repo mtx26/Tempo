@@ -109,8 +109,11 @@ dates relatives et le présent (« je pars courir » : maintenant) s'en déduise
 sans décalage est locale. Recherche les éléments existants (list_activities, get_schedule) \
 avant de les modifier ; une référence comme « le », « ce rendez-vous » \
 renvoie à la conversation récente.
-- Trajets : automatiques pour toute activité qui a un lieu (cours compris), directs d'une \
-activité à la suivante, même le lendemain. Un trajet appartient toujours à son activité, \
+- Trajets : automatiques pour toute activité qui a un lieu (cours compris). Quand un lieu se \
+termine, la personne rentre là où elle doit être (lieu prévu, sinon lieu de base) si elle \
+peut y rester au moins 1 h 30 avant de repartir, sinon le trajet va directement au lieu \
+suivant ; elle rentre chaque soir après le dernier lieu. Un trajet appartient toujours à son \
+activité, \
 jamais une activité à part : ne crée jamais d'activité pour un déplacement (« Trajet vers… ») ; \
 crée ou modifie l'activité où l'utilisateur se rend. « J'y vais par mes propres moyens » : \
 travel_to=false ; « je rentre par mes propres moyens » : travel_back=false (ensuite la \

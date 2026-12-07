@@ -94,10 +94,13 @@ M -- T
   pendant ses sorties ; il étudie là où il est. La position réelle vient uniquement du
   `device_tracker` du téléphone ; fraîche et précise, elle prime sur la présence prévue pour un
   trajet immédiat, sans modifier les lieux de base.
-- Les trajets nécessaires sont obligatoires et directs entre deux activités du même jour ; un
-  retour à une résidence entre deux activités du même jour n'existe que sur demande explicite.
-  Après la dernière activité du soir, l'utilisateur rentre à sa base (décision du 06/12) ; pour
-  dormir ailleurs, un lieu prévu couvre la nuit.
+- Les trajets nécessaires sont obligatoires. Quand un lieu se termine (activité ou lieu
+  prévu), l'utilisateur retourne au lieu où il doit être (lieu prévu en vigueur, sinon lieu de
+  base) s'il peut y rester au moins 1 h 30 entre son arrivée et le départ vers le lieu
+  suivant, marges comprises ; sinon le trajet va directement au lieu suivant ; sans lieu
+  ensuite ce soir-là, il y retourne toujours (décision de l'utilisateur du 07/12,
+  `const.HOME_STAY`, « pour limiter les trajets »). Pour dormir ailleurs, un lieu prévu couvre
+  la nuit.
 - **Clarification** : une information manquante, ambiguë ou contradictoire fait l'objet d'une
   question ; seuls l'élément et la période concernés attendent, le reste est planifié. Rien
   n'est supposé. Les questions du planificateur restent disponibles dans Assist par ordre
@@ -607,7 +610,8 @@ Règles du modèle :
   à la publication. Un trajet (`travel`) est identifié par son ancre : ce qu'il
   dessert (`to:<événement>`, `stay-in:` / `stay-out:<lieu prévu>`, `back:<lieu prévu>` pour le
   retour vers un lieu prévu avant sa fin dans la journée, `switch:<jour>` pour le changement de
-  résidence de ce jour de changement, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
+  résidence de ce jour de changement, `home:<événement>` pour un retour à la base entre deux
+  lieux du même jour, `home:<jour>` pour le retour du soir) ; `journey` est l'itinéraire
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
@@ -808,19 +812,39 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - position réelle seulement si fraîche et précise (`assess_position`, aussi pour
   le champ `gps` de `get_location`, qui donne l'âge et la fiabilité sans les coordonnées), pour les trajets
   immédiats ; elle ne modifie jamais la présence prévue ;
-- présence prévue : une chaîne chronologique relie les engagements situés. Au sein d'une
-  journée, les trajets s'enchaînent directement ; un lieu prévu qui commence entre deux
-  engagements crée une étape avec une heure d'arrivée. Règle unique (précision de l'utilisateur
-  du 07/12, qui remplace la règle du 29/11 « entre deux journées, le dernier lieu reste
-  l'origine ; aucun retour n'est inventé ») : quand un lieu est fini (activité ou lieu prévu),
-  s'il y a un lieu suivant le même jour, le trajet va directement vers lui ; sinon,
-  l'utilisateur retourne au lieu où il doit être, le lieu prévu en vigueur s'il y en a un,
-  sinon le lieu de base (`engine.home_tonight`, retour `home:<jour>` ; un lieu prévu qui
-  commence plus tard ce jour-là est un lieu suivant, rejoint par `stay-in:`). Un engagement
-  fini à minuit appartient au jour d'avant (`engine.evening` : le jour de sa dernière minute).
-  Le lendemain, la chaîne repart de là. La même définition sert au modèle
-  (`Chain.home_tonight`, lue par le solveur : lien direct de nuit interdit, arrêt `home`) ;
-  le validateur vérifie seulement la continuité des trajets. Après un changement, le trajet
+- présence prévue : une chaîne chronologique relie les engagements situés ; un lieu prévu
+  qui commence entre deux engagements crée une étape avec une heure d'arrivée. Règle du retour
+  (décision de l'utilisateur du 07/12, qui remplace la règle du 29/11 « entre deux journées, le
+  dernier lieu reste l'origine ; aucun retour n'est inventé », C19 « jamais de retour
+  seulement parce qu'il y a le temps » et le « retour à la base chaque soir » du 06/12) : quand
+  un lieu est fini (activité ou lieu prévu), l'utilisateur retourne au lieu où il doit être
+  (le lieu prévu en vigueur, sinon le lieu de base : `engine._base`) s'il peut y rester au
+  moins `const.HOME_STAY` (1 h 30, valeur de l'utilisateur, pas un réglage) entre son
+  arrivée et le départ du trajet vers le lieu suivant, marges comprises ; sinon le trajet va
+  directement au lieu suivant ; s'il n'y a plus de lieu ensuite ce soir-là, il y retourne
+  toujours. Le lieu suivant est le prochain engagement situé du même jour, sans changement de
+  base entre les deux (activité, cours), ou un lieu prévu qui commence plus tard ce jour-là
+  (rejoint ensuite depuis la base par son propre trajet `stay-in:`) ; une séance d'étude sans
+  lieu n'en est pas un. La décision se prend sur les trajets à l'heure, tels que le modèle les
+  a (`engine.back_home` : arrivée au plus tôt `_home_arrival`, départ au plus tard
+  `_home_departure`, comparés à la seconde ; la tolérance de publication n'y entre pas). Un
+  engagement tenu à la base elle-même n'a pas de trajet (le trajet direct y mène). Après un
+  lieu prévu, le trajet vers l'événement suivant du jour part de ce lieu après sa fin si
+  l'utilisateur ne peut pas rester 1 h 30 à la base entre le retour de ce lieu et ce
+  trajet (`engine._leaves_from`), sinon le retour du lieu prévu a lieu et le trajet part de la
+  base. Retours ancrés à l'événement quitté (`home:<événement>`, aussi avant un lieu prévu
+  pour la nuit), celui du soir après lequel rien ne suit à son jour (`home:<jour>`,
+  `engine.home_tonight` : un lieu prévu couvre la fin, ou aucun ne commence plus tard ce
+  soir-là). Un engagement fini à minuit appartient au jour d'avant
+  (`engine.evening` : le jour de sa dernière minute). Le lendemain, la chaîne repart de la
+  base. Une seule règle pour la chaîne, le modèle et le validateur : le réseau du modèle décide
+  par départ les arcs qui touchent un nœud fixe (`_Network.arrive`, `leave`, `pause`, mêmes
+  fonctions que la chaîne) ; entre deux activités insérées le même jour, le solveur lit à
+  chaque début l'arrivée à la base après la première et le départ de la base vers la seconde
+  (`TravelNetwork.home`, en secondes) : l'arrêt `home` (pause vers la base, reprise depuis la
+  base) exige au moins `HOME_STAY` entre les deux, le lien direct l'inverse, un trajet
+  impossible ne tenant pas ; de nuit, `Chain.home_tonight` interdit le lien direct. Le
+  validateur vérifie seulement la continuité des trajets. Après un changement, le trajet
   suivant part de la base déclarée et le changement part de la base active. Ce trajet part une
   fois l'utilisateur à la nouvelle base (`engine._since`, aussi pour un départ depuis un autre
   lieu) : au changement lui-même pour un lieu prévu qui
@@ -899,19 +923,19 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   événement sur place à sa fin officielle, ou retour qui y arrive), ou s'est terminée avant
   son début (le changement de base l'y amène). La chaîne repart alors de là
   (`Outings.starts`) : si l'événement suivant est le même jour, sans autre changement de base
-  entre-temps (`engine._leaves_from`), son trajet part du lieu prévu après sa fin et remplace le
-  retour ; sinon le retour se fait à la fin du lieu prévu. L'utilisateur reste au lieu prévu
-  jusqu'au départ vers cet événement, même plusieurs heures : c'est la règle « aucun retour
-  implicite » au sein d'une journée. Sinon, aucun point de départ : la chaîne continue depuis le
-  dernier événement, jamais en repassant par le lieu prévu après sa fin ;
+  entre-temps, et que l'utilisateur ne peut pas rester 1 h 30 à la base entre le retour du
+  lieu prévu et le départ vers cet événement (règle du retour, `engine._leaves_from`), son
+  trajet part du lieu prévu après sa fin et remplace le retour ; sinon le retour se fait à la
+  fin du lieu prévu. Sinon, aucun point de départ : la chaîne continue depuis le dernier
+  événement, jamais en repassant par le lieu prévu après sa fin ;
 - un retour vers la base de fin d'un événement qui y arriverait une fois cette base changée
   (lieu prévu terminé à l'arrivée ou avant) va vers la base en vigueur à cette arrivée, par
   exemple du campus à la maison, jamais par le lieu prévu terminé (`engine._late`, dans la
   chaîne comme dans le modèle, `_Network._back`). L'arrivée est jugée comme un départ au plus
   tôt à la fin officielle de l'événement : le modèle part toujours à l'heure, et la publication
   qui quitte un cours plus tôt avec la tolérance décide de la même base que lui. C'est le
-  retour ordinaire à la base, pas un retour implicite : un
-  événement suivant le même jour garde la chaîne directe. Ce changement de base est un arrêt
+  retour ordinaire à la base : un événement suivant le même jour suit la règle du retour. Ce
+  changement de base est un arrêt
   de la chaîne : aucun trajet ne part du lieu prévu à sa fin, même si la base en vigueur est
   atteinte avant ;
 - **changement de base hors chaîne** : aller à un lieu prévu (arrivée à son début, départ une
@@ -1305,12 +1329,10 @@ production) :
   aller ou retour, pas sur la journée, durée connue) dont la fenêtre rencontre le jour, avec
   leur lieu de départ. Une activité
   fixe a pour fenêtre son occurrence, une activité flexible peut être placée n'importe quel jour
-  de sa fenêtre. Une paire d'un jour part aussi d'un lieu utilisé la veille et, hors
-  résidences, des lieux du dernier jour antérieur qui en utilisait (un week-end sans
-  engagement) : héritage de la règle du 29/11 (le premier trajet du jour partait du dernier
-  lieu atteint) ; depuis le retour du soir (06/12), ces paires ne servent plus qu'en cas de
-  retour impossible et restent tant que les tests de profils et le fuzz n'ont pas montré
-  qu'elles sont inutiles (non vérifié).
+  de sa fenêtre. Une paire d'un jour part aussi d'un lieu utilisé la veille (un retour après
+  minuit). Aucun jour ne part plus d'un lieu d'un jour antérieur (retour à la base chaque soir,
+  `engine.home_tonight`) : les paires depuis les lieux du dernier jour antérieur qui en
+  utilisait (règle du 29/11) sont retirées ; une paire absente serait cherchée directement.
 - **Lecture** (`reader`, `TravelProfile.trips`) : `build_input` lit en
   une requête les profils des dates de l'horizon (et de la veille), en texte, et n'en décode
   un qu'à sa première lecture par le planificateur. La même acceptation
@@ -6226,23 +6248,60 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   l'utilisateur (D2) : le créneau libéré par une absence peut servir à d'autres activités, le
   recalcul local cherchant déjà à bouger le moins possible (coût de stabilité) : rien n'est
   figé.
-- Retour du soir (B1, décision de l'utilisateur du 06/12 précisée le 07/12, remplace la règle
-  du 29/11 « aucun retour n'est inventé entre deux journées ») : quand un lieu est fini, trajet
-  direct vers le lieu suivant du même jour s'il y en a un, sinon retour au lieu où
-  l'utilisateur doit être (lieu prévu en vigueur, sinon lieu de base) ; pour dormir ailleurs,
-  un lieu prévu. Une seule définition,
-  `engine.home_tonight` (un lieu prévu couvre la fin, ou aucun ne commence plus tard ce
-  soir-là), partagée par `leaving` et `planner._chain` (`Chain.covered` renommé
-  `Chain.home_tonight`, même rôle dans le solveur). Un engagement fini à 00:00 appartient à la
-  soirée d'avant (`engine.evening`, décision prise seul : sinon la sortie finie à minuit,
-  cas cité par l'utilisateur, menait directement au cours du matin ; le solveur lit le jour de
-  sa dernière minute, comme la chaîne). Effets : plus de « déjà
-  sur place » d'un jour à l'autre ; un retour du soir sans transport est un `no_return` (plan
-  partiel) ; une activité flexible dont le retour du soir est impossible n'est pas placée.
-  Tests de l'ancienne règle adaptés (trajets du soir ajoutés, origines du lendemain à la
-  base). La présence lue dans le plan publié (`views.last_planned_place`, pour `get_location`
-  et l'origine du premier trajet du plan) suit la même règle : après un lieu fini un jour
-  précédent, l'utilisateur est à sa base.
+- Règle du retour (B1, décisions de l'utilisateur du 06/12 et du 07/12, remplace la règle du
+  29/11 « aucun retour n'est inventé entre deux journées » et C19 « jamais de retour seulement
+  parce qu'il y a le temps ») : quand un lieu est fini (activité ou lieu prévu), retour au lieu
+  où l'utilisateur doit être (lieu prévu en vigueur, sinon lieu de base) s'il peut y rester au
+  moins 1 h 30 (`const.HOME_STAY`, valeur de l'utilisateur « pour limiter les trajets ») entre
+  son arrivée et le départ vers le lieu suivant, marges comprises, sinon trajet direct ; sans
+  lieu ensuite ce soir-là, retour toujours ; pour dormir ailleurs, un lieu prévu. Une seule
+  règle :
+  - le soir : `engine.home_tonight` (un lieu prévu couvre la fin, ou aucun ne commence plus
+    tard ce soir-là), partagée par `leaving` et `planner._chain` (`Chain.covered` renommé
+    `Chain.home_tonight`, même rôle dans le solveur). Un engagement fini à 00:00 appartient à
+    la soirée d'avant (`engine.evening`, décision prise seul : sinon la sortie finie à minuit,
+    cas cité par l'utilisateur, menait directement au cours du matin ; le solveur lit le jour
+    de sa dernière minute, comme la chaîne) ;
+  - dans la journée : `engine.back_home`, appliqué au résultat de `leaving` par la chaîne et par
+    le réseau du modèle (`arrive`, `leave`, `pause`), avant l'engagement suivant du même jour
+    sans changement de base entre les deux et avant un lieu prévu qui commence plus tard ce
+    jour-là (rejoint ensuite depuis la base par son trajet `stay-in:` hors chaîne ; le modèle
+    ajoute ce trajet au passage quand la chaîne fixe ne l'a pas déjà en temps occupé,
+    `_Network._joined`) ; `engine._leaves_from` pour la fin d'un lieu prévu suivie d'un
+    événement le même jour. Entre deux activités insérées le même jour, le solveur compare à la
+    seconde l'arrivée à la base après la première et le départ de la base vers la seconde
+    (`TravelNetwork.home`, tables par début comme `_feature`) : arrêt `home` si au moins
+    `HOME_STAY`, lien direct sinon, un trajet impossible ne tenant pas. Le validateur vérifie
+    seulement la continuité (inchangé).
+  - Ancres : `home:<événement quitté>` pour un retour avant un lieu suivant (événement ou lieu
+    prévu, même pour la nuit), `home:<jour>` pour le retour du soir après lequel rien ne suit
+    (`home_tonight`) : une par écart. Seul le premier événement après la fin d'un lieu prévu
+    peut partir de ce lieu (`route_outings`) : à la publication, un événement plus tardif du
+    même jour le reprenait quand le premier rentrait à la base (fuzz, tirages 99 et 236).
+  Décisions prises seul (précisions de mise en œuvre, sans règle nouvelle) : la décision se
+  prend sur les trajets à l'heure tels que le modèle les a (la publication ne les échange pas
+  dans la tolérance pour décider : `on_time` de `_Legs`) ; la règle ne s'applique pas quand la
+  base change entre les deux lieux (changement de résidence dans l'écart, changement pendant
+  l'engagement : rejoint juste après, inchangé), ni vers un engagement rejoint par ses propres
+  moyens ou depuis un lieu de départ (pas de départ de la base à comparer), ni au retour vers
+  un lieu prévu avant sa fin (`back:`, inchangé) ; un engagement tenu à la base même n'a pas
+  de trajet (le trajet direct y mène). Effets : plus de « déjà sur place » d'un jour à l'autre
+  ni entre deux engagements au même lieu éloignés d'assez de temps ; un retour sans transport
+  est un `no_return` (plan partiel) ; une activité flexible dont le retour est impossible
+  n'est pas placée (les retours ne sont plus « hors calcul » : la sortie finie à 02:00 rentre
+  à 02:30 avant le cours du matin, revue du 04/12 remplacée). Tests de l'ancienne règle
+  adaptés (retours ajoutés, origines à la base), dont deux de caractérisation :
+  `test_every_commitment_elsewhere_is_reached_directly_by_a_journey_ready_before_it` (heures
+  rapprochées pour garder des trajets directs) et
+  `test_a_planned_location_is_reached_before_it_starts_and_left_when_it_ends` (retour au
+  domicile à 07:00 avant le cours de 10:00) ; `test_the_next_event_is_never_a_session_already_done`
+  prend la première séance d'étude (la première séance pouvait être l'entraînement, selon le
+  solveur). Consigne de Lia (« Trajets ») à jour.
+  La présence lue dans le plan publié (`views.last_planned_place`, pour `get_location` et
+  l'origine du premier trajet du plan) suit la même règle : après un lieu fini un jour
+  précédent, l'utilisateur est à sa base. Profils de trajet : les paires depuis les lieux du
+  dernier jour antérieur qui en utilisait (`profiles.wanted`, règle du 29/11) sont retirées
+  (aucun jour n'en part plus ; tests des profils inchangés).
 - Recalcul et refus (A6, §3, §8, partie C) : la consigne de Lia ne fait plus appeler `plan_now`
   après des changements (le code recalcule en fin de tour, pour l'aperçu et à la
   confirmation) ; la description de `plan_now` le dit aussi. `replay` rend l'effet des étapes

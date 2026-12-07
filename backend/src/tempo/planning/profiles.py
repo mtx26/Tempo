@@ -3,9 +3,8 @@ reads instead of asking MOTIS for each trip.
 
 - One whole-day search of the static timetable (``itinerary.search``, access points through
   ``AccessRouting``) per date of the planning horizon and ordered pair of places used that day
-  (``useful_places``), or leaving a place used the day before (a rule of 29/11: the first
-  journey of a day left from where the previous one ended; since the evening return of 06/12,
-  only an impossible return leaves the user there), stored as answered. Reading
+  (``useful_places``), or leaving a place used the day before (a way back after midnight),
+  stored as answered. Reading
   applies the routing's own acceptance and ranking (``itinerary.TravelProfile``): transport
   preferences are evaluated on reading, so changing one needs no request.
 - A row is valid for the timetable MOTIS serves (``feed_version``) and for its
@@ -165,21 +164,18 @@ def wanted(
     session: Session, routing: AccessRouting, now: datetime, tz: ZoneInfo, last_day: date
 ) -> dict[Key, Wanted]:
     """Profiles of every ordered pair of places used on each date of the planning horizon that
-    the served timetable covers, the origin possibly a place used the day before or, besides
-    the residences, on the last earlier day that used one (where the chain may have left the
-    user), nearest dates first."""
+    the served timetable covers, the origin possibly a place used the day before (a way back
+    after midnight), nearest dates first. A day never starts from a place of an earlier day:
+    the user goes back to the base every evening (``engine.home_tonight``)."""
     today = now.astimezone(tz).date()
     horizon = int(get_setting(session, "horizon_days"))
     final = min((now + timedelta(days=horizon)).astimezone(tz).date(), last_day)
     days = [today + timedelta(days=n) for n in range(-1, (final - today).days + 1)]
     used = useful_places(session, days, tz)
-    alternation = residence_alternation(session, place_directory(session), tz)
-    homes = {p.id for p in alternation.residences} if alternation else set()
     found: dict[Key, Wanted] = {}
-    visited = [p for p in used[days[0]] if p.id not in homes]
     for day, places in list(used.items())[1:]:
         before = used[day - timedelta(days=1)]
-        for origin in dict.fromkeys(places + before + visited):
+        for origin in dict.fromkeys(places + before):
             for destination in places:
                 if origin == destination:
                     continue
@@ -187,7 +183,6 @@ def wanted(
                 found[(origin.id, destination.id, day)] = Wanted(
                     origin, destination, day, context_hash(routing, query), query
                 )
-        visited = [p for p in places if p.id not in homes] or visited
     return found
 
 

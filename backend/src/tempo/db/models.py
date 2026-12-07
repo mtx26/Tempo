@@ -111,8 +111,9 @@ class PlanItemRow(Base):
       state, until the retention purges it (``VERSION_RETENTION`` after its end).
     - ``travel``: a journey, identified by its ``anchor`` (what it serves: ``to:<event>``,
       ``stay-in:<planned location>``, ``stay-out:<planned location>``, ``switch:<day>``,
-      ``home:<day>``); ``state`` is its routing status, ``journey`` the itinerary published and
-      ``observed`` what the worker last observed of it (the only part the worker writes).
+      ``home:<event>`` within a day, ``home:<day>`` for the evening); ``state`` is its routing
+      status, ``journey`` the itinerary published and ``observed`` what the worker last
+      observed of it (the only part the worker writes).
 
     ``version_id``: the computation that last published the row. A session: what the next
     computation compares with (its diff). A journey: the worker records an observation only if

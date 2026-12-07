@@ -52,6 +52,7 @@ from ortools.sat.python import cp_model
 from tempo.const import (
     CONDITION_PER_MINUTE,
     DISTRIBUTION_PER_MINUTE,
+    HOME_STAY,
     MISSING_BREAK_COST,
     SAME_ACTIVITY_COST,
     SHORT_BLOCK_COST,
@@ -200,6 +201,10 @@ class _Clock:
 
     def ceil(self, value: datetime) -> int:
         return math.ceil((utc(value) - self.origin).total_seconds() / 60)
+
+    def seconds(self, value: datetime) -> int:
+        """To the second (the rule of the way back, judged on exact times: ``_linked``)."""
+        return math.floor((utc(value) - self.origin).total_seconds())
 
     def to_datetime(self, minutes: int) -> datetime:
         return (self.origin + timedelta(minutes=minutes)).astimezone(self.timezone)  # type: ignore[arg-type]
@@ -837,10 +842,15 @@ class _Builder:
                 self._arc(out, aid, gap + 1, act, exits)
         starts = [start for start, _ in nodes]
         chains = {i: [net.chain(i, m) for m in self.moments[i]] for i, _ in located}
+        homes = {i: [self._home(net, i, m) for m in self.moments[i]] for i, _ in located}
         stops: _Stops = {}  # shared by the links of an activity
         for i, before in located:
             for j, after in located:
-                make = None if i == j else self._link(net, (i, before), (j, after), starts, chains)
+                make = (
+                    None
+                    if i == j
+                    else self._link(net, (i, before), (j, after), starts, chains, homes)
+                )
                 if make is None:
                     continue
                 lit = model.new_bool_var(f"link_{i}_{j}")
@@ -858,15 +868,19 @@ class _Builder:
         second: tuple[int, _Activity],
         nodes: list[int],
         chains: dict[int, list[Chain | None]],
+        homes: dict[int, list[tuple[int | None, int | None]]],
     ) -> "functools.partial[None] | None":
-        """Activity ``before`` directly followed by ``after`` in one gap, as ``engine.leaving``
-        chains them: directly (D), or through a stop: back to the base when the base changes
-        during ``before`` or a planned location covers the night (H), to a planned location
-        beginning after it that day (S), or nothing when the base changes overnight (B), then
-        from the base of ``after``. Only the starts of ``after`` in a gap where ``before`` can
-        end are read; the direct way at each of them (after ``before`` ends: ``finish``), so
-        that its tables are shared by the activities at the same place ending in the same
-        gaps. Returns how the link is taken, given its literal and the stops it shares (None:
+        """Activity ``before`` directly followed by ``after`` in one gap, as
+        ``engine.leaving`` and ``engine.back_home`` chain them: directly (D), or through a
+        stop: back to the base when the base changes during ``before``, for the night
+        (``Chain.home_tonight``) or, the same day with no change of base in between, when the
+        user can stay there at least ``HOME_STAY`` (``homes``: arrival there after ``before``,
+        departure from there to ``after``, in seconds) (H), to a planned location beginning
+        after it that day (S), or nothing when the base changes overnight (B), then from the
+        base of ``after``. Only the starts of ``after`` in a gap where ``before`` can end are
+        read; the direct way at each of them (after ``before`` ends: ``finish``), so that its
+        tables are shared by the activities at the same place ending in the same gaps. Returns
+        how the link is taken, given its literal and the stops it shares (None:
         impossible)."""
         (i, before), (j, after) = first, second
         duration = before.item.minutes
@@ -894,8 +908,18 @@ class _Builder:
         segments = {c.end for c in known} | {
             c.start for c, ok in zip(theirs, allowed, strict=True) if c is not None and ok
         }
+        # The same day, back to the base when there is time (``HOME_STAY``).
+        arrivals = [a for (a, _), c in zip(homes[i], mine, strict=True) if a is not None and c]
+        departures = [
+            d for (_, d), ok in zip(homes[j], allowed, strict=True) if d is not None and ok
+        ]
+        fit = (
+            self._day_of(later[0]) <= self._day_of(max(ends) - 1)
+            and bool(arrivals and departures)
+            and max(departures) - min(arrivals) >= HOME_STAY.total_seconds()
+        )
         possible = {
-            "home": any(c.straddle or (night and c.home_tonight) for c in known),
+            "home": fit or any(c.straddle or (night and c.home_tonight) for c in known),
             "stay": any(c.stay is not None and self.clock.floor(c.stay) < later[-1] for c in known),
             "break": night and len(segments) > 1,
         }
@@ -903,7 +927,7 @@ class _Builder:
         if not reachable and not any(possible.values()):
             return None
         return functools.partial(
-            self._linked, net, first, second, chains, direct, possible, reachable, known
+            self._linked, net, first, second, chains, homes, direct, possible, fit, reachable, known
         )
 
     def _linked(
@@ -912,14 +936,17 @@ class _Builder:
         first: tuple[int, _Activity],
         second: tuple[int, _Activity],
         chains: dict[int, list[Chain | None]],
+        homes: dict[int, list[tuple[int | None, int | None]]],
         direct: list[Passage | None],
         possible: dict[str, bool],
+        fit: bool,
         reachable: bool,
         known: list[Chain],
         lit: cp_model.IntVar,
         stops: _Stops,
     ) -> None:
-        """The link of ``_link`` taken when ``lit`` holds."""
+        """The link of ``_link`` taken when ``lit`` holds (``fit``: the user may have time to
+        go back to the base between them the same day)."""
         model = self.model
         (i, before), (j, after) = first, second
         duration = before.item.minutes
@@ -961,9 +988,25 @@ class _Builder:
         changed = model.new_bool_var(f"changed_{i}_{j}")
         self._when(changed, segment != arrived)
         self._when(~changed, segment == arrived)
+        same: cp_model.IntVar | int = 0  # back to the base between them the same day
+        fits: cp_model.IntVar | int = 0  # long enough there (``HOME_STAY``)
+        if fit:
+            big, least = 10**9, int(HOME_STAY.total_seconds())
+            home = table("home_arrival", lambda: [big if a is None else a for a, _ in homes[i]])
+            leaves = self._feature(
+                j, after, "home_departure", lambda: [-big if d is None else d for _, d in homes[j]]
+            )
+            fits = model.new_bool_var(f"fits_{i}_{j}")
+            model.add(leaves - home >= least).only_enforce_if(fits)
+            model.add(leaves - home < least).only_enforce_if(~fits)
+            same = model.new_bool_var(f"same_{i}_{j}")
+            self._when(same, fits == 1, overnight == 0, changed == 0, straddle == 0)
+            self._when(same, stay >= after.start)
         if kinds:  # D: no stop before the next activity
             self._when(kinds[0], straddle == 0, tonight + overnight <= 1)
             self._when(kinds[0], stay >= after.start, changed + overnight <= 1)
+            if fit:  # the same day with no change of base: not long enough at the base
+                self._when(kinds[0], overnight + changed >= fits)
             if any(c.base for c in known):  # its place: the base at its start
                 start = table("starts_in", lambda: [c.start for c in ours])
                 self._when(kinds[0], start == arrived)
@@ -981,8 +1024,8 @@ class _Builder:
                 parts.insert(0, (before, pause.passages))
                 model.add(pause.point <= resume.point).only_enforce_if(kind)
             self.ways.append(_Way(aid, bid, kind, parts))
-            if name == "home":  # the base changes during it, or back to the base for the night
-                self._when(kind, 2 * straddle + overnight + tonight >= 2)
+            if name == "home":  # the base changes during it, back for the night or with time
+                self._when(kind, 2 * straddle + overnight + tonight + 2 * same >= 2)
             elif name == "stay":
                 self._when(kind, straddle == 0, tonight + overnight <= 1)
                 self._when(kind, stay <= after.start - 1)
@@ -991,6 +1034,16 @@ class _Builder:
                 self._when(kind, straddle == 0, tonight == 0, overnight == 1, changed == 1)
                 self._when(kind, stay >= after.start)
         model.add(sum(kinds) == lit)
+
+    def _home(
+        self, net: TravelNetwork, index: int, moment: datetime
+    ) -> tuple[int | None, int | None]:
+        """``TravelNetwork.home`` in seconds."""
+        arrival, departure = net.home(index, moment)
+        return (
+            None if arrival is None else self.clock.seconds(arrival),
+            None if departure is None else self.clock.seconds(departure),
+        )
 
     def _feature(
         self, index: int, act: _Activity, name: str, values: Callable[[], list[int]]
@@ -1034,7 +1087,7 @@ class _Builder:
                 passages.append(None)
             elif name == "resume":
                 passages.append(net.resume(index, moment))
-            elif name == "home" and (c.straddle or c.home_tonight):
+            elif name == "home":
                 passages.append(net.pause(index, moment, False))
             elif name == "stay" and c.stay is not None:
                 passages.append(net.pause(index, moment, True))

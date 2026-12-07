@@ -235,9 +235,10 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
         for t in published_trips(session)
         if t["start"].startswith("2026-12-11")
     ]
-    # Back home the evening of Wednesday's class (decision of 06/12), to the campus on Friday;
-    # the residence changes after the last class of the change day.
-    assert friday == [("home", "campus"), ("campus", "dad")]
+    # Back home the evening of Wednesday's class (decision of 06/12), to the campus on Friday,
+    # back home between the classes (``HOME_STAY``, rule of 07/12); the residence changes after
+    # the last class of the change day.
+    assert friday == [("home", "campus"), ("campus", "home"), ("home", "campus"), ("campus", "dad")]
     assert any("18/12" in q for q in version.summary["questions"])
     # The answer is the time of every change (answer 11 of the user, 06/12).
     ok(session, "set_residence_switch_time", now=now, at="17:00")
@@ -613,7 +614,8 @@ def test_the_next_event_is_never_a_session_already_done(session: Session) -> Non
     event: the user is past it."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    first = min(blocks(session), key=lambda b: b.start_at)
+    study = set(session.scalars(select(ActivityRow.id).where(ActivityRow.kind == "study")))
+    first = min((b for b in blocks(session) if b.activity_id in study), key=lambda b: b.start_at)
     # The solver may put a class, an activity or a trip right before the session: stand just
     # after whatever else ends before it, so that the session is the next event whatever the plan.
     others = schedule_items(session, NOW, NOW + timedelta(days=7), tz=TZ, as_of=NOW)
@@ -936,8 +938,9 @@ def test_a_place_is_a_duplicate_by_identity_never_by_nearness(session: Session) 
 
 
 def test_published_calendar_matches_the_validated_day(session: Session) -> None:
-    """4 December: one train there in the morning, classes, one train back; the calendar
-    (get_schedule / phone feed) shows exactly the validated journeys, never overlapping."""
+    """4 December: classes at Mons, 30 minutes away here: back home between them (1 h 50 there,
+    ``HOME_STAY``, rule of 07/12); the calendar (get_schedule / phone feed) shows exactly the
+    validated journeys, never overlapping."""
     from tempo.planning.views import schedule_items
 
     seed(session)
@@ -969,7 +972,7 @@ def test_published_calendar_matches_the_validated_day(session: Session) -> None:
         for t in published_trips(session)
         if t["start"].startswith("2026-12-10")
     ]
-    assert day == [("home", "mons"), ("mons", "home")]
+    assert day == [("home", "mons"), ("mons", "home"), ("home", "mons"), ("mons", "home")]
     items = [
         i for i in schedule_items(session, at(10, 0), at(11, 0), tz=TZ) if i["type"] == "travel"
     ]

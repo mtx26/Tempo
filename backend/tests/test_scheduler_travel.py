@@ -87,6 +87,9 @@ class Network:
     def resume(self, activity: int, start: datetime) -> Passage | None:
         return None
 
+    def home(self, activity: int, start: datetime) -> tuple[datetime | None, datetime | None]:
+        return None, None  # never back to the base between two activities
+
 
 def still(start: datetime) -> Network:
     """The network of a plan without located activity: the user stays where they are."""
