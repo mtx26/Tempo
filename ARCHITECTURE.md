@@ -6388,13 +6388,13 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   la fin de ce lieu prévu le même jour gardent le trajet direct entre les deux, sans que la
   règle du retour (1 h 30) soit jugée à la fin du lieu prévu (`leaving` ne s'arrête à un
   changement de base entre deux événements que la nuit).
-- Séances d'étude de 60 à 120 min par défaut (décision de l'utilisateur du 07/12, au lieu de
-  30 à 90) : `const.MIN_SESSION_MINUTES` et `SESSION_MINUTES`, bornes par défaut d'une activité
-  fractionnée (`catalog._bounds`), donc aussi d'une tâche fractionnable créée ensuite (une
-  seule paire de constantes : décision prise seul, sans constante de plus). Migration de
-  données 0037 : une activité d'étude, ou le gabarit d'une série d'étude (source de ses
-  occurrences suivantes, ajouté par décision prise seul), encore exactement à 30/90 passe à
-  60/120, la descente fait l'inverse aux mêmes conditions ; les tâches et les bornes énoncées
+- Séances de 60 à 120 min par défaut pour toute activité fractionnée, étude ou tâche
+  (décisions de l'utilisateur du 07/12, au lieu de 30 à 90 : « tout à 60-120 car il n'y a que
+  les cours qui utilisent cela ») : une seule paire de valeurs par défaut,
+  `const.MIN_SESSION_MINUTES` et `SESSION_MINUTES` (`catalog._bounds`). Migration de données
+  0037 : une activité d'étude ou de tâche, ou le gabarit d'une série d'étude ou de tâche
+  (source de ses occurrences suivantes, ajouté par décision prise seul), encore exactement à
+  30/90 passe à 60/120, la descente fait l'inverse aux mêmes conditions ; les bornes énoncées
   restent.
 - Recalcul et refus (A6, §3, §8, partie C) : la consigne de Lia ne fait plus appeler `plan_now`
   après des changements (le code recalcule en fin de tour, pour l'aperçu et à la

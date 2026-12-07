@@ -767,9 +767,9 @@ operation fails cleanly when replayed, with the French error message quoted belo
   for existing places: unchanged behaviour); the unused `home_place_id` setting is removed. The
   downgrade drops both columns (a planned place stated without a trip has its trips again)
   and does not restore the setting.
-- **0037**: a study (activity or study series) still split into the former default sessions,
-  30 to 90 minutes exactly, gets the new defaults, 60 to 120 minutes; other bounds were stated
-  and stay. The downgrade does the reverse, under the same conditions.
+- **0037**: a study or a task (activity or series) still split into the former default
+  sessions, 30 to 90 minutes exactly, gets the new defaults, 60 to 120 minutes; other bounds
+  were stated and stay. The downgrade does the reverse, under the same conditions.
 
 ## Operations
 

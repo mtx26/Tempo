@@ -1173,15 +1173,16 @@ def planned_location_ways_added(engine: Engine, loaded: Snapshot) -> None:
 
 
 def study_sessions_widened(engine: Engine, loaded: Snapshot) -> None:
-    """0037: no study activity nor study series template is left at the former default
+    """0037: no study or task activity nor series template is left at the former default
     sessions, 30 to 90 minutes."""
     migrated = snapshot(engine)
+    split = ("study", "task")
     bounds = [
-        (r["session_min"], r["session_max"]) for r in migrated["activity"] if r["kind"] == "study"
+        (r["session_min"], r["session_max"]) for r in migrated["activity"] if r["kind"] in split
     ] + [
         (t.get("session_min"), t.get("session_max"))
         for t in (r["template"] for r in migrated["recurrence_series"])
-        if t.get("kind") == "study"
+        if t.get("kind") in split
     ]
     assert bounds and (30, 90) not in bounds
 
@@ -3936,8 +3937,8 @@ def test_0036_a_planned_location_goes_there_and_back_by_default(scratch_url: str
 def test_0037_study_sessions_at_the_former_defaults_take_the_new_ones_and_back(
     scratch_url: str,
 ) -> None:
-    """0037: a split study activity, or a study series template, still at the former default
-    sessions (30 to 90 minutes) takes the new ones (60 to 120); stated bounds, a task and one
+    """0037: a split study or task activity, or such a series template, still at the former
+    default sessions (30 to 90 minutes) takes the new ones (60 to 120); stated bounds and one
     block keep theirs. The downgrade gives the former defaults back, under the same
     conditions."""
     config = alembic_config(scratch_url)
@@ -3987,10 +3988,10 @@ def test_0037_study_sessions_at_the_former_defaults_take_the_new_ones_and_back(
         assert bounds(snapshot(engine)) == {
             "Former": (60, 120),
             "Stated": (45, 90),
-            "Task": (30, 90),
+            "Task": (60, 120),
             "Block": (None, None),
             "Weekly": (60, 120),
-            "Chores": (30, 90),
+            "Chores": (60, 120),
         }
         command.downgrade(config, "0036")
         assert differences(before, snapshot(engine)) == []
