@@ -38,7 +38,7 @@ The backend, its architecture, its configuration and its deployment are document
 | Area | Status |
 |---|---|
 | Integration (version 0.11.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
-| Contract with the backend | **Tested** from the backend repository: a contract test runs this integration's real API client against the real backend. |
+| Contract with the backend | **Tested** by the backend tests (and their CI): a contract test runs this integration's real API client against the real backend. |
 | Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py`). |
 | Installation through HACS | **Not verified yet** in a real HACS instance. |
 | Production | **Not deployed.** The Tempo backend is not running on a server yet. |
@@ -95,7 +95,7 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 
 ## Requirements and compatibility
 
-- **Home Assistant 2026.2.0 or later** (minimum declared in [`hacs.json`](hacs.json)).
+- **Home Assistant 2026.2.0 or later** (minimum declared in [`hacs.json`](../hacs.json)).
 - **A running Tempo backend** reachable from Home Assistant over the internal network, and its
   service token (`tempo_api_token`). See the
   [backend README](https://github.com/mtx26/Tempo#local-development) for local development and
@@ -128,14 +128,18 @@ budget plus one replanning.
 2. Add `https://github.com/mtx26/Tempo` with the category **Integration**.
 3. Download **Tempo**, then restart Home Assistant.
 
+HACS installs the integration from the latest GitHub release of the repository: the first one
+that contains it is **v0.11.0** (earlier releases of `mtx26/Tempo` hold the backend only and
+cannot be installed). Every release of Tempo is also a release of the integration (one version).
+
 An installation made from `mtx26/tempo-homeassistant` (0.10.0 or earlier) moves to the new
-repository: remove that custom repository and the downloaded Tempo from HACS, add
+repository once v0.11.0 is published: remove that custom repository and the downloaded Tempo from HACS, add
 `https://github.com/mtx26/Tempo`, download **Tempo**, then restart. The domain stays `tempo`;
 that the existing configuration entry is kept has not been verified in a real HACS instance yet
 (to check on a test Home Assistant before the production one).
 
-The repository follows the HACS layout and passes the HACS checks in GitHub Actions. Installation
-in a real HACS instance has not been verified yet.
+The repository follows the HACS layout; the HACS and hassfest checks run in GitHub Actions
+(`validate.yml`). Installation in a real HACS instance has not been verified yet.
 
 ### Manual
 

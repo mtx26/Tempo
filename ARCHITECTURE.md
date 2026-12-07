@@ -6749,7 +6749,7 @@ Revue de `eaef313`.
   CI, sans variable ; une seule version backend et intégration. **Non vérifié** : installation
   par HACS depuis `mtx26/Tempo` (racine chargée de fichiers non HA, `render_readme` qui affiche
   le README du dépôt) et passage d'une installation venue de `tempo-homeassistant` en gardant
-  l'entrée de configuration ; à essayer sur un Home Assistant de test avant la production.
+  l'entrée de configuration ; à essayer sur un Home Assistant de test avant la production, une fois la release v0.11.0 publiée (HACS installe depuis la dernière release ; les précédentes ne contiennent pas l'intégration).
 
 ## 13. Décisions techniques conservées
 
@@ -6758,7 +6758,7 @@ Revue de `eaef313`.
   racine, où HACS les cherche, projet de développement dans `homeassistant/`). L'intégration
   vient du dépôt `tempo-homeassistant`, fusionné avec son historique Git ; ce dépôt n'est
   archivé ou supprimé qu'après la bascule HACS de la production, sur accord explicite. Une
-  seule version pour le backend et l'intégration (`tests/test_metadata.py`). coachbox, service séparé qui écrit par l'API, a son propre dépôt public
+  seule version pour le backend et l'intégration (`homeassistant/tests/test_metadata.py`). Historique des fichiers déplacés dans `homeassistant/` : `git log --full-history -- tests/` (le renommage est dans le commit de fusion, que `--follow` ne traverse pas) ; HACS installe depuis la dernière release, la première qui contient l'intégration est v0.11.0. coachbox, service séparé qui écrit par l'API, a son propre dépôt public
   sous licence MIT, `mtx26/coachbox`. Les fichiers du skill Graphify restent sous leur licence d'origine
   (Apache-2.0, voir `.claude/skills/graphify/NOTICE`).
 - Python 3.13 + `uv` (verrou `backend/uv.lock`), Ruff, mypy `--strict`, pytest ; `tzdata`

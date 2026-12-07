@@ -140,7 +140,10 @@ def in_test_tree(path: Path) -> bool:
         tests.name == "tests"
         and (
             ((tests.parent / "pyproject.toml").exists() and (tests.parent / "src/tempo").is_dir())
-            or (tests.parent.parent / "custom_components/tempo").is_dir()
+            or (
+                tests.parent.name == "homeassistant"
+                and (tests.parent.parent / "custom_components/tempo").is_dir()
+            )
         )
         for tests in path.parents
     )
