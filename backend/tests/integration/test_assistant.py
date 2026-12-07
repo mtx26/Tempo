@@ -565,7 +565,8 @@ def test_a_failed_change_not_corrected_stops_the_batch(session: Session) -> None
 
 def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: Session) -> None:
     """« Et si j'ajoutais… » in one turn: the model adds then simulates (plan_now dry_run); the
-    addition is previewed with the plan's diff, not applied; « oui » applies it."""
+    addition is previewed (the change asked, never the moves of the re-plan: 06/12, C), not
+    applied; « oui » applies it."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
     task = {"kind": "study", "title": "Chimie", "duration_minutes": 120, "splittable": True}
@@ -577,11 +578,108 @@ def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: S
     reply = assistant(llm).reply(ctx, "et si j'ajoutais 2 h de chimie ?", [])
     assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
     assert reply.text.startswith("Aperçu à confirmer. Ajout de l'activité « Chimie » (120 min).")
-    assert "Aucun autre changement du planning" not in reply.text  # the plan's diff is told
+    assert "Aucun autre changement du planning" not in reply.text
+    assert "déplacée" not in reply.text and "Trajets recalculés" not in reply.text
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Chimie")) is None
     applied = assistant(ScriptedModels(*decision_turn(reply.proposal_id))).reply(ctx, "oui", [])
     assert applied.status == "completed", applied.text
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Chimie")).one()
+
+
+def test_a_preview_of_absences_names_each_class_and_only_what_is_asked(session: Session) -> None:
+    """06/12, C: absences previewed by class, day and attendance; the moves, sessions and
+    journeys of the re-plan are not changes the user asked for and are not shown."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    classes = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.kind == "class")
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()
+    calls = [
+        tool_use(
+            "set_class_attendance", {"activity_id": f"activity:{row.id}", "attendance": "absent"}
+        )
+        for row in classes[:2]
+    ]
+    partial = {
+        "activity_id": f"activity:{classes[2].id}",
+        "attendance": "partial",
+        "arrive_at": "2026-12-09T11:00",
+    }
+    llm = ScriptedModels(
+        response(*calls, tool_use("set_class_attendance", partial)), response(say("Prêt."))
+    )
+    reply = assistant(llm).reply(ctx, "je ne vais pas en cours lundi ni mardi", [])
+    assert reply.status == "pending_confirmation", reply.text
+    assert reply.text.startswith(
+        "Aperçu à confirmer. "
+        "Présence au cours « Analyse » le 07/12 de 10:00 à 12:00 : absent. "
+        "Présence au cours « Analyse » le 08/12 de 10:00 à 12:00 : absent. "
+        "Présence au cours « Analyse » le 09/12 de 10:00 à 12:00 : arrivée 11:00, départ 12:00."
+    ), reply.text
+    for moved in ("déplacée", "ajoutée", "durée", "Trajets recalculés", "Aucun autre"):
+        assert moved not in reply.text, reply.text
+
+
+def test_a_preview_of_a_planned_location_names_the_place_and_its_period(
+    session: Session,
+) -> None:
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    stay = {"place_id": "club", "start": "2026-12-08T19:00", "end": "2026-12-09T08:00"}
+    llm = ScriptedModels(response(tool_use("set_planned_location", stay)), response(say("Prêt.")))
+    reply = assistant(llm).reply(ctx, "je dors au club mardi", [])
+    assert reply.text.startswith(
+        "Aperçu à confirmer. Lieu prévu « Club » le 08/12 de 19:00 à 08:00 le 09/12. "
+    ), reply.text
+
+
+def test_a_preview_never_tells_the_start_of_a_window_as_a_time(session: Session) -> None:
+    """A flexible activity not placed yet has no time: never « le 08/12 à 00:00 » from its
+    window."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    training = {
+        "kind": "training",
+        "title": "Gainage",
+        "scheduling": "flexible",
+        "duration_minutes": 30,
+        "window_start": "2026-12-08T00:00",
+        "window_end": "2026-12-09T00:00",
+        "travel_to": False,
+        "travel_back": False,
+    }
+    llm = ScriptedModels(
+        response(tool_use("create_event", training)),
+        response(tool_use("plan_now", {"dry_run": True})),
+        response(say("Prêt.")),
+    )
+    reply = assistant(llm).reply(ctx, "et si j'ajoutais du gainage mardi ?", [])
+    assert reply.text.startswith("Aperçu à confirmer. Ajout de l'activité « Gainage » (30 min)")
+    assert "00:00" not in reply.text, reply.text
+
+
+def test_a_preview_keeps_the_new_problems_of_its_replan(session: Session) -> None:
+    """What the user must know before agreeing: a new problem of the re-plan is told."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    blocked = {
+        "title": "Bloquée",
+        "scheduling": "flexible",
+        "duration_minutes": 120,
+        "window_start": "2026-12-09T10:00",
+        "window_end": "2026-12-09T12:00",
+        "travel_to": False,
+        "travel_back": False,
+    }
+    llm = ScriptedModels(
+        response(tool_use("create_event", blocked)),
+        response(tool_use("plan_now", {"dry_run": True})),
+        response(say("Prêt.")),
+    )
+    reply = assistant(llm).reply(ctx, "et si j'ajoutais ça mercredi ?", [])
+    assert "Attention : « Bloquée » sans créneau possible." in reply.text, reply.text
 
 
 def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:

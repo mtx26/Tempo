@@ -511,8 +511,9 @@ def _propose(
     turn: Turn, kept: list[dict[str, Any]], keep: list[str], draft: ProposalRow | None
 ) -> Reply:
     """Preview the changes of the turn: re-plan them (the last re-plan of the turn when nothing
-    followed it), check the activities to keep, tell the real results, roll everything back and
-    save the request to confirm."""
+    followed it), check the activities to keep, tell the changes asked and the new problems of
+    the re-plan (its moves only when the re-plan is what is asked: a reorganisation), roll
+    everything back and save the request to confirm."""
     ctx = turn.ctx
     result = turn.planned
     if result is None:
@@ -531,7 +532,8 @@ def _propose(
     for activity in kept:
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
         effects.append(f"Conserver « {activity['title']} » le {at:%d/%m à %H:%M}")
-    effects += result.get("changes") or ["Aucun autre changement du planning"]
+    if turn.plan != PlanIn():
+        effects += result.get("changes") or ["Aucun autre changement du planning"]
     problems = result.get("new_problems") or []
     warning = f" Attention : {' ; '.join(problems)}." if problems else ""
     told = ". ".join(_sentence(effect) for effect in effects)
@@ -719,12 +721,13 @@ def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[
 
 def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -> list[str]:
     """One change in words: what, on which item (activity, the first one of a new series,
-    what the occurrences of a series share, reminder, place and its aliases), with its duration
-    (per period for a recurring goal) and time, the occurrences of a series it changes and
-    how, then its journeys (``_journeys``)."""
+    what the occurrences of a series share, reminder, place and its aliases, class, planned
+    location), with its duration (per period for a recurring goal) and time (an activity
+    fixed or placed; the period of a class or a planned location), the occurrences of a
+    series it changes and how, the attendance stated, then its journeys (``_journeys``)."""
     items = (result.get(key) for key in ("activity", "first", "series", "reminder"))
     entity: dict[str, Any] = next((item for item in items if item), {})
-    label = entity.get("title") or result.get("title") or result.get("name")
+    label = entity.get("title") or result.get("title") or result.get("name") or result.get("class")
     action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
     if label:
         action += f" « {label} »"
@@ -732,10 +735,14 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     if (minutes := entity.get("duration_minutes")) is not None:
         action += f" ({minutes} min{per})"
     work = entity.get("kind") in WORK_CATEGORIES  # its window starts when it was created
-    start = entity.get("planned_start") or (None if work else entity.get("window_start"))
+    fixed = entity.get("scheduling") == "fixed"
+    start = entity.get("planned_start") or (entity.get("window_start") if fixed else None)
+    if not entity and result.get("start") and result.get("end"):
+        begin, until = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
+        action += f" {span_words(begin, until, tz)}"
     if start is not None:
         at = datetime.fromisoformat(start)
-        if entity.get("scheduling") == "fixed" and (end := entity.get("window_end")):
+        if fixed and (end := entity.get("window_end")):
             action += f" {span_words(at, datetime.fromisoformat(end), tz)}"
             if entity.get("all_day"):
                 action += " (journée entière)"
@@ -750,8 +757,22 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     if "aliases" in result:
         named = ", ".join(f"« {alias} »" for alias in result["aliases"])
         action += f" (alias : {named or 'aucun'})"
+    if (stated := result.get("attendance")) is not None:
+        action += f" : {_attendance(stated, tz)}"
     journeys = _journeys(name, entity, result.get("changed") or (), session)
     return [_sentence(action), *journeys]
+
+
+def _attendance(stated: str | dict[str, Any], tz: ZoneInfo) -> str:
+    """The attendance stated for a class (``set_class_attendance``), in words."""
+    if stated == "full" or not isinstance(stated, dict):
+        return "présence complète"
+    if stated.get("absent"):
+        return "absent"
+    arrive, leave = (
+        datetime.fromisoformat(stated[key]).astimezone(tz) for key in ("arrive_at", "leave_at")
+    )
+    return f"arrivée {arrive:%H:%M}, départ {leave:%H:%M}"
 
 
 def _occurrences(result: dict[str, Any]) -> str:

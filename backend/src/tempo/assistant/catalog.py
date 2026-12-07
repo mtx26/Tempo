@@ -2516,6 +2516,7 @@ def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, A
     return {
         "class": lesson.title,
         "start": start.isoformat(),
+        "end": end.isoformat(),
         "attendance": "full" if row is None else attendance_out(row, ctx.tz),
     }
 
@@ -2537,13 +2538,19 @@ class LocationIntentIn(Strict):
     label="lieu prévu",
 )
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
-    place = _place(ctx, body.place_id)
+    place = _known_place(ctx, body.place_id)
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
     if end <= start:
         raise OpError("période invalide")
     _cut_period(ctx, PlannedLocationRow, start, end)
-    ctx.session.add(PlannedLocationRow(place_id=place, start_at=start, end_at=end))
-    return {"planned_locations": _planned_locations(ctx)}
+    ctx.session.add(PlannedLocationRow(place_id=place.id, start_at=start, end_at=end))
+    # The place and period written (the preview's words), then every planned location.
+    return {
+        "name": place.name,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "planned_locations": _planned_locations(ctx),
+    }
 
 
 def _cut_period[Row: (PlannedLocationRow, PlaceAccessRow)](

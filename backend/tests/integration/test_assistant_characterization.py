@@ -592,9 +592,8 @@ def test_a_cancelled_activity_is_restored_in_words(session: Session) -> None:
         )
     ).reply(ctx, "je pars courir 1 heure, celui que j'ai supprimé", [])
     assert restored.status == "pending_confirmation"
-    assert restored.text.startswith(
-        "Aperçu à confirmer. Restauration de l'activité « Endurance fondamentale » (60 min) le "
-        "07/12 à 14:00. "
+    assert restored.text.startswith(  # not placed yet: no time (never its window's start)
+        "Aperçu à confirmer. Restauration de l'activité « Endurance fondamentale » (60 min). "
     ), restored.text
 
 
@@ -642,7 +641,7 @@ def test_a_change_to_a_series_names_it_and_what_changes(session: Session) -> Non
             ScriptedModels(response(tool_use(name, arguments)), response(say("Prêt.")))
         ).reply(ctx, "fais-le", [])
         assert reply.status == "pending_confirmation", reply.text
-        return reply.text.split(". Aucun", 1)[0].split(". « ", 1)[0]
+        return reply.text.split(". Êtes-vous", 1)[0].split(". Aucun", 1)[0].split(". « ", 1)[0]
 
     assert previewed("create_event", weekly) == (
         "Aperçu à confirmer. Ajout de l'activité « Solfège » (30 min) le 08/12 de 19:00 à 19:30"
@@ -737,7 +736,8 @@ def test_a_reason_starts_a_sentence(session: Session) -> None:
             response(say("Prêt.")),
         )
     ).reply(ctx, "ajoute la visite au campus", [])
-    assert ". Trajets recalculés. " in moved.text, moved.text
+    # Only the change asked is previewed, never the journeys the re-plan changes (06/12, C).
+    assert "Trajets recalculés" not in moved.text, moved.text
     lost = ScriptedModels(  # an error the model reads (B2, 06/12)
         response(tool_use("resume_request", {"draft_id": str(uuid.uuid4())})), response(say("?"))
     )

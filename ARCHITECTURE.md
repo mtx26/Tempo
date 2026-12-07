@@ -279,7 +279,10 @@ Contrat (implémenté) :
   (« Impossible : … ») et le lot n'est pas appliqué. Une création simple isolée est conservée,
   sauf si le modèle l'a simulée (`plan_now` en `dry_run` après elle) ; tout autre changement,
   quel que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
-  s'il suit la dernière étape, sinon un nouveau) donne le diff, puis tout
+  s'il suit la dernière étape, sinon un nouveau), simulation sans effet, donne le diff et les
+  nouveaux problèmes ; l'aperçu dit les changements demandés et ces nouveaux problèmes
+  (« Attention : … »), les déplacements du recalcul seulement quand il est lui-même demandé
+  (réorganisation `global`) ; puis tout
   est annulé
   (notifications, versions et demandes de recalcul comprises) et la
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés
@@ -288,7 +291,9 @@ Contrat (implémenté) :
   auditée par un test). Les faits annoncés viennent des changements conservés ou en échec
   non corrigé, de `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du
   modèle. Un changement y est dit par le libellé de son opération et l'élément visé
-  (activité, rappel, lieu avec ses alias après le changement), sa durée et son heure, la restauration d'une
+  (activité, rappel, lieu avec ses alias après le changement, cours avec sa période et la
+  présence déclarée, lieu prévu avec sa période), sa durée et son heure (activité fixe ou
+  placée : jamais le début de la fenêtre d'une activité flexible), la restauration d'une
   activité annulée et ses trajets : ceux qu'une création écarte du défaut, ceux qu'une
   modification retire ou rétablit, le lieu de départ donné ou retiré. Un lot interrompu le dit
   sans nom d'outil (« Lot interrompu : … »). Les options du recalcul gardent la demande la plus
@@ -6192,6 +6197,18 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   l'utilisateur, B2) : il les corrige dans le même tour, comme celles des autres outils (§4).
   Supprimés : l'arrêt du tour sur ces erreurs et le brouillon « Simulation impossible… Que
   faut-il corriger ? » d'une reprise en échec, qui reste en attente telle qu'elle était.
+- Aperçu (consigne de l'utilisateur, partie C) : il ne dit que les changements demandés et les
+  nouveaux problèmes du recalcul ; les déplacements, séances ajoutées, durées et « trajets
+  recalculés » du diff n'y figurent plus, sauf pour une réorganisation demandée (`global`).
+  La simulation reste (décision D1 de l'agent principal, recommandée par l'audit) : elle
+  garde l'alerte avant l'accord ; `details["diff"]` reste enregistré. `set_class_attendance`
+  rend aussi la fin du cours et `set_planned_location` le nom et la période du lieu écrit
+  (clés ajoutées ; `planned_locations` inchangée) : « Présence au cours « X » le 07/12 de
+  10:00 à 12:00 : absent », « Lieu prévu « Club » le 08/12 de 19:00 à 08:00 le 09/12 ». Une
+  activité flexible non placée n'a plus d'heure tirée du début de sa fenêtre (« 00:00 »).
+  L'alternance garde son libellé seul (décision de l'utilisateur : pas d'aperçu détaillé).
+  Conséquence : l'utilisateur ne voit plus, avant d'accepter, les séances que le recalcul
+  déplacera (question D2 de l'audit, non tranchée).
 
 ## 13. Décisions techniques conservées
 
