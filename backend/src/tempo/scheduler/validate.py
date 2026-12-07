@@ -162,7 +162,8 @@ class Stop:
     travel_to: bool = True
     """False: the user goes there by their own means, from wherever they were."""
     travel_back: bool = True
-    """False: the user goes back by their own means: once it ends they are at ``base``."""
+    """False: the user goes back by their own means, or is taken to the base changed meanwhile
+    with no journey: once it ends they are at ``base``."""
     base: str | None = None
     """Their base when it ends (None: unknown)."""
 
@@ -196,9 +197,9 @@ def validate_journeys(
     two commitments at once, the user's place is unknown. From each instant of ``moved`` ``(at,
     left, place)``, a change of base with no journey, they are at ``place``: taken there from
     wherever they are (``left`` None), or taken back from planned location ``left`` as it ends,
-    if they are there and no stop there goes on. A stop the user goes to by their own means
-    follows whatever was before; once one they go back from by their own means ends, they are
-    at their base, unless another stop at that place goes on."""
+    if they are there; not during a stop, which decides (``Stop.base``). A stop the user goes
+    to by their own means follows whatever was before; once one they go back from by their own
+    means ends, they are at their base, unless another stop at that place goes on."""
     found: list[str] = []
     # Two commitments at once (different places) are a source conflict, reported for
     # arbitration: where the user is then, and until both are over, is unknown, never a journey
@@ -248,10 +249,7 @@ def validate_journeys(
     steps += [
         _Step(at, left or "", "", True, place, first=True, only=left is not None)
         for at, left, place in moved
-        if not any(
-            s.place == left and utc(s.interval.start) <= utc(at) < utc(s.interval.end)
-            for s in stops
-        )
+        if not any(utc(s.interval.start) <= utc(at) < utc(s.interval.end) for s in stops)
     ]
     steps += [_Step(at, "", "", True, None, first=True) for at in unknown]
     steps += [

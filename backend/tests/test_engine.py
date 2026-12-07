@@ -378,6 +378,63 @@ def test_a_planned_location_one_is_taken_to_has_no_journey_there() -> None:
         assert ("stay-in:s" in [b.anchor for b in outcome.travel]) is to
 
 
+def test_a_change_with_no_journey_follows_where_the_user_is() -> None:
+    """Long fuzz of 07/12 (variants 172 to 636): « je rentre avec ma mère » only takes the user
+    back from the planned location they are at; taken to a planned location during a class
+    that ends before it, nothing moves; the base changing with no journey during a meeting
+    there, the user is at the base once it ends; a change with no journey is made later like
+    any other (``_made_later``)."""
+    meeting = replace(lecture(8, 15, 17), ref="meeting", place=FRIEND)
+    cases = [
+        # At the campus when the friend's ends: a journey to the club that begins then.
+        (
+            [lecture(8, 10, 11), lecture(8, 18, 19)],
+            [
+                DeclaredStay(FRIEND, at(8, 9), at(8, 12), ref="f", travel_back=False),
+                DeclaredStay(CLUB, at(8, 12), at(8, 20), ref="c"),
+            ],
+            [
+                ("home", "friend"),
+                ("friend", "campus"),
+                ("campus", "club"),
+                ("club", "campus"),
+                ("campus", "club"),
+                ("club", "home"),
+            ],
+        ),
+        # Taken to the friend's from 15:00 to 16:00 during a class until 17:00: back home after
+        # (the user never there: reported, ``stay_unreachable``).
+        (
+            [lecture(8, 14, 17)],
+            [DeclaredStay(FRIEND, at(8, 15), at(8, 16), ref="f", travel_to=False)],
+            [("home", "campus"), ("campus", "home")],
+        ),
+        # At the friend's until 16:00 with no journey back, a meeting there until 17:00: the
+        # class at 19:00 is reached from home.
+        (
+            [meeting, lecture(8, 19, 20)],
+            [DeclaredStay(FRIEND, at(8, 13), at(8, 16), ref="f", travel_back=False)],
+            [("home", "friend"), ("home", "campus"), ("campus", "home")],
+        ),
+        # Taken to the campus at 17:30 for 10 minutes, at the club from 17:40: its journey
+        # would leave the campus before the user is there; both changes are made together,
+        # from the friend's (the campus never reached: reported), as with a journey there.
+        (
+            [replace(lecture(8, 18, 19), ref="meeting", place=FRIEND)],
+            [
+                DeclaredStay(FRIEND, at(8, 17), at(8, 17, 10), ref="f"),
+                DeclaredStay(CAMPUS, at(8, 17, 30), at(8, 17, 40), ref="c", travel_to=False),
+                DeclaredStay(CLUB, at(8, 17, 40), at(8, 19, 40), ref="k"),
+            ],
+            [("home", "friend"), ("friend", "club"), ("club", "home")],
+        ),
+    ]
+    for commitments, stays, expected in cases:
+        outcome = plan(data(commitments=commitments, stays=stays), FakeRouting())
+        check(outcome)
+        assert trips(outcome, 8) == expected
+
+
 def test_an_evening_return_without_transport_is_reported() -> None:
     """No train back on Tuesday evening: the return is impossible, reported (``no_return``),
     the plan partial (never complete)."""

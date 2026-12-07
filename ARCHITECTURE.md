@@ -6315,22 +6315,32 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   comportement d'avant ; la descente retire les colonnes), champs de `set_planned_location`,
   de `DeclaredStay` et du chargement (`store.declared_stays`). Faux : « on m'y conduit »,
   l'utilisateur est au lieu dès son début d'où qu'il vienne, comme téléporté ; « je rentre
-  avec ma mère », il est à sa base dès sa fin. Une seule définition, `engine._taken` (le
-  changement de base de cet instant n'a pas de trajet) : `_move` n'en crée pas (`stay-in:`,
-  `stay-out:`, ni le trajet unique entre deux lieux prévus de suite si l'un des deux est sans
-  trajet) ; `leaving` rend « nulle part jusqu'à la fin de l'événement » (`(None, fin, "")`,
-  comme un retour par ses propres moyens) au lieu de rejoindre un tel lieu prévu ou une base
-  changée pendant l'événement, et quand le lieu prévu où se tient l'événement finit sans
-  trajet avant l'événement suivant (le trajet suivant part alors de la base) ; `_leaves_from` ne part jamais de la fin d'un lieu prévu quitté
-  autrement ; le modèle (`_Network.pause`) prend ce même arrêt sans trajet ; le validateur
-  reçoit ces changements (`validate_journeys(moved=...)`) : conduit au lieu prévu dès son
-  début, d'où qu'il vienne ; ramené à sa base à sa fin s'il y est et qu'aucun engagement n'y
-  continue ou n'y commence à cet instant (une activité au même lieu juste après : il y reste,
-  puis rentre par un trajet). La règle du retour ne s'y applique pas : pas de départ de la base à
-  comparer, l'utilisateur est pris là où il est (décision prise seul, comme pour un
-  engagement rejoint par ses propres moyens). `set_planned_location` et la liste des lieux
-  prévus ne montrent ces champs que faux (comme `views.travel_out` pour une activité) ;
-  l'aperçu ajoute « sans trajet aller » / « retour par ses propres moyens ». Description de
+  avec ma mère », il est à sa base dès sa fin s'il y est. Une seule définition,
+  `engine._taken(moment, at)` (le changement de base de cet instant n'a pas de trajet pour
+  l'utilisateur à `at` : conduit d'où qu'il vienne, ramené seulement depuis le lieu prévu qui
+  finit) : `_move` n'en crée pas (`stay-in:`, `stay-out:`, ni le trajet unique entre deux
+  lieux prévus de suite si l'un des deux est sans trajet) ; `leaving` rend « nulle part
+  jusqu'à la fin de l'événement » (`(None, fin, "")`, comme un retour par ses propres moyens)
+  au lieu de rejoindre un tel lieu prévu ou une base changée pendant l'événement, et quand le
+  lieu prévu où se tient l'événement finit sans trajet avant l'événement suivant (le trajet
+  suivant part alors de la base) ; `_leaves_from` ne part jamais de la fin d'un lieu prévu
+  quitté autrement ; le modèle (`_Network.pause`) prend ce même arrêt sans trajet. Le
+  validateur reçoit ces changements (`validate_journeys(moved=...)`) hors des arrêts :
+  conduit au lieu prévu dès son début, d'où qu'il vienne ; ramené à sa base à sa fin s'il y
+  est ; un arrêt pendant lequel la base change sans trajet pour lui (`leaving`) le laisse à
+  sa base à sa fin (`Stop.base`), un arrêt qui commence à cet instant le garde (une activité
+  au même lieu juste après : il y reste, puis rentre par un trajet). Le fuzz long du 07/12
+  (`variants` 150 à 749) a trouvé six cas, corrigés et couverts par
+  `test_a_change_with_no_journey_follows_where_the_user_is` : 172, 174, 184, 268 et 449 (un
+  retour sans trajet appliqué alors que l'utilisateur était ailleurs, un changement sans
+  trajet pendant un engagement) ; 636 (le trajet du changement suivant partait avant un
+  changement sans trajet : celui-ci est désormais fait plus tard comme les autres,
+  `_made_later`, le lieu prévu jamais atteint étant signalé). La règle du retour ne s'y
+  applique pas : pas de départ de la base à comparer, l'utilisateur est pris là où il est
+  (décision prise seul, comme pour un engagement rejoint par ses propres moyens).
+  `set_planned_location` et la liste des lieux prévus ne montrent ces champs que faux (comme
+  `views.travel_out` pour une activité) ; l'aperçu ajoute « sans trajet aller » / « retour par
+  ses propres moyens ». Description de
   l'opération et consigne de Lia : début et fin tels que dits (jamais une journée entière par
   défaut), fin inconnue demandée, dormir ailleurs = un lieu prévu qui couvre la nuit, un
   trajet sans rien à faire sur place = un lieu prévu (aller oui, retour non), jamais une

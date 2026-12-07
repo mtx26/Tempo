@@ -577,16 +577,17 @@ def leaving(
     if after is not None and after != _base(data, last.start):
         moment = _last_change(data, end)
         return (
-            (None, end, "") if _taken(data, moment) else (after, None, _change_anchor(data, moment))
+            (None, end, "")
+            if _taken(data, moment, last.place)
+            else (after, None, _change_anchor(data, moment))
         )
     if after is not None and night and home_tonight(data, end):
         day = evening(end, tz).isoformat()
         return after, None, f"home:{day}" if ending is None else f"back:{ending.ref}"
     # Taken back from the planned location the user is at before the next event: from the base.
-    if (
-        following is not None
-        and after == last.place
-        and any(utc(end) < utc(s.end) < utc(following) and _taken(data, s.end) for s in data.stays)
+    if following is not None and any(
+        utc(end) < utc(s.end) < utc(following) and _taken(data, s.end, last.place)
+        for s in data.stays
     ):
         return None, end, ""
     limit = min(following or day_end, day_end, key=utc)  # a planned location of that day
@@ -598,7 +599,7 @@ def leaving(
     if stay is not None:
         return (
             (None, end, "")
-            if _taken(data, stay.start)
+            if _taken(data, stay.start, last.place)
             else (stay.place, stay.start, f"stay-in:{stay.ref}")
         )
     # A change of base strictly before the next event: one at its very start (a planned
@@ -1073,12 +1074,14 @@ def _made_later(
             and utc(_leaves(data, following, legs)) < utc(back.end)
         ):  # the journey to ``following`` leaves before the way to the new base arrives
             _defer(out, changes, moment, following.end)
-    moves = [(m, plan) for m in changes if (plan := _move(data, m, legs)).blocks]
+    # A change with no journey (``_taken``) counts too: made later like the others when the
+    # journey of the next change leaves before it.
+    moves = [(m, plan) for m in changes if (plan := _move(data, m, legs)).blocks or _taken(data, m)]
     for (moment, plan), after in itertools.zip_longest(moves, moves[1:]):
         if utc(moment) in out.later:
             continue
         event = None if _covered(parts, moment) else _joined_after(data, parts, moment, plan, legs)
-        leaves = None if after is None else after[1].blocks[0]
+        leaves = None if after is None or not after[1].blocks else after[1].blocks[0]
         if event is not None:
             _defer(out, changes, moment, event.end)
         elif (
@@ -1170,14 +1173,15 @@ def _move(
     return legs([leave], end_place=after, anchor=anchor)
 
 
-def _taken(data: PlanningInput, moment: datetime) -> bool:
-    """Whether the change of base at ``moment`` has no journey, the user at the new base from
-    then wherever they were, as if teleported (decision of the user, 07/12): a planned location
-    beginning then that they are taken to (``travel_to`` false), or one ending then that they
-    leave by other means (``travel_back`` false)."""
+def _taken(data: PlanningInput, moment: datetime, at: Place | None = None) -> bool:
+    """Whether the change of base at ``moment`` has no journey for the user at ``at`` (None:
+    at the base before it), at the new base from then, as if teleported (decision of the user,
+    07/12): a planned location beginning then that they are taken to (``travel_to`` false),
+    wherever they were, or one ending then that they leave by other means (``travel_back``
+    false), if they are there."""
     return any(
         (utc(s.start) == utc(moment) and not s.travel_to)
-        or (utc(s.end) == utc(moment) and not s.travel_back)
+        or (utc(s.end) == utc(moment) and not s.travel_back and at in (None, s.place))
         for s in data.stays
     )
 
@@ -1352,14 +1356,20 @@ def _validate(
 
     def stop(e: LocatedEvent, label: str) -> Stop:
         assert e.place is not None  # noqa: S101 - located
-        base = None if e.travel_back else _base(data, e.end)  # back by their own means
+        # Back by their own means, or the base changed during it with no journey for the user
+        # there (``leaving``): at the base from its end.
+        back = e.travel_back and not (
+            _base(data, e.end) != _base(data, e.start)
+            and _taken(data, _last_change(data, e.end), e.place)
+        )
+        base = None if back else _base(data, e.end)
         return Stop(
             label,
             e.place.id,
             Interval(e.start, e.end),
             e.tolerance,
             travel_to=e.travel_to and e.depart_from != e.place,  # « départ depuis » that place
-            travel_back=e.travel_back,
+            travel_back=back,
             base=None if base is None else base.id,
         )
 
