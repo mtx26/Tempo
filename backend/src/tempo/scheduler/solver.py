@@ -292,11 +292,11 @@ class _Builder:
         self.positions: dict[tuple[int, tuple[int, ...]], cp_model.IntVar] = {}
         """Local start positions by activity and the starts they allow (``_way``)."""
         self.moments: dict[int, list[datetime]] = {}
+        """The starts of each located activity as instants."""
         self.latest: dict[int, int] = {}
         self.earliest: dict[int, int] = {}
         self.backs: dict[int, list[tuple[int, int | None] | None]] = {}
         self.departs: dict[int, list[tuple[int, int | None] | None]] = {}
-        """The starts of each located activity as instants."""
         self.own_intervals: list[cp_model.IntervalVar] = []
         """Study blocks and activities: what every journey avoids."""
         self.inserted_travel: list[cp_model.IntervalVar] = []

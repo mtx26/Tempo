@@ -2571,16 +2571,15 @@ def _cut_period[Row: (PlannedLocationRow, PlaceAccessRow)](
             kept = {c.key: getattr(row, c.key) for c in inspect(model).column_attrs}
             ways = {"travel_to": True} if planned else {}
             ctx.session.add(model(**{**kept, "id": uuid.uuid4(), "start_at": end, **ways}))
+        if not (before or after):
+            ctx.session.delete(row)
+            continue
         if before:
             row.end_at = start
-            if isinstance(row, PlannedLocationRow):
-                row.travel_back = True
-        elif after:
-            row.start_at = end
-            if isinstance(row, PlannedLocationRow):
-                row.travel_to = True
         else:
-            ctx.session.delete(row)
+            row.start_at = end
+        if planned:  # the end the cut makes, never described: a way there or back
+            setattr(row, "travel_back" if before else "travel_to", True)
 
 
 def _ways(row: PlannedLocationRow) -> dict[str, bool]:
