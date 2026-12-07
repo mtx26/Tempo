@@ -87,8 +87,11 @@ class Network:
     def resume(self, activity: int, start: datetime) -> Passage | None:
         return None
 
-    def home(self, activity: int, start: datetime) -> tuple[datetime | None, datetime | None]:
-        return None, None  # never back to the base between two activities
+    def returns(self, activity: int, start: datetime) -> tuple[datetime, datetime | None] | None:
+        return None  # never back to the base between two activities
+
+    def departs(self, activity: int, start: datetime) -> tuple[datetime, datetime | None]:
+        return start, None
 
 
 def still(start: datetime) -> Network:

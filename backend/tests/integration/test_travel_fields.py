@@ -150,12 +150,15 @@ def test_back_by_own_means_the_next_journey_leaves_from_the_base(
 @BOTH
 def test_there_by_own_means_no_journey_reaches_it(session: Session, scheduling: str) -> None:
     """« J'y vais par mes propres moyens »: no journey there, the chain breaks before it (as
-    before an unknown start) and the plan stays valid; back home from the pool that evening."""
+    before an unknown start) and the plan stays valid; back home from the pool that evening.
+    Home after the class (12:30), an hour and a half before the user leaves by their own means
+    at 14:00 (rule of the way back, review of 07/12, M1 A: before, left on campus)."""
     week(session)
     physio(session, scheduling, travel_to=False)
     assert status(session) == "complete"
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
+        ("07 12:00", "campus", "home"),
         ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
         ("08 09:20", "home", "campus"),
         ("08 12:00", "campus", "home"),
@@ -283,12 +286,15 @@ def test_neither_there_nor_back_is_on_site_then_at_the_base(
 ) -> None:
     """What a remote activity became (migration 0029, an inexact equivalence): no journey,
     the user on site during it and at their base after it. Before T2 the chain went on from
-    the campus (``remote``: never there), so Tuesday's class had no journey."""
+    the campus (``remote``: never there), so Tuesday's class had no journey. Home after the
+    class, as before any start by the user's own means (rule of the way back, review of
+    07/12, M1 A)."""
     week(session)
     physio(session, scheduling, travel_to=False, travel_back=False)
     assert status(session) == "complete"
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
+        ("07 12:00", "campus", "home"),
         ("08 09:20", "home", "campus"),
         ("08 12:00", "campus", "home"),
     ]
@@ -300,12 +306,15 @@ def test_the_journey_there_leaves_from_its_departure_place(
     session: Session, scheduling: str
 ) -> None:
     """« Je pars de chez Léa » (a place's name or id): the journey there leaves from that
-    place, after the previous event, with no journey to that place before it."""
+    place, after the previous event, with no journey to that place before it. Home after the
+    class (12:30), an hour and a half before the appointment, the departure counted for a
+    start from a departure place (rule of the way back, review of 07/12, M1 D)."""
     week(session)
     assert physio(session, scheduling, depart_from="Chez Léa")["depart_from"] == "friend"
     assert status(session) == "complete"
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
+        ("07 12:00", "campus", "home"),
         ("07 13:20", "friend", "pool"),
         ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
         ("08 09:20", "home", "campus"),

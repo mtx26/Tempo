@@ -302,7 +302,9 @@ def _residence_training(window: tuple[datetime, datetime]) -> PlanningOutcome:
 
 def test_a_residence_training_is_placed_where_the_user_is_when_it_starts() -> None:
     """The training happens at the residence in force at its START; the change of residence
-    (16:00) comes after it, or the training is held at the new residence."""
+    (16:00) comes after it, or the training is held at the new residence. After the class
+    (until 10:00) the user goes home either way, the change's journey leaving 5 h 30 after the
+    arrival (rule of the way back, review of 07/12, M1 C: before, directly to the father's)."""
     before = _residence_training((at(11, 15), at(11, 17)))
     check(before)
     (session,) = placed(before)
@@ -313,7 +315,7 @@ def test_a_residence_training_is_placed_where_the_user_is_when_it_starts() -> No
     check(after)
     (session,) = placed(after)
     assert session.start == at(11, 16, 30)
-    assert trips(after, 11) == [("home", "campus"), ("campus", "dad")]  # held at the new residence
+    assert trips(after, 11) == [("home", "campus"), ("campus", "home"), ("home", "dad")]
 
 
 def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> None:

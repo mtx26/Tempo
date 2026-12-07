@@ -175,6 +175,11 @@ class _Way:
         return total
 
 
+_NEVER = 2 * 24 * 3600
+"""Seconds from a start to the time of a way back or a departure there is none of: no
+departure of the same day is ``HOME_STAY`` after it (``_linked``)."""
+
+
 @dataclass(slots=True)
 class _Stop:
     """The way out of an activity to its stop, or into it from its base, shared by its links
@@ -282,11 +287,15 @@ class _Builder:
         self.features: dict[tuple[int, str], Any] = {}
         self.tables: dict[tuple[int, tuple[int, ...]], cp_model.IntVar] = {}
         """Element variables by index variable and values: equal tables are one variable."""
-        self.shifted: dict[int, cp_model.IntVar] = {}
+        self.shifted: dict[tuple[int, int], cp_model.IntVar] = {}
         """The start of an activity plus a table of shifts, by the table's variable."""
         self.positions: dict[tuple[int, tuple[int, ...]], cp_model.IntVar] = {}
         """Local start positions by activity and the starts they allow (``_way``)."""
         self.moments: dict[int, list[datetime]] = {}
+        self.latest: dict[int, int] = {}
+        self.earliest: dict[int, int] = {}
+        self.backs: dict[int, list[tuple[int, int | None] | None]] = {}
+        self.departs: dict[int, list[tuple[int, int | None] | None]] = {}
         """The starts of each located activity as instants."""
         self.own_intervals: list[cp_model.IntervalVar] = []
         """Study blocks and activities: what every journey avoids."""
@@ -842,15 +851,18 @@ class _Builder:
                 self._arc(out, aid, gap + 1, act, exits)
         starts = [start for start, _ in nodes]
         chains = {i: [net.chain(i, m) for m in self.moments[i]] for i, _ in located}
-        homes = {i: [self._home(net, i, m) for m in self.moments[i]] for i, _ in located}
+        # The latest start and the earliest end of a located activity by day: the rule of the
+        # way back is read only where one may follow another the same day (``_backs``).
+        for _, act in located:
+            for start in act.starts:
+                end, day = start + act.item.minutes, self._day_of(start)
+                self.latest[day] = max(self.latest.get(day, start), start)
+                day = self._day_of(end - 1)
+                self.earliest[day] = min(self.earliest.get(day, end), end)
         stops: _Stops = {}  # shared by the links of an activity
         for i, before in located:
             for j, after in located:
-                make = (
-                    None
-                    if i == j
-                    else self._link(net, (i, before), (j, after), starts, chains, homes)
-                )
+                make = None if i == j else self._link(net, (i, before), (j, after), starts, chains)
                 if make is None:
                     continue
                 lit = model.new_bool_var(f"link_{i}_{j}")
@@ -868,20 +880,16 @@ class _Builder:
         second: tuple[int, _Activity],
         nodes: list[int],
         chains: dict[int, list[Chain | None]],
-        homes: dict[int, list[tuple[int | None, int | None]]],
     ) -> "functools.partial[None] | None":
         """Activity ``before`` directly followed by ``after`` in one gap, as
-        ``engine.leaving`` and ``engine.back_home`` chain them: directly (D), or through a
-        stop: back to the base when the base changes during ``before``, for the night
-        (``Chain.home_tonight``) or, the same day with no change of base in between, when the
-        user can stay there at least ``HOME_STAY`` (``homes``: arrival there after ``before``,
-        departure from there to ``after``, in seconds) (H), to a planned location beginning
-        after it that day (S), or nothing when the base changes overnight (B), then from the
-        base of ``after``. Only the starts of ``after`` in a gap where ``before`` can end are
-        read; the direct way at each of them (after ``before`` ends: ``finish``), so that its
-        tables are shared by the activities at the same place ending in the same gaps. Returns
-        how the link is taken, given its literal and the stops it shares (None:
-        impossible)."""
+        ``engine.leaving`` chains them: directly (D), or through a stop: back to the base when
+        the base changes during ``before``, for the night (``Chain.home_tonight``) or, the same
+        day, by the rule of the way back (``_rule``) (H), to a planned location beginning after
+        it that day (S), or nothing when the base changes overnight (B), then from the base of
+        ``after``. Only the starts of ``after`` in a gap where ``before`` can end are read; the
+        direct way at each of them (after ``before`` ends: ``finish``), so that its tables are
+        shared by the activities at the same place ending in the same gaps. Returns how the
+        link is taken, given its literal and the stops it shares (None: impossible)."""
         (i, before), (j, after) = first, second
         duration = before.item.minutes
 
@@ -908,18 +916,12 @@ class _Builder:
         segments = {c.end for c in known} | {
             c.start for c, ok in zip(theirs, allowed, strict=True) if c is not None and ok
         }
-        # The same day, back to the base when there is time (``HOME_STAY``).
-        arrivals = [a for (a, _), c in zip(homes[i], mine, strict=True) if a is not None and c]
-        departures = [
-            d for (_, d), ok in zip(homes[j], allowed, strict=True) if d is not None and ok
-        ]
-        fit = (
-            self._day_of(later[0]) <= self._day_of(max(ends) - 1)
-            and bool(arrivals and departures)
-            and max(departures) - min(arrivals) >= HOME_STAY.total_seconds()
-        )
+        rule = None
+        if self._day_of(later[0]) <= self._day_of(max(ends) - 1):  # the same day
+            rule = self._rule(net, first, second, mine, allowed)
         possible = {
-            "home": fit or any(c.straddle or (night and c.home_tonight) for c in known),
+            "home": rule is not None
+            or any(c.straddle or (night and c.home_tonight) for c in known),
             "stay": any(c.stay is not None and self.clock.floor(c.stay) < later[-1] for c in known),
             "break": night and len(segments) > 1,
         }
@@ -927,8 +929,79 @@ class _Builder:
         if not reachable and not any(possible.values()):
             return None
         return functools.partial(
-            self._linked, net, first, second, chains, homes, direct, possible, fit, reachable, known
+            self._linked, net, first, second, chains, direct, possible, rule, reachable, known
         )
+
+    def _rule(
+        self,
+        net: TravelNetwork,
+        first: tuple[int, _Activity],
+        second: tuple[int, _Activity],
+        mine: list[Chain | None],
+        allowed: list[bool],
+    ) -> tuple[bool, bool] | None:
+        """Whether the rule of the way back may send the user back to a base between
+        ``before`` and ``after`` the same day (``engine._back_to``): a base passed before the
+        one ``after`` is reached from (a change of base in between), or that one when they can
+        stay there at least ``HOME_STAY`` before leaving for ``after``. None: never."""
+        (i, before), (j, after) = first, second
+        backs = [b for b, c in zip(self._backs(net, i, before), mine, strict=True) if c]
+        departs = [d for d, ok in zip(self._departs(net, j, after), allowed, strict=True) if ok]
+        periods = [b[0] for b in backs if b is not None]
+        arrivals = [b[1] for b in backs if b is not None and b[1] is not None]
+        bases = [d[0] for d in departs if d is not None]
+        leaves = [d[1] for d in departs if d is not None and d[1] is not None]
+        if not periods or not bases:
+            return None
+        before_base = min(periods) < max(bases)
+        fit = bool(arrivals and leaves) and max(leaves) - min(arrivals) >= HOME_STAY.total_seconds()
+        return (before_base, fit) if before_base or fit else None
+
+    def _backs(
+        self, net: TravelNetwork, index: int, act: _Activity
+    ) -> list[tuple[int, int | None] | None]:
+        """``TravelNetwork.returns`` at each start of the activity in seconds (the period of
+        that base, the arrival), read only at the starts another activity may follow the same
+        day (None: not read, or no way back)."""
+        if index not in self.backs:
+            values: list[tuple[int, int | None] | None] = []
+            for start, moment in zip(act.starts, self.moments[index], strict=True):
+                end = start + act.item.minutes
+                found = None
+                if self.latest.get(self._day_of(end - 1), -1) >= end:
+                    found = net.returns(index, moment)
+                values.append(
+                    None
+                    if found is None
+                    else (
+                        self.clock.seconds(found[0]),
+                        None if found[1] is None else self.clock.seconds(found[1]),
+                    )
+                )
+            self.backs[index] = values
+        return self.backs[index]
+
+    def _departs(
+        self, net: TravelNetwork, index: int, act: _Activity
+    ) -> list[tuple[int, int | None] | None]:
+        """``TravelNetwork.departs`` at each start of the activity in seconds, read only at the
+        starts another activity may precede the same day (None: not read)."""
+        if index not in self.departs:
+            values: list[tuple[int, int | None] | None] = []
+            for start, moment in zip(act.starts, self.moments[index], strict=True):
+                earliest = self.earliest.get(self._day_of(start))
+                if earliest is None or earliest > start:
+                    values.append(None)
+                    continue
+                period, departure = net.departs(index, moment)
+                values.append(
+                    (
+                        self.clock.seconds(period),
+                        None if departure is None else self.clock.seconds(departure),
+                    )
+                )
+            self.departs[index] = values
+        return self.departs[index]
 
     def _linked(
         self,
@@ -936,17 +1009,15 @@ class _Builder:
         first: tuple[int, _Activity],
         second: tuple[int, _Activity],
         chains: dict[int, list[Chain | None]],
-        homes: dict[int, list[tuple[int | None, int | None]]],
         direct: list[Passage | None],
         possible: dict[str, bool],
-        fit: bool,
+        rule: tuple[bool, bool] | None,
         reachable: bool,
         known: list[Chain],
         lit: cp_model.IntVar,
         stops: _Stops,
     ) -> None:
-        """The link of ``_link`` taken when ``lit`` holds (``fit``: the user may have time to
-        go back to the base between them the same day)."""
+        """The link of ``_link`` taken when ``lit`` holds (``rule``: ``_rule``)."""
         model = self.model
         (i, before), (j, after) = first, second
         duration = before.item.minutes
@@ -988,25 +1059,74 @@ class _Builder:
         changed = model.new_bool_var(f"changed_{i}_{j}")
         self._when(changed, segment != arrived)
         self._when(~changed, segment == arrived)
-        same: cp_model.IntVar | int = 0  # back to the base between them the same day
-        fits: cp_model.IntVar | int = 0  # long enough there (``HOME_STAY``)
-        if fit:
-            big, least = 10**9, int(HOME_STAY.total_seconds())
-            home = table("home_arrival", lambda: [big if a is None else a for a, _ in homes[i]])
-            leaves = self._feature(
-                j, after, "home_departure", lambda: [-big if d is None else d for _, d in homes[j]]
+        # The same day, the rule of the way back (``engine._back_to``): back to a base passed
+        # before the one ``after`` is reached from, or to that one when the user can stay there
+        # at least ``HOME_STAY`` before leaving for ``after`` (``back``); directly otherwise.
+        same: cp_model.IntVar | int = 0  # back to a base between them the same day
+        back: cp_model.IntVar | int = 0
+        if rule is not None:
+            passed, fit = rule
+            # None (not read, no way back): a period after every base of the same day, a base
+            # before every period (not read: no activity before it that day).
+            never, ever = 60 * max(before.starts) + _NEVER, 60 * min(after.starts) - _NEVER
+            period = table("back_at", lambda: [never if b is None else b[0] for b in self.backs[i]])
+            base = self._feature(
+                j, after, "base_at", lambda: [ever if d is None else d[0] for d in self.departs[j]]
             )
-            fits = model.new_bool_var(f"fits_{i}_{j}")
-            model.add(leaves - home >= least).only_enforce_if(fits)
-            model.add(leaves - home < least).only_enforce_if(~fits)
+            reasons: list[cp_model.IntVar] = []
+            if passed:
+                earlier = model.new_bool_var(f"passed_{i}_{j}")
+                model.add(period < base).only_enforce_if(earlier)
+                model.add(period >= base).only_enforce_if(~earlier)
+                reasons.append(earlier)
+            if fit:
+                least = int(HOME_STAY.total_seconds())
+                # In seconds, shifted from the start (few shifts: the times of a journey); none
+                # arrives a day after any departure of the same day, or leaves a day before.
+                home = self._feature(
+                    i,
+                    before,
+                    "home_arrival",
+                    lambda: [
+                        60 * s + _NEVER if b is None or b[1] is None else b[1]
+                        for b, s in zip(self.backs[i], before.starts, strict=True)
+                    ],
+                    scale=60,
+                )
+                leaves = self._feature(
+                    j,
+                    after,
+                    "home_departure",
+                    lambda: [
+                        60 * s - _NEVER if d is None or d[1] is None else d[1]
+                        for d, s in zip(self.departs[j], after.starts, strict=True)
+                    ],
+                    scale=60,
+                )
+                fits = model.new_bool_var(f"fits_{i}_{j}")
+                model.add(leaves - home >= least).only_enforce_if(fits)
+                model.add(leaves - home < least).only_enforce_if(~fits)
+                here = model.new_bool_var(f"here_{i}_{j}")
+                model.add(period == base).only_enforce_if(here)
+                model.add(period != base).only_enforce_if(~here)
+                stays = model.new_bool_var(f"stays_{i}_{j}")
+                model.add_bool_and([here, fits]).only_enforce_if(stays)
+                model.add_bool_or([~here, ~fits, stays])
+                reasons.append(stays)
+            back = model.new_bool_var(f"back_{i}_{j}")
+            model.add_max_equality(back, reasons)
             same = model.new_bool_var(f"same_{i}_{j}")
-            self._when(same, fits == 1, overnight == 0, changed == 0, straddle == 0)
-            self._when(same, stay >= after.start)
+            self._when(same, back == 1, overnight == 0, straddle == 0, stay >= after.start)
+        # The base changes during ``before``: back to the new base for the night, or the same
+        # day by the rule (``engine.leaving``); never directly to ``after``.
+        moved = model.new_bool_var(f"moved_{i}_{j}")
+        model.add(moved <= straddle)
+        model.add(moved <= overnight + back)
         if kinds:  # D: no stop before the next activity
             self._when(kinds[0], straddle == 0, tonight + overnight <= 1)
             self._when(kinds[0], stay >= after.start, changed + overnight <= 1)
-            if fit:  # the same day with no change of base: not long enough at the base
-                self._when(kinds[0], overnight + changed >= fits)
+            if rule is not None:  # the same day: no base to go back to
+                self._when(kinds[0], overnight >= back)
             if any(c.base for c in known):  # its place: the base at its start
                 start = table("starts_in", lambda: [c.start for c in ours])
                 self._when(kinds[0], start == arrived)
@@ -1025,7 +1145,7 @@ class _Builder:
                 model.add(pause.point <= resume.point).only_enforce_if(kind)
             self.ways.append(_Way(aid, bid, kind, parts))
             if name == "home":  # the base changes during it, back for the night or with time
-                self._when(kind, 2 * straddle + overnight + tonight + 2 * same >= 2)
+                self._when(kind, 2 * moved + overnight + tonight + 2 * same >= 2)
             elif name == "stay":
                 self._when(kind, straddle == 0, tonight + overnight <= 1)
                 self._when(kind, stay <= after.start - 1)
@@ -1035,24 +1155,20 @@ class _Builder:
                 self._when(kind, stay >= after.start)
         model.add(sum(kinds) == lit)
 
-    def _home(
-        self, net: TravelNetwork, index: int, moment: datetime
-    ) -> tuple[int | None, int | None]:
-        """``TravelNetwork.home`` in seconds."""
-        arrival, departure = net.home(index, moment)
-        return (
-            None if arrival is None else self.clock.seconds(arrival),
-            None if departure is None else self.clock.seconds(departure),
-        )
-
     def _feature(
-        self, index: int, act: _Activity, name: str, values: Callable[[], list[int]]
+        self,
+        index: int,
+        act: _Activity,
+        name: str,
+        values: Callable[[], list[int]],
+        scale: int = 1,
     ) -> Any:
-        """``values()`` read at the activity's start, one variable per activity and name."""
+        """``values()`` read at the activity's start, one variable per activity and name
+        (``scale``: their unit per minute, ``_table``)."""
         key = (index, name)
         if key not in self.features:
             self.features[key] = self._table(
-                act, act.index, act.starts, values(), f"f_{name}_{index}"
+                act, act.index, act.starts, values(), f"f_{name}_{index}", scale
             )
         return self.features[key]
 
@@ -1214,24 +1330,28 @@ class _Builder:
         starts: list[int],
         values: list[int],
         tag: str,
+        scale: int = 1,
     ) -> cp_model.LinearExpr | int:
         """``values[index]``, the activity starting at ``starts[index]``: a constant, its start
         shifted by a constant, its start plus a table of shifts when these take fewer values
-        (the times of a journey: fewer values to encode), else a table."""
+        (the times of a journey: fewer values to encode), else a table. ``scale``: the unit of
+        ``values`` per minute (60: seconds)."""
         if len(set(values)) == 1:
             return values[0]
-        shifts = [v - s for v, s in zip(values, starts, strict=True)]
+        shifts = [v - scale * s for v, s in zip(values, starts, strict=True)]
         if len(set(shifts)) == 1:
-            return act.start + shifts[0]
+            return scale * act.start + shifts[0]
         if len(set(shifts)) >= len(set(values)):
             return self._element(index, values, tag)
         shift = self._element(index, shifts, f"{tag}_shift")
-        if shift.index not in self.shifted:
+        key = (shift.index, scale)
+        if key not in self.shifted:
             # Wide enough for any start: it only binds when the position is the activity's.
-            low, high = min(act.starts) + min(shifts), max(act.starts) + max(shifts)
-            self.shifted[shift.index] = self.model.new_int_var(low, high, tag)
-            self.model.add(self.shifted[shift.index] == act.start + shift)
-        return self.shifted[shift.index]
+            low = scale * min(act.starts) + min(shifts)
+            high = scale * max(act.starts) + max(shifts)
+            self.shifted[key] = self.model.new_int_var(low, high, tag)
+            self.model.add(self.shifted[key] == scale * act.start + shift)
+        return self.shifted[key]
 
     def _element(self, index: cp_model.IntVar, values: list[int], tag: str) -> cp_model.IntVar:
         """``values[index]``: one variable per index and values."""

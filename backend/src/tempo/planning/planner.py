@@ -45,19 +45,21 @@ from tempo.planning.engine import (
     MINUTE,
     ActivityRequest,
     Commitment,
+    Exit,
     OutcomeStatus,
     Outings,
     PlanningInput,
     PlanningOutcome,
     _activity_place,
+    _arrival_at,
     _at_end,
+    _back_to,
     _base,
     _conclude,
     _current,
     _demand,
+    _departure,
     _events,
-    _home_arrival,
-    _home_departure,
     _last_change,
     _late,
     _leaves_from,
@@ -65,8 +67,8 @@ from tempo.planning.engine import (
     _origin,
     _since,
     _start,
+    _taken,
     activity_event,
-    back_home,
     evening,
     find_conflicts,
     home_tonight,
@@ -611,7 +613,7 @@ class _Legs:
         ``PlanningInput.buffer``) before each event; read in the tables, nothing published
         before is kept. ``on_time``: as the model has them, never exchanged within the
         tolerance at the publication (``_publish``), for a rule judged on them
-        (``engine.back_home``)."""
+        (``engine._back_to``)."""
         chosen = self.chosen is not None and not on_time
         buffer = self.data.buffer if buffer is None else buffer
         max_journey = self.data.max_journey
@@ -847,6 +849,8 @@ class _Network:
         self._segments: dict[datetime, int] = {}
         self._chains: dict[tuple[int, datetime], Chain | None] = {}
         self._events: dict[tuple[int, datetime], LocatedEvent | None] = {}
+        self._backs: dict[tuple[int, datetime], tuple[Place | None, datetime]] = {}
+        """Where the user goes back after an activity by start (``_returns``)."""
         self._resumed: dict[tuple[int, datetime], Passage | None] = {}
         """Ways from the base by activity and start (``resume``)."""
         self._links: dict[tuple[str, int, datetime, tuple[str, ...]], Passage | None] = {}
@@ -904,42 +908,47 @@ class _Network:
             after = ""
         return None if origin is None else self._reach(origin, target, not_before, after)
 
-    def _back(
-        self, last: LocatedEvent, stop: tuple[Place | None, datetime | None, str]
-    ) -> tuple[list[TravelBlock], datetime] | None:
+    def _back(self, last: LocatedEvent, stop: Exit) -> tuple[list[TravelBlock], datetime] | None:
         """The way from ``last`` to its stop and when the user is free there, as the chain
-        has it (the end of a part, ``route_outings``). None: impossible."""
+        has it (the end of a part, ``route_outings``): once that base is theirs when the rule
+        of the way back passed the one at its end (``engine._late``). None: impossible."""
         where, by, anchor = stop
         free = by or last.end
         if where is None or where == last.place:
-            return [], free
-        until = by or last.end + MAX_TRAVEL
-        block = self.legs.back(last, where, until, anchor)
-        if (late := _late(self.data, block, by)) is not None:
-            # That base has changed on arrival: back to the one in force then (``engine._late``).
-            where, free = _base(self.data, late), late
-            if where is None or where == last.place:
-                return [], free
-            block = self.legs.back(last, where, until, anchor)
+            late = None if by is not None else _late(self.data, where, free)
+            return [], late or free
+        block = self.legs.back(last, where, by or last.end + MAX_TRAVEL, anchor)
         way = _routed(block)
-        return None if way is None else (way, max(free, block.end, key=utc))
+        if way is None:
+            return None
+        late = None if by is not None else _late(self.data, where, block.end)
+        return way, max(free, block.end, late or block.end, key=utc)
 
     def _joined(
         self,
-        stop: tuple[Place | None, datetime | None, str] | None,
-        chosen: tuple[Place | None, datetime | None, str] | None,
+        last: LocatedEvent,
+        following: datetime | None,
+        stop: Exit | None,
         way: tuple[list[TravelBlock], datetime],
     ) -> tuple[list[TravelBlock], datetime] | None:
-        """``way`` (the way to ``chosen``, the stop of ``engine.back_home``, and when the user
-        is free there) and, when the user goes back to the base before a planned location
-        instead of ``stop`` (``stay-in:``), the journey of that change of base when the fixed
-        chain has none (``moves``). None: impossible."""
-        if stop is None or chosen is stop or not stop[2].startswith("stay-in:"):
+        """``way`` (the way to ``stop``, ``engine.leaving``, and when the user is free there)
+        and, when the user goes back to the base before a planned location beginning next
+        (``stay-in:``, the next event starting at ``following``), the journey of that change of
+        base when the fixed chain has none (``moves``). None: impossible."""
+        if stop is None or stop[2] != f"home:{last.ref}":
             return way
-        if stop[2] in self.moves or stop[1] is None:
+        tz = self.data.timezone
+        day_end = end_of_day(evening(last.end, tz), tz)
+        limit = min(following or day_end, day_end, key=utc)
+        stay = min(
+            (s for s in self.data.stays if utc(last.end) <= utc(s.start) < utc(limit)),
+            key=lambda s: utc(s.start),
+            default=None,
+        )
+        if stay is None or f"stay-in:{stay.ref}" in self.moves or _taken(self.data, stay.start):
             return way
         blocks, free = way
-        move = _move(self.data, stop[1], self.legs, free).blocks
+        move = _move(self.data, stay.start, self.legs, free).blocks
         if not move or any(b.status is not TravelStatus.ROUTED for b in move):
             return None
         return blocks + list(move), max(free, move[-1].end, key=utc)
@@ -959,9 +968,7 @@ class _Network:
         if utc(start) < utc(node.event.end):
             return None
         if node.stay is None:
-            stop = back_home(
-                self.data, node.event, leaving(self.data, node.event, start), event, self.legs
-            )
+            stop = leaving(self.data, node.event, event, self.legs)
         elif _leaves_from(self.data, event, None, [node.stay], self.legs):
             stop = None  # directly from there, instead of its return
         else:  # its return (``engine._base_changes``), then from the base
@@ -984,10 +991,13 @@ class _Network:
         if stay is not None:
             following = None  # the end of a planned location: the chain stops before it
         after = None if following is None else following.event
-        structural = leaving(self.data, event, None if after is None else after.start)
-        stop = back_home(self.data, event, structural, after, self.legs)
+        stop = leaving(self.data, event, after, self.legs)
         back = ([], event.end) if stop is None else self._back(event, stop)
-        way = None if back is None else self._joined(structural, stop, back)
+        way = (
+            None
+            if back is None
+            else self._joined(event, None if after is None else after.start, stop, back)
+        )
         if way is None:
             return None
         before, free = way
@@ -1030,31 +1040,56 @@ class _Network:
         event, chain = self._event(activity, start), self.chain(activity, start)
         if event is None or chain is None:
             return None
-        following = None if not stay or chain.stay is None else chain.stay + MINUTE
-        structural = leaving(self.data, event, following)
+        following = (
+            None
+            if not stay or chain.stay is None
+            else LocatedEvent(chain.stay + MINUTE, chain.stay + 2 * MINUTE, None)
+        )
+        stop = leaving(self.data, event, following, self.legs)
         if not stay and not chain.straddle and event.travel_back:
-            # Back to the base, whatever later: the model decides when (``Chain.home_tonight``
-            # for the night, ``home`` within the day: ``engine.back_home``).
+            # Back to a base, whatever later (``engine._back_to``): the model decides when
+            # (``Chain.home_tonight`` for the night, ``returns`` within the day).
             day = evening(event.end, self.data.timezone).isoformat()
-            structural = (_base(self.data, event.end), None, f"home:{day}")
-        taken = structural is not None and structural[0] is None and structural[1] is not None
+            stop = (self._returns(activity, start)[0], None, f"home:{day}")
+        taken = stop is not None and stop[0] is None and stop[1] is not None
         if taken and event.travel_back:  # to the new base with no journey (``engine._taken``)
             return Passage()
-        if structural is None or stay != structural[2].startswith("stay-in:"):
-            return None
-        stop = back_home(self.data, event, structural, None, self.legs) if stay else structural
         if stop is None or stop[0] is None:
             return None
+        if stay != stop[2].startswith("stay-in:") and stop[2] != f"home:{event.ref}":
+            return None
         back = self._back(event, stop)
-        way = None if back is None else self._joined(structural, stop, back)
+        way = (
+            None
+            if back is None
+            else self._joined(event, None if following is None else following.start, stop, back)
+        )
         return None if way is None else Passage.of(way[0])
 
-    def home(self, activity: int, start: datetime) -> tuple[datetime | None, datetime | None]:
+    def _returns(self, activity: int, start: datetime) -> tuple[Place | None, datetime]:
+        """The base the user goes back to after the activity starting at ``start`` whatever
+        later (``engine._back_to``), and when it is in force."""
+        key = (activity, start)
+        if key not in self._backs:
+            event = self._event(activity, start)
+            assert event is not None  # noqa: S101 - located
+            self._backs[key] = _back_to(self.data, event, None, self.legs)
+        return self._backs[key]
+
+    def returns(self, activity: int, start: datetime) -> tuple[datetime, datetime | None] | None:
         event = self._event(activity, start)
-        if event is None:
-            return None, None
-        data, legs = self.data, self.legs
-        return _home_arrival(data, event, legs), _home_departure(data, event, legs)
+        if event is None or not event.travel_back:
+            return None
+        place, since = self._returns(activity, start)
+        if place is None:
+            return None
+        arrival = _arrival_at(self.data, event, place, self.legs)
+        return _last_change(self.data, since), arrival
+
+    def departs(self, activity: int, start: datetime) -> tuple[datetime, datetime | None]:
+        event = self._event(activity, start)
+        moment = _last_change(self.data, start - MINUTE)
+        return moment, None if event is None else _departure(self.data, event, self.legs)
 
     def resume(self, activity: int, start: datetime) -> Passage | None:
         key = (activity, start)

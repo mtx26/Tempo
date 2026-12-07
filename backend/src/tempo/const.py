@@ -135,9 +135,10 @@ HOME_STAY = timedelta(minutes=90)
 """Value decided by the user on 07/12 (1 h 30, « pour limiter les trajets »), not a setting:
 once a place is over (activity or planned location), the user goes back to where they must be
 (planned location in force, else the base location) when they can stay there at least this
-long, from their arrival to the departure towards the next place, margins included; otherwise
-directly to the next place (``planning.engine.back_home``). With no place after it that
-evening, always back."""
+long, from their arrival to their next departure (towards the next place, by their own means,
+or for a change of base), margins included; otherwise directly on (``planning.engine._back_to``,
+the one decision for the chain and the model). With no place after it that evening, always
+back."""
 JOURNEY_ALTERNATIVES = 3
 """Alternatives shown with the best journey: conversation default and planned trips."""
 SEARCH_SPAN = timedelta(hours=2)
