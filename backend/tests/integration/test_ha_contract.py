@@ -16,6 +16,7 @@ import types
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,7 @@ from tempo.config import Settings
 from tempo.db.store import notify
 from tempo.planning.service import replan
 from tests.integration.conftest import reset
+from tests.integration.test_llm_settings import FakeModels
 from tests.test_engine import Timetable
 
 HA_REPO = os.environ.get("TEMPO_TEST_HA_REPO")
@@ -37,6 +39,60 @@ pytestmark = [
     pytest.mark.skipif(not HA_REPO, reason="TEMPO_TEST_HA_REPO not set: contract not tested"),
 ]
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
+
+# The keys the integration reads in the answers of the backend (``.get`` on a missing key gives
+# a silent empty entity: a renamed key must fail here). Source: custom_components/tempo/.
+SUMMARY_KEYS = {  # get_summary: sensor.py (_int, _plan_attrs, _issues_attrs, _to_confirm),
+    # coordinator.py (TempoData.summary), notify_bridge.py (none)
+    "plan_status", "planned_at", "unplanned_minutes", "missed_blocks", "warnings", "questions",
+    "issues", "to_confirm", "remaining_study_minutes", "today_study_minutes",
+    "pending_proposals", "next_event", "next_departure",
+    "departure_check",  # null here (no departure to check): its own keys are not covered
+}  # fmt: skip
+NEXT_EVENT_KEYS = {  # sensor.py _next_event_value, _next_event_attrs
+    "title", "start", "end", "type", "location", "fixed", "id",
+}  # fmt: skip
+NEXT_DEPARTURE_KEYS = {  # sensor.py _departure_value, _departure_attrs (``location`` is only a
+    # fallback without legs and is not published)
+    "title", "departure", "start", "arrival", "end", "status", "legs",
+}  # fmt: skip
+LEG_KEYS = {  # sensor.py _departure_attrs, calendar.py describe_legs
+    "from", "to", "start", "end", "mode", "line", "agency", "realtime",
+}  # fmt: skip
+ITEM_KEYS = {  # get_schedule, every item: calendar.py describe_item and item_to_event
+    "type", "id", "title", "start", "end", "fixed",
+}  # fmt: skip
+NON_TRAVEL_ITEM_KEYS = {  # the same, items other than travel (a travel item does not carry them)
+    "locked", "state", "location", "block_id", "notes",
+}  # fmt: skip
+TRAVEL_ITEM_KEYS = {  # calendar.py describe_item (``travel_details`` is a fallback of the other
+    # keys, present on schedule items only)
+    "travel_details", "status", "stale_snapshot", "legs",
+}  # fmt: skip
+TASK_KEYS = {  # list_activities: todo.py task_to_item, coordinator.py
+    "id", "title", "kind", "duration_minutes", "remaining_minutes", "done_minutes", "window_end",
+}  # fmt: skip
+PROPOSAL_KEYS = {  # list_proposals: coordinator.py pending_proposals, sensor.py
+    # _proposal_attrs, notify_bridge.py
+    "id", "status", "kind", "title", "created_at",
+}  # fmt: skip
+TO_CONFIRM_KEYS = {"id", "title", "kind"}  # summary.to_confirm: sensor.py _to_confirm_attrs
+NOTIFICATION_KEYS = {  # list_notifications: notify_bridge.py _surface_notification
+    # (``acknowledged`` is also read, but ``unread_only`` answers do not carry it: the integration
+    # defaults it to false)
+    "id", "tag", "title", "message",
+}  # fmt: skip
+CONTEXT_KEYS = {  # get_context: sensor.py _residences_value, _settings_attrs
+    "residences", "horizon_days", "buffer_minutes", "planned_locations", "session_preferences",
+    "tracker_entity_id",
+}  # fmt: skip
+STAY_KEYS = {"place_id"}  # context.planned_locations: sensor.py _settings_attrs
+PLACE_KEYS = {"id", "name"}  # list_places: sensor.py _place_name, _settings_attrs
+LLM_KEYS = {"enabled", "model", "default", "models"}  # GET/PUT /v1/llm: config_flow.py
+
+
+def has_keys(found: dict[str, Any], keys: set[str]) -> None:
+    assert keys <= found.keys(), f"keys read by the integration but absent: {keys - found.keys()}"
 
 
 def load_client_module() -> Any:
@@ -60,6 +116,7 @@ def server(database_url: str, engine: Engine) -> Iterator[str]:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    APP[:] = [app]
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     instance = uvicorn.Server(config)
     thread = threading.Thread(target=instance.run, daemon=True)
@@ -74,6 +131,7 @@ def server(database_url: str, engine: Engine) -> Iterator[str]:
 
 
 ENGINE: list[Engine] = []
+APP: list[Any] = []
 
 
 def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> None:
@@ -179,6 +237,14 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             tags = {n["title"]: (n["tag"], n["id"]) for n in await client.notifications()}
             assert tags["Partez pour Concert"][0] == trip
             assert tags["Point du plan"][0] == tags["Point du plan"][1]
+            unread = await client.notifications()
+            for notification in unread:
+                has_keys(notification, NOTIFICATION_KEYS)
+                assert not notification.get("acknowledged")
+            # The bridge acknowledges once the notification is delivered: it leaves the unread.
+            plan_issue = next(n for n in unread if n["title"] == "Point du plan")
+            assert await client.ack_notification(plan_issue["id"]) is None
+            assert [n["title"] for n in await client.notifications()] == ["Partez pour Concert"]
             assert summary["to_confirm"] == []
 
             # The HA calendar and departure sensor consume these same published bounds. Journeys
@@ -206,7 +272,21 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             times = (back["start"], back["departure"], back["legs"][0]["start"])
             assert {datetime.fromisoformat(t) for t in times} == {return_at}
             assert datetime.fromisoformat(back["end"]) == return_at + timedelta(minutes=30)
-            next_departure = (await client.summary())["next_departure"]
+            published = await client.summary()
+            has_keys(published, SUMMARY_KEYS)
+            has_keys(published["next_event"], NEXT_EVENT_KEYS)
+            has_keys(published["next_departure"], NEXT_DEPARTURE_KEYS)
+            for leg in published["next_departure"]["legs"]:
+                has_keys(leg, LEG_KEYS)
+            for item in items:
+                has_keys(item, ITEM_KEYS)
+                if item["type"] != "travel":
+                    has_keys(item, NON_TRAVEL_ITEM_KEYS)
+                else:
+                    has_keys(item, TRAVEL_ITEM_KEYS)
+                    for leg in item["legs"]:
+                        has_keys(leg, LEG_KEYS)
+            next_departure = published["next_departure"]
             departure = (next_departure["start"], next_departure["departure"])
             assert {datetime.fromisoformat(t) for t in departure} == {outbound_at}
 
@@ -224,5 +304,62 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                 await op("delete_place", {"place_id": "club"})  # still used: never silent
             await op("cancel_event", {"activity_id": concert["result"]["activity"]["id"]})
             await op("delete_place", {"place_id": "club"})
+
+            # Proposals and trainings to confirm, as the coach service creates them: a change of
+            # the service on an element the user modified is proposed, a training without its
+            # duration waits for confirmation.
+            monday = datetime.now(brussels).date() + timedelta(days=7)
+            monday -= timedelta(days=monday.weekday())
+            week = {
+                "window_start": f"{monday}T00:00",
+                "window_end": f"{monday + timedelta(days=7)}T00:00",
+            }
+            coach = {"source": "coach", "kind": "training", "scheduling": "flexible", **week}
+            footing = {**coach, "external_id": "m1#1", "title": "Footing", "duration_minutes": 60}
+            created = (await op("create_event", footing))["result"]["activity"]
+            await op("update_event", {"activity_id": created["id"], "notes": "ma version"})
+            changed = await op("create_event", {**footing, "duration_minutes": 45})
+            assert changed["result"]["outcome"] == "proposed"
+            await op("create_event", {**coach, "external_id": "m1#2", "title": "Sortie longue"})
+            (proposal,) = await client.proposals()
+            has_keys(proposal, PROPOSAL_KEYS)
+            assert proposal["status"] == "pending"
+            published = await client.summary()
+            assert published["pending_proposals"] == 1
+            (to_confirm,) = published["to_confirm"]
+            has_keys(to_confirm, TO_CONFIRM_KEYS)
+            assert to_confirm["title"] == "Sortie longue"
+            for task in await client.tasks():
+                has_keys(task, TASK_KEYS)
+            context = await client.context()
+            has_keys(context, CONTEXT_KEYS)
+            for stay in context["planned_locations"]:
+                has_keys(stay, STAY_KEYS)
+            for place in await client.places():
+                has_keys(place, PLACE_KEYS)
+
+            # LLM model of the options: without Gemini the state says so and a choice is a
+            # conflict (409); with it the model is probed, saved, and the default comes back
+            # with None.
+            assert await client.llm() == {
+                "enabled": False,
+                "model": None,
+                "default": "gemini-3.5-flash-lite",
+                "models": [],
+            }
+            with pytest.raises(api_module.TempoConflictError):
+                await client.set_llm_model("gemini-3.5-flash")
+            APP[0].state.gemini = SimpleNamespace(models=FakeModels())
+            state = await client.llm()
+            has_keys(state, LLM_KEYS)
+            assert state["enabled"] and state["model"] == "gemini-3.5-flash-lite"
+            assert "gemini-3.5-flash" in state["models"]
+            chosen = await client.set_llm_model("gemini-3.5-flash")
+            assert chosen["model"] == "gemini-3.5-flash" and chosen["default"] == state["default"]
+            assert (await client.llm())["model"] == "gemini-3.5-flash"
+            with pytest.raises(api_module.TempoApiError, match="inaccessible") as probe:
+                await client.set_llm_model("gemini-2.5-flash")
+            assert probe.value.status == 422
+            assert (await client.set_llm_model(None))["model"] == "gemini-3.5-flash-lite"
 
     asyncio.run(scenario())
