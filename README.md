@@ -106,9 +106,8 @@ flowchart LR
    `POST /v1/conversation` with the Assist conversation ID and an `Idempotency-Key`. The backend
    gives Gemini the conversation and the operation catalog. Gemini answers with tool calls,
    which the backend checks against strict schemas and runs through the domain rules.
-2. **Preview and confirmation.** A simple, isolated creation is applied directly. Any other
-   change is simulated, shown as a preview and rolled back. It is applied only when you confirm
-   in the same thread.
+2. **Preview and confirmation.** Every change, even a simple, isolated creation, is simulated,
+   shown as a preview and rolled back. It is applied only when you confirm in the same thread.
 3. **Planning.** CP-SAT places the flexible activities around fixed events, using MOTIS travel
    times. The validator checks the result, and the plan is published to PostgreSQL with stable
    item identifiers.
@@ -240,7 +239,7 @@ thread. Nothing is applied in the reply that prepares the request. One request w
 a new request in the same thread is added to it, the preview shows everything that changes, and
 your answer applies to all of it. You can confirm and ask for something else in the same
 sentence (« oui, et ajoute le dentiste demain », *yes, and add the dentist tomorrow*): the
-confirmation applies to the pending request, and the new request follows the usual rules. If
+confirmation applies to the pending request, and the new request gets its own preview. If
 the plan or one of its inputs has changed, ask for a new preview. The decision goes through
 Gemini: during an outage, nothing is decided.
 

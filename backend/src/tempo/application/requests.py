@@ -2,9 +2,9 @@
 
 A turn runs the changes the model asks for, for real, inside one savepoint: the model reads their
 real results, and later steps use the identifiers earlier ones created. At the end of the turn,
-one isolated simple creation is kept (applied directly); any other change is previewed with the
-re-plan, rolled back and saved as a request (``plan_changes``) with the identifiers its steps
-created, so that the user's own decision replays the same changes. A clarification rolls the
+every change is previewed with the re-plan (none is applied directly: ARCHITECTURE.md §2), rolled
+back and saved as a request (``plan_changes``) with the identifiers its steps created, so that
+the user's own decision replays the same changes. A clarification rolls the
 changes back and keeps them in a draft (``conversation_draft``) until the user answers. One
 request waits in a thread: a new one joins it, after its steps, and is decided with it.
 
@@ -167,8 +167,6 @@ class Turn:
     """Options of the re-plan that closes the changes: the most demanding asked in the turn."""
     planned: dict[str, Any] | None = None
     """Result of the last re-plan of the turn with these options, while no step follows it."""
-    simulated: bool = False
-    """The model simulated the changes (``plan_now`` ``dry_run`` after them): previewed."""
     working: SessionTransaction | None = None
     """Savepoint of the changes, opened at the first one: a decision taken before it stays."""
     start: int = 0
@@ -269,7 +267,6 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
     if name == "plan_now":
         options = PlanIn.model_validate(arguments)
         if options.dry_run:
-            turn.simulated = turn.simulated or bool(turn.steps)
             return outcome
         if options != PlanIn():  # never back to the default once more was asked
             turn.plan = options
@@ -318,18 +315,18 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
-    """The model's answer ends the turn. Its changes are kept when they are one isolated simple
-    creation (ARCHITECTURE.md §2) that was not simulated, told as facts and re-planned if needed;
-    any other change is previewed, with the request waiting in the thread when there is one
-    (its steps run again first, then the turn's); a failed change not corrected in the turn
-    stops the batch. The most urgent open question is added once per conversation (``said``)."""
+    """The model's answer ends the turn. Its changes, and a re-plan with options, are previewed
+    (ARCHITECTURE.md §2: none is applied directly), with the request waiting in the thread when
+    there is one (its steps run again first, then the turn's); a failed change not corrected in
+    the turn stops the batch. Without them, the answer, told by its facts, keeps a re-plan the
+    user asked for. The most urgent open question is added once per conversation (``said``)."""
     ctx = turn.ctx
     failed = [
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
     ]
     if turn.steps and failed:
         return abort(turn, f"lot interrompu : {failed[0]['error']}")
-    if turn.simulated or turn.plan != PlanIn() or _requires_approval(turn.steps):
+    if turn.steps or turn.plan != PlanIn():
         try:
             steps, keep, previous = _join(turn, turn.steps, [])
             if previous is None:
@@ -340,16 +337,9 @@ def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
         except (OpError, ValidationError) as exc:
             return abort(turn, validation_detail(exc), keep=False)
     changed: list[str] = []
-    if turn.working is not None:
+    if turn.working is not None:  # nothing but a re-plan the user asked for is kept
         turn.working.commit()
         changed = ctx.changed[turn.start :]
-    # Changes that touch the plan without a re-plan in this turn: re-plan now, so an answered
-    # question is closed and the next one can follow right away.
-    stale = False
-    for name in changed:
-        stale = False if name == "plan_now" else stale or CATALOG[name].replan
-    if stale:
-        turn.operations.append(_operation_fact("plan_now", run_operation(ctx, "plan_now", {}), ctx))
     reply = Reply(text, turn.operations)
     if facts := [operation["summary"] for operation in turn.operations if operation.get("summary")]:
         question = text if not changed and text.endswith("?") else ""
@@ -530,13 +520,6 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
     if state == "approved":
         return "completed", f"Confirmé : {done[0] if done else subject + '.'}"
     return "rejected", f"Refusé : {subject}."
-
-
-def _requires_approval(steps: list[dict[str, Any]]) -> bool:
-    """Everything but one isolated simple creation is confirmed (ARCHITECTURE.md §2)."""
-    return len(steps) > 1 or any(
-        not CATALOG[step["name"]].direct(step["arguments"]) for step in steps
-    )
 
 
 def _step(name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any]:
@@ -758,8 +741,9 @@ def _sentence(text: str) -> str:
 
 
 def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[str, Any]:
-    """An operation run, with what it did in the user's words (``summary``): a change and its
-    failure, a re-plan, a journey. A failed read is the model's to explain."""
+    """An operation run, with what it did in the user's words (``summary``): the failure of a
+    change, a re-plan, a journey. A change that succeeds is told by its preview (``_effect``);
+    a failed read is the model's to explain."""
     tz = ctx.tz
     fact = {"name": name, "ok": outcome["ok"], "error": outcome.get("error")}
     operation = CATALOG.get(name)
@@ -781,11 +765,6 @@ def _operation_fact(name: str, outcome: dict[str, Any], ctx: OpContext) -> dict[
         if problems := result.get("new_problems"):
             message += f" Attention : {' ; '.join(problems)}."
         return {**fact, "summary": message}
-    if operation is not None and operation.mutates:
-        return {
-            **fact,
-            "summary": "Fait : " + ". ".join(_effect(name, result, tz, ctx.session)) + ".",
-        }
     if name == "search_journey":
         if result.get("status") != "ok":
             detail = _sentence(result.get("detail", "recherche sans résultat")).rstrip(".")

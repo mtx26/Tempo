@@ -5,10 +5,10 @@ REAL PostgreSQL.
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: requests and
 their confirmation in natural language by the user, conversation logic independent of
 Gemini). The scripted client
-is the one of ``test_assistant.py``. Rule retained (ARCHITECTURE.md §2 « Confirmation ») : one
-isolated simple creation is applied directly, every other change (batch, cancellation,
-recurrence, lock, day-long event, setting...) is previewed and applied at confirmation, in one
-go. Known defects are written as the EXPECTED behaviour with ``xfail(strict=True)``."""
+is the one of ``test_assistant.py``. Rule retained (ARCHITECTURE.md §2 « Confirmation », the
+user's decision of 07/12) : every change (creation, report, batch, cancellation, recurrence,
+lock, day-long event, setting...) is previewed and applied at confirmation, in one go. Known
+defects are written as the EXPECTED behaviour with ``xfail(strict=True)``."""
 
 import json
 import re
@@ -27,13 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.application.conversation import SYSTEM, ModelTurn, ToolCall, ToolLoopAssistant
-from tempo.application.requests import (
-    _effect,
-    _requires_approval,
-    finish,
-    open_turn,
-    stage,
-)
+from tempo.application.requests import _effect, finish, open_turn, stage
 from tempo.assistant.catalog import CATALOG, NoInput, OpContext, Operation, run_operation
 from tempo.config import Settings
 from tempo.const import (
@@ -107,7 +101,7 @@ def talk(api: TestClient, message: str, user: str = "student", thread: str = "ph
     return reply.json()
 
 
-# --- direct application or preview: the retained product rule ----
+# --- every change is previewed: the retained product rule ----
 
 SIMPLE_EVENT = {
     "title": "Dentiste",
@@ -143,7 +137,7 @@ def _cancellation(session: Session) -> list[tuple[str, dict[str, Any]]]:
     return [("cancel_event", {"activity_id": str(row.id)})]
 
 
-DIRECT: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
+PREVIEWED: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
     "isolated simple event": lambda _: [("create_event", SIMPLE_EVENT)],
     "isolated simple task": lambda _: [
         (
@@ -168,8 +162,6 @@ DIRECT: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
             },
         )
     ],
-}
-PREVIEWED: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
     "two creations": _two_creations,
     "recurring event": lambda _: [
         ("create_event", {**SIMPLE_EVENT, "rrule": "FREQ=WEEKLY;COUNT=3"})
@@ -215,22 +207,8 @@ def _effects(session: Session) -> tuple[int, int, int]:
     )
 
 
-@pytest.mark.parametrize("case", list(DIRECT))
-def test_one_isolated_simple_creation_is_applied_directly(session: Session, case: str) -> None:
-    seed(session)
-    calls = DIRECT[case](session)
-    before = _effects(session)
-    models = ScriptedModels(
-        response(*(tool_use(name, args) for name, args in calls)), response(say("C'est noté."))
-    )
-    reply = assistant(models).reply(lia_context(session), "ajoute-le", [])
-    assert reply.status == "completed" and reply.proposal_id is None, reply.text
-    assert all(operation["ok"] for operation in reply.operations)
-    assert _effects(session) != before
-
-
 @pytest.mark.parametrize("case", list(PREVIEWED))
-def test_every_other_change_is_previewed_then_applied_once_on_confirmation(
+def test_every_change_is_previewed_then_applied_once_on_confirmation(
     session: Session, case: str
 ) -> None:
     seed(session)
@@ -319,46 +297,20 @@ REPORTED: dict[str, Callable[[Session], tuple[str, dict[str, Any], Callable[[], 
 
 
 @pytest.mark.parametrize("case", list(REPORTED))
-def test_one_isolated_report_of_what_happened_is_applied_directly(
+def test_a_report_of_what_happened_is_previewed_then_applied_on_confirmation(
     session: Session, case: str
 ) -> None:
     seed(session)
+    ctx = lia_context(session)
     name, arguments, applied = REPORTED[case](session)
     models = ScriptedModels(response(tool_use(name, arguments)), response(say("C'est noté.")))
-    reply = assistant(models).reply(lia_context(session), "c'est fait", [])
-    assert reply.status == "completed" and reply.proposal_id is None, reply.text
+    reply = assistant(models).reply(ctx, "c'est fait", [])
+    assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
     assert (reply.operations[0]["name"], reply.operations[0]["ok"]) == (name, True)
+    assert not applied()
+    done = assistant(ScriptedModels(*decision_turn(reply.proposal_id))).reply(ctx, "oui", [])
+    assert done.status == "completed", done.text
     assert applied()
-
-
-SIMPLE_ALONE = {
-    "create_reminder",
-    "log_work",
-    "report_activity",
-    "acknowledge_notification",
-}
-
-
-def test_only_one_isolated_simple_creation_skips_the_confirmation() -> None:
-    """The confirmation predicate over every change a preview can hold (§2 « Confirmation »)."""
-
-    def confirmed(*changes: tuple[str, dict[str, Any]]) -> bool:
-        return _requires_approval([{"name": n, "arguments": a} for n, a in changes])
-
-    for name in sorted(n for n, op in CATALOG.items() if op.mutates and n != "create_event"):
-        assert confirmed((name, {})) is (name not in SIMPLE_ALONE), name
-    assert not confirmed(("create_event", SIMPLE_EVENT))
-    assert not confirmed(("create_event", {**SIMPLE_EVENT, "all_day": True, "busy": False}))
-    for blocking in (
-        {"locked": True},
-        {"rrule": "FREQ=WEEKLY;COUNT=3"},
-        {"per": "week"},
-        {"all_day": True},
-        {"all_day": True, "busy": True},
-    ):
-        assert confirmed(("create_event", {**SIMPLE_EVENT, **blocking})), blocking
-    assert confirmed(("create_event", {"kind": "study"}), ("create_reminder", {}))
-    assert confirmed(("log_work", {}), ("log_work", {"minutes": 10}))
 
 
 LABELS = {
@@ -412,12 +364,17 @@ def test_the_preview_and_the_report_describe_each_change(session: Session) -> No
         "Ajout de l'activité « Coiffeur » (30 min) le 10/12 de 21:00 à 21:30. "
         "Aucun trajet ajouté pour « Coiffeur »."
     ), previewed.text
-    reported = assistant(
+    other = lia_context(session, thread="other")  # in this one, it would join the first
+    dentist = assistant(
         ScriptedModels(response(tool_use("create_event", SIMPLE_EVENT)), response(say("Noté.")))
-    ).reply(ctx, "ajoute le dentiste", [])
+    ).reply(other, "ajoute le dentiste", [])
+    assert dentist.proposal_id is not None, dentist.text
+    reported = assistant(ScriptedModels(*decision_turn(dentist.proposal_id))).reply(
+        other, "oui", []
+    )
     assert reported.text.startswith(
-        "Fait : Ajout de l'activité « Dentiste » (30 min) le 10/12 de 21:00 à 21:30. "
-        "Aucun trajet ajouté pour « Dentiste ».\n"
+        "Confirmé : Ajout de l'activité « Dentiste » (30 min) le 10/12 de 21:00 à 21:30. "
+        "Aucun trajet ajouté pour « Dentiste »."
     ), reported.text
 
 
@@ -530,10 +487,10 @@ def test_the_journeys_of_an_update_are_told(session: Session) -> None:
             ),
             response(say("C'est ajouté.")),
         )
-    ).reply(ctx, "je sors à Mons demain, juste l'aller", [])
+    ).reply(lia_context(session, thread="other"), "je sors à Mons demain, juste l'aller", [])
     assert created.text.startswith(
-        "Fait : Ajout de l'activité « Sortie à Mons » (420 min) le 09/12 de 19:00 à 02:00 le "
-        "10/12. Pas de trajet retour ajouté pour « Sortie à Mons ».\n"
+        "Aperçu à confirmer. Ajout de l'activité « Sortie à Mons » (420 min) le 09/12 de 19:00 "
+        "à 02:00 le 10/12. Pas de trajet retour ajouté pour « Sortie à Mons ». "
     ), created.text
 
     def told(activity: dict[str, Any], changed: list[str]) -> list[str]:
@@ -622,9 +579,9 @@ def test_a_recurring_goal_is_previewed_per_period(session: Session) -> None:
             response(tool_use("create_event", {**work, "deadline": "2026-12-12"})),
             response(say("C'est noté.")),
         )
-    ).reply(ctx, "une heure de physique d'ici samedi", [])
+    ).reply(lia_context(session, thread="other"), "une heure de physique d'ici samedi", [])
     assert due.text.startswith(
-        "Fait : Ajout de l'activité « Physique » (60 min), échéance le 12/12.\n"
+        "Aperçu à confirmer. Ajout de l'activité « Physique » (60 min), échéance le 12/12. "
     ), due.text
 
 
@@ -1079,34 +1036,9 @@ def _applied(sessions: sessionmaker[Session]) -> tuple[bool, list[str]]:
 def test_a_confirmation_and_a_new_request_in_one_message(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
-    """« oui, et ajoute le dentiste demain » : the waiting preview is confirmed (its fact, no new
-    question about it), then the new request follows the usual rule: one simple creation is
-    applied directly."""
-    with sessions.begin() as s:
-        seed(s)
-        two = _two_creations(s)
-    models = ScriptedModels()
-    with TestClient(app_with(database_url, models)) as api:
-        preview = _waiting_preview(api, models, two)
-        models.script += [
-            response(_yes(preview), tool_use("create_event", SIMPLE_EVENT)),
-            response(say("C'est fait.")),
-        ]
-        both = talk(api, "oui, et ajoute le dentiste demain")
-    assert (both["status"], both["changed"]) == ("completed", True), both
-    assert both["reply"].startswith(  # what was confirmed, in words (06/12, A6)
-        "Confirmé : Ajout de l'activité « Physique » (60 min). Ajout de l'activité « Coiffeur » "
-        "(30 min) le 10/12 de 21:00 à 21:30. Aucun trajet ajouté pour « Coiffeur ».\nFait : Ajout"
-    ), both["reply"]
-    assert "Dentiste" in both["reply"] and "d'accord" not in both["reply"]
-    assert _applied(sessions) == (True, ["Coiffeur", "Dentiste"])
-
-
-def test_a_confirmation_and_a_request_to_preview_in_one_message(
-    sessions: sessionmaker[Session], database_url: str
-) -> None:
-    """« oui, et annule mon rendez-vous de jeudi » : the waiting preview is confirmed, the
-    cancellation gets its own preview and is applied only on the next answer."""
+    """« oui, et annule mon rendez-vous de jeudi » : the waiting preview is confirmed (what it
+    did, in words: 06/12, A6), the new request gets its own preview and is applied only on the
+    next answer (no direct application: the user's decision of 07/12)."""
     with sessions.begin() as s:
         seed(s)
         two = _two_creations(s)
@@ -1139,7 +1071,7 @@ def test_a_decision_after_a_change_prepared_in_the_turn_is_refused(
 ) -> None:
     """A decision comes before the changes of the turn: after one is prepared (which may change
     the request's inputs), the model is told to decide first and nothing is decided; the
-    prepared change follows its usual rule."""
+    prepared change joins the waiting preview (one request per thread)."""
     with sessions.begin() as s:
         seed(s)
         two = _two_creations(s)
@@ -1152,16 +1084,18 @@ def test_a_decision_after_a_change_prepared_in_the_turn_is_refused(
             response(say("C'est fait.")),
         ]
         late = talk(api, "ajoute le dentiste demain, et oui pour l'aperçu")
-    assert (late["status"], late["changed"]) == ("completed", True), late
+    assert (late["status"], late["changed"]) == ("pending_confirmation", False), late
     (told,) = tool_results(models.requests[-1])
     assert told == {
         "ok": False,
         "error": "une demande en attente se décide avant tout autre changement",
     }
-    assert _applied(sessions) == (False, ["Dentiste"])
+    assert _applied(sessions) == (False, [])
     with sessions() as s:
         row = s.get(ProposalRow, uuid.UUID(preview))
-        assert row is not None and row.status == "pending"
+        assert row is not None and row.status == "obsolete"
+        joined = s.get(ProposalRow, uuid.UUID(late["proposal_id"]))
+        assert joined is not None and len(joined.details["plan_changes"]) == 3
 
 
 def test_a_model_outage_after_a_decision_leaves_everything_as_it_was(

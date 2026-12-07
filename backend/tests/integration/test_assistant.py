@@ -29,7 +29,6 @@ from tempo.application.conversation import SYSTEM, LLMUnavailableError, ToolLoop
 from tempo.application.gemini import GeminiChat
 from tempo.assistant.catalog import CATALOG, OpContext, OpError, run_operation
 from tempo.config import Settings
-from tempo.const import WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConversationTurnRow,
@@ -765,6 +764,16 @@ def test_a_refusal_never_prepares_a_new_preview(session: Session) -> None:
     assert lesson.attendance is None
 
 
+DENTIST = {
+    "title": "Dentiste",
+    "scheduling": "fixed",
+    "start": "2026-12-10T21:00",
+    "duration_minutes": 30,
+    "travel_to": False,
+    "travel_back": False,
+}
+
+
 def test_the_instructions_leave_the_replan_to_tempo() -> None:
     """The code re-plans after a change, for a preview and at confirmation: the model is not
     told to call plan_now after changes (06/12, A6)."""
@@ -1331,11 +1340,15 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
 def test_idempotent_retry_after_a_failure_before_commit(
     sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    with sessions.begin() as session:
+        seed(session)
     payload = {"kind": "study", "title": "Unique", "duration_minutes": 60, "splittable": True}
     cycle = [response(tool_use("create_event", payload)), response(say("Tâche enregistrée."))]
     script = ScriptedModels(*cycle, *cycle)
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
     app.state.assistant = assistant(script)
+    app.state.routing = FakeRouting()
+    app.state.clock = lambda: NOW
     save = conversation_routes._remember_response
     attempts = 0
 
@@ -1352,26 +1365,16 @@ def test_idempotent_retry_after_a_failure_before_commit(
     with TestClient(app, raise_server_exceptions=False) as api:
         assert api.post("/v1/conversation", headers=headers, json=body).status_code == 500
         with sessions() as session:
-            assert (
-                session.scalar(select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
-                is None
-            )
+            assert list(session.scalars(select(ProposalRow))) == []
             assert replan_request(session) is None
         successful = api.post("/v1/conversation", headers=headers, json=body)
         replay = api.post("/v1/conversation", headers=headers, json=body)
         assert successful.status_code == replay.status_code == 200
-        assert successful.json() == replay.json() and successful.json()["changed"]
-    with sessions() as session:
-        assert (
-            len(
-                list(
-                    session.scalars(
-                        select(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES))
-                    )
-                )
-            )
-            == 1
-        )
+        assert successful.json() == replay.json()
+        assert successful.json()["status"] == "pending_confirmation", successful.json()
+    with sessions() as session:  # one preview, nothing applied: no direct creation (07/12)
+        assert len(list(session.scalars(select(ProposalRow)))) == 1
+        assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Unique")) is None
 
 
 def test_expired_idempotency_record_can_be_reused_before_the_worker_purge(
@@ -1539,6 +1542,36 @@ def test_a_clarification_joins_the_preview_waiting_in_its_thread(session: Sessio
     ).reply(ctx, "vendredi", [])
     assert resumed.proposal_id == asked.draft_id, resumed.text
     assert ": absent. Ajout de l'activité « Projet A »" in resumed.text, resumed.text
+
+
+def _pending(session: Session) -> list[str]:
+    rows = session.scalars(select(ProposalRow.id).where(ProposalRow.status == "pending"))
+    return [str(row) for row in rows]
+
+
+def test_a_simple_creation_is_previewed_and_joins_the_waiting_preview(session: Session) -> None:
+    """The user's decision of 07/12: nothing is applied directly in the conversation, a simple
+    isolated creation included; while a preview waits, the creation joins it (R5 of the review:
+    applied directly, it made the waiting preview obsolete at the agreement)."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    proposal = _absence_preview(session, ctx)
+    models = ScriptedModels(response(tool_use("create_event", DENTIST)), response(say("Noté.")))
+    both = assistant(models).reply(ctx, "ajoute le dentiste jeudi à 21 h", [])
+    assert both.status == "pending_confirmation", both.text
+    assert both.proposal_id not in (None, proposal) and _pending(session) == [both.proposal_id]
+    assert ": absent. Ajout de l'activité « Dentiste »" in both.text, both.text
+    assert ctx.changed == []
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Dentiste")) is None
+    done = assistant(ScriptedModels(*decision_turn(both.proposal_id))).reply(ctx, "oui", [])
+    assert done.status == "completed", done.text
+    assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Dentiste")).one()
+    lesson = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.kind == "class")
+        .order_by(ActivityRow.earliest_start_at)
+    ).first()
+    assert lesson is not None and lesson.attendance is not None
 
 
 def test_an_open_question_is_asked_once_per_conversation(session: Session) -> None:
@@ -1760,8 +1793,8 @@ def test_text_question_does_not_suspend_prepared_operation(session: Session) -> 
         response(say("Projet ajouté. Autre chose ?")),
     )
     answer = assistant(script).reply(ctx, "Ajoute le projet", [])
-    assert answer.status == "completed" and answer.draft_id is None
-    assert ctx.changed == ["create_event", "plan_now"]
+    assert answer.status == "pending_confirmation" and answer.draft_id is None, answer.text
+    assert answer.proposal_id is not None and ctx.changed == []
 
 
 def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> None:

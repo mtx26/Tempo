@@ -111,12 +111,12 @@ M -- T
   jamais. Tout le reste, y compris ce qui est prévu aujourd'hui, est replacé librement par le
   modèle (la stabilité reste un coût). Aucun épinglage ni proposition de déplacement
   automatique.
-- **Confirmation** : en conversation, une modification du planning est présentée en aperçu et
-  appliquée seulement après confirmation ; un ensemble cohérent de changements se confirme en
-  une seule fois. Seule une création simple et isolée (événement non verrouillé, sans série
-  — récurrence ou objectif récurrent — ni journée entière occupée, tâche, rappel, travail déclaré, compte rendu d'activité, accusé de
-  notification) s'applique directement. Une demande confirmée ne redemande pas d'accord pour
-  les éléments qu'elle couvre.
+- **Confirmation** : en conversation, tout changement est présenté en aperçu et appliqué
+  seulement après confirmation, même une création simple et isolée, un rappel, du travail
+  déclaré, un compte rendu d'activité ou un accusé de notification (décision de l'utilisateur
+  du 07/12 : plus aucune application directe) ; un ensemble cohérent de changements se
+  confirme en une seule fois. Une demande confirmée ne redemande pas d'accord pour les
+  éléments qu'elle couvre.
 - Verrouillage sur demande explicite, porté par la séance ; donner une heure à une activité
   flexible d'un seul bloc (`update_event start`) la fixe : placée et verrouillée à cette heure,
   ses conditions gardées mais jamais appliquées tant qu'elle est verrouillée (décision de
@@ -187,8 +187,8 @@ supplémentaire.
 
 | Module | Responsabilité |
 |---|---|
-| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `direct` : création simple appliquée sans confirmation quand elle est seule, §2) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
-| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; une création simple isolée est conservée, tout autre changement est prévisualisé puis annulé et enregistré, et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client Vertex AI de `ai/llm.py` ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
+| `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
+| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client Vertex AI de `ai/llm.py` ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
 | `ai/` | Accès Vertex AI (`llm.py`) partagé par l'adaptateur de la conversation et l'API : client (`build_gemini_client`), modèles du projet, modèle choisi dans Home Assistant, ligne d'usage de chaque appel. Tempo n'interprète plus aucun e-mail (coachbox, §6). |
 | `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et une ligne courte par tronçon en heure locale : « E110 06:58 arrêt → 07:51 arrêt », « À pied 10 min », « Dépôt 10 min ») pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
@@ -270,8 +270,7 @@ Contrat (implémenté) :
   haute.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
   le planning, demande une replanification (nouvelle révision dans `replan_state`). Tempo
-  recalcule lui-même : en fin de tour après un changement direct, pour un aperçu et à la
-  confirmation ; l'assistant n'appelle `plan_now` que sur demande de l'utilisateur
+  recalcule lui-même, pour un aperçu et à la confirmation ; l'assistant n'appelle `plan_now` que sur demande de l'utilisateur
   (recalcul, simulation, réorganisation).
 - `POST /v1/conversation` et `POST /v1/operations/{name}` (mutations) acceptent
   `Idempotency-Key`. La requête et sa réponse sont enregistrées dans la même transaction.
@@ -283,9 +282,8 @@ Contrat (implémenté) :
   qu'une étape précédente a créé (activités, étude et tâches comprises, et leurs occurrences, rappels, exceptions
   de disponibilité), et une erreur lui est rendue sans interrompre le tour : il peut la
   corriger ; un changement en échec que la même opération ne réussit pas ensuite est annoncé
-  (« Impossible : … ») et le lot n'est pas appliqué. Une création simple isolée est conservée,
-  sauf si le modèle l'a simulée (`plan_now` en `dry_run` après elle) ; tout autre changement,
-  quel que soit le nombre d'étapes, est prévisualisé : le recalcul du tour (le dernier `plan_now`
+  (« Impossible : … ») et le lot n'est pas appliqué. Tout changement, quel que soit le nombre
+  d'étapes, est prévisualisé (aucun n'est appliqué directement, §2) : le recalcul du tour (le dernier `plan_now`
   s'il suit la dernière étape, sinon un nouveau), simulation sans effet, donne le diff et les
   nouveaux problèmes ; l'aperçu dit les changements, tout ce que le recalcul change et ces
   nouveaux problèmes (« Attention : … ») ; puis tout
@@ -294,9 +292,9 @@ Contrat (implémenté) :
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés
   `ids`), les options du recalcul (`plan`) et les activités à conserver. Les changements
   qu'un tour peut exécuter n'écrivent que dans PostgreSQL et lisent le routage (liste
-  auditée par un test). Les faits annoncés viennent des changements conservés ou en échec
+  auditée par un test). Les faits annoncés viennent des décisions, des changements en échec
   non corrigé, de `plan_now` et des itinéraires : une lecture en erreur laisse la réponse du
-  modèle. Un changement y est dit par le libellé de son opération et l'élément visé
+  modèle. Un changement est dit, dans l'aperçu et la confirmation, par le libellé de son opération et l'élément visé
   (activité, rappel, lieu avec ses alias après le changement, cours avec sa période et la
   présence déclarée, lieu prévu avec sa période), sa durée et son heure (activité fixe ou
   placée : jamais le début de la fenêtre d'une activité flexible), la restauration d'une
@@ -348,8 +346,8 @@ Contrat (implémenté) :
   (ni `rrule`, ni `per`), jamais verrouillée par le service.
 - Une seule demande attend par fil (décision de l'utilisateur du 07/12 : « l'aperçu, c'est
   tous les changements en attente de validation ») : la plus récente des demandes non
-  expirées du fil (`active_requests`), aperçu ou brouillon. Une nouvelle demande du fil qui
-  exige un aperçu ou une précision s'y ajoute : ses étapes suivent celles de la demande en
+  expirées du fil (`active_requests`), aperçu ou brouillon. Une nouvelle demande du fil s'y
+  ajoute (aucun changement n'étant appliqué directement, §2) : ses étapes suivent celles de la demande en
   attente (une étape qu'elle contient déjà, même opération et mêmes arguments, n'est pas
   ajoutée deux fois), qui garde ses activités à conserver et ses options de recalcul (sauf
   demande plus forte du tour). Pour un aperçu, toutes les étapes s'exécutent de nouveau dans le tour avec
@@ -360,11 +358,9 @@ Contrat (implémenté) :
   l'accord) ; un aperçu complété reçoit son propre identifiant et l'ancien devient obsolète
   (`superseded_by`). L'accord ou le refus porte sur l'ensemble. Si une étape échoue une fois
   jointe, le tour l'annonce (« Lot interrompu à l'étape N : … ») et la demande en attente
-  reste telle quelle. Ne s'y ajoutent pas : une demande décidée dans le même message
-  (« oui, et ajoute… »), expirée ou d'un autre fil, ni un changement appliqué directement
-  (création simple isolée, compte rendu) ; un tel changement qui modifie le planning publié
-  rend l'aperçu en attente obsolète à l'accord (révision, §9). Une question ouverte du
-  planning n'est posée qu'une fois par conversation.
+  reste telle quelle. Ne s'y ajoute pas une demande décidée dans le même message (« oui, et
+  ajoute… »), expirée ou d'un autre fil. Une question ouverte du planning n'est posée qu'une
+  fois par conversation.
 - Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
@@ -386,8 +382,8 @@ Contrat (implémenté) :
   message suivant. La confirmation dit l'effet de chaque étape rejouée et les nouveaux
   problèmes de son recalcul (« Confirmé : … »). Un même message peut confirmer une demande et
   en formuler une nouvelle (« oui, et ajoute le dentiste demain ») : Lia décide d'abord, sans redemander un
-  accord déjà clair, puis traite la nouvelle demande selon la règle habituelle (création simple
-  directe, sinon aperçu et accord au message suivant). La décision s'applique aussitôt, au
+  accord déjà clair, puis traite la nouvelle demande selon la règle habituelle (aperçu et
+  accord au message suivant). La décision s'applique aussitôt, au
   niveau du tour, avant les changements qu'il prépare : rien de ce qui est annulé ensuite
   (aperçu requis, interruption) ne la défait ; demandée après un changement déjà préparé, elle
   est refusée (« Décide la proposition avant de préparer d'autres changements. ») ; une panne de
@@ -1779,8 +1775,8 @@ stateDiagram-v2
     dans Home Assistant (notification persistante), closes quand le dernier plan ne les soulève
     plus, rouvertes si elles reviennent (sans nouvelle notification).
   - À chaque message, Tempo transmet à Gemini la question du planificateur la plus urgente.
-    Tempo peut l'ajouter à sa réponse informative ou après une opération directe. Un changement
-    du planning sans recalcul dans le tour est recalculé à la fin du tour. Une clarification
+    Tempo peut l'ajouter à sa réponse informative ou à une confirmation, dont le recalcul
+    clôt une question résolue. Une clarification
     active est présentée dans la réponse de son fil et conservée dans sa proposition (§4).
   - Ouverture d'Assist : vérifié dans Home Assistant 2026.11.2, l'interface n'envoie à l'agent
     que `conversation/prepare` (préchargement, aucune réponse affichable) : un agent ne peut
@@ -6399,11 +6395,17 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
   prévisualisée = aperçu de tout sur la ligne du brouillon (question laissée sans réponse) ;
   demande expirée ou d'un autre fil non concernée ; plusieurs demandes déjà en attente dans un
   fil avant cette version : la plus récente est celle du fil, les autres expirent seules
-  (15 min pour un aperçu, 24 h pour un brouillon). Non traité, à trancher : un changement
-  appliqué directement pendant qu'un aperçu attend ne s'y ajoute pas et peut le rendre
-  obsolète à l'accord (comportement inchangé). Vérifié par les tests ciblés
-  (`test_assistant.py`, `test_assistant_characterization.py`, `test_decisions.py`,
-  `test_operations.py`) ; non vérifié avec le vrai Gemini.
+  (15 min pour un aperçu, 24 h pour un brouillon). Plus aucune application directe en
+  conversation (décision de l'utilisateur du 07/12, réponse à la revue de G6) : une création
+  simple et isolée, un rappel, du travail déclaré, un compte rendu d'activité ou un accusé de
+  notification passent aussi par un aperçu et rejoignent la demande qui attend dans le fil
+  (ils ne la rendent plus obsolète à l'accord) ; supprimés : le prédicat `_requires_approval`,
+  la propriété `direct` du catalogue, l'état `simulated` du tour, le recalcul de fin de tour
+  après un changement direct et le fait « Fait : … ». Seul un recalcul sans option demandé
+  par l'utilisateur (`plan_now`) reste appliqué dans le tour. Les écritures des services
+  (`/v1/operations`) et les recalculs du worker n'utilisaient pas ce prédicat : inchangés.
+  Vérifié par les tests ciblés (`test_assistant.py`, `test_assistant_characterization.py`,
+  `test_decisions.py`, `test_operations.py`) ; non vérifié avec le vrai Gemini.
 
 ## 13. Décisions techniques conservées
 

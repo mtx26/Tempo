@@ -3,7 +3,7 @@
 The same typed operations are exposed to the conversational assistant (LLM tool use) and to
 authenticated API clients (``GET /v1/operations``, ``POST /v1/operations/{name}``). Each has a
 Pydantic input schema (validated before running), a typed JSON result, an explicit
-``mutates`` flag and, declared with it, its label and confirmation rule. The decision on a
+``mutates`` flag and, declared with it, its label. The decision on a
 proposal is not an operation: Lia records the user's own answer in the conversation with
 ``decide_proposal`` (``tempo.application.requests``). Business rules live in the handlers /
 ``tempo.domain.ops``; an operation never bypasses them, and nothing here gives access to SQL,
@@ -180,14 +180,6 @@ class OpError(Exception):
     """Safe, user-facing error of an operation (validation or business rule)."""
 
 
-def _never(_: dict[str, Any]) -> bool:
-    return False
-
-
-def _always(_: dict[str, Any]) -> bool:
-    return True
-
-
 @dataclass(frozen=True, slots=True)
 class Operation:
     name: str
@@ -199,10 +191,6 @@ class Operation:
     """A successful run invalidates the plan: a re-plan is requested."""
     label: str = "modification"
     """The change in the user's words, in previews and reports (never the tool name)."""
-    direct: Callable[[dict[str, Any]], bool] = _never
-    """Given its arguments, a simple creation (ARCHITECTURE.md §2 « Confirmation »): applied
-    directly when it is the only change of the request; otherwise previewed and applied once
-    the user confirms."""
 
 
 CATALOG: dict[str, Operation] = {}
@@ -216,14 +204,13 @@ def operation(
     mutates: bool,
     replan: bool = False,
     label: str = "modification",
-    direct: Callable[[dict[str, Any]], bool] = _never,
 ) -> Callable[
     [Callable[[OpContext, Any], dict[str, Any]]], Callable[[OpContext, Any], dict[str, Any]]
 ]:
     def register(
         handler: Callable[[OpContext, Any], dict[str, Any]],
     ) -> Callable[[OpContext, Any], dict[str, Any]]:
-        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, label, direct)
+        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, label)
         return handler
 
     return register
@@ -1158,17 +1145,6 @@ def _put(
     return row, {"outcome": outcome}
 
 
-def _simple_event(arguments: dict[str, Any]) -> bool:
-    """One event is a simple creation unless locked, recurring (an RRULE or a recurring goal)
-    or blocking whole days."""
-    return not (
-        arguments.get("locked")
-        or arguments.get("rrule")
-        or arguments.get("per")
-        or (arguments.get("all_day") and arguments.get("busy", True))
-    )
-
-
 @operation(
     "create_event",
     "Create an activity: study work or a task (a volume of work, e.g. 15 h of physics before "
@@ -1182,7 +1158,6 @@ def _simple_event(arguments: dict[str, Any]) -> bool:
     mutates=True,
     replan=True,
     label="ajout de l'activité",
-    direct=_simple_event,
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     _check_source(body)
@@ -1776,7 +1751,6 @@ class ReportIn(Strict):
     mutates=True,
     replan=True,
     label="compte rendu de",
-    direct=_always,
 )
 def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
@@ -1874,7 +1848,6 @@ class WorkIn(Strict):
     mutates=True,
     replan=True,
     label="travail enregistré sur",
-    direct=_always,
 )
 def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
     try:
@@ -3008,7 +2981,6 @@ class ReminderIn(Strict):
     ReminderIn,
     mutates=True,
     label="ajout du rappel",
-    direct=_always,
 )
 def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
     from tempo.domain.ops import validate_rrule
@@ -3090,7 +3062,6 @@ def pending_question(session: Session) -> dict[str, Any] | None:
     IdIn,
     mutates=True,
     label="notification lue",
-    direct=_always,
 )
 def acknowledge_notification(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     row = ctx.session.get(NotificationRow, _uuid(body.id, "notification"))
