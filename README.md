@@ -33,7 +33,7 @@ The backend, its architecture, its configuration and its deployment are document
 
 | Area | Status |
 |---|---|
-| Integration (version 0.9.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
+| Integration (version 0.10.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
 | Contract with the backend | **Tested** from the backend repository: a contract test runs this integration's real API client against the real backend. |
 | Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
 | Installation through HACS | **Not verified yet** in a real HACS instance. |
@@ -106,11 +106,11 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 | 2026.2.3 | 3.13 | Full test suite passes, with mypy strict and Ruff. |
 | 2026.11.2 (local container) | — | Real acceptance run against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
 
-**Upgrade order.** Integration 0.9.0 requires Tempo backend **0.9.0**, released together
-with it. Tempo 0.9.0 no longer serves operations that earlier integrations call (for example
-`list_tasks`), and this integration reads the tag (`tag`) of each notification served by
-`list_notifications`. Update the backend first, then the integration right after: until
-then, the previous integration can no longer refresh.
+**Upgrade order.** Integration 0.10.0 is released together with Tempo backend **0.10.0**.
+Update the backend first, then the integration right after. The university timetable iCal URL
+moves from the backend's Docker secret to this integration's options (`/v1/ics`): enter it
+again in the options once both are updated, the field appears only when the backend serves
+`/v1/ics`.
 
 A conversation request waits up to 150 s for the backend's answer: the backend assistant's 60 s
 budget plus one replanning.
