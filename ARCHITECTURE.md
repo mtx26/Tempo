@@ -6587,6 +6587,24 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   `test_the_departure_from_a_departure_place_is_its_journey` (rouge avant) ; changé :
   `test_the_journey_there_leaves_from_its_departure_place` (intégration), qui figeait le
   retour à la maison à 12:30 avant un départ de chez Léa à 13:20.
+- M4 (chez l'ami jusqu'à 12:00, « je rentre avec ma mère », puis club à 12:10 à 30 min : plan
+  dit complet sans trajet vers le club). Décision de l'agent principal : un changement sans
+  trajet (`_taken`) ramène seulement à la base, à son instant ; le lieu suivant avec trajet
+  aller a son trajet depuis la base et une arrivée en retard est signalée. `_made_later` ne
+  fait plus jamais un changement sans trajet plus tard (il reste un départ à son instant pour
+  le changement d'avant, `variants` 737 et 838), et le trajet d'un changement hors chaîne part
+  une fois l'utilisateur à la base d'avant (`_since` dans `_base_changes`, la règle déjà
+  écrite au §7 « ce trajet part une fois l'utilisateur à la nouvelle base »). Même chose pour
+  un lieu prévu où l'utilisateur est conduit (« présent au lieu dès son début d'où qu'il
+  vienne ») : le dernier cas de `test_a_change_with_no_journey_follows_where_the_user_is`
+  (conduit au campus à 17:30, réunion chez l'ami à 18:00) devient partiel, la réunion atteinte
+  trop tard depuis le campus, au lieu de faire les deux changements ensemble. Un départ
+  inconnu (`_departure` None : base inconnue, ou trajet impossible tel que le modèle l'a
+  retenu) ne compte plus comme un départ trop tôt (`_early`, correction de M3 : à la
+  publication, le trajet impossible retenu par le modèle reportait sinon un changement que le
+  calcul avait fait à l'heure, et son trajet disparaissait). Test changé :
+  `test_a_change_with_no_journey_takes_the_user_back_to_the_base_only` (ancien
+  `test_a_change_with_no_journey_is_made_later_like_the_others`).
 
 ## 13. Décisions techniques conservées
 

@@ -1062,7 +1062,7 @@ def _base_changes(
         if utc(moment) in out.later or utc(moment) >= utc(until) or _covered(parts, moment):
             continue
         free = max((s.end for s, _, _ in parts if utc(s.end) < utc(moment)), key=utc, default=None)
-        plan = _move(data, moment, legs, free)
+        plan = _move(data, moment, legs, _since(data, moment, free, legs))
         if not plan.blocks or _joined_after(data, parts, moment, plan, legs) is not None:
             continue
         out.travel += plan.blocks
@@ -1115,10 +1115,10 @@ def _joined_after(
 
 
 def _early(data: PlanningInput, event: LocatedEvent, ready: datetime, legs: Legs) -> bool:
-    """Whether the user has to leave for ``event`` (``_departure``; no journey: as early as
-    can be) before ``ready``."""
+    """Whether the user has to leave for ``event`` (``_departure``) before ``ready``; not
+    when that departure is unknown (the base unknown, or no journey: reported)."""
     leaves = _departure(data, event, legs)
-    return leaves is None or utc(leaves) < utc(ready)
+    return leaves is not None and utc(leaves) < utc(ready)
 
 
 def _made_later(
@@ -1134,8 +1134,9 @@ def _made_later(
     (``_joined_after``), else with the next change when its journey
     leaves, or the user is taken away with no journey (``_taken``), before then, the chain out
     then or not (from the base before the first to the one after the second). A change with no
-    journey, one the chain is under way at (``_covered``) or another change (``_stay``) asks no
-    stay: only that the user be there before leaving."""
+    journey is never made later: it only takes the user to the base at its moment, the next
+    journey leaving from there (``_since``). One the chain is under way at (``_covered``) or
+    another change (``_stay``) asks no stay: only that the user be there before leaving."""
     for (_, _, (last, back)), (_, following, _) in itertools.pairwise(parts):
         moment = _last_change(data, last.end)
         if (
@@ -1146,14 +1147,15 @@ def _made_later(
             and _early(data, following, back.end, legs)
         ):  # the journey to ``following`` leaves before the way to the new base arrives
             _defer(out, changes, moment, following.end)
-    # A change with no journey (``_taken``) counts too: made later like the others when the
-    # journey of the next change leaves before it, and it takes the user away at its moment.
+    # A change with no journey (``_taken``) is made at its moment, never later (decision of the
+    # counter review of 07/12, M4: it only takes the user to the base); it takes the user away
+    # then, a departure for the change before it.
     moves = [(m, plan) for m in changes if (plan := _move(data, m, legs)).blocks or _taken(data, m)]
     for (moment, plan), after in itertools.zip_longest(moves, moves[1:]):
-        if utc(moment) in out.later:
+        if utc(moment) in out.later or not plan.blocks:
             continue
         covered = _covered(parts, moment)
-        stay = _stay(data, moment) if plan.blocks and not covered else timedelta(0)
+        stay = timedelta(0) if covered else _stay(data, moment)
         event = None if covered else _joined_after(data, parts, moment, plan, legs, stay)
         if after is None or not after[1].blocks:
             leaves = None if after is None else after[0]
