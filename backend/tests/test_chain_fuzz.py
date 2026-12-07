@@ -4,8 +4,9 @@ residence change (equal turns or unequal rhythms; stated for one day or for ever
 asked), « aller », « retour »,
 « départ depuis », phone position and journey lengths, the plan is never invalid (an impossible
 journey, a conflict or an unreachable planned location is reported), no anchor, the identity of
-a published journey, is repeated, and a plan said complete is valid with no place unknown: the
-validator excuses an unknown place only for a reason the plan reports (``problems``).
+a published journey, is repeated, and a plan said complete is valid with no place unknown (the
+validator excuses an unknown place only for a reason the plan reports: ``problems``) and every
+plan has a solution.
 
 The draws are those of the reviewers' fuzzes: 400 seeds of fixed chain and 150 with activities
 (``instance``), the extended draws (``extended``) on 400 seeds and the variants (``variants``)
@@ -424,5 +425,11 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     ids=["fixed", "activities", "extended", "variants"],
 )
 def test_random_chains_are_never_invalid(draw: Any, seeds: range) -> None:
-    found = {seed: wrong for seed in seeds if (wrong := problems(draw(seed))[1])}
+    found = {}
+    for seed in seeds:
+        status, wrong = problems(draw(seed))
+        if status is OutcomeStatus.NO_SOLUTION:  # inconclusive: no plan to check
+            wrong = [*wrong, "no solution"]
+        if wrong:
+            found[seed] = wrong
     assert found == {}

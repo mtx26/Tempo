@@ -9,7 +9,8 @@ complete valid with no place unknown), in parallel. Run from backend/:
 Prints every seed with a problem as it comes, the progress every ``--slice`` seeds, then the
 statuses of each family. A seed that runs longer than ``--timeout`` seconds is stopped and
 reported. A seed without solution (the solver's budget under the load of the other processes)
-is played again alone; those still without solution are listed.
+is played again alone; those still without solution are listed and fail the run (exit 1), as
+a seed with a problem does.
 """
 
 import argparse
@@ -88,7 +89,7 @@ def main() -> int:
     wrong_seeds = sum(1 for _, wrong in results.values() if wrong)
     print(f"played again alone: {len(again)}, still without solution: {' '.join(still) or 0}")
     print(f"seeds with a problem: {wrong_seeds}")
-    return 1 if wrong_seeds else 0
+    return 1 if wrong_seeds or still else 0
 
 
 if __name__ == "__main__":
