@@ -1059,62 +1059,10 @@ class _Builder:
         changed = model.new_bool_var(f"changed_{i}_{j}")
         self._when(changed, segment != arrived)
         self._when(~changed, segment == arrived)
-        # The same day, the rule of the way back (``engine._back_to``): back to a base passed
-        # before the one ``after`` is reached from, or to that one when the user can stay there
-        # at least ``HOME_STAY`` before leaving for ``after`` (``back``); directly otherwise.
         same: cp_model.IntVar | int = 0  # back to a base between them the same day
         back: cp_model.IntVar | int = 0
         if rule is not None:
-            passed, fit = rule
-            # None (not read, no way back): a period after every base of the same day, a base
-            # before every period (not read: no activity before it that day).
-            never, ever = 60 * max(before.starts) + _NEVER, 60 * min(after.starts) - _NEVER
-            period = table("back_at", lambda: [never if b is None else b[0] for b in self.backs[i]])
-            base = self._feature(
-                j, after, "base_at", lambda: [ever if d is None else d[0] for d in self.departs[j]]
-            )
-            reasons: list[cp_model.IntVar] = []
-            if passed:
-                earlier = model.new_bool_var(f"passed_{i}_{j}")
-                model.add(period < base).only_enforce_if(earlier)
-                model.add(period >= base).only_enforce_if(~earlier)
-                reasons.append(earlier)
-            if fit:
-                least = int(HOME_STAY.total_seconds())
-                # In seconds, shifted from the start (few shifts: the times of a journey); none
-                # arrives a day after any departure of the same day, or leaves a day before.
-                home = self._feature(
-                    i,
-                    before,
-                    "home_arrival",
-                    lambda: [
-                        60 * s + _NEVER if b is None or b[1] is None else b[1]
-                        for b, s in zip(self.backs[i], before.starts, strict=True)
-                    ],
-                    scale=60,
-                )
-                leaves = self._feature(
-                    j,
-                    after,
-                    "home_departure",
-                    lambda: [
-                        60 * s - _NEVER if d is None or d[1] is None else d[1]
-                        for d, s in zip(self.departs[j], after.starts, strict=True)
-                    ],
-                    scale=60,
-                )
-                fits = model.new_bool_var(f"fits_{i}_{j}")
-                model.add(leaves - home >= least).only_enforce_if(fits)
-                model.add(leaves - home < least).only_enforce_if(~fits)
-                here = model.new_bool_var(f"here_{i}_{j}")
-                model.add(period == base).only_enforce_if(here)
-                model.add(period != base).only_enforce_if(~here)
-                stays = model.new_bool_var(f"stays_{i}_{j}")
-                model.add_bool_and([here, fits]).only_enforce_if(stays)
-                model.add_bool_or([~here, ~fits, stays])
-                reasons.append(stays)
-            back = model.new_bool_var(f"back_{i}_{j}")
-            model.add_max_equality(back, reasons)
+            back = self._back_rule(first, second, rule)
             same = model.new_bool_var(f"same_{i}_{j}")
             self._when(same, back == 1, overnight == 0, straddle == 0, stay >= after.start)
         # The base changes during ``before``: back to the new base for the night, or the same
@@ -1154,6 +1102,69 @@ class _Builder:
                 self._when(kind, straddle == 0, tonight == 0, overnight == 1, changed == 1)
                 self._when(kind, stay >= after.start)
         model.add(sum(kinds) == lit)
+
+    def _back_rule(
+        self, first: tuple[int, _Activity], second: tuple[int, _Activity], rule: tuple[bool, bool]
+    ) -> cp_model.IntVar:
+        """Whether the rule of the way back sends the user back to a base between ``before`` and
+        ``after`` the same day (``engine._back_to``, ``rule``: ``_rule``): to a base passed
+        before the one ``after`` is reached from, or to that one when they can stay there at
+        least ``HOME_STAY`` before leaving for ``after``; directly otherwise."""
+        model = self.model
+        (i, before), (j, after) = first, second
+        passed, fit = rule
+        # None (not read, no way back): a period after every base of the same day, a base
+        # before every period (not read: no activity before it that day).
+        never, ever = 60 * max(before.starts) + _NEVER, 60 * min(after.starts) - _NEVER
+        period = self._feature(
+            i, before, "back_at", lambda: [never if b is None else b[0] for b in self.backs[i]]
+        )
+        base = self._feature(
+            j, after, "base_at", lambda: [ever if d is None else d[0] for d in self.departs[j]]
+        )
+        reasons: list[cp_model.IntVar] = []
+        if passed:
+            earlier = model.new_bool_var(f"passed_{i}_{j}")
+            model.add(period < base).only_enforce_if(earlier)
+            model.add(period >= base).only_enforce_if(~earlier)
+            reasons.append(earlier)
+        if fit:
+            least = int(HOME_STAY.total_seconds())
+            # In seconds, shifted from the start (few shifts: the times of a journey); none
+            # arrives a day after any departure of the same day, or leaves a day before.
+            home = self._feature(
+                i,
+                before,
+                "home_arrival",
+                lambda: [
+                    60 * s + _NEVER if b is None or b[1] is None else b[1]
+                    for b, s in zip(self.backs[i], before.starts, strict=True)
+                ],
+                scale=60,
+            )
+            leaves = self._feature(
+                j,
+                after,
+                "home_departure",
+                lambda: [
+                    60 * s - _NEVER if d is None or d[1] is None else d[1]
+                    for d, s in zip(self.departs[j], after.starts, strict=True)
+                ],
+                scale=60,
+            )
+            fits = model.new_bool_var(f"fits_{i}_{j}")
+            model.add(leaves - home >= least).only_enforce_if(fits)
+            model.add(leaves - home < least).only_enforce_if(~fits)
+            here = model.new_bool_var(f"here_{i}_{j}")
+            model.add(period == base).only_enforce_if(here)
+            model.add(period != base).only_enforce_if(~here)
+            stays = model.new_bool_var(f"stays_{i}_{j}")
+            model.add_bool_and([here, fits]).only_enforce_if(stays)
+            model.add_bool_or([~here, ~fits, stays])
+            reasons.append(stays)
+        back = model.new_bool_var(f"back_{i}_{j}")
+        model.add_max_equality(back, reasons)
+        return back
 
     def _feature(
         self,
