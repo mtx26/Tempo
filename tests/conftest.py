@@ -268,6 +268,8 @@ def mock_backend(
     aioclient_mock.post(f"{BASE}/v1/location", status=204)
     aioclient_mock.get(f"{BASE}/v1/llm", json=LLM_STATE)
     aioclient_mock.put(f"{BASE}/v1/llm", json={**LLM_STATE, "model": "gemini-3.5-flash"})
+    aioclient_mock.get(f"{BASE}/v1/ics", json={"configured": False, "sync": None})
+    aioclient_mock.put(f"{BASE}/v1/ics", json={"configured": True, "sync": None})
 
 
 def calls(aioclient_mock: AiohttpClientMocker, method: str, path: str) -> list[tuple[Any, ...]]:

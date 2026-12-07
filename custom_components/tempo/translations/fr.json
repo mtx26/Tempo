@@ -67,15 +67,19 @@
           "tracker_entity_id": "Suivi de position du téléphone",
           "scan_interval": "Intervalle d'interrogation",
           "notify_service": "Service de notification (facultatif)",
-          "calendar_base_url": "Adresse publique de l'agenda (facultatif)"
+          "calendar_base_url": "Adresse publique de l'agenda (facultatif)",
+          "ics_url": "URL iCal de l'horaire de l'université (écriture seule)",
+          "ics_url_clear": "Effacer l'URL iCal enregistrée"
         },
         "data_description": {
           "scan_interval": "Secondes entre deux interrogations du backend (minimum 30).",
           "notify_service": "Par exemple notify.mobile_app_telephone, pour les notifications informatives et les alertes de départ.",
           "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
-          "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin."
+          "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
+          "ics_url": "L'adresse https du flux de l'horaire. Tempo l'enregistre et ne la réaffiche jamais : laissez le champ vide pour garder l'URL enregistrée. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes.",
+          "ics_url_clear": "Ignoré si une nouvelle URL est saisie."
         },
-        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec l'assistant Tempo.\n\nURL d'abonnement de l'agenda du téléphone (à garder secrète) : {calendar_url}"
+        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec l'assistant Tempo.\n\nURL d'abonnement de l'agenda du téléphone (à garder secrète) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
       }
     },
     "error": {
@@ -83,7 +87,8 @@
       "invalid_auth": "Jeton invalide.",
       "invalid_notify_service": "Service de notification inconnu (format attendu : notify.xxx).",
       "unknown": "Erreur inattendue.",
-      "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre."
+      "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre.",
+      "invalid_ics_url": "URL iCal invalide : une adresse https est attendue."
     }
   },
   "entity": {

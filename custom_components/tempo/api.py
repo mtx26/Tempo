@@ -192,6 +192,15 @@ class TempoApiClient:
             await self._request("PUT", "/v1/llm", json={"model": model}, seconds=LLM_PROBE_SECONDS),
         )
 
+    async def ics(self) -> dict[str, Any]:
+        """GET /v1/ics: whether a university iCal URL is saved (never the URL itself) and its
+        last synchronisation."""
+        return cast(dict[str, Any], await self._get("/v1/ics"))
+
+    async def set_ics_url(self, url: str | None) -> dict[str, Any]:
+        """PUT /v1/ics: save the university iCal URL (None erases it); write-only."""
+        return cast(dict[str, Any], await self._send("PUT", "/v1/ics", {"url": url}))
+
     async def conversation(
         self,
         text: str,

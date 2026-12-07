@@ -14,6 +14,9 @@ CONF_NOTIFY_SERVICE: Final = "notify_service"
 CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
 CONF_LLM_MODEL: Final = "llm_model"
 """Not stored in the entry: the backend holds the choice (GET/PUT /v1/llm)."""
+CONF_ICS_URL: Final = "ics_url"
+"""Write-only: sent to the backend (PUT /v1/ics), never stored in the entry, shown or logged."""
+CONF_ICS_URL_CLEAR: Final = "ics_url_clear"
 
 DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 30

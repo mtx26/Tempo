@@ -83,7 +83,8 @@ The **Departure status** sensor takes one of these states: `on_time`, `leave_now
 The integration provides **no business service, button, form or dashboard** that changes the
 plan: every change goes through the conversation. Notifications are informative and carry no
 action button. The integration screens only hold technical configuration: URL, token, tracker,
-polling interval, notify service, AI model and public calendar address.
+polling interval, notify service, AI model, public calendar address and university timetable
+iCal URL.
 
 Some displayed texts come from the backend or are in French: calendar labels (for example
 "Cours", "Étude", "Trajet") and the proposal reminder sent to the notify service.
@@ -147,10 +148,18 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
      informative notifications.
 
 **Options**, editable at any time from the integration's **Configure** button: AI model, phone
-tracker, polling interval (default 60 s, minimum 30 s), notify service and public calendar
-address. When the public calendar address is set (the `https` address of the host that
-publishes `/calendar/`, without a path), the options form shows the phone calendar subscription
-URL. Keep this URL secret.
+tracker, polling interval (default 60 s, minimum 30 s), notify service, public calendar
+address and university timetable iCal URL. When the public calendar address is set (the `https`
+address of the host that publishes `/calendar/`, without a path), the options form shows the
+phone calendar subscription URL. Keep this URL secret.
+
+The **university timetable iCal URL** (an `https` address) is write-only: the integration sends
+it to the backend (`PUT /v1/ics`) and never stores it, shows it again or logs it. The field is
+empty each time the options open; leave it empty to keep the saved URL. Once a URL is saved, an
+**Erase** box removes it (it is ignored when a new URL is entered). The options form shows the
+last synchronisation of the timetable (status, error kind, local time). The backend synchronises
+a new URL at its worker's next round, usually within a minute or two. The iCal fields appear only
+when the backend serves `/v1/ics` (Tempo backend 0.10.0 or later).
 
 If the backend rejects the token, Home Assistant asks for a new one (reauthentication).
 
@@ -181,6 +190,8 @@ The full list of what the assistant can do is in the
 - The phone position is sent only to the configured Tempo backend.
 - The calendar subscription URL contains a secret token. It is shown in the options form and is
   never exposed as an entity.
+- The university iCal URL often contains a personal token. Home Assistant only sends it to the
+  backend, which stores it in clear in its database (hence in its backups) and never returns it.
 
 ## Development
 

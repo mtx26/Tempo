@@ -27,6 +27,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.util import dt as dt_util
 
 from .api import (
     TempoApiClient,
@@ -38,6 +39,8 @@ from .api import (
 )
 from .const import (
     CONF_CALENDAR_BASE_URL,
+    CONF_ICS_URL,
+    CONF_ICS_URL_CLEAR,
     CONF_LLM_MODEL,
     CONF_NOTIFY_SERVICE,
     CONF_TRACKER_ENTITY_ID,
@@ -294,10 +297,58 @@ def _calendar_url(base: str, path: str | None) -> str:
     return f"{base}{path}" if base else f"<public address>{path}"
 
 
+async def _ics_state(client: TempoApiClient) -> dict[str, Any]:
+    """Backend iCal state; empty when unavailable (the iCal fields are then not shown)."""
+    try:
+        return await client.ics()
+    except TempoError as err:
+        LOGGER.warning("Could not read the Tempo iCal setting: %s", err)
+        return {}
+
+
+def _ics_fields(state: dict[str, Any]) -> dict[vol.Marker, Any]:
+    """The URL field, never pre-filled; the box that erases it once a URL is saved."""
+    if not state:
+        return {}
+    fields: dict[vol.Marker, Any] = {
+        vol.Optional(CONF_ICS_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
+    }
+    if state.get("configured"):
+        fields[vol.Optional(CONF_ICS_URL_CLEAR, default=False)] = bool
+    return fields
+
+
+def _ics_sync(state: dict[str, Any]) -> str:
+    """Last synchronisation of the saved iCal URL, in local time ("-": none)."""
+    sync = state.get("sync")
+    if not state.get("configured") or not sync:
+        return "-"
+    error = f" ({sync['last_error']})" if sync.get("last_error") else ""
+    finished = dt_util.parse_datetime(sync.get("last_finished") or "")
+    when = "" if finished is None else f", {dt_util.as_local(finished):%Y-%m-%d %H:%M}"
+    return f"{sync.get('status')}{error}{when}"
+
+
+async def _save_ics_url(client: TempoApiClient, user_input: dict[str, Any]) -> dict[str, str]:
+    """Send a typed iCal URL, or its erasure; an empty field changes nothing. Never logged."""
+    url = (user_input.get(CONF_ICS_URL) or "").strip()
+    if not url and not user_input.get(CONF_ICS_URL_CLEAR):
+        return {}
+    try:
+        await client.set_ics_url(url or None)
+    except TempoAuthError:
+        return {"base": "invalid_auth"}
+    except TempoApiError:
+        return {CONF_ICS_URL: "invalid_ics_url"}
+    except TempoError:
+        return {"base": "cannot_connect"}
+    return {}
+
+
 class TempoOptionsFlow(OptionsFlowWithReload):
     """Technical options: phone tracker, polling interval, notify service, AI model, public
-    calendar address. Everything else (places, residences, rules, tasks, events) is managed by
-    conversation with the Tempo assistant.
+    calendar address, university iCal URL (write-only). Everything else (places, residences,
+    rules, tasks, events) is managed by conversation with the Tempo assistant.
     """
 
     def _client(self) -> TempoApiClient:
@@ -321,6 +372,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_TRACKER_ENTITY_ID, entry.data.get(CONF_TRACKER_ENTITY_ID)
         )
         llm = await _llm_state(client)
+        ics = await _ics_state(client)
         calendar_path = await _calendar_path(client)
         if user_input is not None:
             notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
@@ -330,6 +382,8 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 errors = await _choose_model(client, llm, user_input.get(CONF_LLM_MODEL))
             if not errors and tracker != current_tracker:
                 errors = await _push_tracker(client, tracker)
+            if not errors:
+                errors = await _save_ics_url(client, user_input)
             if not errors:
                 options: dict[str, Any] = {
                     CONF_TRACKER_ENTITY_ID: tracker,
@@ -358,6 +412,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             vol.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
+            **_ics_fields(ics),
         }
         base = entry.options.get(CONF_CALENDAR_BASE_URL, "")
         suggested = {
@@ -367,11 +422,14 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
             CONF_CALENDAR_BASE_URL: base,
         }
+        # The iCal URL is write-only: never shown again, not even after an error.
+        typed = {k: v for k, v in (user_input or {}).items() if k != CONF_ICS_URL}
         return self.async_show_form(
             step_id="init",
-            description_placeholders={"calendar_url": _calendar_url(base, calendar_path)},
-            data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(fields), user_input or suggested
-            ),
+            description_placeholders={
+                "calendar_url": _calendar_url(base, calendar_path),
+                "ics_sync": _ics_sync(ics),
+            },
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), typed or suggested),
             errors=errors,
         )
