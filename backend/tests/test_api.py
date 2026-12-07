@@ -64,3 +64,28 @@ def test_unauthorized_response_never_contains_token() -> None:
     response = make_client().get("/v1/status", headers={"Authorization": f"Basic {TOKEN}"})
     assert TOKEN not in response.text
     assert all(TOKEN not in value for value in response.headers.values())
+
+
+HA, COACHBOX, CLAUDE = ("A" + TOKEN[1:], "C" + TOKEN[1:], "K" + TOKEN[1:])
+
+
+def service_client() -> TestClient:
+    settings = Settings(api_token=TOKEN, ha_token=HA, coachbox_token=COACHBOX, claude_token=CLAUDE)
+    return TestClient(create_app(settings))
+
+
+def test_each_service_token_opens_only_its_own_use() -> None:
+    """One token per service (user's decision of 07/12): Home Assistant and the shared token
+    open the API; coachbox only writes its elements (create_event, delete_event); Claude's
+    token opens nothing of the REST API (its /mcp comes later)."""
+    client = service_client()
+    for token in (TOKEN, HA):
+        assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).is_success
+    for token in (COACHBOX, CLAUDE):
+        denied = client.get("/v1/status", headers={"Authorization": f"Bearer {token}"})
+        assert denied.status_code == 403
+        assert token not in denied.text
+    read = client.post(
+        "/v1/operations/list_activities", json={}, headers={"Authorization": f"Bearer {COACHBOX}"}
+    )
+    assert read.status_code == 403

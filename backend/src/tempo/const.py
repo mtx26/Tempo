@@ -219,6 +219,10 @@ CONVERSATION_DRAFT_VALIDITY = timedelta(hours=24)
 CONVERSATION_DRAFT_KIND = "conversation_draft"
 
 # --- assistant and API --------------------------------------------------------------------------
+SERVICE_SOURCES = {"coachbox": "coach"}
+"""A service with its own token writes only the elements of its source (``source`` +
+``external_id``), by ``SOURCE_OPERATIONS`` (user's decision of 07/12, ARCHITECTURE.md §2)."""
+SOURCE_OPERATIONS = ("create_event", "delete_event")
 
 HISTORY_TURNS = 12
 HISTORY_WINDOW = timedelta(hours=24)

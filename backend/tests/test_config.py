@@ -58,3 +58,16 @@ def test_token_can_be_read_from_docker_secret_file(
 
 def test_secret_not_in_json_dump() -> None:
     assert VALID_TOKEN not in Settings(api_token=VALID_TOKEN).model_dump_json()
+
+
+def test_every_token_differs_from_the_others() -> None:
+    """A token names its service: two services, or a service and the calendar feed, never
+    share one."""
+    other = VALID_TOKEN[::-1]
+    with pytest.raises(ValidationError):
+        Settings(api_token=VALID_TOKEN, ha_token=VALID_TOKEN)
+    with pytest.raises(ValidationError):
+        Settings(api_token=VALID_TOKEN, coachbox_token=other, claude_token=other)
+    with pytest.raises(ValidationError):
+        Settings(api_token=VALID_TOKEN, calendar_token=other, ha_token=other)
+    assert Settings(api_token=VALID_TOKEN, ha_token=other).ha_token

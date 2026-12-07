@@ -137,10 +137,16 @@ M -- T
   seulement les éléments de sa source (`source` + identifiant externe), par les mêmes
   opérations du catalogue et les mêmes règles : il ne crée pas de cours, ne verrouille rien et n'écrase
   jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (une nouvelle
-  version du service devient une proposition à approuver). Le jeton d'API étant commun, la
-  limite aux éléments de sa source est une convention de confiance, non vérifiée, tant qu'il
-  n'y a pas de jeton par service (suite possible, §12). Ce que permet réellement ce jeton
-  (Home Assistant et coachbox le détiennent) : toute opération du catalogue par
+  version du service devient une proposition à approuver). **Un jeton par service** (décision
+  de l'utilisateur du 07/12, `Settings.service_tokens`, `api/app.py` `require_token`) : le
+  jeton de Home Assistant (`tempo_ha_token`) ouvre l'API ; celui de coachbox
+  (`tempo_coachbox_token`) seulement `POST /v1/operations/create_event` et `delete_event` avec
+  sa source (`coach`, `const.SERVICE_SOURCES`), sinon 403 ; celui de Claude
+  (`tempo_claude_token`) rien de l'API REST (`/mcp` à l'étape 7.3.2). L'acteur du journal est
+  le service. Le jeton commun (`tempo_api_token`) reste accepté avec tous ses pouvoirs tant que
+  Home Assistant et coachbox n'ont pas basculé sur le leur (production : sur accord), puis il
+  est retiré ; tant qu'un service le détient, la limite à sa source reste une convention de
+  confiance. Ce que permet réellement le jeton commun : toute opération du catalogue par
   `POST /v1/operations/{name}`, appliquée directement, sans aperçu ni accord
   (`api/assistant.py`, `run_operation`) ; un message à Lia par `POST /v1/conversation`, donc
   aussi un « oui » qui confirme un aperçu en attente ; le remplacement ou l'effacement de la
@@ -5137,9 +5143,9 @@ l'utilisateur) :
   Forme envoyée par coachbox (`coach.element`) ; un départ sans durée ni fin reste refusé (le
   service envoie la fenêtre). Hors services, rien ne change.
 - Supprimer un élément inconnu ou déjà supprimé réussit sans effet (`outcome: "absent"`).
-- La limite « un service n'écrit que les éléments de sa source » est une convention de
-  confiance (§2, AGENTS.md) : le jeton d'API est commun ; un jeton par service reste une suite
-  possible (étape H), aucune garde ajoutée.
+- La limite « un service n'écrit que les éléments de sa source » est vérifiée pour un service
+  qui a son propre jeton (08/12, §2) ; avec le jeton commun, elle reste une convention de
+  confiance jusqu'à son retrait.
 - Synchronisation iCal : la dernière occurrence de chaque série est lue avec une condition par
   série (préfixes dédupliqués), plus une par occurrence ajoutée ; la réponse d'examen d'une
   occurrence ajoutée vient de l'occurrence enregistrée qui commence le plus tard (§6).

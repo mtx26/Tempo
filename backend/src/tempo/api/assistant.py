@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from tempo.api.location import SessionDep
 from tempo.application.conversation import LLMUnavailableError, ToolLoopAssistant
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
-from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION
+from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION, SERVICE_SOURCES
 from tempo.db.models import ConversationTurnRow, ProposalRow, column_length
 from tempo.db.store import get_setting, set_setting
 from tempo.transport.routing import RoutingProvider
@@ -108,7 +108,10 @@ def call_operation(
         key, fingerprint, previous = _idempotency(session, name, idempotency_key, body)
         if previous is not None:
             return previous
-    outcome = run_operation(_context(request, session, "api"), name, body)
+    client: str = request.state.client
+    if client in SERVICE_SOURCES and body.get("source") != SERVICE_SOURCES[client]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "token not allowed for this source")
+    outcome = run_operation(_context(request, session, client), name, body)
     if not outcome["ok"]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, outcome["error"])
     if key is not None:

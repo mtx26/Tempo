@@ -38,6 +38,8 @@ pytestmark = [
     ),
 ]
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
+COACHBOX = "C" + TOKEN[1:]
+"""coachbox's own token (one token per service): it writes only the elements of its source."""
 
 
 def load_coachbox() -> tuple[Any, Any]:
@@ -70,7 +72,7 @@ def free_port() -> int:
 @pytest.fixture
 def server(database_url: str, engine: Engine) -> Iterator[str]:
     port = free_port()
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    app = create_app(Settings(api_token=TOKEN, coachbox_token=COACHBOX, database_url=database_url))
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     instance = uvicorn.Server(config)
     thread = threading.Thread(target=instance.run, daemon=True)
@@ -105,8 +107,17 @@ def test_every_coachbox_call_matches_the_backend(server: str) -> None:
         } | changes
         return dict(coach.element("m1#2", coach.Session(**fields), day, []))
 
-    with httpx2.Client(base_url=server, headers=headers, timeout=60.0) as http:
-        tempo = tempo_module.Tempo(http)
+    service = {"Authorization": f"Bearer {COACHBOX}"}
+    with (
+        httpx2.Client(base_url=server, headers=headers, timeout=60.0) as http,
+        httpx2.Client(base_url=server, headers=service, timeout=60.0) as own,
+    ):
+        tempo = tempo_module.Tempo(own)
+        # Its token writes only its own elements: another source, or none, is forbidden.
+        alien = {**element(), "source": "other"}
+        assert own.post("/v1/operations/create_event", json=alien).status_code == 403
+        mine = {k: v for k, v in element().items() if k not in {"source", "external_id"}}
+        assert own.post("/v1/operations/create_event", json=mine).status_code == 403
 
         def operation(name: str, **arguments: Any) -> Any:
             response = http.post(f"/v1/operations/{name}", json=arguments)

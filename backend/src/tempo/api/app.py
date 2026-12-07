@@ -28,7 +28,7 @@ from tempo.api.llm import router as llm_router
 from tempo.api.location import router as location_router
 from tempo.application.gemini import build_assistant
 from tempo.config import Settings
-from tempo.const import WORKER_HEARTBEAT_MAX_AGE
+from tempo.const import SERVICE_SOURCES, SOURCE_OPERATIONS, WORKER_HEARTBEAT_MAX_AGE
 from tempo.db.store import job_statuses, replan_request
 from tempo.transport.feeds import FEEDS, Operator
 from tempo.transport.motis import HEALTH_PATH, MotisClient
@@ -240,19 +240,35 @@ def create_app(settings: Settings) -> FastAPI:
                 (monotonic() - started) * 1000,
             )
 
-    api_token = settings.api_token.get_secret_value().encode()
+    tokens = {
+        client: token.get_secret_value().encode()
+        for client, token in settings.service_tokens().items()
+    }
+    source_paths = {f"/v1/operations/{name}" for name in SOURCE_OPERATIONS}
 
     def require_token(
+        request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     ) -> None:
-        if credentials is None or not hmac.compare_digest(
-            credentials.credentials.encode(), api_token
-        ):
+        """The client the token names (``request.state.client``), within its own use: the
+        shared token and Home Assistant's open the API, a service of ``SERVICE_SOURCES`` only
+        writes its elements (its source checked with the body), Claude's nothing here."""
+        given = b"" if credentials is None else credentials.credentials.encode()
+        found = [client for client, token in tokens.items() if hmac.compare_digest(given, token)]
+        if credentials is None or not found:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="invalid or missing token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        client = request.state.client = found[0]
+        allowed = client in {"api", "ha"} or (
+            client in SERVICE_SOURCES
+            and request.method == "POST"
+            and request.url.path in source_paths
+        )
+        if not allowed:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "token not allowed here")
 
     @app.get("/health")
     def health() -> dict[str, str]:
