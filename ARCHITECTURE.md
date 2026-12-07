@@ -6297,3 +6297,41 @@ mesures et prototypes de conception sont conservés hors dépôt.
 - Les identifiants des trajets du calendrier changent une fois.
 - Les propositions en attente lors de la bascule du plan sont reproposées.
 - Les anciennes implémentations sont retirées dès que la nouvelle est validée.
+
+### Gestion unifiée des lieux (décision du 04/12/2026, précisée les 06 et 07/12/2026)
+
+**Contexte.** Les lieux étaient décrits par quatre mécanismes : la liste JSON du réglage
+`residence_alternation` (résidences, période, heure commune et heures par date), les colonnes
+d'accès de `place`, la table `temporary_access` et les lieux prévus. Les usages d'un lieu
+n'étaient pas tous connus avant sa suppression (gabarits de séries, conditions de trajet), les
+alias avaient deux normalisations et Lia devait renvoyer la liste complète des alias.
+
+**Options étudiées.** Garder le stockage actuel ; ne changer que le stockage de l'alternance
+(alternance à parts égales) ; modèle généralisé (une ligne par lieu et par rythme). Analyse de
+faisabilité et inventaire des règles avant implémentation (04/12).
+
+**Choix (demande et réponses de l'utilisateur, `u/brief-lieux.md`).**
+- `base_location` : une ligne par lieu et par rythme (`start_day`, `length_days`,
+  `every_days`), plusieurs lignes possibles pour un lieu, rythmes inégaux (un week-end sur
+  deux). Le rythme vaut aussi avant `start_day`. Un pavage sans trou ni chevauchement est
+  vérifié à l'écriture. Une seule heure de changement commune (`residence_switch_at`) ; sans
+  elle, changement après le dernier cours du jour, sinon question dont la réponse devient
+  l'heure commune. Le lieu de base du jour sert de référence (lumière du jour, recherche
+  d'adresse). `set_residence_alternation` garde l'entrée simple du cas courant.
+- `place_access` : une seule table des points d'accès ; sans dates = permanent, avec dates =
+  prioritaire pendant la période ; un accès donné pour une seule recherche passe avant ;
+  `set_place_access` / `clear_place_access`, point d'accès et durée toujours obligatoires.
+- `place_uses` complet : séries ayant une occurrence à venir et conditions de trajet bloquent
+  la suppression d'un lieu.
+- Une seule normalisation des alias, `add_aliases` / `remove_aliases` ; `get_position` retiré
+  (sa réponse est dans `get_location.gps`).
+- Abandonné : le lien d'un lieu prévu à un événement (`planned_location.activity_id`).
+- Gardé : `AmbiguousLocationError`, tant que des lieux prévus qui se chevauchent peuvent
+  exister en base.
+
+**Conséquences.** Migrations 0034 (`place_access`) et 0035 (`base_location`) ; les descentes
+refusent explicitement une perte (rythmes inégaux, heures par date abandonnées à la montée).
+`get_context.residences`, `planned_locations` et `list_places` gardent leur forme (contrat HA),
+les clés `residence_alternation` et `residence_change_times` de `get_context` / `get_rules`
+sont remplacées par `base_locations` et `residence_switch_at`. Une demande en attente qui
+utilise une opération retirée est refusée à sa confirmation.
