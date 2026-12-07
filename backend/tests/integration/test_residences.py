@@ -37,59 +37,107 @@ def place(session: Session, place_id: str, lat: float, lon: float, **extra: Any)
     )
 
 
+def set_access(session: Session, place_id: str, **fields: Any) -> dict[str, Any]:
+    return op(session, "set_place_access", {"place_id": place_id, **fields})
+
+
 def test_access_point_needs_a_known_place_and_a_stated_duration(session: Session) -> None:
     seed(session)
     place(session, "house_b", 50.30, 4.20)
-    missing = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=5)
+    missing = set_access(session, "house_b", access_place_id="stop_b", access_minutes=5)
     assert not missing["ok"] and "lieu inconnu" in missing["error"]
     place(session, "stop_b", 50.32, 4.18)
-    no_duration = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b")
+    no_duration = set_access(session, "house_b", access_place_id="stop_b")
     assert (
         not no_duration["ok"]
         and "durée pour rejoindre le point d'accès non précisée" in no_duration["error"]
     )
-    itself = place(session, "house_b", 50.30, 4.20, access_place_id="house_b", access_minutes=5)
+    itself = set_access(session, "house_b", access_place_id="house_b", access_minutes=5)
     assert not itself["ok"]
-    ok = place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
+    ok = set_access(session, "house_b", access_place_id="stop_b", access_minutes=12)
     assert ok["ok"], ok
     listed = {p["id"]: p for p in op(session, "list_places")["result"]["places"]}
     assert (listed["house_b"]["access_place_id"], listed["house_b"]["access_minutes"]) == (
         "stop_b",
         12,
     )
-    kept = place(session, "house_b", 50.30, 4.20)  # omitted = unchanged
+    kept = place(session, "house_b", 50.30, 4.20)  # a place update keeps its access point
     assert kept["ok"] and session.get_bind() is not None
     blocked = op(session, "delete_place", {"place_id": "stop_b"})
     assert not blocked["ok"] and "point d'accès" in blocked["error"]
-    cleared = place(session, "house_b", 50.30, 4.20, access_place_id="")
+    cleared = op(session, "clear_place_access", {"place_id": "house_b"})
     assert cleared["ok"]
     assert op(session, "delete_place", {"place_id": "stop_b"})["ok"]
 
 
-def test_an_access_duration_alone_changes_the_access_point_and_goes_with_its_place(
+def test_an_access_point_always_needs_its_place_and_goes_with_its_place(
     session: Session,
 ) -> None:
-    """A duration alone updates the place's access point (refused without one); a deleted place
+    """A duration alone is refused, even when the place already has an access point (answer
+    10 of the user); the former access fields of ``upsert_place`` and the former operations are
+    unknown, so a pending request using them is refused at its confirmation. A deleted place
     takes its own access point along, which then no longer protects the access place."""
     seed(session)
     place(session, "stop_b", 50.32, 4.18)
     place(session, "house_b", 50.30, 4.20)
-    alone = op(session, "upsert_place", {"place_id": "house_b", "access_minutes": 7})
-    assert not alone["ok"] and "durée d'accès donnée sans point d'accès" in alone["error"]
-    place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
-    assert op(session, "upsert_place", {"place_id": "house_b", "access_minutes": 7})["ok"]
+    assert set_access(session, "house_b", access_place_id="stop_b", access_minutes=12)["ok"]
+    alone = set_access(session, "house_b", access_minutes=7)
+    assert not alone["ok"] and "access_place_id" in alone["error"]
+    former = op(session, "upsert_place", {"place_id": "house_b", "access_minutes": 7})
+    assert not former["ok"] and "access_minutes" in former["error"]
+    assert "opération inconnue" in op(session, "set_temporary_access", {})["error"]
     listed = {p["id"]: p for p in op(session, "list_places")["result"]["places"]}
     assert [(listed[p]["access_place_id"], listed[p]["access_minutes"]) for p in listed] == [
-        ("stop_b", 7) if p == "house_b" else (None, None) for p in listed
+        ("stop_b", 12) if p == "house_b" else (None, None) for p in listed
     ]
     assert op(session, "delete_place", {"place_id": "house_b"})["ok"]
     assert op(session, "delete_place", {"place_id": "stop_b"})["ok"]
 
 
+def test_permanent_and_dated_access_points_are_independent(session: Session) -> None:
+    """Replacing or removing the permanent access point of a place leaves its dated ones as
+    they are, and stating or clearing a period never touches the permanent one. One operation
+    states both: without dates the permanent one, with dates a period (both dates or none)."""
+    seed(session)
+    place(session, "stop_a", 50.66, 4.60)
+    place(session, "station", 50.60, 4.55)
+    assert set_access(session, "home", access_place_id="stop_a", access_minutes=10)["ok"]
+    period = {"start": "2026-12-08T00:00", "end": "2026-12-09T00:00"}
+    dated = set_access(session, "home", access_place_id="station", access_minutes=15, **period)
+    assert dated["ok"], dated
+
+    def state() -> tuple[tuple[Any, Any], list[tuple[str, str, int]]]:
+        listed = {p["id"]: p for p in op(session, "list_places")["result"]["places"]}
+        rules = op(session, "get_rules")["result"]["temporary_access"]
+        return (listed["home"]["access_place_id"], listed["home"]["access_minutes"]), [
+            (a["place_id"], a["access_place_id"], a["access_minutes"]) for a in rules
+        ]
+
+    assert state() == (("stop_a", 10), [("home", "station", 15)])
+    replaced = set_access(session, "home", access_place_id="station", access_minutes=20)
+    assert {k: v for k, v in replaced["result"].items() if k != "temporary_access"} == {
+        "place_id": "home",
+        "name": "Kot",
+        "access_place_id": "station",
+        "access_minutes": 20,
+    }
+    assert state() == (("station", 20), [("home", "station", 15)])
+    assert op(session, "clear_place_access", {"place_id": "home"})["ok"]
+    assert state() == ((None, None), [("home", "station", 15)])
+    assert set_access(session, "home", access_place_id="stop_a", access_minutes=10)["ok"]
+    cleared = op(session, "clear_place_access", {"place_id": "home", **period})
+    assert cleared["ok"] and state() == (("stop_a", 10), [])
+    half = set_access(
+        session, "home", access_place_id="station", access_minutes=15, start=period["start"]
+    )
+    assert not half["ok"] and "période incomplète" in half["error"]
+
+
 def test_access_routing_reads_places_and_the_journey_limit(session: Session) -> None:
     seed(session)
     place(session, "stop_b", 50.32, 4.18)
-    place(session, "house_b", 50.30, 4.20, access_place_id="stop_b", access_minutes=12)
+    place(session, "house_b", 50.30, 4.20)
+    set_access(session, "house_b", access_place_id="stop_b", access_minutes=12)
     assert op(session, "update_settings", {"max_journey_minutes": 150})["ok"]
     wrapped = access_routing(session, FakeRouting())
     assert wrapped.max_journey == timedelta(minutes=150)
@@ -255,7 +303,7 @@ def test_one_off_access_point_wins_over_a_dated_access(session: Session) -> None
     place(session, "other_stop", 50.66, 4.60)
     dated = op(
         session,
-        "set_temporary_access",
+        "set_place_access",
         {
             "place_id": "home",
             "access_place_id": "station",
@@ -311,10 +359,10 @@ def test_temporary_access_serves_planned_journeys_and_keeps_the_default(session:
     seed(session)
     place(session, "stop_a", 50.66, 4.60)
     place(session, "station", 50.60, 4.55)
-    place(session, "home", 50.668, 4.612, access_place_id="stop_a", access_minutes=10)
+    set_access(session, "home", access_place_id="stop_a", access_minutes=10)
     result = op(
         session,
-        "set_temporary_access",
+        "set_place_access",
         {
             "place_id": "home",
             "access_place_id": "station",
@@ -337,11 +385,14 @@ def test_temporary_access_serves_planned_journeys_and_keeps_the_default(session:
     )  # 08/12
     find_trips(wrapped, TripQuery(home, campus, depart_after=NOW + timedelta(days=3)))  # 10/12
     assert routing.origins == [Coordinates(50.60, 4.55), Coordinates(50.66, 4.60)]
-    assert op(
-        session,
-        "clear_temporary_access",
-        {"place_id": "home", "start": "2026-12-01T00:00", "end": "2026-12-31T00:00"},
-    )["result"] == {"temporary_access": []}
+    assert (
+        op(
+            session,
+            "clear_place_access",
+            {"place_id": "home", "start": "2026-12-01T00:00", "end": "2026-12-31T00:00"},
+        )["result"]["temporary_access"]
+        == []
+    )
 
 
 def test_question_blocks_only_the_affected_item(session: Session) -> None:
@@ -403,7 +454,7 @@ def test_planned_journey_from_a_place_with_access_starts_before_the_first_transp
 
     seed(session)
     place(session, "stop_a", 50.66, 4.60)
-    place(session, "home", 50.668, 4.612, access_place_id="stop_a", access_minutes=10)
+    set_access(session, "home", access_place_id="stop_a", access_minutes=10)
     replan(session, FakeRouting(), NOW, TZ, reason="access")
     items = op(session, "get_schedule", {"start": "2026-12-07T00:00", "end": "2026-12-14T00:00"})
     trips = [

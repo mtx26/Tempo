@@ -487,7 +487,7 @@ def reference_residence(session: Session, directory: PlaceDirectory | None = Non
 
 
 def temporary_accesses(session: Session) -> list[PlaceAccessRow]:
-    """Access points stated for a period (``set_temporary_access``), by start then place."""
+    """Access points stated for a period (``set_place_access``), by start then place."""
     return list(
         session.scalars(
             select(PlaceAccessRow)

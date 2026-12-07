@@ -72,8 +72,8 @@ seule une demande de changement modifie. Pour un résultat inattendu \
 (no_journey, explain_plan), puis une correction éventuelle.
 - Ponctuel ou permanent : déduis la durée voulue du contexte quand elle est claire (« cette \
 semaine », « demain » = temporaire ; « toujours », « désormais » = permanent), sinon demande. \
-Temporaire : lieu prévu, point d'accès pour une période, condition datée (set_condition, \
-plages from/to) ; ils expirent seuls sans toucher au permanent.
+Temporaire : lieu prévu, point d'accès pour une période (set_place_access avec start et end), \
+condition datée (set_condition, plages from/to) ; ils expirent seuls sans toucher au permanent.
 - Préférence de transport : une condition comme les autres (set_condition trips=true, \
 criteria), pour tous les trajets ou ceux d'une activité ; ses plages disent quand elle \
 s'applique. Pour la remplacer pendant une période, découpe les plages de la permanente autour \

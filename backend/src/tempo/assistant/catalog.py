@@ -1929,26 +1929,6 @@ class PlaceIn(Strict):
     remove_aliases: list[str] = Field(
         default_factory=list, description="Aliases to remove (list_places gives the current ones)"
     )
-    access_place_id: str | None = Field(
-        default=None,
-        description="Known place where public transport is reached from here (e.g. a bus stop "
-        "the user is driven to); '' removes it. Needs access_minutes. Omitted = unchanged",
-    )
-    access_minutes: int | None = Field(
-        default=None,
-        ge=1,
-        description="Duration to reach the access place, as stated by the user (never guessed)",
-    )
-
-    @model_validator(mode="after")
-    def _access_point(self) -> "PlaceIn":
-        if self.access_place_id == self.place_id:
-            raise ValueError("le point d'accès doit être un autre lieu")
-        if self.access_place_id == "" and self.access_minutes is not None:
-            raise ValueError("durée d'accès donnée sans point d'accès")
-        if self.access_place_id and self.access_minutes is None:
-            raise ValueError("durée pour rejoindre le point d'accès non précisée")
-        return self
 
 
 @operation(
@@ -1978,22 +1958,6 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     row.latitude, row.longitude = latitude, longitude
     ctx.session.add(row)
     ctx.session.flush()
-    access = ctx.session.scalar(
-        select(PlaceAccessRow).where(
-            PlaceAccessRow.place_id == row.id, PlaceAccessRow.start_at.is_(None)
-        )
-    )
-    if body.access_place_id and body.access_minutes is not None:
-        access = access or PlaceAccessRow(place_id=row.id)
-        access.access_place_id = _place(ctx, body.access_place_id)
-        access.access_minutes = body.access_minutes
-        ctx.session.add(access)
-    elif body.access_place_id == "" and access is not None:  # "" removes it (without minutes)
-        ctx.session.delete(access)
-    elif body.access_minutes is not None:
-        if access is None:
-            raise OpError("durée d'accès donnée sans point d'accès")
-        access.access_minutes = body.access_minutes
     saved: dict[str, Any] = {"place_id": body.place_id, "name": row.name}
     if body.add_aliases or body.remove_aliases:
         saved["aliases"] = _change_aliases(ctx, row.id, body.add_aliases, body.remove_aliases)
@@ -2628,12 +2592,41 @@ def clear_planned_location(ctx: OpContext, body: ClearLocationIn) -> dict[str, A
     return {"planned_locations": _planned_locations(ctx)}
 
 
-class TemporaryAccessIn(Strict):
+class PlaceAccessIn(Strict):
     place_id: str = Field(description="Place left from / reached (e.g. a residence)")
-    access_place_id: str = Field(description="Known place where transport is reached instead")
-    access_minutes: int = Field(ge=1, description="As stated by the user, never guessed")
-    start: datetime
-    end: datetime
+    access_place_id: str = Field(
+        description="Known place where public transport is reached from it (e.g. a bus stop "
+        "or a station the user is driven to)"
+    )
+    access_minutes: int | None = Field(
+        default=None,
+        ge=1,
+        description="Required: duration to reach the access place, as stated by the user "
+        "(never guessed)",
+    )
+    start: datetime | None = Field(
+        default=None, description="With end, only for that period; both omitted = permanent"
+    )
+    end: datetime | None = None
+
+
+def _access_period(
+    ctx: OpContext, start: datetime | None, end: datetime | None
+) -> tuple[datetime, datetime] | None:
+    """The local period of an access point, ``None`` for the permanent one (no dates)."""
+    if start is None and end is None:
+        return None
+    if start is None or end is None:
+        raise OpError("période incomplète : début et fin, ou aucun pour l'accès permanent")
+    return _local(start, ctx.tz), _local(end, ctx.tz)
+
+
+def _permanent_access(ctx: OpContext, place_id: str) -> PlaceAccessRow | None:
+    return ctx.session.scalar(
+        select(PlaceAccessRow).where(
+            PlaceAccessRow.place_id == place_id, PlaceAccessRow.start_at.is_(None)
+        )
+    )
 
 
 def _access_periods(ctx: OpContext) -> list[dict[str, Any]]:
@@ -2653,61 +2646,84 @@ def _access_periods(ctx: OpContext) -> list[dict[str, Any]]:
     return periods
 
 
+def _place_access(ctx: OpContext, place_id: str) -> dict[str, Any]:
+    """A place's permanent access point (as in ``list_places``) and every dated one."""
+    permanent = _permanent_access(ctx, place_id)
+    place = ctx.session.get(PlaceRow, place_id)
+    assert place is not None  # noqa: S101 - resolved by _place
+    return {
+        "place_id": place_id,
+        "name": place.name,
+        "access_place_id": None if permanent is None else permanent.access_place_id,
+        "access_minutes": None if permanent is None else permanent.access_minutes,
+        "temporary_access": _access_periods(ctx),
+    }
+
+
 @operation(
-    "set_temporary_access",
-    "Temporary transport access point of a place for a period (e.g. 'this week I am dropped "
-    "at the station, 15 minutes'): planned and immediate journeys of that period use it; the "
-    "place's permanent default access point is unchanged. For one search only, use "
-    "search_journey's access fields instead.",
-    TemporaryAccessIn,
+    "set_place_access",
+    "Transport access point of a place: the known place where public transport is reached "
+    "from it and the duration to get there, both stated by the user. Without start and end: "
+    "the permanent one (replaces it). With start and end: only for that period (e.g. 'this "
+    "week I am dropped at the station, 15 minutes'); planned and immediate journeys of that "
+    "period use it, the permanent one is unchanged. For one search only, use search_journey's "
+    "access fields instead.",
+    PlaceAccessIn,
     mutates=True,
     replan=True,
-    label="accès temporaire",
+    label="point d'accès",
 )
-def set_temporary_access(ctx: OpContext, body: TemporaryAccessIn) -> dict[str, Any]:
-    body = body.model_copy(
-        update={
-            "place_id": _place(ctx, body.place_id),
-            "access_place_id": _place(ctx, body.access_place_id),
-        }
-    )
-    if body.place_id == body.access_place_id:
+def set_place_access(ctx: OpContext, body: PlaceAccessIn) -> dict[str, Any]:
+    place, point = _place(ctx, body.place_id), _place(ctx, body.access_place_id)
+    if place == point:
         raise OpError("le point d'accès doit être un autre lieu")
-    start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
-    if end <= start:
-        raise OpError("période invalide")
-    _cut_period(ctx, PlaceAccessRow, start, end, PlaceAccessRow.place_id == body.place_id)
-    ctx.session.add(
-        PlaceAccessRow(
-            place_id=body.place_id,
-            access_place_id=body.access_place_id,
-            access_minutes=body.access_minutes,
-            start_at=start,
-            end_at=end,
-        )
-    )
-    return {"temporary_access": _access_periods(ctx)}
+    if body.access_minutes is None:
+        raise OpError("durée pour rejoindre le point d'accès non précisée")
+    period = _access_period(ctx, body.start, body.end)
+    if period is None:
+        access = _permanent_access(ctx, place) or PlaceAccessRow(place_id=place)
+    else:
+        start, end = period
+        if end <= start:
+            raise OpError("période invalide")
+        _cut_period(ctx, PlaceAccessRow, start, end, PlaceAccessRow.place_id == place)
+        access = PlaceAccessRow(place_id=place, start_at=start, end_at=end)
+    access.access_place_id, access.access_minutes = point, body.access_minutes
+    ctx.session.add(access)
+    return _place_access(ctx, place)
 
 
-class ClearTemporaryAccessIn(Strict):
+class ClearPlaceAccessIn(Strict):
     place_id: str
-    start: datetime
-    end: datetime
+    start: datetime | None = Field(
+        default=None,
+        description="With end, the dated access points within that period (parts outside it "
+        "are kept); both omitted = the permanent one",
+    )
+    end: datetime | None = None
 
 
 @operation(
-    "clear_temporary_access",
-    "Remove a place's temporary access points within a period (back to its default).",
-    ClearTemporaryAccessIn,
+    "clear_place_access",
+    "Remove a place's transport access point: without start and end the permanent one, with "
+    "them the dated ones within that period (the permanent one stays).",
+    ClearPlaceAccessIn,
     mutates=True,
     replan=True,
-    label="retrait de l'accès temporaire",
+    label="retrait du point d'accès",
 )
-def clear_temporary_access(ctx: OpContext, body: ClearTemporaryAccessIn) -> dict[str, Any]:
-    start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
+def clear_place_access(ctx: OpContext, body: ClearPlaceAccessIn) -> dict[str, Any]:
     place = _place(ctx, body.place_id)
-    _cut_period(ctx, PlaceAccessRow, start, end, PlaceAccessRow.place_id == place)
-    return {"temporary_access": _access_periods(ctx)}
+    period = _access_period(ctx, body.start, body.end)
+    if period is None:
+        ctx.session.execute(
+            delete(PlaceAccessRow).where(
+                PlaceAccessRow.place_id == place, PlaceAccessRow.start_at.is_(None)
+            )
+        )
+    else:
+        _cut_period(ctx, PlaceAccessRow, *period, PlaceAccessRow.place_id == place)
+    return _place_access(ctx, place)
 
 
 class ResidenceAlternationIn(Strict):

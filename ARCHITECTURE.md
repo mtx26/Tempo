@@ -386,7 +386,7 @@ Contrat (implémenté) :
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `get_summary`, `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
-| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés et point d'accès), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_temporary_access`, `clear_temporary_access`, `set_exam` |
+| Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation`, `set_residence_switch`, `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam` |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
 
@@ -930,17 +930,19 @@ Résidences multiples (générique, rien de personnel dans le code) :
   priment sans décaler la récurrence ; une nouvelle exception (ou `clear_planned_location`)
   ne retire que la période qu'elle recouvre, en découpant les lignes existantes, et retire les
   lieux prévus déjà passés. Une seule résidence = alternance d'un lieu (jamais de question).
-- **Point d'accès aux transports** par lieu, un seul par défaut et persistant
-  (`upsert_place` : `access_place_id` + `access_minutes`, les deux ou aucun ; durée donnée
-  par l'utilisateur, jamais devinée). Une seule table `place_access` porte l'accès permanent
-  (ligne sans dates, au plus une par lieu, index unique partiel) et les accès temporaires
-  (lignes datées). Un point d'accès différent pour **un seul** trajet se
-  donne en conversation (`search_journey` : `access_place_id`, `access_minutes`,
-  `access_side`) et n'est jamais enregistré ; pour une **période** (« cette semaine on me
-  dépose à la gare »), `set_temporary_access` / `clear_temporary_access` (lignes datées de
-  `place_access` ; une nouvelle période ne découpe que celles du même lieu et retire ses
-  périodes passées) s'appliquent aussi aux trajets planifiés et aux départs de cette période,
-  prioritaires sur l'accès par défaut qui reste inchangé. Un seul adaptateur de routage
+- **Point d'accès aux transports** par lieu, un seul par défaut et persistant. Une seule
+  opération l'enregistre, `set_place_access` : le point d'accès (`access_place_id`) et la
+  durée pour le rejoindre (`access_minutes`, donnée par l'utilisateur, jamais devinée) sont
+  toujours obligatoires ; sans dates, il remplace l'accès permanent du lieu ; avec `start` et
+  `end` (les deux ou aucun), il ne vaut que pour cette **période** (« cette semaine on me
+  dépose à la gare ») : une nouvelle période ne découpe que celles du même lieu et retire ses
+  périodes passées, et elle s'applique aux trajets planifiés et aux départs de cette période,
+  prioritaire sur l'accès permanent qui reste inchangé. `clear_place_access` retire l'accès
+  permanent (sans dates) ou les accès datés d'une période (parties hors période gardées).
+  Une seule table `place_access` porte l'accès permanent (ligne sans dates, au plus une par
+  lieu, index unique partiel) et les accès datés. Un point d'accès différent pour **un seul**
+  trajet se donne en conversation (`search_journey` : `access_place_id`, `access_minutes`,
+  `access_side`) et n'est jamais enregistré ; il prime sur tout accès enregistré. Un seul adaptateur de routage
   (`transport/access.py`, `db.store.access_routing`) interroge MOTIS depuis/vers le point
   d'accès et ajoute une étape `ACCESS` de durée fixe ; il sert à la planification, aux trajets
   du jour, au contrôle de départ (GPS à moins de 300 m du lieu compris) et aux recherches.
@@ -6066,6 +6068,37 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
 - L'opération `get_position` est retirée : `get_location` donnait déjà la même réponse sous
   `gps` près de l'instant présent (même fonction, sans les coordonnées), et sa description le
   dit désormais à Lia. `scripts/ha_e2e.py` lit la position par `get_location`.
+
+### Lieux, étape 2b : une seule opération d'accès (07/12/2026)
+
+- `set_place_access` et `clear_place_access` remplacent `set_temporary_access`,
+  `clear_temporary_access` et les champs `access_place_id` / `access_minutes` d'`upsert_place`
+  (réponses 7 et 10 de l'utilisateur). Période facultative : sans dates, l'accès permanent ;
+  avec `start` et `end`, un accès daté, découpé comme avant. Une seule date est refusée
+  (« période incomplète »).
+- Le point d'accès et la durée sont toujours obligatoires : la règle « une durée seule modifie
+  l'accès permanent existant » disparaît. Une durée manquante garde son message lisible
+  (« durée pour rejoindre le point d'accès non précisée ») ; un point d'accès manquant est
+  refusé comme champ requis.
+- Inchangés : la table `place_access`, le choix d'un accès (`transport.access`), `list_places`
+  (`access_place_id`, `access_minutes` : l'accès permanent), les clés `temporary_access` de
+  `get_context` et `get_rules` (contrat Home Assistant, que l'intégration ne lit pas), les
+  usages d'un lieu dans `place_uses`. Une mise à jour d'`upsert_place` ne touche plus jamais
+  l'accès d'un lieu.
+- Les deux opérations rendent le lieu (`place_id`, `name`, pour l'aperçu « Point d'accès
+  « … » » et l'historique), son accès permanent et tous les accès datés (`temporary_access`).
+- Décisions prises seul : `clear_place_access` sans dates retire seulement l'accès permanent,
+  comme l'ancien `access_place_id: ""` ; la fin avant le début reste refusée seulement à
+  l'enregistrement (`clear_place_access` découpe comme avant) ; une demande en attente
+  enregistrée avec les anciennes opérations ou les anciens champs d'`upsert_place` est
+  refusée à sa confirmation (opération inconnue ou champ inconnu, aucune écriture) : il
+  suffit de la redemander, comme à l'étape 5.
+- Consigne de Lia : un point d'accès pour une période passe par `set_place_access` avec
+  `start` et `end`. Tests : `test_access_point_needs_a_known_place_and_a_stated_duration`,
+  `test_an_access_point_always_needs_its_place_and_goes_with_its_place` (remplace le test de
+  la durée seule), `test_permanent_and_dated_access_points_are_independent` (caractérisation
+  écrite sur l'ancien code, puis portée), tests du catalogue, des libellés et des bornes
+  adaptés aux nouvelles opérations.
 
 ## 13. Décisions techniques conservées
 

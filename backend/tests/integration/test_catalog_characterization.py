@@ -410,7 +410,7 @@ def test_a_place_used_by_a_temporary_access_is_not_deleted(session: Session, use
         ok(session, "upsert_place", place_id=place_id, name=place_id, latitude=lat, longitude=4.5)
     ok(
         session,
-        "set_temporary_access",
+        "set_place_access",
         place_id="house_b",
         access_place_id="station",
         access_minutes=15,
@@ -483,7 +483,7 @@ def _accesses(result: dict[str, Any]) -> list[tuple[str, str, int, str, str]]:
 
 
 def test_temporary_access_is_cut_for_its_own_place_only(session: Session) -> None:
-    """``set_temporary_access`` / ``clear_temporary_access`` cut only the periods of their own
+    """``set_place_access`` / ``clear_place_access`` with dates cut only the periods of their own
     place and drop its past ones; the entries of another place, even past, stay as they are."""
     seed(session)
     ok(session, "upsert_place", place_id="station", name="Gare", latitude=50.6, longitude=4.5)
@@ -491,7 +491,7 @@ def test_temporary_access_is_cut_for_its_own_place_only(session: Session) -> Non
     def access(place_id: str, start: str, end: str, minutes: int = 15) -> dict[str, Any]:
         return ok(
             session,
-            "set_temporary_access",
+            "set_place_access",
             place_id=place_id,
             access_place_id="station",
             access_minutes=minutes,
@@ -513,7 +513,7 @@ def test_temporary_access_is_cut_for_its_own_place_only(session: Session) -> Non
         frozenset({"place_id", "access_place_id", "access_minutes", "start", "end"})
     }
     cleared = ok(
-        session, "clear_temporary_access", place_id="home", start="2026-12-11", end="2026-12-20"
+        session, "clear_place_access", place_id="home", start="2026-12-11", end="2026-12-20"
     )
     assert _accesses(cleared) == [
         ("club", "station", 5, "2026-12-01T00:00:00+01:00", "2026-12-02T00:00:00+01:00"),
@@ -592,7 +592,7 @@ def test_a_place_only_used_by_past_dated_data_can_be_deleted(session: Session) -
     ok(session, "set_planned_location", place_id="ailleurs", start="2026-12-08", end="2026-12-09")
     ok(
         session,
-        "set_temporary_access",
+        "set_place_access",
         place_id="home",
         access_place_id="gare",
         access_minutes=10,

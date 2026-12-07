@@ -233,9 +233,9 @@ class PlannedLocationRow(Base):
 class PlaceAccessRow(Base):
     """Transport access point of a place: public transport is reached at another known place
     after a fixed duration the user gave (e.g. driven to a bus stop), never guessed. Without
-    dates it is the place's permanent access point (at most one, ``upsert_place``); with dates
-    (``set_temporary_access``) it is used instead during that period, the permanent one staying
-    unchanged, and a new period of a place is cut out of its existing ones. Neither place can
+    dates it is the place's permanent access point (at most one); with dates it is used instead
+    during that period, the permanent one staying unchanged, and a new period of a place is cut
+    out of its existing ones (both stated by ``set_place_access``). Neither place can
     be deleted while the row exists."""
 
     __tablename__ = "place_access"

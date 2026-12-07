@@ -51,11 +51,13 @@ def test_dated_periods_and_durations_have_no_upper_bound(session: Session) -> No
         session, "set_planned_location", place_id="club", start=period["end"], end=period["start"]
     )
     access = {"place_id": "home", "access_place_id": "club", "access_minutes": 10, **period}
-    ok(session, "set_temporary_access", **access)
+    ok(session, "set_place_access", **access)
     # An access duration is positive, with no upper bound (no more 240 min, in base either).
-    ok(session, "set_temporary_access", **{**access, "access_minutes": 300})
-    ok(session, "upsert_place", place_id="home", access_place_id="club", access_minutes=300)
-    assert INVALID in err(session, "upsert_place", place_id="home", access_minutes=0)
+    ok(session, "set_place_access", **{**access, "access_minutes": 300})
+    ok(session, "set_place_access", place_id="home", access_place_id="club", access_minutes=300)
+    assert INVALID in err(
+        session, "set_place_access", place_id="home", access_place_id="club", access_minutes=0
+    )
     away = {"from": "2026-12-14", "to": "2027-02-14"}
     ok(session, "set_condition", wanted=False, strict=True, ranges=[away])
 
