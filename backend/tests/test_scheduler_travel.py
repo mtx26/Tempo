@@ -79,7 +79,7 @@ class Network:
         return self._trip(self.places[before], self.places[after], start)
 
     def chain(self, activity: int, start: datetime) -> Chain | None:
-        return Chain(0, 0, straddle=False, covered=False, stay=None)
+        return Chain(0, 0, straddle=False, home_tonight=False, stay=None)  # direct links only
 
     def pause(self, activity: int, start: datetime, stay: bool) -> Passage | None:
         return None

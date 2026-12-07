@@ -182,7 +182,8 @@ def test_an_unknown_location_is_asked_once_and_placed_by_the_next_sync_after_its
         assert asked.due_at == at(9, 14) and asked.resolved_at is None
         version = replan(s, FakeRouting(), NOW, TZ, reason="t")
         assert version.state == "active"
-        assert [t["destination"] for t in published_trips(s)] == ["campus"]
+        # The evening return to the residence (decision of 06/12).
+        assert [t["destination"] for t in published_trips(s)] == ["campus", "home"]
         reasons = {
             i["title"]: i.get("no_journey")
             for i in op(s, "get_schedule", start=at(8, 0).isoformat(), end=at(11, 0).isoformat())[

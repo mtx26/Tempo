@@ -235,20 +235,21 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
         for t in published_trips(session)
         if t["start"].startswith("2026-12-11")
     ]
-    # The chain goes on from Wednesday's class at the campus (no base change since, no
-    # implicit return home); the residence changes after the last class of the change day.
-    assert friday == [("campus", "dad")]
+    # Back home the evening of Wednesday's class (decision of 06/12), to the campus on Friday;
+    # the residence changes after the last class of the change day.
+    assert friday == [("home", "campus"), ("campus", "dad")]
     assert any("18/12" in q for q in version.summary["questions"])
     # The answer is the time of every change (answer 11 of the user, 06/12).
     ok(session, "set_residence_switch_time", now=now, at="17:00")
     version = replan(session, FakeRouting(), now, TZ, reason="t")
     assert version.state == "active", version.summary["violations"]
     assert not any("18/12" in q for q in version.summary["questions"])
-    # Within a day the journeys follow each other; between days the active residence is the
-    # reference: no return is invented after the race, the next change leaves from it.
+    # Within a day the journeys follow each other; after the race the user goes back to the
+    # active residence (the evening return, decision of 06/12), the next change leaves from it.
     travel = published_trips(session)
     assert [(t["origin"], t["destination"]) for t in travel if "2026-12-12" in t["start"]] == [
-        ("dad", "club")
+        ("dad", "club"),
+        ("club", "dad"),
     ]
     (move,) = [t for t in travel if t["start"].startswith("2026-12-18")]
     assert (move["origin"], move["destination"]) == ("dad", "home")
@@ -262,20 +263,19 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
 
 
 def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> None:
-    """The chain survives a re-plan days after the last commitment: the next journey leaves
-    from the last place reached (a forecast, not the GPS), until a declared change of base."""
+    """A re-plan days after the last commitment: the next journey leaves from the residence,
+    where the evening return took the user (decision of 06/12; before, from the last place
+    reached), a forecast, not the GPS."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     friday = at(11, 8)  # two days after the last class (9 December at the campus)
     replan(session, FakeRouting(), friday, TZ, reason="t")
-    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == [
-        "campus"
-    ]
+    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == ["home"]
     where = ok(session, "get_location", now=friday)
     assert (where["source"], where["place_id"], where["position"]) == (
-        "previous_stop",
-        "campus",
-        "planned",
+        "residence_alternation",
+        "home",
+        "residence",
     )
     ok(
         session,
@@ -289,22 +289,22 @@ def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> Non
 
 
 @pytest.mark.parametrize(
-    ("outcome", "own", "origin"),
+    ("outcome", "own"),
     [
-        (None, False, "pool"),
-        ("done", False, "pool"),
-        ("partial", False, "pool"),
-        ("missed", False, "campus"),
-        ("cancel", False, "campus"),
-        ("done", True, "home"),
+        (None, False),
+        ("done", False),
+        ("partial", False),
+        ("missed", False),
+        ("cancel", False),
+        ("done", True),
     ],
 )
-def test_attended_activity_is_the_last_place_reached(
-    session: Session, outcome: str | None, own: bool, origin: str
+def test_a_replan_days_later_leaves_from_the_base_whatever_the_last_activity(
+    session: Session, outcome: str | None, own: bool
 ) -> None:
-    """An activity attended in person (as planned, or reported done even partly) is a place
-    reached once over; a missed or cancelled one never is; after one reached and left by the
-    user's own means (step T2), they are at their base. A re-plan days later leaves from it."""
+    """Formerly « the last place reached is the origin of a re-plan days later » (rule of
+    29/11): now the user is back at the base the evening of any activity, attended, reported,
+    missed, cancelled or left by their own means (decision of 06/12)."""
     seed(session)
     session.add(PlaceRow(id="pool", name="Piscine", latitude=50.67, longitude=4.62))
     session.flush()
@@ -328,9 +328,8 @@ def test_attended_activity_is_the_last_place_reached(
     replan(session, FakeRouting(), after, TZ, reason="t")  # the journey there leaves the plan
     friday = at(11, 8)
     replan(session, FakeRouting(), friday, TZ, reason="t")
-    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == [origin]
-    where = ok(session, "get_location", now=friday)
-    assert (where["place_id"], where["position"]) == (origin, "residence" if own else "planned")
+    assert [t["origin"] for t in published_trips(session) if t["destination"] == "club"] == ["home"]
+    assert ok(session, "get_location", now=friday)["place_id"] == "home"
 
 
 def test_cancelled_training_is_restored_with_its_content(session: Session) -> None:
@@ -587,7 +586,7 @@ def test_a_rejected_attempt_keeps_its_journeys_with_problems(
     from tests.test_engine import Timetable
 
     bare_week(session)
-    replan(session, Timetable([at(9, 8, 50)]), NOW, TZ, reason="first")
+    replan(session, Timetable([at(9, 8, 50), at(9, 12, 30)]), NOW, TZ, reason="first")
 
     def invalid(data: PlanningInput, routing: Any) -> PlanningOutcome:
         outcome = plan(data, routing)
@@ -598,7 +597,11 @@ def test_a_rejected_attempt_keeps_its_journeys_with_problems(
     rejected = replan(session, Timetable([]), NOW + timedelta(minutes=5), TZ, reason="rejected")
     assert rejected.state == "rejected"
     explained = ok(session, "explain_plan", now=NOW + timedelta(minutes=5))
-    (trip,) = explained["last_rejected_attempt"]["journeys_with_problems"]
+    (trip,) = [  # the evening return has no train either (a ``no_return``)
+        t
+        for t in explained["last_rejected_attempt"]["journeys_with_problems"]
+        if t["destination"] == "campus"
+    ]
     assert (trip["origin"], trip["destination"], trip["status"]) == ("home", "campus", "impossible")
     assert trip["legs"] == [] and trip["event_title"] == "Analyse"
     assert trip["origin_name"] == "Kot" and datetime.fromisoformat(trip["start"]) < at(9, 10)
@@ -898,7 +901,7 @@ def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases
     apply_ics_sync(session, "salles", imported, (NOW, at(14, 0)), now=NOW)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     assert [t["origin"] for t in published_trips(session) if t["destination"] == "nimy"] == [
-        "campus"
+        "home"  # back home the evening before (decision of 06/12)
     ]
     for twin in ({"name": "plaine de nimy"}, {"name": "Nimy", "add_aliases": ["NiDeVinci"]}):
         again = run_operation(

@@ -889,12 +889,13 @@ class _Builder:
         ]
         known = [c for c in mine if c is not None]
         later = [s for s, ok in zip(after.starts, allowed, strict=True) if ok]
-        night = self._day_of(later[-1]) > self._day_of(min(ends))  # days grow with minutes
+        # Days grow with minutes; an end at midnight is the evening before (``engine.evening``).
+        night = self._day_of(later[-1]) > self._day_of(min(ends) - 1)
         segments = {c.end for c in known} | {
             c.start for c, ok in zip(theirs, allowed, strict=True) if c is not None and ok
         }
         possible = {
-            "home": any(c.straddle or (night and c.covered) for c in known),
+            "home": any(c.straddle or (night and c.home_tonight) for c in known),
             "stay": any(c.stay is not None and self.clock.floor(c.stay) < later[-1] for c in known),
             "break": night and len(segments) > 1,
         }
@@ -946,8 +947,8 @@ class _Builder:
             return self._feature(i, before, name, values)
 
         straddle = table("straddle", lambda: [int(c.straddle) for c in ours])
-        covered = table("covered", lambda: [int(c.covered) for c in ours])
-        ended = table("ended", lambda: [self._day_of(s + duration) for s in before.starts])
+        tonight = table("home_tonight", lambda: [int(c.home_tonight) for c in ours])
+        ended = table("ended", lambda: [self._day_of(s + duration - 1) for s in before.starts])
         stay = table(
             "stay", lambda: [10**9 if c.stay is None else self.clock.floor(c.stay) for c in ours]
         )
@@ -961,7 +962,7 @@ class _Builder:
         self._when(changed, segment != arrived)
         self._when(~changed, segment == arrived)
         if kinds:  # D: no stop before the next activity
-            self._when(kinds[0], straddle == 0, covered + overnight <= 1)
+            self._when(kinds[0], straddle == 0, tonight + overnight <= 1)
             self._when(kinds[0], stay >= after.start, changed + overnight <= 1)
             if any(c.base for c in known):  # its place: the base at its start
                 start = table("starts_in", lambda: [c.start for c in ours])
@@ -980,14 +981,14 @@ class _Builder:
                 parts.insert(0, (before, pause.passages))
                 model.add(pause.point <= resume.point).only_enforce_if(kind)
             self.ways.append(_Way(aid, bid, kind, parts))
-            if name == "home":  # the base changes during it, or a planned location covers the night
-                self._when(kind, 2 * straddle + overnight + covered >= 2)
+            if name == "home":  # the base changes during it, or back to the base for the night
+                self._when(kind, 2 * straddle + overnight + tonight >= 2)
             elif name == "stay":
-                self._when(kind, straddle == 0, covered + overnight <= 1)
+                self._when(kind, straddle == 0, tonight + overnight <= 1)
                 self._when(kind, stay <= after.start - 1)
                 model.add(resume.point >= stay).only_enforce_if(kind)
             else:
-                self._when(kind, straddle == 0, covered == 0, overnight == 1, changed == 1)
+                self._when(kind, straddle == 0, tonight == 0, overnight == 1, changed == 1)
                 self._when(kind, stay >= after.start)
         model.add(sum(kinds) == lit)
 
@@ -1033,7 +1034,7 @@ class _Builder:
                 passages.append(None)
             elif name == "resume":
                 passages.append(net.resume(index, moment))
-            elif name == "home" and (c.straddle or c.covered):
+            elif name == "home" and (c.straddle or c.home_tonight):
                 passages.append(net.pause(index, moment, False))
             elif name == "stay" and c.stay is not None:
                 passages.append(net.pause(index, moment, True))

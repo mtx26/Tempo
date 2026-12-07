@@ -775,7 +775,8 @@ def test_journey_search_needs_no_saved_place(session: Session) -> None:
     assert found["ok"], found
     journey = found["result"]
     assert (journey["status"], journey["to"]) == ("ok", "Erquelinnes")
-    assert journey["from"] == "Campus"  # planned: after Wednesday's class on campus
+    # Planned: back home the evening after Wednesday's class (decision of 06/12).
+    assert journey["from"] == "Kot"
     assert datetime.fromisoformat(journey["best"]["arrival"]) <= at(10, 14, 30)
     for origin in ("50.85, 4.35", "Auditoire A", "place:campus"):
         alias = run_operation(
@@ -1451,8 +1452,10 @@ def test_assistant_reads_where_the_user_is_or_will_be(session: Session) -> None:
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     in_class = ok(session, "get_location", at="2026-12-08T10:30")
     assert (in_class["source"], in_class["place_id"]) == ("schedule", "campus")
-    assert ok(session, "get_location", at="2026-12-08T09:50")["source"] == "previous_stop"
-    assert ok(session, "get_location", at="2026-12-08T21:00")["place_id"] == "club"
+    # On the way to the campus (back home the evening before: decision of 06/12).
+    assert ok(session, "get_location", at="2026-12-08T09:50")["source"] == "travel"
+    # Back at the residence in the evening (decision of 06/12; before: the last place, the club).
+    assert ok(session, "get_location", at="2026-12-08T21:00")["place_id"] == "home"
     ok(
         session,
         "set_planned_location",

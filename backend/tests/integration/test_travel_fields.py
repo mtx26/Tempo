@@ -111,15 +111,17 @@ def status(session: Session, routing: FakeRouting | None = None, now: datetime =
 def test_by_default_the_journeys_go_directly_from_one_activity_to_the_next(
     session: Session, scheduling: str
 ) -> None:
-    """Characterisation (unchanged by T2): there and back, directly, the chain going on from
-    the pool the next day (no return is invented)."""
+    """Characterisation: there and back, directly within the day, and back to the base each
+    evening (decision of 06/12; before, the chain went on from the pool the next day)."""
     week(session)
     made = physio(session, scheduling)
     assert status(session) == "complete"
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
         ("07 13:20", "campus", "pool"),
-        ("08 09:20", "pool", "campus"),
+        ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
     ]
     assert reason(session, "Kiné") is None
     assert not {"travel_to", "travel_back", "depart_from"} & made.keys()  # the defaults
@@ -138,6 +140,7 @@ def test_back_by_own_means_the_next_journey_leaves_from_the_base(
         ("07 09:20", "home", "campus"),
         ("07 13:20", "campus", "pool"),
         ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
     ]
     where = ok(session, "get_location", now=at(7, 16))
     assert (where["source"], where["place_id"]) == ("residence_alternation", "home")
@@ -146,11 +149,16 @@ def test_back_by_own_means_the_next_journey_leaves_from_the_base(
 @BOTH
 def test_there_by_own_means_no_journey_reaches_it(session: Session, scheduling: str) -> None:
     """« J'y vais par mes propres moyens »: no journey there, the chain breaks before it (as
-    before an unknown start) and the plan stays valid; the chain goes on from the pool."""
+    before an unknown start) and the plan stays valid; back home from the pool that evening."""
     week(session)
     physio(session, scheduling, travel_to=False)
     assert status(session) == "complete"
-    assert legs(session) == [("07 09:20", "home", "campus"), ("08 09:20", "pool", "campus")]
+    assert legs(session) == [
+        ("07 09:20", "home", "campus"),
+        ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
+    ]
     assert reason(session, "Kiné") == "aller par ses propres moyens : pas de trajet"
 
 
@@ -159,7 +167,7 @@ def test_a_planned_location_left_by_own_means_has_no_return(
     session: Session, scheduling: str
 ) -> None:
     """At Léa's from 12:30 to 13:00, then to the pool by the user's own means: no return from
-    Léa's (the model and the publication agree), the chain going on from the pool."""
+    Léa's (the model and the publication agree), back home from the pool that evening."""
     week(session)
     ok(
         session,
@@ -173,7 +181,9 @@ def test_a_planned_location_left_by_own_means_has_no_return(
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
         ("07 12:00", "campus", "friend"),
-        ("08 09:20", "pool", "campus"),
+        ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
     ]
 
 
@@ -187,7 +197,11 @@ def test_neither_there_nor_back_is_on_site_then_at_the_base(
     week(session)
     physio(session, scheduling, travel_to=False, travel_back=False)
     assert status(session) == "complete"
-    assert legs(session) == [("07 09:20", "home", "campus"), ("08 09:20", "home", "campus")]
+    assert legs(session) == [
+        ("07 09:20", "home", "campus"),
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
+    ]
     assert reason(session, "Kiné") == "aller par ses propres moyens : pas de trajet"
 
 
@@ -203,7 +217,9 @@ def test_the_journey_there_leaves_from_its_departure_place(
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
         ("07 13:20", "friend", "pool"),
-        ("08 09:20", "pool", "campus"),
+        ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
     ]
     # Only once the class is over: a journey of 2:30 would have to leave during it.
     slow = FakeRouting({frozenset({"friend", "club"}): 150})
@@ -273,14 +289,16 @@ def test_a_class_back_by_own_means(session: Session) -> None:
     assert legs(session) == [
         ("07 09:20", "home", "campus"),
         ("07 13:20", "home", "pool"),
-        ("08 09:20", "pool", "campus"),
+        ("07 15:00", "pool", "home"),  # the evening return (decision of 06/12)
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
     ]
 
 
 def test_a_trip_condition_applies_to_the_journey_that_remains(session: Session) -> None:
     """Back from the appointment by the user's own means, Tuesday's class is reached from home:
     a strict condition avoiding the bus from home on its journeys removes that journey (an
-    impossible connection), where the default chain left from the pool."""
+    impossible connection)."""
     week(session)
     physio(session, travel_back=False)
     tuesday = class_rows(session)[1]
@@ -294,7 +312,11 @@ def test_a_trip_condition_applies_to_the_journey_that_remains(session: Session) 
         criteria={"mode": "BUS", "from_place": "home"},
     )
     assert status(session) == "partial"
-    assert legs(session) == [("07 09:20", "home", "campus"), ("07 13:20", "campus", "pool")]
+    assert legs(session) == [
+        ("07 09:20", "home", "campus"),
+        ("07 13:20", "campus", "pool"),
+        ("08 12:00", "campus", "home"),  # the evening return (decision of 06/12)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -347,5 +369,7 @@ def test_two_flexible_activities_follow_each_other_by_their_journeys(
         ("07 09:20", "home", "campus"),
         ("07 13:20", "campus", "pool"),
         *between,
-        ("08 09:20", "friend", "campus"),
+        ("07 17:00", "friend", "home"),  # the evening return (decision of 06/12)
+        ("08 09:20", "home", "campus"),
+        ("08 12:00", "campus", "home"),
     ]

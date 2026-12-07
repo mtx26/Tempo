@@ -273,9 +273,9 @@ def test_a_request_motis_refuses_is_an_impossible_journey_not_an_outage() -> Non
     """Review of R4: HTTP 4xx (or a malformed answer) refuses that request only: the journey is
     impossible with its cause, the plan is published (partial), never invalid."""
     outcome = plan(data(commitments=[lecture(8, 10, 12)]), motis(400))
-    (trip,) = outcome.travel
+    (trip,) = [b for b in outcome.travel if not b.anchor.startswith("home:")]
     assert trip.status is TravelStatus.IMPOSSIBLE
-    (issue,) = outcome.issues
+    (issue,) = [i for i in outcome.issues if i.code != "no_return"]
     assert issue.code == "impossible_connection"
     assert issue.text.endswith("(MOTIS returned HTTP 400: outside of loaded timetable window)")
     assert outcome.status is OutcomeStatus.PARTIAL and outcome.violations == []
@@ -339,7 +339,7 @@ def test_a_long_journey_keeps_the_departure_the_model_reserved() -> None:
         data(commitments=[lecture(8, 10, 12)], class_tolerance=timedelta(minutes=10)),
         FakeRouting({frozenset({"home", "campus"}): 175}),
     )
-    (trip,) = outcome.travel
+    (trip,) = [b for b in outcome.travel if not b.anchor.startswith("home:")]
     assert trip.journey is not None
     assert (trip.journey.departure, trip.journey.arrival, trip.end) == (
         at(8, 6, 55),
@@ -460,7 +460,7 @@ def test_class_tolerance_is_never_bought_for_a_preference(reading: bool) -> None
             activities=[outing, *([extra] if reading else [])],
             class_tolerance=timedelta(minutes=10),
         ),
-        Timetable([at(9, 17), at(9, 20, 33), at(9, 20, 45)]),
+        Timetable([at(9, 17), at(9, 20, 33), at(9, 20, 45), at(9, 22, 30)]),  # 22:30: way home
     )
     (there,) = [b for b in outcome.travel if b.destination == CLUB]
     assert there.journey is not None and there.journey.departure == at(9, 20, 45)

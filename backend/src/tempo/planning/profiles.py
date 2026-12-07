@@ -3,8 +3,9 @@ reads instead of asking MOTIS for each trip.
 
 - One whole-day search of the static timetable (``itinerary.search``, access points through
   ``AccessRouting``) per date of the planning horizon and ordered pair of places used that day
-  (``useful_places``), or leaving a place used the day before (no return is invented: the first
-  journey of a day leaves from where the previous one ended), stored as answered. Reading
+  (``useful_places``), or leaving a place used the day before (a rule of 29/11: the first
+  journey of a day left from where the previous one ended; since the evening return of 06/12,
+  only an impossible return leaves the user there), stored as answered. Reading
   applies the routing's own acceptance and ranking (``itinerary.TravelProfile``): transport
   preferences are evaluated on reading, so changing one needs no request.
 - A row is valid for the timetable MOTIS serves (``feed_version``) and for its

@@ -24,6 +24,7 @@ from tempo.db.store import (
     place_directory,
 )
 from tempo.domain.ops import logged, remaining
+from tempo.planning.engine import evening
 from tempo.timeutil import utc
 
 
@@ -108,7 +109,8 @@ def travel_out(act: ActivityRow) -> dict[str, Any]:
 def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
     """Most recent place reached by ``at``: a completed plan leg, or a class or activity attended
     in person (never all day, absent or missed; after one the user goes back from by their own
-    means, their base: None). Observed forecasts are display only."""
+    means, or one over a day before ``at``, their base: None, the evening return of
+    ``engine.home_tonight``). Observed forecasts are display only."""
     candidates: list[tuple[datetime, str | None]] = []
     for item in items:
         end = datetime.fromisoformat(item["end"])
@@ -122,7 +124,7 @@ def last_planned_place(items: list[dict[str, Any]], at: datetime) -> str | None:
             if item["status"] == "routed":
                 candidates.append((utc(end), item["destination"]))
         elif item.get("place_id") and not item.get("all_day"):
-            back = item.get("travel_back", True)
+            back = item.get("travel_back", True) and evening(end, at.tzinfo or UTC) >= at.date()
             candidates.append((utc(end), item["place_id"] if back else None))
     if not candidates:
         return None

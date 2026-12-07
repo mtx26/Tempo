@@ -161,7 +161,8 @@ def test_trip_conditions_choose_the_published_journey(
     else:
         assert trip["status"] == "routed"
         assert local(trip["departure"]).strftime("%H:%M") == expected
-        assert summary["plan_status"] == "complete"
+        # The menu has no evening journey back (a ``no_return``, decision of 06/12): only that.
+        assert [i for i in summary["issues"] if not i.startswith("Aucun trajet de retour")] == []
 
 
 # --- planned locations through the catalogue: anchors and journeys of the published plan ----
@@ -345,7 +346,11 @@ def _cancellation_setup(sessions: sessionmaker[Session]) -> Menu:
         )
         s.commit()
     return Menu(
-        [ride(at(8, h, m), 30, f"T{h}{m:02d}") for h, m in ((9, 0), (13, 30), (17, 0), (18, 30))]
+        [
+            ride(at(8, h, m), 30, f"T{h}{m:02d}")
+            # 21:30: the way home after the training (the evening return, decision of 06/12)
+            for h, m in ((9, 0), (13, 30), (17, 0), (18, 30), (21, 30))
+        ]
     )
 
 

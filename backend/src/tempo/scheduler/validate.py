@@ -179,8 +179,7 @@ class Leg:
     from_base: bool = False
     """A change of base, or the journey from an activity's departure place: it leaves from the
     declared base (residence, planned location) or that place, not necessarily where the
-    previous journey ended (no return is invented between days, nor to the departure
-    place)."""
+    previous journey ended (nor through the departure place)."""
 
 
 def validate_journeys(

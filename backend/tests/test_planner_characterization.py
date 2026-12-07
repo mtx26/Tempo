@@ -92,8 +92,13 @@ def test_every_commitment_elsewhere_is_reached_directly_by_a_journey_ready_befor
     commitments = [lecture(8, 8, 10), race, visit]
     outcome = plan(data(commitments=commitments), FakeRouting())
     check(outcome)
-    assert trips(outcome, 8) == [("home", "campus"), ("campus", "club"), ("club", "friend")]
-    ordered = sorted(outcome.travel, key=lambda b: utc(b.start))
+    assert trips(outcome, 8) == [
+        ("home", "campus"),
+        ("campus", "club"),
+        ("club", "friend"),
+        ("friend", "home"),  # the evening return
+    ]
+    ordered = sorted(outcome.travel, key=lambda b: utc(b.start))[:-1]
     previous_end = at(8, 0)
     for block, target in zip(ordered, commitments, strict=True):
         assert block.status is TravelStatus.ROUTED and block.journey is not None
@@ -107,7 +112,7 @@ def test_every_commitment_elsewhere_is_reached_directly_by_a_journey_ready_befor
 def test_two_commitments_at_the_same_place_have_no_journey_between_them() -> None:
     outcome = plan(data(commitments=[lecture(8, 8, 10), lecture(8, 11, 12)]), FakeRouting())
     check(outcome)
-    assert trips(outcome, 8) == [("home", "campus")]
+    assert trips(outcome, 8) == [("home", "campus"), ("campus", "home")]
     assert outcome.no_journey == {
         "class-8-11": "déjà sur place : Campus, lieu de la présence précédente"
     }
@@ -159,7 +164,9 @@ def test_the_real_position_is_the_origin_only_when_away_and_close_to_the_class(
         ),
         FakeRouting(),
     )
-    (block,) = outcome.travel
+    (block,) = [
+        b for b in outcome.travel if not b.anchor.startswith("home:")
+    ]  # the evening return aside
     assert block.origin.id == origin and block.destination == CAMPUS
     assert block.start >= now and block.end == at(8, class_hour)
 
@@ -169,7 +176,7 @@ def test_the_real_position_wins_over_the_planned_stop() -> None:
     base = data(now=now, commitments=[lecture(8, 10, 12)], initial_place=FRIEND)
     assert journey_of(plan(base, FakeRouting()), "friend", "campus")
     nearby = replace(base, position=_gps(15.0, 50.70, 4.60, now))
-    (block,) = plan(nearby, FakeRouting()).travel
+    block = min(plan(nearby, FakeRouting()).travel, key=lambda b: utc(b.start))
     assert block.origin.id == "gps" and block.origin.name == "Position actuelle"
 
 
@@ -195,7 +202,9 @@ def test_an_access_point_adds_its_leg_only_while_it_applies(
     that much, and a temporary access applies at the actual departure only."""
     outcome = plan(data(commitments=[lecture(8, 10, 12)]), AccessRouting(FakeRouting(), [access]))
     check(outcome)
-    (block,) = outcome.travel
+    (block,) = [
+        b for b in outcome.travel if not b.anchor.startswith("home:")
+    ]  # the evening return aside
     assert block.journey is not None
     assert [leg.mode for leg in block.journey.legs] == legs
     assert local(block.start) == departure and block.end == at(8, 10)
@@ -209,7 +218,7 @@ def test_a_class_is_left_at_its_end_towards_a_flexible_activity() -> None:
     and a 13:30 one: the model plans on time, nothing prefers the earlier training, so it
     follows the 13:30 train and the class is left at its end (the 6:1 rule then keeps the
     13:30: no wait to avoid). Accepted by the user (01/12, no "as early as possible" rule)."""
-    trains = Timetable([at(8, 9), at(8, 11, 52), at(8, 13, 30)])
+    trains = Timetable([at(8, 9), at(8, 11, 52), at(8, 13, 30), at(8, 18)])  # 18:00: way home
     request = ActivityRequest(
         "t",
         "Footing",
@@ -312,7 +321,7 @@ def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> 
     outcome = _residence_training((at(11, 15, 30), at(11, 16, 30)))
     assert placed(outcome) == [] and outcome.unplaced_activities == ["t"]
     assert [(i.code, i.subject) for i in outcome.issues] == [("unplaced", "Gainage")]
-    assert trips(outcome, 11) == [("home", "campus"), ("home", "dad")]
+    assert trips(outcome, 11) == [("home", "campus"), ("campus", "home"), ("home", "dad")]
     assert outcome.status is OutcomeStatus.PARTIAL
 
 
@@ -332,7 +341,7 @@ def test_a_locked_block_on_a_mandatory_journey_is_accepted_without_any_signal() 
     assert outcome.status is OutcomeStatus.COMPLETE
     assert outcome.conflicts == [] and outcome.issues == [] and outcome.violations == []
     assert outcome.questions == []
-    (trip,) = outcome.travel
+    (trip,) = [b for b in outcome.travel if not b.anchor.startswith("home:")]
     assert trip.journey is not None and local(trip.journey.departure) == "09:00"
     assert trip.status is TravelStatus.ROUTED
     assert outcome.result is not None and block in blocks(outcome)
@@ -362,10 +371,10 @@ def test_impossible_connection_issue_is_identified_by_the_places_and_the_arrival
     label = "Maman -> Campus (2026-12-09T08:50:00+00:00)"
     for routing in (Timetable([]), Timetable([at(9, 10, 30)])):
         outcome = plan(data(commitments=[lecture(9, 10, 12)]), routing)
-        (issue,) = outcome.issues
+        (issue,) = [i for i in outcome.issues if i.code != "no_return"]  # nor the way back
         assert (issue.code, issue.subject) == ("impossible_connection", label)
         assert issue.text == "Correspondance impossible : Maman → Campus, le 09/12 à 09:50"
-        (block,) = outcome.travel
+        (block,) = [b for b in outcome.travel if not b.anchor.startswith("home:")]
         assert block.status is TravelStatus.IMPOSSIBLE and block.journey is None
         assert outcome.status is OutcomeStatus.PARTIAL
 
@@ -458,7 +467,7 @@ def _brittle_problem() -> PlanningInput:
     return data(commitments=[lecture(8, 10, 12)], activities=[request], class_tolerance=TOLERANCE)
 
 
-BRITTLE_TRAINS = Timetable([at(8, 7, 5), at(8, 9, 15)])
+BRITTLE_TRAINS = Timetable([at(8, 7, 5), at(8, 9, 15), at(8, 12, 30)])  # 12:30: way home
 
 
 def test_a_calculation_takes_one_resolution(

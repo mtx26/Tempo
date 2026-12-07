@@ -243,14 +243,15 @@ class Passage:
 class Chain:
     """Where an activity at one start sits among the declared bases, what decides how the
     chain goes on after it (``engine.leaving``): the segments (between two changes of base) of
-    its start and of its end, whether its base changes during it (``straddle``), whether a
-    planned location covers its end, and the first planned location beginning after it on the
-    day of its end."""
+    its start and of its end, whether its base changes during it (``straddle``), whether the
+    user goes back to the base after it when it is the evening's last activity
+    (``engine.home_tonight``), and the first planned location beginning after it on the
+    evening of its end (``engine.evening``)."""
 
     start: int
     end: int
     straddle: bool
-    covered: bool
+    home_tonight: bool
     stay: datetime | None
     base: bool = False
     """Its place is the base in force at its start (a training at the residence)."""

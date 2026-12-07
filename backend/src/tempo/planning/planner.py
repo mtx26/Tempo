@@ -63,7 +63,9 @@ from tempo.planning.engine import (
     _since,
     _start,
     activity_event,
+    evening,
     find_conflicts,
+    home_tonight,
     joined,
     leaving,
     route_outings,
@@ -1026,12 +1028,12 @@ class _Network:
 
         if not request.travel_back:  # nothing after it but its base (``engine.leaving``)
             return Chain(segment(start), segment(end), False, False, None, request.at_home)
-        day_end = end_of_day(end.astimezone(tz).date(), tz)
+        day_end = end_of_day(evening(end, tz), tz)
         return Chain(
             segment(start),
             segment(end),
             after != base,
-            any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays),
+            home_tonight(data, end),
             min(
                 (s.start for s in data.stays if utc(end) <= utc(s.start) < utc(day_end)),
                 key=utc,

@@ -25,7 +25,7 @@ import functools
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -517,6 +517,26 @@ def _late(data: PlanningInput, block: TravelBlock, by: datetime | None) -> datet
     return None
 
 
+def evening(end: datetime, tz: tzinfo) -> date:
+    """The day whose evening an event ending at ``end`` belongs to: that of its last minute (an
+    end at midnight is the evening before)."""
+    return (end - MINUTE).astimezone(tz).date()
+
+
+def home_tonight(data: PlanningInput, end: datetime) -> bool:
+    """Whether the user goes back to their base after an event ending at ``end`` when nothing
+    follows it that evening (decision of the user of 06/12, replacing « no return is invented
+    between two days » of 29/11: back to the base every evening; sleeping elsewhere is a
+    planned location). Yes unless a planned location beginning later that evening is joined
+    instead (``leaving``, ``stay-in:``); one covering ``end`` is that base. Shared by the chain
+    (``leaving``) and the model (``Chain.home_tonight``)."""
+    tz = data.timezone
+    day_end = end_of_day(evening(end, tz), tz)
+    return any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays) or not any(
+        utc(end) < utc(s.start) < utc(day_end) for s in data.stays
+    )
+
+
 def leaving(
     data: PlanningInput,
     last: LocatedEvent,
@@ -532,19 +552,18 @@ def leaving(
     (``by`` None), or the user goes back from ``last`` by their own means (``by``: its end,
     whatever else). None: the chain goes on directly to the next event. A way back to the base
     at its end that arrives once that base has changed goes to the base in force then
-    (``_late``)."""
+    (``_late``). After the evening's last event, back to the base (``home_tonight``)."""
     tz = data.timezone
     end = last.end
     if not last.travel_back:
         return None, end, ""
     after = _base(data, end)
-    day_end = end_of_day(end.astimezone(tz).date(), tz)
+    day_end = end_of_day(evening(end, tz), tz)
     night = following is None or utc(following) >= utc(day_end)
-    covered = any(utc(s.start) <= utc(end) < utc(s.end) for s in data.stays)
     if after is not None and after != _base(data, last.start):
         return after, None, _change_anchor(data, _last_change(data, end))
-    if after is not None and night and covered:
-        day = end.astimezone(tz).date().isoformat()
+    if after is not None and night and home_tonight(data, end):
+        day = evening(end, tz).isoformat()
         return after, None, f"home:{day}" if ending is None else f"back:{ending.ref}"
     limit = min(following or day_end, day_end, key=utc)  # a planned location of that day
     stay = min(
@@ -621,11 +640,11 @@ def route_outings(
     """Route the chronological chain of located events.
 
     Within a day the journeys follow each other: directly from one event to the next, through
-    a planned location that begins in between. Between two days the last place stays the
-    origin until the declared base changes (``_last_change``): the next journey then leaves
-    from the declared base once the user is there (``_since``), and no return is invented. A
-    change of base during an event (residence change after the last class) is joined right
-    after it, a planned location for the night after the day's last event. Changes of base
+    a planned location that begins in between. After the evening's last event the user goes
+    back to the base (``home_tonight``, ``home:``), or joins the planned location for the night
+    beginning later that evening; the next journey then leaves from there once the user is
+    there (``_since``). A change of base during an event (residence change after the last
+    class) is joined right after it. Changes of base
     outside the chain have their own journeys (``_base_changes``). Each part of the chain
     leaves once the one before is over, its way back arrived (``_start``).
 
@@ -733,8 +752,8 @@ def route_outings(
             # whatever the way to the second (the user is at the first).
             overlap = utc(event.start) < utc(last.end)
             following = None if ending else event.start
-            evening = utc(event.start) >= utc(end_of_day(last.end.astimezone(tz).date(), tz))
-            back_to = None if evening else ending  # the evening return stays ``home:``
+            night = utc(event.start) >= utc(end_of_day(evening(last.end, tz), tz))
+            back_to = None if night else ending  # the evening return stays ``home:``
             stop = None if overlap else leaving(data, last, following, back_to)
             if overlap or (stop is None and ending is None and not own):
                 chain.append(event)
@@ -846,17 +865,16 @@ type _Parts = list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock
 def _base_changes(
     data: PlanningInput, parts: _Parts, out: Outings, legs: Legs, *, defer: bool
 ) -> None:
-    """Journeys of a change of base outside the chain, from the declared base (no return is
-    invented), one per change (``_changes``, ``_move``) up to the horizon or the end of the
-    chain, the user free once the part of the chain before it is over. A change the chain is
-    under way at (``_covered``) is already one of its stops, joined after the part's last
-    event; a part leaving the new base after it leaves once its journey has arrived
-    (``_since``). A change whose next part has to leave before the user is at the new base
-    (``_joined_after``) is joined after the first event of that part: with ``defer`` (the
-    fixed chain) it is made later (``_made_later``), at the publication it has no journey, the
-    chain going on as on the fixed chain (an activity reached by the user's own means may cut
-    it there). The end of a planned location the user is at then (``_at_end``), its return
-    routed, is where the chain starts again."""
+    """Journeys of a change of base outside the chain, from the declared base, one per change
+    (``_changes``, ``_move``) up to the horizon or the end of the chain, the user free once the
+    part of the chain before it is over. A change the chain is under way at (``_covered``) is
+    already one of its stops, joined after the part's last event; a part leaving the new base
+    after it leaves once its journey has arrived (``_since``). A change whose next part has to
+    leave before the user is at the new base (``_joined_after``) is joined after the first event
+    of that part: with ``defer`` (the fixed chain) it is made later (``_made_later``), at the
+    publication it has no journey, the chain going on as on the fixed chain (an activity reached
+    by the user's own means may cut it there). The end of a planned location the user is at then
+    (``_at_end``), its return routed, is where the chain starts again."""
     changes = _changes(data)
     if defer:
         _made_later(data, parts, changes, out, legs)

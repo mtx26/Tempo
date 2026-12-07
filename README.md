@@ -214,13 +214,13 @@ fixes it at that time: it is locked, and its conditions have no effect until it 
 conflict with a locked item is notified and nothing moves. The coach's proposals (a new version
 of a session you protected) appear in the "Pending approvals" sensor.
 
-Tempo links the last known place to the next commitment, including the next day, as long as
-your residence or planned place does not change. After a change, the next trip starts from the
-new base, with no invented return trip. To plan a return or a stay, state the place and the
-period. For an activity, classes included, say « je rentre par mes propres moyens » (*I'll get
-home on my own*: no return trip is booked, and you are home afterwards), « j'y vais par mes
-propres moyens » (*I'll get there on my own*) or « je pars de chez Léa » (*I'm leaving from
-Léa's*: the trip starts there). You can say « Privilégie toujours le bus E110 de 7 h 14 »
+Within a day, Tempo links each commitment directly to the next one. After the last one of the
+evening, you go back to your base (residence, or the planned place covering that evening); the
+next day starts from there. To sleep elsewhere, or to stay somewhere for a while, state the
+place and the period (a planned place). For an activity, classes included, say « je rentre par
+mes propres moyens » (*I'll get home on my own*: no return trip is booked, and you are home
+afterwards), « j'y vais par mes propres moyens » (*I'll get there on my own*) or « je pars de
+chez Léa » (*I'm leaving from Léa's*: the trip starts there). You can say « Privilégie toujours le bus E110 de 7 h 14 »
 (*always prefer the 7:14 E110 bus*), « Jamais le bus 12 pour aller à l'entraînement » (*never
 bus 12 to go to training*) or « Cette semaine, plutôt le train » (*this week, preferably the
 train*), ask for your preferences or delete one. A soft preference stays recorded if another

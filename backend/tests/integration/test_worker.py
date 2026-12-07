@@ -765,7 +765,8 @@ def test_departure_reminder_follows_the_plan_without_gps(
         ]
         assert len(reminders) == 1
         assert "début 10:00, départ prévu 09:20" in reminders[0].message
-        assert not any(t["returning"] for t in published_trips(s))
+        # The only ways back are the evening returns from the classes (decision of 06/12).
+        assert all(t["origin"] == "campus" for t in published_trips(s) if t["returning"])
 
 
 def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) -> None:

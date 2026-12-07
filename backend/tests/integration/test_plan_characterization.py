@@ -668,7 +668,9 @@ def test_no_itinerary_in_time_is_published_impossible_and_the_plan_partial(
         session, Timetable([at(9, h, m) for h, m in departures]), NOW, TZ, reason="late"
     )
     assert version.state == "active"
-    (trip,) = [i for i in schedule(session) if i["type"] == "travel"]
+    (trip,) = [  # the evening return aside (decision of 06/12)
+        i for i in schedule(session) if i["type"] == "travel" and i["destination"] == "campus"
+    ]
     assert (trip["origin"], trip["destination"], trip["status"]) == ("home", "campus", "impossible")
     assert trip["legs"] == [] and trip["departure"] is None and trip["arrival"] is None
     # The gap before the class is blocked up to its official start (the model plans on time,
