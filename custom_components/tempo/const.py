@@ -1,0 +1,58 @@
+"""Constants for the Tempo integration."""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Final
+
+DOMAIN: Final = "tempo"
+LOGGER = logging.getLogger(__package__)
+
+CONF_TRACKER_ENTITY_ID: Final = "tracker_entity_id"
+CONF_NOTIFY_SERVICE: Final = "notify_service"
+CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
+CONF_LLM_MODEL: Final = "llm_model"
+"""Not stored in the entry: the backend holds the choice (GET/PUT /v1/llm)."""
+CONF_ICS_URL: Final = "ics_url"
+"""Write-only: sent to the backend (PUT /v1/ics), never stored in the entry, shown or logged."""
+CONF_ICS_URL_CLEAR: Final = "ics_url_clear"
+
+DEFAULT_SCAN_INTERVAL: Final = 60
+MIN_SCAN_INTERVAL: Final = 30
+DEFAULT_TIMEOUT_SECONDS: Final = 15
+LLM_PROBE_SECONDS: Final = 40
+"""The backend tests the chosen model with one short request before saving it."""
+CONVERSATION_TIMEOUT_SECONDS: Final = 150
+"""The backend assistant stops starting model calls after 60 s; one re-plan and the
+final answer still fit: the user hears the real outcome, never a client timeout."""
+
+WORK_KINDS: Final = ("study", "task")
+"""Activities whose remaining work the to-do list shows (study and tasks)."""
+
+# Coordinator schedule window around "now".
+SCHEDULE_PAST: Final = timedelta(days=1)
+SCHEDULE_FUTURE: Final = timedelta(days=14)
+
+# Position push throttling.
+LOCATION_MIN_INTERVAL: Final = timedelta(seconds=60)
+LOCATION_MIN_DISTANCE_M: Final = 100.0
+
+DEPARTURE_STATUSES: Final = [
+    "on_time",
+    "leave_now",
+    "leave_earlier",
+    "at_risk",
+    "late",
+    "impossible",
+    "unknown_position",
+    "unknown_routing",
+    "none",
+]
+PLAN_STATUSES: Final = [
+    "complete",
+    "partial",
+    "no_solution",
+    "invalid",
+    "none",
+]

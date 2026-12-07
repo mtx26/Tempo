@@ -1,0 +1,46 @@
+{
+  "entity": {
+    "sensor": {
+      "next_event": {
+        "default": "mdi:calendar-clock"
+      },
+      "next_departure": {
+        "default": "mdi:train-bus"
+      },
+      "departure_status": {
+        "default": "mdi:run-fast"
+      },
+      "remaining_study": {
+        "default": "mdi:book-clock"
+      },
+      "today_study": {
+        "default": "mdi:book-open-variant"
+      },
+      "plan_status": {
+        "default": "mdi:calendar-check"
+      },
+      "pending_proposals": {
+        "default": "mdi:account-check"
+      },
+      "issues": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "trainings_to_confirm": {
+        "default": "mdi:run-fast"
+      },
+      "settings": {
+        "default": "mdi:cog"
+      }
+    },
+    "todo": {
+      "tasks": {
+        "default": "mdi:clipboard-list"
+      }
+    },
+    "conversation": {
+      "assistant": {
+        "default": "mdi:message-text"
+      }
+    }
+  }
+}

@@ -1,0 +1,227 @@
+# Tempo for Home Assistant
+
+Home Assistant custom integration for **[Tempo](https://github.com/mtx26/Tempo)**, a self-hosted
+personal planner that you manage only through conversation, by text or voice.
+
+The Tempo backend combines a university timetable, study workload, tasks, sports training and
+competitions, personal events, places and public transport into a single plan. This integration
+is the Home Assistant interface to that backend:
+
+- it connects Assist to the Tempo assistant, which is the only way to change the plan;
+- it displays the plan as read-only Home Assistant entities: calendar, to-do list and sensors;
+- it relays the backend's notifications, including departure alerts;
+- it sends the phone's real position to the backend, which uses it to compute departures.
+
+The integration contains no planning logic. Every answer, plan and alert comes from the backend.
+The backend, its architecture, its configuration and its deployment are documented in the
+[Tempo repository](https://github.com/mtx26/Tempo).
+
+## Contents
+
+- [Status](#status)
+- [How it works](#how-it-works)
+- [Features](#features)
+- [Requirements and compatibility](#requirements-and-compatibility)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Using the assistant](#using-the-assistant)
+- [Privacy and security](#privacy-and-security)
+- [Development](#development)
+- [License](#license)
+
+## Status
+
+| Area | Status |
+|---|---|
+| Integration (version 0.10.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
+| Contract with the backend | **Tested** from the backend repository: a contract test runs this integration's real API client against the real backend. |
+| Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
+| Installation through HACS | **Not verified yet** in a real HACS instance. |
+| Production | **Not deployed.** The Tempo backend is not running on a server yet. |
+
+## How it works
+
+```mermaid
+flowchart LR
+    user["User<br/>(Assist, text or voice)"] --> agent["Tempo conversation agent"]
+    agent -- "POST /v1/conversation" --> backend["Tempo backend<br/>(internal network)"]
+    coordinator["Polling coordinator"] -- "read operations" --> backend
+    coordinator --> entities["Calendar, to-do list,<br/>sensors"]
+    coordinator --> notifications["Persistent notifications<br/>+ optional notify service"]
+    tracker["Phone device_tracker"] -- "POST /v1/location" --> backend
+```
+
+- **Conversation.** The Tempo agent sends the user's text to `POST /v1/conversation` with the
+  Assist conversation ID, so follow-up requests such as "move it" keep their context. The answer
+  spoken or displayed is the backend's answer; the integration never makes one up.
+- **Polling.** A coordinator polls the backend at the configured interval (60 s by default) and
+  reads the plan, the remaining work, the proposals and the notifications through the backend's
+  read operations (`/v1/operations/<name>`, `/v1/status`).
+- **Position.** The integration watches the configured `device_tracker` and sends its
+  coordinates to `POST /v1/location`. A new position is sent when at least 60 s have passed since
+  the previous one or when the phone has moved more than 100 m.
+- **Authentication.** Every call except `/health` carries the backend's service token as a
+  bearer token. A rejected token starts Home Assistant's reauthentication flow.
+
+## Features
+
+| Element | Role |
+|---|---|
+| **Tempo** conversation agent (entity "Assistant") | The **only management interface**: create, move, cancel or lock items, report work as done, accept or refuse a proposal, set places, availability and reminders, ask what changed. Declared for French and English in Assist. |
+| Calendar `calendar.tempo` | Read-only: classes, events, training sessions, competitions, study sessions and journeys. |
+| To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (open study and task activities, read through `list_activities`). |
+| Sensors | Next event, Next departure, Departure status, Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and a diagnostic Settings sensor. |
+| Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
+| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant. |
+| Diagnostics | Downloadable diagnostics with the token and coordinates redacted. |
+
+The **Departure status** sensor takes one of these states: `on_time`, `leave_now`,
+`leave_earlier`, `at_risk`, `late`, `impossible`, `unknown_position`, `unknown_routing` or
+`none`. The **Plan status** sensor takes one of `complete`, `partial`, `pending_approval`,
+`no_solution`, `invalid` or `none`.
+
+The integration provides **no business service, button, form or dashboard** that changes the
+plan: every change goes through the conversation. Notifications are informative and carry no
+action button. The integration screens only hold technical configuration: URL, token, tracker,
+polling interval, notify service, AI model, public calendar address and university timetable
+iCal URL.
+
+Some displayed texts come from the backend or are in French: calendar labels (for example
+"Cours", "Étude", "Trajet") and the proposal reminder sent to the notify service.
+
+## Requirements and compatibility
+
+- **Home Assistant 2026.2.0 or later** (minimum declared in [`hacs.json`](hacs.json)).
+- **A running Tempo backend** reachable from Home Assistant over the internal network, and its
+  service token (`tempo_api_token`). See the
+  [backend README](https://github.com/mtx26/Tempo#local-development) for local development and
+  the [Swarm deployment guide](https://github.com/mtx26/Tempo#swarm-deployment-portainer) for a
+  server.
+- **A phone `device_tracker`** that provides `latitude`, `longitude` and `gps_accuracy`
+  attributes. Without them, no position is sent.
+- **Optionally, a notify service** (`notify.xxx`), for example the phone's `mobile_app` service.
+
+| Home Assistant | Python | Result |
+|---|---|---|
+| 2026.2.3 | 3.13 | Full test suite passes, with mypy strict and Ruff. |
+| 2026.11.2 (local container) | — | Real acceptance run against the backend development stack (`backend/scripts/ha_e2e.py` in the backend repository). |
+
+**Upgrade order.** Integration 0.10.0 is released together with Tempo backend **0.10.0**.
+Update the backend first, then the integration right after. The university timetable iCal URL
+moves from the backend's Docker secret to this integration's options (`/v1/ics`): enter it
+again in the options once both are updated, the field appears only when the backend serves
+`/v1/ics`.
+
+A conversation request waits up to 150 s for the backend's answer: the backend assistant's 60 s
+budget plus one replanning.
+
+## Installation
+
+### HACS (custom repository)
+
+1. In HACS, open the menu (⋮) and choose **Custom repositories**.
+2. Add `https://github.com/mtx26/tempo-homeassistant` with the category **Integration**.
+3. Download **Tempo**, then restart Home Assistant.
+
+The repository follows the HACS layout and passes the HACS checks in GitHub Actions. Installation
+in a real HACS instance has not been verified yet.
+
+### Manual
+
+Copy [`custom_components/tempo`](custom_components/tempo) into the `custom_components/` folder of
+your Home Assistant configuration directory, then restart Home Assistant.
+
+## Configuration
+
+Go to **Settings → Devices & services → Add integration → Tempo**:
+
+1. **Connection**: the backend's internal URL (for example `http://tempo-api:8000`, or
+   `http://<server IP>:18000` with the backend's Swarm stack), the service token, and whether to
+   verify the SSL certificate. Disable verification only for a self-signed certificate on a
+   trusted network.
+2. **Phone location**: the phone's `device_tracker`, used as your real position.
+3. **Settings**:
+   - **AI model**: the Gemini models available in the backend's Google Cloud project. The
+     backend tests a model before using it. The field is absent when the backend has no AI
+     configured.
+   - **Notify service** (optional): an existing `notify` service, for departure alerts and
+     informative notifications.
+
+**Options**, editable at any time from the integration's **Configure** button: AI model, phone
+tracker, polling interval (default 60 s, minimum 30 s), notify service, public calendar
+address and university timetable iCal URL. When the public calendar address is set (the `https`
+address of the host that publishes `/calendar/`, without a path), the options form shows the
+phone calendar subscription URL. Keep this URL secret.
+
+The **university timetable iCal URL** (an `https` address) is write-only: the integration sends
+it to the backend (`PUT /v1/ics`) and never stores it, shows it again or logs it. The field is
+empty each time the options open; leave it empty to keep the saved URL. Once a URL is saved, an
+**Erase** box removes it (it is ignored when a new URL is entered). The options form shows the
+last synchronisation of the timetable (status, error kind, local time). The backend synchronises
+a new URL at its worker's next round, usually within a minute or two. The iCal fields appear only
+when the backend serves `/v1/ics` (Tempo backend 0.10.0 or later).
+
+If the backend rejects the token, Home Assistant asks for a new one (reauthentication).
+
+Places, residences, rules, tasks and events are not configured here: tell the assistant.
+
+## Using the assistant
+
+In Assist, select the **Tempo** agent and speak or type normally. The backend assistant is
+currently instructed to answer in French. Examples, with English translations:
+
+- « Prévois 15 heures de physique avant vendredi » (*Plan 15 hours of physics before Friday*)
+- « Dentiste jeudi à 14 h au centre-ville » (*Dentist on Thursday at 2 pm downtown*)
+- « Demain je pars de chez papa » (*Tomorrow I am leaving from Dad's place*)
+- « Rappelle-moi deux fois avant de partir au cours » (*Remind me twice before I leave for
+  class*)
+- « Qu'est-ce qui a changé cette nuit ? » (*What changed overnight?*)
+- « Accepte la proposition » (*Accept the proposal*)
+
+The full list of what the assistant can do is in the
+[backend README](https://github.com/mtx26/Tempo#using-tempo).
+
+## Privacy and security
+
+- Keep the Tempo backend on the internal network. Never expose its API publicly; only the
+  read-only `/calendar/` path is meant to be published.
+- The service token is stored in the Home Assistant configuration entry and is redacted from
+  diagnostics, together with coordinates.
+- The phone position is sent only to the configured Tempo backend.
+- The calendar subscription URL contains a secret token. It is shown in the options form and is
+  never exposed as an entity.
+- The university iCal URL often contains a personal token. Home Assistant only sends it to the
+  backend, which stores it in clear in its database (hence in its backups) and never returns it.
+
+## Development
+
+Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.13.2 or later (below 3.14). The
+development environment pins Home Assistant through `pytest-homeassistant-custom-component`
+(currently Home Assistant 2026.2.3).
+
+```bash
+uv sync
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy              # strict, on custom_components/tempo
+uv run pytest            # Linux or WSL only: Home Assistant does not import on Windows
+```
+
+`uv sync`, Ruff and mypy also work on Windows, thanks to an `lru-dict` override in
+[`pyproject.toml`](pyproject.toml). The tests need Linux or WSL.
+
+- [`tests/test_metadata.py`](tests/test_metadata.py) covers the hassfest and HACS rules that can
+  be checked locally: manifest, translation parity, absence of business services and buttons,
+  and brand image sizes.
+- [`scripts/make_brand.py`](scripts/make_brand.py) generates the brand icons in
+  [`custom_components/tempo/brand/`](custom_components/tempo/brand).
+- The [Validate](.github/workflows/validate.yml) workflow runs hassfest, the HACS action, Ruff,
+  mypy and pytest on pushes to `main`, on pull requests, weekly and on demand.
+- The backend repository runs a contract test against this integration's real client
+  (`TEMPO_TEST_HA_REPO`) and provides the real Home Assistant acceptance script
+  `backend/scripts/ha_e2e.py`. See the
+  [backend README](https://github.com/mtx26/Tempo#local-development).
+
+## License
+
+Released under the [MIT License](LICENSE). Copyright (c) 2026 Matis Gillet.

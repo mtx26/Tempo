@@ -1,0 +1,170 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connexion à Tempo",
+        "description": "Indiquez l'URL interne du backend Tempo privé et son jeton de service.",
+        "data": {
+          "url": "URL du backend",
+          "api_token": "Jeton de service",
+          "verify_ssl": "Vérifier le certificat SSL"
+        },
+        "data_description": {
+          "url": "Par exemple http://tempo-api:8000. N'exposez jamais Tempo publiquement.",
+          "api_token": "Jeton Bearer configuré dans le backend Tempo.",
+          "verify_ssl": "À désactiver uniquement pour un certificat auto-signé sur un réseau de confiance."
+        }
+      },
+      "tracker": {
+        "title": "Position du téléphone",
+        "description": "Choisissez le traceur du téléphone utilisé comme position réelle.",
+        "data": {
+          "tracker_entity_id": "Traceur du téléphone"
+        },
+        "data_description": {
+          "tracker_entity_id": "Ses coordonnées sont envoyées à Tempo pour calculer les départs."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Jeton Tempo refusé",
+        "description": "Le jeton pour {url} a été refusé. Saisissez un nouveau jeton de service.",
+        "data": {
+          "api_token": "Jeton de service"
+        }
+      },
+      "settings": {
+        "title": "Réglages",
+        "description": "Réglages techniques, tous modifiables ensuite dans les options de l'intégration. Lieux, règles, tâches et événements se gèrent en conversation avec l'assistant Tempo.",
+        "data": {
+          "llm_model": "Modèle d'IA",
+          "notify_service": "Service de notification (facultatif)"
+        },
+        "data_description": {
+          "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
+          "notify_service": "Le service mobile_app de votre téléphone, pour les alertes de départ et les notifications."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de se connecter au backend Tempo.",
+      "invalid_auth": "Jeton invalide.",
+      "invalid_url": "URL invalide (http ou https requis).",
+      "unknown": "Erreur inattendue.",
+      "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre.",
+      "invalid_notify_service": "Service de notification inconnu (attendu : notify.xxx)."
+    },
+    "abort": {
+      "already_configured": "Ce backend Tempo est déjà configuré.",
+      "reauth_successful": "La réauthentification a réussi."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options de Tempo",
+        "data": {
+          "llm_model": "Modèle d'IA",
+          "tracker_entity_id": "Suivi de position du téléphone",
+          "scan_interval": "Intervalle d'interrogation",
+          "notify_service": "Service de notification (facultatif)",
+          "calendar_base_url": "Adresse publique de l'agenda (facultatif)",
+          "ics_url": "URL iCal de l'horaire de l'université (écriture seule)",
+          "ics_url_clear": "Effacer l'URL iCal enregistrée"
+        },
+        "data_description": {
+          "scan_interval": "Secondes entre deux interrogations du backend (minimum 30).",
+          "notify_service": "Par exemple notify.mobile_app_telephone, pour les notifications informatives et les alertes de départ.",
+          "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
+          "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
+          "ics_url": "L'adresse https du flux de l'horaire. Tempo l'enregistre et ne la réaffiche jamais : laissez le champ vide pour garder l'URL enregistrée. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes.",
+          "ics_url_clear": "Ignoré si une nouvelle URL est saisie."
+        },
+        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec l'assistant Tempo.\n\nURL d'abonnement de l'agenda du téléphone (à garder secrète) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de se connecter au backend Tempo.",
+      "invalid_auth": "Jeton invalide.",
+      "invalid_notify_service": "Service de notification inconnu (format attendu : notify.xxx).",
+      "unknown": "Erreur inattendue.",
+      "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre.",
+      "invalid_ics_url": "URL iCal invalide : une adresse https est attendue."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "next_event": {
+        "name": "Prochain événement"
+      },
+      "next_departure": {
+        "name": "Prochain départ"
+      },
+      "departure_status": {
+        "name": "Statut du départ",
+        "state": {
+          "on_time": "À l'heure",
+          "leave_now": "Partir maintenant",
+          "leave_earlier": "Partir plus tôt",
+          "at_risk": "À risque",
+          "late": "En retard",
+          "impossible": "Impossible",
+          "unknown_position": "Position inconnue",
+          "unknown_routing": "Itinéraire inconnu",
+          "none": "Aucun"
+        }
+      },
+      "remaining_study": {
+        "name": "Étude restante"
+      },
+      "today_study": {
+        "name": "Étude aujourd'hui"
+      },
+      "plan_status": {
+        "name": "Statut du planning",
+        "state": {
+          "complete": "Complet",
+          "partial": "Partiel",
+          "no_solution": "Aucune solution",
+          "invalid": "Invalide",
+          "none": "Aucun"
+        }
+      },
+      "pending_proposals": {
+        "name": "Approbations en attente"
+      },
+      "issues": {
+        "name": "Problèmes de planification"
+      },
+      "trainings_to_confirm": {
+        "name": "Entraînements à confirmer"
+      },
+      "settings": {
+        "name": "Réglages"
+      }
+    },
+    "todo": {
+      "tasks": {
+        "name": "Tâches"
+      }
+    },
+    "conversation": {
+      "assistant": {
+        "name": "Assistant"
+      }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Le jeton Tempo a été refusé."
+    },
+    "cannot_connect": {
+      "message": "Backend Tempo injoignable : {error}"
+    },
+    "update_failed": {
+      "message": "Erreur lors de la mise à jour des données Tempo : {error}"
+    },
+    "schedule_fetch_failed": {
+      "message": "Impossible de récupérer le planning Tempo : {error}"
+    }
+  }
+}
