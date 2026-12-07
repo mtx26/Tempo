@@ -600,9 +600,7 @@ def leaving(
     (``home:<day>``) and always made."""
     tz = data.timezone
     end = last.end
-    if not last.travel_back:
-        return None, end, ""
-    if _taken_back(data, last):
+    if not last.travel_back or _taken_back(data, last):
         return None, end, ""
     after = _base(data, end)
     moment = _last_change(data, end)

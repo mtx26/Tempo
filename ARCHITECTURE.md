@@ -921,9 +921,13 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   fixe (`engine._joined_after`). S'il arrive après le départ du trajet du changement suivant,
   ou après un changement suivant sans trajet (l'utilisateur y est conduit ou ramené à cet
   instant), les deux changements se font ensemble, de l'ancienne base à la dernière, que
-  l'utilisateur soit en sortie ou non (`engine._made_later`, `_defer`) ; la fin d'un lieu
-  prévu sans retour faite avec le début du suivant y conduit l'utilisateur sans trajet
-  (`_taken`). Le calcul fixe ces changements sur la chaîne des
+  l'utilisateur soit en sortie ou non (`engine._made_later`, `_defer`). Un changement sans
+  trajet (`_taken` : lieu prévu où l'utilisateur est conduit, fin d'un lieu prévu « je rentre
+  avec ma mère ») n'est jamais fait plus tard : il ramène ou conduit l'utilisateur à son
+  instant, le trajet suivant part de là une fois ce changement fait (`_since`), une arrivée
+  en retard signalée (décision du 07/12, contre-revue du point 4) ; ramené sans trajet au
+  moment où finit un événement au même lieu, l'utilisateur n'a pas de retour
+  (`_taken_back`, chaîne et validateur). Le calcul fixe ces changements sur la chaîne des
   engagements (`Outings.later`, `engine.joined`) et planifie tout avec eux, modèle compris ; la
   publication ne les cherche plus. Un lieu prévu où l'utilisateur n'est jamais est signalé
   (`stay_unreachable` avec ses heures déclarées, plan partiel), jamais écarté en silence : laissé
@@ -6560,8 +6564,7 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   `_leaves_from` juge la fin d'un lieu prévu par `_back_to` (un appel au lieu de son propre
   calcul du retour). Changements de comportement : un lieu prévu à la résidence où la base
   est déjà n'impose plus d'y être à son début (ce n'est pas un changement, §7 ; avant, la
-  branche à part l'imposait) ; une base inconnue (période demandée) avant un lieu prévu qui
-  commence est passée vers lui, comme avant cette branche. Tests :
+  branche à part l'imposait). Tests :
   `test_a_planned_location_beginning_before_the_user_is_home_is_reached_directly` (partiel,
   `no_return`), `test_a_planned_location_beginning_after_the_evening_is_reached_by_its_start`,
   le test du modèle ci-dessus (rouges avant) ; changés : `test_no_return_issue`
@@ -6581,9 +6584,8 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   doit y être à ce moment), plus le début de l'événement ; sans trajet (par ses propres
   moyens, ou lieu de départ au lieu même) il reste le début. `_departure` est le seul calcul
   de ce départ : `_leaves`, son double sans heure à l'heure ni cas impossible, est retiré
-  (`_joined_after` et `_made_later` passent par `_early` ; un trajet impossible ou une base
-  inconnue comptent comme un départ au plus tôt, comme le début au plus tôt que `_leaves`
-  prenait pour un trajet impossible). Le solveur lit le même départ (`departs`). Tests :
+  (`_joined_after` et `_made_later` passent par `_early` ; un départ inconnu n'y compte pas
+  comme un départ trop tôt, voir M4). Le solveur lit le même départ (`departs`). Tests :
   `test_the_departure_from_a_departure_place_is_its_journey` (rouge avant) ; changé :
   `test_the_journey_there_leaves_from_its_departure_place` (intégration), qui figeait le
   retour à la maison à 12:30 avant un départ de chez Léa à 13:20.
@@ -6624,10 +6626,46 @@ qu'ils figeaient un trou ou l'ancienne règle, cités ici.
   prévus du point 4 : leurs tirages ont un lieu prévu sans aller ; les mêmes tirages sans ces
   champs passent sur 88cc993) : corrigés par la réécriture de `leaving` (M1/M2), sans autre
   changement. Les graines trouvées par le fuzz long (737, 838, 10238 et celles de la
-  contre-revue) sont rejouées par `test_random_chains_are_never_invalid[long-fuzz]` (toutes
-  sauf 737, 838 et 10238 rouges sur `bcf5b45`). m4 : une graine sans solution y est rejouée
+  contre-revue) sont rejouées par `test_random_chains_are_never_invalid[long-fuzz]` (rouges
+  sur `bcf5b45` : toutes sauf 737, 838 et 10238, déjà corrigées, et 355 et 449, régressions
+  de cette contre-revue). m4 : une graine sans solution y est rejouée
   une fois les autres faites, comme le banc (sous `-n 8`, les premières graines d'un
   processus manquaient leur budget de 1 s).
+- Fuzz long de la contre-revue (`variants` 42000-42299, `extended` 42000-42299, `variants`
+  150-749 et les graines citées) : deux régressions de `f10928f`, corrigées chacune à sa
+  source. `variants` 449 (invalide) : `_back_to` jugeait la fin d'un lieu prévu sans retour
+  comme si l'utilisateur y était, alors que les bases d'avant étaient passées et qu'il était
+  encore au lieu de l'événement : aucun trajet vers le lieu prévu suivant, ou retour au
+  premier après sa fin avec un plan dit complet ; `_taken` reçoit ce lieu
+  (`test_a_planned_location_left_with_no_way_back_takes_the_user_only_from_there`).
+  `variants` 355 (ancre répétée) : une base inconnue (jour de changement sans heure) était
+  passée vers le lieu prévu suivant, même le lendemain après-midi, l'utilisateur y allant la
+  veille au soir ; ce passage, ajouté par `f10928f` sans test qui l'exige, est retiré : une
+  base inconnue arrête la règle, comme dans `bcf5b45`
+  (`test_an_unknown_base_overnight_is_never_passed_for_a_planned_location`).
+  `variants` 42074 (dit complet, signalé aussi sur `bcf5b45`) : faux positif de la
+  vérification du fuzz, qui lisait la base des données déclarées ; les dix minutes chez le
+  père entre deux lieux prévus à la maison sont faites avec le début du second
+  (`planner._circuit`), l'utilisateur reste à la maison et rentre d'une activité pendant
+  celui-ci. La vérification lit les données avec lesquelles la chaîne est faite.
+- Mineurs : m2, `_Network._returns` garde `_back_to` sans événement suivant, commenté (le
+  modèle juge la dernière base lui-même) ; m6, docstring de `_Builder.moments` remise à sa
+  place, `isinstance` répété retiré de la coupe d'une période (`catalog`).
+- Simplifications sans changement de comportement (complexité cognitive, complexipy, avant →
+  après la contre-revue) : `leaving` 36 → 26 (un seul appel à `_back_to`) ; `route_outings`
+  71 → 41 (la partie routée devient `_route`, avec `_origin_unknown` et `_no_journey`) ;
+  `_Builder._linked` 48 → 28 (la règle du retour du lien devient `_Builder._back_rule`, même
+  modèle CP-SAT, variables créées dans le même ordre) ; `_leaves_from` 8 → 6 ; `_leaves`
+  retiré. Non réduits : `_stay`/`_joined_after` de `_made_later` (la règle ne s'applique qu'à
+  la fin d'un lieu, `_stay` ; passer par `_back_to` changerait les reports d'un changement de
+  résidence ou d'un lieu prévu qui commence, qui ne demandent que d'être à la base avant de
+  repartir).
+- Décisions de l'agent gardées (prises par l'auteur de `bcf5b45`, sans instruction de
+  l'utilisateur, qui peut les changer) : une résidence où l'utilisateur ne peut pas rester
+  1 h 30 avant le changement de base suivant est passée (il va directement à la base
+  d'après) ; un lieu prévu en vigueur n'est jamais passé (après un cours fini à 11:00, retour
+  chez l'ami jusqu'à la fin du lieu prévu à 12:00, même pour 30 min) ; un engagement tenu à la
+  base même compte son début comme départ (pas de trajet).
 
 ## 13. Décisions techniques conservées
 
