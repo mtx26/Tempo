@@ -21,13 +21,14 @@ from unittest.mock import patch
 
 import pytest
 
-from tempo.planning import engine
+from tempo.planning import engine, planner
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
     CommitmentKind,
     OutcomeStatus,
     PlanningInput,
+    PlanningOutcome,
 )
 from tempo.planning.planner import plan
 from tempo.scheduler.validate import Leg, Stop, validate_journeys
@@ -392,8 +393,9 @@ def variants(seed: int) -> Draw:
 
 
 def late(data: PlanningInput, travel: list[TravelBlock]) -> list[str]:
-    """The planned locations of ``data`` (as declared, reached with a journey: ``travel_to``,
-    the base changing to their place as they begin) that a routed journey of ``travel`` reaches
+    """The planned locations of ``data`` (the data the chain was made with, the changes of
+    base made later included: ``planner._circuit``; reached with a journey: ``travel_to``, the
+    base changing to their place as they begin) that a routed journey of ``travel`` reaches
     once begun: under way to its place at its start, the user free before. Only reported, the
     plan partial (decision of 07/12): never in a plan said complete."""
     return [
@@ -415,6 +417,11 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
     said complete, what the validator finds of its journeys with no place unknown and a planned
     location reached once begun (``late``)."""
     strict: list[str] = []
+    made: list[PlanningInput] = []
+
+    def conclude(data: PlanningInput, *args: Any, **kwargs: Any) -> PlanningOutcome:
+        made.append(data)
+        return engine._conclude(data, *args, **kwargs)
 
     def spy(
         legs: list[Leg],
@@ -425,21 +432,24 @@ def problems(drawn: Draw) -> tuple[OutcomeStatus, list[str]]:
         strict[:] = validate_journeys(legs, stops, moved=moved)
         return validate_journeys(legs, stops, unknown, moved)
 
-    with patch.object(engine, "validate_journeys", spy):
+    with (
+        patch.object(engine, "validate_journeys", spy),
+        patch.object(planner, "_conclude", conclude),
+    ):
         outcome = plan(*drawn)
     anchors = [b.anchor for b in outcome.travel]
     found = list(outcome.violations)
     if len(anchors) != len(set(anchors)):
         found.append(f"anchor repeated: {anchors}")
     if outcome.status is OutcomeStatus.COMPLETE:
-        found += strict + late(drawn[0], outcome.travel)
+        found += strict + late(made[0], outcome.travel)
     return outcome.status, found
 
 
-LONG_FUZZ = (737, 838, 10238, 40223, 40448, 40503, 40759, 40846, 41351)
+LONG_FUZZ = (355, 449, 737, 838, 10238, 40223, 40448, 40503, 40759, 40846, 41351, 42074)
 """The ``variants`` seeds the long fuzz (``benchmarks/chain_fuzz.py``) found wrong, each
 fixed at its source (ARCHITECTURE.md §12): 737 and 838 (07/12), 10238 (review of the point
-4), the others (its counter review)."""
+4), the others (its counter review; 42074: ``late`` read the declared data)."""
 
 
 @pytest.mark.parametrize(
