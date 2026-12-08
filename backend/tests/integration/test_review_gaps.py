@@ -29,7 +29,7 @@ from tests.integration.test_assistant import ScriptedModels, assistant, decision
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("pilot")]
 TZ = ZoneInfo("Europe/Brussels")
 NOW = datetime(2026, 12, 7, 6, tzinfo=TZ)
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"

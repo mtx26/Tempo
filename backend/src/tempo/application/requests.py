@@ -143,6 +143,7 @@ CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
         "Set question only if another answer is needed. Otherwise request a single preview.",
     ),
 }
+"""Tools of the conversation outside the catalogue: the model's handle on requests."""
 
 
 def model_tools() -> list[dict[str, Any]]:
@@ -155,9 +156,6 @@ def model_tools() -> list[dict[str, Any]]:
             for name, (model, text) in CONTROL_TOOLS.items()
         ),
     ]
-
-
-"""Tools of the conversation outside the catalogue: the model's handle on requests."""
 
 
 @dataclass(slots=True)
@@ -1046,7 +1044,9 @@ def turn_call(
                 ids = [str(value) for value in simulated.created[created:]]
                 call = TurnCall(name=name, arguments=arguments, calls=calls, ids=ids)
                 return outcome, _logged(state, call, turn, start, opened=closed)
-    savepoint = ctx.session.begin_nested()
+    # A control (or an interruption) runs for real, every re-plan of the turn with it: a control
+    # that fails costs them again (rare; a successful one would cost one more if simulated).
+    savepoint, before = ctx.session.begin_nested(), len(ctx.changed)
     turn = Turn(ctx, state.message, None, {})
     _rebuild(turn, state, deferred=False)
     start, closed = len(turn.operations), turn.working is None
@@ -1056,7 +1056,7 @@ def turn_call(
         return outcome, state
     savepoint.rollback()  # a control the model must correct: nothing kept
     ctx.session.expire_all()
-    del ctx.changed[:]
+    del ctx.changed[before:]
     call = TurnCall(name=name, arguments=arguments, calls=calls)
     return outcome, _logged(state, call, turn, start, opened=closed)
 
@@ -1098,19 +1098,22 @@ def _rebuild(turn: Turn, state: TurnState, *, deferred: bool) -> None:
     turn.deferred, turn.quiet = deferred, True
     for call in state.calls:
         op = CATALOG.get(call.name)
-        changes = op is not None and op.mutates
-        again = call.name in {"decide_proposal", "clarify_request", "resume_request"} or (
-            changes and (call.name != "plan_now" or _publishes(call.name, call.arguments))
-        )
-        if again and call.name in {"clarify_request", "resume_request"}:
+        if call.name in {"clarify_request", "resume_request"}:
             act(turn, call.name, call.arguments, call.calls)
-        elif again and call.name == "decide_proposal":
+        elif call.name == "decide_proposal":
             decide(turn, call.arguments)
-        elif again:
+        elif (
+            op is not None
+            and op.mutates
+            and (call.name != "plan_now" or _publishes(call.name, call.arguments))
+        ):
             stage(turn, call.name, call.arguments, call.ids)
         else:
             if call.opens:  # a simulation opens the changes, as it ran
                 _prepare(turn)
+            # The very facts of the state, not copies: a later step of the turn completes them
+            # as it does in one process (``stage`` marks a step rolled back, drops a summary),
+            # and the next state keeps them so (``_logged``).
             turn.operations.extend(call.facts)
     turn.quiet = False
 

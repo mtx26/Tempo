@@ -158,9 +158,13 @@ M -- T
   (`thread_scope`, même clé), acteur `assistant`. L'appel qui termine le tour reçoit `lia/reply`,
   la réponse de `POST /v1/conversation` (`conversation_response`), gardée avec ses effets pour la
   clé d'idempotence (même clé : même réponse, autre message : erreur). Un tour jamais terminé ne
-  laisse rien. L'historique de la conversation est tenu par Lia.
-- **Serveur MCP de Claude** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`) : monté
-  seulement si `tempo_claude_token` ou `tempo_lia_token` est défini ; chaque jeton ouvre son
+  laisse rien. Contrat de Lia : un seul tour à la fois par fil (le verrou du fil n'est tenu que
+  le temps d'un appel ; deux tours entrelacés dans un fil laisseraient deux demandes en
+  attente) et la clé de Home Assistant toujours relayée. Lia tient l'historique de la
+  conversation, le budget de temps du tour et ses interruptions, et la réponse « Gemini
+  indisponible » (rien n'est alors gardé par Tempo, ni pour la clé).
+- **Serveur MCP de Claude** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`). `/mcp`
+  est monté si `tempo_claude_token` ou `tempo_lia_token` est défini ; chaque jeton ouvre son
   serveur (`McpClients` : 401 sans jeton connu, 403 pour le jeton d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
   transaction, exécutée par `run_operation` comme `POST /v1/operations/{name}` (mêmes noms,
   descriptions, schémas et résultats ; erreur métier = résultat `isError` avec le message),
@@ -6827,11 +6831,16 @@ Revue de `eaef313`.
   recalculs à publier, décisions et contrôles rejoués avec leurs identifiants ; lectures et
   simulations recopiées), exécute l'appel, puis annule tout. Seul l'appel qui termine le tour
   (texte final, interruption, `clarify_request`/`resume_request` réussis) est rejoué pour de
-  vrai et gardé. Dans un appel simulé, un recalcul à publier n'est pas calculé (« un seul
+  vrai et gardé ; un contrôle en échec l'est aussi, puis annulé (il refait donc les recalculs
+  du tour, calculés à nouveau à la fin : un échec du modèle, rare ; le simuler d'abord
+  coûterait un recalcul de plus à chaque reprise réussie). Dans un appel simulé, un recalcul à publier n'est pas calculé (« un seul
   calcul », carte du 08/12 : il l'est à la fin du tour, donc une lecture du même message voit le
   planning d'avant) et une décision est appliquée sans son recalcul (le modèle lit sa réponse
-  sans les « Attention : … »). Ce qu'une lecture écrirait est annulé. Le même nombre de recalculs
-  qu'aujourd'hui (`test_turn_protocol.py`). La boucle `ToolLoopAssistant` passe par un port
+  sans les « Attention : … », et sans les contrôles faits à l'application : une décision lue
+  « Confirmé » peut finir interrompue, ce que dit la réponse finale). Un recalcul différé est
+  journalisé comme accepté dans l'appel simulé ; son résultat à la fin ne l'est pas. Ce qu'une
+  lecture écrirait est annulé. Le même nombre de recalculs qu'aujourd'hui, sauf après un
+  contrôle en échec (`test_turn_protocol.py`). La boucle `ToolLoopAssistant` passe par un port
   (`LiveTurn` en service, `ProtocolTurn` pour ce chemin) : tout le corpus de conversation
   (`test_assistant.py`, `test_assistant_characterization.py`) tourne avec les deux ; trois
   attendus diffèrent sous `ProtocolTurn`, pour les deux choix ci-dessus. Mesure préalable

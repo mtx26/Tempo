@@ -25,7 +25,7 @@ from fastapi.encoders import jsonable_encoder
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo import __version__
@@ -80,13 +80,24 @@ PROTOCOL: dict[str, tuple[type[Strict] | type[ConversationIn], str]] = {
 }
 
 
+class LiaTurnState(TurnState):
+    user_id: str  # always given by ``start_turn``
+
+
 class KeptTurn(Strict):
     """``lia/turn``: the turn's state, its instant and its idempotency key."""
 
-    state: TurnState
+    state: LiaTurnState
     now: datetime
     key: str | None = None
     fingerprint: str | None = None
+
+
+class KeptCall(BaseModel):
+    """The ``_meta`` of a call of the turn (other keys of the client ignored)."""
+
+    turn: KeptTurn = Field(alias=TURN)
+    calls: int = Field(default=1, ge=1, alias=CALLS)
 
 
 def _tools() -> list[types.Tool]:
@@ -127,18 +138,18 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
     def start(session: Session, arguments: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
         body = StartIn.model_validate(arguments)
         asked = ConversationIn.model_validate(body.model_dump(exclude={"idempotency_key"}))
-        thread_scope(session, asked.user_id, asked.conversation_id)
         key = fingerprint = None
-        if body.idempotency_key is not None:
+        if body.idempotency_key is not None:  # the key's lock, then the thread's: as the route
             payload = conversation_payload(asked)
             key, fingerprint, previous = idempotency(
                 session, "conversation", body.idempotency_key, payload
             )
             if previous is not None:
                 return previous, {REPLY: previous}
+        thread_scope(session, asked.user_id, asked.conversation_id)
         ctx = context(session, app.state.clock(), asked.user_id, asked.conversation_id)
         prompt, state = start_turn(ctx, asked.text)
-        kept = KeptTurn(state=state, now=ctx.now, key=key, fingerprint=fingerprint)
+        kept = KeptTurn(state=state.model_dump(), now=ctx.now, key=key, fingerprint=fingerprint)
         return {"prompt": prompt}, {TURN: kept.model_dump(mode="json")}
 
     def call(
@@ -148,24 +159,23 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
         with factory() as session, session.begin():
             if name == "start_turn":
                 return start(session, arguments)
-            kept = KeptTurn.model_validate(meta.get(TURN))
-            state = kept.state
-            user_id = state.user_id or ""  # always given by start_turn
-            thread_scope(session, user_id, state.conversation_id)
+            given = KeptCall.model_validate(meta)
+            kept, state = given.turn, given.turn.state
             if kept.key is not None and (
                 previous := remembered(session, kept.key, kept.fingerprint)
             ):
                 return previous, {REPLY: previous}  # the turn already ended (a retry)
-            ctx = context(session, kept.now, user_id, state.conversation_id)
+            thread_scope(session, state.user_id, state.conversation_id)
+            ctx = context(session, kept.now, state.user_id, state.conversation_id)
             if name == "end_turn":
                 body = EndIn.model_validate(arguments)
                 reply = end_turn(ctx, state, body.text, body.said)
             elif name == "interrupt_turn":
                 reply = interrupt_turn(ctx, state, InterruptIn.model_validate(arguments).reason)
             else:
-                outcome, state = turn_call(ctx, state, name, arguments, int(meta.get(CALLS, 1)))
+                outcome, after = turn_call(ctx, state, name, arguments, given.calls)
                 if not isinstance(outcome, Reply):
-                    turn = kept.model_copy(update={"state": state})
+                    turn = kept.model_copy(update={"state": after})
                     return outcome, {TURN: turn.model_dump(mode="json")}
                 reply = outcome
             response = conversation_response(reply, ctx)

@@ -32,6 +32,8 @@ from tempo.application.gemini import build_assistant
 from tempo.config import Settings
 from tempo.const import (
     API_CLIENTS,
+    CLAUDE,
+    LIA,
     SERVICE_SOURCES,
     SOURCE_OPERATIONS,
     WORKER_HEARTBEAT_MAX_AGE,
@@ -255,7 +257,7 @@ def create_app(settings: Settings) -> FastAPI:
         for client, token in settings.service_tokens().items()
     }
     # The MCP servers of Claude (step 7.3.2) and Lia (E3), each with its own token only.
-    servers = {"claude": mcp_manager, "lia": lia_manager}
+    servers = {CLAUDE: mcp_manager, LIA: lia_manager}
     managers = {client: serve(app) for client, serve in servers.items() if client in tokens}
     if managers:
         app.router.routes.append(Route("/mcp", McpClients(tokens, managers)))

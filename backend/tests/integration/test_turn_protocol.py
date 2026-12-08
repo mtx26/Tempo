@@ -107,6 +107,15 @@ def test_a_simulated_call_leaves_no_trace(session: Session) -> None:
             ],
             2,
         ),
+        # a global re-plan, then a local one: both published at the end, as in the process
+        (
+            [
+                response(tool_use("plan_now", {"mode": "global"})),
+                response(tool_use("plan_now", {})),
+                response(say("Voilà.")),
+            ],
+            3,
+        ),
     ],
 )
 @pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
@@ -142,3 +151,23 @@ def test_an_agreement_costs_one_re_plan(
     )
     assert done.status == "completed", done.text
     assert replans["replan"] == 1
+
+
+@pytest.mark.parametrize(("turns", "expected"), [(LiveTurn, 1), (ProtocolTurn, 2)])
+def test_a_failed_control_costs_the_re_plans_of_the_turn_again(
+    session: Session,
+    replans: Counter[str],
+    turns: Callable[[OpContext, str], TurnPort],
+    expected: int,
+) -> None:
+    """A control runs for real with the turn's re-plans (not simulated first: one computation
+    when it succeeds); when it fails, they are computed again at the end (review of b28b14d)."""
+    seed(session)
+    script = [
+        response(tool_use("plan_now", {})),
+        response(tool_use("clarify_request", {})),
+        response(say("Voilà.")),
+    ]
+    reply = assistant(ScriptedModels(*script), turns=turns).reply(context(session), "message", [])
+    assert reply.status != "interrupted", reply.text
+    assert replans["replan"] == expected

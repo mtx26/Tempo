@@ -228,6 +228,8 @@ SOURCE_OPERATIONS = ("create_event", "delete_event")
 CLAUDE = "claude"
 """Claude's client through ``/mcp``: its actor and the owner of its requests, confirmed with
 Claude (user's decisions of 08/12); a client reads it as ``requested_by``."""
+LIA = "lia"
+"""Lia's client through ``/mcp`` (``api/lia.py``): the conversation agent outside Tempo."""
 
 HISTORY_TURNS = 12
 HISTORY_WINDOW = timedelta(hours=24)
