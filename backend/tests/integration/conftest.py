@@ -6,8 +6,9 @@ this package is SKIPPED with an explicit reason — never silently passed.
 
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,6 +17,8 @@ from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
+from tempo.application.conversation import LiveTurn, ProtocolTurn, TurnPort
+from tempo.assistant.catalog import OpContext
 from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES, SWITCH_AT_SETTING
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
@@ -180,3 +183,17 @@ def one_class(session: Session, uid: str) -> ActivityRow:
     """The one class stored of this UID."""
     (row,) = class_rows(session, uid=uid)
     return row
+
+
+PILOTS: dict[str, Any] = {"live": LiveTurn, "protocol": ProtocolTurn}
+"""How the loop drives a turn: in Tempo, or call by call as Lia will (``requests.turn_call``)."""
+PILOT: list[Callable[[OpContext, str], TurnPort]] = [LiveTurn]
+"""The way of the running test (``pilot``), read by the tests' ``assistant()``."""
+
+
+@pytest.fixture(params=list(PILOTS))
+def pilot(request: pytest.FixtureRequest) -> Iterator[str]:
+    """Run a conversation test with both ways of driving a turn (08/12, Lia out of Tempo)."""
+    PILOT[0] = PILOTS[request.param]
+    yield request.param
+    PILOT[0] = LiveTurn

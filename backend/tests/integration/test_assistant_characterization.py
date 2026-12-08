@@ -64,7 +64,8 @@ from tests.integration.test_assistant import (
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("pilot")]
+"""Every conversation test runs with both ways of driving a turn (``conftest.pilot``)."""
 
 
 @pytest.fixture
@@ -941,7 +942,7 @@ def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session
 
 
 def test_only_the_users_answer_after_the_presentation_decides_a_request(
-    sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
+    sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch, pilot: str
 ) -> None:
     """No operation of the catalogue decides a request. The model records the user's own answer
     (``decide_proposal``, a control tool of the conversation) only on a request that waited
@@ -998,8 +999,9 @@ def test_only_the_users_answer_after_the_presentation_decides_a_request(
             api.post("/v1/operations/decide_proposal", headers=AUTH, json=direct).status_code == 404
         )
     with sessions() as s:
-        assert {(p.id, p.status) for p in s.scalars(select(ProposalRow))} == {
-            (made, "pending"),
+        # what a read writes is undone when Lia drives the turn call by call (C18)
+        prepared = set() if pilot == "protocol" else {(made, "pending")}
+        assert {(p.id, p.status) for p in s.scalars(select(ProposalRow))} == prepared | {
             (uuid.UUID(previewed["proposal_id"]), "approved"),
             (uuid.UUID(another), "rejected"),
         }
@@ -1301,7 +1303,7 @@ def test_a_simulation_alone_is_an_answer_without_a_request(
 
 
 def test_a_read_after_a_replan_of_the_turn_sees_the_new_plan(
-    sessions: sessionmaker[Session], database_url: str
+    sessions: sessionmaker[Session], database_url: str, pilot: str
 ) -> None:
     """Counter-review, missing tests (E0): ``plan_now`` without option then ``explain_plan`` in
     one message: the read sees the plan just published (a new version, with the activity added
@@ -1331,8 +1333,12 @@ def test_a_read_after_a_replan_of_the_turn_sees_the_new_plan(
     # the read comes after the re-plan of the turn: the session added since the first plan is in
     # the diff of the active version it reads (the first plan had no session for « chimie »)
     plan = explained["result"]["active_plan"]
-    assert plan["diff"]["added_sessions"] == [chemistry_id], plan["diff"]
-    assert plan["reason"] == "assistant" and plan["status"] == "complete"
+    if pilot == "protocol":  # the re-plan comes at the end of the turn: the read sees the
+        # previous plan (user's decision of 08/12, « un seul calcul »)
+        assert chemistry_id not in plan["diff"]["added_sessions"], plan["diff"]
+    else:
+        assert plan["diff"]["added_sessions"] == [chemistry_id], plan["diff"]
+        assert plan["reason"] == "assistant" and plan["status"] == "complete"
     assert (done["status"], done["changed"], done.get("proposal_id")) == ("completed", True, None)
     assert done["reply"] == "Planning mis à jour : « chimie » : 1 séance(s) ajoutée(s)."
     assert _requests(sessions) == []

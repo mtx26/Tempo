@@ -2,7 +2,7 @@
 
 from zoneinfo import ZoneInfo
 
-from tempo.application.conversation import local_times
+from tempo.application.requests import local_times
 
 TZ = ZoneInfo("Europe/Brussels")
 

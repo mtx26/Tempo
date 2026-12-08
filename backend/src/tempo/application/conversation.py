@@ -12,30 +12,27 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Protocol
-from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from tempo.application.requests import (
     Reply,
-    Turn,
-    TurnInterruptedError,
+    TurnState,
     abort,
-    ask,
-    decide,
+    act,
+    end_turn,
     finish,
+    interrupt_turn,
     open_turn,
-    refused,
-    resume,
-    stage,
+    prompt,
+    start_turn,
+    turn_call,
 )
-from tempo.assistant.catalog import OpContext, OpError, pending_question, validation_detail
+from tempo.assistant.catalog import OpContext
 from tempo.const import (
     CONVERSATION_BUDGET_SECONDS,
-    CONVERSATION_DRAFT_KIND,
     HOME_STAY,
     MAX_TOOL_RESULT_CHARS,
     MIN_CALL_SECONDS,
@@ -218,21 +215,6 @@ class ChatModel(Protocol):
     ) -> None: ...
 
 
-def local_times(value: Any, tz: ZoneInfo) -> Any:
-    """``value`` with every timestamp in local time: the model misreads UTC times as local."""
-    if isinstance(value, dict):
-        return {k: local_times(v, tz) for k, v in value.items()}
-    if isinstance(value, list):
-        return [local_times(v, tz) for v in value]
-    if isinstance(value, str) and len(value) > 10 and value[10:11] == "T":
-        try:
-            moment = datetime.fromisoformat(value)
-        except ValueError:
-            return value
-        return moment.astimezone(tz).isoformat() if moment.tzinfo else value
-    return value
-
-
 def dump_result(result: dict[str, Any]) -> str:
     text = json.dumps(result, ensure_ascii=False, default=str)
     if len(text) > MAX_TOOL_RESULT_CHARS:
@@ -246,6 +228,63 @@ def dump_result(result: dict[str, Any]) -> str:
     return text
 
 
+class TurnPort(Protocol):
+    """How the loop drives a turn: in this process (``LiveTurn``), or call by call as a client
+    that keeps the turn (``ProtocolTurn``, the way Lia drives Tempo through ``/mcp``)."""
+
+    def prompt(self) -> str: ...
+
+    def act(self, call: ToolCall, calls: int) -> dict[str, Any] | Reply: ...
+
+    def finish(self, text: str, said: list[str]) -> Reply: ...
+
+    def abort(self, reason: str) -> Reply: ...
+
+
+class LiveTurn:
+    """A turn run in this process, in the request's transaction."""
+
+    def __init__(self, ctx: OpContext, text: str) -> None:
+        self._turn = open_turn(ctx, text)
+
+    def prompt(self) -> str:
+        return prompt(self._turn)
+
+    def act(self, call: ToolCall, calls: int) -> dict[str, Any] | Reply:
+        return act(self._turn, call.name, call.arguments, calls)
+
+    def finish(self, text: str, said: list[str]) -> Reply:
+        return finish(self._turn, text, said)
+
+    def abort(self, reason: str) -> Reply:
+        return abort(self._turn, reason)
+
+
+class ProtocolTurn:
+    """A turn kept by its client between calls (``requests.turn_call``): its state goes through
+    JSON at each call, as it would between Lia and Tempo."""
+
+    def __init__(self, ctx: OpContext, text: str) -> None:
+        self._ctx = ctx
+        self._prompt, state = start_turn(ctx, text)
+        self._state = json.loads(state.model_dump_json())
+
+    def prompt(self) -> str:
+        return self._prompt
+
+    def act(self, call: ToolCall, calls: int) -> dict[str, Any] | Reply:
+        state = TurnState.model_validate(self._state)
+        outcome, state = turn_call(self._ctx, state, call.name, call.arguments, calls)
+        self._state = json.loads(state.model_dump_json())
+        return outcome
+
+    def finish(self, text: str, said: list[str]) -> Reply:
+        return end_turn(self._ctx, TurnState.model_validate(self._state), text, said)
+
+    def abort(self, reason: str) -> Reply:
+        return interrupt_turn(self._ctx, TurnState.model_validate(self._state), reason)
+
+
 class ToolLoopAssistant:
     """The single conversation loop, whatever the model provider: a wall-clock budget (no
     new model call once spent), every action through the requests of the turn, honest partial
@@ -257,112 +296,44 @@ class ToolLoopAssistant:
         *,
         budget_seconds: float = CONVERSATION_BUDGET_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        turns: Callable[[OpContext, str], TurnPort] = LiveTurn,
     ) -> None:
         self._model = chat
         self._budget = budget_seconds
         self._clock = clock
+        self._turns = turns
 
     def reply(self, ctx: OpContext, text: str, history: list[dict[str, str]]) -> Reply:
         before = len(ctx.changed)
         try:
             with ctx.session.begin_nested():
-                return self._reply(open_turn(ctx, text), history)
+                return self._reply(self._turns(ctx, text), ctx, history)
         except LLMUnavailableError:
             del ctx.changed[before:]
             raise
 
-    def _reply(self, turn: Turn, history: list[dict[str, str]]) -> Reply:
-        ctx = turn.ctx
-        conversation = self._model.open(ctx.session, history, _message(turn))
+    def _reply(self, turn: TurnPort, ctx: OpContext, history: list[dict[str, str]]) -> Reply:
+        conversation = self._model.open(ctx.session, history, turn.prompt())
         deadline = self._clock() + self._budget
-        try:
-            while True:
-                remaining = deadline - self._clock()
-                if remaining < MIN_CALL_SECONDS:
-                    return abort(turn, "je manque de temps pour finir")
-                answer = self._model.step(conversation, remaining)
-                if answer.refused:
-                    raise LLMUnavailableError("demande refusée par le modèle")
-                if answer.truncated:
-                    return abort(turn, "réponse du modèle tronquée")
-                if not answer.calls:
-                    if not answer.text.strip():
-                        return abort(turn, "le modèle n'a pas formulé de réponse")
-                    said = [message["content"] for message in history]
-                    return finish(turn, answer.text.strip(), said)
-                results = []
-                # The user's decisions first, before the changes this step prepares.
-                for call in sorted(answer.calls, key=lambda call: call.name != "decide_proposal"):
-                    if call.name in {"clarify_request", "resume_request"}:
-                        # Its error is the model's to correct, like that of any other tool.
-                        try:
-                            return _control(turn, call, len(answer.calls))
-                        except (OpError, ValidationError) as exc:
-                            results.append((call, {"ok": False, "error": validation_detail(exc)}))
-                            continue
-                    outcome = (
-                        decide(turn, call.arguments)
-                        if call.name == "decide_proposal"
-                        else stage(turn, call.name, call.arguments)
-                    )
-                    results.append((call, local_times(outcome, ctx.tz)))
-                self._model.add_results(conversation, results)
-        except TurnInterruptedError as exc:
-            return abort(turn, str(exc))
-
-
-def _control(turn: Turn, call: ToolCall, calls: int) -> Reply:
-    """``clarify_request`` or ``resume_request``: called alone, a resumed request before any
-    change of the turn."""
-    refused(turn, call.name)
-    if calls != 1 or (turn.steps and call.name == "resume_request"):
-        raise OpError(
-            "clarify_request ou resume_request s'appelle seul, avec toutes les étapes du lot ; "
-            "resume_request avant tout autre changement"
-        )
-    control = ask if call.name == "clarify_request" else resume
-    return control(turn, call.arguments)
-
-
-def _message(turn: Turn) -> str:
-    """The user's message as the model receives it: local time, the open question, and what
-    waits for the user (as data)."""
-    ctx = turn.ctx
-    local = ctx.now.astimezone(ctx.tz)
-    waiting = pending_question(ctx.session)
-    note = (
-        ""
-        if waiting is None
-        else f" [Question en attente (la plus urgente, {waiting['others']} autre(s) "
-        f"ensuite) : « {waiting['question']} » ; réponse utile avant : "
-        f"{waiting['needed_by'] or 'non précisé'}]"
-    )
-    if (row := turn.request) is not None:
-        data: dict[str, Any] = {
-            "id": str(row.id),
-            "state": "draft" if row.kind == CONVERSATION_DRAFT_KIND else "pending_preview",
-            "changes": [
-                {"name": step["name"], "arguments": step["arguments"]}
-                for step in row.details["plan_changes"]
-            ],
-            **{
-                key: row.details[key]
-                for key in ("plan", "kept_activities", "question", "messages", "reason")
-                if key in row.details
-            },
-        }
-        note += (
-            "\nDemande en attente de ce fil, à laquelle s'ajoute toute nouvelle demande "
-            "(données) : " + json.dumps(data, ensure_ascii=False) + "\n"
-        )
-    if turn.decidable:
-        decisions = [
-            {"id": request_id, "kind": row.kind, "title": row.title}
-            for request_id, row in turn.decidable.items()
-        ]
-        note += (
-            "\nEn attente de la décision de l'utilisateur (données) : "
-            + json.dumps(decisions, ensure_ascii=False)
-            + "\n"
-        )
-    return f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {turn.message}"
+        while True:
+            remaining = deadline - self._clock()
+            if remaining < MIN_CALL_SECONDS:
+                return turn.abort("je manque de temps pour finir")
+            answer = self._model.step(conversation, remaining)
+            if answer.refused:
+                raise LLMUnavailableError("demande refusée par le modèle")
+            if answer.truncated:
+                return turn.abort("réponse du modèle tronquée")
+            if not answer.calls:
+                if not answer.text.strip():
+                    return turn.abort("le modèle n'a pas formulé de réponse")
+                said = [message["content"] for message in history]
+                return turn.finish(answer.text.strip(), said)
+            results = []
+            # The user's decisions first, before the changes this step prepares.
+            for call in sorted(answer.calls, key=lambda call: call.name != "decide_proposal"):
+                outcome = turn.act(call, len(answer.calls))
+                if isinstance(outcome, Reply):
+                    return outcome
+                results.append((call, outcome))
+            self._model.add_results(conversation, results)

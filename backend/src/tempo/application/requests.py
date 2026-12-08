@@ -11,11 +11,20 @@ keeps its question, a preview that the new one cannot join stays as it was.
 
 The user's decision on a waiting request is recorded by the model (``decide_proposal``): only a
 request that waited before the user's message can be decided, never one prepared in the turn.
-Nothing here depends on a model provider."""
+Nothing here depends on a model provider.
 
+A turn runs in one process (``act``, ``finish``, ``abort`` on a ``Turn``), or call by call for a
+client that keeps the turn itself (``start_turn``, ``turn_call``, ``end_turn``,
+``interrupt_turn``): each call rebuilds the turn from its state (``TurnState``), runs again what
+changes it, answers and undoes everything; only the call that ends the turn is kept (decision of
+08/12, Lia out of Tempo)."""
+
+import json
 import logging
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -183,6 +192,12 @@ class Turn:
     """Where the changes begin in ``ctx.changed``."""
     operations: list[dict[str, Any]] = field(default_factory=list)
     decided: list[Decided] = field(default_factory=list)
+    deferred: bool = False
+    """A call simulated for a client that keeps the turn (``turn_call``): a re-plan to publish is
+    left for the end of the turn and a decision is applied without its re-plan, both computed
+    once, by the call that ends the turn (user's decision of 08/12: one computation)."""
+    quiet: bool = False
+    """The calls of the turn run again (``_rebuild``): not logged twice."""
 
 
 def open_turn(ctx: OpContext, message: str) -> Turn:
@@ -224,7 +239,9 @@ def waiting_proposals(ctx: OpContext) -> list[ProposalRow]:
     )
 
 
-def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def stage(
+    turn: Turn, name: str, arguments: dict[str, Any], ids: Sequence[str] = ()
+) -> dict[str, Any]:
     """Run an operation the model asked for and give back its outcome. A change runs for real in
     the turn's savepoint and becomes a step; a failure records nothing and the model reads the
     error. A failed change corrected later in the turn (the same operation succeeds) is not told;
@@ -238,7 +255,7 @@ def stage(turn: Turn, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "error": str(exc)}
     if any(step["name"] == name and step["arguments"] == arguments for step in turn.steps):
         raise TurnInterruptedError("opération répétée pendant la préparation")
-    outcome = _run(turn, name, arguments, [])
+    outcome = _run(turn, name, arguments, list(ids))
     for earlier in turn.operations if outcome["ok"] else ():
         if earlier["name"] == name and not earlier["ok"]:
             earlier.pop("summary", None)
@@ -273,14 +290,19 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
         _prepare(turn)
     ctx.replay = [uuid.UUID(value) for value in ids]
     created = len(ctx.created)
-    outcome = run_operation(ctx, name, arguments)
-    ctx.replay = []
-    logger.info(
-        "assistant tool=%s fields=%s ok=%s",
-        name if op is not None else "unknown",
-        sorted(arguments.keys() & op.model.model_fields.keys()) if op else [],
-        outcome["ok"],
+    outcome: dict[str, Any] = (
+        {"ok": True, "result": dict(_DEFERRED)}
+        if turn.deferred and _publishes(name, arguments)
+        else run_operation(ctx, name, arguments)
     )
+    ctx.replay = []
+    if not turn.quiet:
+        logger.info(
+            "assistant tool=%s fields=%s ok=%s",
+            name if op is not None else "unknown",
+            sorted(arguments.keys() & op.model.model_fields.keys()) if op else [],
+            outcome["ok"],
+        )
     if not outcome["ok"] or op is None or not op.mutates:
         return outcome
     if name == "plan_now":
@@ -289,7 +311,7 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
             return outcome
         if options != PlanIn():  # never back to the default once more was asked
             turn.plan = options
-        turn.planned = outcome["result"] if options == turn.plan else None
+        turn.planned = outcome["result"] if options == turn.plan and not turn.deferred else None
         return outcome
     identifiers = [str(value) for value in ctx.created[created:]]
     turn.steps.append(
@@ -297,6 +319,21 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
     )
     turn.planned = None
     return outcome
+
+
+def _publishes(name: str, arguments: dict[str, Any]) -> bool:
+    """A re-plan to publish (``plan_now`` with valid options, not a simulation)."""
+    if name != "plan_now":
+        return False
+    try:
+        return not PlanIn.model_validate(arguments).dry_run
+    except ValidationError:
+        return False
+
+
+_DEFERRED = {"status": "deferred", "detail": "recalcul effectué à la fin du message"}
+"""What a simulated call (``Turn.deferred``) answers for a re-plan to publish: it is computed
+once, at the end of the turn."""
 
 
 def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -313,7 +350,7 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
         outcome: dict[str, Any] = {"ok": False, "error": validation_detail(exc)}
         told = f"Impossible : {outcome['error'].rstrip('.')}."
     else:
-        status, told = decide_request(turn.ctx, row, body)
+        status, told = decide_request(turn.ctx, row, body, replan=not turn.deferred)
         if status in {"completed", "rejected"} and row.kind != CONVERSATION_DRAFT_KIND:
             turn.ctx.changed.append("decide_proposal")
         turn.decided.append(status)
@@ -538,11 +575,12 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
     return decide_request(ctx, row, body)
 
 
-def replay(ctx: OpContext, details: dict[str, Any]) -> str:
+def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
     preview created, then its re-plan; the activities it keeps must be as they were. Returns
     what it did in words (``_told``): its changes and the new problems of its re-plan, the
-    plan's diff only for a reorganisation (the re-plan is then what was asked)."""
+    plan's diff only for a reorganisation (the re-plan is then what was asked). Without
+    ``replan`` (a simulated call, ``Turn.deferred``), only its changes."""
     kept = details["kept_activities"]
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("une activité à conserver a changé depuis l'aperçu")
@@ -556,6 +594,9 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         effects += _effect(step["name"], outcome["result"], ctx.tz, ctx.session)
     execution.replay = []
+    if not replan:
+        ctx.changed.extend(execution.changed)
+        return _told(effects, {}, False)
     result = plan_now(execution, plan)
     if result.get("state") != "active":
         raise OpError("le recalcul n'a pas abouti, le lot est annulé")
@@ -565,7 +606,9 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     return _told(effects, result, plan != PlanIn())
 
 
-def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[Decided, str]:
+def decide_request(
+    ctx: OpContext, row: ProposalRow, body: DecideIn, *, replan: bool = True
+) -> tuple[Decided, str]:
     """Apply the user's decision with ``proposals.decide`` under the planner lock (§9): owner,
     thread, expiry and revision checked again, a compound change replayed, everything or
     nothing. Returns the outcome (``completed``, ``rejected``, ``obsolete`` or
@@ -584,7 +627,7 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
                 user_id=ctx.user_id,
                 conversation_id=ctx.conversation_id,
                 apply_plan_changes=(
-                    (lambda details: done.append(replay(ctx, details)))
+                    (lambda details: done.append(replay(ctx, details, replan=replan)))
                     if row.kind == "plan_changes"
                     else None
                 ),
@@ -829,6 +872,240 @@ def _nothing(reason: str) -> str:
 def _sentence(text: str) -> str:
     """``text`` as a sentence of its own: its first letter in capital."""
     return text[:1].upper() + text[1:]
+
+
+# --- a turn driven call by call ----------------------------------------------------------------
+
+
+def act(turn: Turn, name: str, arguments: dict[str, Any], calls: int) -> dict[str, Any] | Reply:
+    """One tool the model calls, among ``calls`` in its answer: the outcome it reads (times in
+    local time), or the reply that ends the turn (a request paused or resumed, an interruption).
+    An error of ``clarify_request`` or ``resume_request`` is the model's to correct, like that of
+    any other tool."""
+    try:
+        if name in {"clarify_request", "resume_request"}:
+            try:
+                return _control(turn, name, arguments, calls)
+            except (OpError, ValidationError) as exc:
+                return {"ok": False, "error": validation_detail(exc)}
+        outcome = (
+            decide(turn, arguments) if name == "decide_proposal" else stage(turn, name, arguments)
+        )
+    except TurnInterruptedError as exc:
+        return abort(turn, str(exc))
+    timed: dict[str, Any] = local_times(outcome, turn.ctx.tz)
+    return timed
+
+
+def _control(turn: Turn, name: str, arguments: dict[str, Any], calls: int) -> Reply:
+    """``clarify_request`` or ``resume_request``: called alone, a resumed request before any
+    change of the turn."""
+    refused(turn, name)
+    if calls != 1 or (turn.steps and name == "resume_request"):
+        raise OpError(
+            "clarify_request ou resume_request s'appelle seul, avec toutes les étapes du lot ; "
+            "resume_request avant tout autre changement"
+        )
+    control = ask if name == "clarify_request" else resume
+    return control(turn, arguments)
+
+
+def local_times(value: Any, tz: ZoneInfo) -> Any:
+    """``value`` with every timestamp in local time: the model misreads UTC times as local."""
+    if isinstance(value, dict):
+        return {k: local_times(v, tz) for k, v in value.items()}
+    if isinstance(value, list):
+        return [local_times(v, tz) for v in value]
+    if isinstance(value, str) and len(value) > 10 and value[10:11] == "T":
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+        return moment.astimezone(tz).isoformat() if moment.tzinfo else value
+    return value
+
+
+def prompt(turn: Turn) -> str:
+    """The user's message as the model receives it: local time, the open question, and what
+    waits for the user (as data)."""
+    ctx = turn.ctx
+    local = ctx.now.astimezone(ctx.tz)
+    waiting = pending_question(ctx.session)
+    note = (
+        ""
+        if waiting is None
+        else f" [Question en attente (la plus urgente, {waiting['others']} autre(s) "
+        f"ensuite) : « {waiting['question']} » ; réponse utile avant : "
+        f"{waiting['needed_by'] or 'non précisé'}]"
+    )
+    if (row := turn.request) is not None:
+        data: dict[str, Any] = {
+            "id": str(row.id),
+            "state": "draft" if row.kind == CONVERSATION_DRAFT_KIND else "pending_preview",
+            "changes": [
+                {"name": step["name"], "arguments": step["arguments"]}
+                for step in row.details["plan_changes"]
+            ],
+            **{
+                key: row.details[key]
+                for key in ("plan", "kept_activities", "question", "messages", "reason")
+                if key in row.details
+            },
+        }
+        note += (
+            "\nDemande en attente de ce fil, à laquelle s'ajoute toute nouvelle demande "
+            "(données) : " + json.dumps(data, ensure_ascii=False) + "\n"
+        )
+    if turn.decidable:
+        decisions = [
+            {"id": request_id, "kind": row.kind, "title": row.title}
+            for request_id, row in turn.decidable.items()
+        ]
+        note += (
+            "\nEn attente de la décision de l'utilisateur (données) : "
+            + json.dumps(decisions, ensure_ascii=False)
+            + "\n"
+        )
+    return f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {turn.message}"
+
+
+class TurnCall(Strict):
+    """A call of the turn, as the turn's state keeps it."""
+
+    name: str
+    arguments: dict[str, Any]
+    calls: int = Field(default=1, ge=1, description="Calls in the model's answer.")
+    ids: list[str] = Field(default_factory=list)
+    """Identifiers its changes created: the same ones when it runs again."""
+    facts: list[dict[str, Any]] = Field(default_factory=list)
+    """What it added to the turn's operations: kept as is for a call that does not run again."""
+    opens: bool = False
+    """It opened the turn's changes (``_prepare``), even without changing anything."""
+
+
+class TurnState(Strict):
+    """A turn kept by its client between calls (``turn_call``): the message, what waited
+    before it, and the calls so far. Produced by Tempo, given back as it was."""
+
+    user_id: str | None
+    conversation_id: str
+    message: str
+    request: str | None = None
+    decidable: list[str] = Field(default_factory=list)
+    calls: list[TurnCall] = Field(default_factory=list)
+
+
+def start_turn(ctx: OpContext, message: str) -> tuple[str, TurnState]:
+    """A turn for a client that keeps it: what the model receives, and the turn's state."""
+    turn = open_turn(ctx, message)
+    state = TurnState(
+        user_id=ctx.user_id,
+        conversation_id=ctx.conversation_id,
+        message=message,
+        request=None if turn.request is None else str(turn.request.id),
+        decidable=list(turn.decidable),
+    )
+    return prompt(turn), state
+
+
+def turn_call(
+    ctx: OpContext, state: TurnState, name: str, arguments: dict[str, Any], calls: int
+) -> tuple[dict[str, Any] | Reply, TurnState]:
+    """One tool the model calls, in a turn its client keeps: the turn runs again from its
+    state, then the call; everything is undone and the outcome is given back with the new
+    state. A call that ends the turn (``act``: a request paused or resumed, an interruption)
+    runs once more for real (``deferred`` off) and is kept: its reply. ``ctx`` is a fresh
+    context of ``state``'s thread."""
+    controls = name in {"clarify_request", "resume_request"}
+    if not controls:  # ends the turn only when interrupted: simulated first
+        simulated = replace(ctx, changed=[], created=[], replay=[])
+        with _undone(simulated) as turn:
+            _rebuild(turn, state, deferred=True)
+            created, start, closed = (
+                len(simulated.created),
+                len(turn.operations),
+                turn.working is None,
+            )
+            outcome = act(turn, name, arguments, calls)
+            if not isinstance(outcome, Reply):
+                ids = [str(value) for value in simulated.created[created:]]
+                call = TurnCall(name=name, arguments=arguments, calls=calls, ids=ids)
+                return outcome, _logged(state, call, turn, start, opened=closed)
+    savepoint = ctx.session.begin_nested()
+    turn = Turn(ctx, state.message, None, {})
+    _rebuild(turn, state, deferred=False)
+    start, closed = len(turn.operations), turn.working is None
+    outcome = act(turn, name, arguments, calls)
+    if isinstance(outcome, Reply):
+        savepoint.commit()
+        return outcome, state
+    savepoint.rollback()  # a control the model must correct: nothing kept
+    ctx.session.expire_all()
+    del ctx.changed[:]
+    call = TurnCall(name=name, arguments=arguments, calls=calls)
+    return outcome, _logged(state, call, turn, start, opened=closed)
+
+
+def end_turn(ctx: OpContext, state: TurnState, text: str, said: Sequence[str] = ()) -> Reply:
+    """The model's answer ends the turn its client kept (``finish``), for real."""
+    turn = Turn(ctx, state.message, None, {})
+    _rebuild(turn, state, deferred=False)
+    return finish(turn, text, said)
+
+
+def interrupt_turn(ctx: OpContext, state: TurnState, reason: str) -> Reply:
+    """The turn its client kept stops (``abort``): out of time, an answer cut or empty."""
+    turn = Turn(ctx, state.message, None, {})
+    _rebuild(turn, state, deferred=False)
+    return abort(turn, reason)
+
+
+@contextmanager
+def _undone(ctx: OpContext) -> Iterator[Turn]:
+    """A turn of ``ctx`` whose every change is undone at the end."""
+    savepoint = ctx.session.begin_nested()
+    try:
+        yield Turn(ctx, "", None, {})
+    finally:
+        savepoint.rollback()
+        ctx.session.expire_all()  # nothing loaded in the call is kept
+
+
+def _rebuild(turn: Turn, state: TurnState, *, deferred: bool) -> None:
+    """``turn`` as ``state`` left it: what waited before the message, then its calls. A change,
+    a re-plan to publish, a decision and a control run again (with the identifiers they
+    created); a read or a simulation gives back its facts as they were."""
+    session = turn.ctx.session
+    turn.message = state.message
+    turn.request = None if state.request is None else session.get(ProposalRow, state.request)
+    rows = ((value, session.get(ProposalRow, value)) for value in state.decidable)
+    turn.decidable = {value: row for value, row in rows if row is not None}
+    turn.deferred, turn.quiet = deferred, True
+    for call in state.calls:
+        op = CATALOG.get(call.name)
+        changes = op is not None and op.mutates
+        again = call.name in {"decide_proposal", "clarify_request", "resume_request"} or (
+            changes and (call.name != "plan_now" or _publishes(call.name, call.arguments))
+        )
+        if again and call.name in {"clarify_request", "resume_request"}:
+            act(turn, call.name, call.arguments, call.calls)
+        elif again and call.name == "decide_proposal":
+            decide(turn, call.arguments)
+        elif again:
+            stage(turn, call.name, call.arguments, call.ids)
+        else:
+            if call.opens:  # a simulation opens the changes, as it ran
+                _prepare(turn)
+            turn.operations.extend(call.facts)
+    turn.quiet = False
+
+
+def _logged(state: TurnState, call: TurnCall, turn: Turn, start: int, *, opened: bool) -> TurnState:
+    """``state`` with the ``call`` that just ran: the facts it added to ``turn`` from ``start``,
+    and whether it opened the changes (``opened``: none were open before it)."""
+    call.facts = deepcopy(turn.operations[start:])
+    call.opens = opened and turn.working is not None
+    return state.model_copy(update={"calls": [*state.calls, call]})
 
 
 # --- the words of the facts --------------------------------------------------------------------

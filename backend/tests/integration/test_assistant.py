@@ -39,11 +39,12 @@ from tempo.db.models import (
     SettingRow,
 )
 from tempo.db.store import active_version, replan_request
-from tests.integration.conftest import reset
+from tests.integration.conftest import PILOT, reset
 from tests.integration.test_planning_service import NOW, TZ, published_trips, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("pilot")]
+"""Every conversation test runs with both ways of driving a turn (``conftest.pilot``)."""
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -87,6 +88,7 @@ class ScriptedModels:
 
 def assistant(models: ScriptedModels, **options: Any) -> ToolLoopAssistant:
     client = SimpleNamespace(models=models)
+    options.setdefault("turns", PILOT[0])
     return ToolLoopAssistant(GeminiChat(client, "gemini-model-under-test"), **options)
 
 
@@ -380,7 +382,9 @@ def test_revise_workday_preview_after_question_about_hours(
     assert (session.get(PlaceRow, "solre_sur_sambre") is not None) == with_saved_place
 
 
-def test_compound_request_previews_real_results_before_applying(session: Session) -> None:
+def test_compound_request_previews_real_results_before_applying(
+    session: Session, pilot: str
+) -> None:
     seed(session)
     llm = ScriptedModels(
         response(say("Je regarde."), tool_use("get_context", {})),
@@ -426,7 +430,10 @@ def test_compound_request_previews_real_results_before_applying(session: Session
     results = tool_results(llm.requests[2])
     assert len(results) == 2 and all(r["ok"] for r in results)
     plan = tool_results(llm.requests[3])[0]
-    assert plan["result"]["published"] is True
+    if pilot == "protocol":  # computed once, at the end of the turn (user's decision of 08/12)
+        assert plan["result"]["status"] == "deferred"
+    else:
+        assert plan["result"]["published"] is True
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Physique")) is None
     assert replan_request(session) is None
     assert reply.proposal_id is not None

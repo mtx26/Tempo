@@ -6808,6 +6808,22 @@ Revue de `eaef313`.
   `test_deploy_settings.py`, coachbox compris ; ce test ne lit plus que `compose.dev.yml`. Le
   README de Tempo décrit le contrat de ses images. Production inchangée (même pile interprétée,
   seule la valeur d'exemple de `COACHBOX_SINCE` diffère).
+- 08/12, étape E2 du plan A (Lia hors de Tempo, cartes du 08/12) : un tour peut être mené appel
+  par appel par un client qui le garde (`requests.start_turn`, `turn_call`, `end_turn`,
+  `interrupt_turn`, état `TurnState` en JSON). Chaque appel reconstruit le tour (changements,
+  recalculs à publier, décisions et contrôles rejoués avec leurs identifiants ; lectures et
+  simulations recopiées), exécute l'appel, puis annule tout. Seul l'appel qui termine le tour
+  (texte final, interruption, `clarify_request`/`resume_request` réussis) est rejoué pour de
+  vrai et gardé. Dans un appel simulé, un recalcul à publier n'est pas calculé (« un seul
+  calcul », carte du 08/12 : il l'est à la fin du tour, donc une lecture du même message voit le
+  planning d'avant) et une décision est appliquée sans son recalcul (le modèle lit sa réponse
+  sans les « Attention : … »). Ce qu'une lecture écrirait est annulé. Le même nombre de recalculs
+  qu'aujourd'hui (`test_turn_protocol.py`). La boucle `ToolLoopAssistant` passe par un port
+  (`LiveTurn` en service, `ProtocolTurn` pour ce chemin) : tout le corpus de conversation
+  (`test_assistant.py`, `test_assistant_characterization.py`) tourne avec les deux ; trois
+  attendus diffèrent sous `ProtocolTurn`, pour les deux choix ci-dessus. Mesure préalable
+  (copie de test du 07/12, routage simulé) : un recalcul de conversation prend tout son budget,
+  20 s (p50 20,3 s local, 20,2 s global).
 
 ## 13. Décisions techniques conservées
 
