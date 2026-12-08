@@ -6786,8 +6786,9 @@ Revue de `eaef313`.
 - 08/12 : jetons par service et `/mcp` (§2) : lectures, puis demandes de Claude en attente
   (`propose_changes`, `confirm_changes`), testés avec le client officiel `mcp` sur HTTP réel
   (`tests/integration/test_mcp.py`) ; non essayé depuis Claude (pas encore exposé ni déployé).
-  L'aperçu ne nomme pas encore explicitement un mode `global`, un déverrouillage ou une
-  échéance dépassée hors travail (comme pour Lia).
+  L'aperçu, de Lia comme de Claude, nomme les changements sensibles (carte du 08/12) :
+  « Déverrouillage de », « échéance dépassée (prévue le …) » quand l'échéance d'un travail
+  est repoussée ou retirée, et « Recalcul de tout le planning » en tête d'un recalcul global.
   Les demandes de Claude en attente restent visibles dans Home Assistant (`list_proposals`,
   compteur du résumé) avec `requested_by: claude` ; leur notification dit de les confirmer
   dans la conversation avec Claude (carte du 08/12). Claude ne peut pas garder une activité

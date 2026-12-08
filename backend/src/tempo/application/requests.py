@@ -555,7 +555,8 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("une activité à conserver a changé depuis l'aperçu")
     execution = replace(ctx, changed=[])
-    effects = []
+    plan = PlanIn.model_validate(details["plan"])
+    effects = _replanned(plan)
     for index, step in enumerate(details["plan_changes"], start=1):
         execution.replay = [uuid.UUID(value) for value in step["ids"]]
         outcome = run_operation(execution, step["name"], step["arguments"])
@@ -563,7 +564,6 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         effects += _effect(step["name"], outcome["result"], ctx.tz, ctx.session)
     execution.replay = []
-    plan = PlanIn.model_validate(details["plan"])
     result = plan_now(execution, plan)
     if result.get("state") != "active":
         raise OpError("le recalcul n'a pas abouti, le lot est annulé")
@@ -677,7 +677,7 @@ def _propose(
         raise OpError("le calcul n'a pas produit de planning valide à confirmer")
     if kept != kept_activities(ctx, keep):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
-    effects = [
+    effects = _replanned(turn.plan) + [
         line
         for step in turn.steps
         for line in _effect(step["name"], step["result"], ctx.tz, ctx.session)
@@ -701,6 +701,11 @@ def _propose(
     )
     reply.proposal_id = _save(turn, "plan_changes", details, previous)
     return _close(turn, reply)
+
+
+def _replanned(plan: PlanIn) -> list[str]:
+    """A re-plan of the whole plan, named first in a preview and its report (08/12)."""
+    return ["Recalcul de tout le planning"] if plan.mode == "global" else []
 
 
 def _told(effects: list[str], result: dict[str, Any], diff: bool) -> str:
@@ -895,6 +900,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     entity: dict[str, Any] = next((item for item in items if item), {})
     label = entity.get("title") or result.get("title") or result.get("name") or result.get("class")
     action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
+    if name == "set_lock" and result.get("locked") is False:  # named as it is (08/12)
+        action = "déverrouillage de"
     if label:
         action += f" « {label} »"
     per = f" {_PER[result['per']]}" if result.get("per") else ""
@@ -921,6 +928,9 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     if work and not per and (end := entity.get("window_end")):
         last = datetime.fromisoformat(end).astimezone(tz) - timedelta(minutes=1)
         action += f", échéance le {last:%d/%m}"
+    if exceeded := result.get("deadline_exceeded"):
+        before = datetime.fromisoformat(exceeded).astimezone(tz) - timedelta(minutes=1)
+        action += f", échéance dépassée (prévue le {before:%d/%m})"
     action += _occurrences(result)
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"

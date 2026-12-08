@@ -40,6 +40,7 @@ from tempo.const import (
 from tempo.db.models import (
     ActivityRow,
     NotificationRow,
+    PlanItemRow,
     ProposalRow,
     ReminderRow,
     WorkLogRow,
@@ -1177,4 +1178,37 @@ def test_a_client_without_gemini_prepares_then_the_user_decides(
     assert (str(task.id), str(event.id)) == (
         shown[0]["result"]["activity"]["id"],
         shown[1]["result"]["activity"]["id"],
+    )
+
+
+def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
+    """User's decision of 08/12 (Lia and Claude): an unlock, a deadline exceeded and a
+    re-plan of the whole plan are named in the preview, as the change they are."""
+    task = seed(session)
+    ctx = lia_context(session)
+    assert run_operation(ctx, "plan_now", {})["ok"]
+    planned = session.scalars(
+        select(PlanItemRow).where(PlanItemRow.activity_id == task.id, PlanItemRow.kind == "session")
+    ).first()
+    assert planned is not None
+    words: dict[str, list[str]] = {}
+    for name, arguments in (
+        ("set_lock", {"target_id": f"block:{planned.id}", "locked": True}),
+        ("set_lock", {"target_id": f"block:{planned.id}", "locked": False}),
+        ("update_event", {"activity_id": str(task.id), "deadline": "2026-12-12"}),
+        ("update_event", {"activity_id": str(task.id), "deadline": "2026-12-11"}),
+    ):
+        outcome = run_operation(ctx, name, arguments)
+        assert outcome["ok"], outcome
+        words[f"{name}{len(words)}"] = _effect(name, outcome["result"], TZ, session)
+    assert words["set_lock0"] == ["Verrouillage de « maths »"]
+    assert words["set_lock1"] == ["Déverrouillage de « maths »"]
+    assert "échéance dépassée (prévue le 11/12)" in words["update_event2"][0]
+    assert "échéance dépassée" not in words["update_event3"][0]  # brought forward
+    turn = open_turn(ctx, "réorganise tout")
+    assert stage(turn, "plan_now", {"mode": "global"})["ok"]
+    preview = finish(turn, "")
+    assert preview.status == "pending_confirmation", preview.text
+    assert preview.text.startswith("Aperçu à confirmer. Recalcul de tout le planning."), (
+        preview.text
     )
