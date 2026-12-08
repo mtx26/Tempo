@@ -259,6 +259,8 @@ def conversation_response(reply: Reply, ctx: OpContext) -> dict[str, Any]:
         response["proposal_id"] = reply.proposal_id
     if reply.draft_id is not None:
         response["draft_id"] = reply.draft_id
+    if reply.display:
+        response["display"] = reply.display
     return response
 
 

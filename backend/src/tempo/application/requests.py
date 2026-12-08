@@ -54,11 +54,11 @@ from tempo.const import (
     WORK_CATEGORIES,
 )
 from tempo.db.models import PlaceRow, ProposalRow
-from tempo.db.store import audit, proposal_revision, propose
+from tempo.db.store import audit, get_setting, proposal_revision, propose
 from tempo.domain.ops import DomainError
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
-from tempo.planning.views import span_words
+from tempo.planning.views import changes_by_day, schedule_items, span_words
 from tempo.transport.itinerary import describe_travel
 
 logger = logging.getLogger(__name__)
@@ -175,6 +175,8 @@ class Reply:
         "obsolete",
     ] = "informative"
     draft_id: str | None = None
+    display: list[dict[str, Any]] = field(default_factory=list)
+    """What a client with a screen shows beside the text (Lia's card): the preview of the plan."""
 
 
 class TurnInterruptedError(Exception):
@@ -734,7 +736,10 @@ def _propose(
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
         effects.append(f"Conserver « {activity['title']} » le {at:%d/%m à %H:%M}")
     told = _told(effects, result, True)
+    window = (ctx.now, ctx.now + timedelta(days=int(get_setting(ctx.session, "horizon_days"))))
+    after = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     _rollback(turn)
+    before = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     details = {
         "plan_changes": _stored(turn.steps),
         "plan": turn.plan.model_dump(mode="json", exclude_defaults=True),
@@ -748,7 +753,22 @@ def _propose(
         status="pending_confirmation",
     )
     reply.proposal_id = _save(turn, "plan_changes", details, previous)
+    reply.display = [_plan_preview(reply, changes_by_day(before, after, ctx.tz))]
     return _close(turn, reply)
+
+
+def _plan_preview(reply: Reply, days: list[dict[str, Any]]) -> dict[str, Any]:
+    """The block of Lia's card for a preview (decision of 08/12: Lia knows nothing of Tempo;
+    Tempo's element ``tempo-plan-preview``, from its Home Assistant integration, draws the plan
+    before and after; a card without it shows ``text``). Its answers are said in the
+    conversation, as the user would."""
+    return {
+        "element": "tempo-plan-preview",
+        "title": "Aperçu du planning",
+        "text": reply.text,
+        "data": {"proposal_id": reply.proposal_id, "days": days},
+        "actions": [{"label": "Accepter", "say": "oui"}, {"label": "Refuser", "say": "non"}],
+    }
 
 
 def _replanned(plan: PlanIn) -> list[str]:

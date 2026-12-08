@@ -173,7 +173,12 @@ M -- T
   serveur parmi d'autres (`LIA_SERVERS`, nom `tempo`) ; après chaque réponse, l'intégration de
   Lia émet l'événement Home Assistant `lia_reply` (serveurs du tour, réponse) et l'intégration
   de Tempo se rafraîchit si Tempo en était et qu'il y a un changement ou un aperçu
-  (`changes_planning`, la règle de son propre agent).
+  (`changes_planning`, la règle de son propre agent). Un aperçu porte aussi, dans `display` de la réponse,
+  un bloc pour la carte de Lia (`_plan_preview`) : l'élément `tempo-plan-preview` (défini par
+  l'intégration de Tempo) dessine les jours qui changent, avant et après (`changes_by_day`, sur
+  l'horizon de planification), avec la demande à décider ; ses actions « Accepter » et
+  « Refuser » disent « oui » et « non » dans la conversation ; une carte sans cet élément montre
+  le texte de l'aperçu.
 - **Serveur MCP de Claude** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`). `/mcp`
   est monté si `tempo_claude_token` ou `tempo_lia_token` est défini ; chaque jeton ouvre son
   serveur (`McpClients` : 401 sans jeton connu, 403 pour le jeton d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une

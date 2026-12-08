@@ -595,6 +595,40 @@ def test_a_simulated_simple_addition_is_previewed_then_applied_on_yes(session: S
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Chimie")).one()
 
 
+def test_a_preview_shows_the_plan_before_and_after_for_lia_s_card(session: Session) -> None:
+    """A preview carries a display block for Lia's card (decision of 08/12: Lia knows nothing of
+    Tempo; Tempo's preview of the plan joins it): the days that change, before and after, the
+    request to decide, and the answers that decide it (said in the conversation)."""
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    task = {"kind": "study", "title": "Chimie", "duration_minutes": 120, "splittable": True}
+    llm = ScriptedModels(
+        response(tool_use("create_event", task)),
+        response(say("J'ajoute la chimie.")),
+    )
+    reply = assistant(llm).reply(ctx, "ajoute 2 h de chimie", [])
+    assert reply.status == "pending_confirmation" and reply.proposal_id is not None, reply.text
+    [block] = reply.display
+    assert block["element"] == "tempo-plan-preview"
+    assert block["text"] == reply.text  # what a card without Tempo's element shows
+    assert block["actions"] == [
+        {"label": "Accepter", "say": "oui"},
+        {"label": "Refuser", "say": "non"},
+    ]
+    data = block["data"]
+    assert data["proposal_id"] == reply.proposal_id
+    assert data["days"], data
+    for day in data["days"]:
+        assert day["before"] != day["after"]
+    after = [item["title"] for day in data["days"] for item in day["after"]]
+    before = [item["title"] for day in data["days"] for item in day["before"]]
+    assert "Étude : Chimie" in after and "Étude : Chimie" not in before
+    item = next(i for d in data["days"] for i in d["after"] if i["title"] == "Étude : Chimie")
+    assert set(item) == {"id", "type", "title", "start", "end", "location", "fixed"}
+    plain = assistant(ScriptedModels(response(say("Rien.")))).reply(ctx, "bonjour", [])
+    assert plain.display == []  # only a preview of the plan shows one
+
+
 def test_a_preview_of_absences_names_each_class_and_its_attendance(session: Session) -> None:
     """06/12, C: absences previewed by class, day and attendance, then everything the re-plan
     changes (the user's correction of 07/12: « montre tout ce qui change »)."""

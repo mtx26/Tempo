@@ -383,3 +383,28 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         "unread_notifications": unread or 0,
         "to_confirm": to_confirm,
     }
+
+
+PREVIEW_ITEM_KEYS = ("id", "type", "title", "start", "end", "location", "fixed")
+"""What a preview of the plan shows of each item (Lia's card, through Tempo's element)."""
+
+
+def changes_by_day(
+    before: list[dict[str, Any]], after: list[dict[str, Any]], tz: ZoneInfo
+) -> list[dict[str, Any]]:
+    """The days whose items differ between two readings of the schedule (``schedule_items``),
+    in order, each with its items before and after (``PREVIEW_ITEM_KEYS``)."""
+
+    def by_day(items: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        days: dict[str, list[dict[str, Any]]] = {}
+        for item in items:
+            day = datetime.fromisoformat(item["start"]).astimezone(tz).date().isoformat()
+            days.setdefault(day, []).append({key: item.get(key) for key in PREVIEW_ITEM_KEYS})
+        return days
+
+    old, new = by_day(before), by_day(after)
+    return [
+        {"date": day, "before": old.get(day, []), "after": new.get(day, [])}
+        for day in sorted(old.keys() | new.keys())
+        if old.get(day, []) != new.get(day, [])
+    ]
