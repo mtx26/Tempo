@@ -40,7 +40,6 @@ from .api import (
 from .const import (
     CONF_CALENDAR_BASE_URL,
     CONF_ICS_URL,
-    CONF_ICS_URL_CLEAR,
     CONF_LLM_MODEL,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
@@ -308,15 +307,10 @@ async def _ics_state(client: TempoApiClient) -> dict[str, Any]:
 
 
 def _ics_fields(state: dict[str, Any]) -> dict[vol.Marker, Any]:
-    """The URL field, never pre-filled; the box that erases it once a URL is saved."""
+    """The URL field, pre-filled with the saved URL (the backend unavailable: no field)."""
     if not state:
         return {}
-    fields: dict[vol.Marker, Any] = {
-        vol.Optional(CONF_ICS_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
-    }
-    if state.get("configured"):
-        fields[vol.Optional(CONF_ICS_URL_CLEAR, default=False)] = bool
-    return fields
+    return {vol.Optional(CONF_ICS_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))}
 
 
 def _ics_sync(state: dict[str, Any]) -> str:
@@ -330,10 +324,15 @@ def _ics_sync(state: dict[str, Any]) -> str:
     return f"{sync.get('status')}{error}{when}"
 
 
-async def _save_ics_url(client: TempoApiClient, user_input: dict[str, Any]) -> dict[str, str]:
-    """Send a typed iCal URL, or its erasure; an empty field changes nothing. Never logged."""
+async def _save_ics_url(
+    client: TempoApiClient, state: dict[str, Any], user_input: dict[str, Any]
+) -> dict[str, str]:
+    """Send a changed iCal URL; an emptied field erases the saved one. ``state`` is the one the
+    form was built from (no field shown: nothing sent). Never logged."""
+    if not state:
+        return {}
     url = (user_input.get(CONF_ICS_URL) or "").strip()
-    if not url and not user_input.get(CONF_ICS_URL_CLEAR):
+    if url == (state.get("url") or ""):
         return {}
     try:
         await client.set_ics_url(url or None)
@@ -350,9 +349,11 @@ async def _save_ics_url(client: TempoApiClient, user_input: dict[str, Any]) -> d
 
 
 class TempoOptionsFlow(OptionsFlowWithReload):
+    _ics_shown: dict[str, Any] = {}  # noqa: RUF012  (replaced per flow, never mutated)
+
     """Technical options: phone tracker, polling interval, notify service, page opened by a
     notification to confirm, AI model, public calendar address, university iCal URL
-    (write-only). Everything else (places, residences,
+    (shown in clear). Everything else (places, residences,
     rules, tasks, events) is managed by conversation with the Tempo assistant.
     """
 
@@ -391,7 +392,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             if not errors and tracker != current_tracker:
                 errors = await _push_tracker(client, tracker)
             if not errors:
-                errors = await _save_ics_url(client, user_input)
+                errors = await _save_ics_url(client, self._ics_shown, user_input)
             if not errors:
                 options: dict[str, Any] = {
                     CONF_TRACKER_ENTITY_ID: tracker,
@@ -433,15 +434,17 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
             CONF_PROPOSAL_PAGE: entry.options.get(CONF_PROPOSAL_PAGE, ""),
             CONF_CALENDAR_BASE_URL: base,
+            CONF_ICS_URL: ics.get("url") or "",
         }
-        # The iCal URL is write-only: never shown again, not even after an error.
-        typed = {k: v for k, v in (user_input or {}).items() if k != CONF_ICS_URL}
+        self._ics_shown = ics  # what the submitted field is compared with
         return self.async_show_form(
             step_id="init",
             description_placeholders={
                 "calendar_url": _calendar_url(base, calendar_path),
                 "ics_sync": _ics_sync(ics),
             },
-            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), typed or suggested),
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(fields), user_input or suggested
+            ),
             errors=errors,
         )

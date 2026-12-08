@@ -521,9 +521,10 @@ stored in the database. No secret is stored in Git or written to the logs.
 On the Home Assistant side, the integration takes the internal backend URL, the token, the
 phone's `device_tracker`, an optional `notify` service, the AI model, the public calendar
 address and the university timetable iCal URL. That URL often contains a personal token: it is
-write-only (`PUT /v1/ics`, https only; `GET /v1/ics` only says whether one is saved and gives the
-last synchronisation, from `job_run`), never logged, audited without its value and never read by
-the operation catalogue. It is stored in clear in the `app_setting` table, hence in the database
+saved by `PUT /v1/ics` (https only) and returned only by `GET /v1/ics` with the last
+synchronisation (from `job_run`), so that the options show it in clear (user's request of 08/12);
+it is never logged, audited without its value and never read by the operation catalogue. It is
+stored in clear in the `app_setting` table, hence in the database
 backups. The worker reads it at each round and synchronises a new URL at once. Everything else
 (places, residences, scheduling conditions, preferences, reminders) is said to the assistant.
 The coordinates of a place come from the user and are never guessed.

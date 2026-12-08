@@ -1,6 +1,6 @@
-"""University iCal URL saved from Home Assistant (``/v1/ics``): write-only, never returned,
-logged nor exposed to the operation catalogue or the audit; the worker reads it from the
-database and synchronises a new URL at its next round."""
+"""University iCal URL saved from Home Assistant (``/v1/ics``): returned only by ``/v1/ics``
+(shown in clear in the options, 08/12), never logged nor exposed to the operation catalogue or
+the audit; the worker reads it from the database and synchronises a new URL at its next round."""
 
 import json
 import logging
@@ -45,18 +45,20 @@ def api(database_url: str) -> TestClient:
     return TestClient(create_app(settings))
 
 
-def test_the_url_is_saved_never_returned_and_can_be_erased(
+def test_the_url_is_saved_returned_only_by_its_route_and_can_be_erased(
     sessions: sessionmaker[Session], database_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="tempo")
     with api(database_url) as client:
         assert client.get("/v1/ics").status_code == 401
         assert client.put("/v1/ics", json={"url": URL}).status_code == 401
-        assert client.get("/v1/ics", headers=AUTH).json() == {"configured": False, "sync": None}
+        empty = {"configured": False, "url": None, "sync": None}
+        assert client.get("/v1/ics", headers=AUTH).json() == empty
         saved = client.put("/v1/ics", headers=AUTH, json={"url": URL})
         assert saved.status_code == 200
-        assert saved.json() == {"configured": True, "sync": None}
-        seen = [saved.text, client.get("/v1/ics", headers=AUTH).text]
+        assert saved.json() == {"configured": True, "url": URL, "sync": None}
+        assert client.get("/v1/ics", headers=AUTH).json()["url"] == URL
+        seen = []
         # Every read of the catalogue (get_context, get_rules, get_history...): never the URL.
         assert {"get_context", "get_rules", "get_history"} <= set(CATALOG)
         for name, op in CATALOG.items():
@@ -78,7 +80,7 @@ def test_the_url_is_saved_never_returned_and_can_be_erased(
     assert SECRET not in caplog.text
     with api(database_url) as client:
         erased = client.put("/v1/ics", headers=AUTH, json={"url": None})
-        assert erased.json() == {"configured": False, "sync": None}
+        assert erased.json() == {"configured": False, "url": None, "sync": None}
     with sessions() as s:
         assert get_setting(s, ICS_URL_SETTING) is None
 

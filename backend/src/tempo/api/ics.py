@@ -1,11 +1,12 @@
 """Technical iCal setting chosen in Home Assistant: the URL of the university timetable.
 
-``GET /v1/ics``: whether a URL is saved (never the URL) and the last synchronisation
-(``job_statuses``). ``PUT /v1/ics``: save an https URL, or erase it with ``null``; the worker
-synchronises a new URL at its next round. The URL often embeds a personal token: stored in clear
-in ``app_setting`` (hence in the backups), it is never returned nor read by the operation
-catalogue, and never written to the audit (the change is audited without its value) or to the
-logs. Not a business operation: never exposed to the LLM.
+``GET /v1/ics``: the saved URL (shown in clear in Home Assistant's options, user's request of
+08/12) and the last synchronisation (``job_statuses``). ``PUT /v1/ics``: save an https URL, or
+erase it with ``null``; the worker synchronises a new URL at its next round. The URL often embeds
+a personal token: stored in clear in ``app_setting`` (hence in the backups), it is returned only
+here, to the API's clients, never read by the operation catalogue, and never written to the audit
+(the change is audited without its value) or to the logs. Not a business operation: never
+exposed to the LLM.
 """
 
 from typing import Annotated, Any
@@ -38,7 +39,8 @@ class IcsUrl(BaseModel):
 
 def _state(session: Session) -> dict[str, Any]:
     sync = next((job for job in job_statuses(session) if job["name"] == "ics_sync"), None)
-    return {"configured": get_setting(session, ICS_URL_SETTING) is not None, "sync": sync}
+    url = get_setting(session, ICS_URL_SETTING)
+    return {"configured": url is not None, "url": url, "sync": sync}
 
 
 @router.get("/ics")

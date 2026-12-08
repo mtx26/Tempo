@@ -69,8 +69,7 @@
           "notify_service": "Service de notification (facultatif)",
           "proposal_page": "Page ouverte par une notification à confirmer (facultatif)",
           "calendar_base_url": "Adresse publique de l'agenda (facultatif)",
-          "ics_url": "URL iCal de l'horaire de l'université (écriture seule)",
-          "ics_url_clear": "Effacer l'URL iCal enregistrée"
+          "ics_url": "URL iCal de l'horaire de l'université"
         },
         "data_description": {
           "scan_interval": "Secondes entre deux interrogations du backend (minimum 30).",
@@ -78,8 +77,7 @@
           "proposal_page": "Pour l'application compagnon : le chemin du tableau de bord de la carte de Lia, par exemple /lovelace/lia. Un appui sur la notification d'un changement à confirmer l'ouvre, avec la conversation (pas pour une demande de Claude). Vide : l'application s'ouvre comme avant.",
           "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
           "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
-          "ics_url": "L'adresse https du flux de l'horaire. Tempo l'enregistre et ne la réaffiche jamais : laissez le champ vide pour garder l'URL enregistrée. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes.",
-          "ics_url_clear": "Ignoré si une nouvelle URL est saisie."
+          "ics_url": "L'adresse https du flux de l'horaire, enregistrée par Tempo et affichée ici : videz le champ pour l'effacer. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes."
         },
         "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec l'assistant Tempo.\n\nURL d'abonnement de l'agenda du téléphone (à garder secrète) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
       }

@@ -170,10 +170,10 @@ address and university timetable iCal URL. When the public calendar address is s
 address of the host that publishes `/calendar/`, without a path), the options form shows the
 phone calendar subscription URL. Keep this URL secret.
 
-The **university timetable iCal URL** (an `https` address) is write-only: the integration sends
-it to the backend (`PUT /v1/ics`) and never stores it, shows it again or logs it. The field is
-empty each time the options open; leave it empty to keep the saved URL. Once a URL is saved, an
-**Erase** box removes it (it is ignored when a new URL is entered). The options form shows the
+The **university timetable iCal URL** (an `https` address) is kept by the backend
+(`PUT /v1/ics`), never in the integration's entry nor its logs. The options show the saved URL in
+clear (`GET /v1/ics`); change it to replace it, empty the field to erase it (like the public
+calendar address). The options form shows the
 last synchronisation of the timetable (status, error kind, local time). The backend synchronises
 a new URL at its worker's next round, usually within a minute or two. The iCal fields appear only
 when the backend serves `/v1/ics` (Tempo backend 0.10.0 or later).
@@ -215,7 +215,8 @@ and a highlighted one for what arrives or moves.
 - The calendar subscription URL contains a secret token. It is shown in the options form and is
   never exposed as an entity.
 - The university iCal URL often contains a personal token. Home Assistant only sends it to the
-  backend, which stores it in clear in its database (hence in its backups) and never returns it.
+  backend, which stores it in clear in its database (hence in its backups) and returns it only to
+  the options form (`GET /v1/ics`).
 
 ## Development
 

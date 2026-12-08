@@ -16,7 +16,6 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from custom_components.tempo.const import (
     CONF_CALENDAR_BASE_URL,
     CONF_ICS_URL,
-    CONF_ICS_URL_CLEAR,
     CONF_LLM_MODEL,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
@@ -319,17 +318,16 @@ def _suggested(result: Any, key: str) -> Any:
     return (marker.description or {}).get("suggested_value")
 
 
-async def test_options_send_the_ics_url_write_only(
+async def test_options_send_the_ics_url_to_the_backend_only(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
     init_integration: MockConfigEntry,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The iCal URL goes to the backend only: never stored in the entry, shown or logged."""
+    """The iCal URL goes to the backend only: never stored in the entry nor logged."""
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    schema = result["data_schema"].schema
-    assert CONF_ICS_URL in schema and CONF_ICS_URL_CLEAR not in schema  # nothing saved yet
-    assert _suggested(result, CONF_ICS_URL) is None
+    assert list(result["data_schema"].schema)[-1] == CONF_ICS_URL  # no box to erase it
+    assert not _suggested(result, CONF_ICS_URL)  # nothing saved yet
     assert result["description_placeholders"]["ics_sync"] == "-"
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**OPTIONS, CONF_ICS_URL: f" {ICS_URL} "}
@@ -341,7 +339,7 @@ async def test_options_send_the_ics_url_write_only(
     assert "k3y" not in caplog.text
 
 
-async def test_options_with_an_empty_ics_url_change_nothing(
+async def test_options_without_a_saved_ics_url_and_an_empty_field_change_nothing(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
@@ -353,10 +351,14 @@ async def test_options_with_an_empty_ics_url_change_nothing(
     await hass.async_block_till_done()
 
 
-async def test_options_erase_the_saved_ics_url(
+SAVED = {"configured": True, "url": ICS_URL}
+
+
+async def test_options_show_the_saved_ics_url_and_emptying_it_erases_it(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
-    """A saved URL is never shown: its last synchronisation is, with a box to erase it."""
+    """The saved URL is pre-filled in clear with its last synchronisation (user's request of
+    08/12); an emptied field erases it."""
     aioclient_mock.clear_requests()
     sync = {
         "name": "ics_sync",
@@ -366,21 +368,33 @@ async def test_options_erase_the_saved_ics_url(
         "status": "error",
         "last_error": "JobError",
     }
-    aioclient_mock.get(f"{BASE}/v1/ics", json={"configured": True, "sync": sync})
+    aioclient_mock.get(f"{BASE}/v1/ics", json={**SAVED, "sync": sync})
     mock_backend(aioclient_mock)  # the first registered answer for a URL wins
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    assert CONF_ICS_URL_CLEAR in result["data_schema"].schema
-    assert _suggested(result, CONF_ICS_URL) is None
+    assert _suggested(result, CONF_ICS_URL) == ICS_URL
     assert result["description_placeholders"]["ics_sync"] == "error (JobError), 2026-11-23 07:30"
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL_CLEAR: True}
-    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], OPTIONS)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert calls(aioclient_mock, "PUT", "/v1/ics")[-1][2] == {"url": None}
     await hass.async_block_till_done()
 
 
-async def test_refused_ics_url_is_reported_and_never_shown_again(
+async def test_options_keeping_the_saved_ics_url_change_nothing(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}/v1/ics", json={**SAVED, "sync": None})
+    mock_backend(aioclient_mock)
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**OPTIONS, CONF_ICS_URL: ICS_URL}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert not calls(aioclient_mock, "PUT", "/v1/ics")
+    await hass.async_block_till_done()
+
+
+async def test_refused_ics_url_is_reported_and_kept_in_the_form(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
     init_integration: MockConfigEntry,
@@ -396,7 +410,7 @@ async def test_refused_ics_url_is_reported_and_never_shown_again(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_ICS_URL: "invalid_ics_url"}
-    assert _suggested(result, CONF_ICS_URL) is None  # even after an error
+    assert _suggested(result, CONF_ICS_URL) == "webcal://uni.example/ical/k3y.ics"  # to fix it
     assert "k3y" not in caplog.text
 
 
@@ -429,3 +443,38 @@ async def test_backend_without_ics_hides_the_ics_fields(
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
     assert CONF_ICS_URL not in result["data_schema"].schema
     assert result["description_placeholders"]["ics_sync"] == "-"
+
+
+async def test_a_hidden_ics_field_never_erases_the_url_saved_meanwhile(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """The form shown without the iCal field (backend unavailable then): submitting it sends
+    nothing, even when the backend answers again with a saved URL (review of 08/12)."""
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}/v1/ics", status=503)
+    mock_backend(aioclient_mock)
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    assert CONF_ICS_URL not in result["data_schema"].schema
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}/v1/ics", json={**SAVED, "sync": None})
+    mock_backend(aioclient_mock)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], OPTIONS)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert not calls(aioclient_mock, "PUT", "/v1/ics")
+    await hass.async_block_till_done()
+
+
+async def test_a_changed_ics_url_is_sent_even_if_the_backend_state_is_unreadable_then(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """The field shown, a new URL typed: it is sent although GET /v1/ics fails at submission."""
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}/v1/ics", status=503)
+    mock_backend(aioclient_mock)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**OPTIONS, CONF_ICS_URL: ICS_URL}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert calls(aioclient_mock, "PUT", "/v1/ics")[-1][2] == {"url": ICS_URL}
+    await hass.async_block_till_done()

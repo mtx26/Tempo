@@ -18,8 +18,8 @@ dashboard of Lia's card, with the conversation); empty: the app opens as before.
 CONF_LLM_MODEL: Final = "llm_model"
 """Not stored in the entry: the backend holds the choice (GET/PUT /v1/llm)."""
 CONF_ICS_URL: Final = "ics_url"
-"""Write-only: sent to the backend (PUT /v1/ics), never stored in the entry, shown or logged."""
-CONF_ICS_URL_CLEAR: Final = "ics_url_clear"
+"""Kept by the backend (PUT /v1/ics), shown in the options (GET /v1/ics), never stored in the
+entry nor logged."""
 
 LIA_REPLY_EVENT: Final = "lia_reply"
 """Fired by Lia's integration (the home's generic assistant, repository maison) after each reply,
