@@ -75,7 +75,7 @@
         "data_description": {
           "scan_interval": "Secondes entre deux interrogations du backend (minimum 30).",
           "notify_service": "Par exemple notify.mobile_app_telephone, pour les notifications informatives et les alertes de départ.",
-          "proposal_page": "Le chemin du tableau de bord de la carte de Lia, par exemple /lovelace/lia : un appui sur la notification d'un changement à confirmer l'ouvre, avec la conversation. Vide : l'application s'ouvre comme avant.",
+          "proposal_page": "Pour l'application compagnon : le chemin du tableau de bord de la carte de Lia, par exemple /lovelace/lia. Un appui sur la notification d'un changement à confirmer l'ouvre, avec la conversation (pas pour une demande de Claude). Vide : l'application s'ouvre comme avant.",
           "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
           "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
           "ics_url": "L'adresse https du flux de l'horaire. Tempo l'enregistre et ne la réaffiche jamais : laissez le champ vide pour garder l'URL enregistrée. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes.",

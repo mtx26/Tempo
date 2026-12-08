@@ -626,7 +626,7 @@ classDiagram
  Reminder ..> Activity
 ```
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic `0001`–`0029`) :
+Correspondance avec PostgreSQL (`db/models.py`, schéma Alembic `0037`) :
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
 `race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
 par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
@@ -1990,7 +1990,10 @@ flowchart TD
   panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
   au prochain relevé. La proposition se décide dans la conversation où elle a été faite
-  (celle de Claude avec Claude, `requested_by: claude`, sa notification le dit).
+  (celle de Claude avec Claude, `requested_by: claude`, sa notification le dit). Avec
+  l'option « page ouverte par une notification à confirmer » (décision de l'utilisateur du
+  08/12), un appui sur la notification d'une proposition ouvre cette page, le tableau de bord de
+  la carte de Lia avec la conversation ; pas pour une demande de Claude.
 - Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
   rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent
   l'étiquette du trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ;
@@ -2142,7 +2145,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm (dépôt maison depuis le 08/12) prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). Déploiement : la 0.9.0 tourne en production depuis le 06/12 (pile Swarm `tempo` sur Portainer, worker actif, coachbox 1/1) ; la 0.10.0, publiée le 07/12, n'est pas encore déployée. **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm (dépôt maison depuis le 08/12) prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). Déploiement : la 0.15.0 tourne en production depuis le 08/12 (schéma 0037, pile Swarm `tempo` sur Portainer, worker actif, coachbox, Lia 0.1.0 comme second agent de conversation) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |
 
 Recette sur la pile complète du 24/11/2026, rejouée le 26/11 en 0.8.2
 (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels, worker actif ; ancien

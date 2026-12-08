@@ -9,7 +9,8 @@ proposal, or changing anything, is done by talking to the Tempo assistant.
   with the same tag (the alerts and reminders of one trip share theirs, the backend decides);
 * pending proposals are pushed once to the optional notify service, with a hint to answer
   the assistant; with the option ``proposal_page``, a tap opens that page (the dashboard of
-  Lia's card, where the conversation is shown).
+  Lia's card, where the conversation is shown), except for Claude's requests (decided with
+  Claude).
 
 Departure alerts and reminders are ordinary backend notifications (one source, deduplicated
 there): the bridge never builds its own.
@@ -106,7 +107,7 @@ class TempoNotificationBridge:
         try:
             service = self.notify_service
             if service is not None and not self._surfaced.get(notification_id):
-                await self._async_call_notify(service, title, message, tag)
+                await self._async_call_notify(service, title, message, {"tag": tag})
                 self._surfaced[notification_id] = True
             await self._coordinator.client.ack_notification(notification_id)
         except (HomeAssistantError, TempoError) as err:
@@ -123,20 +124,24 @@ class TempoNotificationBridge:
             return
         title = f"Tempo : {proposal.get('title') or 'modification à approuver'}"
         # Confirmed where it was asked (user's decision of 08/12): Claude's with Claude.
-        hint = CLAUDE_HINT if proposal.get("requested_by") == "claude" else PROPOSAL_HINT
+        claude = proposal.get("requested_by") == "claude"
+        hint = CLAUDE_HINT if claude else PROPOSAL_HINT
+        # The page (Lia's card) only for what is decided there, not Claude's requests.
+        page = None if claude else self._entry.options.get(CONF_PROPOSAL_PAGE)
+        # clickAction: the Android app; url: the iOS app.
+        data = {"tag": tag} | ({"clickAction": page, "url": page} if page else {})
         self._in_flight.add(tag)
         self._hass.async_create_task(
-            self._async_deliver_proposal(service, proposal_id, title, hint, tag), eager_start=True
+            self._async_deliver_proposal(service, proposal_id, title, hint, data),
+            eager_start=True,
         )
 
     async def _async_deliver_proposal(
-        self, service: str, proposal_id: str, title: str, hint: str, tag: str
+        self, service: str, proposal_id: str, title: str, hint: str, data: dict[str, str]
     ) -> None:
-        page = self._entry.options.get(CONF_PROPOSAL_PAGE)
-        # clickAction: the Android app; url: the iOS app.
-        opens = {"clickAction": page, "url": page} if page else {}
+        tag = data["tag"]
         try:
-            await self._async_call_notify(service, title, hint, tag, opens)
+            await self._async_call_notify(service, title, hint, data)
             self._notified_proposals.add(proposal_id)
         except HomeAssistantError as err:
             LOGGER.warning("Tempo proposal delivery will be retried (%s)", type(err).__name__)
@@ -144,10 +149,9 @@ class TempoNotificationBridge:
             self._in_flight.discard(tag)
 
     async def _async_call_notify(
-        self, service: str, title: str, message: str, tag: str, opens: dict[str, str] | None = None
+        self, service: str, title: str, message: str, data: dict[str, str]
     ) -> None:
         domain, _, name = service.partition(".")
-        data = {"tag": tag, **(opens or {})}
         await self._hass.services.async_call(
             domain, name, {"title": title, "message": message, "data": data}, blocking=True
         )

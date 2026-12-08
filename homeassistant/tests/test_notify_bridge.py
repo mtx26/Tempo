@@ -154,6 +154,15 @@ async def test_a_tap_on_a_proposal_opens_the_chosen_page(
     }
     assert data["tempo_notif-1"] == {"tag": "tempo_notif-1"}
 
+    claude = [*PROPOSALS, {**PROPOSALS[0], "id": "prop-2", "requested_by": "claude"}]
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, proposals=claude)
+    await poll(hass)
+    pushed = [
+        c.data["data"] for c in notify_calls if c.data["data"]["tag"] == "tempo_proposal_prop-2"
+    ]
+    assert pushed == [{"tag": "tempo_proposal_prop-2"}]  # decided with Claude: the app opens
+
 
 async def test_no_notify_service_no_push(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry

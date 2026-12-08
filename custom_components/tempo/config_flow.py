@@ -350,8 +350,9 @@ async def _save_ics_url(client: TempoApiClient, user_input: dict[str, Any]) -> d
 
 
 class TempoOptionsFlow(OptionsFlowWithReload):
-    """Technical options: phone tracker, polling interval, notify service, AI model, public
-    calendar address, university iCal URL (write-only). Everything else (places, residences,
+    """Technical options: phone tracker, polling interval, notify service, page opened by a
+    notification to confirm, AI model, public calendar address, university iCal URL
+    (write-only). Everything else (places, residences,
     rules, tasks, events) is managed by conversation with the Tempo assistant.
     """
 
