@@ -28,7 +28,7 @@ async def test_state_is_next_event(hass: HomeAssistant, init_integration: MockCo
     assert state.state == "off"
     assert state.attributes["message"] == "Home → Campus Plaine"
     assert state.attributes["start_time"] == "2026-11-23 09:20:00"
-    assert "BUS 71 (STIB)" in state.attributes["description"]
+    assert state.attributes["description"].startswith("Départ 09:20, arrivée 09:55")
 
 
 async def _get_events(hass: HomeAssistant, start: datetime, end: datetime) -> list[dict[str, Any]]:
@@ -102,8 +102,9 @@ def test_item_mapping_helpers() -> None:
         )
         is None
     ), "naive timestamps are rejected"
-    text = describe_item({"type": "travel", "status": "impossible", "fixed": False})
-    assert "trajet impossible" in text
+    impossible = {"type": "travel", "status": "impossible", "fixed": False}
+    text = describe_item({**impossible, "travel_details": "Aucun trajet possible à temps."})
+    assert text == "Aucun trajet possible à temps."
     event = item_to_event(SCHEDULE[0])
     assert event is not None
     assert event.uid == "travel-1"
@@ -121,15 +122,17 @@ def test_every_item_with_a_state_shows_it() -> None:
     assert "État" not in describe_item({"type": "travel", "status": "routed"})
 
 
-def test_expired_forecasts_use_the_same_passenger_information_as_the_backend() -> None:
-    details = "Prévisions du planning périmées.\nIC 07:15 Mons (quai 4) → 08:00 Bruxelles"
+def test_a_journey_is_described_as_in_the_ical_feed() -> None:
+    """A journey's description is the backend's text alone (``travel_details``, the iCal
+    feed's), without the lines of the other items."""
+    details = "Départ 07:15, arrivée 08:00.\n\n07:15 → 08:00  Train IC\n   de Mons à Bruxelles"
     item = {
         "type": "travel",
         "status": "routed",
+        "fixed": False,
+        "location": "Bruxelles",
         "stale_snapshot": True,
         "travel_details": details,
         "legs": [{"realtime": True}],
     }
-    observed = describe_item(item)
-    assert details in observed
-    assert "[temps réel]" not in observed
+    assert describe_item(item) == details

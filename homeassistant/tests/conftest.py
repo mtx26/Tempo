@@ -53,6 +53,11 @@ SUMMARY: dict[str, Any] = {
         "status": "routed",
         "departure": "2026-11-23T09:20:00+01:00",
         "arrival": "2026-11-23T09:55:00+01:00",
+        "travel_details": (
+            "Départ 09:20, arrivée 09:55 à Campus Plaine.\n\n"
+            "09:20 → 09:30  Rejoindre Gare Centrale, 10 min\n"
+            "09:32 → 09:55  Bus 71\n   de Gare Centrale à Campus Plaine"
+        ),
         "legs": [
             {
                 "mode": "WALK",

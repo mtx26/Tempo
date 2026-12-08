@@ -9,17 +9,18 @@ Checked (``validate_plan``, one rule set for every session of every demand): ins
 horizon, its window and allowed intervals (strict conditions), before its deadline, on the
 grid, its length (a block: its minutes; split: within its session bounds), not at the residence
 while its base is unknown, the order (never before the end of a session of a demand it
-follows), no overlap with busy time, commitments, journeys or another session; kept sessions
-unchanged; no more work than asked (``Preferences.to_plan``), all of it when the plan says
-complete; every journey serving a session is routed and does not overlap a commitment. The
-journeys themselves: ``validate_journeys``.
+follows), at most one flexible training a local day (the days of the fixed trainings are out
+of its allowed intervals), no overlap with busy time, commitments, journeys or another
+session; kept sessions unchanged; no more work than asked (``Preferences.to_plan``), all of it
+when the plan says complete; every journey serving a session is routed and does not overlap a
+commitment. The journeys themselves: ``validate_journeys``.
 """
 
 import itertools
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from tempo.scheduler.model import Demand, PlanningProblem, PlanResult, PlanStatus, Session
 from tempo.timeutil import Interval, utc
@@ -138,6 +139,13 @@ def validate_plan(
             found.append(f"{demand.id}: {planned} min planned, more than requested")
         if result.status is PlanStatus.COMPLETE and demand.minutes - planned >= demand.low:
             found.append(f"{demand.id}: status complete but work is missing")
+    trainings: defaultdict[date, set[str]] = defaultdict(set)
+    for item in placed:
+        if item.demand in demands and demands[item.demand].training:
+            trainings[item.start.astimezone(problem.timezone).date()].add(item.demand)
+    for day, ids in sorted(trainings.items()):
+        if len(ids) > 1:
+            found.append(f"{day}: two flexible trainings the same day ({', '.join(sorted(ids))})")
     for trip in trips:
         if trip.serves is None:
             continue

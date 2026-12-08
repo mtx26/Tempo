@@ -59,6 +59,8 @@ class Demand:
     located: bool = False
     work: bool = False
     """Its work is logged (study, a task): with a deadline, it passes first (``due``)."""
+    training: bool = False
+    """A flexible training: never on the local day of another (``solver._add_training_days``)."""
 
     def __post_init__(self) -> None:
         if self.minutes < 0 or not 0 < self.low <= self.high:

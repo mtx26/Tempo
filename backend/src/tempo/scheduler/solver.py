@@ -360,6 +360,7 @@ class _Builder:
             self._add_activity(index, piece)
         self._add_fixed_zones()
         self._add_order()
+        self._add_training_days()
         self._add_stability()
         model = self.model
         model.add_no_overlap(self.global_intervals)
@@ -761,6 +762,30 @@ class _Builder:
                 for present, start in starts.get(demand.id, []):
                     for placed, end in ends.get(ref, []):
                         self.model.add(start >= end).only_enforce_if([placed, present])
+
+    def _add_training_days(self) -> None:
+        """At most one flexible training a local day (demande du 08/12): a day taken by a
+        session of one training is closed to the others (the days of the fixed trainings are
+        already out of their allowed time, ``engine._demand``)."""
+        model = self.model
+        taken: dict[int, dict[str, cp_model.IntVar]] = {}
+        for act in self.activities:
+            demand = act.item.demand
+            if not demand.training:
+                continue
+            for day in set(act.days):
+                on = taken.setdefault(day, {}).get(demand.id)
+                if on is None:
+                    on = model.new_bool_var(f"training_{demand.id}_{day}")
+                    taken[day][demand.id] = on
+                others = [i for i, d in enumerate(act.days) if d != day]
+                # Placed on that day: the day is taken by its demand.
+                model.add_linear_expression_in_domain(
+                    act.index, cp_model.Domain.from_values(others)
+                ).only_enforce_if([act.present, ~on])
+        for by_demand in taken.values():
+            if len(by_demand) > 1:
+                model.add_at_most_one(by_demand.values())
 
     def _families(self) -> dict[tuple[str, int], list[_Block]]:
         """The sessions of each family, by demand and day."""

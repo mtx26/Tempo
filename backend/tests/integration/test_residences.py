@@ -505,7 +505,7 @@ def test_planned_journey_from_a_place_with_access_starts_before_the_first_transp
     session: Session,
 ) -> None:
     """The published journey of the plan opens with the access leg, as long as stated, and the
-    text shown to the user describes it ("Dépôt N min")."""
+    text shown to the user opens with it (« Rejoindre … »)."""
     from datetime import datetime
 
     from tempo.transport.itinerary import describe_travel
@@ -530,7 +530,9 @@ def test_planned_journey_from_a_place_with_access_starts_before_the_first_transp
         assert minutes == 10
         first_transit = next(leg for leg in rest if leg["mode"] not in ("WALK", "ACCESS"))
         assert access["end"] <= first_transit["start"]
-        assert describe_travel(trip, TZ).splitlines()[0] == "Dépôt 10 min"
+        start = datetime.fromisoformat(access["start"]).astimezone(TZ)
+        assert describe_travel(trip, TZ).splitlines()[2].startswith(f"{start:%H:%M} → ")
+        assert "  Rejoindre " in describe_travel(trip, TZ).splitlines()[2]
 
 
 def test_unequal_base_locations_and_the_base_location_of_the_day(session: Session) -> None:

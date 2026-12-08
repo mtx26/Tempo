@@ -270,3 +270,21 @@ def test_an_activity_reached_or_left_by_the_users_own_means() -> None:
     )
     unknown = Stop("Kiné", "pool", pool, travel_back=False)
     assert validate_journeys([], [unknown, elsewhere]) == []
+
+
+def test_two_flexible_trainings_the_same_day_are_detected() -> None:
+    """Demande du 08/12 : au plus un entraînement flexible par jour local."""
+    trainings = [
+        Demand(ref, ref, 60, 60, 60, at(0), at(18), allowed=(Interval(at(8), at(18)),))
+        for ref in ("t1", "t2")
+    ]
+    trainings = [replace(d, training=True) for d in trainings]
+    sessions = [Session("t1", "t1", at(8), at(9)), Session("t2", "t2", at(14), at(15))]
+    violations = validate_plan(make_problem(*trainings), plan(*sessions))
+    assert any("two flexible trainings" in v for v in violations)
+    other_day = [Session("t1", "t1", at(8), at(9)), Session("t2", "t2", at(8, day=2), at(9, day=2))]
+    trainings = [
+        replace(trainings[1], end=at(18, day=2), allowed=(Interval(at(8), at(18, day=2)),)),
+        trainings[0],
+    ]
+    assert validate_plan(make_problem(*trainings), plan(*other_day)) == []

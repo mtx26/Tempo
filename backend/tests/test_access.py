@@ -112,12 +112,12 @@ def test_access_starts_duration_before_the_first_public_transport_and_is_describ
     lines = describe_travel(
         {**journey_payload(out, operator_key="agency"), "status": "routed"}, TZ
     ).splitlines()
-    assert lines[0] == "Dépôt 12 min" and lines[1].startswith("BUS ")
+    assert lines[2].endswith(", 12 min") and "  Bus" in lines[3]  # the access, then the bus
     (back,) = search(
         routing(Recorder()), CAMPUS.coordinates, HOUSE.coordinates, NINE, arrive_by=True
     )
     text = describe_travel({**journey_payload(back, operator_key="agency"), "status": "routed"}, TZ)
-    assert text.splitlines()[-1] == "Dépôt 12 min"
+    assert text.splitlines()[-1].endswith(", 12 min")
     assert (back.legs[-1].origin_name, back.legs[-1].destination_name) == ("Arrêt A", "Maison A")
 
 

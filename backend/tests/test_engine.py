@@ -3069,3 +3069,69 @@ def test_a_located_split_activity_follows_the_session_rules() -> None:
     gaps = [utc(b.start) - utc(a.end) for a, b in itertools.pairwise(sessions)]
     assert all(gap >= timedelta(minutes=60) for gap in gaps), gaps
     assert outcome.status is OutcomeStatus.COMPLETE
+
+
+def _training(ref: str, first: datetime, last: datetime, **kw: Any) -> ActivityRequest:
+    """A flexible training of an hour at the residence, anywhere in ``first`` .. ``last``."""
+    return ActivityRequest(
+        ref,
+        ref,
+        timedelta(minutes=60),
+        first,
+        last,
+        training=True,
+        allowed=(Interval(first, last),),
+        **kw,
+    )
+
+
+def test_the_planner_never_puts_two_trainings_on_the_same_day() -> None:
+    """Demande du 08/12 : deux entraînements flexibles jamais le même jour local, même quand le
+    plan publié les y mettait (stabilité)."""
+    only_8 = _training("a", at(8, 8), at(8, 20))
+    either = _training("b", at(8, 8), at(9, 20), previous=(Interval(at(8, 15), at(8, 16)),))
+    outcome = plan(data(activities=[only_8, either]), FakeRouting())
+    check(outcome)
+    days = {s.ref: s.start.astimezone(TZ).date() for s in placed(outcome)}
+    assert days == {"activity:a": date(2026, 12, 8), "activity:b": date(2026, 12, 9)}
+
+
+def test_a_flexible_training_avoids_the_day_of_a_fixed_training() -> None:
+    """Un entraînement fixé (décidé par l'utilisateur : heure fixe ou verrouillé) garde sa
+    journée : l'entraînement flexible va un autre jour."""
+    fixed = Commitment(
+        "fixed",
+        "Côtes",
+        at(8, 9),
+        at(8, 10),
+        CommitmentKind.TRAINING,
+        late_allowed=False,
+        at_home=True,
+    )
+    flexible = _training("b", at(8, 8), at(9, 20), previous=(Interval(at(8, 15), at(8, 16)),))
+    outcome = plan(data(commitments=[fixed], activities=[flexible]), FakeRouting())
+    check(outcome)
+    (session,) = placed(outcome)
+    assert session.start.astimezone(TZ).date() == date(2026, 12, 9)
+
+
+def test_a_flexible_training_with_only_the_day_of_another_is_not_placed() -> None:
+    """Le calcul ne passe jamais outre : sans autre jour possible, l'entraînement flexible
+    n'est pas placé (signalé), les deux entraînements fixés du même jour restent."""
+    fixed = [
+        Commitment(
+            ref,
+            ref,
+            at(8, hour),
+            at(8, hour + 1),
+            CommitmentKind.TRAINING,
+            late_allowed=False,
+            at_home=True,
+        )
+        for ref, hour in (("f1", 9), ("f2", 17))
+    ]
+    flexible = _training("b", at(8, 11), at(8, 15))
+    outcome = plan(data(commitments=fixed, activities=[flexible]), FakeRouting())
+    check(outcome)
+    assert placed(outcome) == []
+    assert outcome.unplaced_activities == ["b"]  # its id

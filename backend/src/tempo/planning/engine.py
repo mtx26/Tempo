@@ -54,7 +54,7 @@ from tempo.scheduler.validate import (
     validate_journeys,
     validate_plan,
 )
-from tempo.timeutil import Interval, end_of_day, subtract, utc
+from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import (
     TravelProfile,
@@ -1368,11 +1368,25 @@ def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
     return located
 
 
+def _training_days(data: PlanningInput) -> list[Interval]:
+    """The local days of the fixed trainings (fixed time or locked: decided by the user): a
+    flexible training never goes there (demande du 08/12)."""
+    days = {
+        moment.astimezone(data.timezone).date()
+        for c in data.commitments
+        if c.kind is CommitmentKind.TRAINING
+        for moment in (c.start, c.end - timedelta(microseconds=1))
+    }
+    return [Interval(local_midnight(d, data.timezone), end_of_day(d, data.timezone)) for d in days]
+
+
 def _demand(data: PlanningInput, request: ActivityRequest, outings: Outings) -> Demand:
     """The activity as the solver places it: what its strict conditions allow less the
-    uncertain periods (for a training at the residence, every period whose base is unknown);
-    never after its deadline."""
+    uncertain periods (for a training at the residence, every period whose base is unknown) and,
+    for a training, the days of the fixed trainings; never after its deadline."""
     removed = outings.unknown_base if request.at_home else outings.uncertain
+    if request.training:
+        removed = [*removed, *_training_days(data)]
     minutes = int(request.duration.total_seconds() // 60)
     low, high = request.sessions or (minutes, minutes)
     return Demand(
@@ -1389,6 +1403,7 @@ def _demand(data: PlanningInput, request: ActivityRequest, outings: Outings) -> 
         previous=request.previous,
         located=request.located,
         work=request.work,
+        training=request.training,
     )
 
 

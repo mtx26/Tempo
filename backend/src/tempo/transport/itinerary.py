@@ -20,6 +20,7 @@ from tempo.timeutil import utc
 from tempo.transport.access import Access, AccessRouting, Routing
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import (
+    STREET_MODES,
     Journey,
     Leg,
     PlanPage,
@@ -802,63 +803,117 @@ def answer_from_payload(raw: dict[str, Any]) -> Answer:
 
 
 def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
-    """Shared passenger information for iCal and Home Assistant."""
-    legs = item.get("legs") or []
+    """The passenger's description of a journey, the same in the iCal feed and in Home
+    Assistant (``travel_details``): when it leaves and arrives, one line per step (the stretches
+    on foot or by the user's own access to transport joined), then what to know."""
+    legs = [
+        leg for leg in item.get("legs") or [] if all(leg.get(f) for f in ("start", "end", "mode"))
+    ]
     if not legs:
         return "Aucun trajet possible à temps."
-    lines = []
+    header = f"Départ {_hhmm(legs[0]['start'], tz)}, arrivée {_hhmm(legs[-1]['end'], tz)}"
+    if destination := item.get("destination_name"):
+        header += f" à {destination}"
+    if (margin := item.get("arrival_margin_seconds")) is not None:
+        what = f"« {title} »" if (title := item.get("event_title")) else "le début"
+        header += f", {margin // 60} min avant {what}"
+    lines = [header + "."]
     if item.get("refresh_status") == "unavailable":
-        lines.append("Actualisation indisponible.")
+        lines.append("Mise à jour en temps réel indisponible.")
     elif item.get("refresh_status") == "disrupted":
-        lines.append("Trajet compromis. Une nouvelle recherche est demandée.")
+        lines.append("Trajet perturbé : un autre itinéraire est recherché.")
     if item.get("stale_snapshot"):
         lines.append("Horaires et quais à vérifier (prévisions du planning périmées).")
     elif any(leg.get("prediction_freshness") == "unverified" for leg in legs):
-        lines.append("Prévisions MOTIS. Fraîcheur individuelle non vérifiée.")
-    for leg in legs:
-        if not all(leg.get(field) for field in ("start", "end", "mode")):
+        lines.append("Horaires non confirmés en temps réel.")
+    lines.append("")
+    steps = _steps(legs)
+    for k, step in enumerate(steps):
+        if step[0]["mode"] not in STREET_MODES:
+            lines += _ride(step[0], tz)
             continue
-        lines.append(_passenger_leg(leg, tz))
-        if stops := leg.get("skipped_stops"):
-            lines.append(f"Arrêts signalés supprimés — {', '.join(stops)}")
-    for connection in item.get("connections", []):
-        minutes = connection["margin_seconds"] // 60
-        lines.append(
-            f"Correspondance {connection['arrival_stop']} → {connection['departure_stop']} "
-            f"— marge calculée {minutes} min, correspondance non garantie."
-        )
-    if (margin := item.get("arrival_margin_seconds")) is not None:
-        lines.append(f"Marge calculée avant le début de l'engagement — {margin // 60} min.")
-    for alternative in item.get("alternatives", []):
-        start = datetime.fromisoformat(alternative["departure"]).astimezone(tz)
-        end = datetime.fromisoformat(alternative["arrival"]).astimezone(tz)
-        lines.append(f"Itinéraire de secours — {start:%H:%M} → {end:%H:%M}.")
-    lines.extend(item.get("warnings") or ())
+        if k + 1 < len(steps):
+            ride = steps[k + 1][0]
+            where = _stop(
+                ride.get("from"), ride.get("departure_track"), ride.get("scheduled_departure_track")
+            )
+        else:
+            where = item.get("destination_name") or _place(step[-1].get("to")) or "la destination"
+        verb = "Changer à pied vers" if 0 < k < len(steps) - 1 else "Rejoindre"
+        minutes = _between(step[0]["start"], step[-1]["end"])
+        lines.append(f"{_span(step, tz)}  {verb} {where}, {minutes} min")
+    notes = [
+        f"Correspondance à {c['departure_stop']} : {c['margin_seconds'] // 60} min pour changer, "
+        "non garantie."
+        for c in item.get("connections", [])
+    ]
+    notes += [
+        f"Autre possibilité : départ {_hhmm(a['departure'], tz)}, "
+        f"arrivée {_hhmm(a['arrival'], tz)}."
+        for a in item.get("alternatives", [])
+    ]
+    notes += list(item.get("warnings") or ())
+    if notes:
+        lines += ["", "À savoir :", *(f"- {note}" for note in notes)]
     return "\n".join(lines)
 
 
-def _passenger_leg(leg: dict[str, Any], tz: ZoneInfo) -> str:
-    start, end = datetime.fromisoformat(leg["start"]), datetime.fromisoformat(leg["end"])
-    minutes = round((utc(end) - utc(start)).total_seconds() / 60)
-    if leg["mode"] == "WALK":
-        return f"À pied {minutes} min"
-    if leg["mode"] == "ACCESS":
-        return f"Dépôt {minutes} min"
+RIDE_NAMES = {"BUS": "Bus", "COACH": "Car", "TRAM": "Tram", "SUBWAY": "Métro", "FERRY": "Bateau"}
+"""How a ride is named; a mode with RAIL in it is a train, another one is shown as it is."""
+
+PLACEHOLDERS = frozenset({"START", "END"})
+"""Names MOTIS gives the ends of a journey: not shown."""
+
+
+def _steps(legs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The legs by step: each ride alone; the stretches between two rides (on foot, the user's
+    access to transport) together."""
+    steps: list[list[dict[str, Any]]] = []
+    for leg in legs:
+        street = leg["mode"] in STREET_MODES
+        if street and steps and steps[-1][-1]["mode"] in STREET_MODES:
+            steps[-1].append(leg)
+        else:
+            steps.append([leg])
+    return steps
+
+
+def _ride(leg: dict[str, Any], tz: ZoneInfo) -> list[str]:
+    """A ride: its times, mode, line and direction, then from where to where (tracks)."""
+    mode = str(leg["mode"])
+    name = "Train" if "RAIL" in mode else RIDE_NAMES.get(mode, mode)
+    what = " ".join(part for part in (name, leg.get("line")) if part)
+    if headsign := leg.get("headsign"):
+        what += f" direction {headsign}"
+    if leg.get("cancelled"):
+        what += " (supprimé)"
     departure = _stop(
         leg.get("from"), leg.get("departure_track"), leg.get("scheduled_departure_track")
     )
     arrival = _stop(leg.get("to"), leg.get("arrival_track"), leg.get("scheduled_arrival_track"))
-    service = [
-        part for part in (leg.get("agency") or leg.get("operator"), leg.get("headsign")) if part
-    ]
-    cancellation = " (supprimé)" if leg.get("cancelled") else ""
-    return " · ".join(
-        [
-            f"{leg.get('line') or leg['mode']} {start.astimezone(tz):%H:%M} {departure} → "
-            f"{end.astimezone(tz):%H:%M} {arrival}{cancellation}",
-            *service,
-        ]
-    )
+    lines = [f"{_span([leg], tz)}  {what}", f"   de {departure} à {arrival}"]
+    if stops := leg.get("skipped_stops"):
+        lines.append(f"   arrêts supprimés : {', '.join(stops)}")
+    return lines
+
+
+def _hhmm(value: str, tz: ZoneInfo) -> str:
+    return f"{datetime.fromisoformat(value).astimezone(tz):%H:%M}"
+
+
+def _span(legs: list[dict[str, Any]], tz: ZoneInfo) -> str:
+    return f"{_hhmm(legs[0]['start'], tz)} → {_hhmm(legs[-1]['end'], tz)}"
+
+
+def _between(start: str, end: str) -> int:
+    seconds = (
+        utc(datetime.fromisoformat(end)) - utc(datetime.fromisoformat(start))
+    ).total_seconds()
+    return round(seconds / 60)
+
+
+def _place(name: str | None) -> str | None:
+    return None if name in PLACEHOLDERS else name
 
 
 def _stop(name: str | None, track: str | None, scheduled: str | None) -> str:

@@ -46,28 +46,12 @@ async def async_setup_entry(
     async_add_entities([TempoCalendarEntity(entry.runtime_data.coordinator)])
 
 
-def _hhmm(value: Any) -> str:
-    parsed = parse_dt(value)
-    return dt_util.as_local(parsed).strftime("%H:%M") if parsed else "?"
-
-
-def describe_legs(legs: list[dict[str, Any]]) -> list[str]:
-    """Return one human-readable line per travel leg."""
-    lines: list[str] = []
-    for leg in legs:
-        mode = str(leg.get("mode") or "?")
-        line = f" {leg['line']}" if leg.get("line") else ""
-        agency = f" ({leg['agency']})" if leg.get("agency") else ""
-        lines.append(
-            f"{_hhmm(leg.get('start'))}-{_hhmm(leg.get('end'))} {mode}{line}{agency}: "
-            f"{leg.get('from') or '?'} → {leg.get('to') or '?'}"
-        )
-    return lines
-
-
 def describe_item(item: dict[str, Any]) -> str:
-    """Build the calendar description of a schedule item."""
+    """Build the calendar description of a schedule item; a journey's is the backend's
+    (``travel_details``), the same as in the iCal feed."""
     kind = str(item.get("type", ""))
+    if kind == "travel":
+        return str(item.get("travel_details") or "")
     lines = [f"Type : {TYPE_LABELS.get(kind, kind)}"]
     lines.append("Horaire fixe" if item.get("fixed") else "Déplaçable par Tempo")
     if item.get("locked"):
@@ -77,18 +61,6 @@ def describe_item(item: dict[str, Any]) -> str:
         lines.append(f"État : {STATE_LABELS.get(state, state)}")
     if item.get("location"):
         lines.append(f"Lieu : {item['location']}")
-    if kind == "travel" and (published := item.get("travel_details")):
-        lines.append(str(published))
-    elif kind == "travel":
-        lines.append(f"Statut du trajet : {item.get('status') or 'unknown'}")
-        if item.get("status") == "impossible":
-            lines.append("Aucun itinéraire trouvé : trajet impossible")
-        if item.get("stale_snapshot"):
-            lines.append("Horaires et quais à vérifier (prévisions du planning périmées).")
-        legs = item.get("legs") or []
-        if legs:
-            lines.append("Étapes :")
-            lines.extend(f"- {leg}" for leg in describe_legs(legs))
     if item.get("block_id"):
         lines.append(f"Bloc : {item['block_id']}")
     if item.get("notes"):
