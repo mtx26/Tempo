@@ -7,8 +7,11 @@ import json
 import socket
 import threading
 import time
+import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
@@ -20,7 +23,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
-from tempo.assistant.catalog import CATALOG
+from tempo.application.requests import (
+    DecideIn,
+    ProposeIn,
+    active_requests,
+    confirm,
+    decide_request,
+    prepare,
+)
+from tempo.assistant.catalog import CATALOG, OpContext
 from tempo.config import Settings
 from tempo.db.models import PlaceRow
 from tests.integration.conftest import reset, residences
@@ -152,6 +163,7 @@ def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
 
     async def scenario() -> None:
         async with connect(server, CLAUDE) as client:
+            assert "confirm_changes" in (client.instructions or "")
             names = {tool.name for tool in (await client.list_tools()).tools}
             assert {"propose_changes", "confirm_changes"} <= names
             assert not names & {name for name, op in CATALOG.items() if op.mutates}
@@ -187,6 +199,35 @@ def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
                     "confirm_changes", {"proposal_id": proposal_id, "approve": True}
                 )
                 assert other.is_error
+            # Only changes: no re-plan (one without options would be applied), no consultation,
+            # no decision; told, not an internal error.
+            for name, arguments in (
+                ("plan_now", {}),
+                ("plan_now", {"mode": "global"}),
+                ("list_places", {}),
+                ("decide_proposal", {"proposal_id": proposal, "approve": True}),
+            ):
+                kept = await client.call_tool(
+                    "propose_changes", {"changes": [{"name": name, "arguments": arguments}]}
+                )
+                assert kept.is_error, name
+                assert "Internal Server Error" not in kept.content[0].text  # type: ignore[union-attr]
+            # A new request joins the one waiting: the first is replaced, decided no more.
+            first = await client.call_tool(
+                "propose_changes",
+                {"changes": [{"name": "upsert_place", "arguments": {**place, "name": "Gare"}}]},
+            )
+            second = await client.call_tool(
+                "propose_changes",
+                {"changes": [{"name": "upsert_place", "arguments": {**place, "name": "Unif"}}]},
+            )
+            replaced = (first.structured_content or {})["proposal_id"]
+            joined = second.structured_content or {}
+            assert joined["proposal_id"] != replaced and "Gare" in joined["text"]
+            stale = await client.call_tool(
+                "confirm_changes", {"proposal_id": replaced, "approve": True}
+            )
+            assert stale.is_error
             # A change that fails stops the batch: nothing waits, the error is told.
             failed = await client.call_tool(
                 "propose_changes",
@@ -198,3 +239,41 @@ def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
         asyncio.run(scenario())
     finally:
         rest.close()
+
+
+@pytest.fixture
+def clean(engine: Engine) -> Iterator[Engine]:
+    yield engine
+    reset(engine)
+
+
+def test_a_decision_taken_meanwhile_is_seen(clean: Engine) -> None:
+    """Two decisions on one request at once (review of cd580cb): the second sees the first
+    under the row's lock; a refusal is never followed by an application."""
+    with Session(clean) as session:
+        session.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
+        session.flush()
+        residences(session, "home")
+        session.commit()
+    place = {"place_id": "gare", "name": "Gare", "latitude": 50.85, "longitude": 4.36}
+
+    def context(session: Session) -> OpContext:
+        now = datetime.now(UTC)
+        tz = ZoneInfo("Europe/Brussels")
+        return OpContext(session, now, tz, "claude", FakeRouting(), user_id="claude")
+
+    with Session(clean) as session, session.begin():
+        changes = {"changes": [{"name": "upsert_place", "arguments": place}]}
+        reply = prepare(context(session), ProposeIn.model_validate(changes))
+    assert reply.proposal_id is not None, reply.text
+    proposal = uuid.UUID(reply.proposal_id)
+    with Session(clean) as late, late.begin():
+        seen = context(late)
+        (row,) = active_requests(seen)  # read before the refusal
+        with Session(clean) as first, first.begin():
+            refusal = DecideIn(proposal_id=proposal, approve=False)
+            assert confirm(context(first), refusal)[0] == "rejected"
+        status, _ = decide_request(seen, row, DecideIn(proposal_id=proposal, approve=True))
+        assert status == "interrupted"
+    with Session(clean) as session:
+        assert session.get(PlaceRow, "gare") is None

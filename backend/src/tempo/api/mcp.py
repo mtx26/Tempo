@@ -18,6 +18,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import ValidationError
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Receive, Scope, Send
 
@@ -32,6 +33,7 @@ from tempo.assistant.catalog import (
     tool_definitions,
     validation_detail,
 )
+from tempo.const import PLAN_PROPOSAL_VALIDITY
 
 ACTOR = "claude"
 logger = logging.getLogger(__name__)
@@ -51,16 +53,18 @@ INSTRUCTIONS = (
     "Tempo plans the user's week. Read with the read tools. Changes are never applied "
     "directly: propose_changes previews them, show that preview to the user, then call "
     "confirm_changes only when the user's last message clearly agrees (approve) or refuses "
-    "(not approve). Never confirm on your own initiative. A preview stays valid 15 minutes."
+    "(not approve). Never confirm on your own initiative. A preview stays valid "
+    f"{PLAN_PROPOSAL_VALIDITY.seconds // 60} minutes."
 )
 REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
     "propose_changes": (
         ProposeIn,
         "Prepare changes as one request: each change is a catalogue operation that changes "
-        "something, with its exact arguments (use identifiers from the read tools). They are "
-        "run, re-planned, previewed and rolled back: nothing is applied. Returns the preview "
-        "and the proposal_id that waits for the user's decision. A new request joins the one "
-        "already waiting. A failing change stops the batch: nothing waits.",
+        "something (not plan_now), with its exact arguments (use identifiers from the read "
+        "tools). They are run, re-planned, previewed and rolled back: nothing is applied. "
+        "Returns the preview and the proposal_id that waits for the user's decision. A new "
+        "request joins the one already waiting. A failing change stops the batch: nothing "
+        "waits.",
     ),
     "confirm_changes": (
         DecideIn,
@@ -81,8 +85,10 @@ def _served() -> list[dict[str, Any]]:
 
 
 def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
-    """The MCP server of ``app``: its tools are the read operations, each call run like
-    ``POST /v1/operations/{name}`` (``run_operation``) in its own session, actor ``claude``."""
+    """The MCP server of ``app``: the read operations, each call run like
+    ``POST /v1/operations/{name}`` (``run_operation``), and Claude's requests (``prepare``,
+    ``confirm``), serialised in Claude's thread; each call in its own session, actor
+    ``claude``."""
     served = {tool["name"] for tool in _served()}
 
     async def list_tools(_: Any, __: Any) -> types.ListToolsResult:
@@ -110,6 +116,11 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
             )
             if name not in REQUEST_TOOLS:
                 return run_operation(ctx, name, arguments)
+            # One request at a time in Claude's thread, as the turns of a thread of Lia.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext('conversation'), hashtext(:scope))"),
+                {"scope": f"mcp:{ACTOR}"},
+            )
             try:
                 if name == "propose_changes":
                     reply = prepare(ctx, ProposeIn.model_validate(arguments))
@@ -118,8 +129,8 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
                         told["proposal_id"] = reply.proposal_id
                     status = reply.status
                 else:
-                    status, text = confirm(ctx, DecideIn.model_validate(arguments))
-                    told = {"status": status, "text": text}
+                    status, said = confirm(ctx, DecideIn.model_validate(arguments))
+                    told = {"status": status, "text": said}
             except (OpError, ValidationError) as exc:
                 return {"ok": False, "error": validation_detail(exc)}
             if status == "interrupted":

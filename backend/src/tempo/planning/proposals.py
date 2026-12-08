@@ -77,7 +77,8 @@ def decide(
 ) -> dict[str, Any]:
     """Approve or reject a pending proposal. Approval re-checks the input revision: changed
     inputs make the proposal ``obsolete`` and nothing is applied (a re-plan is requested)."""
-    row = session.get(ProposalRow, proposal_id, with_for_update=True)
+    # Locked and read again: a decision taken meanwhile by another session is seen.
+    row = session.get(ProposalRow, proposal_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise DomainError("proposition introuvable")
     draft = row.kind == CONVERSATION_DRAFT_KIND

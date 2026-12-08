@@ -501,7 +501,11 @@ def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
 def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
     """A request without a model's turn (Claude through ``/mcp``, user's decisions of 08/12):
     its changes run in a turn of their own and are previewed, never applied (``finish``); one
-    that fails stops the batch and nothing waits. The preview waits in ``ctx``'s thread."""
+    that fails stops the batch and nothing waits. The preview waits in ``ctx``'s thread. Only
+    changes, as in a request of Lia (``_step``): no consultation, no re-plan (one without
+    options would be applied)."""
+    for change in body.changes:
+        _step(change.name, change.arguments, [])
     turn = open_turn(ctx, "")
     try:
         for change in body.changes:

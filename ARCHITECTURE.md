@@ -155,8 +155,13 @@ M -- T
   aucune opération de modification ne l'est (décisions de l'utilisateur du 08/12). Claude
   prépare une demande par `propose_changes` (étapes `{name, arguments}`), exécutée comme un tour
   de Lia sans modèle (`application/requests.py` `prepare` : `stage`, puis `finish`, aperçu,
-  retour arrière) et rangée dans son propre fil (`user_id` « claude ») ; une étape en échec
-  arrête le lot et rien n'attend. `confirm_changes` (`confirm`, puis `decide_request`) décide
+  retour arrière) et rangée dans son propre fil (`user_id` « claude », un seul fil pour toutes
+  les conversations Claude : une nouvelle demande rejoint celle qui attend) ; seules des
+  opérations de modification y sont acceptées, comme dans une demande de Lia (`_step` : ni
+  consultation, ni `plan_now`, dont la forme sans option publierait directement) ; une étape
+  en échec arrête le nouveau lot, qui n'attend pas (un aperçu déjà en attente reste). Les
+  appels de demande de Claude sont sérialisés comme les tours d'un fil de Lia (verrou
+  consultatif du fil). `confirm_changes` (`confirm`, puis `decide_request`) décide
   seulement une demande de ce fil, jamais celles de Lia ou des sources ; la consigne du serveur
   (`instructions`) demande à Claude de ne l'appeler qu'après la réponse explicite de
   l'utilisateur. Une exception imprévue reste dans le journal, le client reçoit « Internal Server
@@ -6781,6 +6786,10 @@ Revue de `eaef313`.
   (`tests/integration/test_mcp.py`) ; non essayé depuis Claude (pas encore exposé ni déployé).
   L'aperçu ne nomme pas encore explicitement un mode `global`, un déverrouillage ou une
   échéance dépassée hors travail (comme pour Lia).
+  Les demandes de Claude en attente apparaissent dans `list_proposals` (REST) et le compteur
+  du résumé ; la notification de Home Assistant invite alors à répondre à Tempo (Lia), qui ne
+  peut pas les décider : à trancher par l'utilisateur. Claude ne peut pas demander un
+  recalcul (ni local ni global) ni garder une activité en place (`keep_activities`).
 - 08/12 : outil de lecture `free_time` (§4), sur le planning publié tel que `get_schedule` le
   montre (`test_operations.py::test_free_time_is_the_empty_time_of_the_published_plan`).
 
