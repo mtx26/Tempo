@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from tempo.application.conversation import LiveTurn, ProtocolTurn, TurnPort
 from tempo.application.requests import TurnState, end_turn, model_tools, start_turn, turn_call
-from tempo.assistant.catalog import OpContext
+from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import ActivityRow, AuditEntry, PlanItemRow, ProposalRow, ScheduleVersion
 from tempo.planning.service import replan
 from tests.integration.test_assistant import (
@@ -225,18 +225,59 @@ def test_a_training_without_a_place_any_more_has_no_journey_to_it(
     session.refresh(training)
     assert training.place_id is None
     assert f"to:activity:{training.id}" not in anchors(session)
+    planned = select(PlanItemRow.id).where(PlanItemRow.activity_id == training.id)
+    assert session.scalars(
+        planned.join(ScheduleVersion).where(ScheduleVersion.state == "active")
+    ).first()
 
 
-def test_a_failed_batch_waits_under_a_question_that_says_what_happens(session: Session) -> None:
-    """08/12: « Que faut-il compléter ? » left the user without knowing that every new request
-    of the thread joins the failed batch."""
+@pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
+def test_a_failed_batch_leaves_nothing_waiting(
+    session: Session, turns: Callable[[OpContext, str], TurnPort]
+) -> None:
+    """User's decision of 08/12: a batch with a failed step leaves no draft that the next
+    requests of the thread would join; the reply gives the error."""
     seed(session)
     script = [
         response(tool_use("create_event", STUDY)),
         response(tool_use("delete_place", {"place_id": "campus"})),
         response(say("Prêt.")),
     ]
-    reply = assistant(ScriptedModels(*script), turns=LiveTurn).reply(context(session), "lot", [])
-    assert reply.draft_id is not None, reply.text
-    assert "Que faut-il corriger ? Une nouvelle demande s'ajoute à celle-ci." in reply.text
-    assert "lieu encore utilisé" in reply.text
+    reply = assistant(ScriptedModels(*script), turns=turns).reply(context(session), "lot", [])
+    assert (reply.status, reply.draft_id, reply.proposal_id) == ("interrupted", None, None)
+    assert "lieu encore utilisé" in reply.text and "Aucune modification appliquée." in reply.text
+    assert session.scalar(select(func.count()).select_from(ProposalRow)) == 0
+
+
+@pytest.mark.parametrize("scope", ["occurrence", "following", "series"])
+def test_a_recurring_training_loses_its_place_with_any_scope(session: Session, scope: str) -> None:
+    """place_id "" on a series (review of 08/12): the template stored "" and the write failed
+    on the place's foreign key."""
+    seed(session)
+    weekly = {
+        "kind": "training",
+        "title": "Piste",
+        "duration_minutes": 60,
+        "start": "2026-12-09T18:00:00+01:00",
+        "rrule": "FREQ=WEEKLY;COUNT=4",
+        "place_id": "club",
+        "scheduling": "fixed",
+    }
+    assert run_operation(context(session), "create_event", weekly)["ok"]
+    first = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.title == "Piste")
+        .order_by(ActivityRow.earliest_start_at)
+    ).first()
+    assert first is not None
+    change = {"activity_id": str(first.id), "scope": scope, "place_id": ""}
+    outcome = run_operation(context(session), "update_event", change)
+    assert outcome["ok"], outcome
+    session.flush()
+    places = session.scalars(
+        select(ActivityRow.place_id).where(
+            ActivityRow.title == "Piste", ActivityRow.status == "active"
+        )
+    ).all()
+    expected = ["club"] * 3 + [None] if scope == "occurrence" else [None] * 4
+    assert sorted(places, key=str) == sorted(expected, key=str)

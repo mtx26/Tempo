@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from google.auth import exceptions as auth_exceptions
 from google.genai import types
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -1224,14 +1224,9 @@ def test_interrupted_compound_turn_never_commits_a_prefix(session: Session, fail
     assert "Aucune modification" in result.text
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Lot A")) is None
     assert ctx.changed == [] and replan_request(session) is None
-    assert result.status == "interrupted" and result.draft_id is not None
-    resumed = assistant(
-        ScriptedModels(response(tool_use("resume_request", {"draft_id": result.draft_id})))
-    ).reply(ctx, "reprends uniquement la tâche Lot A", [])
-    assert resumed.proposal_id == result.draft_id
-    row = session.get(ProposalRow, uuid.UUID(resumed.proposal_id))
-    assert row is not None
-    assert [step["arguments"]["title"] for step in row.details["plan_changes"]] == ["Lot A"]
+    # user's decision of 08/12: nothing is kept for a later turn either
+    assert result.status == "interrupted" and result.draft_id is None
+    assert session.scalar(select(func.count()).select_from(ProposalRow)) == 0
 
 
 @pytest.mark.parametrize("decision", ["approved", "rejected", "expired", "stale"])
@@ -1766,11 +1761,9 @@ def _draft(ctx: OpContext) -> str:
     return asked.draft_id
 
 
-def test_an_interruption_adds_its_changes_to_the_waiting_draft_under_its_question(
-    session: Session,
-) -> None:
-    """07/12 (m1 of the review): a turn interrupted while a draft waits adds its changes to the
-    draft, which keeps its own question."""
+def test_an_interruption_leaves_the_waiting_draft_as_it_was(session: Session) -> None:
+    """User's decision of 08/12 (a failed batch leaves no draft waiting): a turn interrupted
+    while a draft waits adds nothing to it; the draft keeps its steps and question."""
     seed(session)
     ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
     draft = _draft(ctx)
@@ -1780,16 +1773,15 @@ def test_an_interruption_adds_its_changes_to_the_waiting_draft_under_its_questio
         response(say("Prêt.")),
     )
     reply = assistant(llm).reply(ctx, "et le dentiste jeudi, et renomme l'autre", [])
-    assert reply.status == "interrupted" and reply.draft_id == draft, reply.text
-    assert reply.text.startswith("Lot interrompu : activité introuvable"), reply.text
-    assert reply.text.endswith(
-        "Aucune modification appliquée. Quelle échéance ? Pour abandonner la demande, "
-        "dites-le simplement."
+    assert reply.status == "interrupted" and reply.draft_id is None, reply.text
+    assert reply.text == (
+        "Votre nouvelle demande n'a pas pu être ajoutée à la demande en attente : lot "
+        "interrompu : activité introuvable. La demande en attente reste inchangée."
     ), reply.text
     row = session.get(ProposalRow, uuid.UUID(draft))
     assert row is not None and row.details["question"] == "Quelle échéance ?"
     titles = [step["arguments"]["title"] for step in row.details["plan_changes"]]
-    assert titles == ["Projet en attente", "Dentiste"] and _pending(session) == [draft]
+    assert titles == ["Projet en attente"] and _pending(session) == [draft]
 
 
 def test_a_new_request_while_a_draft_waits_stays_in_it_under_its_question(

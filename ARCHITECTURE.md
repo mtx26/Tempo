@@ -445,9 +445,11 @@ Contrat (implémenté) :
     pas pu être ajoutée à l'aperçu en attente : <motif>. L'aperçu en attente reste
     inchangé. », sans numéro d'étape du lot fusionné ;
   - brouillon en attente : il garde sa ligne, son identifiant et sa question ; la nouvelle
-    demande, complète, interrompue ou elle-même en attente d'une précision (les deux
-    questions sont alors posées), y attend la réponse : rien d'incomplet ne devient
-    confirmable, l'aperçu de l'ensemble vient avec la réponse (`resume_request`).
+    demande, complète ou elle-même en attente d'une précision (les deux questions sont alors
+    posées), y attend la réponse : rien d'incomplet ne devient confirmable, l'aperçu de
+    l'ensemble vient avec la réponse (`resume_request`). Interrompue, elle ne s'y ajoute pas :
+    le brouillon reste tel quel et la réponse le dit (« … n'a pas pu être ajoutée à la demande
+    en attente : <motif>. La demande en attente reste inchangée. »).
 
   Ne s'y ajoute pas une demande décidée dans le même message (« oui, et ajoute… »), expirée
   ou d'un autre fil. Une question ouverte du planning n'est posée qu'une fois par
@@ -489,11 +491,10 @@ Contrat (implémenté) :
   passe par Gemini : pendant une panne, rien n'est décidé (`llm_unavailable`).
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
   tronquée, le budget de temps épuisé, une opération répétée ou un changement en échec non
-  corrigé annule aussi toutes les écritures métier du tour. Les opérations préparées et
-  validées avant l'interruption restent disponibles pour reprise : dans le brouillon en
-  attente du fil, sous sa question, sinon dans un nouveau brouillon (« Que faut-il
-  corriger ? Une nouvelle demande s'ajoute à celle-ci. ») ; un aperçu en attente reste tel quel et la réponse dit que la nouvelle
-  demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
+  corrigé annule aussi toutes les écritures métier du tour. Rien du tour n'est gardé (décision de l'utilisateur du 08/12 : un lot en échec
+  ne laisse aucun brouillon en attente, qui retiendrait les demandes suivantes du fil) ; une
+  demande en attente du fil (aperçu ou brouillon) reste telle quelle et la réponse dit que la
+  nouvelle demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
   de Gemini.
 - Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
   temps restant) ; Home Assistant attend jusqu'à 150 s, de sorte que l'utilisateur entend le
@@ -1197,6 +1198,13 @@ Résidences multiples (générique, rien de personnel dans le code) :
   (demande de l'utilisateur du 08/12) : « je n'y suis pas allé » retire le lieu prévu
   (`clear_planned_location`), pas seulement son trajet ; « j'y suis déjà » avance son début à
   maintenant, sans trajet aller, sa fin et son retour gardés. Le GPS n'intervient pas (option A du 08/12).
+  Consignes du 08/12 (incidents de Lia) : `update_event` `place_id` `""` retire le lieu d'une
+  activité, pour toutes ses portées (un entraînement sans lieu se fait à la base en vigueur) ;
+  un trajet vers le lieu d'une activité se corrige sur l'activité, jamais par un lieu prévu ;
+  « je suis chez X jusqu'à… » se vérifie d'abord sur l'alternance (`get_residence_schedule`) ;
+  un accord sur un aperçu ou un refus passe par `decide_proposal`, jamais par un recalcul, et
+  rien n'est annoncé qu'aucun outil n'a fait ; `delete_place` après les étapes qui retirent
+  ses usages, dans le même lot.
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
   Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données

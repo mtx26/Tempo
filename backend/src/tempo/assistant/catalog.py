@@ -1299,7 +1299,8 @@ class EventUpdateIn(Strict):
     place_id: str | None = Field(
         default=None,
         description="A known place's id, name or alias (list_places); '' = no place any more "
-        "(without a place, it takes place at the base in force)",
+        "(a training without a place takes place at the base in force; other activities "
+        "without a place have no journey)",
     )
     travel_to: bool | None = Field(default=None, description=TRAVEL_TO)
     travel_back: bool | None = Field(default=None, description=TRAVEL_BACK)
@@ -1465,10 +1466,11 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
     values: dict[str, Any] = _travel(ctx, body)
     if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
         values["session_min"], values["session_max"] = _bounds(body, row)
+    if body.place_id is not None:  # '' removes it, as for an occurrence
+        values["place_id"] = body.place_id or None
     for name in (
         "title",
         "duration_minutes",
-        "place_id",
         "busy",
         "indoor",
         "late_allowed",

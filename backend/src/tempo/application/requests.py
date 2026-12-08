@@ -415,7 +415,7 @@ def finish(turn: Turn, text: str, said: Sequence[str] = (), *, preview: bool = F
             turn.steps.clear()
             return _rerun(turn, steps, kept_activities(ctx, keep), keep, previous, numbered=False)
         except (OpError, ValidationError) as exc:
-            return abort(turn, validation_detail(exc), keep=False)
+            return abort(turn, validation_detail(exc))
     changed: list[str] = []
     if turn.working is not None:  # nothing but a re-plan the user asked for is kept
         turn.working.commit()
@@ -531,33 +531,32 @@ def _rerun(
         raise
 
 
-def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
-    """The turn stops: nothing it prepared is applied. A preview waiting in the thread stays as
-    it was: what the turn prepared is not added to it, and the reply says so (07/12). Otherwise,
-    with ``keep``, the changes it ran wait in a draft of their owner: the draft waiting in the
-    thread, under its own question, or a new one."""
+def abort(turn: Turn, reason: str) -> Reply:
+    """The turn stops: nothing it prepared is applied or kept (user's decision of 08/12: a
+    failed batch leaves no draft waiting). A request waiting in the thread stays as it was:
+    what the turn prepared is not added to it, and the reply says so (07/12)."""
     _rollback(turn)
     reply = Reply(_nothing(reason), turn.operations, status="interrupted")
     previous = turn.request
     if (
         previous is not None
         and previous.status == "pending"
-        and previous.kind != CONVERSATION_DRAFT_KIND
         and any(operation.get("rolled_back") for operation in turn.operations)
     ):
+        waiting = (
+            "à la demande en attente"
+            if previous.kind == CONVERSATION_DRAFT_KIND
+            else "à l'aperçu en attente"
+        )
+        unchanged = (
+            "La demande en attente reste inchangée."
+            if previous.kind == CONVERSATION_DRAFT_KIND
+            else "L'aperçu en attente reste inchangé."
+        )
         reply.text = (
-            "Votre nouvelle demande n'a pas pu être ajoutée à l'aperçu en attente : "
-            f"{reason.rstrip('.')}. L'aperçu en attente reste inchangé."
+            f"Votre nouvelle demande n'a pas pu être ajoutée {waiting} : "
+            f"{reason.rstrip('.')}. {unchanged}"
         )
-        return _close(turn, reply)
-    if keep and turn.steps and turn.ctx.user_id is not None:
-        steps, to_keep, previous = _join(turn, turn.steps, [])
-        question = (
-            "Que faut-il corriger ? Une nouvelle demande s'ajoute à celle-ci."
-            if previous is None
-            else previous.details["question"]
-        )
-        return _suspend(turn, reply, steps, to_keep, previous, question)
     return _close(turn, reply)
 
 
@@ -578,10 +577,10 @@ def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
         for change in body.changes:
             stage(turn, change.name, change.arguments)
     except TurnInterruptedError as exc:
-        return abort(turn, str(exc), keep=False)
+        return abort(turn, str(exc))
     failed = [op for op in turn.operations if not op["ok"]]
     if failed:
-        return abort(turn, f"lot interrompu : {failed[0]['error']}", keep=False)
+        return abort(turn, f"lot interrompu : {failed[0]['error']}")
     turn.plan = body.plan or PlanIn()
     return finish(turn, "", preview=True)
 
@@ -1002,9 +1001,9 @@ def prompt(turn: Turn) -> str:
             for request_id, row in turn.decidable.items()
         ]
         note += (
-            "\nEn attente de la décision de l'utilisateur (données ; son accord ou son refus "
-            "dans ce message s'enregistre par decide_proposal avec l'id, jamais par un "
-            "recalcul) : " + json.dumps(decisions, ensure_ascii=False) + "\n"
+            "\nEn attente de la décision de l'utilisateur (données ; son accord sur un aperçu "
+            "ou son refus dans ce message s'enregistre par decide_proposal avec l'id, jamais "
+            "par un recalcul) : " + json.dumps(decisions, ensure_ascii=False) + "\n"
         )
     return f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {turn.message}"
 

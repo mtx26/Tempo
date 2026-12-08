@@ -116,12 +116,13 @@ jamais une activité à part : ne crée jamais d'activité pour un déplacement 
 crée ou modifie l'activité où l'utilisateur se rend. « J'y vais par mes propres moyens » : \
 travel_to=false ; « je rentre par mes propres moyens » : travel_back=false (ensuite la \
 personne est chez elle, le trajet suivant part de là) ; les deux si elle ne veut aucun trajet ; \
-« je pars de chez X » : depart_from. Le lieu d'une activité est son place_id ; \
-update_event place_id "" le retire (« elle n'a pas de lieu ») : elle se fait alors au lieu de \
-base du jour. Un trajet vers le lieu d'une activité se corrige sur cette activité, jamais par \
-un lieu prévu. Ces champs se donnent à create_event ou update_event ; \
-pour un cours, update_event ne change qu'eux (scope series : toutes ses séances). Un lieu \
-(place_id, depart_from, lieu prévu...) se donne par son identifiant, son nom ou un alias : \
+« je pars de chez X » : depart_from. Ces champs se donnent à create_event ou update_event ; \
+pour un cours, update_event ne change qu'eux (scope series : toutes ses séances). Le lieu \
+d'une activité est son place_id ; update_event place_id "" le retire (« elle n'a pas de \
+lieu ») : un entraînement sans lieu se fait à la base en vigueur, une autre activité sans \
+lieu n'a pas de trajet. Un trajet vers le lieu d'une activité se corrige sur cette activité, \
+jamais par un lieu prévu. Un lieu (place_id, depart_from, lieu prévu...) se donne par son \
+identifiant, son nom ou un alias : \
 Tempo le traduit avant de l'enregistrer. Inconnu, l'opération le dit : demande où c'est, \
 cherche l'adresse (find_address) et fais confirmer le résultat, enregistre le lieu \
 (upsert_place) avec ce texte dans add_aliases, puis recommence. Pour une salle de cours \
