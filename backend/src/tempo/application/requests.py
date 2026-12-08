@@ -101,7 +101,12 @@ class DecideIn(Strict):
 
 
 class ProposeIn(Strict):
-    changes: list[Change] = Field(min_length=1)
+    changes: list[Change] = Field(default_factory=list)
+    plan: PlanIn | None = Field(
+        default=None,
+        description="A re-plan the user asks for (local, or global ONLY when the user asks to "
+        "reorganise everything), previewed like the changes; dry_run is not a request.",
+    )
 
 
 CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
@@ -502,8 +507,12 @@ def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
     """A request without a model's turn (Claude through ``/mcp``, user's decisions of 08/12):
     its changes run in a turn of their own and are previewed, never applied (``finish``); one
     that fails stops the batch and nothing waits. The preview waits in ``ctx``'s thread. Only
-    changes, as in a request of Lia (``_step``): no consultation, no re-plan (one without
-    options would be applied)."""
+    changes, as in a request of Lia (``_step``), and the re-plan the user asks for (``plan``),
+    previewed even alone and local (user's decision of 08/12: Claude's re-plan waits too)."""
+    if body.plan is not None and body.plan.dry_run:
+        raise OpError("une simulation n'est pas une demande : rien à confirmer")
+    if not body.changes and body.plan is None:
+        raise OpError("aucune modification ni recalcul demandé")
     for change in body.changes:
         _step(change.name, change.arguments, [])
     turn = open_turn(ctx, "")
@@ -515,7 +524,17 @@ def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
     failed = [op for op in turn.operations if not op["ok"]]
     if failed:
         return abort(turn, f"lot interrompu : {failed[0]['error']}", keep=False)
-    return finish(turn, "")
+    turn.plan = body.plan or PlanIn()
+    if turn.steps or turn.plan != PlanIn():
+        return finish(turn, "")
+    if turn.request is not None:  # its preview already holds a re-plan
+        reply = Reply("Une demande attend déjà ; son aperçu comprend le recalcul.")
+        reply.proposal_id = str(turn.request.id)
+        return reply
+    try:  # a local re-plan alone: previewed as well
+        return _propose(turn, [], [], None)
+    except (OpError, ValidationError) as exc:
+        return abort(turn, validation_detail(exc), keep=False)
 
 
 def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:

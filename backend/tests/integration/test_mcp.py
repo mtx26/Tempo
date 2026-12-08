@@ -19,6 +19,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -33,7 +34,7 @@ from tempo.application.requests import (
 )
 from tempo.assistant.catalog import CATALOG, OpContext
 from tempo.config import Settings
-from tempo.db.models import PlaceRow
+from tempo.db.models import PlaceRow, ScheduleVersion
 from tests.integration.conftest import reset, residences
 from tests.test_engine import FakeRouting
 
@@ -158,6 +159,10 @@ def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
     place = {"place_id": "campus", "name": "Campus", "latitude": 50.85, "longitude": 4.35}
     rest = httpx2.Client(base_url=server, headers={"Authorization": f"Bearer {TOKEN}"})
 
+    def plan_versions() -> int:
+        with Session(engine) as session:
+            return len(list(session.scalars(select(ScheduleVersion))))
+
     def places() -> list[Any]:
         return list(rest.post("/v1/operations/list_places", json={}).json()["result"]["places"])
 
@@ -228,6 +233,26 @@ def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
                 "confirm_changes", {"proposal_id": replaced, "approve": True}
             )
             assert stale.is_error
+            # Home Assistant shows the request as Claude's, to be confirmed with Claude.
+            listed = rest.post("/v1/operations/list_proposals", json={}).json()["result"]
+            assert [p.get("requested_by") for p in listed["proposals"]] == ["claude"]
+            # A re-plan the user asks for waits too, even alone and local (08/12).
+            await client.call_tool(
+                "confirm_changes", {"proposal_id": joined["proposal_id"], "approve": False}
+            )
+            versions = plan_versions()
+            for plan in ({}, {"mode": "global"}):
+                replan = await client.call_tool("propose_changes", {"plan": plan})
+                waiting = replan.structured_content or {}
+                assert waiting.get("status") == "pending_confirmation", replan.content
+                assert plan_versions() == versions
+            applied = await client.call_tool(
+                "confirm_changes", {"proposal_id": waiting["proposal_id"], "approve": True}
+            )
+            assert (applied.structured_content or {})["status"] == "completed", applied.content
+            assert plan_versions() > versions
+            for body in ({"plan": {"dry_run": True}}, {}):
+                assert (await client.call_tool("propose_changes", body)).is_error
             # A change that fails stops the batch: nothing waits, the error is told.
             failed = await client.call_tool(
                 "propose_changes",

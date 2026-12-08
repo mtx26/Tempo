@@ -9,17 +9,20 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from tempo.const import CONVERSATION_DRAFT_KIND
+from tempo.const import CLAUDE, CONVERSATION_DRAFT_KIND
 from tempo.db.models import ActivityRow, ProposalRow
 from tempo.db.store import audit, proposal_revision, request_replan
 from tempo.domain.ops import DomainError, upsert_from_source
 
 
 def proposal_out(row: ProposalRow) -> dict[str, Any]:
-    """The request as read by a client: its content with its expiry (not its owner or thread)."""
+    """The request as read by a client: its content with its expiry (not its owner or thread);
+    one of Claude's says so (``requested_by``), since it is confirmed with Claude."""
     expiry = row.expires_at
     shown = {} if expiry is None else {"expires_at": expiry.astimezone(UTC).isoformat()}
+    origin = {"requested_by": CLAUDE} if row.user_id == CLAUDE else {}
     return {
+        **origin,
         "id": str(row.id),
         "kind": row.kind,
         "title": row.title,

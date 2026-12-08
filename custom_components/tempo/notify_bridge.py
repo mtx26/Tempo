@@ -28,6 +28,9 @@ from .const import CONF_NOTIFY_SERVICE, LOGGER
 from .coordinator import TempoConfigEntry, TempoCoordinator
 
 PROPOSAL_HINT = "Répondez à Tempo, par exemple « accepte la proposition » ou « refuse »."
+CLAUDE_HINT = (
+    "Demande préparée avec Claude : confirmez-la ou refusez-la dans votre conversation avec Claude."
+)
 
 
 class TempoNotificationBridge:
@@ -118,16 +121,18 @@ class TempoNotificationBridge:
         if proposal_id in self._notified_proposals or tag in self._in_flight:
             return
         title = f"Tempo : {proposal.get('title') or 'modification à approuver'}"
+        # Confirmed where it was asked (user's decision of 08/12): Claude's with Claude.
+        hint = CLAUDE_HINT if proposal.get("requested_by") == "claude" else PROPOSAL_HINT
         self._in_flight.add(tag)
         self._hass.async_create_task(
-            self._async_deliver_proposal(service, proposal_id, title, tag), eager_start=True
+            self._async_deliver_proposal(service, proposal_id, title, hint, tag), eager_start=True
         )
 
     async def _async_deliver_proposal(
-        self, service: str, proposal_id: str, title: str, tag: str
+        self, service: str, proposal_id: str, title: str, hint: str, tag: str
     ) -> None:
         try:
-            await self._async_call_notify(service, title, PROPOSAL_HINT, tag)
+            await self._async_call_notify(service, title, hint, tag)
             self._notified_proposals.add(proposal_id)
         except HomeAssistantError as err:
             LOGGER.warning("Tempo proposal delivery will be retried (%s)", type(err).__name__)

@@ -33,9 +33,9 @@ from tempo.assistant.catalog import (
     tool_definitions,
     validation_detail,
 )
-from tempo.const import PLAN_PROPOSAL_VALIDITY
+from tempo.const import CLAUDE, PLAN_PROPOSAL_VALIDITY
 
-ACTOR = "claude"
+ACTOR = CLAUDE
 logger = logging.getLogger(__name__)
 
 
@@ -62,6 +62,7 @@ REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
         "Prepare changes as one request: each change is a catalogue operation that changes "
         "something (not plan_now), with its exact arguments (use identifiers from the read "
         "tools). They are run, re-planned, previewed and rolled back: nothing is applied. "
+        "A re-plan the user asks for goes in plan (previewed too, even alone). "
         "Returns the preview and the proposal_id that waits for the user's decision. A new "
         "request joins the one already waiting. A failing change stops the batch: nothing "
         "waits.",

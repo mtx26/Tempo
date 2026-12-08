@@ -15,7 +15,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.tempo.const import CONF_NOTIFY_SERVICE
 
-from .conftest import SUMMARY, calls, mock_backend, poll, setup_entry
+from .conftest import PROPOSALS, SUMMARY, calls, mock_backend, poll, setup_entry
 
 
 async def test_persistent_notification_once_and_ack(
@@ -165,3 +165,24 @@ async def test_failed_mobile_delivery_is_retried_before_ack(
     await poll(hass)
     assert attempts == {"tempo_notif-1": 2, "tempo_proposal_prop-1": 2}
     assert calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
+
+
+async def test_a_request_of_claude_is_confirmed_with_claude(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """A request prepared with Claude stays shown, its notification says it is confirmed in the
+    conversation with Claude, not with Tempo (user's decision of 08/12)."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+    )
+    claude = {**PROPOSALS[0], "id": "prop-c", "kind": "plan_changes", "requested_by": "claude"}
+    mock_backend(aioclient_mock, proposals=[claude])
+    await setup_entry(hass, entry)
+
+    (pushed,) = [c for c in notify_calls if "proposal" in c.data["data"].get("tag", "")]
+    assert "Claude" in pushed.data["message"]
+    assert "Répondez à Tempo" not in pushed.data["message"]
