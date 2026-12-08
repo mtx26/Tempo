@@ -1997,8 +1997,8 @@ flowchart TD
   l'option « page ouverte par une notification à confirmer » (décision de l'utilisateur du
   08/12), un appui sur la notification d'une proposition ouvre cette page, le tableau de bord de
   la carte de Lia avec la conversation ; pas pour une demande de Claude. La page reçoit
-  `?conversation=<fil>` : le fil où la demande se décide (`conversation_id`, lu par Home
-  Assistant seul dans `list_proposals`), que la carte de Lia ouvre (une conversation de Lia est
+  `?conversation=<fil>` : le fil où la demande se décide (`conversation_id`, lu dans
+  `list_proposals` par les clients REST seuls, Home Assistant compris, jamais un modèle), que la carte de Lia ouvre (une conversation de Lia est
   ce fil, décision de l'utilisateur du 08/12 : on confirme seulement là où la demande a été faite).
 - Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
   rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent

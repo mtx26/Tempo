@@ -48,7 +48,7 @@ Assistant client. Version 0.9.0 runs in production since 2026-12-06; 0.10.0, rel
 | Coach sessions (coachbox) | **Implemented, partially verified.** The API path used by connected services is tested. coachbox itself (separate repository) is tested against simulated services. The real coachbox has not been tested against Tempo. It is deployed in production since 2026-12-06 (one replica, with 0.9.0). |
 | Docker stack | **Run locally.** The full stack (PostgreSQL, migrations, API, worker, real-time relay, national MOTIS) has been started and used locally, including a backup and a restore drill against its database. |
 | Home Assistant integration | **Implemented and tested.** Its tests use a simulated backend. A backend contract test runs the real integration client against the real backend. A disposable Home Assistant 2026.11.2 container was driven against the development stack. Installed through HACS in the production Home Assistant (08/12). |
-| Production | **Deployed.** 0.9.0 runs since 2026-12-06 (Swarm stack `tempo` in Portainer, worker active, coachbox 1/1); 0.10.0, released on 2026-12-07, is not deployed yet. Versions are tagged `vX.Y.Z` and CI publishes the container images to GHCR. The restore drill on the server is left to the owner. |
+| Production | **Deployed.** 0.15.0 runs since 2026-12-08 (Swarm stack `tempo` of the maison repository in Portainer, worker active, coachbox and Lia 1/1, schema `0037`). Versions are tagged `vX.Y.Z` and CI publishes the container images to GHCR. The restore drill on the server is left to the owner. |
 
 The detailed status, requirement by requirement and with the tests that prove each one, is in
 [ARCHITECTURE.md §12](ARCHITECTURE.md#12-état-réel-et-recette).
