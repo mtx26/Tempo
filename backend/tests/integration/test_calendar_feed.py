@@ -63,10 +63,12 @@ def test_feed_lists_the_published_plan(sessions: sessionmaker[Session], database
     assert "CATEGORIES:class" not in response.text
     trips = [e for e in events if "CATEGORIES:travel" in e.to_ical().decode()]
     assert trips, "journeys are in the feed"
-    # Title: only the lines to take; description: one short line per leg.
+    # Title: only the lines to take; description: departure and arrival, one line per step
+    # (``describe_travel``, Home Assistant's text too).
     assert {str(e["SUMMARY"]) for e in trips} == {"BUS"}
     details = [str(e.get("DESCRIPTION", "")) for e in trips]
-    assert any(d.startswith("BUS ") and " a → " in d and " b" in d for d in details), details
+    assert all(d.startswith("Départ ") for d in details), details
+    assert any("  Bus" in d and "de a à b" in d for d in details), details
     assert not any("+00:00" in d or "UTC" in d for d in details)  # local times only
     assert API_TOKEN not in response.text and FEED_TOKEN not in response.text
 
