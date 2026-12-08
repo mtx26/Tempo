@@ -16,7 +16,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -47,7 +47,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import request_replan
 from tempo.worker.jobs import conversation_retention_job, retention_job
-from tests.integration.conftest import add_class, reset
+from tests.integration.conftest import add_class, reset, study_task
 from tests.integration.test_assistant import (
     AUTH,
     TOKEN,
@@ -1298,6 +1298,91 @@ def test_a_simulation_alone_is_an_answer_without_a_request(
     assert _told(done["reply"], "Simulation") == SEEDED_PLAN, done["reply"]
     assert "Aperçu" not in done["reply"] and "Êtes-vous d'accord" not in done["reply"]
     assert _requests(sessions) == []
+
+
+def test_a_read_after_a_replan_of_the_turn_sees_the_new_plan(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review, missing tests (E0): ``plan_now`` without option then ``explain_plan`` in
+    one message: the read sees the plan just published (a new version, with the activity added
+    since the first plan), not the previous one; the turn is ``completed`` and ``changed``,
+    no request waits and the reply is the facts told by Tempo, not the model's words."""
+    with sessions.begin() as s:
+        seed(s)
+    models = ScriptedModels(response(tool_use("plan_now", {})), response(say("Premier.")))
+    with TestClient(app_with(database_url, models)) as api:
+        talk(api, "recalcule mon planning")
+        with sessions.begin() as s:
+            chemistry = study_task("chimie", 120, date(2026, 12, 11))
+            s.add(chemistry)
+            s.flush()
+            chemistry_id = str(chemistry.id)
+        models.script += [
+            response(tool_use("plan_now", {})),
+            response(tool_use("explain_plan", {})),
+            response(say("Voici pourquoi.")),
+        ]
+        done = talk(api, "recalcule puis explique")
+    assert [(o["name"], o["ok"]) for o in done["operations"]] == [
+        ("plan_now", True),
+        ("explain_plan", True),
+    ]
+    (explained,) = tool_results(models.requests[-1])
+    # the read comes after the re-plan of the turn: the session added since the first plan is in
+    # the diff of the active version it reads (the first plan had no session for « chimie »)
+    plan = explained["result"]["active_plan"]
+    assert plan["diff"]["added_sessions"] == [chemistry_id], plan["diff"]
+    assert plan["reason"] == "assistant" and plan["status"] == "complete"
+    assert (done["status"], done["changed"], done.get("proposal_id")) == ("completed", True, None)
+    assert done["reply"] == "Planning mis à jour : « chimie » : 1 séance(s) ajoutée(s)."
+    assert _requests(sessions) == []
+
+
+def test_a_decision_after_a_failed_change_of_the_turn_is_refused(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review, missing tests (E0): a change that fails (an unknown activity) opens the
+    savepoint of the turn's changes all the same (``_prepare`` runs before the operation), so
+    the decision asked next, on a request waiting before the message, is refused (« se décide
+    avant tout autre changement ») and nothing is decided: the request keeps waiting, nothing
+    is applied. The model's answer then ends a turn without a change."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        ghost = str(uuid.uuid4())
+        models.script += [
+            response(tool_use("update_event", {"activity_id": ghost, "duration_minutes": 45})),
+            response(_yes(preview)),
+            response(say("C'est fait.")),
+        ]
+        late = talk(api, "allonge l'activité, et oui pour l'aperçu")
+    assert tool_results(models.requests[-2]) == [{"ok": False, "error": "activité introuvable"}]
+    assert tool_results(models.requests[-1]) == [
+        {"ok": False, "error": "une demande en attente se décide avant tout autre changement"}
+    ]
+    # the model's « C'est fait. » is replaced by the facts: both refusals, in the user's words
+    assert late["reply"] == (
+        "Impossible : activité introuvable.\n"
+        "Impossible : une demande en attente se décide avant tout autre changement."
+    )
+    assert (late["status"], late["changed"], late.get("proposal_id")) == (
+        "informative",
+        False,
+        None,
+    )
+    assert [(o["name"], o["ok"]) for o in late["operations"]] == [
+        ("update_event", False),
+        ("decide_proposal", False),
+    ]
+    assert _applied(sessions) == (False, [])
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(preview))
+        assert row is not None and row.status == "pending"
+        assert len(row.details["plan_changes"]) == 2
+        assert [r.status for r in s.scalars(select(ProposalRow))] == ["pending"]
 
 
 def _created_by(sessions: sessionmaker[Session], preview: str, step: int) -> str:
