@@ -271,6 +271,7 @@ def schedule_items(
                 "alternatives": trip.get("alternatives", []),
                 "origin": trip["origin"],
                 "destination": trip["destination"],
+                "destination_name": trip["destination_name"],
                 "event_title": trip.get("event_title"),
                 "event_start": trip.get("event_start"),
                 "fixed": False,

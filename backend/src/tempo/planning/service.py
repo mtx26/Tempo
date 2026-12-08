@@ -95,6 +95,36 @@ def _kind(act: ActivityRow) -> CommitmentKind:
     return ACTIVITY_KINDS.get(act.kind, CommitmentKind.OTHER)
 
 
+def _trained_today(session: Session, now: datetime, tz: ZoneInfo) -> bool:
+    """A training is over earlier today (a session not missed, or a fixed training attended):
+    the day is taken, no flexible training goes there (demande du 08/12)."""
+    since = local_midnight(now.astimezone(tz).date(), tz)
+    over = session.scalars(
+        select(PlanItemRow)
+        .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
+        .where(
+            ActivityRow.kind == "training",
+            PlanItemRow.kind == "session",
+            PlanItemRow.start_at >= since,
+            PlanItemRow.end_at <= now,
+            PlanItemRow.state.not_in(("missed", "cancelled")),
+        )
+        .limit(1)
+    ).first()
+    if over is not None:
+        return True
+    fixed = session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.kind == "training",
+            ActivityRow.scheduling == "fixed",
+            ActivityRow.status != "cancelled",
+            ActivityRow.earliest_start_at >= since,
+            ActivityRow.latest_end_at <= now,
+        )
+    ).all()
+    return any(act.attended() is not None for act in fixed)
+
+
 class PlanningNotConfiguredError(RuntimeError):
     """A prerequisite (residence) is missing: Tempo asks instead of guessing."""
 
@@ -458,6 +488,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         commitments=commitments,
         activities=requests,
         kept=kept,
+        trained_today=_trained_today(session, now, tz),
         stays=stays,
         initial_place=next(
             (stay.place for stay in stays if utc(stay.start) <= utc(now) < utc(stay.end)),

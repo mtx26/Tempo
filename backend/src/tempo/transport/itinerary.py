@@ -816,7 +816,8 @@ def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
         header += f" à {destination}"
     if (margin := item.get("arrival_margin_seconds")) is not None:
         what = f"« {title} »" if (title := item.get("event_title")) else "le début"
-        header += f", {margin // 60} min avant {what}"
+        minutes = round(abs(margin) / 60)
+        header += f", {minutes} min {'avant' if margin >= 0 else 'après le début de'} {what}"
     lines = [header + "."]
     if item.get("refresh_status") == "unavailable":
         lines.append("Mise à jour en temps réel indisponible.")
@@ -825,7 +826,7 @@ def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
     if item.get("stale_snapshot"):
         lines.append("Horaires et quais à vérifier (prévisions du planning périmées).")
     elif any(leg.get("prediction_freshness") == "unverified" for leg in legs):
-        lines.append("Horaires non confirmés en temps réel.")
+        lines.append("Temps réel reçu, sans garantie qu'il soit à jour.")
     lines.append("")
     steps = _steps(legs)
     for k, step in enumerate(steps):
@@ -858,8 +859,20 @@ def describe_travel(item: dict[str, Any], tz: ZoneInfo) -> str:
     return "\n".join(lines)
 
 
-RIDE_NAMES = {"BUS": "Bus", "COACH": "Car", "TRAM": "Tram", "SUBWAY": "Métro", "FERRY": "Bateau"}
-"""How a ride is named; a mode with RAIL in it is a train, another one is shown as it is."""
+RIDE_NAMES = {
+    "BUS": "Bus",
+    "COACH": "Car",
+    "TRAM": "Tram",
+    "SUBWAY": "Métro",
+    "METRO": "Métro",
+    "FERRY": "Bateau",
+    "FUNICULAR": "Funiculaire",
+    "LONG_DISTANCE": "Train",
+    "NIGHT_RAIL": "Train",
+    "SUBURBAN": "Train",
+    "HIGHSPEED_RAIL": "Train",
+}
+"""How a ride is named (a mode with RAIL in it: a train); another one: its line alone."""
 
 PLACEHOLDERS = frozenset({"START", "END"})
 """Names MOTIS gives the ends of a journey: not shown."""
@@ -881,16 +894,18 @@ def _steps(legs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 def _ride(leg: dict[str, Any], tz: ZoneInfo) -> list[str]:
     """A ride: its times, mode, line and direction, then from where to where (tracks)."""
     mode = str(leg["mode"])
-    name = "Train" if "RAIL" in mode else RIDE_NAMES.get(mode, mode)
-    what = " ".join(part for part in (name, leg.get("line")) if part)
+    name = RIDE_NAMES.get(mode) or ("Train" if "RAIL" in mode else None)
+    what = " ".join(part for part in (name, leg.get("line")) if part) or mode
     if headsign := leg.get("headsign"):
         what += f" direction {headsign}"
     if leg.get("cancelled"):
         what += " (supprimé)"
     departure = _stop(
-        leg.get("from"), leg.get("departure_track"), leg.get("scheduled_departure_track")
+        _place(leg.get("from")), leg.get("departure_track"), leg.get("scheduled_departure_track")
     )
-    arrival = _stop(leg.get("to"), leg.get("arrival_track"), leg.get("scheduled_arrival_track"))
+    arrival = _stop(
+        _place(leg.get("to")), leg.get("arrival_track"), leg.get("scheduled_arrival_track")
+    )
     lines = [f"{_span([leg], tz)}  {what}", f"   de {departure} à {arrival}"]
     if stops := leg.get("skipped_stops"):
         lines.append(f"   arrêts supprimés : {', '.join(stops)}")

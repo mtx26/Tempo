@@ -301,6 +301,8 @@ class _Builder:
         """Study blocks and activities: what every journey avoids."""
         self.inserted_travel: list[cp_model.IntervalVar] = []
         self.fixed_travel: list[cp_model.IntervalVar] = []
+        self.training_on: dict[int, dict[str, cp_model.IntVar]] = {}
+        """By day and training demand: the day is taken by it (``_add_training_days``)."""
         last = problem.horizon.end.astimezone(tz).date()
         self.days: list[Span] = []
         day = self.first_day
@@ -738,7 +740,9 @@ class _Builder:
         if not piece.demand.block:
             self._session_rules(piece.demand, start_var, start_var + duration, present, f"a{index}")
         days = [self._day_of(s) for s in starts]
-        if piece.previous is not None:
+        if piece.previous is not None and not piece.demand.training:
+            # A training's published start may share its day with another's: its hint comes
+            # from the greedy start (``_travel_hints``), which keeps one training a day.
             hint = self.clock.floor(piece.previous)
             if hint in starts:
                 model.add_hint(position, starts.index(hint))
@@ -768,7 +772,7 @@ class _Builder:
         session of one training is closed to the others (the days of the fixed trainings are
         already out of their allowed time, ``engine._demand``)."""
         model = self.model
-        taken: dict[int, dict[str, cp_model.IntVar]] = {}
+        taken = self.training_on
         for act in self.activities:
             demand = act.item.demand
             if not demand.training:
@@ -1430,12 +1434,19 @@ class _Builder:
         }
         held: list[Span] = list(self._busy())
         used: set[int] = set()
+        trained: dict[int, str] = {}
+        """The days taken by a training, with its demand (one training a day)."""
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         for index, act in sorted(located, key=lambda ia: len(ia[1].starts)):
             aid, (_, _, costs) = act.item.ref, self.candidates[index]
+            demand = act.item.demand
             previous = None if act.item.previous is None else self.clock.floor(act.item.previous)
             order = sorted(
-                range(len(act.starts)),
+                (
+                    k
+                    for k in range(len(act.starts))
+                    if not demand.training or trained.get(act.days[k], demand.id) == demand.id
+                ),
                 key=lambda k: (act.starts[k] != previous, costs[k] if k < len(costs) else 0),
             )
             # Its first start and free gap with a way into and out of the gap there, when the
@@ -1459,6 +1470,8 @@ class _Builder:
                 continue
             used.add(gap)
             held += taken
+            if demand.training:
+                trained[act.days[k]] = demand.id
             model.add_hint(act.present, 1)
             model.add_hint(act.index, k)
             model.add_hint(self.circuit[gap], 0)
@@ -1468,6 +1481,9 @@ class _Builder:
             if gap not in used:
                 model.add_hint(self.circuit[gap], 1)
                 held += default.get(gap, [])
+        for day, by_demand in self.training_on.items():
+            for owner, on in by_demand.items():
+                model.add_hint(on, trained.get(day) == owner)
         return held
 
     def _cheap(self, demand: Demand, free: list[Span]) -> list[Span]:

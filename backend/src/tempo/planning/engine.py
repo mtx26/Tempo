@@ -94,7 +94,8 @@ class CommitmentKind(StrEnum):
 @dataclass(frozen=True, slots=True)
 class Commitment:
     """A fixed commitment (iCal class or exam, race, fixed, locked or under-way item). The kind
-    only names it (labels); the tolerance depends on ``late_allowed`` alone."""
+    names it (labels), and a training's keeps its day from flexible trainings
+    (``_training_days``); the tolerance depends on ``late_allowed`` alone."""
 
     ref: str
     title: str
@@ -190,6 +191,8 @@ class PlanningInput:
     """The conditions of the journeys (``slot.trips``), read by the travel tables."""
     profiles: ProfileReader | None = None
     """The stored travel profiles (``planning.profiles.reader``), read by ``plan`` only."""
+    trained_today: bool = False
+    """A training is over earlier today (no longer a commitment): no flexible training today."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1369,14 +1372,16 @@ def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
 
 
 def _training_days(data: PlanningInput) -> list[Interval]:
-    """The local days of the fixed trainings (fixed time or locked: decided by the user): a
-    flexible training never goes there (demande du 08/12)."""
+    """The local days (of their start, as the solver counts a session's day) of the fixed
+    trainings (fixed time, locked or under way: decided by the user) and today when a training
+    is already over: a flexible training never goes there (demande du 08/12)."""
     days = {
-        moment.astimezone(data.timezone).date()
+        c.start.astimezone(data.timezone).date()
         for c in data.commitments
         if c.kind is CommitmentKind.TRAINING
-        for moment in (c.start, c.end - timedelta(microseconds=1))
     }
+    if data.trained_today:
+        days.add(data.now.astimezone(data.timezone).date())
     return [Interval(local_midnight(d, data.timezone), end_of_day(d, data.timezone)) for d in days]
 
 

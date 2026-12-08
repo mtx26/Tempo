@@ -52,7 +52,7 @@ NEXT_DEPARTURE_KEYS = {  # sensor.py _departure_value, _departure_attrs (``locat
     # fallback without legs and is not published)
     "title", "departure", "start", "arrival", "end", "status", "legs",
 }  # fmt: skip
-LEG_KEYS = {  # sensor.py _departure_attrs, calendar.py describe_legs
+LEG_KEYS = {  # sensor.py _departure_attrs
     "from", "to", "start", "end", "mode", "line", "agency", "realtime",
 }  # fmt: skip
 ITEM_KEYS = {  # get_schedule, every item: calendar.py describe_item and item_to_event
@@ -61,9 +61,9 @@ ITEM_KEYS = {  # get_schedule, every item: calendar.py describe_item and item_to
 NON_TRAVEL_ITEM_KEYS = {  # the same, items other than travel (a travel item does not carry them)
     "locked", "state", "location", "block_id", "notes",
 }  # fmt: skip
-TRAVEL_ITEM_KEYS = {  # calendar.py describe_item (``travel_details`` is a fallback of the other
-    # keys, present on schedule items only)
-    "travel_details", "status", "stale_snapshot", "legs",
+TRAVEL_ITEM_KEYS = {  # calendar.py describe_item: a journey's description is ``travel_details``
+    # alone (the iCal feed's text)
+    "travel_details",
 }  # fmt: skip
 TASK_KEYS = {  # list_activities: todo.py task_to_item, coordinator.py
     "id", "title", "kind", "duration_minutes", "remaining_minutes", "done_minutes", "window_end",

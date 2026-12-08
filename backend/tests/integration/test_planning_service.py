@@ -369,3 +369,34 @@ def test_a_weekly_study_goal_is_placed_within_its_week(session: Session) -> None
         local, end = start.astimezone(TZ), (start + timedelta(minutes=minutes)).astimezone(TZ)
         assert local >= NOW and end <= at(13, 22)
         assert local.hour >= 6 and (end.hour, end.minute) <= (22, 0) and local.date() == end.date()
+
+
+@pytest.mark.parametrize("earlier", ["fixed", "session"])
+def test_no_flexible_training_on_a_day_with_a_training_over_earlier(
+    session: Session, earlier: str
+) -> None:
+    """Demande du 08/12 : un entraînement fini ce matin (fixé, ou séance faite) prend la journée,
+    même s'il n'est plus un engagement : l'entraînement flexible du seed, voulu le mardi 14-15,
+    va le mercredi."""
+    seed(session)
+    morning = {"earliest_start_at": at(8, 7), "latest_end_at": at(8, 8), "duration_minutes": 60}
+    if earlier == "fixed":
+        session.add(ActivityRow(kind="training", title="Côtes", scheduling="fixed", **morning))
+    else:
+        done = ActivityRow(kind="training", title="Footing", status="done", **morning)
+        session.add(done)
+        session.flush()
+        session.add(
+            PlanItemRow(
+                kind="session",
+                activity_id=done.id,
+                start_at=at(8, 7),
+                end_at=at(8, 8),
+                state="done",
+            )
+        )
+    session.flush()
+    replan(session, FakeRouting(), at(8, 12), TZ, reason="test")
+    training = session.scalars(select(ActivityRow).where(ActivityRow.title == "Fractionné")).one()
+    assert training.start_at is not None
+    assert training.start_at.astimezone(TZ).date() == date(2026, 12, 9)
