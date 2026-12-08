@@ -1,7 +1,9 @@
 """Tempo's MCP server (``/mcp``, ARCHITECTURE.md §2, step 7.3.2): the operations of the
 catalogue for Claude, with the same inputs, words and results as ``/v1/operations``. Streamable
-HTTP without session state (each call its own transaction); Claude's token only. Step S2: the
-read operations; the changes come with the user's decisions on how Claude applies them."""
+HTTP without session state (each call its own transaction); Claude's token only. The read
+operations as they are; a change is never applied directly (user's decisions of 08/12): Claude
+prepares a request (``propose_changes``) previewed like Lia's, and confirms it only after the
+user's yes given to Claude (``confirm_changes``), within the validity of a preview."""
 
 import hmac
 import json
@@ -15,11 +17,21 @@ from fastapi.responses import JSONResponse
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Receive, Scope, Send
 
 from tempo import __version__
-from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
+from tempo.application.requests import DecideIn, ProposeIn, confirm, prepare
+from tempo.assistant.catalog import (
+    CATALOG,
+    OpContext,
+    OpError,
+    Strict,
+    run_operation,
+    tool_definitions,
+    validation_detail,
+)
 
 ACTOR = "claude"
 logger = logging.getLogger(__name__)
@@ -35,8 +47,37 @@ def token_client(tokens: dict[str, bytes], given: str) -> str | None:
     return found[0] if found else None
 
 
+INSTRUCTIONS = (
+    "Tempo plans the user's week. Read with the read tools. Changes are never applied "
+    "directly: propose_changes previews them, show that preview to the user, then call "
+    "confirm_changes only when the user's last message clearly agrees (approve) or refuses "
+    "(not approve). Never confirm on your own initiative. A preview stays valid 15 minutes."
+)
+REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
+    "propose_changes": (
+        ProposeIn,
+        "Prepare changes as one request: each change is a catalogue operation that changes "
+        "something, with its exact arguments (use identifiers from the read tools). They are "
+        "run, re-planned, previewed and rolled back: nothing is applied. Returns the preview "
+        "and the proposal_id that waits for the user's decision. A new request joins the one "
+        "already waiting. A failing change stops the batch: nothing waits.",
+    ),
+    "confirm_changes": (
+        DecideIn,
+        "Record the user's decision on the request prepared with propose_changes, only after "
+        "the user's explicit answer: approve applies the previewed changes (obsolete if the "
+        "plan changed since), refusing discards them. Only your own requests.",
+    ),
+}
+
+
 def _served() -> list[dict[str, Any]]:
-    return [tool for tool in tool_definitions() if not CATALOG[tool["name"]].mutates]
+    reads = [tool for tool in tool_definitions() if not CATALOG[tool["name"]].mutates]
+    requests = [
+        {"name": name, "description": text, "input_schema": model.model_json_schema()}
+        for name, (model, text) in REQUEST_TOOLS.items()
+    ]
+    return sorted(reads + requests, key=lambda tool: tool["name"])
 
 
 def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
@@ -65,8 +106,25 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
                 tz=app.state.timezone,
                 actor=ACTOR,
                 routing=getattr(app.state, "routing", None),
+                user_id=ACTOR,  # Claude's requests wait in its own thread
             )
-            return run_operation(ctx, name, arguments)
+            if name not in REQUEST_TOOLS:
+                return run_operation(ctx, name, arguments)
+            try:
+                if name == "propose_changes":
+                    reply = prepare(ctx, ProposeIn.model_validate(arguments))
+                    told = {"status": reply.status, "text": reply.text}
+                    if reply.proposal_id is not None:
+                        told["proposal_id"] = reply.proposal_id
+                    status = reply.status
+                else:
+                    status, text = confirm(ctx, DecideIn.model_validate(arguments))
+                    told = {"status": status, "text": text}
+            except (OpError, ValidationError) as exc:
+                return {"ok": False, "error": validation_detail(exc)}
+            if status == "interrupted":
+                return {"ok": False, "error": told["text"]}
+            return {"ok": True, "result": told}
 
     async def call_tool(_: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         if params.name not in served:
@@ -87,7 +145,11 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
         return types.CallToolResult(content=[text], structuredContent=result)
 
     server: Server[Any] = Server(
-        "tempo", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool
+        "tempo",
+        version=__version__,
+        instructions=INSTRUCTIONS,
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
     )
     return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True)
 

@@ -117,7 +117,10 @@ M -- T
   déclaré, un compte rendu d'activité ou un accusé de notification (décision de l'utilisateur
   du 07/12 : plus aucune application directe) ; un ensemble cohérent de changements se
   confirme en une seule fois. Une demande confirmée ne redemande pas d'accord pour les
-  éléments qu'elle couvre.
+  éléments qu'elle couvre. Il en va de même pour Claude par `/mcp` (décisions de l'utilisateur
+  du 08/12) : ses changements restent en attente avec un aperçu et se confirment là où la
+  demande a été faite, Claude ne décidant que ses propres demandes après le « oui » de
+  l'utilisateur ; un aperçu reste valable 15 min, comme pour Lia.
 - Verrouillage sur demande explicite, porté par la séance ; donner une heure à une activité
   flexible d'un seul bloc (`update_event start`) la fixe : placée et verrouillée à cette heure,
   ses conditions gardées mais jamais appliquées tant qu'elle est verrouillée (décision de
@@ -148,9 +151,15 @@ M -- T
   d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
   transaction, exécutée par `run_operation` comme `POST /v1/operations/{name}` (mêmes noms,
   descriptions, schémas et résultats ; erreur métier = résultat `isError` avec le message),
-  acteur `claude`. Pour l'instant, seulement les opérations de lecture (`mutates=False`) ;
-  les modifications attendent les décisions de l'utilisateur sur la façon dont Claude les
-  applique. Une exception imprévue reste dans le journal, le client reçoit « Internal Server
+  acteur `claude`. Les opérations de lecture (`mutates=False`) sont servies telles quelles ;
+  aucune opération de modification ne l'est (décisions de l'utilisateur du 08/12). Claude
+  prépare une demande par `propose_changes` (étapes `{name, arguments}`), exécutée comme un tour
+  de Lia sans modèle (`application/requests.py` `prepare` : `stage`, puis `finish`, aperçu,
+  retour arrière) et rangée dans son propre fil (`user_id` « claude ») ; une étape en échec
+  arrête le lot et rien n'attend. `confirm_changes` (`confirm`, puis `decide_request`) décide
+  seulement une demande de ce fil, jamais celles de Lia ou des sources ; la consigne du serveur
+  (`instructions`) demande à Claude de ne l'appeler qu'après la réponse explicite de
+  l'utilisateur. Une exception imprévue reste dans le journal, le client reçoit « Internal Server
   Error » comme en REST ; une même fonction (`token_client`, jeton vide refusé) identifie le
   jeton pour `/mcp` et l'API REST. Pas de contrôle `Host`/`Origin` du SDK (protection
   DNS rebinding désactivée) : le jeton porteur, qu'un navigateur n'ajoute pas seul, en tient
@@ -6767,9 +6776,11 @@ Revue de `eaef313`.
   par HACS depuis `mtx26/Tempo` (racine chargée de fichiers non HA, `render_readme` qui affiche
   le README du dépôt) et passage d'une installation venue de `tempo-homeassistant` en gardant
   l'entrée de configuration ; à essayer sur un Home Assistant de test avant la production, une fois la release v0.11.0 publiée (HACS installe depuis la dernière release ; les précédentes ne contiennent pas l'intégration).
-- 08/12 : jetons par service et `/mcp` en lecture seule (§2), testés avec le client officiel
-  `mcp` sur HTTP réel (`tests/integration/test_mcp.py`) ; non essayé depuis Claude (pas encore
-  exposé ni déployé).
+- 08/12 : jetons par service et `/mcp` (§2) : lectures, puis demandes de Claude en attente
+  (`propose_changes`, `confirm_changes`), testés avec le client officiel `mcp` sur HTTP réel
+  (`tests/integration/test_mcp.py`) ; non essayé depuis Claude (pas encore exposé ni déployé).
+  L'aperçu ne nomme pas encore explicitement un mode `global`, un déverrouillage ou une
+  échéance dépassée hors travail (comme pour Lia).
 - 08/12 : outil de lecture `free_time` (§4), sur le planning publié tel que `get_schedule` le
   montre (`test_operations.py::test_free_time_is_the_empty_time_of_the_published_plan`).
 

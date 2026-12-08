@@ -17,11 +17,14 @@ from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.assistant.catalog import CATALOG
 from tempo.config import Settings
-from tests.integration.conftest import reset
+from tempo.db.models import PlaceRow
+from tests.integration.conftest import reset, residences
+from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
@@ -37,9 +40,9 @@ def server(database_url: str, engine: Engine) -> Iterator[str]:
     settings = Settings(
         api_token=TOKEN, ha_token=HA, claude_token=CLAUDE, database_url=database_url
     )
-    instance = uvicorn.Server(
-        uvicorn.Config(create_app(settings), host="127.0.0.1", port=port, log_level="warning")
-    )
+    app = create_app(settings)
+    app.state.routing = FakeRouting()  # journeys of a previewed plan, without MOTIS
+    instance = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=instance.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 15
@@ -71,14 +74,15 @@ def test_claude_reads_tempo_through_mcp(server: str) -> None:
             tools = (await client.list_tools()).tools
             # The read operations, as /v1/operations publishes them (name, words, schema).
             reads = [op for op in published if not op["mutates"]]
-            assert [(t.name, t.description, t.input_schema) for t in tools] == [
+            served = [t for t in tools if t.name not in {"propose_changes", "confirm_changes"}]
+            assert [(t.name, t.description, t.input_schema) for t in served] == [
                 (op["name"], op["description"], op["input_schema"]) for op in reads
             ]
             listed = await client.call_tool("list_places", {})
             assert not listed.is_error
             assert listed.structured_content == places
             assert json.loads(listed.content[0].text) == places  # type: ignore[union-attr]
-            # A change is not served (step 7.3.2 S2: reads only), a wrong input is an error.
+            # A change is not served as such (it is proposed), a wrong input is an error.
             assert CATALOG["upsert_place"].mutates
             for name in ("upsert_place", "decide_proposal", "plan_now"):
                 refused = await client.call_tool(name, {})
@@ -127,3 +131,70 @@ def test_an_empty_claude_token_opens_nothing() -> None:
                 },
             )
             assert answer.status_code == 401, (authorization, answer.text)
+
+
+def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
+    server: str, engine: Engine
+) -> None:
+    """User's decisions of 08/12: Claude's changes are never applied directly; they wait as a
+    preview, confirmed where the request was made (to Claude, after the user's yes), valid
+    15 min; Claude decides only its own requests."""
+    with Session(engine) as session:  # a residence, for a plan to preview
+        session.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
+        session.flush()
+        residences(session, "home")
+        session.commit()
+    place = {"place_id": "campus", "name": "Campus", "latitude": 50.85, "longitude": 4.35}
+    rest = httpx2.Client(base_url=server, headers={"Authorization": f"Bearer {TOKEN}"})
+
+    def places() -> list[Any]:
+        return list(rest.post("/v1/operations/list_places", json={}).json()["result"]["places"])
+
+    async def scenario() -> None:
+        async with connect(server, CLAUDE) as client:
+            names = {tool.name for tool in (await client.list_tools()).tools}
+            assert {"propose_changes", "confirm_changes"} <= names
+            assert not names & {name for name, op in CATALOG.items() if op.mutates}
+
+            preview = await client.call_tool(
+                "propose_changes", {"changes": [{"name": "upsert_place", "arguments": place}]}
+            )
+            assert not preview.is_error, preview.content
+            waiting = preview.structured_content or {}
+            assert waiting["status"] == "pending_confirmation", waiting
+            assert "Campus" in waiting["text"]
+            assert [p["id"] for p in places()] == ["home"]  # nothing applied before the yes
+
+            refused = await client.call_tool(
+                "confirm_changes", {"proposal_id": waiting["proposal_id"], "approve": False}
+            )
+            assert (refused.structured_content or {})["status"] == "rejected"
+            assert [p["id"] for p in places()] == ["home"]
+
+            again = await client.call_tool(
+                "propose_changes", {"changes": [{"name": "upsert_place", "arguments": place}]}
+            )
+            proposal = (again.structured_content or {})["proposal_id"]
+            done = await client.call_tool(
+                "confirm_changes", {"proposal_id": proposal, "approve": True}
+            )
+            assert (done.structured_content or {})["status"] == "completed", done.content
+            assert [p["id"] for p in places()] == ["campus", "home"]
+
+            # Decided once; an unknown request (or another owner's) is not Claude's to decide.
+            for proposal_id in (proposal, "00000000-0000-0000-0000-000000000000"):
+                other = await client.call_tool(
+                    "confirm_changes", {"proposal_id": proposal_id, "approve": True}
+                )
+                assert other.is_error
+            # A change that fails stops the batch: nothing waits, the error is told.
+            failed = await client.call_tool(
+                "propose_changes",
+                {"changes": [{"name": "delete_place", "arguments": {"place_id": "nowhere"}}]},
+            )
+            assert failed.is_error
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        rest.close()

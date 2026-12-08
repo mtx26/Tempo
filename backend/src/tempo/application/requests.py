@@ -100,6 +100,10 @@ class DecideIn(Strict):
     approve: bool = Field(description="True: the user agrees; False: the user refuses.")
 
 
+class ProposeIn(Strict):
+    changes: list[Change] = Field(min_length=1)
+
+
 CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
     "decide_proposal": (
         DecideIn,
@@ -492,6 +496,31 @@ def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
         question = "Que faut-il compléter ?" if previous is None else previous.details["question"]
         return _suspend(turn, reply, steps, to_keep, previous, question)
     return _close(turn, reply)
+
+
+def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
+    """A request without a model's turn (Claude through ``/mcp``, user's decisions of 08/12):
+    its changes run in a turn of their own and are previewed, never applied (``finish``); one
+    that fails stops the batch and nothing waits. The preview waits in ``ctx``'s thread."""
+    turn = open_turn(ctx, "")
+    try:
+        for change in body.changes:
+            stage(turn, change.name, change.arguments)
+    except TurnInterruptedError as exc:
+        return abort(turn, str(exc), keep=False)
+    failed = [op for op in turn.operations if not op["ok"]]
+    if failed:
+        return abort(turn, f"lot interrompu : {failed[0]['error']}", keep=False)
+    return finish(turn, "")
+
+
+def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
+    """The user's decision on the request waiting in ``ctx``'s own thread (``prepare``), told
+    where the request was made (user's decision of 08/12): never another owner's request."""
+    row = next((r for r in active_requests(ctx) if r.id == body.proposal_id), None)
+    if row is None:
+        raise OpError("cette demande n'attend pas de décision")
+    return decide_request(ctx, row, body)
 
 
 def replay(ctx: OpContext, details: dict[str, Any]) -> str:
