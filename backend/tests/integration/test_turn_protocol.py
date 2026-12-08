@@ -12,9 +12,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from tempo.application.conversation import LiveTurn, ProtocolTurn, TurnPort
-from tempo.application.requests import TurnState, end_turn, start_turn, turn_call
+from tempo.application.requests import TurnState, end_turn, model_tools, start_turn, turn_call
 from tempo.assistant.catalog import OpContext
-from tempo.db.models import ActivityRow, AuditEntry, ProposalRow, ScheduleVersion
+from tempo.db.models import ActivityRow, AuditEntry, PlanItemRow, ProposalRow, ScheduleVersion
 from tempo.planning.service import replan
 from tests.integration.test_assistant import (
     ScriptedModels,
@@ -171,3 +171,72 @@ def test_a_failed_control_costs_the_re_plans_of_the_turn_again(
     reply = assistant(ScriptedModels(*script), turns=turns).reply(context(session), "message", [])
     assert reply.status != "interrupted", reply.text
     assert replans["replan"] == expected
+
+
+def test_the_model_is_told_how_a_waiting_request_is_decided(session: Session) -> None:
+    """« oui » to a preview: the prompt names the request and says it is decided by
+    decide_proposal, never by a re-plan (08/12: a « oui » became a plan_now)."""
+    seed(session)
+    ctx = context(session)
+    script = [response(tool_use("create_event", STUDY)), response(say("Prêt."))]
+    preview = assistant(ScriptedModels(*script), turns=LiveTurn).reply(ctx, "physique", [])
+    assert preview.proposal_id is not None
+    text, _ = start_turn(context(session), "oui")
+    assert str(preview.proposal_id) in text
+    assert "decide_proposal avec l'id, jamais par un recalcul" in text
+
+
+def test_update_event_says_how_a_place_is_removed() -> None:
+    """08/12: without it, the model sent null (unchanged) then the residence's id."""
+    tool = next(tool for tool in model_tools() if tool["name"] == "update_event")
+    assert "'' = no place any more" in tool["input_schema"]["properties"]["place_id"]["description"]
+
+
+def anchors(session: Session) -> set[str | None]:
+    """What the journeys of the active plan belong to."""
+    query = (
+        select(PlanItemRow.anchor)
+        .join(ScheduleVersion, PlanItemRow.version_id == ScheduleVersion.id)
+        .where(PlanItemRow.kind == "travel", ScheduleVersion.state == "active")
+    )
+    return set(session.scalars(query))
+
+
+@pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
+def test_a_training_without_a_place_any_more_has_no_journey_to_it(
+    session: Session, turns: Callable[[OpContext, str], TurnPort]
+) -> None:
+    """« la séance n'a pas de lieu » (08/12): place_id "" removes it; once agreed, the training
+    takes place at the base: no journey goes to it any more."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="requested")
+    training = session.scalars(select(ActivityRow).where(ActivityRow.title == "Fractionné")).one()
+    assert f"to:activity:{training.id}" in anchors(session)
+    change = {"activity_id": str(training.id), "place_id": ""}
+    script = [response(tool_use("update_event", change)), response(say("Prêt."))]
+    preview = assistant(ScriptedModels(*script), turns=turns).reply(
+        context(session), "la séance n'a pas de lieu", []
+    )
+    assert preview.proposal_id is not None, preview.text
+    done = assistant(ScriptedModels(*decision_turn(preview.proposal_id)), turns=turns).reply(
+        context(session), "oui", []
+    )
+    assert done.status == "completed", done.text
+    session.refresh(training)
+    assert training.place_id is None
+    assert f"to:activity:{training.id}" not in anchors(session)
+
+
+def test_a_failed_batch_waits_under_a_question_that_says_what_happens(session: Session) -> None:
+    """08/12: « Que faut-il compléter ? » left the user without knowing that every new request
+    of the thread joins the failed batch."""
+    seed(session)
+    script = [
+        response(tool_use("create_event", STUDY)),
+        response(tool_use("delete_place", {"place_id": "campus"})),
+        response(say("Prêt.")),
+    ]
+    reply = assistant(ScriptedModels(*script), turns=LiveTurn).reply(context(session), "lot", [])
+    assert reply.draft_id is not None, reply.text
+    assert "Que faut-il corriger ? Une nouvelle demande s'ajoute à celle-ci." in reply.text
+    assert "lieu encore utilisé" in reply.text

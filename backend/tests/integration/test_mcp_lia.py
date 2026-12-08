@@ -121,6 +121,9 @@ def test_lia_receives_gemini_s_tools_and_instructions(server: str) -> None:
             # they are already at begins now (user's request of 08/12).
             assert "(clear_planned_location sur sa période), pas seulement son trajet" in SERVICE
             assert "« J'y suis déjà » : son début devient maintenant" in SERVICE
+            assert 'update_event place_id "" le retire' in SERVICE
+            assert "si l'alternance le dit déjà, rien ne change" in SERVICE
+            assert "un accord, un refus ou un abandon passe par decide_proposal" in SERVICE
             tools = (await client.list_tools()).tools
             assert [(t.name, t.description, t.input_schema) for t in tools[: len(gemini)]] == [
                 (t["name"], t["description"], t["input_schema"]) for t in gemini

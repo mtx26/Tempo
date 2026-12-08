@@ -552,7 +552,11 @@ def abort(turn: Turn, reason: str, *, keep: bool = True) -> Reply:
         return _close(turn, reply)
     if keep and turn.steps and turn.ctx.user_id is not None:
         steps, to_keep, previous = _join(turn, turn.steps, [])
-        question = "Que faut-il compléter ?" if previous is None else previous.details["question"]
+        question = (
+            "Que faut-il corriger ? Une nouvelle demande s'ajoute à celle-ci."
+            if previous is None
+            else previous.details["question"]
+        )
         return _suspend(turn, reply, steps, to_keep, previous, question)
     return _close(turn, reply)
 
@@ -998,9 +1002,9 @@ def prompt(turn: Turn) -> str:
             for request_id, row in turn.decidable.items()
         ]
         note += (
-            "\nEn attente de la décision de l'utilisateur (données) : "
-            + json.dumps(decisions, ensure_ascii=False)
-            + "\n"
+            "\nEn attente de la décision de l'utilisateur (données ; son accord ou son refus "
+            "dans ce message s'enregistre par decide_proposal avec l'id, jamais par un "
+            "recalcul) : " + json.dumps(decisions, ensure_ascii=False) + "\n"
         )
     return f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {turn.message}"
 

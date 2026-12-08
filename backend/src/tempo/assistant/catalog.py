@@ -1296,7 +1296,11 @@ class EventUpdateIn(Strict):
         "False = reopen it",
     )
     scheduling: Literal["fixed", "flexible"] | None = None
-    place_id: str | None = None
+    place_id: str | None = Field(
+        default=None,
+        description="A known place's id, name or alias (list_places); '' = no place any more "
+        "(without a place, it takes place at the base in force)",
+    )
     travel_to: bool | None = Field(default=None, description=TRAVEL_TO)
     travel_back: bool | None = Field(default=None, description=TRAVEL_BACK)
     depart_from: str | None = Field(default=None, description=f"{DEPART_FROM}; '' = none")
@@ -2138,7 +2142,8 @@ class PlaceIdIn(Strict):
 @operation(
     "delete_place",
     "Delete a known place (and its aliases). Refused while something still uses it: the "
-    "answer lists what to change first; nothing is removed silently.",
+    "answer lists what to change first; nothing is removed silently. In one batch, change "
+    "those uses in earlier steps: the steps run in order.",
     PlaceIdIn,
     mutates=True,
     replan=True,

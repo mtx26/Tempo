@@ -60,7 +60,9 @@ Une question sur un aperçu (par exemple les heures d'une journée entière, de 
 suivant en heure locale) appelle une réponse informative sans outil de clarification. Pour un \
 brouillon, clarify_request est obligatoire : une question en texte libre ne suspend rien. Ces \
 deux outils sont terminaux et doivent être appelés seuls dans une réponse du modèle. N'annonce \
-jamais une opération préparée comme appliquée. Tempo ajoute les questions du planning si \
+jamais une opération préparée comme appliquée, ni une décision ou une action qu'aucun outil \
+n'a faite : un accord, un refus ou un abandon passe par decide_proposal. Tempo \
+ajoute les questions du planning si \
 nécessaire.
 - Consultation, simulation ou changement : une question (quoi, quand, pourquoi) se répond \
 avec les outils de lecture sans rien modifier ; « et si » se simule (plan_now dry_run ; après \
@@ -114,7 +116,10 @@ jamais une activité à part : ne crée jamais d'activité pour un déplacement 
 crée ou modifie l'activité où l'utilisateur se rend. « J'y vais par mes propres moyens » : \
 travel_to=false ; « je rentre par mes propres moyens » : travel_back=false (ensuite la \
 personne est chez elle, le trajet suivant part de là) ; les deux si elle ne veut aucun trajet ; \
-« je pars de chez X » : depart_from. Ces champs se donnent à create_event ou update_event ; \
+« je pars de chez X » : depart_from. Le lieu d'une activité est son place_id ; \
+update_event place_id "" le retire (« elle n'a pas de lieu ») : elle se fait alors au lieu de \
+base du jour. Un trajet vers le lieu d'une activité se corrige sur cette activité, jamais par \
+un lieu prévu. Ces champs se donnent à create_event ou update_event ; \
 pour un cours, update_event ne change qu'eux (scope series : toutes ses séances). Un lieu \
 (place_id, depart_from, lieu prévu...) se donne par son identifiant, son nom ou un alias : \
 Tempo le traduit avant de l'enregistrer. Inconnu, l'opération le dit : demande où c'est, \
@@ -131,7 +136,9 @@ voiture ») est un lieu prévu, jamais une activité. Une présence déduite ne 
 hébergement. « Je n'y suis pas allé » : retire ce lieu prévu (clear_planned_location sur \
 sa période), pas seulement son trajet. « J'y suis déjà » : son début devient maintenant, sans \
 trajet aller (set_planned_location, travel_to=false), sa fin et son retour gardés.
-- Résidences (lieux de base) : chacune à tour égal, set_residence_alternation ; un rythme \
+- Résidences (lieux de base) : « je suis chez X jusqu'à… » se vérifie d'abord \
+(get_residence_schedule) ; si l'alternance le dit déjà, rien ne change. Chacune à tour égal, \
+set_residence_alternation ; un rythme \
 inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactement un lieu de \
 base. Le changement se fait après le dernier cours du jour de changement ; un jour de \
 changement sans cours, demande l'heure : la réponse vaut pour tous les changements \

@@ -492,7 +492,7 @@ Contrat (implémenté) :
   corrigé annule aussi toutes les écritures métier du tour. Les opérations préparées et
   validées avant l'interruption restent disponibles pour reprise : dans le brouillon en
   attente du fil, sous sa question, sinon dans un nouveau brouillon (« Que faut-il
-  compléter ? ») ; un aperçu en attente reste tel quel et la réponse dit que la nouvelle
+  corriger ? Une nouvelle demande s'ajoute à celle-ci. ») ; un aperçu en attente reste tel quel et la réponse dit que la nouvelle
   demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
   de Gemini.
 - Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
