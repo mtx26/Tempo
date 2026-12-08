@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -117,3 +120,39 @@ async def test_setup_without_tracker(
     await setup_entry(hass, entry)
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.location is None
+
+
+@pytest.mark.parametrize(
+    ("data", "refreshed"),
+    [
+        ({"servers": ["tempo"], "reply": {"reply": "Fait.", "changed": True}}, True),
+        ({"servers": ["tempo"], "reply": {"reply": "Aperçu.", "proposal_id": "p1"}}, True),
+        ({"servers": ["tempo"], "reply": {"reply": "09:10.", "changed": False}}, False),
+        ({"servers": ["coachbox"], "reply": {"reply": "Fait.", "changed": True}}, False),
+        ({}, False),
+    ],
+)
+async def test_lia_s_reply_refreshes_after_a_change(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    init_integration: MockConfigEntry,
+    data: dict[str, Any],
+    refreshed: bool,
+) -> None:
+    """Lia (the home's generic assistant) fires ``lia_reply`` with the servers of its turn: after
+    a change or a preview by Tempo's server, Tempo refreshes, as after its own agent."""
+    before = len(calls(aioclient_mock, "POST", "/v1/operations/get_summary"))
+    hass.bus.async_fire("lia_reply", data)
+    await hass.async_block_till_done()
+    after = len(calls(aioclient_mock, "POST", "/v1/operations/get_summary"))
+    assert (after > before) is refreshed
+
+
+async def test_lia_s_reply_is_ignored_once_unloaded(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    assert await hass.config_entries.async_unload(init_integration.entry_id)
+    before = len(calls(aioclient_mock, "POST", "/v1/operations/get_summary"))
+    hass.bus.async_fire("lia_reply", {"servers": ["tempo"], "reply": {"changed": True}})
+    await hass.async_block_till_done()
+    assert len(calls(aioclient_mock, "POST", "/v1/operations/get_summary")) == before

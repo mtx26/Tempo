@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import TempoAuthError, TempoError, TempoNotFoundError
 from .const import LOGGER
-from .coordinator import TempoConfigEntry, TempoCoordinator
+from .coordinator import TempoConfigEntry, TempoCoordinator, changes_planning
 from .entity import TempoEntity
 
 PARALLEL_UPDATES = 1
@@ -97,7 +97,7 @@ class TempoConversationEntity(TempoEntity, conversation.ConversationEntity):
             return self._error(user_input, chat_log, texts["error"])
 
         summary = str(result.get("reply") or "").strip() or texts["not_understood"]
-        if result.get("changed") or result.get("proposal_id"):
+        if changes_planning(result):
             await self.coordinator.async_request_refresh()
         chat_log.async_add_assistant_content_without_tools(
             conversation.AssistantContent(agent_id=user_input.agent_id, content=summary)

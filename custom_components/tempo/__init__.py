@@ -2,7 +2,8 @@
 
 Tempo is a self-hosted personal planner managed by natural-language conversation. This
 integration provides the Assist conversation agent, a read-only calendar, sensors and the
-remaining-work list, pushes the phone GPS position and surfaces notifications. It exposes no
+remaining-work list, pushes the phone GPS position and surfaces notifications; it refreshes at
+once after a change made through Lia, the home's assistant (event ``lia_reply``). It exposes no
 business form, button or service: every change goes through the conversation. It talks to the
 private Tempo backend over the internal network with a bearer token.
 """
@@ -11,14 +12,14 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import TempoApiClient, TempoAuthError, TempoError
-from .const import CONF_TRACKER_ENTITY_ID, DOMAIN, LOGGER
-from .coordinator import TempoConfigEntry, TempoCoordinator, TempoRuntimeData
+from .const import CONF_TRACKER_ENTITY_ID, DOMAIN, LIA_REPLY_EVENT, LIA_SERVER_NAME, LOGGER
+from .coordinator import TempoConfigEntry, TempoCoordinator, TempoRuntimeData, changes_planning
 from .location import TempoLocationPusher
 from .notify_bridge import TempoNotificationBridge
 
@@ -61,6 +62,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> boo
         entry.runtime_data.location = pusher
         pusher.async_start()
         entry.async_on_unload(pusher.async_stop)
+
+    @callback
+    def _lia_reply(event: Event) -> None:
+        """A change or a preview made through Lia with Tempo's server: refresh at once."""
+        reply = event.data.get("reply") or {}
+        if LIA_SERVER_NAME in event.data.get("servers", ()) and changes_planning(reply):
+            entry.async_create_background_task(
+                hass, coordinator.async_request_refresh(), "tempo_lia_refresh"
+            )
+
+    entry.async_on_unload(hass.bus.async_listen(LIA_REPLY_EVENT, _lia_reply))
 
     bridge = TempoNotificationBridge(hass, entry, coordinator)
     entry.runtime_data.bridge = bridge

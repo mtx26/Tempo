@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -40,6 +41,12 @@ class TempoData:
     settings: dict[str, Any] = field(default_factory=dict)
     """Operation get_context: home place, tracker, horizon, margins, planned locations."""
     places: list[dict[str, Any]] = field(default_factory=list)
+
+
+def changes_planning(reply: Mapping[str, Any]) -> bool:
+    """A conversation reply after which the displayed data is stale: a change or a preview
+    (Tempo's agent, or Lia's turn with Tempo's server)."""
+    return bool(reply.get("changed") or reply.get("proposal_id"))
 
 
 def pending_proposals(data: TempoData | None) -> list[dict[str, Any]]:

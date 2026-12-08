@@ -18,6 +18,12 @@ CONF_ICS_URL: Final = "ics_url"
 """Write-only: sent to the backend (PUT /v1/ics), never stored in the entry, shown or logged."""
 CONF_ICS_URL_CLEAR: Final = "ics_url_clear"
 
+LIA_REPLY_EVENT: Final = "lia_reply"
+"""Fired by Lia's integration (the home's generic assistant, repository maison) after each reply,
+with ``servers`` (the MCP servers of the turn) and ``reply``."""
+LIA_SERVER_NAME: Final = "tempo"
+"""Tempo's name among Lia's servers (``LIA_SERVERS`` of the stack)."""
+
 DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 30
 DEFAULT_TIMEOUT_SECONDS: Final = 15

@@ -169,7 +169,11 @@ M -- T
   personne dans un seul fil de Tempo (`lia`) : un aperçu fait dans une fenêtre se décide dans
   une autre. La règle de 12 messages sur 24 h par fil (ci-dessous, §4) reste celle de l'agent
   de Tempo jusqu'à son retrait (E7). À la bascule, l'historique de Tempo est recopié une fois
-  dans Lia.
+  dans Lia. Lia est générique (choix du 08/12 : « Lia ne doit rien avoir de Tempo ») : Tempo est un
+  serveur parmi d'autres (`LIA_SERVERS`, nom `tempo`) ; après chaque réponse, l'intégration de
+  Lia émet l'événement Home Assistant `lia_reply` (serveurs du tour, réponse) et l'intégration
+  de Tempo se rafraîchit si Tempo en était et qu'il y a un changement ou un aperçu
+  (`changes_planning`, la règle de son propre agent).
 - **Serveur MCP de Claude** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`). `/mcp`
   est monté si `tempo_claude_token` ou `tempo_lia_token` est défini ; chaque jeton ouvre son
   serveur (`McpClients` : 401 sans jeton connu, 403 pour le jeton d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
