@@ -6,9 +6,11 @@ from collections.abc import Generator
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, UrlManager
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
@@ -288,8 +290,15 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 
 @pytest.fixture(autouse=True)
 async def core_components(hass: HomeAssistant) -> None:
-    """Set up the core component (always loaded in a real instance; conversation needs it)."""
+    """Set up the core component (always loaded in a real instance; conversation needs it).
+
+    The frontend and its HTTP server are taken as loaded (the test environment has no frontend
+    build): the preview's registration is recorded on ``hass.http`` and the frontend's module list.
+    """
     assert await async_setup_component(hass, "homeassistant", {})
+    hass.config.components.update({"frontend", "http"})
+    hass.http = Mock(async_register_static_paths=AsyncMock())
+    hass.data[DATA_EXTRA_MODULE_URL] = UrlManager(lambda *_: None, [])
 
 
 @pytest.fixture(autouse=True)

@@ -197,6 +197,13 @@ currently instructed to answer in French. Examples, with English translations:
 The full list of what the assistant can do is in the
 [backend README](https://github.com/mtx26/Tempo#using-tempo).
 
+With Lia (the home's assistant, [maison](https://github.com/mtx26/maison)), Tempo is one of
+Lia's servers. The integration listens to Lia's event `lia_reply` and refreshes its entities
+after a change or a preview by Tempo. It also serves the element `tempo-plan-preview`
+(`/tempo_static/tempo-plan-preview.js`, loaded on every dashboard), which Lia's card uses to draw
+a proposal: the days that change, before and after, with a struck-through slot for what leaves
+and a highlighted one for what arrives or moves.
+
 ## Privacy and security
 
 - Keep the Tempo backend on the internal network. Never expose its API publicly; only the

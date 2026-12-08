@@ -6,7 +6,9 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "conversation"
+    "conversation",
+    "frontend",
+    "http"
   ],
   "documentation": "https://github.com/mtx26/Tempo",
   "integration_type": "service",

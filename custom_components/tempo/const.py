@@ -62,3 +62,6 @@ PLAN_STATUSES: Final = [
     "invalid",
     "none",
 ]
+
+PREVIEW_URL: Final = "/tempo_static/tempo-plan-preview.js"
+"""Tempo's planning preview, the element Lia's card draws for the block ``tempo-plan-preview``."""

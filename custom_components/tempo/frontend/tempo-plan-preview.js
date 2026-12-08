@@ -1,0 +1,99 @@
+// Tempo's planning preview, drawn in Lia's card (display block "tempo-plan-preview").
+// The block comes from Tempo with a proposal: data.days lists each changed day with its items
+// before and after the change. An item that leaves the day is struck through, one that arrives or
+// moves is highlighted; the others are shown as they are.
+
+const KEY = (item) => JSON.stringify(item); // an item changed in any way counts as replaced
+
+function hour(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function dayTitle(value) {
+  const date = new Date(`${value}T12:00:00`);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+}
+
+class TempoPlanPreview extends HTMLElement {
+  set hass(hass) {
+    this._hass = hass;
+  }
+
+  set block(block) {
+    this._block = block;
+    this._render();
+  }
+
+  _render() {
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    const days = this._block?.data?.days || [];
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; }
+        .day + .day { margin-top: 10px; }
+        h4 { margin: 0 0 4px; font-size: 0.9em; font-weight: 500; }
+        h4::first-letter { text-transform: uppercase; }
+        ul { list-style: none; margin: 0; padding: 0; }
+        li { display: flex; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+        .time { flex: none; min-width: 6.5em; font-variant-numeric: tabular-nums; }
+        .place { color: var(--secondary-text-color, #727272); }
+        .removed { color: var(--disabled-text-color, #9e9e9e); text-decoration: line-through; }
+        .added { background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.15); }
+        .empty { color: var(--secondary-text-color, #727272); font-style: italic; }
+      </style>`;
+    for (const day of days) this.shadowRoot.append(this._day(day));
+  }
+
+  _day(day) {
+    const section = document.createElement("div");
+    section.className = "day";
+    const title = document.createElement("h4");
+    title.textContent = dayTitle(day.date);
+    section.append(title);
+    const before = day.before || [];
+    const after = day.after || [];
+    const kept = new Set(after.map(KEY));
+    const known = new Set(before.map(KEY));
+    const rows = [
+      ...before.filter((item) => !kept.has(KEY(item))).map((item) => [item, "removed"]),
+      ...after.map((item) => [item, known.has(KEY(item)) ? "" : "added"]),
+    ].sort(([a], [b]) => String(a.start).localeCompare(String(b.start)));
+    const list = document.createElement("ul");
+    for (const [item, state] of rows) list.append(this._item(item, state));
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "Journée libre";
+      list.append(empty);
+    }
+    section.append(list);
+    return section;
+  }
+
+  _item(item, state) {
+    const row = document.createElement("li");
+    if (state) row.className = state;
+    const time = document.createElement("span");
+    time.className = "time";
+    time.textContent = `${hour(item.start)}–${hour(item.end)}`;
+    const title = document.createElement("span");
+    title.textContent = item.title || "";
+    row.append(time, title);
+    if (item.location) {
+      const place = document.createElement("span");
+      place.className = "place";
+      place.textContent = item.location;
+      row.append(place);
+    }
+    return row;
+  }
+}
+
+if (!customElements.get("tempo-plan-preview")) {
+  customElements.define("tempo-plan-preview", TempoPlanPreview);
+}

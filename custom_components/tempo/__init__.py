@@ -10,15 +10,27 @@ private Tempo backend over the internal network with a bearer token.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .api import TempoApiClient, TempoAuthError, TempoError
-from .const import CONF_TRACKER_ENTITY_ID, DOMAIN, LIA_REPLY_EVENT, LIA_SERVER_NAME, LOGGER
+from .const import (
+    CONF_TRACKER_ENTITY_ID,
+    DOMAIN,
+    LIA_REPLY_EVENT,
+    LIA_SERVER_NAME,
+    LOGGER,
+    PREVIEW_URL,
+)
 from .coordinator import TempoConfigEntry, TempoCoordinator, TempoRuntimeData, changes_planning
 from .location import TempoLocationPusher
 from .notify_bridge import TempoNotificationBridge
@@ -31,6 +43,16 @@ PLATFORMS: list[Platform] = [
 ]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Serve the planning preview that Lia's card draws for Tempo's proposals."""
+    preview = Path(__file__).parent / "frontend" / "tempo-plan-preview.js"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(PREVIEW_URL, str(preview), cache_headers=False)]
+    )
+    add_extra_js_url(hass, PREVIEW_URL)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> bool:

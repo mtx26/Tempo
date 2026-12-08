@@ -175,7 +175,9 @@ M -- T
   de Tempo se rafraîchit si Tempo en était et qu'il y a un changement ou un aperçu
   (`changes_planning`, la règle de son propre agent). Un aperçu porte aussi, dans `display` de la réponse,
   un bloc pour la carte de Lia (`_plan_preview`) : l'élément `tempo-plan-preview` (défini par
-  l'intégration de Tempo) dessine les jours qui changent, avant et après (`changes_by_day`, sur
+  l'intégration de Tempo, servi par elle et chargé par le frontend avec
+  `add_extra_js_url`) dessine les jours qui changent, avant et après (créneau retiré barré,
+  ajouté ou déplacé surligné) (`changes_by_day`, sur
   l'horizon de planification), avec la demande à décider ; ses actions « Accepter » et
   « Refuser » disent « oui » et « non » dans la conversation ; une carte sans cet élément montre
   le texte de l'aperçu.

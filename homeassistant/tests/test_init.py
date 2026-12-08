@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
+from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.tempo.const import DOMAIN
+import custom_components.tempo as tempo
+from custom_components.tempo.const import DOMAIN, PREVIEW_URL
 
 from .conftest import BASE, TOKEN, calls, mock_backend, poll, setup_entry
 
@@ -143,7 +147,7 @@ async def test_lia_s_reply_refreshes_after_a_change(
     a change or a preview by Tempo's server, Tempo refreshes, as after its own agent."""
     before = len(calls(aioclient_mock, "POST", "/v1/operations/get_summary"))
     hass.bus.async_fire("lia_reply", data)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     after = len(calls(aioclient_mock, "POST", "/v1/operations/get_summary"))
     assert (after > before) is refreshed
 
@@ -154,5 +158,24 @@ async def test_lia_s_reply_is_ignored_once_unloaded(
     assert await hass.config_entries.async_unload(init_integration.entry_id)
     before = len(calls(aioclient_mock, "POST", "/v1/operations/get_summary"))
     hass.bus.async_fire("lia_reply", {"servers": ["tempo"], "reply": {"changed": True}})
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(calls(aioclient_mock, "POST", "/v1/operations/get_summary")) == before
+
+
+PREVIEW_FILE = Path(tempo.__file__).parent / "frontend" / "tempo-plan-preview.js"
+
+
+def test_the_planning_preview_ships_with_the_integration() -> None:
+    assert PREVIEW_FILE.is_file()
+
+
+async def test_the_planning_preview_is_served_and_loaded_by_the_frontend(
+    hass: HomeAssistant,
+) -> None:
+    """Lia's card draws Tempo's proposals with this element (block ``tempo-plan-preview``)."""
+    assert await async_setup_component(hass, DOMAIN, {})
+
+    (paths,) = hass.http.async_register_static_paths.await_args.args  # type: ignore[union-attr]
+    (static,) = paths
+    assert (static.url_path, static.path) == (PREVIEW_URL, str(PREVIEW_FILE))
+    assert PREVIEW_URL in hass.data[DATA_EXTRA_MODULE_URL].urls
