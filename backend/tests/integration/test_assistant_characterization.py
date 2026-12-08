@@ -842,9 +842,11 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
         preview = talk(api, "simule")["proposal_id"]
         draft = talk(api, "ajoute un rendez-vous", thread="tablet")["draft_id"]
         public = api.post("/v1/operations/list_proposals", json={}, headers=AUTH)
-    assert [(p["id"], p["details"]) for p in public.json()["result"]["proposals"]] == [
-        (preview, {})
-    ]
+    # Home Assistant: no content, the conversation where it is answered (its notification's
+    # link, the user's choice of 08/12).
+    assert [
+        (p["id"], p["details"], p["conversation_id"]) for p in public.json()["result"]["proposals"]
+    ] == [(preview, {}, "phone")]
     expiry = NOW + PLAN_PROPOSAL_VALIDITY
     with sessions() as s:
         owner = lia_context(s)

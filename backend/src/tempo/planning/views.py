@@ -385,8 +385,9 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
     }
 
 
-PREVIEW_ITEM_KEYS = ("id", "type", "title", "start", "end", "location", "fixed")
-"""What a preview of the plan shows of each item (Lia's card, through Tempo's element)."""
+PREVIEW_ITEM_KEYS = ("type", "title", "start", "end", "location", "fixed")
+"""What a preview of the plan shows of each item (Lia's card, through Tempo's element): never its
+row id, which a re-plan may renew (a journey whose anchor changes) for the same item."""
 
 
 def changes_by_day(

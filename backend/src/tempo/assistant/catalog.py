@@ -663,8 +663,10 @@ def list_proposals(ctx: OpContext, body: ProposalsIn) -> dict[str, Any]:
     proposals = []
     for row in ctx.session.scalars(query):
         item = proposal_out(row)
-        if ctx.user_id is None and row.kind == "plan_changes":
-            item["details"] = {}
+        if ctx.user_id is None:  # Home Assistant: the conversation where it is answered
+            item["conversation_id"] = row.conversation_id
+            if row.kind == "plan_changes":
+                item["details"] = {}
         proposals.append(item)
     return {"proposals": proposals}
 
