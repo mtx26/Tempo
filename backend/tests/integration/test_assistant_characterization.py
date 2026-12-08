@@ -45,6 +45,7 @@ from tempo.db.models import (
     ReminderRow,
     WorkLogRow,
 )
+from tempo.db.store import request_replan
 from tempo.worker.jobs import conversation_retention_job, retention_job
 from tests.integration.conftest import add_class, reset
 from tests.integration.test_assistant import (
@@ -1233,3 +1234,380 @@ def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
     assert listed["proposals"] and all("requested_by" not in p for p in listed["proposals"])
     done = assistant(ScriptedModels(*decision_turn(preview.proposal_id))).reply(ctx, "oui", [])
     assert done.text.startswith("Confirmé : Recalcul de tout le planning."), done.text
+
+
+# --- turns of Lia not yet fixed: counter-review of the move of Lia out of Tempo (08/12) -----
+
+
+def _requests(sessions: sessionmaker[Session]) -> list[ProposalRow]:
+    with sessions() as s:
+        return list(s.scalars(select(ProposalRow).order_by(ProposalRow.created_at)))
+
+
+def test_a_local_replan_asked_to_lia_is_published_without_a_preview(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review, missing tests (U4, C9): ``plan_now`` without option, alone, is a re-plan
+    the user asked for: published at once (``completed``), told by Tempo, no preview, no
+    request waiting."""
+    with sessions.begin() as s:
+        seed(s)
+    models = ScriptedModels(response(tool_use("plan_now", {})), response(say("Voilà.")))
+    with TestClient(app_with(database_url, models)) as api:
+        done = talk(api, "recalcule mon planning")
+    assert (done["status"], done["changed"], done.get("proposal_id")) == ("completed", True, None)
+    assert done["reply"] == (  # the model's own words are replaced by the facts
+        "Planning mis à jour : « Fractionné » : 1 séance(s) ajoutée(s), « maths » : "
+        "3 séance(s) ajoutée(s), trajets recalculés."
+    ), done["reply"]
+    assert "Aperçu" not in done["reply"] and "Êtes-vous d'accord" not in done["reply"]
+    assert [(o["name"], o["ok"]) for o in done["operations"]] == [("plan_now", True)]
+    assert _requests(sessions) == []
+
+
+def test_a_simulation_alone_is_an_answer_without_a_request(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review, missing tests (C9): ``plan_now dry_run`` alone, without any change,
+    gives an informative answer told by Tempo (« Simulation : … »), nothing is changed and no
+    request waits."""
+    with sessions.begin() as s:
+        seed(s)
+    models = ScriptedModels(
+        response(tool_use("plan_now", {"dry_run": True})), response(say("Voici la simulation."))
+    )
+    with TestClient(app_with(database_url, models)) as api:
+        done = talk(api, "et si je replanifiais ?")
+    assert (done["status"], done["changed"], done.get("proposal_id")) == (
+        "informative",
+        False,
+        None,
+    )
+    assert done["reply"] == (
+        "Simulation : « Fractionné » : 1 séance(s) ajoutée(s), « maths » : "
+        "3 séance(s) ajoutée(s), trajets recalculés."
+    ), done["reply"]
+    assert "Aperçu" not in done["reply"] and "Êtes-vous d'accord" not in done["reply"]
+    assert _requests(sessions) == []
+
+
+def _created_by(sessions: sessionmaker[Session], preview: str, step: int) -> str:
+    """The identifier a waiting preview gave to what its step creates."""
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(preview))
+        assert row is not None
+        return str(row.details["plan_changes"][step]["ids"][0])
+
+
+def test_an_agreement_then_a_change_of_what_the_preview_created_in_one_message(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review C2, missing test: « oui, et décale le coiffeur à 22 h » where the
+    hairdresser is created by the preview just confirmed. The decision is applied first: the
+    reads of the next step see the activity, the model names its identifier (the one the
+    preview gave it), and the change gets its own preview, applied on the next answer."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        hairdresser = _created_by(sessions, preview, 1)
+        models.script += [
+            response(_yes(preview)),
+            response(tool_use("list_activities", {})),
+            response(
+                tool_use("update_event", {"activity_id": hairdresser, "start": "2026-12-10T22:00"})
+            ),
+            response(say("C'est fait.")),
+        ]
+        later = talk(api, "oui, et décale le coiffeur à 22 h")
+    assert (later["status"], later["changed"]) == ("pending_confirmation", True), later
+    assert later["proposal_id"] != preview
+    assert later["reply"].startswith("Confirmé : Ajout de l'activité « Physique » (60 min).")
+    assert later["reply"].endswith(
+        "Aperçu à confirmer. Modification de l'activité « Coiffeur » (30 min) le 10/12 de 22:00 "
+        "à 22:30. Aucun autre changement du planning. Êtes-vous d'accord ?"
+    ), later["reply"]
+    assert [(o["name"], o["ok"]) for o in later["operations"]] == [
+        ("decide_proposal", True),
+        ("list_activities", True),
+        ("update_event", True),
+    ]
+    assert later["operations"][2]["rolled_back"] is True
+    read = tool_results(models.requests[-2])[0]["result"]["activities"]
+    assert {a["title"]: a["id"] for a in read if a["title"] in {"Physique", "Coiffeur"}}.get(
+        "Coiffeur"
+    ) == hairdresser
+    with sessions() as s:
+        old, new = (
+            s.get(ProposalRow, uuid.UUID(preview)),
+            s.get(ProposalRow, uuid.UUID(later["proposal_id"])),
+        )
+        assert old is not None and old.status == "approved"
+        assert new is not None and new.status == "pending"
+        assert [
+            (c["name"], c["arguments"]["activity_id"]) for c in new.details["plan_changes"]
+        ] == [("update_event", hairdresser)]
+        coiffeur = s.scalars(select(ActivityRow).where(ActivityRow.title == "Coiffeur")).one()
+        assert coiffeur.earliest_start_at == at(10, 21, 0)  # not moved before the next answer
+
+
+def _obsolete(sessions: sessionmaker[Session]) -> None:
+    """The plan the waiting preview was computed on is asked again: its revision changes."""
+    with sessions.begin() as s:
+        request_replan(s, NOW)
+
+
+def test_an_obsolete_agreement_then_a_new_request_in_one_message(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review, missing test (C2, C10): « oui » on a preview whose inputs changed since
+    is told obsolete, nothing is applied; the new request of the same message is previewed
+    alone (the obsolete preview is not joined), and the reply tells both."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        _obsolete(sessions)
+        models.script += [
+            response(_yes(preview), tool_use("create_event", SIMPLE_EVENT)),
+            response(say("Fait.")),
+        ]
+        later = talk(api, "oui, et ajoute le dentiste")
+    assert (later["status"], later["changed"]) == ("pending_confirmation", False), later
+    assert later["proposal_id"] not in {preview, None}
+    assert later["reply"].startswith(
+        "Cette demande n'est plus valable ; aucune modification. Demandez un nouvel aperçu.\n"
+        "Aperçu à confirmer. Ajout de l'activité « Dentiste » (30 min) le 10/12 de 21:00 à 21:30."
+    ), later["reply"]
+    assert "Physique" not in later["reply"] and "Coiffeur" not in later["reply"]
+    assert [(o["name"], o["ok"]) for o in later["operations"]] == [
+        ("decide_proposal", True),
+        ("create_event", True),
+    ]
+    assert _applied(sessions) == (False, [])
+    with sessions() as s:
+        old = s.get(ProposalRow, uuid.UUID(preview))
+        new = s.get(ProposalRow, uuid.UUID(later["proposal_id"]))
+        assert old is not None and old.status == "obsolete"
+        assert new is not None and new.status == "pending"
+        assert [c["arguments"]["title"] for c in new.details["plan_changes"]] == ["Dentiste"]
+
+
+def test_an_agreement_on_a_draft_then_a_new_request_in_one_message(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review, missing test (C10): a draft cannot be confirmed. « oui » on it is an
+    interruption told as such (nothing applied, the draft keeps waiting under its question);
+    the new request of the message joins the draft, which keeps its question: no preview."""
+    with sessions.begin() as s:
+        seed(s)
+    models = ScriptedModels(
+        response(
+            tool_use(
+                "clarify_request",
+                {
+                    "question": "Quelle durée ?",
+                    "changes": [
+                        {
+                            "name": "create_event",
+                            "arguments": {
+                                "kind": "study",
+                                "title": "Physique",
+                                "duration_minutes": 60,
+                                "splittable": True,
+                            },
+                        }
+                    ],
+                },
+            )
+        )
+    )
+    with TestClient(app_with(database_url, models)) as api:
+        asked = talk(api, "ajoute la physique")
+        draft = asked["draft_id"]
+        models.script += [
+            response(_yes(draft), tool_use("create_event", SIMPLE_EVENT)),
+            response(say("Fait.")),
+        ]
+        later = talk(api, "oui, et ajoute le dentiste")
+    assert (later["status"], later["changed"], later["draft_id"]) == ("clarification", False, draft)
+    assert "proposal_id" not in later
+    assert later["reply"] == (
+        "Ce brouillon attend une précision avant de pouvoir être confirmé. Aucune modification.\n"
+        "Demande en attente. Aucune modification appliquée. Quelle durée ? "
+        "Pour abandonner la demande, dites-le simplement."
+    ), later["reply"]
+    assert [(o["name"], o["ok"]) for o in later["operations"]] == [
+        ("decide_proposal", False),
+        ("create_event", True),
+    ]
+    assert _applied(sessions) == (False, [])
+    with sessions() as s:
+        (row,) = s.scalars(select(ProposalRow)).all()
+        assert (str(row.id), row.status, row.kind) == (draft, "pending", "conversation_draft")
+        assert [c["arguments"]["title"] for c in row.details["plan_changes"]] == [
+            "Physique",
+            "Dentiste",
+        ]
+        assert row.details["question"] == "Quelle durée ?"
+
+
+def test_a_draft_records_the_users_messages(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review C12 (b), missing test: ``details["messages"]`` of a draft holds the
+    user's message of each turn that kept it (the first, then each one joining it, in order);
+    the model reads them again in the waiting request it is given. Nothing else is recorded
+    (not the model's answers, not the date prefix)."""
+    with sessions.begin() as s:
+        seed(s)
+    models = ScriptedModels(
+        response(tool_use("clarify_request", {"question": "Quelle durée ?"})),
+    )
+    with TestClient(app_with(database_url, models)) as api:
+        first = talk(api, "ajoute la physique")
+        draft = first["draft_id"]
+        models.script += [response(tool_use("clarify_request", {"question": "Quel jour ?"}))]
+        second = talk(api, "plutôt le soir")
+        assert second["draft_id"] == draft
+        models.script += [response(say("Je note."))]
+        talk(api, "bonjour")
+        waiting = models.requests[-1]["contents"][-1].parts[0].text
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(draft))
+        assert row is not None
+        assert row.details["messages"] == ["ajoute la physique", "plutôt le soir"]
+        assert row.details["question"] == "Quelle durée ? Quel jour ?"
+    assert '"messages": ["ajoute la physique", "plutôt le soir"]' in waiting
+    assert "bonjour" in waiting
+
+
+def test_resume_request_after_a_change_of_the_turn_is_refused_to_the_model(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review C12 (c), missing test: ``resume_request`` comes before any change of the
+    turn. After a change, the model reads why and nothing is resumed; the change of the turn
+    then joins the waiting preview as any new request does."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        models.script += [
+            response(tool_use("create_event", SIMPLE_EVENT)),
+            response(tool_use("resume_request", {"draft_id": preview})),
+            response(say("Je n'ai pas pu.")),
+        ]
+        later = talk(api, "ajoute le dentiste et reprends l'aperçu")
+    assert tool_results(models.requests[-1]) == [
+        {
+            "ok": False,
+            "error": "clarify_request ou resume_request s'appelle seul, avec toutes les étapes "
+            "du lot ; resume_request avant tout autre changement",
+        }
+    ]
+    assert (later["status"], later["changed"]) == ("pending_confirmation", False), later
+    assert later["proposal_id"] != preview
+    assert [(o["name"], o["ok"]) for o in later["operations"]] == [("create_event", True)]
+    for title in ("Physique", "Coiffeur", "Dentiste"):  # the whole request, joined, is told
+        assert f"« {title} »" in later["reply"]
+    assert _applied(sessions) == (False, [])
+    with sessions() as s:
+        old = s.get(ProposalRow, uuid.UUID(preview))
+        new = s.get(ProposalRow, uuid.UUID(later["proposal_id"]))
+        assert old is not None and old.status == "obsolete"
+        assert new is not None and new.status == "pending"
+        assert [c["arguments"]["title"] for c in new.details["plan_changes"]] == [
+            "Physique",
+            "Coiffeur",
+            "Dentiste",
+        ]
+
+
+def test_a_decision_after_a_failed_resume_request_is_still_applied(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review C12/C13, missing test: a ``resume_request`` that fails (an edit of a step
+    that does not exist) is an error the model reads; nothing changed, so the decision tried
+    next in the turn is accepted and applies the waiting preview as it was."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        models.script += [
+            response(
+                tool_use(
+                    "resume_request",
+                    {"draft_id": preview, "edits": [{"step": 9, "remove": True}]},
+                )
+            ),
+            response(_yes(preview)),
+            response(say("C'est fait.")),
+        ]
+        later = talk(api, "oui, sans la deuxième étape")
+    assert tool_results(models.requests[-2]) == [
+        {"ok": False, "error": "étape de brouillon introuvable ou répétée : 9"}
+    ]
+    assert (later["status"], later["changed"]) == ("completed", True), later
+    assert [(o["name"], o["ok"]) for o in later["operations"]] == [("decide_proposal", True)]
+    assert later["reply"].startswith("Confirmé : Ajout de l'activité « Physique » (60 min).")
+    assert _applied(sessions) == (True, ["Coiffeur"])
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(preview))
+        assert (
+            row is not None and row.status == "approved" and len(row.details["plan_changes"]) == 2
+        )
+
+
+def test_a_decision_after_a_resume_request_whose_steps_fail(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Counter-review C12/C13, missing test: a ``resume_request`` whose added step fails when
+    the steps run again is undone (``_rerun``); the preview keeps waiting as it was, and the
+    decision tried next is accepted."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        ghost = str(uuid.uuid4())
+        models.script += [
+            response(
+                tool_use(
+                    "resume_request",
+                    {
+                        "draft_id": preview,
+                        "changes": [
+                            {
+                                "name": "update_event",
+                                "arguments": {"activity_id": ghost, "duration_minutes": 45},
+                            }
+                        ],
+                    },
+                )
+            ),
+            response(_yes(preview)),
+            response(say("C'est fait.")),
+        ]
+        later = talk(api, "oui, et allonge l'activité")
+    assert tool_results(models.requests[-2]) == [
+        {"ok": False, "error": "lot interrompu à l'étape 3 : activité introuvable"}
+    ]
+    assert (later["status"], later["changed"]) == ("completed", True), later
+    assert [(o["name"], o["ok"]) for o in later["operations"]] == [("decide_proposal", True)]
+    assert later["reply"].startswith("Confirmé : Ajout de l'activité « Physique » (60 min).")
+    assert _applied(sessions) == (True, ["Coiffeur"])
+    with sessions() as s:
+        row = s.get(ProposalRow, uuid.UUID(preview))
+        assert (
+            row is not None and row.status == "approved" and len(row.details["plan_changes"]) == 2
+        )
+        assert [r.status for r in s.scalars(select(ProposalRow))] == ["approved"]
