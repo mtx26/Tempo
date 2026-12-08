@@ -7,7 +7,7 @@ public transport into a single plan. It recomputes the plan automatically when s
 changes and tells you when to leave.
 
 This repository contains the backend (the HTTP API, the autonomous worker, the database schema,
-the planner, the routing setup and the deployment files) and, since 0.11.0, the Home Assistant
+the planner, the routing setup and the local development stack) and, since 0.11.0, the Home Assistant
 integration (conversation agent, calendar, sensors, notifications, phone location):
 `custom_components/tempo` at the root, where HACS looks for it, and its development project in
 [`homeassistant/`](homeassistant) ([its README](homeassistant/README.md)). Up to 0.10.0 the
@@ -29,7 +29,7 @@ integration lived in [mtx26/tempo-homeassistant](https://github.com/mtx26/tempo-
 - [Local development](#local-development)
 - [Configuration](#configuration)
 - [Observability](#observability)
-- [Swarm deployment (Portainer)](#swarm-deployment-portainer)
+- [Container image contract](#container-image-contract)
 - [Operations](#operations)
 - [Data licenses](#data-licenses)
 - [License](#license)
@@ -296,7 +296,7 @@ Tempo no longer reads the coach's e-mails. The independent **coachbox** service 
 `coachbox` repository, image `ghcr.io/mtx26/coachbox`) reads the mailbox, has Gemini read each
 e-mail and sends the sessions through this API (source `coach`, external identifier
 `<Message-ID>#<n>`). Its configuration, secrets and operation are described in its own README.
-Tempo's Swarm stack runs it (see [Swarm deployment](#swarm-deployment-portainer)).
+The production stack in [mtx26/maison](https://github.com/mtx26/maison) runs it.
 
 ## Repository layout
 
@@ -304,7 +304,7 @@ Tempo's Swarm stack runs it (see [Swarm deployment](#swarm-deployment-portainer)
 |---|---|
 | [`backend/`](backend) | Python package `tempo` (FastAPI API, worker, scheduler, transport, synchronisation), tests, benchmarks, scripts, `Dockerfile`. |
 | [`routing/`](routing) | MOTIS image (`Dockerfile`); configurations `config/brussels.yml` (test) and `config/belgium.yml` (national); `scripts/supervisor.sh`, which rebuilds the graphs atomically when the data or the configuration change while the graph in service keeps answering. Local geocoding (`geocoding: true`) powers address search. |
-| [`deploy/`](deploy) | `stack.yml` (Swarm), `compose.dev.yml` (local stack), secret helper scripts, backup restore drill. |
+| [`deploy/`](deploy) | `compose.dev.yml` (local stack) and its secret helper script. The production stack is in [mtx26/maison](https://github.com/mtx26/maison). |
 | [`.github/workflows/`](.github/workflows) | CI: format, lint, type checks, tests, dependency audit and image publication. |
 | [`.claude/`](.claude), [`.agents/`](.agents) | Development agents, skills and hooks (see [Static analysis and development agents](#static-analysis-and-development-agents)). |
 | [`custom_components/tempo/`](custom_components/tempo), [`hacs.json`](hacs.json) | Home Assistant integration, at the root as HACS requires. |
@@ -504,14 +504,14 @@ stored in the database. No secret is stored in Git or written to the logs.
 | Setting | Service | Purpose |
 |---|---|---|
 | `tempo_api_token` (secret) | api | Service token entered in Home Assistant: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
-| `tempo_ha_token`, `tempo_coachbox_token`, `tempo_claude_token` (secrets, optional) | api | One token per service, each distinct: Home Assistant's opens the API; coachbox's only writes the elements of its source (`create_event`, `delete_event` with `source: coach`, else 403); Claude's opens only the MCP server `/mcp` (mounted when it is set; read operations of the catalogue, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP). Not yet mounted by `deploy/stack.yml`: the shared `tempo_api_token` keeps working until both services use their own. |
+| `tempo_ha_token`, `tempo_coachbox_token`, `tempo_claude_token` (secrets, optional) | api | One token per service, each distinct: Home Assistant's opens the API; coachbox's only writes the elements of its source (`create_event`, `delete_event` with `source: coach`, else 403); Claude's opens only the MCP server `/mcp` (mounted when it is set; read operations of the catalogue, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP). Not yet mounted by the production stack ([maison](https://github.com/mtx26/maison)): the shared `tempo_api_token` keeps working until both services use their own. |
 | `tempo_calendar_token` (secret) | api | Token of the read-only iCalendar feed `/calendar/<token>.ics` (phone calendar), distinct from `tempo_api_token`. Without it, there is no feed. |
 | `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<role>:<password>@postgres:5432/tempo`, with a single role that owns the schema. The Swarm stack mounts the `tempo_owner_database_url` secret under this name. |
 | `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (default `gemini-3.5-flash-lite`, can be changed from Home Assistant in the integration settings), `TEMPO_VERTEX_REGION` (default `global`) | api | LLM of the conversational assistant: Gemini on Google Cloud Vertex AI. You need a Google Cloud project (with the Vertex AI / Agent Platform API enabled) and the JSON key of a service account with the Vertex AI User role; the model must be available to the project. Without a project or key, the conversation announces that Gemini is unavailable. The Swarm stack also passes the project and the key to coachbox. Each call logs one `llm usage` line (usage, model, latency, input tokens including those served by the implicit cache, output and thinking tokens), never the content. |
 | `TEMPO_MOTIS_URL` | api, worker | `http://routing:8080`. |
 | `TEMPO_RT_RELAY_URL` | api | Optional internal URL of the relay for diagnostics; `http://tempo-rt-relay:8090` in the provided stacks. |
 | `TEMPO_TIMEZONE` | api, worker | `Europe/Brussels` by default. |
-| `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE`, secret `coachbox_imap_password` | coachbox | Coach e-mail service (see the coachbox README): image version; IMAP mailbox, read in read-only mode; exact address of the coach; receiving server whose DMARC/DKIM verdict alone is trusted (first word of its `Authentication-Results` header, for example `mx.google.com`); ISO 8601 date-time with time zone before which no sent e-mail is read (mandatory in the stack: the time Tempo without e-mails was deployed, see [step 12](#swarm-deployment-portainer); an empty value prevents coachbox from starting); application password of the mailbox. The stack also gives it `COACHBOX_TEMPO_URL` (`http://api:8000`), `tempo_api_token` mounted as `coachbox_tempo_token`, `TEMPO_VERTEX_PROJECT_ID`, and `tempo_gcp_credentials` mounted as `coachbox_gcp_credentials`. |
+| `COACHBOX_*`, secret `coachbox_imap_password` | coachbox | Coach e-mail service: see its README and the [stack variables of maison](https://github.com/mtx26/maison#stack-variables). |
 | `tempo_bmc_partner_key` (secret, **mandatory**) | relay, routing data update | Belgian Mobility Standard key (data.belgianmobility.io), sent only to `api-management-opendata-production.azure-api.net` in the `bmc-partner-key` header. It provides static and real-time timetables for SNCB, TEC and De Lijn (trip updates every minute, alerts every 5 min: 43 % of the 12,000 requests/day quota). Without the key, the relay refuses to start and the update stops with an explicit message; a rejected key (401/403) is reported as such. Status and any pause after a 429: `GET /health` on the relay (`paused_until`, `requests_last_24h`, `last_error`). |
 
 On the Home Assistant side, the integration takes the internal backend URL, the token, the
@@ -536,131 +536,30 @@ The coordinates of a place come from the user and are never guessed.
   free disk space. Tempo limits the MOTIS cache to one planning computation, so that results
   are not reused between two data snapshots.
 
-## Swarm deployment (Portainer)
+## Container image contract
 
-The user deploys manually through Portainer on the Debian server (Docker Swarm). The
-[`deploy/stack.yml`](deploy/stack.yml) stack is self-contained: GHCR images, no repository file
-to mount.
+The production stack (Docker Swarm through Portainer, with coachbox and its secrets, upgrades
+and rollbacks) lives in [mtx26/maison](https://github.com/mtx26/maison) ([its deployment guide](https://github.com/mtx26/maison#swarm-deployment-portainer)),
+whose CI checks it against the published images. This repository publishes the images and
+states what they read.
 
-1. **Images** (CI `.github/workflows/ci.yml`): tests run on pushes to `main`, on `v*` tags and
-   on pull requests. When they pass on a push, CI publishes `ghcr.io/mtx26/tempo-backend` and
-   `tempo-routing` (MOTIS v2.11.4 + `routing/config/belgium.yml`) to GHCR: `latest` and
-   `sha-<short>` on every push to `main`, and `X.Y.Z` for a `vX.Y.Z` tag (the version to pin in
-   `TEMPO_VERSION`). PostgreSQL and its backup use the official `postgres:16.16-alpine3.24`
-   image, the exact tested version, also pinned by digest in the stack. The images are public:
-   no registry needs to be declared in Portainer.
-2. **Server**: MOTIS and the data update run on the manager node (shared local volume). Plan for
-   about 8 GB of free RAM (MOTIS: 6 GB maximum).
-3. **Home Assistant access**: Home Assistant runs as a container with `host` networking, so
-   `api` publishes a single port on the node, `TEMPO_API_PORT` (default `18000`, `host` mode).
-   The integration uses `http://<server IP>:18000`; the token is mandatory. Do not open this port
-   to the Internet (router or firewall): Tempo has no limit on failed attempts.
-4. **Secrets**: `python deploy/make_swarm_secrets.py` writes the 7 files into
-   `deploy/secrets/swarm/` (ignored by Git). The database password, the database URL and the
-   tokens are generated once. The validated keys are copied from `deploy/secrets/`, where
-   `tempo_bmc_partner_key`, `tempo_gcp_credentials` and `coachbox_imap_password`
-   (the password of the mailbox read by coachbox) must exist first. Then
-   `sh deploy/push_secrets.sh <ssh host>` creates them on the server through SSH standard input
-   (no value is displayed; existing secrets are kept): `tempo_owner_db_password`,
-   `tempo_owner_database_url`, `tempo_api_token`, `tempo_calendar_token`,
-   `tempo_bmc_partner_key`, `tempo_gcp_credentials` and `coachbox_imap_password`. There is a
-   single PostgreSQL role, `tempo_owner`, which owns the schema: `migrate`, `api` and `worker`
-   receive `tempo_owner_database_url` under the name `tempo_database_url`. This role is a
-   superuser in the official image (an accepted choice, decision 13 in ARCHITECTURE.md: personal
-   use, database never published).
-5. **Stack**: *Stacks > Add stack*, name `tempo`, *Web editor* = content of `deploy/stack.yml`,
-   *Environment variables* (values in `deploy/.env`, ignored by Git, copied from the commented
-   template `deploy/.env.example`): `TEMPO_VERSION` (the `X.Y.Z` release to deploy),
-   `TEMPO_VERTEX_PROJECT_ID`, `COACHBOX_VERSION`, `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`,
-   `COACHBOX_SENDER`, `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE`; optionally `TEMPO_REGISTRY`
-   (default `ghcr.io/mtx26`) and `TEMPO_API_PORT` (default `18000`). A missing value blocks the
-   deployment and names the variable. *Deploy the stack*.
-6. **First start**: `migrate` creates the schema. `routing-update` downloads the GTFS and OSM
-   data (about 1 GB), then `routing` imports the graph (about 4 min; its health stays "starting"
-   until then). Check that `tempo_api` is healthy and that the `/health` endpoint of
-   `tempo_rt-relay` shows no `last_error`.
-7. **Home Assistant**: in HACS, add the custom repository
-   `https://github.com/mtx26/Tempo` (category *Integration*), download "Tempo",
-   restart, then add the Tempo integration: URL `http://<server IP>:18000`, token =
-   `deploy/secrets/swarm/tempo_api_token`, "Verify SSL certificate" unchecked (internal network),
-   then the phone's `device_tracker`. Then, in the integration options (*Configure*), paste the
-   university timetable iCal URL (https).
-8. **Upgrade**: take a backup, create a new `vX.Y.Z` tag, then *Update the stack* with
-   `TEMPO_VERSION` (stop-first, automatic rollback if the start fails).
-   **Rolling back to a version with an older schema**: first downgrade the schema with the
-   **newer** image (the only one that knows its migrations), then deploy the older version:
-   `docker run --rm --network <backend network> -e TEMPO_DATABASE_URL=<owner URL>
-   ghcr.io/mtx26/tempo-backend:<newer> python -m tempo.db downgrade <revision>` (for 0.6.x:
-   `0007`). The downgrade keeps the data the older schema can hold; otherwise, restore the
-   backup taken before the upgrade. Read the [schema migration notes](#schema-migration-notes)
-   before upgrading or rolling back. Rolling back from 0.10.0 or later to 0.9.x: the 0.9.x stack
-   declares `tempo_ics_url` as an external secret, and Swarm refuses to deploy a stack whose
-   external secret is missing; create it again first if it was removed (step 13).
-9. **Phone calendar** (optional): publish only the `/calendar/` path through a Cloudflare tunnel
-   (*Zero Trust > Networks > Tunnels > Public Hostname*: path `^/calendar/`, service
-   `http://localhost:18000`, without a Cloudflare Access application on that hostname, because a
-   calendar client cannot authenticate to it). Then subscribe on the iPhone to
-   `https://<host>/calendar/<tempo_calendar_token>.ics` (*Settings > Calendar > Accounts > Add
-   Account > Other > Add Subscribed Calendar*). The URL is the secret: regenerating it means a
-   new secret and a new subscription.
-10. **Changing the API token**: only one token is accepted. Create the new secret, mount it as
-    `tempo_api_token` in `api` and as `coachbox_tempo_token` in `coachbox` (*Update the stack*),
-    then enter it in Home Assistant (reauthentication). The old token stops working immediately.
-11. **Switching from a two-role stack** (`tempo-postgres` image, application role `tempo_app`):
-    take a backup, then *Update the stack* with the new `deploy/stack.yml` and the new
-    `TEMPO_VERSION`. Nothing else is required. The `pgdata` volume is reused as is by
-    `postgres:16.16-alpine3.24` (the base of the former image: same PostgreSQL 16 and same C
-    library, hence the same collations). The switch itself migrates no data. When it is chained
-    with step 12 and the new `TEMPO_VERSION`, however, `migrate` upgrades from 0017 to the latest
-    revision, 0033, data migrations included: hence the backup. `migrate`, `api` and `worker`
-    connect with the owner role through the existing `tempo_owner_database_url` secret. After
-    checking (`tempo_api` healthy, "backup ok" for the day's backup), the
-    `tempo_app_db_password` and `tempo_database_url` secrets are no longer used
-    (`docker secret rm tempo_app_db_password tempo_database_url`). The `tempo_app` role can stay,
-    unused, or be removed:
-    `docker exec -i <postgres container> psql -U tempo_owner -d tempo -c 'REASSIGN OWNED BY tempo_app TO tempo_owner' -c 'DROP OWNED BY tempo_app' -c 'DROP ROLE tempo_app'`
-    (the role owns no object: only its permissions disappear). Until this clean-up is done, the
-    former stack remains usable for a rollback.
-12. **Switching to coachbox** (Tempo no longer reads the coach's e-mails): Tempo first, coachbox
-    second, so that coachbox never talks to an API that ignores sources (a rejection is only
-    returned at the next change of the session). Take a backup. Production still runs on the
-    `main` stack (two roles, `grant-runtime` in `migrate`, migration 0017): first chain step 11
-    with the `deploy/stack.yml` from before M2 (commit `921a7cc`:
-    `git show 921a7cc:deploy/stack.yml`) and the new `TEMPO_VERSION`, then continue with this
-    step. That deployment is Tempo without e-mails: `migrate` upgrades to 0031 (or later) and the
-    worker no longer reads the mailbox (it ignores the former `TEMPO_TRAINING_*` variables and the
-    `tempo_training_imap_password` secret). Note the time of this deployment, time zone
-    included. Once `tempo_api` is healthy, create the `coachbox_imap_password` secret (the same
-    password: rename `deploy/secrets/tempo_training_imap_password`, then run
-    `make_swarm_secrets.py` and `push_secrets.sh`). Then *Update the stack* with the new
-    `deploy/stack.yml` and the `COACHBOX_*` variables (the values of the former
-    `TEMPO_TRAINING_IMAP_HOST`, `TEMPO_TRAINING_IMAP_USER`, `TEMPO_TRAINING_ALLOWED_SENDER` and
-    `TEMPO_TRAINING_AUTHSERV_ID`), including `COACHBOX_SINCE` set to the noted time (ISO 8601 with
-    time zone, for example `2026-12-04T10:00:00+01:00`), and remove the four `TEMPO_TRAINING_*`
-    variables. coachbox never reads e-mails sent before that time, which Tempo already imported
-    (sources `coach_plan`, `email`): no duplicates. The setting can stay: after 14 days it no
-    longer excludes anything. The `tempo_training_imap_password` secret is no longer used
-    (`docker secret rm tempo_training_imap_password`). The former Tempo read the mailbox every
-    30 minutes: a coach e-mail received in the half hour before Tempo's deployment may have been
-    read by neither service. Check the mailbox and, if needed, give its sessions in the
-    conversation. Sessions imported before remain in the history, but the coach no longer
-    updates them: a correction or cancellation sent by the coach after the switch for one of them
-    (sources `coach_plan`, `email`) creates a duplicate `coach` session or cancels nothing. Clean
-    it up manually in the conversation.
-13. **University iCal URL in Home Assistant** (Tempo 0.10.0: the worker no longer reads the
-    `tempo_ics_url` secret). Update the integration first (HACS): its options show the iCal
-    fields once the backend serves `/v1/ics`. Then upgrade (step 8) with the new
-    `deploy/stack.yml`, which no longer mounts the secret; the former stack also works, the
-    worker ignores it. Until the URL is entered, the timetable is no longer synchronised (the
-    classes already imported stay). In Home Assistant, *Settings > Devices & services > Tempo >
-    Configure*: paste the URL (the content of `deploy/secrets/tempo_ics_url`) into "University
-    timetable iCal URL" and submit. The worker synchronises it at its next round: reopen the
-    options a minute or two later, the last synchronisation reads `ok`. The secret is then
-    unused, but the 0.9.x stack declares `tempo_ics_url` as an external secret, and Swarm refuses
-    to deploy a stack whose external secret is missing: keep it as long as a rollback to 0.9.x
-    remains possible, or create it again before such a rollback (step 8). Once no rollback is
-    planned, remove it (`docker secret rm tempo_ics_url`) and the files
-    `deploy/secrets/tempo_ics_url` and `deploy/secrets/swarm/tempo_ics_url`.
+- **Images** (CI `.github/workflows/ci.yml`): tests run on pushes to `main`, on `v*` tags and
+  on pull requests. When they pass on a push, CI publishes `ghcr.io/mtx26/tempo-backend` and
+  `tempo-routing` (MOTIS v2.11.4 + `routing/config/belgium.yml`) to GHCR: `latest` and
+  `sha-<short>` on every push to `main`, and `X.Y.Z` for a `vX.Y.Z` tag. The images are public.
+- **`tempo-backend` commands**: `python -m tempo.db upgrade` (or `downgrade <revision>`: run it
+  with the **newer** image, the only one that knows its migrations), `python -m tempo.api`
+  (port 8000, `GET /health`), `python -m tempo.worker` (touches `/tmp/tempo-worker.alive` after
+  each scheduling round), `python -m tempo.transport.rt_relay` (port 8090, `GET /health`,
+  `TEMPO_RELAY_STATE_FILE`) and `python -m tempo.transport.gtfs_update <folder>` (writes the
+  routing data and `READY` into the folder shared with `tempo-routing`). They run with a
+  read-only root and a writable `/tmp`.
+- **Settings**: `TEMPO_*` variables, or Docker secrets read from `/run/secrets/tempo_<setting>`
+  (for example `tempo_database_url`), listed in [Configuration](#configuration). The settings
+  classes are `tempo.config.Settings` (api), `tempo.worker.__main__.WorkerSettings` and
+  `tempo.db.__main__.MigrationSettings`: maison's contract test reads them from the image.
+- **`tempo-routing`**: entry point `/opt/tempo/supervisor.sh`, input folder `/input` (read-only,
+  the output of `gtfs_update`), graphs in `/data`, port 8080 (`GET /api/v1/health`).
 
 ### Schema migration notes
 
@@ -805,9 +704,7 @@ operation fails cleanly when replayed, with the French error message quoted belo
   `get_sources_status` and the Home Assistant sensors).
 - **Backups**: a daily backup (kept 14 days) in the `backups` volume; copy it off the node. It
   contains the university iCal URL in clear, like the rest of the database: keep copies private.
-  Monthly drill, from a copy of the repository on the node running the `backup` task:
-  `docker exec -i <backup container> sh -s < deploy/backup/restore_drill.sh` (restores the latest
-  dump into a temporary database, compares the counts, then drops it).
+  Monthly restore drill: [maison](https://github.com/mtx26/maison#backups).
 - **Retention**: read notifications are kept 90 days, decided proposals 180 days, replaced plans
   and the sessions of completed study and tasks 30 days (the recorded work remains), and
   conversations 7 days. Activities are never purged (history). Conversation drafts are purged

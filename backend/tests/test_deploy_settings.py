@@ -1,10 +1,11 @@
-"""The deployment files (``deploy/stack.yml``, ``deploy/compose.dev.yml``) against the settings
-classes the services really load: every ``TEMPO_*`` variable passed to ``api``, ``worker`` and
+"""The local development stack (``deploy/compose.dev.yml``) against the settings classes the
+services really load: every ``TEMPO_*`` variable passed to ``api``, ``worker`` and
 ``migrate`` is a field of the settings of that service, and every secret mounted there is a
 secret declared by the file and one that the service reads (pydantic-settings reads
 ``/run/secrets/<prefix><field>``). No YAML library is locked, so the few shapes these files use
 (block mappings, inline ``[a, b]`` lists, ``- name`` and ``- {source: a, target: b}`` items) are
-read by a small parser. coachbox lives in another repository and is not checked here."""
+read by a small parser. The production stack lives in the maison repository, whose CI checks it
+the same way against the published images (``tests/contract/check_stack.py`` there)."""
 
 import re
 from pathlib import Path
@@ -17,7 +18,7 @@ from tempo.db.__main__ import MigrationSettings
 from tempo.worker.__main__ import WorkerSettings
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
-FILES = ["stack.yml", "compose.dev.yml"]
+FILES = ["compose.dev.yml"]
 SETTINGS: dict[str, type[BaseSettings]] = {
     "api": Settings,
     "worker": WorkerSettings,

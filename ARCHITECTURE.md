@@ -2046,7 +2046,7 @@ flowchart TD
   données personnelles. L'URL iCal de l'université, saisie dans HA, n'est pas un secret
   Docker : elle est stockée en clair en base (choix de l'utilisateur), donc dans les
   sauvegardes. Elle transite de HA au backend en HTTP clair sur le réseau local (`PUT /v1/ics`
-  sur le port publié de l'API, sans TLS : `deploy/stack.yml`, README « Swarm deployment »).
+  sur le port publié de l'API, sans TLS : pile de production du dépôt maison).
   Le jeton d'API est commun (§2, « Services connectés ») : son détenteur, coachbox compris,
   peut aussi remplacer la source des cours.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
@@ -6799,6 +6799,15 @@ Revue de `eaef313`.
   en place (`keep_activities`).
 - 08/12 : outil de lecture `free_time` (§4), sur le planning publié tel que `get_schedule` le
   montre (`test_operations.py::test_free_time_is_the_empty_time_of_the_published_plan`).
+- 08/12, étape 7.2.2a : la pile de production (`stack.yml`, `.env.example`,
+  `make_swarm_secrets.py`, `push_secrets.sh`, `backup/restore_drill.sh`) et son guide de
+  déploiement passent, à l'identique hors commentaires et valeur d'exemple, dans le dépôt public
+  [mtx26/maison](https://github.com/mtx26/maison) (carte du 08/12). Sa CI lit la pile telle que Docker la
+  comprend (`docker compose config`, `docker stack config`) et exécute chaque image publiée
+  pour lire ses classes de réglages (`tests/contract/check_stack.py`) : mêmes vérifications que
+  `test_deploy_settings.py`, coachbox compris ; ce test ne lit plus que `compose.dev.yml`. Le
+  README de Tempo décrit le contrat de ses images. Production inchangée (même pile interprétée,
+  seule la valeur d'exemple de `COACHBOX_SINCE` diffère).
 
 ## 13. Décisions techniques conservées
 

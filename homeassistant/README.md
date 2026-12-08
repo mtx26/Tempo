@@ -99,7 +99,7 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 - **A running Tempo backend** reachable from Home Assistant over the internal network, and its
   service token (`tempo_api_token`). See the
   [backend README](https://github.com/mtx26/Tempo#local-development) for local development and
-  the [Swarm deployment guide](https://github.com/mtx26/Tempo#swarm-deployment-portainer) for a
+  the [Swarm deployment guide](https://github.com/mtx26/maison#swarm-deployment-portainer) for a
   server.
 - **A phone `device_tracker`** that provides `latitude`, `longitude` and `gps_accuracy`
   attributes. Without them, no position is sent.
