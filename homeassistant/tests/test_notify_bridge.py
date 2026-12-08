@@ -13,7 +13,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.tempo.const import CONF_NOTIFY_SERVICE
+from custom_components.tempo.const import CONF_NOTIFY_SERVICE, CONF_PROPOSAL_PAGE
 
 from .conftest import PROPOSALS, SUMMARY, calls, mock_backend, poll, setup_entry
 
@@ -127,6 +127,32 @@ async def test_proposal_pushed_once_without_actions(
     hass.bus.async_fire("mobile_app_notification_action", {"action": "TEMPO_APPROVE_prop-1"})
     await hass.async_block_till_done()
     assert calls(aioclient_mock, "POST", "/v1/proposals/prop-1/approve") == []
+
+
+async def test_a_tap_on_a_proposal_opens_the_chosen_page(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """With the option, a tap on the notification of a change to confirm opens that page (the
+    dashboard of Lia's card); the other notifications open the app as before."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={
+            CONF_NOTIFY_SERVICE: "notify.mobile_app_phone",
+            CONF_PROPOSAL_PAGE: "/lovelace/lia",
+        },
+    )
+    mock_backend(aioclient_mock)
+    await setup_entry(hass, entry)
+    data = {c.data["data"]["tag"]: c.data["data"] for c in notify_calls}
+    assert data["tempo_proposal_prop-1"] == {
+        "tag": "tempo_proposal_prop-1",
+        "clickAction": "/lovelace/lia",
+        "url": "/lovelace/lia",
+    }
+    assert data["tempo_notif-1"] == {"tag": "tempo_notif-1"}
 
 
 async def test_no_notify_service_no_push(

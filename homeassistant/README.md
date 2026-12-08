@@ -76,7 +76,7 @@ flowchart LR
 | To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (open study and task activities, read through `list_activities`). |
 | Sensors | Next event, Next departure, Departure status, Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and a diagnostic Settings sensor. |
 | Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
-| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant. |
+| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant; with the option *Page opened by a notification to confirm* (for example `/lovelace/lia`, the dashboard of Lia's card), a tap on that notification opens the page, where the conversation is shown (`clickAction` on Android, `url` on iOS). |
 | Diagnostics | Downloadable diagnostics with the token and coordinates redacted. |
 
 The **Departure status** sensor takes one of these states: `on_time`, `leave_now`,
@@ -164,7 +164,8 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
      informative notifications.
 
 **Options**, editable at any time from the integration's **Configure** button: AI model, phone
-tracker, polling interval (default 60 s, minimum 30 s), notify service, public calendar
+tracker, polling interval (default 60 s, minimum 30 s), notify service, page opened by a
+notification to confirm, public calendar
 address and university timetable iCal URL. When the public calendar address is set (the `https`
 address of the host that publishes `/calendar/`, without a path), the options form shows the
 phone calendar subscription URL. Keep this URL secret.

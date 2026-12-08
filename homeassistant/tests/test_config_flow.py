@@ -19,6 +19,7 @@ from custom_components.tempo.const import (
     CONF_ICS_URL_CLEAR,
     CONF_LLM_MODEL,
     CONF_NOTIFY_SERVICE,
+    CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
     DOMAIN,
 )
@@ -175,21 +176,22 @@ async def test_options_flow(
     )
     assert result["errors"] == {CONF_NOTIFY_SERVICE: "invalid_notify_service"}
 
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {
-            CONF_TRACKER_ENTITY_ID: "device_tracker.other",
-            CONF_SCAN_INTERVAL: 120,
-            CONF_NOTIFY_SERVICE: "notify.mobile_app_phone",
-        },
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done()
-    assert init_integration.options == {
+    chosen = {
         CONF_TRACKER_ENTITY_ID: "device_tracker.other",
         CONF_SCAN_INTERVAL: 120,
         CONF_NOTIFY_SERVICE: "notify.mobile_app_phone",
     }
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**chosen, CONF_PROPOSAL_PAGE: "lovelace/lia"}
+    )
+    assert result["errors"] == {CONF_PROPOSAL_PAGE: "invalid_page"}
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**chosen, CONF_PROPOSAL_PAGE: " /lovelace/lia "}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert init_integration.options == {**chosen, CONF_PROPOSAL_PAGE: "/lovelace/lia"}
     assert calls(aioclient_mock, "POST", "/v1/operations/update_settings")[-1][2] == {
         "tracker_entity_id": "device_tracker.other"
     }

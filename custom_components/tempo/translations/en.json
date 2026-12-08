@@ -67,6 +67,7 @@
           "tracker_entity_id": "Phone device tracker",
           "scan_interval": "Polling interval",
           "notify_service": "Notify service (optional)",
+          "proposal_page": "Page opened by a notification to confirm (optional)",
           "calendar_base_url": "Public calendar address (optional)",
           "ics_url": "University timetable iCal URL (write-only)",
           "ics_url_clear": "Erase the saved iCal URL"
@@ -74,6 +75,7 @@
         "data_description": {
           "scan_interval": "Seconds between two polls of the backend (minimum 30).",
           "notify_service": "For example notify.mobile_app_phone, used for informative notifications and departure alerts.",
+          "proposal_page": "The path of the dashboard with Lia's card, for example /lovelace/lia: tapping the notification of a change to confirm opens it, with the conversation. Empty: the app opens as before.",
           "llm_model": "Gemini models available in the Google Cloud project; the backend tests the model before using it.",
           "calendar_base_url": "The https address of the Cloudflare host that publishes /calendar/, without a path.",
           "ics_url": "The https address of the timetable feed. Tempo stores it and never shows it again: leave the field empty to keep the saved URL. Tempo synchronises a new URL at its worker's next round, usually within a minute or two.",
@@ -88,7 +90,8 @@
       "invalid_notify_service": "Unknown notify service (expected notify.xxx).",
       "unknown": "Unexpected error.",
       "model_unavailable": "This model is not accessible for the Google Cloud project; choose another one.",
-      "invalid_ics_url": "Invalid iCal URL: an https address is expected."
+      "invalid_ics_url": "Invalid iCal URL: an https address is expected.",
+      "invalid_page": "Enter a path starting with /, for example /lovelace/lia."
     }
   },
   "entity": {

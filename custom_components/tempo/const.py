@@ -12,6 +12,9 @@ LOGGER = logging.getLogger(__package__)
 CONF_TRACKER_ENTITY_ID: Final = "tracker_entity_id"
 CONF_NOTIFY_SERVICE: Final = "notify_service"
 CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
+CONF_PROPOSAL_PAGE: Final = "proposal_page"
+"""Home Assistant page a tap on a change-to-confirm notification opens (``/lovelace/lia``: the
+dashboard of Lia's card, with the conversation); empty: the app opens as before."""
 CONF_LLM_MODEL: Final = "llm_model"
 """Not stored in the entry: the backend holds the choice (GET/PUT /v1/llm)."""
 CONF_ICS_URL: Final = "ics_url"

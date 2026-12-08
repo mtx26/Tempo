@@ -43,6 +43,7 @@ from .const import (
     CONF_ICS_URL_CLEAR,
     CONF_LLM_MODEL,
     CONF_NOTIFY_SERVICE,
+    CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -381,6 +382,9 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
             errors = _check_notify(self.hass, notify)
             tracker = user_input[CONF_TRACKER_ENTITY_ID]
+            page = (user_input.get(CONF_PROPOSAL_PAGE) or "").strip()
+            if not errors and page and not page.startswith("/"):
+                errors = {CONF_PROPOSAL_PAGE: "invalid_page"}
             if not errors:
                 errors = await _choose_model(client, llm, user_input.get(CONF_LLM_MODEL))
             if not errors and tracker != current_tracker:
@@ -394,6 +398,8 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 }
                 if notify:
                     options[CONF_NOTIFY_SERVICE] = notify
+                if page:
+                    options[CONF_PROPOSAL_PAGE] = page
                 base = (user_input.get(CONF_CALENDAR_BASE_URL) or "").strip().rstrip("/")
                 if base:
                     options[CONF_CALENDAR_BASE_URL] = base
@@ -412,6 +418,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             ),
             **_llm_fields(llm),
             vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
+            vol.Optional(CONF_PROPOSAL_PAGE): TextSelector(),
             vol.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
@@ -423,6 +430,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_TRACKER_ENTITY_ID: current_tracker,
             CONF_SCAN_INTERVAL: entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
+            CONF_PROPOSAL_PAGE: entry.options.get(CONF_PROPOSAL_PAGE, ""),
             CONF_CALENDAR_BASE_URL: base,
         }
         # The iCal URL is write-only: never shown again, not even after an error.

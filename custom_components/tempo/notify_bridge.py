@@ -8,7 +8,8 @@ proposal, or changing anything, is done by talking to the Tempo assistant.
   both carry the backend's ``tag`` (``tempo_<tag>``): a notification replaces the one shown
   with the same tag (the alerts and reminders of one trip share theirs, the backend decides);
 * pending proposals are pushed once to the optional notify service, with a hint to answer
-  the assistant.
+  the assistant; with the option ``proposal_page``, a tap opens that page (the dashboard of
+  Lia's card, where the conversation is shown).
 
 Departure alerts and reminders are ordinary backend notifications (one source, deduplicated
 there): the bridge never builds its own.
@@ -24,7 +25,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .api import TempoError
-from .const import CONF_NOTIFY_SERVICE, LOGGER
+from .const import CONF_NOTIFY_SERVICE, CONF_PROPOSAL_PAGE, LOGGER
 from .coordinator import TempoConfigEntry, TempoCoordinator
 
 PROPOSAL_HINT = "Répondez à Tempo, par exemple « accepte la proposition » ou « refuse »."
@@ -131,16 +132,22 @@ class TempoNotificationBridge:
     async def _async_deliver_proposal(
         self, service: str, proposal_id: str, title: str, hint: str, tag: str
     ) -> None:
+        page = self._entry.options.get(CONF_PROPOSAL_PAGE)
+        # clickAction: the Android app; url: the iOS app.
+        opens = {"clickAction": page, "url": page} if page else {}
         try:
-            await self._async_call_notify(service, title, hint, tag)
+            await self._async_call_notify(service, title, hint, tag, opens)
             self._notified_proposals.add(proposal_id)
         except HomeAssistantError as err:
             LOGGER.warning("Tempo proposal delivery will be retried (%s)", type(err).__name__)
         finally:
             self._in_flight.discard(tag)
 
-    async def _async_call_notify(self, service: str, title: str, message: str, tag: str) -> None:
+    async def _async_call_notify(
+        self, service: str, title: str, message: str, tag: str, opens: dict[str, str] | None = None
+    ) -> None:
         domain, _, name = service.partition(".")
+        data = {"tag": tag, **(opens or {})}
         await self._hass.services.async_call(
-            domain, name, {"title": title, "message": message, "data": {"tag": tag}}, blocking=True
+            domain, name, {"title": title, "message": message, "data": data}, blocking=True
         )
