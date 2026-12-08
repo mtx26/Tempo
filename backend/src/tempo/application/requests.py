@@ -59,6 +59,7 @@ from tempo.domain.ops import DomainError
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
 from tempo.planning.views import changes_by_day, schedule_items, span_words
+from tempo.timeutil import end_of_day
 from tempo.transport.itinerary import describe_travel
 
 logger = logging.getLogger(__name__)
@@ -736,7 +737,9 @@ def _propose(
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
         effects.append(f"Conserver « {activity['title']} » le {at:%d/%m à %H:%M}")
     told = _told(effects, result, True)
-    window = (ctx.now, ctx.now + timedelta(days=int(get_setting(ctx.session, "horizon_days"))))
+    horizon = ctx.now + timedelta(days=int(get_setting(ctx.session, "horizon_days")))
+    last_day = horizon.astimezone(ctx.tz).date()
+    window = (ctx.now, end_of_day(last_day, ctx.tz))  # the planner's horizon
     after = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     _rollback(turn)
     before = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)

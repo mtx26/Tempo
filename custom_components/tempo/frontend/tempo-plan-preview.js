@@ -5,23 +5,35 @@
 
 const KEY = (item) => JSON.stringify(item); // an item changed in any way counts as replaced
 
-function hour(value) {
+// Hours in Home Assistant's time zone and language (the days come grouped in Tempo's).
+function hour(value, hass) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? ""
-    : date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    : date.toLocaleTimeString(hass?.locale?.language, {
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: hass?.config?.time_zone,
+      });
 }
 
-function dayTitle(value) {
-  const date = new Date(`${value}T12:00:00`);
+function dayTitle(value, hass) {
+  const date = new Date(`${value}T12:00:00Z`);
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    : date.toLocaleDateString(hass?.locale?.language, {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        timeZone: "UTC",
+      });
 }
 
 class TempoPlanPreview extends HTMLElement {
   set hass(hass) {
+    const first = !this._hass;
     this._hass = hass;
+    if (first && this._block) this._render();
   }
 
   set block(block) {
@@ -45,15 +57,22 @@ class TempoPlanPreview extends HTMLElement {
         .removed { color: var(--disabled-text-color, #9e9e9e); text-decoration: line-through; }
         .added { background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.15); }
         .empty { color: var(--secondary-text-color, #727272); font-style: italic; }
+        .text { white-space: pre-line; }
       </style>`;
     for (const day of days) this.shadowRoot.append(this._day(day));
+    if (!days.length) {  // nothing changes in the planning's days: the preview's words
+      const text = document.createElement("div");
+      text.className = "text";
+      text.textContent = this._block?.text || "";
+      this.shadowRoot.append(text);
+    }
   }
 
   _day(day) {
     const section = document.createElement("div");
     section.className = "day";
     const title = document.createElement("h4");
-    title.textContent = dayTitle(day.date);
+    title.textContent = dayTitle(day.date, this._hass);
     section.append(title);
     const before = day.before || [];
     const after = day.after || [];
@@ -80,7 +99,7 @@ class TempoPlanPreview extends HTMLElement {
     if (state) row.className = state;
     const time = document.createElement("span");
     time.className = "time";
-    time.textContent = `${hour(item.start)}–${hour(item.end)}`;
+    time.textContent = `${hour(item.start, this._hass)}–${hour(item.end, this._hass)}`;
     const title = document.createElement("span");
     title.textContent = item.title || "";
     row.append(time, title);
