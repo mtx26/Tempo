@@ -663,7 +663,7 @@ def list_proposals(ctx: OpContext, body: ProposalsIn) -> dict[str, Any]:
     proposals = []
     for row in ctx.session.scalars(query):
         item = proposal_out(row)
-        if ctx.user_id is None:  # Home Assistant: the conversation where it is answered
+        if ctx.user_id is None:  # the REST clients (Home Assistant): where it is answered
             item["conversation_id"] = row.conversation_id
             if row.kind == "plan_changes":
                 item["details"] = {}

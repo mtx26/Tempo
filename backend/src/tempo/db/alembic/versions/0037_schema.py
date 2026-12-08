@@ -4,7 +4,7 @@ The schema and the rows that migrations 0001 to 0037 produced, in one step (``00
 written by ``pg_dump``): the UMONS places and their aliases, and the night condition « Nuit »
 of the default activity hours. It keeps the revision id 0037: a database already at 0037 is at
 head and nothing runs; an empty one gets the same schema in one step. A database older than
-0037 must first be upgraded with Tempo 0.15.0 (README, « Rolling back »).
+0037 must first be upgraded with Tempo 0.15.0 (README, « Schema migration notes »).
 
 Downgrade: everything is dropped (base).
 

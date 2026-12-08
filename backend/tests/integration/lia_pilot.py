@@ -17,7 +17,7 @@ from lia.loop import ToolLoopAssistant as LiaLoop
 from lia.tempo import Tools
 
 from tempo.ai.llm import selected_model
-from tempo.application.conversation import SYSTEM, LLMUnavailableError, ProtocolTurn
+from tempo.application.conversation import SERVICE, LLMUnavailableError, ProtocolTurn
 from tempo.application.requests import Reply, model_tools
 from tempo.assistant.catalog import OpContext
 
@@ -67,7 +67,7 @@ class LiaAssistant:
         self._options = options
 
     def reply(self, ctx: OpContext, text: str, history: list[dict[str, str]]) -> Reply:
-        tools = Tools(SYSTEM, model_tools(), frozenset({"decide_proposal"}))
+        tools = Tools(SERVICE, model_tools(), frozenset({"decide_proposal"}))
         chat = LiaChat(self._client, tools, selected_model(ctx.session, self._default))
         before = len(ctx.changed)
         try:

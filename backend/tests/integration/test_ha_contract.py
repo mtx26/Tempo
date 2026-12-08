@@ -70,7 +70,7 @@ TASK_KEYS = {  # list_activities: todo.py task_to_item, coordinator.py
 }  # fmt: skip
 PROPOSAL_KEYS = {  # list_proposals: coordinator.py pending_proposals, sensor.py
     # _proposal_attrs, notify_bridge.py
-    "id", "status", "kind", "title", "created_at",
+    "id", "status", "kind", "title", "created_at", "conversation_id",
 }  # fmt: skip
 TO_CONFIRM_KEYS = {"id", "title", "kind"}  # summary.to_confirm: sensor.py _to_confirm_attrs
 NOTIFICATION_KEYS = {  # list_notifications: notify_bridge.py _surface_notification

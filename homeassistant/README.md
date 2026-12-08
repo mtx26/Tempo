@@ -40,7 +40,7 @@ The backend, its architecture, its configuration and its deployment are document
 | Integration (version 0.16.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
 | Contract with the backend | **Tested** by the backend tests (and their CI): a contract test runs this integration's real API client against the real backend. |
 | Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py`). |
-| Installation through HACS | **Not verified yet** in a real HACS instance. |
+| Installation through HACS | **Verified**: installed through HACS (custom repository) in the production Home Assistant (08/12). |
 | Production | **Not deployed.** The Tempo backend is not running on a server yet. |
 
 ## How it works

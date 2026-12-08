@@ -28,7 +28,7 @@ from tempo.timeutil import end_of_day
 from tempo.transport.location import rotation
 
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
-"""The night migration 0025 writes in an empty database (the former default activity hours)."""
+"""The night the schema (revision 0037) writes in an empty database (former activity hours)."""
 
 BASE_URL = os.environ.get("TEMPO_TEST_DATABASE_URL")
 
