@@ -506,8 +506,8 @@ stored in the database. No secret is stored in Git or written to the logs.
 | `tempo_api_token` (secret) | api | Service token entered in Home Assistant: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
 | `tempo_ha_token`, `tempo_coachbox_token`, `tempo_claude_token` (secrets, optional) | api | One token per service, each distinct: Home Assistant's opens the API; coachbox's only writes the elements of its source (`create_event`, `delete_event` with `source: coach`, else 403); Claude's opens only the MCP server `/mcp` (mounted when it is set; read operations of the catalogue, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP). Not yet mounted by the production stack ([maison](https://github.com/mtx26/maison)): the shared `tempo_api_token` keeps working until both services use their own. |
 | `tempo_calendar_token` (secret) | api | Token of the read-only iCalendar feed `/calendar/<token>.ics` (phone calendar), distinct from `tempo_api_token`. Without it, there is no feed. |
-| `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<role>:<password>@postgres:5432/tempo`, with a single role that owns the schema. The Swarm stack mounts the `tempo_owner_database_url` secret under this name. |
-| `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (default `gemini-3.5-flash-lite`, can be changed from Home Assistant in the integration settings), `TEMPO_VERTEX_REGION` (default `global`) | api | LLM of the conversational assistant: Gemini on Google Cloud Vertex AI. You need a Google Cloud project (with the Vertex AI / Agent Platform API enabled) and the JSON key of a service account with the Vertex AI User role; the model must be available to the project. Without a project or key, the conversation announces that Gemini is unavailable. The Swarm stack also passes the project and the key to coachbox. Each call logs one `llm usage` line (usage, model, latency, input tokens including those served by the implicit cache, output and thinking tokens), never the content. |
+| `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<role>:<password>@postgres:5432/tempo`, with a single role that owns the schema. The production stack ([maison](https://github.com/mtx26/maison)) mounts the `tempo_owner_database_url` secret under this name. |
+| `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (default `gemini-3.5-flash-lite`, can be changed from Home Assistant in the integration settings), `TEMPO_VERTEX_REGION` (default `global`) | api | LLM of the conversational assistant: Gemini on Google Cloud Vertex AI. You need a Google Cloud project (with the Vertex AI / Agent Platform API enabled) and the JSON key of a service account with the Vertex AI User role; the model must be available to the project. Without a project or key, the conversation announces that Gemini is unavailable. The production stack also passes the project and the key to coachbox. Each call logs one `llm usage` line (usage, model, latency, input tokens including those served by the implicit cache, output and thinking tokens), never the content. |
 | `TEMPO_MOTIS_URL` | api, worker | `http://routing:8080`. |
 | `TEMPO_RT_RELAY_URL` | api | Optional internal URL of the relay for diagnostics; `http://tempo-rt-relay:8090` in the provided stacks. |
 | `TEMPO_TIMEZONE` | api, worker | `Europe/Brussels` by default. |
@@ -555,11 +555,16 @@ states what they read.
   routing data and `READY` into the folder shared with `tempo-routing`). They run with a
   read-only root and a writable `/tmp`.
 - **Settings**: `TEMPO_*` variables, or Docker secrets read from `/run/secrets/tempo_<setting>`
-  (for example `tempo_database_url`), listed in [Configuration](#configuration). The settings
-  classes are `tempo.config.Settings` (api), `tempo.worker.__main__.WorkerSettings` and
-  `tempo.db.__main__.MigrationSettings`: maison's contract test reads them from the image.
-- **`tempo-routing`**: entry point `/opt/tempo/supervisor.sh`, input folder `/input` (read-only,
-  the output of `gtfs_update`), graphs in `/data`, port 8080 (`GET /api/v1/health`).
+  (for example `tempo_database_url`), listed in [Configuration](#configuration). The relay
+  reads `tempo.transport.rt_relay.RelaySettings` (`TEMPO_RELAY_*`, Belgian Mobility key). maison's
+  contract test reads from the image `tempo.config.Settings` (api),
+  `tempo.worker.__main__.WorkerSettings` and `tempo.db.__main__.MigrationSettings`: renaming
+  them breaks it.
+- **`tempo-routing`**: the default entry point is `/opt/motis/motis server` (a graph already
+  imported); the production stack replaces it with `/opt/tempo/supervisor.sh`, which serves
+  `/data/current`, imports a new graph when `/input/READY` (read-only, the output of
+  `gtfs_update`) changes, checked every `CHECK_SECONDS` (300 by default), and switches only on
+  success. Port 8080 (`GET /api/v1/health`).
 
 ### Schema migration notes
 

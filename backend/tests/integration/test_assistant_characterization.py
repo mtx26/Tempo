@@ -1239,6 +1239,20 @@ def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
 # --- turns of Lia not yet fixed: counter-review of the move of Lia out of Tempo (08/12) -----
 
 
+SEEDED_PLAN = {
+    "« Fractionné » : 1 séance(s) ajoutée(s)",
+    "« maths » : 3 séance(s) ajoutée(s)",
+    "trajets recalculés",
+}
+"""What Tempo tells of the first plan of ``seed``."""
+
+
+def _told(reply: str, head: str) -> set[str]:
+    """The parts of a plan summary ``<head> : a, b, c.``, whose activities have no fixed order."""
+    assert reply.startswith(f"{head} : ") and reply.endswith("."), reply
+    return set(reply[len(head) + 3 : -1].split(", "))
+
+
 def _requests(sessions: sessionmaker[Session]) -> list[ProposalRow]:
     with sessions() as s:
         return list(s.scalars(select(ProposalRow).order_by(ProposalRow.created_at)))
@@ -1256,10 +1270,8 @@ def test_a_local_replan_asked_to_lia_is_published_without_a_preview(
     with TestClient(app_with(database_url, models)) as api:
         done = talk(api, "recalcule mon planning")
     assert (done["status"], done["changed"], done.get("proposal_id")) == ("completed", True, None)
-    assert done["reply"] == (  # the model's own words are replaced by the facts
-        "Planning mis à jour : « Fractionné » : 1 séance(s) ajoutée(s), « maths » : "
-        "3 séance(s) ajoutée(s), trajets recalculés."
-    ), done["reply"]
+    # the model's own words are replaced by the facts (activities in no fixed order)
+    assert _told(done["reply"], "Planning mis à jour") == SEEDED_PLAN, done["reply"]
     assert "Aperçu" not in done["reply"] and "Êtes-vous d'accord" not in done["reply"]
     assert [(o["name"], o["ok"]) for o in done["operations"]] == [("plan_now", True)]
     assert _requests(sessions) == []
@@ -1283,10 +1295,7 @@ def test_a_simulation_alone_is_an_answer_without_a_request(
         False,
         None,
     )
-    assert done["reply"] == (
-        "Simulation : « Fractionné » : 1 séance(s) ajoutée(s), « maths » : "
-        "3 séance(s) ajoutée(s), trajets recalculés."
-    ), done["reply"]
+    assert _told(done["reply"], "Simulation") == SEEDED_PLAN, done["reply"]
     assert "Aperçu" not in done["reply"] and "Êtes-vous d'accord" not in done["reply"]
     assert _requests(sessions) == []
 

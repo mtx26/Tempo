@@ -2034,7 +2034,7 @@ flowchart TD
   Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
   la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
 - Sécurité : un jeton d'API aléatoire et un jeton distinct pour le flux `/calendar/<jeton>.ics`
-  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`deploy/make_*_secrets.py`)
+  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`make_swarm_secrets.py` de maison, `deploy/make_dev_secrets.py` en développement)
   et comparés à temps constant (`hmac.compare_digest`) ; la protection contre les essais repose
   sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
   `/health` seul public sans jeton,
@@ -2070,7 +2070,7 @@ flowchart TD
   réussis et l'API signale ses pannes. Docker et Glances restent les sources pour les ressources
   de l'hôte. Une collecte OpenTelemetry exigerait une destination de télémétrie adaptée.
 - coachbox (dépôt séparé, image `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`) tourne dans la
-  pile de Tempo, une réplique, durci comme les autres services (racine en lecture seule, /tmp
+  pile de production (dépôt maison), une réplique, durci comme les autres services (racine en lecture seule, /tmp
   en mémoire) : variables `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`,
   `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE` (obligatoire : les e-mails envoyés avant cette
   date-heure ne sont jamais lus), `COACHBOX_TEMPO_URL` (`http://api:8000`),
@@ -2079,7 +2079,7 @@ flowchart TD
   `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials` (clé partagée) ; son état
   dans le volume nommé `coachbox-state` (`/state`). Tempo se déploie avant coachbox, qui
   reçoit l'heure de ce déploiement dans `COACHBOX_SINCE` : les e-mails déjà importés par Tempo
-  ne sont pas relus (README, « Passage à coachbox »).
+  ne sont pas relus (README de maison, étape 12).
 - Pas de dépendance à Claude Code en production.
 
 ## 12. État réel et recette
@@ -2105,7 +2105,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). Déploiement : la 0.9.0 tourne en production depuis le 06/12 (pile Swarm `tempo` sur Portainer, worker actif, coachbox 1/1) ; la 0.10.0, publiée le 07/12, n'est pas encore déployée. **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm (dépôt maison depuis le 08/12) prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). Déploiement : la 0.9.0 tourne en production depuis le 06/12 (pile Swarm `tempo` sur Portainer, worker actif, coachbox 1/1) ; la 0.10.0, publiée le 07/12, n'est pas encore déployée. **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur), installation dans une vraie instance HACS (dépôt public, ajouté comme dépôt personnalisé : non vérifiée). |
 
 Recette sur la pile complète du 24/11/2026, rejouée le 26/11 en 0.8.2
 (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels, worker actif ; ancien
@@ -2728,7 +2728,7 @@ autorisation de déploiement Swarm.
   - La mise à jour des données de routage tourne à 02:30 UTC, soit 03:30 l'hiver et 04:30
     l'été : après la replanification nocturne de 03:00 locale. La replanification lit les
     profils au tour qui suit leur construction. La chaîne nocturne « mise à jour, puis
-    profils, puis replanification » demande d'avancer la mise à jour (`deploy/stack.yml`).
+    profils, puis replanification » demande d'avancer la mise à jour (`deploy/stack.yml`, désormais dans maison).
     Décision non prise.
   - Le flux STIB s'arrête au 20/12/2026 (dernier jour servi : 21/12). Au-delà, les profils
     n'ont aucun trajet STIB. Rien n'est compensé.
@@ -6800,8 +6800,8 @@ Revue de `eaef313`.
 - 08/12 : outil de lecture `free_time` (§4), sur le planning publié tel que `get_schedule` le
   montre (`test_operations.py::test_free_time_is_the_empty_time_of_the_published_plan`).
 - 08/12, étape 7.2.2a : la pile de production (`stack.yml`, `.env.example`,
-  `make_swarm_secrets.py`, `push_secrets.sh`, `backup/restore_drill.sh`) et son guide de
-  déploiement passent, à l'identique hors commentaires et valeur d'exemple, dans le dépôt public
+  `make_swarm_secrets.py`, `push_secrets.sh`, `backup/restore_drill.sh`), à l'identique hors
+  commentaires et valeur d'exemple, et son guide de déploiement, adapté, passent dans le dépôt public
   [mtx26/maison](https://github.com/mtx26/maison) (carte du 08/12). Sa CI lit la pile telle que Docker la
   comprend (`docker compose config`, `docker stack config`) et exécute chaque image publiée
   pour lire ses classes de réglages (`tests/contract/check_stack.py`) : mêmes vérifications que

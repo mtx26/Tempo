@@ -151,7 +151,8 @@ your Home Assistant configuration directory, then restart Home Assistant.
 Go to **Settings → Devices & services → Add integration → Tempo**:
 
 1. **Connection**: the backend's internal URL (for example `http://tempo-api:8000`, or
-   `http://<server IP>:18000` with the backend's Swarm stack), the service token, and whether to
+   `http://<server IP>:18000` with the production stack of
+   [maison](https://github.com/mtx26/maison)), the service token, and whether to
    verify the SSL certificate. Disable verification only for a self-signed certificate on a
    trusted network.
 2. **Phone location**: the phone's `device_tracker`, used as your real position.
