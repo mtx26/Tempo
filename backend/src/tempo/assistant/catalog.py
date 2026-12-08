@@ -1526,8 +1526,9 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         changed = _apply_event_changes(ctx, row, body)
         if not body.completed:
             # A deadline pushed back or removed is exceeded, named in a preview (08/12).
-            later = row.latest_end_at is None or (deadline and row.latest_end_at > deadline)
-            exceeded = {"deadline_exceeded": deadline.isoformat()} if deadline and later else {}
+            exceeded = {}
+            if deadline and (row.latest_end_at is None or row.latest_end_at > deadline):
+                exceeded = {"deadline_exceeded": deadline.isoformat()}
             return {
                 "activity": activity_out(row),
                 "changed": changed,
@@ -1755,10 +1756,8 @@ def set_lock(ctx: OpContext, body: LockIn) -> dict[str, Any]:
             state = _STATUS_WORDS.get(str(block.state), "passée")  # planned: already past
             raise OpError(f"séance {state} : rien à verrouiller")
         block.locked = body.locked  # protected in place; unlocked, the next plan may move it
-        work = (
-            None if block.activity_id is None else ctx.session.get(ActivityRow, block.activity_id)
-        )
-        title = {} if work is None else {"title": work.title}
+        activity = ctx.session.get(ActivityRow, block.activity_id)  # a session has one
+        title = {} if activity is None else {"title": activity.title}
         return {"block_id": str(block.id), "locked": body.locked, **title}
     row = _activity(ctx, target.removeprefix("activity:"))
     if row.scheduling == "fixed":

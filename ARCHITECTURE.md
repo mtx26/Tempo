@@ -154,8 +154,8 @@ M -- T
   acteur `claude`. Les opérations de lecture (`mutates=False`) sont servies telles quelles ;
   aucune opération de modification ne l'est (décisions de l'utilisateur du 08/12). Claude
   prépare une demande par `propose_changes` (étapes `{name, arguments}`), exécutée comme un tour
-  de Lia sans modèle (`application/requests.py` `prepare` : `stage`, puis `finish`, aperçu,
-  retour arrière) et rangée dans son propre fil (`user_id` « claude », un seul fil pour toutes
+  de Lia sans modèle (`application/requests.py` `prepare` : `stage`, puis `finish` avec
+  `preview`, aperçu, retour arrière ; un recalcul local seul est aussi prévisualisé) et rangée dans son propre fil (`user_id` « claude », un seul fil pour toutes
   les conversations Claude : une nouvelle demande rejoint celle qui attend) ; seules des
   opérations de modification y sont acceptées comme étapes, comme dans une demande de Lia
   (`_step` : ni consultation, ni `plan_now`), plus le recalcul que l'utilisateur demande
@@ -343,7 +343,10 @@ Contrat (implémenté) :
   présence déclarée, lieu prévu avec sa période), sa durée et son heure (activité fixe ou
   placée : jamais le début de la fenêtre d'une activité flexible), la restauration d'une
   activité annulée et ses trajets : ceux qu'une création écarte du défaut, ceux qu'une
-  modification retire ou rétablit, le lieu de départ donné ou retiré. Un lot interrompu le dit
+  modification retire ou rétablit, le lieu de départ donné ou retiré. Les changements
+  sensibles sont nommés (décision de l'utilisateur du 08/12) : « Déverrouillage de » (avec le
+  titre de la séance), « échéance dépassée (prévue le …) » pour l'échéance d'un travail
+  repoussée ou retirée, « Recalcul de tout le planning » en tête d'un recalcul global. Un lot interrompu le dit
   sans nom d'outil (« Lot interrompu : … »). Les options du recalcul gardent la demande la plus
   forte du tour (un `plan_now` ultérieur sans option ne les annule pas).
 - `clarify_request` conserve dans la table `proposal` un `conversation_draft` en attente,
@@ -1949,7 +1952,8 @@ flowchart TD
   Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
   panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
-  au prochain relevé. La proposition se décide dans la conversation.
+  au prochain relevé. La proposition se décide dans la conversation où elle a été faite
+  (celle de Claude avec Claude, `requested_by: claude`, sa notification le dit).
 - Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
   rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent
   l'étiquette du trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ;

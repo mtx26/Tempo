@@ -236,16 +236,21 @@ def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
             # Home Assistant shows the request as Claude's, to be confirmed with Claude.
             listed = rest.post("/v1/operations/list_proposals", json={}).json()["result"]
             assert [p.get("requested_by") for p in listed["proposals"]] == ["claude"]
+            # (a request of Lia carries no requested_by: test_assistant_characterization)
             # A re-plan the user asks for waits too, even alone and local (08/12).
             await client.call_tool(
                 "confirm_changes", {"proposal_id": joined["proposal_id"], "approve": False}
             )
             versions = plan_versions()
-            for plan in ({}, {"mode": "global"}):
+            replaced = None
+            for plan in ({}, {"mode": "global"}, {}):
                 replan = await client.call_tool("propose_changes", {"plan": plan})
                 waiting = replan.structured_content or {}
                 assert waiting.get("status") == "pending_confirmation", replan.content
+                assert waiting["proposal_id"] != replaced  # a new preview joins the waiting one
+                replaced = waiting["proposal_id"]
                 assert plan_versions() == versions
+            assert waiting["text"].startswith("Aperçu à confirmer. Recalcul de tout le planning.")
             applied = await client.call_tool(
                 "confirm_changes", {"proposal_id": waiting["proposal_id"], "approve": True}
             )

@@ -333,21 +333,22 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
     return outcome
 
 
-def finish(turn: Turn, text: str, said: Sequence[str] = ()) -> Reply:
+def finish(turn: Turn, text: str, said: Sequence[str] = (), *, preview: bool = False) -> Reply:
     """The model's answer ends the turn. Its changes, and a re-plan with options, are previewed
     (ARCHITECTURE.md §2: none is applied directly), with the request waiting in the thread when
     there is one: after the steps of a waiting preview, which run again first; in a waiting
     draft, which keeps its question (nothing incomplete is previewed). A failed change not
     corrected in the turn stops the batch. Without them, the answer, told by its facts, keeps a
     re-plan the user asked for. The most urgent open question is added once per conversation
-    (``said``)."""
+    (``said``). With ``preview`` (Claude's requests), a local re-plan alone is previewed as
+    well, joining the request waiting in the thread."""
     ctx = turn.ctx
     failed = [
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
     ]
     if turn.steps and failed:
         return abort(turn, f"lot interrompu : {failed[0]['error']}")
-    if turn.steps or turn.plan != PlanIn():
+    if turn.steps or turn.plan != PlanIn() or preview:
         try:
             steps, keep, previous = _join(turn, turn.steps, [])
             if previous is None:
@@ -525,16 +526,7 @@ def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
     if failed:
         return abort(turn, f"lot interrompu : {failed[0]['error']}", keep=False)
     turn.plan = body.plan or PlanIn()
-    if turn.steps or turn.plan != PlanIn():
-        return finish(turn, "")
-    if turn.request is not None:  # its preview already holds a re-plan
-        reply = Reply("Une demande attend déjà ; son aperçu comprend le recalcul.")
-        reply.proposal_id = str(turn.request.id)
-        return reply
-    try:  # a local re-plan alone: previewed as well
-        return _propose(turn, [], [], None)
-    except (OpError, ValidationError) as exc:
-        return abort(turn, validation_detail(exc), keep=False)
+    return finish(turn, "", preview=True)
 
 
 def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
@@ -930,7 +922,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f", échéance le {last:%d/%m}"
     if exceeded := result.get("deadline_exceeded"):
         before = datetime.fromisoformat(exceeded).astimezone(tz) - timedelta(minutes=1)
-        action += f", échéance dépassée (prévue le {before:%d/%m})"
+        hour = "" if (before.hour, before.minute) == (23, 59) else f" à {before:%H:%M}"
+        action += f", échéance dépassée (prévue le {before:%d/%m}{hour})"
     action += _occurrences(result)
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"

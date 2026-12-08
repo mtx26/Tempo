@@ -1205,6 +1205,22 @@ def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
     assert words["set_lock1"] == ["Déverrouillage de « maths »"]
     assert "échéance dépassée (prévue le 11/12)" in words["update_event2"][0]
     assert "échéance dépassée" not in words["update_event3"][0]  # brought forward
+    cleared = run_operation(
+        ctx, "update_event", {"activity_id": str(task.id), "clear_deadline": True}
+    )
+    assert (
+        "échéance dépassée (prévue le 11/12)"
+        in _effect("update_event", cleared["result"], TZ, session)[0]
+    )
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    for locked, word in ((True, "Verrouillage"), (False, "Déverrouillage")):
+        lock = run_operation(
+            ctx, "set_lock", {"target_id": f"activity:{training.id}", "locked": locked}
+        )
+        assert lock["ok"], lock
+        assert _effect("set_lock", lock["result"], TZ, session)[0].startswith(
+            f"{word} de « Fractionné »"
+        )
     turn = open_turn(ctx, "réorganise tout")
     assert stage(turn, "plan_now", {"mode": "global"})["ok"]
     preview = finish(turn, "")
@@ -1212,3 +1228,8 @@ def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
     assert preview.text.startswith("Aperçu à confirmer. Recalcul de tout le planning."), (
         preview.text
     )
+    assert preview.proposal_id is not None
+    listed = run_operation(replace(ctx, user_id=None), "list_proposals", {})["result"]
+    assert listed["proposals"] and all("requested_by" not in p for p in listed["proposals"])
+    done = assistant(ScriptedModels(*decision_turn(preview.proposal_id))).reply(ctx, "oui", [])
+    assert done.text.startswith("Confirmé : Recalcul de tout le planning."), done.text
