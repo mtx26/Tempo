@@ -344,6 +344,10 @@ never silently passed:
 - `TEMPO_TEST_MOTIS_URL`: MOTIS Brussels.
 - `TEMPO_TEST_MOTIS_BE_URL`: national MOTIS.
 - `TEMPO_TEST_BMC_KEY`: real Belgian Mobility gateway (3 requests).
+- `TEMPO_TEST_LIA_REPO`: a checkout of [maison](https://github.com/mtx26/maison); the
+  conversation corpus (`test_assistant.py`, `test_assistant_characterization.py`,
+  `test_review_gaps.py`) also runs through Lia's own loop (`tests/integration/lia_pilot.py`):
+  `TEMPO_TEST_LIA_REPO=<checkout> uv run --with-editable <checkout>/lia pytest ...`.
 - `TEMPO_TEST_POSTGRES_CONTAINER`: PostgreSQL restart test. It uses a disposable Docker
   container named `tempo-audit-…`, published on a fixed local port, and restarts it.
 

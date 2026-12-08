@@ -6851,6 +6851,11 @@ Revue de `eaef313`.
   et consigne de Gemini, aperçu puis « oui », refus, précision puis reprise, interruption, tour
   sans fin, même clé). Lia elle-même (dépôt maison) n'existe pas encore (E4) ; la pile de
   production ne définit pas ce jeton : rien n'est servi à Lia en production.
+- 08/12, étape E4 du plan A (en cours) : Lia existe dans `maison/lia` (boucle, adaptateur
+  Gemini, client MCP de Tempo, API de Home Assistant au contrat de `/v1/conversation`,
+  historique SQLite). Avec `TEMPO_TEST_LIA_REPO`, tout le corpus de conversation passe aussi par
+  la boucle de Lia sur le tour gardé appel par appel (mêmes attendus que `ProtocolTurn`) ; Lia
+  est aussi vérifiée contre un vrai Tempo sur HTTP (tests de maison). Non déployée.
 
 ## 13. Décisions techniques conservées
 

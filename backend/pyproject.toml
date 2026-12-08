@@ -78,6 +78,10 @@ mypy_path = "src"
 module = ["recurring_ical_events"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["lia.*"]  # Lia's loop, for the corpus with TEMPO_TEST_LIA_REPO (tests/integration/lia_pilot.py)
+ignore_missing_imports = true
+
 # Dependency hygiene (declared vs imported); run inside the project environment.
 [tool.deptry]
 known_first_party = ["tempo"]

@@ -39,7 +39,7 @@ from tempo.db.models import (
     SettingRow,
 )
 from tempo.db.store import active_version, replan_request
-from tests.integration.conftest import PILOT, reset
+from tests.integration.conftest import LIA, PILOT, reset
 from tests.integration.test_planning_service import NOW, TZ, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -88,6 +88,10 @@ class ScriptedModels:
 
 def assistant(models: ScriptedModels, **options: Any) -> ToolLoopAssistant:
     client = SimpleNamespace(models=models)
+    if PILOT[0] == LIA and "turns" not in options:
+        from tests.integration.lia_pilot import LiaAssistant
+
+        return LiaAssistant(client, "gemini-model-under-test", **options)  # type: ignore[return-value]
     options.setdefault("turns", PILOT[0])
     return ToolLoopAssistant(GeminiChat(client, "gemini-model-under-test"), **options)
 
@@ -430,7 +434,7 @@ def test_compound_request_previews_real_results_before_applying(
     results = tool_results(llm.requests[2])
     assert len(results) == 2 and all(r["ok"] for r in results)
     plan = tool_results(llm.requests[3])[0]
-    if pilot == "protocol":  # computed once, at the end of the turn (user's decision of 08/12)
+    if pilot != "live":  # computed once, at the end of the turn (user's decision of 08/12)
         assert plan["result"]["status"] == "deferred"
     else:
         assert plan["result"]["published"] is True
@@ -476,7 +480,7 @@ def test_failed_operation_is_reported_to_the_model_and_rolled_back(
         response(say("Combien de temps dure la sortie ?")),
     )
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    with caplog.at_level(logging.INFO, logger="tempo.ai.llm"):
+    with caplog.at_level(logging.INFO):  # Tempo's logger, or Lia's (pilot)
         reply = assistant(llm).reply(ctx, "ajoute une sortie vendredi soir", [])
     usage = [r.getMessage() for r in caplog.records if "llm usage" in r.getMessage()]
     assert len(usage) == 2 and all("purpose=conversation" in line for line in usage)

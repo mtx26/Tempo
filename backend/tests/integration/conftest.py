@@ -6,7 +6,7 @@ this package is SKIPPED with an explicit reason — never silently passed.
 
 import os
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -17,8 +17,7 @@ from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from tempo.application.conversation import LiveTurn, ProtocolTurn, TurnPort
-from tempo.assistant.catalog import OpContext
+from tempo.application.conversation import LiveTurn, ProtocolTurn
 from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES, SWITCH_AT_SETTING
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
@@ -185,9 +184,13 @@ def one_class(session: Session, uid: str) -> ActivityRow:
     return row
 
 
+LIA = "lia"
 PILOTS: dict[str, Any] = {"live": LiveTurn, "protocol": ProtocolTurn}
-"""How the loop drives a turn: in Tempo, or call by call as Lia will (``requests.turn_call``)."""
-PILOT: list[Callable[[OpContext, str], TurnPort]] = [LiveTurn]
+"""How the loop drives a turn: in Tempo, or call by call as Lia does (``requests.turn_call``);
+with ``TEMPO_TEST_LIA_REPO``, also by Lia's own loop (``lia_pilot``)."""
+if os.environ.get("TEMPO_TEST_LIA_REPO"):
+    PILOTS[LIA] = LIA
+PILOT: list[Any] = [LiveTurn]
 """The way of the running test (``pilot``), read by the tests' ``assistant()``."""
 
 

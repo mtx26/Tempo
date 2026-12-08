@@ -1000,7 +1000,7 @@ def test_only_the_users_answer_after_the_presentation_decides_a_request(
         )
     with sessions() as s:
         # what a read writes is undone when Lia drives the turn call by call (C18)
-        prepared = set() if pilot == "protocol" else {(made, "pending")}
+        prepared = set() if pilot != "live" else {(made, "pending")}
         assert {(p.id, p.status) for p in s.scalars(select(ProposalRow))} == prepared | {
             (uuid.UUID(previewed["proposal_id"]), "approved"),
             (uuid.UUID(another), "rejected"),
@@ -1333,7 +1333,7 @@ def test_a_read_after_a_replan_of_the_turn_sees_the_new_plan(
     # the read comes after the re-plan of the turn: the session added since the first plan is in
     # the diff of the active version it reads (the first plan had no session for « chimie »)
     plan = explained["result"]["active_plan"]
-    if pilot == "protocol":  # the re-plan comes at the end of the turn: the read sees the
+    if pilot != "live":  # the re-plan comes at the end of the turn: the read sees the
         # previous plan (user's decision of 08/12, « un seul calcul »)
         assert chemistry_id not in plan["diff"]["added_sessions"], plan["diff"]
     else:
