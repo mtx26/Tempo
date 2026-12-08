@@ -44,6 +44,7 @@ from tempo.assistant.catalog import (
     pending_question,
     plan_now,
     run_operation,
+    tool_definitions,
     validation_detail,
 )
 from tempo.const import (
@@ -142,6 +143,20 @@ CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
         "Set question only if another answer is needed. Otherwise request a single preview.",
     ),
 }
+
+
+def model_tools() -> list[dict[str, Any]]:
+    """The tools the conversation's model receives, in this order: the catalogue's
+    (``tool_definitions``), then the controls of the turn."""
+    return [
+        *tool_definitions(),
+        *(
+            {"name": name, "description": text, "input_schema": model.model_json_schema()}
+            for name, (model, text) in CONTROL_TOOLS.items()
+        ),
+    ]
+
+
 """Tools of the conversation outside the catalogue: the model's handle on requests."""
 
 

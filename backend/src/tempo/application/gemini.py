@@ -20,8 +20,7 @@ from tempo.application.conversation import (
     ToolLoopAssistant,
     dump_result,
 )
-from tempo.application.requests import CONTROL_TOOLS
-from tempo.assistant.catalog import tool_definitions
+from tempo.application.requests import model_tools
 
 VERTEX_ACCESS_DENIED = "accès Vertex AI refusé (compte de service)"
 """Reason reported when Vertex AI refuses the service account (HTTP 401/403, token refresh)."""
@@ -57,17 +56,7 @@ class GeminiChat:
                         description=t["description"],
                         parameters_json_schema=inline_refs(t["input_schema"]),
                     )
-                    for t in [
-                        *tool_definitions(),
-                        *(
-                            {
-                                "name": name,
-                                "description": description,
-                                "input_schema": model.model_json_schema(),
-                            }
-                            for name, (model, description) in CONTROL_TOOLS.items()
-                        ),
-                    ]
+                    for t in model_tools()
                 ]
             )
         ]

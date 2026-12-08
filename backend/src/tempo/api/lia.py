@@ -1,0 +1,207 @@
+"""Tempo's MCP server for Lia (``/mcp`` with Lia's token, step E3, ARCHITECTURE.md §2): Lia
+holds the conversation with Gemini, Tempo keeps every rule of the turn.
+
+Lia receives what Gemini receives today: the instructions (``SYSTEM``) and the model's tools
+(``model_tools``, same order), plus the turn's own tools (``_meta`` ``lia/protocol``, never given
+to the model): ``start_turn``, ``end_turn`` and ``interrupt_turn``. ``decide_proposal`` carries
+``lia/first``: Lia runs it before the other calls of an answer, as the loop does today.
+
+The turn is kept by Lia between calls (``requests.turn_call``): ``start_turn`` gives the
+model's prompt and ``lia/turn``; each call gives ``lia/turn`` back with ``lia/calls`` (calls in
+the model's answer) and receives the outcome the model reads with the next ``lia/turn``. A call
+that ends the turn, ``end_turn`` and ``interrupt_turn`` receive ``lia/reply``: the response of
+``POST /v1/conversation``, kept for the idempotency key given to ``start_turn``. Each call is its
+own transaction under the lock of the thread (the key of ``/v1/conversation``); a turn that
+never ends leaves nothing."""
+
+import json
+import logging
+from datetime import datetime
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from pydantic import Field, ValidationError
+from sqlalchemy.orm import Session, sessionmaker
+
+from tempo import __version__
+from tempo.api.assistant import (
+    ConversationIn,
+    conversation_payload,
+    conversation_response,
+    idempotency,
+    remember_response,
+    remembered,
+    thread_scope,
+)
+from tempo.application.conversation import SYSTEM
+from tempo.application.requests import (
+    Reply,
+    TurnState,
+    end_turn,
+    interrupt_turn,
+    model_tools,
+    start_turn,
+    turn_call,
+)
+from tempo.assistant.catalog import OpContext, OpError, Strict, validation_detail
+
+ACTOR = "assistant"
+"""Lia's calls change Tempo as the conversation did (same actor)."""
+TURN, CALLS, REPLY = "lia/turn", "lia/calls", "lia/reply"
+logger = logging.getLogger(__name__)
+
+
+class StartIn(ConversationIn):
+    idempotency_key: str | None = Field(
+        default=None, min_length=1, description="Home Assistant's, relayed: same key, same reply."
+    )
+
+
+class EndIn(Strict):
+    text: str = Field(min_length=1, description="The model's answer.")
+    said: list[str] = Field(
+        default_factory=list, description="The messages of the conversation given to the model."
+    )
+
+
+class InterruptIn(Strict):
+    reason: str = Field(min_length=1, description="Why the turn stops, as the user hears it.")
+
+
+PROTOCOL: dict[str, tuple[type[Strict] | type[ConversationIn], str]] = {
+    "start_turn": (StartIn, "Start a turn: the user's message as the model receives it."),
+    "end_turn": (EndIn, "End the turn with the model's answer: Tempo's reply."),
+    "interrupt_turn": (InterruptIn, "Stop the turn (out of time, an answer cut or empty)."),
+}
+
+
+class KeptTurn(Strict):
+    """``lia/turn``: the turn's state, its instant and its idempotency key."""
+
+    state: TurnState
+    now: datetime
+    key: str | None = None
+    fingerprint: str | None = None
+
+
+def _tools() -> list[types.Tool]:
+    served = [
+        types.Tool(
+            name=tool["name"],
+            description=tool["description"],
+            inputSchema=tool["input_schema"],
+            meta={"lia/first": True} if tool["name"] == "decide_proposal" else None,
+        )
+        for tool in model_tools()
+    ]
+    return served + [
+        types.Tool(
+            name=name,
+            description=text,
+            inputSchema=model.model_json_schema(),
+            meta={"lia/protocol": True},
+        )
+        for name, (model, text) in PROTOCOL.items()
+    ]
+
+
+def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
+    """The MCP server of ``app`` for Lia, actor ``assistant``."""
+
+    def context(session: Session, now: datetime, user_id: str, thread: str) -> OpContext:
+        return OpContext(
+            session=session,
+            now=now,
+            tz=app.state.timezone,
+            actor=ACTOR,
+            routing=getattr(app.state, "routing", None),
+            user_id=user_id,
+            conversation_id=thread,
+        )
+
+    def start(session: Session, arguments: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        body = StartIn.model_validate(arguments)
+        asked = ConversationIn.model_validate(body.model_dump(exclude={"idempotency_key"}))
+        thread_scope(session, asked.user_id, asked.conversation_id)
+        key = fingerprint = None
+        if body.idempotency_key is not None:
+            payload = conversation_payload(asked)
+            key, fingerprint, previous = idempotency(
+                session, "conversation", body.idempotency_key, payload
+            )
+            if previous is not None:
+                return previous, {REPLY: previous}
+        ctx = context(session, app.state.clock(), asked.user_id, asked.conversation_id)
+        prompt, state = start_turn(ctx, asked.text)
+        kept = KeptTurn(state=state, now=ctx.now, key=key, fingerprint=fingerprint)
+        return {"prompt": prompt}, {TURN: kept.model_dump(mode="json")}
+
+    def call(
+        name: str, arguments: dict[str, Any], meta: dict[str, Any]
+    ) -> tuple[Any, dict[str, Any]]:
+        factory: sessionmaker[Session] = app.state.sessions
+        with factory() as session, session.begin():
+            if name == "start_turn":
+                return start(session, arguments)
+            kept = KeptTurn.model_validate(meta.get(TURN))
+            state = kept.state
+            user_id = state.user_id or ""  # always given by start_turn
+            thread_scope(session, user_id, state.conversation_id)
+            if kept.key is not None and (
+                previous := remembered(session, kept.key, kept.fingerprint)
+            ):
+                return previous, {REPLY: previous}  # the turn already ended (a retry)
+            ctx = context(session, kept.now, user_id, state.conversation_id)
+            if name == "end_turn":
+                body = EndIn.model_validate(arguments)
+                reply = end_turn(ctx, state, body.text, body.said)
+            elif name == "interrupt_turn":
+                reply = interrupt_turn(ctx, state, InterruptIn.model_validate(arguments).reason)
+            else:
+                outcome, state = turn_call(ctx, state, name, arguments, int(meta.get(CALLS, 1)))
+                if not isinstance(outcome, Reply):
+                    turn = kept.model_copy(update={"state": state})
+                    return outcome, {TURN: turn.model_dump(mode="json")}
+                reply = outcome
+            response = conversation_response(reply, ctx)
+            if kept.key is not None:
+                remember_response(session, kept.key, kept.fingerprint, response)
+            return response, {REPLY: response}
+
+    async def list_tools(_: Any, __: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=_tools())
+
+    async def call_tool(_: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        meta = dict(params.meta or {})
+        try:
+            result, more = await run_in_threadpool(
+                call, params.name, dict(params.arguments or {}), meta
+            )
+        except (OpError, ValidationError) as exc:
+            return _error(validation_detail(exc))
+        except HTTPException as exc:  # an idempotency key given for another message
+            return _error(str(exc.detail))
+        except Exception:
+            logger.exception("mcp lia tool=%s failed", params.name)
+            return _error("Internal Server Error")
+        encoded = jsonable_encoder(result)
+        text = types.TextContent(type="text", text=json.dumps(encoded, ensure_ascii=False))
+        return types.CallToolResult(content=[text], structuredContent=encoded, meta=more)
+
+    server: Server[Any] = Server(
+        "tempo-lia",
+        version=__version__,
+        instructions=SYSTEM,
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
+    )
+    return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True)
+
+
+def _error(detail: str) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(type="text", text=detail)], isError=True)

@@ -1421,7 +1421,7 @@ def test_idempotent_retry_after_a_failure_before_commit(
     app.state.assistant = assistant(script)
     app.state.routing = FakeRouting()
     app.state.clock = lambda: NOW
-    save = conversation_routes._remember_response
+    save = conversation_routes.remember_response
     attempts = 0
 
     def failed_once(*args: Any) -> None:
@@ -1431,7 +1431,7 @@ def test_idempotent_retry_after_a_failure_before_commit(
             raise RuntimeError("interruption avant le commit")
         save(*args)
 
-    monkeypatch.setattr(conversation_routes, "_remember_response", failed_once)
+    monkeypatch.setattr(conversation_routes, "remember_response", failed_once)
     headers = {**AUTH, "Idempotency-Key": "once"}
     body = {"text": "Enregistre une heure pour Unique."}
     with TestClient(app, raise_server_exceptions=False) as api:

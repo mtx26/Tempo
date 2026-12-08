@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 import uvicorn
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -44,25 +46,34 @@ CLAUDE = "K" + TOKEN[1:]
 HA = "A" + TOKEN[1:]
 
 
-@pytest.fixture
-def server(database_url: str, engine: Engine) -> Iterator[str]:
+@contextmanager
+def serve(app: FastAPI) -> Iterator[str]:
+    """``app`` over real HTTP (uvicorn on a free port), stopped at the end."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    settings = Settings(
-        api_token=TOKEN, ha_token=HA, claude_token=CLAUDE, database_url=database_url
-    )
-    app = create_app(settings)
-    app.state.routing = FakeRouting()  # journeys of a previewed plan, without MOTIS
     instance = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=instance.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 15
     while not instance.started and time.monotonic() < deadline:
         time.sleep(0.05)
-    yield f"http://127.0.0.1:{port}"
-    instance.should_exit = True
-    thread.join(timeout=10)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        instance.should_exit = True
+        thread.join(timeout=10)
+
+
+@pytest.fixture
+def server(database_url: str, engine: Engine) -> Iterator[str]:
+    settings = Settings(
+        api_token=TOKEN, ha_token=HA, claude_token=CLAUDE, database_url=database_url
+    )
+    app = create_app(settings)
+    app.state.routing = FakeRouting()  # journeys of a previewed plan, without MOTIS
+    with serve(app) as base:
+        yield base
     reset(engine)
 
 

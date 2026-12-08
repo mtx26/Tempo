@@ -50,6 +50,10 @@ class Settings(LlmSettings):
     """Token of Claude (``tempo_claude_token``): only ``/mcp`` (``api/mcp.py``), nothing of the
     REST API."""
 
+    lia_token: SecretStr | None = None
+    """Token of Lia (``tempo_lia_token``): only ``/mcp``, where Lia is served the conversation's
+    turn (``api/lia.py``); nothing of the REST API."""
+
     calendar_token: SecretStr | None = None
     """Secret path segment of the read-only iCalendar feed ``/calendar/<token>.ics`` (Docker
     secret ``tempo_calendar_token``), generated apart from the API token: calendar apps cannot
@@ -79,6 +83,7 @@ class Settings(LlmSettings):
         """The tokens set, by the client they name (``api``: the shared one)."""
         tokens = {"api": self.api_token, "ha": self.ha_token}
         tokens |= {"coachbox": self.coachbox_token, "claude": self.claude_token}
+        tokens |= {"lia": self.lia_token}
         return {client: token for client, token in tokens.items() if token is not None}
 
     @model_validator(mode="after")

@@ -1,6 +1,7 @@
 """Tempo's MCP server (``/mcp``, ARCHITECTURE.md §2, step 7.3.2): the operations of the
 catalogue for Claude, with the same inputs, words and results as ``/v1/operations``. Streamable
-HTTP without session state (each call its own transaction); Claude's token only. The read
+HTTP without session state (each call its own transaction); Claude's token only (Lia's opens
+its own server, ``api/lia.py``). The read
 operations as they are; a change is never applied directly (user's decisions of 08/12): Claude
 prepares a request (``propose_changes``) previewed like Lia's, and confirms it only after the
 user's yes given to Claude (``confirm_changes``), within the validity of a preview."""
@@ -166,19 +167,22 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
     return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True)
 
 
-class ClaudeOnly:
-    """The ASGI endpoint of ``/mcp``: Claude's bearer token (constant-time comparison), else 401;
-    a known token of another client (``tokens``) is refused here (403)."""
+class McpClients:
+    """The ASGI endpoint of ``/mcp``: the server of the client the bearer token names
+    (constant-time comparison), Claude's or Lia's (``managers``), else 401; a known token of
+    another client (``tokens``) is refused here (403)."""
 
-    def __init__(self, tokens: dict[str, bytes], manager: StreamableHTTPSessionManager) -> None:
-        self.tokens, self.manager = tokens, manager
+    def __init__(
+        self, tokens: dict[str, bytes], managers: dict[str, StreamableHTTPSessionManager]
+    ) -> None:
+        self.tokens, self.managers = tokens, managers
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = dict(scope.get("headers") or [])
         scheme, _, given = headers.get(b"authorization", b"").decode("latin-1").partition(" ")
         client = token_client(self.tokens, given.strip()) if scheme.lower() == "bearer" else None
-        if client == ACTOR:
-            await self.manager.handle_request(scope, receive, send)
+        if client in self.managers:
+            await self.managers[client].handle_request(scope, receive, send)
             return
         response = (
             JSONResponse({"detail": "token not allowed here"}, status_code=403)

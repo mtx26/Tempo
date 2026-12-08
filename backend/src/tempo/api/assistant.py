@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from tempo.api.location import SessionDep
 from tempo.application.conversation import LLMUnavailableError, ToolLoopAssistant
+from tempo.application.requests import Reply
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
 from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION, SERVICE_SOURCES
 from tempo.db.models import ConversationTurnRow, ProposalRow, column_length
@@ -108,36 +109,42 @@ def call_operation(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "token not allowed for this source")
     key = fingerprint = None
     if idempotency_key and operation.mutates:
-        key, fingerprint, previous = _idempotency(session, name, idempotency_key, body)
+        key, fingerprint, previous = idempotency(session, name, idempotency_key, body)
         if previous is not None:
             return previous
     outcome = run_operation(_context(request, session, client), name, body)
     if not outcome["ok"]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, outcome["error"])
     if key is not None:
-        _remember_response(session, key, fingerprint, outcome)
+        remember_response(session, key, fingerprint, outcome)
     return outcome
 
 
-def _idempotency(
+def idempotency(
     session: Session, operation: str, identifier: str, body: dict[str, Any]
 ) -> tuple[str, str, dict[str, Any] | None]:
     digest = hashlib.sha256(f"{operation}:{identifier}".encode()).hexdigest()[:40]
     key = f"idem:{digest}"
     fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    return key, fingerprint, remembered(session, key, fingerprint)
+
+
+def remembered(session: Session, key: str, fingerprint: str | None) -> dict[str, Any] | None:
+    """The response kept for ``key`` (``idempotency``), ``None`` if none is kept or it expired;
+    409 if it was kept for another payload."""
     # A retry waits for the response and writes to commit together.
     session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": key})
     previous = get_setting(session, key)
     if previous is None or (
         datetime.now(UTC) - datetime.fromisoformat(previous["at"]) >= IDEMPOTENCY_RETENTION
     ):
-        return key, fingerprint, None
+        return None
     if previous.get("fingerprint") != fingerprint:
         raise HTTPException(status.HTTP_409_CONFLICT, "idempotency key already used")
-    return key, fingerprint, dict(previous["response"])
+    return dict(previous["response"])
 
 
-def _remember_response(
+def remember_response(
     session: Session, key: str, fingerprint: str | None, response: dict[str, Any]
 ) -> None:
     stored = {"at": datetime.now(UTC).isoformat(), "fingerprint": fingerprint, "response": response}
@@ -194,24 +201,14 @@ def conversation(
 ) -> dict[str, Any]:
     key = fingerprint = None
     if idempotency_key:
-        payload = body.model_dump(mode="json")
-        if body.user_id == "tempo":
-            payload.pop("user_id")
-        key, fingerprint, previous = _idempotency(session, "conversation", idempotency_key, payload)
+        payload = conversation_payload(body)
+        key, fingerprint, previous = idempotency(session, "conversation", idempotency_key, payload)
         if previous is not None:
             return previous
     ctx = _context(request, session, "assistant")
     ctx.user_id = body.user_id
     ctx.conversation_id = body.conversation_id
-    # A stable, unambiguous key for both history and serialization of turns in the same thread.
-    scope = (
-        "scope:"
-        + hashlib.sha256(json.dumps([body.user_id, body.conversation_id]).encode()).hexdigest()
-    )
-    session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext('conversation'), hashtext(:scope))"),
-        {"scope": scope},
-    )
+    scope = thread_scope(session, body.user_id, body.conversation_id)
     assistant: ToolLoopAssistant | None = getattr(request.app.state, "assistant", None)
     if assistant is None:
         return _unavailable("assistant Gemini non configuré (compte de service Vertex AI)")
@@ -221,6 +218,36 @@ def conversation(
     except LLMUnavailableError as exc:
         logger.warning("assistant unavailable: %s", exc)
         return _unavailable(str(exc))
+    response = conversation_response(reply, ctx)
+    _remember(session, scope, "user", body.text)
+    _remember(session, scope, "assistant", response["reply"])
+    if key is not None:
+        remember_response(session, key, fingerprint, response)
+    return response
+
+
+def conversation_payload(body: ConversationIn) -> dict[str, Any]:
+    """What an idempotency key of a turn is kept for (``idempotency``)."""
+    payload = body.model_dump(mode="json")
+    if body.user_id == "tempo":
+        payload.pop("user_id")
+    return payload
+
+
+def thread_scope(session: Session, user_id: str, conversation_id: str) -> str:
+    """The key of a conversation thread (history), its lock taken: one turn or call of a turn
+    at a time in a thread, whichever agent it comes from."""
+    # A stable, unambiguous key for both history and serialization of turns in the same thread.
+    scope = "scope:" + hashlib.sha256(json.dumps([user_id, conversation_id]).encode()).hexdigest()
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('conversation'), hashtext(:scope))"),
+        {"scope": scope},
+    )
+    return scope
+
+
+def conversation_response(reply: Reply, ctx: OpContext) -> dict[str, Any]:
+    """The response of a turn, as Home Assistant reads it."""
     response: dict[str, Any] = {
         "reply": reply.text,
         "used_llm": True,
@@ -232,10 +259,6 @@ def conversation(
         response["proposal_id"] = reply.proposal_id
     if reply.draft_id is not None:
         response["draft_id"] = reply.draft_id
-    _remember(session, scope, "user", body.text)
-    _remember(session, scope, "assistant", response["reply"])
-    if key is not None:
-        _remember_response(session, key, fingerprint, response)
     return response
 
 

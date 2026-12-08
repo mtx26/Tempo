@@ -145,10 +145,23 @@ M -- T
   jeton de Home Assistant (`tempo_ha_token`) ouvre l'API ; celui de coachbox
   (`tempo_coachbox_token`) seulement `POST /v1/operations/create_event` et `delete_event` avec
   sa source (`coach`, `const.SERVICE_SOURCES`), sinon 403 ; celui de Claude
-  (`tempo_claude_token`) rien de l'API REST, seulement `/mcp`.
-- **Serveur MCP** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`) : monté seulement
-  si `tempo_claude_token` est défini, ouvert à ce seul jeton (401 sinon, 403 pour le jeton
-  d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
+  (`tempo_claude_token`) rien de l'API REST, seulement `/mcp` ; celui de Lia
+  (`tempo_lia_token`) non plus.
+- **Serveur MCP de Lia** (`/mcp` avec le jeton de Lia, `api/lia.py`, étape E3 du plan A) :
+  Lia, l'agent de conversation hors de Tempo, reçoit ce que Gemini reçoit aujourd'hui (consigne
+  `SYSTEM`, outils `model_tools` dans le même ordre ; `decide_proposal` marqué `lia/first`) et
+  trois outils du tour marqués `lia/protocol`, jamais donnés au modèle : `start_turn` (message,
+  fil, clé d'idempotence de Home Assistant), `end_turn` (réponse du modèle) et
+  `interrupt_turn`. Le tour est gardé par Lia dans `_meta` `lia/turn` (état `TurnState`, instant
+  du tour, clé) et rendu à chaque appel avec `lia/calls` ; chaque appel passe par `turn_call`
+  (§12, étape E2) dans sa propre transaction, sous le verrou du fil de `/v1/conversation`
+  (`thread_scope`, même clé), acteur `assistant`. L'appel qui termine le tour reçoit `lia/reply`,
+  la réponse de `POST /v1/conversation` (`conversation_response`), gardée avec ses effets pour la
+  clé d'idempotence (même clé : même réponse, autre message : erreur). Un tour jamais terminé ne
+  laisse rien. L'historique de la conversation est tenu par Lia.
+- **Serveur MCP de Claude** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`) : monté
+  seulement si `tempo_claude_token` ou `tempo_lia_token` est défini ; chaque jeton ouvre son
+  serveur (`McpClients` : 401 sans jeton connu, 403 pour le jeton d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
   transaction, exécutée par `run_operation` comme `POST /v1/operations/{name}` (mêmes noms,
   descriptions, schémas et résultats ; erreur métier = résultat `isError` avec le message),
   acteur `claude`. Les opérations de lecture (`mutates=False`) sont servies telles quelles ;
@@ -6824,6 +6837,11 @@ Revue de `eaef313`.
   attendus diffèrent sous `ProtocolTurn`, pour les deux choix ci-dessus. Mesure préalable
   (copie de test du 07/12, routage simulé) : un recalcul de conversation prend tout son budget,
   20 s (p50 20,3 s local, 20,2 s global).
+- 08/12, étape E3 du plan A : `/mcp` sert Lia avec son jeton (`tempo_lia_token`, §2, serveur
+  MCP de Lia), vérifié avec le client `mcp` officiel sur HTTP réel (`test_mcp_lia.py` : outils
+  et consigne de Gemini, aperçu puis « oui », refus, précision puis reprise, interruption, tour
+  sans fin, même clé). Lia elle-même (dépôt maison) n'existe pas encore (E4) ; la pile de
+  production ne définit pas ce jeton : rien n'est servi à Lia en production.
 
 ## 13. Décisions techniques conservées
 
