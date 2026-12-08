@@ -1,10 +1,11 @@
 """Tempo's MCP server for Lia (``/mcp`` with Lia's token, step E3, ARCHITECTURE.md §2): Lia
 holds the conversation with Gemini, Tempo keeps every rule of the turn.
 
-Lia receives what Gemini receives today: the instructions (``SYSTEM``) and the model's tools
-(``model_tools``, same order), plus the turn's own tools (``_meta`` ``lia/protocol``, never given
-to the model): ``start_turn``, ``end_turn`` and ``interrupt_turn``. ``decide_proposal`` carries
-``lia/first``: Lia runs it before the other calls of an answer, as the loop does today.
+Lia receives what Gemini receives today: the instructions (``SERVICE``: ``SYSTEM`` without
+Tempo's identity, Lia keeps its own) and the model's tools (``model_tools``, same order), plus
+the turn's own tools (``_meta`` ``lia/protocol``, never given to the model): ``start_turn``,
+``end_turn`` and ``interrupt_turn``. ``decide_proposal`` carries ``lia/first``: Lia runs it
+before the other calls of an answer, as the loop does today.
 
 The turn is kept by Lia between calls (``requests.turn_call``): ``start_turn`` gives the
 model's prompt and ``lia/turn``; each call gives ``lia/turn`` back with ``lia/calls`` (calls in
@@ -38,7 +39,7 @@ from tempo.api.assistant import (
     remembered,
     thread_scope,
 )
-from tempo.application.conversation import SYSTEM
+from tempo.application.conversation import SERVICE
 from tempo.application.requests import (
     Reply,
     TurnState,
@@ -206,7 +207,7 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
     server: Server[Any] = Server(
         "tempo-lia",
         version=__version__,
-        instructions=SYSTEM,
+        instructions=SERVICE,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )

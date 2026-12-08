@@ -16,7 +16,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
-from tempo.application.conversation import SYSTEM
+from tempo.application.conversation import SERVICE
 from tempo.application.requests import CONTROL_TOOLS
 from tempo.assistant.catalog import tool_definitions
 from tempo.config import Settings
@@ -115,7 +115,7 @@ def test_lia_receives_gemini_s_tools_and_instructions(server: str) -> None:
 
     async def scenario() -> None:
         async with connect(server) as client:
-            assert client.instructions == SYSTEM
+            assert client.instructions == SERVICE and "Tu es Tempo" not in SERVICE
             tools = (await client.list_tools()).tools
             assert [(t.name, t.description, t.input_schema) for t in tools[: len(gemini)]] == [
                 (t["name"], t["description"], t["input_schema"]) for t in gemini
