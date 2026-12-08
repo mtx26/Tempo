@@ -624,7 +624,7 @@ def test_a_preview_shows_the_plan_before_and_after_for_lia_s_card(session: Sessi
     before = [item["title"] for day in data["days"] for item in day["before"]]
     assert "Étude : Chimie" in after and "Étude : Chimie" not in before
     item = next(i for d in data["days"] for i in d["after"] if i["title"] == "Étude : Chimie")
-    assert set(item) == {"id", "type", "title", "start", "end", "location", "fixed"}
+    assert set(item) == {"type", "title", "start", "end", "location", "fixed"}
     plain = assistant(ScriptedModels(response(say("Rien.")))).reply(ctx, "bonjour", [])
     assert plain.display == []  # only a preview of the plan shows one
 

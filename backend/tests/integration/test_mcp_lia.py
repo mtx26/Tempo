@@ -116,6 +116,10 @@ def test_lia_receives_gemini_s_tools_and_instructions(server: str) -> None:
     async def scenario() -> None:
         async with connect(server) as client:
             assert client.instructions == SERVICE and "Tu es Tempo" not in SERVICE
+            # A planned location the user did not go to is removed, not only its journey; one
+            # they are already at begins now (user's request of 08/12).
+            assert "(clear_planned_location sur sa période), pas seulement son trajet" in SERVICE
+            assert "« J'y suis déjà » : son début devient maintenant" in SERVICE
             tools = (await client.list_tools()).tools
             assert [(t.name, t.description, t.input_schema) for t in tools[: len(gemini)]] == [
                 (t["name"], t["description"], t["input_schema"]) for t in gemini

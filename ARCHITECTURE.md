@@ -1193,7 +1193,10 @@ Résidences multiples (générique, rien de personnel dans le code) :
   0036) : faux, « on m'y conduit » (l'utilisateur y est dès son début, d'où qu'il vienne,
   comme téléporté, sans trajet `stay-in:`) ou « je rentre avec ma mère » (à sa base dès sa
   fin, sans trajet `stay-out:`) ; un trajet sans rien à faire sur place (« l'aller en bus, le
-  retour en voiture ») est un lieu prévu, jamais une activité.
+  retour en voiture ») est un lieu prévu, jamais une activité. Consigne de la conversation
+  (demande de l'utilisateur du 08/12) : « je n'y suis pas allé » retire le lieu prévu
+  (`clear_planned_location`), pas seulement son trajet ; « j'y suis déjà » avance son début à
+  maintenant, sans trajet aller. Le GPS n'intervient pas (option A du 08/12).
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
   Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
@@ -1993,7 +1996,10 @@ flowchart TD
   (celle de Claude avec Claude, `requested_by: claude`, sa notification le dit). Avec
   l'option « page ouverte par une notification à confirmer » (décision de l'utilisateur du
   08/12), un appui sur la notification d'une proposition ouvre cette page, le tableau de bord de
-  la carte de Lia avec la conversation ; pas pour une demande de Claude.
+  la carte de Lia avec la conversation ; pas pour une demande de Claude. La page reçoit
+  `?conversation=<fil>` : le fil où la demande se décide (`conversation_id`, lu par Home
+  Assistant seul dans `list_proposals`), que la carte de Lia ouvre (une conversation de Lia est
+  ce fil, décision de l'utilisateur du 08/12 : on confirme seulement là où la demande a été faite).
 - Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
   rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent
   l'étiquette du trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ;

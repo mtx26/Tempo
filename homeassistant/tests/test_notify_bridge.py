@@ -163,6 +163,16 @@ async def test_a_tap_on_a_proposal_opens_the_chosen_page(
     ]
     assert pushed == [{"tag": "tempo_proposal_prop-2"}]  # decided with Claude: the app opens
 
+    # Opened on the conversation where it is answered (the user's choice of 08/12).
+    asked = [*PROPOSALS, {**PROPOSALS[0], "id": "prop-3", "conversation_id": "lia-0a"}]
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, proposals=asked)
+    await poll(hass)
+    [pushed_3] = [
+        c.data["data"] for c in notify_calls if c.data["data"]["tag"] == "tempo_proposal_prop-3"
+    ]
+    assert pushed_3["clickAction"] == pushed_3["url"] == "/lovelace/lia?conversation=lia-0a"
+
 
 async def test_no_notify_service_no_push(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry

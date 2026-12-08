@@ -9,8 +9,8 @@ proposal, or changing anything, is done by talking to the Tempo assistant.
   with the same tag (the alerts and reminders of one trip share theirs, the backend decides);
 * pending proposals are pushed once to the optional notify service, with a hint to answer
   the assistant; with the option ``proposal_page``, a tap opens that page (the dashboard of
-  Lia's card, where the conversation is shown), except for Claude's requests (decided with
-  Claude).
+  Lia's card, where the conversation is shown) with ``conversation=`` the conversation where the
+  request is answered, except for Claude's requests (decided with Claude).
 
 Departure alerts and reminders are ordinary backend notifications (one source, deduplicated
 there): the bridge never builds its own.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlencode
 
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, callback
@@ -128,6 +129,9 @@ class TempoNotificationBridge:
         hint = CLAUDE_HINT if claude else PROPOSAL_HINT
         # The page (Lia's card) only for what is decided there, not Claude's requests.
         page = None if claude else self._entry.options.get(CONF_PROPOSAL_PAGE)
+        if page and (conversation := proposal.get("conversation_id")):
+            # Opened on the conversation where the request is answered (user's choice of 08/12).
+            page += ("&" if "?" in page else "?") + urlencode({"conversation": conversation})
         # clickAction: the Android app; url: the iOS app.
         data = {"tag": tag} | ({"clickAction": page, "url": page} if page else {})
         self._in_flight.add(tag)

@@ -128,7 +128,9 @@ journée entière par défaut ; fin inconnue : demande-la) ; dormir ailleurs est
 qui couvre la nuit. « On m'y conduit » : travel_to=false ; « je rentre avec ma mère » : \
 travel_back=false. Un trajet sans rien à faire sur place (« l'aller en bus, le retour en \
 voiture ») est un lieu prévu, jamais une activité. Une présence déduite ne confirme pas un \
-hébergement.
+hébergement. « Je n'y suis pas allé », « je n'y vais plus » : retire ce lieu prévu \
+(clear_planned_location sur sa période), pas seulement son trajet. « J'y suis déjà » : son \
+début devient maintenant, sans trajet aller (set_planned_location, travel_to=false).
 - Résidences (lieux de base) : chacune à tour égal, set_residence_alternation ; un rythme \
 inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactement un lieu de \
 base. Le changement se fait après le dernier cours du jour de changement ; un jour de \
