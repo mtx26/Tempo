@@ -8,8 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, delete, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import OpContext, run_operation
@@ -734,50 +733,6 @@ def test_located_splittable_task_gets_several_sessions(session: Session) -> None
         assert refused["error"] == "découpage en séances non précisé"
 
 
-def test_migration_drops_arbitrary_switch_time_and_removed_preferences(database_url: str) -> None:
-    from alembic import command
-
-    from tempo.db.migrations import alembic_config, upgrade_to_head
-
-    name = f"{make_url(database_url).database}_mig"
-    admin = create_engine(database_url, isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(database_url).set(database=name).render_as_string(hide_password=False)
-    try:
-        command.upgrade(alembic_config(url), "0007")
-        engine = create_engine(url)
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "INSERT INTO app_setting (key, value) VALUES "
-                    "('residence_alternation', CAST(:alt AS jsonb)), "
-                    "('study_preferences', CAST(:prefs AS jsonb))"
-                ),
-                {
-                    "alt": '{"value": {"residences": ["a"], "first_day": "2026-11-27", '
-                    '"switch_at": "12:00", "period_days": 7}}',
-                    "prefs": '{"value": {"preferred_block_minutes": 60, "break_minutes": 10, '
-                    '"max_daily_study_minutes": 360, "max_blocks_per_subject_per_day": 2, '
-                    '"min_gap_same_subject_minutes": 30}}',
-                },
-            )
-        upgrade_to_head(url)
-        with engine.connect() as conn:
-            rows: dict[str, Any] = dict(
-                conn.execute(text("SELECT key, value->'value' FROM app_setting")).all()
-            )
-        # 0008 drops the arbitrary 12:00; 0035 keeps no time of every change (and no base
-        # location: the alternation named no saved place).
-        assert "residence_switch_at" not in rows and "residence_alternation" not in rows
-        assert rows["session_preferences"] == {"break_minutes": 10}  # 0008, 0020, then 0027
-        engine.dispose()
-    finally:
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
-
-
 def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) -> None:
     """An ambiguous title asks, lateness not tolerated meanwhile; the answer applies to the
     series (not an exam: tolerated; an exam: not)."""
@@ -834,54 +789,6 @@ def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -
     # Nothing can be done in the busy weeks: what does not fit there is planned now.
     assert share_busy > share_calm
     assert any("Mémoire" in w for w in busy.summary["warnings"]) or share_busy == 1800
-
-
-def test_migrations_0008_0009_round_trip_keeps_user_data(database_url: str) -> None:
-    from alembic import command
-
-    from tempo.db.migrations import alembic_config, upgrade_to_head
-
-    name = f"{make_url(database_url).database}_rt"
-    admin = create_engine(database_url, isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(database_url).set(database=name).render_as_string(hide_password=False)
-    try:
-        upgrade_to_head(url)
-        engine = create_engine(url)
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "INSERT INTO place (id, name, latitude, longitude) "
-                    "VALUES ('home', 'Kot', 50, 4);"
-                    "INSERT INTO slot (id, wanted, weight, category, ranges) VALUES "
-                    "(gen_random_uuid(), true, 15000, 'study', "
-                    '\'[{"days": [0], "start": "08:00", "end": "20:00"}]\');'
-                    "INSERT INTO base_location (id, place_id, start_day, length_days, "
-                    "every_days) VALUES (gen_random_uuid(), 'home', '2026-11-27', 7, 7);"
-                    "INSERT INTO app_setting (key, value) VALUES "
-                    '(\'training_preferences\', \'{"value": {"time_of_day": "evening"}}\')'
-                )
-            )
-        command.downgrade(alembic_config(url), "0007")
-        with engine.connect() as conn:
-            assert conn.execute(text("SELECT place_id FROM availability_window")).scalar() == "home"
-            rows: dict[str, Any] = dict(
-                conn.execute(text("SELECT key, value->'value' FROM app_setting")).all()
-            )
-        assert rows["residence_alternation"]["switch_at"] == "12:00"
-        assert rows["training_preferences"] == {"mornings": False}
-        command.upgrade(alembic_config(url), "0023")  # 0024 deletes the setting
-        with engine.connect() as conn:
-            prefs = conn.execute(
-                text("SELECT value->'value' FROM app_setting WHERE key = 'training_preferences'")
-            ).scalar()
-        assert prefs == {"time_of_day": "none"}
-        engine.dispose()
-    finally:
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
 
 
 def test_a_class_listing_several_rooms_reaches_their_place_once_they_are_aliases(

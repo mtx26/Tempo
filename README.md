@@ -572,123 +572,15 @@ states what they read.
 
 ### Schema migration notes
 
-Revisions are listed by number. "Downgrade" describes what `python -m tempo.db downgrade`
-restores. A conversational request still pending at upgrade time that uses a removed argument or
-operation fails cleanly when replayed, with the French error message quoted below.
-
-- **0008 (downgrade)**: study windows are attached to the first residence; the switch time is
-  reset to 12:00 if none was given. Lost: unavailabilities specific to a category other than
-  study, and `indoor` sessions.
-- **0012 (downgrade)**: planned places, temporary accesses, class attendance, daily refusals and
-  the recompute request are rewritten into their JSON settings, with timestamps in the
-  `TEMPO_TIMEZONE` time zone (Europe/Brussels by default).
-- **0013 (downgrade)**: the published plan is rewritten into `study_block`,
-  `activity.planned_start_at` and the trips of the active version, with trip timestamps in UTC.
-  `flexible_slots` is recomputed by the old code. Only the unrouted trips of a rejected attempt
-  are kept.
-- **0014 (upgrade)**: changes the trip identifiers in subscribed calendars once
-  (`travel:<version>:<rank>` becomes the trip's stable identifier). Pending proposals remain
-  valid.
-- **0015 (downgrade)**: the owner, thread and expiry of requests are rewritten into
-  `proposal.details`.
-- **0017 (downgrade)**: `activity.rest_days` is reset to 0.
-- **0018**: the upgrade clears recovery (`rest_days`) from activities, training preferences and
-  series. Downgrade: nothing comes back, and automatic proposals made obsolete stay obsolete.
-- **0019**: the upgrade makes the planner's still-pending move and unlock proposals obsolete
-  (history kept) and removes `allow_today` from pending conversational requests. After a
-  downgrade below 0019, the old code does not propose these same proposals again (unique
-  deduplication key).
-- **0020**: the upgrade removes `preferred_block_minutes` from study preferences (the preferred
-  length of a session is its maximum length). The downgrade restores it, equal to
-  `max_block_minutes` when that value is stored. A pending request that contains it fails
-  cleanly (« préférences d'étude inconnues », *unknown study preferences*).
-- **0021**: the upgrade removes the deadline type (`target_kind`: there is a single kind of
-  deadline, never exceeded without approval) and priorities (`priority` of tasks, activities and
-  series templates). The downgrade restores their default values (`soft`, 2); the previous values
-  are lost. A pending request that contains `priority` or `hard_deadline` fails cleanly
-  (« arguments invalides », *invalid arguments*).
-- **0024**: the upgrade removes the `training_preferences` setting (days without classes, time
-  of day, darkness) and temporary training preferences. Temporary transport and activity-hours
-  preferences remain. The downgrade does not restore them (the old code reads the default
-  values). A pending request that contains `training_preferences` fails cleanly (« arguments
-  invalides »).
-- **0025**: the upgrade replaces the following with the `slot` condition table
-  (ARCHITECTURE.md §5): study and category windows (which become preferences), availability
-  exceptions, the `activity_hours` setting (the night, a strict avoided condition, reduced where
-  a window or extra time exceeded it) and its temporary values, the suggested day, the preferred
-  time and the coach's order. It also creates daylight conditions for outdoor training sessions
-  (`TEMPO_TIMEZONE` time zone, Europe/Brussels by default). Extra time and temporary hours of
-  past days, already ignored, are not carried over. The downgrade restores windows, exceptions
-  (without the reason for extra time), suggested days, preferred times, the coach's order and
-  activity hours when the night kept its simple form; the rest (daylight, reduced or temporary
-  night, other forms) is lost. A pending request that contains a former availability operation,
-  `activity_hours` or `preferred_start` fails cleanly (« opération inconnue », *unknown
-  operation*, or « arguments invalides »).
-- **0026**: the upgrade turns transport preferences (permanent and temporary, settings
-  `transport_preferences` and `temporary_preferences`) into travel conditions in the same table:
-  the preference's name becomes a note, a boarding time becomes a ±15 min window and a place is
-  stored by its identifier. A temporary preference that replaced or disabled another one splits
-  the other's ranges; a temporary preference entirely in the past is ignored. A preference whose
-  place name matches no place, and was therefore never applied, is dropped and logged. The
-  downgrade restores both settings for the conditions they can hold; the others (avoided, per
-  activity, weekdays, leg, departure or arrival times) are lost and logged. A pending request
-  that contains `transport_preferences` or `period_start` fails cleanly (« arguments
-  invalides »).
-- **0027**: the upgrade turns each task (`study_task`) into the activity with the same
-  identifier: category `study` or `task`, its estimate as duration, the local end of its due day,
-  split into sessions of 30 to 90 min if it was splittable (or within the bounds of the former
-  study preferences if they had been changed), `done` if archived. Each recurring goal becomes a
-  series whose occurrences each last one period (the current period keeps the identifier; past
-  or future periods that have work or sessions get one too). Study sessions and placements become
-  sessions of their activity (same identifier). The session activity of a located or
-  non-splittable task disappears in favour of a session of the task (anchors and reminders
-  rewritten). The work log points to the activity. The `study_preferences` setting becomes
-  `session_preferences` (key `min_gap_same_activity_minutes`). The downgrade rebuilds tasks,
-  study sessions and session activities (with the identifier of their session); goal occurrences
-  and task conditions are lost. A pending request that contains `create_task`, `update_task` or
-  `list_tasks` fails cleanly (« opération inconnue »).
-- **0028**: the upgrade turns each iCal class (`fixed_event`) into the fixed activity with the
-  same identifier (source `ical`; place translated through the existing aliases, without keeping
-  the text; cancelled if it had disappeared from the feed; "tolerated lateness" derived from the
-  `exam_answers` answer or from the title). Declared attendance, synchronisations (feed name),
-  reminders, travel anchors, computation summaries, proposals and notification keys follow
-  (`event:<id>` becomes `activity:<id>`, and the `event_id` argument of `set_exam` and
-  `set_class_attendance` becomes `activity_id`). An exception on a series occurrence becomes the
-  state of the occurrence's row (created if it was not materialised). The `fixed_event`,
-  `calendar_source` and `recurrence_exception` tables and the `exam_answers` setting disappear.
-  The downgrade rebuilds them: the feed is identified again by its name, the status is
-  `confirmed`, the `updated_at` and `deleted_at` timestamps are those of the downgrade, only the
-  moved time of an occurrence is kept in its `overrides`, and a class location is the name of
-  its place (the original text is lost).
-- **0029**: the upgrade replaces `activity.remote` with `travel_to`, `travel_back` (true by
-  default) and `depart_place_id`. A `remote` activity no longer has an outbound or return trip.
-  This equivalence is inexact, and was decided: the user is now considered on site during the
-  activity and then at their base, whereas `remote` left the activity outside the chain. This
-  also applies to series templates and proposals (step arguments and results). The downgrade
-  restores `remote` (no outbound or return trip); the departure place is lost.
-- **0031** (Tempo no longer reads e-mails): the upgrade makes obsolete the still-pending
-  proposals for a plan whose week was to be specified and for interpreted e-mail content
-  (history kept), resolves their questions, and removes the `training_mail` job and the
-  already-read e-mails (`training_mail_seen`). Sessions already imported keep their source
-  (`coach_plan`, `email`, `email_llm`), and a pending coach change on a protected session still
-  awaits a decision. The downgrade restores nothing (the old worker would re-read its 14 days of
-  e-mails, without duplicates).
-- **0032**: the upgrade removes the 240 min upper bound of an access duration (no data changes).
-  The downgrade brings a longer duration back to 240 min.
-- **0033**: the upgrade adds the 26 UMONS buildings as places, with their building code as an
-  alias (« NiDeVinci »…). A place that already named a building (by its name, an alias or a room
-  alias such as « nidevinci.vaughan »), carries its identifier or sits at its coordinates
-  receives the code instead of a duplicate; nothing is overwritten. All room aliases (those with
-  a dot) are deleted. The downgrade removes the added buildings that were left unchanged and are
-  used nowhere; codes given to existing places remain, and room aliases are lost
-  (ARCHITECTURE.md §12, "Lot du 04/12, point 3").
-- **0036**: a planned place gets its trips there and back (`travel_to`, `travel_back`, both on
-  for existing places: unchanged behaviour); the unused `home_place_id` setting is removed. The
-  downgrade drops both columns (a planned place stated without a trip has its trips again)
-  and does not restore the setting.
-- **0037**: a study or a task (activity or series) still split into the former default
-  sessions, 30 to 90 minutes exactly, gets the new defaults, 60 to 120 minutes; other bounds
-  were stated and stay. The downgrade does the reverse, under the same conditions.
+Since 0.16.0 the schema starts at one revision, **0037** (`0037_schema.py` and its
+`0037_schema.sql`, written by `pg_dump`): the 37 former migrations squashed, with the rows they
+added (UMONS buildings and their aliases, the night condition « Nuit »). It keeps the id 0037:
+a database already at 0037 (Tempo 0.15.0) is at head and nothing runs; an empty database gets
+the same schema in one step (checked with `pg_dump`: same schema and rows as the 37
+migrations). A database **older than 0037** must first be upgraded with the `tempo-backend`
+image 0.15.0 (`python -m tempo.db upgrade`), then with this one. Rolling back below 0037 is no
+longer possible with this image: restore a backup, or use the 0.15.0 image and its downgrades.
+The notes of the former revisions are in the Git history (README of 0.15.0).
 
 ## Operations
 
@@ -707,8 +599,7 @@ operation fails cleanly when replayed, with the French error message quoted belo
   what is ready. After a new import, the profiles of the previous version are deleted at the next
   tick and rebuilt for the new one; a missing pair is routed directly. When MOTIS does not
   answer, nothing is deleted: `job_run` shows `RoutingUnavailableError` and the next tick waits
-  15 min. The table is a cache: emptying it (`TRUNCATE travel_profile`) rebuilds everything, and
-  a schema downgrade below 0015 drops it.
+  15 min. The table is a cache: emptying it (`TRUNCATE travel_profile`) rebuilds everything.
 - **Health**: health checks on `api` and `rt-relay`; the `job_run` table (exposed by
   `get_sources_status` and the Home Assistant sensors).
 - **Backups**: a daily backup (kept 14 days) in the `backups` volume; copy it off the node. It
@@ -727,7 +618,7 @@ operation fails cleanly when replayed, with the French error message quoted belo
 - © OpenStreetMap contributors, under the
   [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/): walking network
   and geocoding data used by MOTIS, and the coordinates of the UMONS buildings loaded by
-  migration 0033.
+  the schema (former migration 0033).
 - STIB, SNCB/NMBS, TEC and De Lijn: Open Data through Belgian Mobility
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); attribution « Source : <opérateur>
   – Open Data – <date> »).
