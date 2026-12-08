@@ -162,7 +162,14 @@ M -- T
   le temps d'un appel ; deux tours entrelacés dans un fil laisseraient deux demandes en
   attente) et la clé de Home Assistant toujours relayée. Lia tient l'historique de la
   conversation, le budget de temps du tour et ses interruptions, et la réponse « Gemini
-  indisponible » (rien n'est alors gardé par Tempo, ni pour la clé).
+  indisponible » (rien n'est alors gardé par Tempo, ni pour la clé). Mémoire de Lia (choix de
+  l'utilisateur du 08/12, option A, « comme un chatbot ») : une mémoire par personne, quelle que
+  soit la fenêtre Assist ; ses 40 derniers messages, chacun avec sa réponse, sont rendus au
+  modèle ; les messages de plus de 30 jours sont effacés. Lia mène donc les tours d'une
+  personne dans un seul fil de Tempo (`lia`) : un aperçu fait dans une fenêtre se décide dans
+  une autre. La règle de 12 messages sur 24 h par fil (ci-dessous, §4) reste celle de l'agent
+  de Tempo jusqu'à son retrait (E7). À la bascule, l'historique de Tempo est recopié une fois
+  dans Lia.
 - **Serveur MCP de Claude** (`/mcp`, `api/mcp.py`, étape 7.3.2, SDK officiel `mcp`). `/mcp`
   est monté si `tempo_claude_token` ou `tempo_lia_token` est défini ; chaque jeton ouvre son
   serveur (`McpClients` : 401 sans jeton connu, 403 pour le jeton d'un autre client). Streamable HTTP sans état, réponses JSON : chaque appel d'outil est une
@@ -433,7 +440,8 @@ Contrat (implémenté) :
   Ne s'y ajoute pas une demande décidée dans le même message (« oui, et ajoute… »), expirée
   ou d'un autre fil. Une question ouverte du planning n'est posée qu'une fois par
   conversation.
-- Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h.
+- Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h
+  (agent de Tempo ; Lia : 40 messages par personne sur 30 jours, §2).
   L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
   utilisent le profil Tempo. Le jeton d'API identifie un client de confiance. Les historiques
