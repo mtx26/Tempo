@@ -488,13 +488,16 @@ Contrat (implémenté) :
   révision, puis rejoue les étapes approuvées ensemble ; en cas d'échec, la décision et le lot
   sont annulés ensemble. La réponse est le fait réel (confirmé, refusé, plus valable). Un
   brouillon ne se confirme pas (il attend sa précision) mais peut être abandonné. Une décision
-  passe par Gemini : pendant une panne, rien n'est décidé (`llm_unavailable`).
+  passe par Gemini : pendant une panne, rien n'est décidé (`llm_unavailable`). Consignes du
+  08/12 : un accord sur un aperçu ou un refus passe par `decide_proposal`, jamais par un
+  recalcul, et rien n'est annoncé qu'aucun outil n'a fait ; `delete_place` vient après les
+  étapes du même lot qui retirent ses usages.
 - Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
   tronquée, le budget de temps épuisé, une opération répétée ou un changement en échec non
   corrigé annule aussi toutes les écritures métier du tour. Rien du tour n'est gardé (décision de l'utilisateur du 08/12 : un lot en échec
   ne laisse aucun brouillon en attente, qui retiendrait les demandes suivantes du fil) ; une
-  demande en attente du fil (aperçu ou brouillon) reste telle quelle et la réponse dit que la
-  nouvelle demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
+  demande en attente du fil (aperçu ou brouillon) reste telle quelle et, si le tour avait
+  préparé un changement, la réponse dit que la nouvelle demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
   de Gemini.
 - Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
   temps restant) ; Home Assistant attend jusqu'à 150 s, de sorte que l'utilisateur entend le
@@ -1198,13 +1201,11 @@ Résidences multiples (générique, rien de personnel dans le code) :
   (demande de l'utilisateur du 08/12) : « je n'y suis pas allé » retire le lieu prévu
   (`clear_planned_location`), pas seulement son trajet ; « j'y suis déjà » avance son début à
   maintenant, sans trajet aller, sa fin et son retour gardés. Le GPS n'intervient pas (option A du 08/12).
-  Consignes du 08/12 (incidents de Lia) : `update_event` `place_id` `""` retire le lieu d'une
-  activité, pour toutes ses portées (un entraînement sans lieu se fait à la base en vigueur) ;
-  un trajet vers le lieu d'une activité se corrige sur l'activité, jamais par un lieu prévu ;
-  « je suis chez X jusqu'à… » se vérifie d'abord sur l'alternance (`get_residence_schedule`) ;
-  un accord sur un aperçu ou un refus passe par `decide_proposal`, jamais par un recalcul, et
-  rien n'est annoncé qu'aucun outil n'a fait ; `delete_place` après les étapes qui retirent
-  ses usages, dans le même lot.
+  Consignes du 08/12 (incidents de Lia) : `place_id` `""` retire le lieu d'une activité, à sa
+  création comme pour toutes ses portées (un entraînement sans lieu se fait à la base en
+  vigueur) ; un trajet vers le lieu d'une activité se corrige sur l'activité, jamais par un lieu
+  prévu ; « je suis chez X jusqu'à… » se vérifie d'abord sur l'alternance
+  (`get_residence_schedule`).
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés à l'étape R5, avec le réglage `training_preferences`).
   Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
@@ -6613,7 +6614,7 @@ régression et des ancres répétées. Chaque constat a son test, rouge sur 3f64
     interrompu pendant qu'il attend (m1, R3) : l'aperçu reste tel quel et confirmable (plus de
     brouillon « Que faut-il compléter ? » à sa place) ; la réponse le dit, sans numéro d'étape
     du lot fusionné. Un tour interrompu pendant qu'un brouillon attend y ajoute ses
-    changements, sous la question du brouillon ;
+    changements, sous la question du brouillon (remplacé le 08/12 : il n'y ajoute rien) ;
   - refus + autre demande dans le même message (M3, R4) : la garde `refused` (G2) est gardée
     pour tout refus et la réponse l'annonce une fois (« Rien d'autre n'est préparé après un
     refus : redites votre autre demande. »), même quand les faits remplacent le texte du
@@ -6893,6 +6894,13 @@ Revue de `eaef313`.
   historique SQLite). Avec `TEMPO_TEST_LIA_REPO`, tout le corpus de conversation passe aussi par
   la boucle de Lia sur le tour gardé appel par appel (mêmes attendus que `ProtocolTurn`) ; Lia
   est aussi vérifiée contre un vrai Tempo sur HTTP (tests de maison). Non déployée.
+- 08/12, incidents de Lia en production (0.16.0) : un tour interrompu ne laisse plus de
+  brouillon (décision de l'utilisateur, remplace la règle du 07/12 « un tour interrompu
+  pendant qu'un brouillon attend y ajoute ses changements ») ; `place_id` `""` retire le lieu
+  à la création comme à la modification, pour toutes les portées d'une série (il violait la
+  clé étrangère) ; consignes du lieu, de l'alternance, de la décision et de `delete_place`
+  (§4, §7). Tests : `test_turn_protocol.py`, `test_assistant.py` (interruptions). Un banc des
+  modèles Gemini sur ces cas guide le choix du modèle de Lia.
 
 ## 13. Décisions techniques conservées
 

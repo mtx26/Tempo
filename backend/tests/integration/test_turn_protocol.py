@@ -14,7 +14,14 @@ from sqlalchemy.orm import Session
 from tempo.application.conversation import LiveTurn, ProtocolTurn, TurnPort
 from tempo.application.requests import TurnState, end_turn, model_tools, start_turn, turn_call
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.db.models import ActivityRow, AuditEntry, PlanItemRow, ProposalRow, ScheduleVersion
+from tempo.db.models import (
+    ActivityRow,
+    AuditEntry,
+    PlanItemRow,
+    ProposalRow,
+    RecurrenceSeriesRow,
+    ScheduleVersion,
+)
 from tempo.planning.service import replan
 from tests.integration.test_assistant import (
     ScriptedModels,
@@ -281,3 +288,28 @@ def test_a_recurring_training_loses_its_place_with_any_scope(session: Session, s
     ).all()
     expected = ["club"] * 3 + [None] if scope == "occurrence" else [None] * 4
     assert sorted(places, key=str) == sorted(expected, key=str)
+    if scope != "occurrence":
+        templates = session.scalars(select(RecurrenceSeriesRow.template)).all()
+        piste = [t for t in templates if t.get("title") == "Piste"]
+        # following: the series ends before it, a new one carries the change
+        assert any(t.get("place_id") is None for t in piste)
+
+
+@pytest.mark.parametrize("rrule", [None, "FREQ=WEEKLY;COUNT=2"])
+def test_an_event_created_without_a_place(session: Session, rrule: str | None) -> None:
+    """place_id "" at creation means no place, as for update_event (review of 08/12)."""
+    seed(session)
+    event: dict[str, Any] = {
+        "kind": "training",
+        "title": "Gainage",
+        "duration_minutes": 30,
+        "place_id": "",
+        "scheduling": "fixed",
+        "start": "2026-12-09T18:00:00+01:00",
+    }
+    if rrule:
+        event["rrule"] = rrule
+    outcome = run_operation(context(session), "create_event", event)
+    assert outcome["ok"], outcome
+    places = session.scalars(select(ActivityRow.place_id).where(ActivityRow.title == "Gainage"))
+    assert set(places) == {None}

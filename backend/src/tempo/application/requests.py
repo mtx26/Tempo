@@ -543,15 +543,10 @@ def abort(turn: Turn, reason: str) -> Reply:
         and previous.status == "pending"
         and any(operation.get("rolled_back") for operation in turn.operations)
     ):
-        waiting = (
-            "à la demande en attente"
+        waiting, unchanged = (
+            ("à la demande en attente", "La demande en attente reste inchangée.")
             if previous.kind == CONVERSATION_DRAFT_KIND
-            else "à l'aperçu en attente"
-        )
-        unchanged = (
-            "La demande en attente reste inchangée."
-            if previous.kind == CONVERSATION_DRAFT_KIND
-            else "L'aperçu en attente reste inchangé."
+            else ("à l'aperçu en attente", "L'aperçu en attente reste inchangé.")
         )
         reply.text = (
             f"Votre nouvelle demande n'a pas pu être ajoutée {waiting} : "
@@ -812,8 +807,7 @@ def _suspend(
         "messages": [*(previous.details.get("messages", []) if previous else []), turn.message],
     }
     reply.draft_id = _save(turn, CONVERSATION_DRAFT_KIND, details, previous)
-    if reply.status != "interrupted":
-        reply.text = "Demande en attente. Aucune modification appliquée."
+    reply.text = "Demande en attente. Aucune modification appliquée."
     reply.text += f" {question} Pour abandonner la demande, dites-le simplement."
     return _close(turn, reply)
 

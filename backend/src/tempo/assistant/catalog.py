@@ -1194,8 +1194,9 @@ def _put(
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     _check_source(body)
-    if body.place_id:
-        body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
+    if body.place_id is not None:  # '' = no place, as for update_event
+        place = _place(ctx, body.place_id) if body.place_id else None
+        body = body.model_copy(update={"place_id": place})
     if body.title is None:
         if body.kind != "study":
             raise OpError("titre non précisé")
