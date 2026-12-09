@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import shutil
 import subprocess
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -34,6 +35,7 @@ from tempo.db.models import (
     ScheduleVersion,
 )
 from tempo.db.store import (
+    acknowledge_replan,
     active_version,
     get_setting,
     replan_request,
@@ -45,6 +47,7 @@ from tempo.planning import service
 from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
 from tempo.planning.planner import plan
 from tempo.planning.service import replan
+from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.worker import jobs
@@ -748,6 +751,119 @@ def test_phone_away_from_the_planned_origin_requests_a_replan(
     assert departure_job(sessions, FakeRouting(), now, TZ) == "at_risk"
     with sessions() as s:
         assert replan_request(s) is not None
+
+
+def test_reaching_another_known_place_replans_from_there(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Decision of 09/12: the phone reaching a known place other than the last one reached asks
+    for a new plan at once, the 10:00 class still 4 h away; the next journey leaves from that
+    place. The same place again asks nothing; an unknown spot neither."""
+    configure(sessions)
+    exact_class_times(sessions)
+    with sessions() as s:
+        s.add(PlaceRow(id="papa", name="Chez papa", latitude=50.70, longitude=4.40))
+        s.add(PlaceRow(id="campus_b2", name="Bâtiment 2", latitude=50.8510, longitude=4.3510))
+        s.commit()
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+
+    def check(hour: int, minute: int, latitude: float, longitude: float) -> uuid.UUID | None:
+        now = datetime(2026, 12, 7, hour, minute, tzinfo=TZ)
+        with sessions() as s:
+            s.merge(
+                PhonePositionRow(
+                    entity_id="device_tracker.phone",
+                    latitude=latitude,
+                    longitude=longitude,
+                    accuracy_m=15,
+                    observed_at=now - timedelta(minutes=1),
+                    received_at=now,
+                )
+            )
+            s.commit()
+        departure_job(sessions, FakeRouting(), now, TZ)
+        with sessions() as s:
+            return replan_request(s)
+
+    def outbound(hour: int, minute: int) -> dict[str, Any]:
+        """The first journey to the class, from a plan computed at that time."""
+        with sessions() as s:
+            request_replan(s, NOW)
+            s.commit()
+        replan_job(sessions, FakeRouting(), datetime(2026, 12, 7, hour, minute, tzinfo=TZ), TZ)
+        with sessions() as s:
+            return next(t for t in published_trips(s) if not t["returning"])
+
+    assert check(4, 0, 50.668, 4.612) is None  # at home, the first place seen
+    assert check(5, 0, 50.6, 4.5) is None  # on the way: no known place
+    assert check(6, 0, 50.7001, 4.4001) is not None  # at papa's
+    assert (outbound(6, 0)["origin"], outbound(6, 0)["destination"]) == ("papa", "campus")
+    assert check(7, 0, 50.7, 4.4) is None  # still there
+    # The buildings of a campus (within 300 m) count as one place.
+    with sessions() as s:
+        set_setting(s, "phone_place", {"id": "campus", "at": NOW.isoformat()})
+        s.commit()
+    assert check(7, 10, 50.851, 4.351) is None
+    with sessions() as s:
+        assert get_setting(s, "phone_place")["id"] == "campus"
+        set_setting(s, "phone_place", {"id": "papa", "at": NOW.isoformat()})
+        s.commit()
+    # The position grows old (no update while still): the user is still at papa's.
+    assert outbound(7, 30)["origin"] == "papa"
+    # Back home, then at papa's too late for the class: no journey leaving before now.
+    assert check(8, 0, 50.668, 4.612) is not None
+    assert check(9, 50, 50.7, 4.4) is not None
+    late = outbound(9, 50)
+    assert late["origin"] == "papa"
+    assert late.get("departure") is None or datetime.fromisoformat(late["departure"]) >= datetime(
+        2026, 12, 7, 9, 50, tzinfo=TZ
+    ), late
+
+
+def test_the_away_replan_waits_until_the_planner_uses_the_position(
+    sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prod, 09/12: a long journey enters the live check (its departure within 2 h) while its
+    class is still more than 2 h away, and the planner uses the phone position only from 2 h
+    before the class (``engine.first_origin``). A re-plan asked then keeps the planned origin;
+    the same status later must still ask once the planner can use the position, and only
+    once."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    late = DepartureAdvice(DepartureStatus.LATE, minutes_late=30)
+    monkeypatch.setattr(jobs, "check_departure", lambda *args, **kwargs: late)
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.5,
+                longitude=4.5,
+                accuracy_m=15,
+                observed_at=datetime(2026, 12, 7, 7, 50, tzinfo=TZ),
+                received_at=datetime(2026, 12, 7, 7, 50, tzinfo=TZ),
+            )
+        )
+        s.commit()
+
+    def check(hour: int, minute: int) -> uuid.UUID | None:
+        now = datetime(2026, 12, 7, hour, minute, tzinfo=TZ)
+        with sessions() as s:
+            s.execute(update(PhonePositionRow).values(observed_at=now - timedelta(minutes=1)))
+            s.commit()
+        assert departure_job(sessions, FakeRouting(), now, TZ) == "late"
+        with sessions() as s:
+            request = replan_request(s)
+            if request is not None:
+                acknowledge_replan(s, request)
+                s.commit()
+            return request
+
+    assert check(7, 58) is None  # the 10:00 class 2 h 02 away: the planner ignores the GPS
+    assert check(8, 0) is not None  # 2 h before: asked, the status unchanged
+    assert check(8, 2) is None  # once
 
 
 def test_departure_reminder_follows_the_plan_without_gps(

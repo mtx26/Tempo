@@ -474,6 +474,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
 
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)
+    since = last_change(now, stays, alternation)
+    reached = get_setting(session, "phone_place")
     compromised = {  # journeys found compromised in real time: their pairs routed directly
         (row.origin_id, row.destination_id, row.start_at.astimezone(tz).date())
         for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
@@ -498,13 +500,18 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             last_planned_place(
                 schedule_items(
                     session,
-                    last_change(now, stays, alternation),
+                    since,
                     now,
                     tz=tz,
                     as_of=now,
                 ),
                 now,
             )
+        ),
+        reached=(
+            directory.get(reached["id"])
+            if reached and utc(datetime.fromisoformat(reached["at"])) > utc(since)
+            else None
         ),
         position=position if assess_position(position, now) is PositionStatus.FRESH else None,
         trips=trip_conditions(session, tz),

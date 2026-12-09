@@ -928,7 +928,16 @@ flowchart TD
 partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - position réelle seulement si fraîche et précise (`assess_position`, aussi pour
   le champ `gps` de `get_location`, qui donne l'âge et la fiabilité sans les coordonnées), pour les trajets
-  immédiats ; elle ne modifie jamais la présence prévue ;
+  immédiats ; le worker enregistre le dernier lieu connu qu'elle atteint (le plus proche à
+  moins de 150 m, ou de sa précision si elle est plus large : `place_at` ; état `phone_place`)
+  et demande un recalcul dès qu'il change (décision de l'utilisateur du 09/12 ; le premier
+  lieu vu est seulement enregistré ; des lieux à moins de 300 m l'un de l'autre, comme les
+  bâtiments d'un campus, comptent pour un seul, `ACCESS_SNAP_RADIUS_M`). Tant qu'aucun changement de base déclaré ne le suit, ce
+  lieu est celui où l'utilisateur est maintenant, même quand la position vieillit : le premier
+  trajet du plan en part, au plus tôt maintenant, quelle que soit l'heure de l'engagement
+  (avant un lieu prévu en cours et le dernier arrêt prévu ; sauf changement de base avant
+  l'engagement ou lieu de départ propre à l'activité, `first_origin`) ; ailleurs, la position
+  ne modifie pas la présence prévue ;
 - présence prévue : une chaîne chronologique relie les engagements situés ; un lieu prévu
   qui commence entre deux engagements crée une étape avec une heure d'arrivée. Règle du retour
   (décision de l'utilisateur du 07/12, qui remplace la règle du 29/11 « entre deux journées, le
@@ -6923,6 +6932,14 @@ Revue de `eaef313`.
   l'intégration affiche le texte du backend seul ; `describe_legs` et le repli de
   l'intégration supprimés. Tests : `test_calendar_lines.py`, `test_access.py`,
   `homeassistant/tests/test_calendar.py`.
+- 09/12, incident en production (0.16.3) : un trajet long (2 h 25) entrait dans le contrôle de
+  départ alors que son cours était encore à plus de 2 h ; le recalcul demandé, la position
+  éloignée de l'origine prévue, gardait cette origine (le planificateur n'utilise la position
+  GPS qu'à 2 h du début, `first_origin`), puis le même statut n'en redemandait aucun. Le
+  contrôle ne demande ce recalcul qu'une fois la position utilisable par le planificateur
+  (`_uses_position`). Décision de l'utilisateur : atteindre un autre lieu connu recalcule le
+  plan depuis ce lieu, quelle que soit l'heure (§7, `place_at`, `_follow_phone_place`). Tests :
+  `test_worker.py` (deux cas).
 
 ## 13. Décisions techniques conservées
 

@@ -23,7 +23,7 @@ from enum import StrEnum
 from fractions import Fraction
 from zoneinfo import ZoneInfo
 
-from tempo.const import MAX_POSITION_ACCURACY_M, MAX_POSITION_AGE
+from tempo.const import ARRIVED_RADIUS_M, MAX_POSITION_ACCURACY_M, MAX_POSITION_AGE
 from tempo.timeutil import utc
 from tempo.transport.places import Coordinates, Place
 
@@ -261,6 +261,18 @@ def assess_position(position: PhonePosition | None, now: datetime) -> PositionSt
     if position.accuracy_m > MAX_POSITION_ACCURACY_M:
         return PositionStatus.INACCURATE
     return PositionStatus.FRESH
+
+
+def place_at(position: PhonePosition, places: Sequence[Place]) -> Place | None:
+    """The known place the phone is at: the nearest within ``ARRIVED_RADIUS_M`` (or the
+    position's accuracy when larger); None elsewhere."""
+    reach = max(ARRIVED_RADIUS_M, position.accuracy_m)
+    distance, place = min(
+        ((p.coordinates.distance_m(position.coordinates), p) for p in places),
+        key=lambda pair: pair[0],
+        default=(math.inf, None),
+    )
+    return place if distance <= reach else None
 
 
 class AmbiguousLocationError(Exception):

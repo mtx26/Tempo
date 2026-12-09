@@ -37,6 +37,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.const import (
+    ACCESS_SNAP_RADIUS_M,
     ARRIVED_RADIUS_M,
     CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
@@ -100,7 +101,13 @@ from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
 from tempo.transport.departure import DepartureStatus, check_departure
 from tempo.transport.itinerary import journey_payload, search
-from tempo.transport.location import LocatedEvent
+from tempo.transport.location import (
+    LocatedEvent,
+    PhonePosition,
+    PositionStatus,
+    assess_position,
+    place_at,
+)
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
@@ -663,6 +670,40 @@ def _coordinates(session: Session, place_id: str) -> Coordinates:
     return row.coordinates
 
 
+def _follow_phone_place(session: Session, position: PhonePosition | None, now: datetime) -> None:
+    """The plan is computed again as soon as the fresh phone position reaches a known place
+    away from the last one reached (decision of 09/12; the first one ever seen is only
+    recorded), whatever the time of the next commitment: the planner leaves from that place,
+    not before now (``PlanningInput.reached``). Places within ``ACCESS_SNAP_RADIUS_M`` of each
+    other, such as the buildings of a campus, count as one (decision of 09/12)."""
+    if position is None or assess_position(position, now) is not PositionStatus.FRESH:
+        return
+    directory = place_directory(session)
+    place = place_at(position, directory.places)
+    last = get_setting(session, "phone_place")
+    before = None if last is None else directory.get(last["id"])
+    if place is None or (
+        before is not None
+        and place.coordinates.distance_m(before.coordinates) <= ACCESS_SNAP_RADIUS_M
+    ):
+        return
+    set_setting(session, "phone_place", {"id": place.id, "at": now.isoformat()})
+    if last is not None:  # the first place seen is no change
+        request_replan(session, now)
+
+
+def _uses_position(check: dict[str, Any]) -> bool:
+    """Whether a re-plan at the time of this departure check leaves from the phone position:
+    the planner uses it from ``DEPARTURE_LOOKAHEAD`` before the commitment
+    (``engine.first_origin``), later than the check of a longer journey begins."""
+    return (
+        bool(check)
+        and datetime.fromisoformat(check["event_start"])
+        - datetime.fromisoformat(check["checked_at"])
+        <= DEPARTURE_LOOKAHEAD
+    )
+
+
 def departure_job(
     sessions: Sessions,
     routing: RoutingProvider,
@@ -670,12 +711,14 @@ def departure_job(
     tz: ZoneInfo,
 ) -> str | None:
     with sessions() as session:
+        position = phone_position(session)
+        _follow_phone_place(session, position, now)
+        session.commit()  # never holds ``replan_state`` during the routing below
         trip = _next_outbound(session, now)
         if trip is None:
             set_setting(session, "departure_check", None)
             session.commit()
             return None
-        position = phone_position(session)
         # The outbound block ends at the commitment start (the margin is inside the block).
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
@@ -709,8 +752,12 @@ def departure_job(
             and trip.origin != "gps"
             and position.coordinates.distance_m(_coordinates(session, trip.origin))
             > max(ARRIVED_RADIUS_M, position.accuracy_m)
-            and (previous.get("event_start"), previous.get("status"))
-            != (state["event_start"], state["status"])
+            and _uses_position(state)
+            and (
+                not _uses_position(previous)
+                or (previous["event_start"], previous["status"])
+                != (state["event_start"], state["status"])
+            )
             and replan_request(session) is None
         ):
             request_replan(session, now)

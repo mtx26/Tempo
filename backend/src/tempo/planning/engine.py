@@ -185,6 +185,9 @@ class PlanningInput:
     solver_seconds: float = WORKER_SOLVER_SECONDS
     initial_place: Place | None = None
     """Where the user is now (planned location, else the last planned stop)."""
+    reached: Place | None = None
+    """The known place the phone last reached, unless a declared change of base came after
+    (``worker.jobs._follow_phone_place``): the user is there now, before ``initial_place``."""
     position: PhonePosition | None = None
     """Fresh and accurate phone position: the origin of the next journey when away."""
     trips: TripConditions = field(default_factory=TripConditions)
@@ -768,14 +771,15 @@ def first_origin(
     data: PlanningInput, first: datetime, base: Place | None, departure: Place | None = None
 ) -> tuple[Place | None, datetime | None]:
     """Where the first outing of the plan leaves from, its first event starting at ``first``
-    and the declared base being ``base``: where the user is now (planned location, else the
-    last planned stop; its own ``departure`` place instead when it has one) unless the base
-    changes before, or the phone position when it is fresh, away from there and the departure
-    close; with the earliest departure (now for the position)."""
+    and the declared base being ``base``: where the user is now (the known place the phone
+    reached, else the planned location, else the last planned stop; its own ``departure``
+    place instead when it has one) unless the base changes before, or the phone position when
+    it is fresh, away from there and the departure close; with the earliest departure (now
+    for the position and the place reached: the user is there now)."""
     now = utc(data.now)
     if utc(first) <= now or _changed(data, now, first):
         return departure or base, None
-    base = departure or data.initial_place or base
+    base = departure or data.reached or data.initial_place or base
     if (
         data.position is not None
         and utc(first) - now <= DEPARTURE_LOOKAHEAD
@@ -786,7 +790,8 @@ def first_origin(
         )
     ):
         return Place("gps", "Position actuelle", data.position.coordinates), now
-    return base, None
+    reached = departure is None and base is not None and base == data.reached
+    return base, now if reached else None
 
 
 type _Parts = list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock | None]]]
