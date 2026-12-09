@@ -1605,7 +1605,9 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
   flexibles, au plus un par jour (`solver._add_training_days`, vérifié par `validate_plan`).
   Deux entraînements le même jour ne viennent que d'une décision de l'utilisateur (les deux
   fixés ou verrouillés). Sans autre jour possible, l'entraînement flexible n'est pas placé
-  (signalé). Une compétition n'est pas un entraînement ;
+  (signalé). Une compétition n'est pas un entraînement. Les séances d'une même activité
+  découpée peuvent tomber le même jour : c'est un seul entraînement (réponse de l'utilisateur
+  du 09/12) ;
 - éléments verrouillés et en cours gardés tels quels ;
 - l'ordre (`{after}`) : une séance jamais avant la fin de chacune des séances placées des
   activités qu'elle suit, en paires explicites (une séance absente ne rompt pas l'ordre des
