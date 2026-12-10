@@ -35,8 +35,15 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api import TempoError
-from .const import CONF_NOTIFY_SERVICE, CONF_PROPOSAL_PAGE, LOGGER
-from .coordinator import TempoConfigEntry, TempoCoordinator
+from .const import (
+    CONF_NOTIFY_SERVICE,
+    CONF_PROPOSAL_PAGE,
+    LOCATION_REQUEST_BEFORE,
+    LOCATION_REQUEST_INTERVAL,
+    LOGGER,
+)
+from .coordinator import TempoConfigEntry, TempoCoordinator, TempoData
+from .sensor import departure_time
 
 PROPOSAL_HINT = "Répondez à Tempo, par exemple « accepte la proposition » ou « refuse »."
 CLAUDE_HINT = (
@@ -66,6 +73,7 @@ class TempoNotificationBridge:
         self._surfaced: dict[str, bool] = {}
         self._in_flight: set[str] = set()
         self._notified_proposals: set[str] = set()
+        self._location_requested = datetime.min.replace(tzinfo=dt_util.UTC)
         self._live: dict[str, str] = {}
         """Live notifications on the phone (phone tag) and the start that ends them (ISO)."""
         self._store: Store[dict[str, str]] = Store(hass, 1, f"tempo.live.{entry.entry_id}")
@@ -101,6 +109,7 @@ class TempoNotificationBridge:
         for notification in data.notifications:
             self._surface_notification(notification)
         self._end_started_trips()
+        self._request_location(data)
         for proposal in data.proposals:
             if proposal.get("status", "pending") == "pending":
                 self._notify_proposal(proposal)
@@ -114,7 +123,11 @@ class TempoNotificationBridge:
         tag = f"tempo_{notification['tag']}"
         data: dict[str, Any] = {"tag": phone_tag(tag)}
         due = notification.get("due_at")
-        if str(notification["tag"]).startswith(TRIP_PREFIX) and due:
+        if notification.get("kind") == "departure_end":  # on board the last ride: ended
+            persistent_notification.async_dismiss(self._hass, tag)
+            self._surfaced.setdefault(notification_id, False)
+            title, message, due = "", "clear_notification", None
+        elif str(notification["tag"]).startswith(TRIP_PREFIX) and due:
             data |= {"live_update": True, "notification_icon": "mdi:bus-clock"}
         else:
             due = None
@@ -147,11 +160,38 @@ class TempoNotificationBridge:
                 if due is not None:
                     self._live[data["tag"]] = due
                     await self._store.async_save(self._live)
+                elif self._live.pop(data["tag"], None) is not None:
+                    await self._store.async_save(self._live)
             await self._coordinator.client.ack_notification(notification_id)
         except (HomeAssistantError, TempoError) as err:
             LOGGER.warning("Tempo notification delivery will be retried (%s)", type(err).__name__)
         finally:
             self._in_flight.discard(tag)
+
+    @callback
+    def _request_location(self, data: TempoData) -> None:
+        """During a trip, from ``LOCATION_REQUEST_BEFORE`` its departure, ask the phone for its
+        position every ``LOCATION_REQUEST_INTERVAL`` (the iPhone sends it rarely by itself):
+        the departure check sees a missed ride, or the user on board (user's request of
+        10/12)."""
+        service, now = self.notify_service, dt_util.utcnow()
+        departure = departure_time(data)
+        if (
+            service is None
+            or not (data.summary or {}).get("departure_check")
+            or departure is None
+            or now < departure - LOCATION_REQUEST_BEFORE
+            or now - self._location_requested < LOCATION_REQUEST_INTERVAL
+        ):
+            return
+        self._location_requested = now
+        self._hass.async_create_task(self._async_request_location(service), eager_start=True)
+
+    async def _async_request_location(self, service: str) -> None:
+        try:
+            await self._async_call_notify(service, "", "request_location_update", {})
+        except HomeAssistantError as err:
+            LOGGER.warning("Tempo location request failed (%s)", type(err).__name__)
 
     @callback
     def _end_started_trips(self) -> None:

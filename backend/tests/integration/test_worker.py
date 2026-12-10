@@ -958,6 +958,96 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
     assert alerts == {"60": False, "15": False, "at_risk": False, "late": True}
 
 
+class TwoRides(FakeRouting):
+    """The bus from home to a change stop half-way, then the tram to the campus, with the
+    stops each ride serves."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        home, change, campus = (
+            Coordinates(50.668, 4.612),
+            Coordinates(50.76, 4.48),
+            Coordinates(50.85, 4.35),
+        )
+        page = super().plan(request)
+
+        def split(journey: Journey) -> Journey:
+            (leg,) = journey.legs
+            middle = leg.start + (leg.end - leg.start) / 2
+            bus = replace(
+                leg,
+                end=middle,
+                scheduled_end=middle,
+                stops=((home, leg.start), (change, middle)),
+            )
+            tram = replace(
+                leg,
+                mode="TRAM",
+                start=middle,
+                scheduled_start=middle,
+                stops=((change, middle), (campus, leg.end)),
+            )
+            return replace(journey, legs=(bus, tram), transfers=1)
+
+        return PlanPage(tuple(split(j) for j in page.journeys))
+
+
+def test_on_board_follows_the_ride_and_ends_the_live_notification(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's request of 10/12: the phone near the line of a ride while it runs is on board;
+    no departure check then. Before a change the notification tells the next ride; on the last
+    ride it ends (``departure_end``), and so does the check of the trip. Near the first stop,
+    the check goes on."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+
+    def at(minute: int, lat: float, lon: float) -> tuple[str | None, list[tuple[str, str]]]:
+        now = datetime(2026, 12, 7, 9, minute, tzinfo=TZ)
+        with sessions() as s:
+            s.merge(
+                PhonePositionRow(
+                    entity_id="device_tracker.phone",
+                    latitude=lat,
+                    longitude=lon,
+                    accuracy_m=15,
+                    observed_at=now,
+                    received_at=now,
+                )
+            )
+            s.commit()
+        status = departure_job(sessions, routing, now, TZ)
+        with sessions() as s:
+            open_ = [
+                (n.kind, n.message)
+                for n in s.scalars(select(NotificationRow))
+                if n.dedupe_key.startswith("departure:") and n.resolved_at is None
+            ]
+        return status, open_
+
+    # The bus 09:20 -> 09:35, then the tram 09:35 -> 09:50 (FakeRouting: 30 min).
+    status, _ = at(20, 50.668, 4.612)  # at the first stop: not on board
+    assert status != "on_board"
+    status, _ = at(21, 50.6662, 4.6145)  # ~250 m from the first stop: may still wait there
+    assert status != "on_board"
+    status, shown = at(27, 50.714, 4.546)  # half-way along the bus line
+    assert status == "on_board"
+    assert shown == [("departure", "Dans le Bus · puis Tram de 9h35")]
+    with sessions() as s:
+        assert get_setting(s, "departure_check")["status"] == "on_board"
+    status, shown = at(42, 50.805, 4.415)  # on the tram, the last ride
+    assert status == "on_board"
+    assert shown == [("departure_end", "Dans le Tram")]
+    # Off the last ride (the walk to the class): the trip is over, nothing more is said.
+    status, shown = at(51, 50.851, 4.351)
+    assert status == "on_board"
+    assert shown == [("departure_end", "Dans le Tram")]
+    with sessions() as s:
+        assert get_setting(s, "departure_check") is None
+
+
 def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
     sessions: sessionmaker[Session],
 ) -> None:

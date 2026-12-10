@@ -2037,6 +2037,21 @@ flowchart TD
   `list_notifications`) ; l'étiquette envoyée au téléphone ne garde que lettres, chiffres, `-`
   et `_` (64 au plus, `phone_tag`). Les notifications en direct à clore sont enregistrées par
   Home Assistant (`Store`) : closes aussi après un redémarrage.
+- Dans le transport (demande du 10/12) : une position fraîche du téléphone est à bord d'un
+  véhicule du trajet quand, à l'heure où elle a été prise, elle est à moins de
+  `ON_BOARD_RADIUS_M` (ou de sa précision si elle est plus grande) de la ligne entre les arrêts
+  où ce véhicule passait alors (heures de passage de MOTIS, temps réel compris, un arrêt de plus
+  de chaque côté ; `Leg.stops`) et à plus de cette distance de son premier arrêt (encore à
+  l'arrêt, l'utilisateur attend peut-être). À bord : pas de contrôle de départ (état
+  `on_board`). Avant une correspondance, la notification dit le véhicule suivant (« Dans le Bus
+  E110 · puis Tram 4 de 7h40 ») ; dans le dernier véhicule, la notification en direct est
+  close (`departure_end`) et le contrôle du trajet s'arrête (`_ended` : rien sur la marche
+  jusqu'à l'engagement). Ailleurs (bus raté, encore près de l'arrêt), le contrôle de départ
+  continue et donne le prochain véhicule. Les arrêts servent au seul worker : ni
+  `/v1/schedule`, ni le résumé, ni `search_journey` ne les montrent. Tant qu'un contrôle de
+  départ existe, à partir de 30 min avant le départ, Home Assistant demande la position au
+  téléphone toutes les 2 min (`request_location_update`, commande hors du quota de
+  notifications de l'application compagnon) : l'iPhone ne l'envoie pas souvent de lui-même.
 - Un point « correspondance impossible » vers le prochain engagement atteint par un trajet
   (celui que le contrôle de départ suit), à moins de `DEPARTURE_LOOKAHEAD`, n'est pas notifié
   (demande du 10/12) : le contrôle donne le prochain véhicule qui y mène. Plus tôt, ou vers un
@@ -6998,6 +7013,16 @@ Revue de `eaef313`.
   notification, renvoyée à son nouvel horaire ; plus de notification « Séance manquée » ; la
   notification en direct est close même après un redémarrage de Home Assistant. Test sur
   l'iPhone par une automatisation temporaire (retirée), rendu non confirmé à la publication.
+- 10/12, demande de l'utilisateur (0.16.7) : savoir s'il est dans le bus. La position du
+  téléphone comparée à la ligne des arrêts du trajet à l'heure où le véhicule roule (D15) : à
+  bord, plus d'alerte ; dans le dernier véhicule, la notification en direct se ferme ; sinon le
+  contrôle de départ donne le prochain véhicule. Position demandée au téléphone toutes les
+  2 min autour du départ. Limites : la ligne droite entre deux arrêts approche le tracé réel
+  (300 m de marge) ; à bord, un retard qui fait manquer la correspondance n'est pas signalé ;
+  les trajets enregistrés avant la 0.16.7 n'ont pas les arrêts (le suivi commence avec les
+  trajets suivants). Tests : `test_worker.py`
+  (`test_on_board_follows_the_ride_and_ends_the_live_notification`), `test_departure.py`,
+  `test_motis.py`, `homeassistant/tests/test_notify_bridge.py`.
 
 ## 13. Décisions techniques conservées
 

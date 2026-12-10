@@ -310,3 +310,86 @@ async def test_a_live_notification_still_ends_after_a_restart(
     ]
     assert ends == ["tempo_departure_a"]
     assert hass_storage[f"tempo.live.{entry.entry_id}"]["data"] == {"tempo_departure_b": coming}
+
+
+def _with_phone(entry: MockConfigEntry) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=entry.domain,
+        unique_id=entry.unique_id,
+        data=dict(entry.data),
+        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+    )
+
+
+async def test_on_board_the_last_ride_ends_the_live_notification(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Request of 10/12: on board the last ride of a trip (``departure_end``), its live
+    notification ends on the phone and in Home Assistant."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = _with_phone(mock_config_entry)
+    end = {
+        "id": "end-1",
+        "kind": "departure_end",
+        "title": "Analyse à 10h00",
+        "message": "Dans le Tram",
+        "created_at": "2026-11-23T09:40:00+01:00",
+        "due_at": (dt_util.utcnow() + timedelta(minutes=20)).isoformat(),
+        "tag": "departure:activity-1",
+    }
+    mock_backend(aioclient_mock, summary=_no_check(), notifications=[end], proposals=[])
+    await setup_entry(hass, entry)
+    sent = [c.data for c in notify_calls]
+    assert sent == [
+        {
+            "title": "",
+            "message": "clear_notification",
+            "data": {"tag": "tempo_departure_activity-1"},
+        }
+    ]
+    assert not persistent_notification._async_get_or_create_notifications(hass)
+    acks = calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
+    assert [a[2] for a in acks] == [{"id": "end-1"}]
+
+
+def _no_check() -> dict[str, Any]:
+    summary = deepcopy(SUMMARY)
+    summary["departure_check"] = None
+    return summary
+
+
+async def test_the_phone_position_is_asked_for_around_a_departure(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Request of 10/12: from 30 min before a checked departure, the phone is asked for its
+    position every 2 min (the iPhone sends it rarely by itself); not earlier, nor without a
+    departure check."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+
+    def asked() -> int:
+        return sum(c.data["message"] == "request_location_update" for c in notify_calls)
+
+    summary = deepcopy(SUMMARY)
+    summary["departure_check"]["leave_at"] = (dt_util.utcnow() + timedelta(minutes=40)).isoformat()
+    mock_backend(aioclient_mock, summary=summary, notifications=[])
+    await setup_entry(hass, _with_phone(mock_config_entry))
+    assert asked() == 0  # 40 min before the departure
+    freezer.tick(timedelta(minutes=11))
+    await poll(hass)
+    assert asked() == 1
+    freezer.tick(timedelta(minutes=1))
+    await poll(hass)
+    assert asked() == 1  # at most every 2 min
+    freezer.tick(timedelta(minutes=1))
+    await poll(hass)
+    assert asked() == 2
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, summary=_no_check(), notifications=[])
+    freezer.tick(timedelta(minutes=5))
+    await poll(hass)
+    assert asked() == 2  # no departure check: no request

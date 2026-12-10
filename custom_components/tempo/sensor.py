@@ -70,7 +70,8 @@ def _next_event_attrs(data: TempoData) -> dict[str, Any]:
     }
 
 
-def _departure_value(data: TempoData) -> datetime | None:
+def departure_time(data: TempoData) -> datetime | None:
+    """The next departure: the live advice, else the planned one."""
     check = _departure_check(data)
     if check and (leave_at := parse_dt(check.get("leave_at"))):
         return leave_at
@@ -226,7 +227,7 @@ SENSORS: tuple[TempoSensorEntityDescription, ...] = (
         key="next_departure",
         translation_key="next_departure",
         device_class=SensorDeviceClass.TIMESTAMP,
-        value_fn=_departure_value,
+        value_fn=departure_time,
         attrs_fn=_departure_attrs,
     ),
     TempoSensorEntityDescription(

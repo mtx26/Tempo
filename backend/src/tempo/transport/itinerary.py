@@ -654,6 +654,7 @@ def leg_payload(leg: Leg, *, operator_key: str) -> dict[str, Any]:
         "departure_time_status": time_status(leg.departure_time_reason),
         "arrival_time_status": time_status(leg.arrival_time_reason),
         "skipped_stops": list(leg.skipped_stops),
+        "stops": [[stop.lat, stop.lon, at.isoformat()] for stop, at in leg.stops],
     }
 
 
@@ -731,6 +732,7 @@ STATIC_LEG = frozenset(
         "arrival_track",
         "departure_time_reason",
         "arrival_time_reason",
+        "stops",
     }
 )
 """Passenger fields a stored leg keeps (with its intermediate stops). The others are either
@@ -769,6 +771,10 @@ def journey_from_payload(raw: dict[str, Any]) -> Journey:
             destination_stop_id=leg["destination_stop_id"],
             headsign=leg["headsign"],
             intermediate_stops=tuple(leg["intermediate_stops"]),
+            stops=tuple(
+                (Coordinates(lat, lon), datetime.fromisoformat(at))
+                for lat, lon, at in leg.get("stops") or ()
+            ),
         )
         for leg in raw["legs"]
     )

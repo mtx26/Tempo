@@ -111,6 +111,7 @@
           "impossible": "Impossible",
           "unknown_position": "Unknown position",
           "unknown_routing": "Unknown routing",
+          "on_board": "On board",
           "none": "None"
         }
       },

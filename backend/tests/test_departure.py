@@ -248,6 +248,20 @@ def test_distance() -> None:
     assert brussels.distance_m(brussels) == 0
 
 
+def test_distance_to_path() -> None:
+    """Distance to the line between stops: its nearest segment, else its nearest stop."""
+    a, b = Coordinates(50.0, 4.0), Coordinates(50.0, 4.1)  # ~7.2 km east-west
+    north = Coordinates(50.001, 4.05)  # ~111 m north of the middle of the segment
+    assert 105 < north.distance_to_path_m([a, b]) < 117
+    assert (
+        abs(
+            Coordinates(50.0, 4.2).distance_to_path_m([a, b]) - b.distance_m(Coordinates(50.0, 4.2))
+        )
+        < 50
+    )
+    assert a.distance_to_path_m([a]) == 0
+
+
 def test_the_trip_conditions_apply_to_the_advice() -> None:
     """« Jamais l'IC » (strict) removes the latest train: the earlier one, line 4, is advised;
     when nothing is left, the check says so (never a journey the user refused)."""

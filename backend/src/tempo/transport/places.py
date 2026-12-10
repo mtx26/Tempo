@@ -5,8 +5,10 @@ Resolution is deliberately exact (case- and whitespace-insensitive): an unknown 
 several rooms (``"A.1, A.2"``) names a place when every room does, the same one.
 """
 
+import itertools
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 EARTH_RADIUS_M = 6_371_008.8
@@ -31,6 +33,26 @@ class Coordinates:
         d_lat, d_lon = lat2 - lat1, math.radians(other.lon - self.lon)
         h = math.sin(d_lat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(d_lon / 2) ** 2
         return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(h))
+
+    def distance_to_path_m(self, path: Sequence["Coordinates"]) -> float:
+        """Distance in metres to the polyline ``path`` (its segments, projected flat around
+        this point: exact enough over the few kilometres between two stops)."""
+        scale = math.cos(math.radians(self.lat))
+
+        def flat(c: "Coordinates") -> tuple[float, float]:
+            return (
+                math.radians(c.lon - self.lon) * scale * EARTH_RADIUS_M,
+                math.radians(c.lat - self.lat) * EARTH_RADIUS_M,
+            )
+
+        points = [flat(c) for c in path]
+        best = min((math.hypot(*p) for p in points), default=math.inf)
+        for (ax, ay), (bx, by) in itertools.pairwise(points):
+            dx, dy = bx - ax, by - ay
+            length = dx * dx + dy * dy
+            t = 0.0 if length == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / length))
+            best = min(best, math.hypot(ax + t * dx, ay + t * dy))
+        return best
 
 
 @dataclass(frozen=True, slots=True)

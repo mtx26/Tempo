@@ -51,6 +51,7 @@ from tempo.const import (
     NEAR_TERM_CHANGE,
     NIGHTLY_REPLAN,
     NOTIFICATION_RETENTION,
+    ON_BOARD_RADIUS_M,
     PROPOSAL_RETENTION,
     REMINDER_GRACE,
     REPLAN_RETRY_AFTER,
@@ -723,6 +724,18 @@ def departure_job(
             set_setting(session, "departure_check", None)
             session.commit()
             return None
+        movable = _movable(session, trip)
+        # One trip per commitment, whatever the end of its block (class tolerance, re-plans):
+        # an activity the planner may move keeps its trip when it is moved (10/12).
+        identity = trip.event_start.astimezone(tz).isoformat() if movable is None else movable
+        if _ended(session, identity, trip.event_start):
+            set_setting(session, "departure_check", None)
+            session.commit()
+            return DepartureStatus.ON_BOARD.value
+        if (ride := _on_board(trip.legs, position, now)) is not None:
+            _follow_ride(session, trip, ride, identity, now, tz)
+            session.commit()
+            return DepartureStatus.ON_BOARD.value
         # The outbound block ends at the commitment start (the margin is inside the block).
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
@@ -739,16 +752,7 @@ def departure_job(
                 trip.origin, trip.destination.id, trip.serves
             ),
         )
-        state = {
-            "status": advice.status.value,
-            "leave_at": None if advice.leave_at is None else advice.leave_at.isoformat(),
-            "minutes_late": advice.minutes_late,
-            "reason": advice.reason,
-            "warnings": advice.warnings,
-            "checked_at": now.isoformat(),
-            "event_title": trip.title,
-            "event_start": trip.event_start.isoformat(),
-        }
+        state = _check_state(trip, now, advice)
         previous = get_setting(session, "departure_check") or {}
         if (
             advice.status in REPLAN_STATUSES
@@ -784,7 +788,6 @@ def departure_job(
         )
         # The planner moves a flexible session the user cannot reach in time: no alert, the
         # reminder of its new time follows (user's decision of 10/12).
-        movable = _movable(session, trip)
         if alert.status in ALERT_STATUSES and not (
             movable is not None and alert.status in REPLAN_STATUSES
         ):
@@ -799,12 +802,85 @@ def departure_job(
             reminder = None
         if reminder:
             raised.append(reminder)
-        # One trip per commitment, whatever the end of its block (class tolerance, re-plans):
-        # an activity the planner may move keeps its trip when it is moved (10/12).
-        identity = trip.event_start.astimezone(tz).isoformat() if movable is None else movable
         notify_trip(session, identity, raised, now, trip.event_start)
         session.commit()
         return advice.status.value
+
+
+def _on_board(
+    legs: list[dict[str, Any]], position: PhonePosition | None, now: datetime
+) -> int | None:
+    """The ride of the trip (index in ``legs``) the phone is on (user's request of 10/12): a
+    fresh position near where its vehicle was when it was taken, within ``ON_BOARD_RADIUS_M``
+    (or the position's accuracy when larger) of the line between the stops it was running
+    between (one more on each side: delays, the time of a stop is the minute), and away from
+    its first stop (still there, the user may be waiting: the check goes on)."""
+    if position is None or assess_position(position, now) is not PositionStatus.FRESH:
+        return None
+    here, seen = position.coordinates, utc(position.observed_at)
+    radius = max(ON_BOARD_RADIUS_M, position.accuracy_m)
+    for index, leg in enumerate(legs):
+        stops = [
+            (Coordinates(lat, lon), utc(datetime.fromisoformat(at)))
+            for lat, lon, at in leg.get("stops") or ()
+        ]
+        if len(stops) < 2 or not stops[0][1] <= seen <= stops[-1][1]:
+            continue
+        reached = max(i for i, (_, at) in enumerate(stops) if at <= seen)
+        near = [stop for stop, _ in stops[max(reached - 1, 0) : reached + 3]]
+        if here.distance_to_path_m(near) <= radius and here.distance_m(stops[0][0]) > radius:
+            return index
+    return None
+
+
+def _ended(session: Session, identity: str, due_at: datetime) -> bool:
+    """Whether the user was seen on board the last ride of this trip (``_follow_ride``): its
+    check is over, nothing more is said about it (the walk to the commitment included)."""
+    return (
+        session.scalar(
+            select(NotificationRow.id).where(
+                NotificationRow.dedupe_key == f"departure:{identity}:on_board",
+                NotificationRow.due_at == due_at,
+            )
+        )
+        is not None
+    )
+
+
+def _check_state(trip: _Trip, now: datetime, advice: DepartureAdvice) -> dict[str, Any]:
+    """The state of the departure check (``departure_check``) Home Assistant shows."""
+    return {
+        "status": advice.status.value,
+        "leave_at": None if advice.leave_at is None else advice.leave_at.isoformat(),
+        "minutes_late": advice.minutes_late,
+        "reason": advice.reason,
+        "warnings": advice.warnings,
+        "checked_at": now.isoformat(),
+        "event_title": trip.title,
+        "event_start": trip.event_start.isoformat(),
+    }
+
+
+def _follow_ride(
+    session: Session, trip: _Trip, ride: int, identity: str, now: datetime, tz: ZoneInfo
+) -> None:
+    """On board: no departure check. On the last ride of the trip, its live notification ends
+    (``departure_end``) and so does the check (``_ended``); before a change, it tells the next
+    ride."""
+    leg = trip.legs[ride]
+    after = next((x for x in trip.legs[ride + 1 :] if x["mode"] not in STREET_MODES), None)
+    set_setting(
+        session,
+        "departure_check",
+        _check_state(trip, now, DepartureAdvice(DepartureStatus.ON_BOARD)),
+    )
+    if after is None:
+        raised = [("departure_end", _commitment(trip, tz), f"Dans le {ride_name(leg)}", "on_board")]
+    else:
+        then = f"{ride_name(after)} de {_hm(datetime.fromisoformat(after['start']), tz)}"
+        message = f"Dans le {ride_name(leg)} · puis {then}"
+        raised = [("departure", _commitment(trip, tz), message, f"on_board_{ride}")]
+    notify_trip(session, identity, raised, now, trip.event_start)
 
 
 REMINDER_STATUSES = frozenset(

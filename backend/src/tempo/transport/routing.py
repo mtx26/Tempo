@@ -96,6 +96,9 @@ class Leg:
     destination_stop_id: str | None = None
     headsign: str | None = None
     intermediate_stops: tuple[str, ...] = ()
+    stops: tuple[tuple[Coordinates, datetime], ...] = ()
+    """Where and when the ride stops, in order (its first and last stop included): the line it
+    follows and where the vehicle is at a given time."""
 
     def __post_init__(self) -> None:
         start, end = utc(self.start, "leg start"), utc(self.end, "leg end")

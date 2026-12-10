@@ -231,7 +231,11 @@ def schedule_items(
             else utc(as_of or datetime.now(UTC)) - utc(datetime.fromisoformat(information))
         )
         expired = age is None or not timedelta(0) <= age <= TRIP_UPDATE_MAX_AGE
-        legs = current.get("legs", [])
+        # The stops of a ride (``Leg.stops``) are for the worker's on-board check alone.
+        legs = [
+            {key: value for key, value in leg.items() if key != "stops"}
+            for leg in current.get("legs", [])
+        ]
         realtime_snapshot = any(leg.get("realtime_reported", leg.get("realtime")) for leg in legs)
         stale_snapshot = expired and realtime_snapshot
         if realtime_snapshot:

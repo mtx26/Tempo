@@ -3288,8 +3288,11 @@ class JourneyIn(Strict):
 
 
 def _journey_out(journey: Journey) -> dict[str, Any]:
+    payload = journey_payload(journey, operator_key="operator", planning_snapshot=False)
+    for leg in payload["legs"]:  # for the worker's on-board check alone
+        del leg["stops"]
     return {
-        **journey_payload(journey, operator_key="operator", planning_snapshot=False),
+        **payload,
         "duration_minutes": int(journey.duration.total_seconds() // 60),
         "transfers": journey.transfers,
         "realtime": False,

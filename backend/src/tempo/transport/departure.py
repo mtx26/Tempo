@@ -47,6 +47,8 @@ class DepartureStatus(StrEnum):
     IMPOSSIBLE = "impossible"
     UNKNOWN_POSITION = "unknown_position"
     UNKNOWN_ROUTING = "unknown_routing"
+    ON_BOARD = "on_board"
+    """Set by the worker, never by ``check_departure``: the phone follows a ride of the trip."""
 
 
 _POSITION_WORDS = {

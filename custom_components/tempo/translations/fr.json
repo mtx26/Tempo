@@ -111,6 +111,7 @@
           "impossible": "Impossible",
           "unknown_position": "Position inconnue",
           "unknown_routing": "Itinéraire inconnu",
+          "on_board": "Dans le transport",
           "none": "Aucun"
         }
       },

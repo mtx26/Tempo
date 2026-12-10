@@ -165,6 +165,10 @@ ARRIVED_RADIUS_M = 150.0
 """A trusted position this close to the destination: already there, no trip needed."""
 ACCESS_SNAP_RADIUS_M = 300.0
 """A position this close to a place uses the place's transport access point."""
+ON_BOARD_RADIUS_M = 300.0
+"""A trusted position this close to the line between the stops of a ride, while the vehicle
+runs it and away from its first stop: the user is on board (user's request of 10/12; roads
+stray from the straight line between two stops)."""
 DEPARTURE_LOOKAHEAD = timedelta(hours=2)
 """The next departure is checked live, and the phone position used, this long before it."""
 LEAVE_NOW_WINDOW = timedelta(minutes=5)

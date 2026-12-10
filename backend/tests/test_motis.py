@@ -279,6 +279,9 @@ def test_recorded_real_response_parses_into_consistent_journeys() -> None:
     assert "STIB" in agencies
     stib_legs = [leg for j in journeys for leg in j.legs if leg.agency == "STIB"]
     assert all(not leg.realtime for leg in stib_legs)  # STIB publishes no realtime feed
+    # A ride keeps the coordinates of the stops it serves, a walk none (on-board check).
+    for leg in (leg for j in journeys for leg in j.legs):
+        assert (len(leg.stops) >= 2) is leg.is_transit
 
 
 def test_server_error_message_is_kept_as_the_cause() -> None:

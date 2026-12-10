@@ -23,6 +23,7 @@ import httpx2
 from tempo.timeutil import utc
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import (
+    STREET_MODES,
     Journey,
     Leg,
     PlanPage,
@@ -141,6 +142,15 @@ def _leg(raw: dict[str, Any]) -> Leg:
         intermediate_stops=tuple(
             stop["name"] for stop in raw.get("intermediateStops") or () if stop.get("name")
         ),
+        stops=tuple(
+            (Coordinates(float(stop["lat"]), float(stop["lon"])), _time(at))
+            for stop in (origin, *(raw.get("intermediateStops") or ()), destination)
+            if "lat" in stop
+            and "lon" in stop
+            and (at := stop.get("departure") or stop.get("arrival"))
+        )
+        if raw["mode"] not in STREET_MODES
+        else (),
     )
 
 

@@ -46,6 +46,11 @@ SCHEDULE_FUTURE: Final = timedelta(days=14)
 # Position push throttling.
 LOCATION_MIN_INTERVAL: Final = timedelta(seconds=60)
 LOCATION_MIN_DISTANCE_M: Final = 100.0
+LOCATION_REQUEST_INTERVAL: Final = timedelta(minutes=2)
+"""During a trip, the phone is asked for its position this often (``request_location_update``:
+the iPhone sends it rarely by itself), the departure check's own pace."""
+LOCATION_REQUEST_BEFORE: Final = timedelta(minutes=30)
+"""... from this long before the departure (user's request of 10/12)."""
 
 DEPARTURE_STATUSES: Final = [
     "on_time",
@@ -56,6 +61,7 @@ DEPARTURE_STATUSES: Final = [
     "impossible",
     "unknown_position",
     "unknown_routing",
+    "on_board",
     "none",
 ]
 PLAN_STATUSES: Final = [
