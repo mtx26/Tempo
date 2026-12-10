@@ -590,10 +590,21 @@ def _publish_issues(
             key,
             due_at=outcome.question_due.get(question),
         )
+    # The next commitment reached by a journey: the departure check follows that one.
+    followed = min(
+        (
+            utc(b.event_start)
+            for b in outcome.travel
+            if not b.returning and b.event_start is not None and utc(b.end) > utc(now)
+        ),
+        default=None,
+    )
     for issue in outcome.issues:
         if (
             issue.code == "impossible_connection"
             and issue.at is not None
+            and followed is not None
+            and utc(issue.at) <= followed
             and utc(issue.at) - utc(now) <= DEPARTURE_LOOKAHEAD
         ):
             continue  # the departure check tells the next ride that gets there (10/12)
@@ -609,10 +620,11 @@ def _publish_issues(
 
 def mark_missed_blocks(session: Session, now: datetime) -> int:
     """Past sessions of open work (``const.WORK_CATEGORIES``) never reported done become
-    ``missed`` and are notified once; their work is planned again. Cancelled sessions and
-    sessions of closed activities are never reported as missed."""
-    rows = session.execute(
-        select(PlanItemRow, ActivityRow.title)
+    ``missed``; their work is planned again, without a notification (user's request of 10/12:
+    the reminder of the new session says it). Cancelled sessions and sessions of closed
+    activities are never reported as missed."""
+    rows = session.scalars(
+        select(PlanItemRow)
         .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
         .where(
             PlanItemRow.kind == "session",
@@ -622,17 +634,8 @@ def mark_missed_blocks(session: Session, now: datetime) -> int:
             ActivityRow.status == "active",
         )
     ).all()
-    for row, title in rows:
+    for row in rows:
         row.state = "missed"
-        notify(
-            session,
-            "missed_block",
-            "Séance manquée",
-            f"La séance « {title} » du {row.start_at.isoformat(timespec='minutes')} n'a pas été "
-            "marquée comme faite : son temps est replanifié. Marquez-la comme faite si vous "
-            "l'avez réalisée.",
-            f"missed:{row.id}",
-        )
     return len(rows)
 
 

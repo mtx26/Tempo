@@ -216,7 +216,8 @@ def test_past_undone_blocks_are_missed_notified_and_replanned(session: Session) 
     session.refresh(blocks[0])
     assert blocks[0].state == "missed"
     assert second.summary["missed_blocks"] >= 1
-    assert any(n.kind == "missed_block" for n in session.scalars(select(NotificationRow)))
+    # Not notified (10/12): the reminder of the new session says it.
+    assert not any(n.kind == "missed_block" for n in session.scalars(select(NotificationRow)))
     fresh = study_rows(session, second)
     assert task.duration_minutes is not None
     remaining = task.duration_minutes - logged(session, [task.id]).get(task.id, 0)
@@ -235,7 +236,7 @@ def test_superseded_versions_never_produce_false_missed_sessions(session: Sessio
     past_in_active = sum(1 for b in blocks if b.end_at <= later)
     assert fourth.summary["missed_blocks"] == past_in_active == 1
     notes = [n for n in session.scalars(select(NotificationRow)) if n.kind == "missed_block"]
-    assert len(notes) == 1
+    assert notes == []
 
 
 def test_session_under_way_is_kept_as_is(session: Session) -> None:

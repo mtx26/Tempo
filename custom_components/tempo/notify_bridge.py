@@ -15,7 +15,9 @@ proposal, or changing anything, is done by talking to the Tempo assistant.
 Departure alerts and reminders are ordinary backend notifications (one source, deduplicated
 there): the bridge never builds its own. On the phone, those of a trip are one live
 notification (``live_update``: a Live Activity on iOS, a Live Update on Android), updated in
-place by each new one and ended once the commitment has started (user's request of 10/12).
+place by each new one and ended once the commitment has started (user's request of 10/12);
+the live notifications still to end are saved (``Store``), so a restart of Home Assistant
+still ends them.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from urllib.parse import urlencode
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api import TempoError
@@ -63,8 +66,9 @@ class TempoNotificationBridge:
         self._surfaced: dict[str, bool] = {}
         self._in_flight: set[str] = set()
         self._notified_proposals: set[str] = set()
-        self._live: dict[str, datetime] = {}
-        """Live notifications on the phone (phone tag) and the start that ends them."""
+        self._live: dict[str, str] = {}
+        """Live notifications on the phone (phone tag) and the start that ends them (ISO)."""
+        self._store: Store[dict[str, str]] = Store(hass, 1, f"tempo.live.{entry.entry_id}")
         self._unsubs: list[Callable[[], None]] = []
 
     @property
@@ -73,9 +77,9 @@ class TempoNotificationBridge:
         value = self._entry.options.get(CONF_NOTIFY_SERVICE)
         return value if isinstance(value, str) and value.startswith("notify.") else None
 
-    @callback
-    def async_start(self) -> None:
-        """Listen to coordinator updates; process current data."""
+    async def async_start(self) -> None:
+        """Load the live notifications to end, listen to coordinator updates, process."""
+        self._live = await self._store.async_load() or {}
         self._unsubs.append(self._coordinator.async_add_listener(self._async_process))
         self._async_process()
 
@@ -141,7 +145,8 @@ class TempoNotificationBridge:
                 await self._async_call_notify(service, title, message, data)
                 self._surfaced[notification_id] = True
                 if due is not None:
-                    self._live[data["tag"]] = datetime.fromisoformat(due)
+                    self._live[data["tag"]] = due
+                    await self._store.async_save(self._live)
             await self._coordinator.client.ack_notification(notification_id)
         except (HomeAssistantError, TempoError) as err:
             LOGGER.warning("Tempo notification delivery will be retried (%s)", type(err).__name__)
@@ -155,7 +160,7 @@ class TempoNotificationBridge:
             return
         now = dt_util.utcnow()
         for tag, start in list(self._live.items()):
-            if start <= now and tag not in self._in_flight:
+            if datetime.fromisoformat(start) <= now and tag not in self._in_flight:
                 self._in_flight.add(tag)
                 self._hass.async_create_task(self._async_end(service, tag), eager_start=True)
 
@@ -163,6 +168,7 @@ class TempoNotificationBridge:
         try:
             await self._async_call_notify(service, "", "clear_notification", {"tag": tag})
             self._live.pop(tag, None)
+            await self._store.async_save(self._live)
         except HomeAssistantError as err:
             LOGGER.warning("Tempo live notification end will be retried (%s)", type(err).__name__)
         finally:

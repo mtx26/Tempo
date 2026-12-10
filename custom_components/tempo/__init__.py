@@ -98,7 +98,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> boo
 
     bridge = TempoNotificationBridge(hass, entry, coordinator)
     entry.runtime_data.bridge = bridge
-    bridge.async_start()
+    await bridge.async_start()
     entry.async_on_unload(bridge.async_stop)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

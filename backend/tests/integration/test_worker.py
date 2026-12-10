@@ -51,8 +51,9 @@ from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
+from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
-from tempo.transport.travel import Issue
+from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
 from tests.integration.conftest import class_rows, one_class, reset, residences, study_task
@@ -517,8 +518,7 @@ def test_a_session_missed_during_an_outage_is_counted_by_the_next_plan(
     with sessions() as s:
         row = s.get(PlanItemRow, past_id)
         assert row is not None and row.state == "missed"
-        notes = [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
-        assert len(notes) == 1
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
         version = active_version(s)
         assert version is not None and version.summary["missed_blocks"] == 1
 
@@ -961,22 +961,33 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
 def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
     sessions: sessionmaker[Session],
 ) -> None:
-    """Request of 10/12: within ``DEPARTURE_LOOKAHEAD`` of its deadline, the departure check
-    tells the next ride that gets there; the plan's « correspondance impossible » is not
-    notified on top of it (any longer: it is, as before)."""
+    """Request of 10/12: the plan's « correspondance impossible » to the next commitment, the
+    one the departure check follows, is not notified within ``DEPARTURE_LOOKAHEAD`` (the check
+    tells the next ride that gets there); one to a later commitment (between two activities)
+    or further away still is."""
     configure(sessions)
-    soon, later = (
-        Issue("impossible_connection", subject, "Correspondance impossible", NOW + delay)
-        for subject, delay in (("soon", timedelta(hours=1)), ("later", timedelta(hours=3)))
+    home = Place("home", "Kot", Coordinates(50.668, 4.612))
+    campus = Place("campus", "Campus", Coordinates(50.85, 4.35))
+    first = NOW + timedelta(hours=1, minutes=10)
+    outbound = TravelBlock(
+        NOW + timedelta(minutes=30), first, home, campus, TravelStatus.IMPOSSIBLE, event_start=first
     )
-    outcome = PlanningOutcome(OutcomeStatus.NO_SOLUTION, None, issues=[soon, later])
+    issues = [
+        Issue("impossible_connection", subject, "Correspondance impossible", NOW + delay)
+        for subject, delay in (
+            ("soon", timedelta(hours=1)),
+            ("between", timedelta(hours=1, minutes=30)),
+            ("later", timedelta(hours=3)),
+        )
+    ]
+    outcome = PlanningOutcome(OutcomeStatus.NO_SOLUTION, None, travel=[outbound], issues=issues)
     with sessions.begin() as s:
         service._publish_issues(s, outcome, [], NOW)
     with sessions() as s:
-        keys = [n.dedupe_key for n in s.scalars(select(NotificationRow))]
-    assert [k for k in keys if k.startswith("issue:")] == [
-        f"issue:impossible_connection:{digest('later')}"
-    ]
+        keys = {n.dedupe_key for n in s.scalars(select(NotificationRow))}
+    assert {k for k in keys if k.startswith("issue:")} == {
+        f"issue:impossible_connection:{digest(subject)}" for subject in ("between", "later")
+    }
 
 
 def test_a_session_the_planner_may_move_has_no_lateness_alert(

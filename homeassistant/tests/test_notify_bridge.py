@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import timedelta
+from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
@@ -279,3 +280,33 @@ async def test_the_live_notification_of_a_trip_ends_once_it_has_started(
     await poll(hass)
     ends = [c.data for c in notify_calls if c.data["message"] == "clear_notification"]
     assert ends == [{"title": "", "message": "clear_notification", "data": {"tag": tag}}]
+
+
+async def test_a_live_notification_still_ends_after_a_restart(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """The live notifications to end are saved: after a restart of Home Assistant, the one of a
+    trip whose commitment has started is still ended on the phone."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+    )
+    started = (dt_util.utcnow() - timedelta(minutes=5)).isoformat()
+    coming = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+    hass_storage[f"tempo.live.{entry.entry_id}"] = {
+        "version": 1,
+        "data": {"tempo_departure_a": started, "tempo_departure_b": coming},
+    }
+    mock_backend(aioclient_mock, notifications=[])
+    await setup_entry(hass, entry)
+    ends = [
+        c.data["data"]["tag"] for c in notify_calls if c.data["message"] == "clear_notification"
+    ]
+    assert ends == ["tempo_departure_a"]
+    assert hass_storage[f"tempo.live.{entry.entry_id}"]["data"] == {"tempo_departure_b": coming}

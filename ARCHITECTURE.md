@@ -2019,7 +2019,10 @@ flowchart TD
   trajet (« S-INFO-103 à 8h15 ») ; le message dit quoi faire et quand (« Pars à 7h02 », « Pars
   maintenant », « Pars plus tôt, à 6h55 », « Pars à 7h02, ce sera juste », « Retard de 12 min :
   pars à 7h40 », « Aucun trajet trouvé à temps »), puis le premier véhicule du trajet et son
-  heure, et l'arrivée quand elle compte (« Pars à 7h02 · Bus E110 de 7h14 »).
+  heure, et l'arrivée quand elle compte (« Pars à 7h02 · Bus E110 de 7h14 »). En retard, le
+  trajet donné est le prochain qui y mène (arrivée au plus tôt, `check_departure`), le retard
+  compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et raisons
+  restent dans l'état du contrôle et la description du trajet, jamais dans la notification.
 - Activité que le planificateur peut déplacer (séance flexible non verrouillée : étude,
   entraînement, tâche ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
   « aucun trajet » ; le recalcul la déplace et le rappel de son nouvel horaire suit. Son trajet
@@ -2030,21 +2033,20 @@ flowchart TD
   notifications d'un trajet comme une seule notification en direct (`live_update` de
   l'application compagnon : Live Activity sur iOS 17.2+, Live Update sur Android ; Home
   Assistant 2026.7+), mise à jour sur place par chaque nouvelle et close
-  (`clear_notification`) une fois l'engagement commencé ; l'étiquette envoyée au téléphone ne
-  garde que lettres, chiffres, `-` et `_` (64 au plus, `phone_tag`). La liste des
-  notifications en direct est en mémoire (close au `due_at` servi par `list_notifications`) : après un redémarrage de Home Assistant, celle en
-  cours n'est plus close par Tempo (iOS la retire au bout de 8 h). En retard, le trajet donné est le prochain qui y
-  mène (arrivée au plus tôt, `check_departure`), le retard compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et
-  raisons restent dans l'état du contrôle et la description du trajet, jamais dans la
-  notification.
-- Un point « correspondance impossible » dont l'heure d'arrivée visée est à moins de
-  `DEPARTURE_LOOKAHEAD` n'est pas notifié (demande du 10/12) : le contrôle de départ suit ce
-  trajet et donne le prochain véhicule qui y mène ; plus tôt, il l'est comme avant.
+  (`clear_notification`) une fois l'engagement commencé (`due_at` servi par
+  `list_notifications`) ; l'étiquette envoyée au téléphone ne garde que lettres, chiffres, `-`
+  et `_` (64 au plus, `phone_tag`). Les notifications en direct à clore sont enregistrées par
+  Home Assistant (`Store`) : closes aussi après un redémarrage.
+- Un point « correspondance impossible » vers le prochain engagement atteint par un trajet
+  (celui que le contrôle de départ suit), à moins de `DEPARTURE_LOOKAHEAD`, n'est pas notifié
+  (demande du 10/12) : le contrôle donne le prochain véhicule qui y mène. Plus tôt, ou vers un
+  engagement suivant (entre deux activités), il l'est comme avant.
 - Notifications créées par une seule fonction backend, une par clé : un point qui revient
   garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
   Questions, points du plan, alertes de charge et échéances non tenues (une par activité) se
   ferment quand le calcul ne les pose plus (clé : identité du point, jamais son texte, §8) ;
-  une séance manquée est notifiée une fois (`missed:<séance>`).
+  une séance manquée n'est pas notifiée (demande du 10/12 : le rappel de la séance replanifiée
+  le dit).
   Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
   panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
@@ -6991,7 +6993,11 @@ Revue de `eaef313`.
   Activity), mise à jour sur place et close au début du cours. Tests : `test_departure.py`,
   `homeassistant/tests/test_notify_bridge.py`, `test_worker.py` (dont
   `test_an_imminent_impossible_connection_is_left_to_the_departure_check`),
-  `test_review_gaps.py`. Non vérifié sur le téléphone réel avant la mise en service.
+  `test_review_gaps.py`. Puis, décisions de l'utilisateur du même jour : une activité que le
+  planning peut déplacer (entraînement, étude) n'a plus d'alerte de retard et garde une seule
+  notification, renvoyée à son nouvel horaire ; plus de notification « Séance manquée » ; la
+  notification en direct est close même après un redémarrage de Home Assistant. Test sur
+  l'iPhone par une automatisation temporaire (retirée), rendu non confirmé à la publication.
 
 ## 13. Décisions techniques conservées
 
