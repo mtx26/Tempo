@@ -228,12 +228,12 @@ def test_the_reasons_are_told_in_french() -> None:
     )
     legs = journey_payload(late.journey, operator_key="agency")["legs"]
     assert _departure_alert(late, legs, course, ZoneInfo("Europe/Brussels")) == (
-        "Retard de 10 min : pars à 9h30",
-        "Train IC de 9h30, arrivée 10h10 · Cours à 10h00",
+        "Cours à 10h00",
+        "Retard de 10 min : pars à 9h30 · Train IC de 9h30, arrivée 10h10",
     )
     assert _departure_alert(told["aucun trajet"], [], course, ZoneInfo("Europe/Brussels")) == (
-        "Aucun trajet trouvé",
-        "Aucun trajet à temps · Cours à 10h00",
+        "Cours à 10h00",
+        "Aucun trajet trouvé à temps",
     )
 
 

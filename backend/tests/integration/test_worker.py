@@ -638,9 +638,9 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
         alerts = [
             n
             for n in s.scalars(select(NotificationRow))
-            if n.kind == "departure" and "ce sera juste" in n.title
+            if n.kind == "departure" and "ce sera juste" in n.message
         ]
-        assert len(alerts) == 1 and "Analyse à 10h00" in alerts[0].message
+        assert len(alerts) == 1 and alerts[0].title == "Analyse à 10h00"
     departure_job(sessions, FakeRouting(), now + timedelta(seconds=30), TZ)
     with sessions() as s:
         assert len([n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]) == 1
@@ -880,8 +880,9 @@ def test_departure_reminder_follows_the_plan_without_gps(
             n for n in s.scalars(select(NotificationRow)) if n.kind == "departure_reminder"
         ]
         assert len(reminders) == 1
-        assert reminders[0].title == "Pars à 9h20"
-        assert "Analyse à 10h00 (horaire prévu, sans suivi en direct)" in reminders[0].message
+        assert reminders[0].title == "Analyse à 10h00"
+        assert reminders[0].message.startswith("Pars à 9h20 · ")
+        assert reminders[0].message.endswith("(horaire prévu, sans suivi en direct)")
         # The only ways back are the evening returns from the classes (decision of 06/12).
         assert all(t["origin"] == "campus" for t in published_trips(s) if t["returning"])
 
@@ -910,7 +911,11 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
             for note in listed if delivered else ():
                 assert run_operation(ctx, "acknowledge_notification", {"id": note["id"]})["ok"]
             s.commit()
-        return [(n["title"], n["tag"]) for n in listed if n["kind"].startswith("departure")]
+        return [
+            (n["message"].split(" · ")[0], n["tag"])
+            for n in listed
+            if n["kind"].startswith("departure")
+        ]
 
     # No phone position: no alert of its own (10/12), the reminder of the planned departure
     # (09:20, 60 min threshold) alone.
@@ -1008,7 +1013,7 @@ def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
         assert replan_request(s) is None
         notes = list(s.scalars(select(NotificationRow)))
         (reminder,) = [n for n in notes if n.kind == "departure_reminder"]
-        assert reminder.title == "Pars à 9h20" and "horaire prévu" in reminder.message
+        assert reminder.message.startswith("Pars à 9h20") and "horaire prévu" in reminder.message
         # No alert of its own (10/12): the cause stays in the state Home Assistant shows.
         assert not [n for n in notes if n.kind == "departure"]
         assert "HTTP 429" in get_setting(s, "departure_check")["reason"]

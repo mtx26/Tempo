@@ -2015,11 +2015,19 @@ flowchart TD
   (« Aucun trajet trouvé », jamais le silence) ; sa raison reste dans l'état du contrôle
   (`departure_check.reason`, affiché par Home Assistant).
 - Texte des alertes et rappels de départ (demande de l'utilisateur du 10/12 : court, sans
-  jargon) : le titre dit quoi faire et quand (« Pars à 7h02 », « Pars maintenant », « Pars plus
-  tôt, à 6h55 », « Pars à 7h02, ce sera juste », « Retard de 12 min : pars à 7h40 », « Aucun
-  trajet trouvé ») ; le message donne le premier véhicule du trajet et son heure, l'arrivée
-  quand elle compte (juste ou en retard), puis l'engagement et son heure officielle de début
-  (« Bus E110 de 7h14 · S-INFO-103 à 8h15 »). En retard, le trajet donné est le prochain qui y
+  jargon) : le titre est l'engagement et son heure officielle de début, le même pour tout le
+  trajet (« S-INFO-103 à 8h15 ») ; le message dit quoi faire et quand (« Pars à 7h02 », « Pars
+  maintenant », « Pars plus tôt, à 6h55 », « Pars à 7h02, ce sera juste », « Retard de 12 min :
+  pars à 7h40 », « Aucun trajet trouvé à temps »), puis le premier véhicule du trajet et son
+  heure, et l'arrivée quand elle compte (« Pars à 7h02 · Bus E110 de 7h14 »).
+- Notification en direct (demande du 10/12) : sur le téléphone, Home Assistant envoie les
+  notifications d'un trajet comme une seule notification en direct (`live_update` de
+  l'application compagnon : Live Activity sur iOS 17.2+, Live Update sur Android ; Home
+  Assistant 2026.7+), mise à jour sur place par chaque nouvelle et close
+  (`clear_notification`) une fois l'engagement commencé ; l'étiquette envoyée au téléphone ne
+  garde que lettres, chiffres, `-` et `_` (64 au plus, `phone_tag`). La liste des
+  notifications en direct est en mémoire : après un redémarrage de Home Assistant, celle en
+  cours n'est plus close par Tempo (iOS la retire au bout de 8 h). En retard, le trajet donné est le prochain qui y
   mène (arrivée au plus tôt, `check_departure`), le retard compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et
   raisons restent dans l'état du contrôle et la description du trajet, jamais dans la
   notification.
@@ -6973,7 +6981,9 @@ Revue de `eaef313`.
   début officiel : la fin du bloc de trajet changeait avec la tolérance et les replanifications,
   d'où une nouvelle étiquette et un doublon) ; plus d'alerte propre à une position ou un routage
   inconnus (les rappels le disent) ; « correspondance impossible » à moins de 2 h laissée au
-  contrôle de départ. Tests : `test_departure.py`, `test_worker.py` (dont
+  contrôle de départ ; sur le téléphone, une notification en direct par trajet (Live
+  Activity), mise à jour sur place et close au début du cours. Tests : `test_departure.py`,
+  `homeassistant/tests/test_notify_bridge.py`, `test_worker.py` (dont
   `test_an_imminent_impossible_connection_is_left_to_the_departure_check`),
   `test_review_gaps.py`. Non vérifié sur le téléphone réel avant la mise en service.
 

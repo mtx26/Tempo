@@ -13,18 +13,23 @@ proposal, or changing anything, is done by talking to the Tempo assistant.
   request is answered, except for Claude's requests (decided with Claude).
 
 Departure alerts and reminders are ordinary backend notifications (one source, deduplicated
-there): the bridge never builds its own.
+there): the bridge never builds its own. On the phone, those of a trip are one live
+notification (``live_update``: a Live Activity on iOS, a Live Update on Android), updated in
+place by each new one and ended once the commitment has started (user's request of 10/12).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 
 from .api import TempoError
 from .const import CONF_NOTIFY_SERVICE, CONF_PROPOSAL_PAGE, LOGGER
@@ -34,6 +39,15 @@ PROPOSAL_HINT = "Répondez à Tempo, par exemple « accepte la proposition » ou
 CLAUDE_HINT = (
     "Demande préparée avec Claude : confirmez-la ou refusez-la dans votre conversation avec Claude."
 )
+
+
+TRIP_PREFIX = "departure:"
+"""Backend tag of the alerts and reminders of one trip: ``departure:<official start>``."""
+
+
+def phone_tag(tag: str) -> str:
+    """The tag as the companion app takes it: letters, digits, ``-`` and ``_``, at most 64."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", tag)[:64]
 
 
 class TempoNotificationBridge:
@@ -49,6 +63,8 @@ class TempoNotificationBridge:
         self._surfaced: dict[str, bool] = {}
         self._in_flight: set[str] = set()
         self._notified_proposals: set[str] = set()
+        self._live: dict[str, datetime] = {}
+        """Live notifications on the phone (phone tag) and the start that ends them."""
         self._unsubs: list[Callable[[], None]] = []
 
     @property
@@ -80,6 +96,7 @@ class TempoNotificationBridge:
         self._notified_proposals.intersection_update(pending)
         for notification in data.notifications:
             self._surface_notification(notification)
+        self._end_started_trips()
         for proposal in data.proposals:
             if proposal.get("status", "pending") == "pending":
                 self._notify_proposal(proposal)
@@ -91,6 +108,9 @@ class TempoNotificationBridge:
         title = str(notification.get("title") or "Tempo")
         message = str(notification.get("message") or "")
         tag = f"tempo_{notification['tag']}"
+        data: dict[str, Any] = {"tag": phone_tag(tag)}
+        if str(notification["tag"]).startswith(TRIP_PREFIX):
+            data |= {"live_update": True, "notification_icon": "mdi:bus-clock"}
         if notification_id not in self._surfaced:
             persistent_notification.async_create(
                 self._hass, message, title=title, notification_id=tag
@@ -99,20 +119,44 @@ class TempoNotificationBridge:
         if tag not in self._in_flight:
             self._in_flight.add(tag)
             self._hass.async_create_task(
-                self._async_deliver(notification_id, title, message, tag), eager_start=True
+                self._async_deliver(notification_id, title, message, tag, data),
+                eager_start=True,
             )
 
     async def _async_deliver(
-        self, notification_id: str, title: str, message: str, tag: str
+        self, notification_id: str, title: str, message: str, tag: str, data: dict[str, Any]
     ) -> None:
         try:
             service = self.notify_service
             if service is not None and not self._surfaced.get(notification_id):
-                await self._async_call_notify(service, title, message, {"tag": tag})
+                await self._async_call_notify(service, title, message, data)
                 self._surfaced[notification_id] = True
+                if data.get("live_update"):
+                    start = tag.removeprefix(f"tempo_{TRIP_PREFIX}")
+                    self._live[data["tag"]] = datetime.fromisoformat(start)
             await self._coordinator.client.ack_notification(notification_id)
         except (HomeAssistantError, TempoError) as err:
             LOGGER.warning("Tempo notification delivery will be retried (%s)", type(err).__name__)
+        finally:
+            self._in_flight.discard(tag)
+
+    @callback
+    def _end_started_trips(self) -> None:
+        """End the live notification of a trip once its commitment has started."""
+        if (service := self.notify_service) is None:
+            return
+        now = dt_util.utcnow()
+        for tag, start in list(self._live.items()):
+            if start <= now and tag not in self._in_flight:
+                self._in_flight.add(tag)
+                self._hass.async_create_task(self._async_end(service, tag), eager_start=True)
+
+    async def _async_end(self, service: str, tag: str) -> None:
+        try:
+            await self._async_call_notify(service, "", "clear_notification", {"tag": tag})
+            self._live.pop(tag, None)
+        except HomeAssistantError as err:
+            LOGGER.warning("Tempo live notification end will be retried (%s)", type(err).__name__)
         finally:
             self._in_flight.discard(tag)
 
@@ -153,7 +197,7 @@ class TempoNotificationBridge:
             self._in_flight.discard(tag)
 
     async def _async_call_notify(
-        self, service: str, title: str, message: str, data: dict[str, str]
+        self, service: str, title: str, message: str, data: dict[str, Any]
     ) -> None:
         domain, _, name = service.partition(".")
         await self._hass.services.async_call(

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import timedelta
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_mock_service,
@@ -93,8 +96,12 @@ async def test_a_trip_alert_replaces_the_previous_one(
     await poll(hass)
     assert [key for key in shown if key.startswith("tempo_departure")] == [tag]
     assert shown[tag]["title"] == "Départ à 09:10 pour Analyse"
-    pushed = [c.data["title"] for c in notify_calls if c.data["data"]["tag"] == tag]
+    # On the phone: one live notification, updated in place (tag limited to [A-Za-z0-9_-]).
+    live = {"tag": "tempo_departure_2026-11-23T10_00_00_01_00", "live_update": True}
+    trip_calls = [c for c in notify_calls if c.data["data"]["tag"] == live["tag"]]
+    pushed = [c.data["title"] for c in trip_calls]
     assert pushed == ["Partez plus tôt pour Analyse", "Départ à 09:10 pour Analyse"]
+    assert all(live.items() <= c.data["data"].items() for c in trip_calls)
     acks = calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
     assert [a[2] for a in acks] == [{"id": "reminder-2"}]
 
@@ -231,3 +238,42 @@ async def test_a_request_of_claude_is_confirmed_with_claude(
     (pushed,) = [c for c in notify_calls if "proposal" in c.data["data"].get("tag", "")]
     assert "Claude" in pushed.data["message"]
     assert "Répondez à Tempo" not in pushed.data["message"]
+
+
+async def test_the_live_notification_of_a_trip_ends_once_it_has_started(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Request of 10/12: the live notification of a trip is cleared on the phone once its
+    commitment has started, and only then."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+    )
+    start = dt_util.utcnow() + timedelta(minutes=30)
+    alert = {
+        "id": "alert-1",
+        "kind": "departure",
+        "title": "Analyse à 10h00",
+        "message": "Pars maintenant · Bus E110 de 9h40",
+        "created_at": "2026-11-23T08:30:00+01:00",
+        "tag": f"departure:{start.isoformat()}",
+    }
+    mock_backend(aioclient_mock, notifications=[alert])
+    await setup_entry(hass, entry)
+    (tag,) = {c.data["data"]["tag"] for c in notify_calls if c.data["data"].get("live_update")}
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, notifications=[])
+    await poll(hass)
+    trip = [c.data["message"] for c in notify_calls if c.data["data"]["tag"] == tag]
+    assert trip == ["Pars maintenant · Bus E110 de 9h40"]  # not ended before the start
+    freezer.move_to(start + timedelta(minutes=1))
+    await poll(hass)
+    await poll(hass)
+    ends = [c.data for c in notify_calls if c.data["message"] == "clear_notification"]
+    assert ends == [{"title": "", "message": "clear_notification", "data": {"tag": tag}}]

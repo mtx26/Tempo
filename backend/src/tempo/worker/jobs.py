@@ -830,42 +830,46 @@ def _reminder(
     reached = [m for m in thresholds if 0 <= left <= m]
     if not reached:
         return None
-    message = _trip_line(legs, None, trip, tz)
+    message = _trip_line(f"Pars à {_hm(leave_at, tz)}", legs, None, tz)
     if planned:
         message += " (horaire prévu, sans suivi en direct)"
-    return ("departure_reminder", f"Pars à {_hm(leave_at, tz)}", message, str(reached[0]))
+    return ("departure_reminder", _commitment(trip, tz), message, str(reached[0]))
 
 
 def _departure_alert(
     advice: DepartureAdvice, legs: list[dict[str, Any]], trip: _Trip, tz: ZoneInfo
 ) -> tuple[str, str]:
-    """Title and message of a departure alert, short (user's request of 10/12): what to do in
-    the title, the ride to take and the commitment in the message; the official start only
-    (the tolerance never changes the start shown). Late, the ride is the next one that gets
-    there (``check_departure``: the earliest arrival)."""
+    """Title and message of a departure alert, short (user's request of 10/12): the commitment
+    and its official start in the title (the same for every notification of the trip, the
+    fixed header of the phone's live notification), what to do and the ride to take in the
+    message. Late, the ride is the next one that gets there (``check_departure``: the earliest
+    arrival), the delay counted from the official start."""
     leave = "" if advice.leave_at is None else _hm(advice.leave_at, tz)
     arrival = None if advice.journey is None else advice.journey.arrival
     match advice.status:
         case DepartureStatus.LEAVE_NOW:
-            title, arrival = "Pars maintenant", None
+            action, arrival = "Pars maintenant", None
         case DepartureStatus.LEAVE_EARLIER:
-            title, arrival = f"Pars plus tôt, à {leave}", None
+            action, arrival = f"Pars plus tôt, à {leave}", None
         case DepartureStatus.AT_RISK:
-            title = f"Pars à {leave}, ce sera juste"
+            action = f"Pars à {leave}, ce sera juste"
         case DepartureStatus.LATE if arrival is not None:
-            # Counted from the official start shown, not from the end of the tolerance.
             late = -(-int((arrival - trip.event_start).total_seconds()) // 60)
-            title = f"Retard de {late} min : pars à {leave}"
+            action = f"Retard de {late} min : pars à {leave}"
         case _:  # IMPOSSIBLE (LATE always has a journey here: the trip ends after now)
-            return "Aucun trajet trouvé", "Aucun trajet à temps · " + _trip_line([], None, trip, tz)
-    return title, _trip_line(legs, arrival, trip, tz)
+            return _commitment(trip, tz), "Aucun trajet trouvé à temps"
+    return _commitment(trip, tz), _trip_line(action, legs, arrival, tz)
+
+
+def _commitment(trip: _Trip, tz: ZoneInfo) -> str:
+    return f"{trip.title} à {_hm(trip.event_start, tz)}"
 
 
 def _trip_line(
-    legs: list[dict[str, Any]], arrival: datetime | None, trip: _Trip, tz: ZoneInfo
+    action: str, legs: list[dict[str, Any]], arrival: datetime | None, tz: ZoneInfo
 ) -> str:
-    """« Bus E110 de 7h14, arrivée 8h05 · Analyse à 8h15 »: the first ride of the journey (on
-    foot when there is none), its arrival when it matters, then the commitment."""
+    """« Pars à 7h02 · Bus E110 de 7h14, arrivée 8h05 »: what to do, then the first ride of the
+    journey (on foot when there is none) and its arrival when it matters."""
     parts = []
     ride = next((leg for leg in legs if leg["mode"] not in STREET_MODES), None)
     if ride is not None:
@@ -874,9 +878,7 @@ def _trip_line(
         parts.append("À pied")
     if arrival is not None:
         parts.append(f"arrivée {_hm(arrival, tz)}")
-    head = ", ".join(parts)
-    commitment = f"{trip.title} à {_hm(trip.event_start, tz)}"
-    return f"{head} · {commitment}" if head else commitment
+    return " · ".join([action, ", ".join(parts)]) if parts else action
 
 
 def _hm(moment: datetime, tz: ZoneInfo) -> str:
