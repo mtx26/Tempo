@@ -35,6 +35,11 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
     return datetime(2026, 12, day, hour, minute, tzinfo=TZ)
 
 
+def later(day: int, hour: int) -> datetime:
+    """A time of December 2036: never past for the API, which checks against the real clock."""
+    return datetime(2036, 12, day, hour, tzinfo=TZ)
+
+
 @pytest.fixture
 def api(database_url: str, engine: Engine) -> Iterator[TestClient]:
     with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as client:
@@ -182,8 +187,8 @@ def test_activities(api: TestClient) -> None:
         notes="45 min EF",
         scheduling="flexible",
         duration_minutes=45,
-        window_start=at(7, 0).isoformat(),
-        window_end=at(9, 23).isoformat(),
+        window_start=later(7, 0).isoformat(),
+        window_end=later(9, 23).isoformat(),
     )["activity"]
     wished = {"days": [1], "start": "18:00", "end": "18:45"}
     done(api, "set_condition", wanted=True, activity_id=training["id"], ranges=[wished])

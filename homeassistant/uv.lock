@@ -2180,7 +2180,7 @@ wheels = [
 
 [[package]]
 name = "tempo-homeassistant"
-version = "0.16.4"
+version = "0.16.5"
 source = { virtual = "." }
 
 [package.dev-dependencies]

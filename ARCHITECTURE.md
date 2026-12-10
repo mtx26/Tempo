@@ -6943,15 +6943,16 @@ Revue de `eaef313`.
   (`_uses_position`). Décision de l'utilisateur : atteindre un autre lieu connu recalcule le
   plan depuis ce lieu, quelle que soit l'heure (§7, `place_at`, `_follow_phone_place`). Tests :
   `test_worker.py` (deux cas).
-- 10/12, demande de l'utilisateur (0.16.4) : le bus de 7h14 de Beaumont arrive à Mons Lycée
+- 10/12, demande de l'utilisateur (0.16.5) : le bus de 7h14 de Beaumont arrive à Mons Lycée
   (8h07, campus à 10 min à pied) avant la gare ; l'accès enregistré du campus (Gare de Mons,
   15 min) le faisait arriver à 8h32, au-delà de la tolérance du cours, d'où « Correspondance
   impossible ». Un accès enregistré est désormais un chemin parmi d'autres (§7, point d'accès) ;
   les profils des lieux avec accès sont reconstruits (`context_hash`). Coût : jusqu'à quatre
   recherches MOTIS par régime au lieu d'une. Tests : `test_access.py`, `test_itinerary.py`,
   `test_travel_profile.py`, `test_planner_characterization.py`, `test_residences.py`,
-  `test_travel_profiles.py`. Connu : `test_api_planning.py::test_activities` échoue aussi sur
-  `main` (date de l'événement passée), sans lien.
+  `test_travel_profiles.py`. `test_api_planning.py::test_activities` place son entraînement en
+  2036 (l'API compare à l'horloge réelle ; il échouait depuis le 10/12 et a bloqué la CI de
+  la 0.16.4, jamais publiée).
 
 ## 13. Décisions techniques conservées
 
