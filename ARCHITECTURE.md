@@ -7013,13 +7013,13 @@ Revue de `eaef313`.
   notification, renvoyée à son nouvel horaire ; plus de notification « Séance manquée » ; la
   notification en direct est close même après un redémarrage de Home Assistant. Test sur
   l'iPhone par une automatisation temporaire (retirée), rendu non confirmé à la publication.
-- 10/12, demande de l'utilisateur (0.16.7) : savoir s'il est dans le bus. La position du
+- 10/12, demande de l'utilisateur (0.17.0) : savoir s'il est dans le bus. La position du
   téléphone comparée à la ligne des arrêts du trajet à l'heure où le véhicule roule (D15) : à
   bord, plus d'alerte ; dans le dernier véhicule, la notification en direct se ferme ; sinon le
   contrôle de départ donne le prochain véhicule. Position demandée au téléphone toutes les
   2 min autour du départ. Limites : la ligne droite entre deux arrêts approche le tracé réel
   (300 m de marge) ; à bord, un retard qui fait manquer la correspondance n'est pas signalé ;
-  les trajets enregistrés avant la 0.16.7 n'ont pas les arrêts (le suivi commence avec les
+  les trajets enregistrés avant la 0.17.0 n'ont pas les arrêts (le suivi commence avec les
   trajets suivants). Tests : `test_worker.py`
   (`test_on_board_follows_the_ride_and_ends_the_live_notification`), `test_departure.py`,
   `test_motis.py`, `homeassistant/tests/test_notify_bridge.py`.
