@@ -191,7 +191,7 @@ STOP = Place("stop", "Arrêt", Coordinates(50.669, 4.613))
     ("access", "legs", "departure"),
     [
         (Access(HOME, STOP, timedelta(minutes=10), at(8, 0), at(9, 0)), ["ACCESS", "BUS"], "09:10"),
-        (Access(HOME, STOP, timedelta(minutes=10), at(9, 0), at(10, 0)), ["BUS"], "09:20"),
+        (Access(HOME, STOP, timedelta(minutes=10), at(9, 0), at(10, 0)), ["BUS"], "09:05"),
         (Access(HOME, STOP, timedelta(minutes=10)), ["ACCESS", "BUS"], "09:10"),
     ],
     ids=["temporary, in force", "temporary, another period", "permanent"],
@@ -200,8 +200,10 @@ def test_an_access_point_adds_its_leg_only_while_it_applies(
     access: Access, legs: list[str], departure: str
 ) -> None:
     """The stated duration is part of the door-to-door journey: the departure is earlier by
-    that much, and a temporary access applies at the actual departure only."""
-    outcome = plan(data(commitments=[lecture(8, 10, 12)]), AccessRouting(FakeRouting(), [access]))
+    that much, and a temporary access applies at the actual departure only. The bus from home
+    (45 min) is slower than through the stop (10 + 30 min), so the access way is taken."""
+    slow_from_home = FakeRouting({frozenset({HOME.id, CAMPUS.id}): 45})
+    outcome = plan(data(commitments=[lecture(8, 10, 12)]), AccessRouting(slow_from_home, [access]))
     check(outcome)
     (block,) = [
         b for b in outcome.travel if not b.anchor.startswith("home:")

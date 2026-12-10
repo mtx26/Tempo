@@ -1181,18 +1181,21 @@ Résidences multiples (générique, rien de personnel dans le code) :
   trajet se donne en conversation (`search_journey` : `access_place_id`, `access_minutes`,
   `access_side`) et n'est jamais enregistré ; il prime sur tout accès enregistré. Un seul adaptateur de routage
   (`transport/access.py`, `db.store.access_routing`) interroge MOTIS depuis/vers le point
-  d'accès et ajoute une étape `ACCESS` de durée fixe ; il sert à la planification, aux trajets
+  d'accès et ajoute une étape `ACCESS` de durée fixe. Un accès enregistré est **un chemin parmi
+  d'autres** (10/12) : le lieu lui-même est aussi cherché et le classement garde le meilleur
+  trajet (le bus qui s'arrête près du campus avant la gare) ; un accès donné pour un seul trajet
+  reste le seul chemin. L'adaptateur sert à la planification, aux trajets
   du jour, au contrôle de départ (GPS à moins de 300 m du lieu compris) et aux recherches.
   Si le point d'accès porte un identifiant d'arrêt MOTIS, le transport part de ses quais ou y
   arrive (`fromOffsets`/`toOffsets` de durée nulle), sans marche depuis sa position ni arrêt
   voisin. Sans identifiant, MOTIS part de ses coordonnées et compte la marche jusqu'au quai.
   La disponibilité s'évalue à l'heure de départ pour l'accès initial et à l'heure d'arrivée
   pour l'accès final. Seuls les régimes compatibles avec la fenêtre du trajet sont cherchés,
-  chacun par sa propre recherche (une ou deux requêtes). Une panne sur l'un d'eux rend tout le
+  chacun par sa propre recherche par chemin (par l'accès ou direct ; une ou deux requêtes chacune). Une panne sur l'un d'eux rend tout le
   trajet indisponible, sans meilleur trajet partiel. Le calcul du planning s'arrête alors et le
   plan publié reste (§8). La conversation répond `error`.
   Les durées d'accès réduisent le budget natif et décalent les bornes transmises à MOTIS.
-  Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel.
+  Si elles dépassent à elles seules la fenêtre du trajet, Tempo évite l'appel par l'accès.
 - **Résidences** : uniquement les lieux de base, tous à égalité ; plus de réglage
   `home_place_id` ni d'option HA « zone domicile ». Sans lieu de base, la planification demande
   où l'utilisateur habite. Le lieu de base du jour concerné sert de référence à la lumière du
@@ -1488,7 +1491,7 @@ production) :
   lieux utilisés ce jour-là, une seule recherche de toute la plage : tous les départs de la
   journée locale, arrivées jusqu'au trajet maximal après minuit, horaire théorique
   (`realtimeMode=OFF`). Elle passe par `itinerary.search` et `AccessRouting` : une requête
-  par régime d'accès, comme toute recherche. Les réponses sont gardées porte à porte (étapes
+  par régime d'accès et par chemin, comme toute recherche. Les réponses sont gardées porte à porte (étapes
   `ACCESS` comprises) avec `journey_payload(complete=True)`. Chaque étape garde mode, ligne,
   direction, opérateur, course et arrêts MOTIS, noms, heures, quais, origine des horaires et arrêts
   intermédiaires ; chaque trajet garde son nombre de correspondances et son identifiant d'itinéraire,
@@ -6940,6 +6943,15 @@ Revue de `eaef313`.
   (`_uses_position`). Décision de l'utilisateur : atteindre un autre lieu connu recalcule le
   plan depuis ce lieu, quelle que soit l'heure (§7, `place_at`, `_follow_phone_place`). Tests :
   `test_worker.py` (deux cas).
+- 10/12, demande de l'utilisateur (0.16.4) : le bus de 7h14 de Beaumont arrive à Mons Lycée
+  (8h07, campus à 10 min à pied) avant la gare ; l'accès enregistré du campus (Gare de Mons,
+  15 min) le faisait arriver à 8h32, au-delà de la tolérance du cours, d'où « Correspondance
+  impossible ». Un accès enregistré est désormais un chemin parmi d'autres (§7, point d'accès) ;
+  les profils des lieux avec accès sont reconstruits (`context_hash`). Coût : jusqu'à quatre
+  recherches MOTIS par régime au lieu d'une. Tests : `test_access.py`, `test_itinerary.py`,
+  `test_travel_profile.py`, `test_planner_characterization.py`, `test_residences.py`,
+  `test_travel_profiles.py`. Connu : `test_api_planning.py::test_activities` échoue aussi sur
+  `main` (date de l'événement passée), sans lien.
 
 ## 13. Décisions techniques conservées
 

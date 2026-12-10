@@ -246,7 +246,7 @@ def test_reading_applies_strict_and_soft_trip_conditions(
                 PlaceAccessRow(place_id="home", access_place_id="stop", access_minutes=10)
             ),
             using("home"),
-            1,
+            2,  # through the access point or not
             id="access point of a place",
         ),
         pytest.param(
@@ -260,7 +260,7 @@ def test_reading_applies_strict_and_soft_trip_conditions(
                 )
             ),
             {9: {p for p in EXPECTED[9] if "campus" in p}},
-            3,  # before, during and after the access at the campus: one search each
+            4,  # before, during (through the access point or not) and after the access
             id="temporary access on one date",
         ),
         pytest.param(

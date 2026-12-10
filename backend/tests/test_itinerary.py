@@ -476,15 +476,23 @@ def test_door_to_door_limit_counts_a_personal_access_even_if_the_provider_ignore
     """Access (12 min) + a 175 min bus exceeds a 3 h limit: rejected; without access it is kept."""
     long_trip = journey(at(9), 175)
 
-    class OneTrip:
-        def plan(self, request: PlanRequest) -> PlanPage:
-            return PlanPage((long_trip,))
-
     home = Place("home", "Maison", A)
     stop = Place("stop", "Arret", Coordinates(50.86, 4.36))
+
+    class OneTrip:
+        """The bus, from the stop only when ``remote`` (none near the house)."""
+
+        def __init__(self, remote: bool = False) -> None:
+            self.remote = remote
+
+        def plan(self, request: PlanRequest) -> PlanPage:
+            return PlanPage(() if self.remote and request.origin == A else (long_trip,))
+
     limit = timedelta(hours=3)
     query = TripQuery(A, B, depart_after=at(9))
-    with_access = AccessRouting(OneTrip(), [Access(home, stop, timedelta(minutes=12))], limit)
+    with_access = AccessRouting(
+        OneTrip(remote=True), [Access(home, stop, timedelta(minutes=12))], limit
+    )
     assert find_trips(with_access, query).best is None
     plain = find_trips(AccessRouting(OneTrip(), [], limit), query)
     assert plain.best is not None and plain.best.duration == timedelta(minutes=175)

@@ -490,8 +490,8 @@ def _ranking(query: TripQuery, rank: Callable[[Journey], Any] | None) -> Callabl
 def search(
     provider: Routing, query: TripQuery, *, rank: Callable[[Journey], Any] | None = None
 ) -> list[Answer]:
-    """What MOTIS answers, once per relevant access regime, keeping transport and planning
-    bounds distinct (``find_trips`` chooses among them)."""
+    """What MOTIS answers, once per relevant access regime and way (``_ways``), keeping
+    transport and planning bounds distinct (``find_trips`` chooses among them)."""
     if query.preference is not None:
         rank = _ranking(query, rank)  # Tempo ranks: the native first journeys are not enough.
     backward = query.arrive_before is not None and (
@@ -500,7 +500,7 @@ def search(
     if not isinstance(provider, AccessRouting):
         provider = AccessRouting(provider, [], MAX_JOURNEY)
     dep_min, dep_max, arr_min, arr_max = query.bounds(provider.max_journey)
-    answers = []
+    answers: list[Answer] = []
     for (out, d1, d2), (back, a1, a2) in product(
         provider.regimes(query.origin, dep_min, dep_max),
         provider.regimes(query.destination, arr_min, arr_max),
@@ -508,19 +508,27 @@ def search(
         if d1 >= a2 or a1 - d2 > provider.max_journey:
             continue
         both_at_same_place = out is not None and back is not None and out.place == back.place
-        answers.append(
+        ends = ((None, None),) if both_at_same_place else product(_ways(out), _ways(back))
+        answers.extend(
             _search(
                 provider.inner,
                 query,
                 (d1, d2, a1, a2),
                 backward=backward,
                 rank=rank,
-                start=None if both_at_same_place else out,
-                end=None if both_at_same_place else back,
+                start=start,
+                end=end,
                 max_travel=provider.max_journey,
             )
+            for start, end in ends
         )
     return answers
+
+
+def _ways(access: Access | None) -> tuple[Access | None, ...]:
+    """A saved access point is one way among others (10/12): the place itself is routed too, and
+    the ranking keeps the better journey. One stated for a single search is the only way."""
+    return (access,) if access is None or access.one_off else (access, None)
 
 
 def _choose(
@@ -530,8 +538,9 @@ def _choose(
     within: Bounds | None = None,
 ) -> TripResult:
     ordering = _ranking(query, rank)
-    # The access regimes partition the actual departure and arrival times, and one MOTIS
-    # answer is a Pareto set: no journey is found twice.
+    # The access regimes partition the actual departure and arrival times, one MOTIS answer is
+    # a Pareto set, and a way through an access point ends with its access leg: no journey is
+    # found twice.
     journeys = [j for answer in answers for j in answer.acceptable(query, ordering, within)]
     refused = next((a.refused for a in answers if a.refused), None)
     return TripResult(sorted(journeys, key=ordering), refused)

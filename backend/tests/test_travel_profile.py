@@ -178,14 +178,14 @@ def test_a_day_profile_chooses_what_a_direct_search_chooses(accesses: list[Acces
         assert profile.trips(query).journeys == direct.journeys, query
 
 
-def test_one_whole_window_request_per_access_regime() -> None:
+def test_one_whole_window_request_per_access_regime_and_way() -> None:
     network = Network()
     day_profile(AccessRouting(network, ACCESSES, LIMIT))
-    # departures from home always through its stop; arrivals at the campus: before, during and
-    # after its temporary access
-    assert len(network.calls) == 3
+    # departures from home through its stop or not; arrivals at the campus: before, during
+    # (through its stop or not) and after its temporary access
+    assert len(network.calls) == 2 * (1 + 2 + 1)
     assert all(r.first is None and not r.realtime and not r.arrive_by for r in network.calls)
-    assert {r.time for r in network.calls} == {at(0) + timedelta(minutes=10)}
+    assert {r.time for r in network.calls} == {at(0), at(0) + timedelta(minutes=10)}
 
 
 def test_the_latest_departure_follows_the_routing_order_with_preferences() -> None:
@@ -219,9 +219,16 @@ def test_a_direct_walk_is_placed_by_the_reading_query() -> None:
 
 def test_access_legs_are_part_of_the_stored_journeys() -> None:
     profile = day_profile(AccessRouting(Network(), ACCESSES, LIMIT))
-    best = latest(profile, at(12))
-    assert best is not None
-    assert best.legs[0].mode == best.legs[-1].mode == ACCESS_MODE  # temporary one at the campus
+    query = TripQuery(
+        HOME.coordinates,
+        CAMPUS.coordinates,
+        depart_after=at(12) - LIMIT,
+        arrive_before=at(12),
+        objective=Objective.LATEST_DEPARTURE,
+    )
+    assert any(  # the temporary one at the campus
+        j.legs[0].mode == j.legs[-1].mode == ACCESS_MODE for j in profile.trips(query).journeys
+    )
 
 
 def static_journey() -> Journey:

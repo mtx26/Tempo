@@ -1,6 +1,6 @@
 [project]
 name = "tempo-backend"
-version = "0.16.3"
+version = "0.16.4"
 description = "Tempo private planning backend (Home Assistant is the only UI)"
 license = "MIT"
 requires-python = ">=3.13,<3.14"

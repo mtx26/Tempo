@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tempo.const import ACCESS_SNAP_RADIUS_M
 from tempo.transport.access import ACCESS_MODE, Access, AccessRouting
 from tempo.transport.itinerary import (
     Objective,
@@ -42,14 +43,23 @@ def bus(start: datetime, minutes: int) -> Journey:
 
 
 class Recorder:
-    """Inner provider: records queries, answers one bus of ``minutes`` around the query time."""
+    """Inner provider: records queries, answers one bus of ``minutes`` around the query time.
+    No transport near ``remote`` (the house by default): a query from or to it is answered
+    with nothing, so only its access point reaches transport."""
 
-    def __init__(self, minutes: int = 60) -> None:
+    def __init__(self, minutes: int = 60, remote: tuple[Place, ...] = (HOUSE,)) -> None:
         self.minutes = minutes
+        self.remote = remote
         self.calls: list[PlanRequest] = []
 
     def plan(self, request: PlanRequest) -> PlanPage:
         self.calls.append(request)
+        if any(
+            place.coordinates.distance_m(point) <= ACCESS_SNAP_RADIUS_M
+            for place in self.remote
+            for point in (request.origin, request.destination)
+        ):
+            return PlanPage()
         duration = timedelta(minutes=self.minutes)
         if request.max_travel is not None and duration > request.max_travel:
             return PlanPage()
@@ -130,7 +140,7 @@ def test_access_point_with_a_stop_id_asks_transit_at_that_stop() -> None:
     (out,) = search(adapter, HOUSE.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
     (back,) = search(adapter, CAMPUS.coordinates, HOUSE.coordinates, NINE, arrive_by=True)
     search(adapter, OTHER.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
-    leaving, arriving, plain = inner.calls
+    leaving, _, arriving, _, plain = inner.calls  # each way through the stop, then directly
     assert (leaving.origin, leaving.origin_access, leaving.destination_access) == (
         station.coordinates,
         True,
@@ -149,7 +159,7 @@ def test_access_point_with_a_stop_id_asks_transit_at_that_stop() -> None:
 
 
 def test_same_place_at_both_ends_adds_no_access_legs() -> None:
-    inner = Recorder()
+    inner = Recorder(remote=())
     result = find_trips(
         routing(inner),
         TripQuery(HOUSE.coordinates, HOUSE.coordinates, depart_after=NINE),
@@ -164,7 +174,7 @@ def test_gps_next_to_the_place_uses_its_access_but_not_further_away() -> None:
     search(routing(inner), near, CAMPUS.coordinates, NINE, arrive_by=False)
     search(routing(inner), OTHER.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
     assert inner.calls[0].origin == STOP.coordinates
-    assert inner.calls[1].origin == OTHER.coordinates
+    assert inner.calls[-1].origin == OTHER.coordinates
 
 
 def test_places_without_access_are_routed_unchanged() -> None:
@@ -175,7 +185,7 @@ def test_places_without_access_are_routed_unchanged() -> None:
     assert inner.calls[0].time == NINE and len(journey.legs) == 1
 
 
-def test_access_longer_than_the_trip_window_needs_no_search() -> None:
+def test_access_longer_than_the_trip_window_needs_no_search_through_it() -> None:
     inner = Recorder()
     result = find_trips(
         routing(inner),
@@ -187,7 +197,7 @@ def test_access_longer_than_the_trip_window_needs_no_search() -> None:
         ),
     )
     assert result.best is None
-    assert not inner.calls
+    assert [c.origin for c in inner.calls] == [HOUSE.coordinates]  # the direct way only
 
 
 def test_unrealistic_journeys_are_rejected_and_motis_limit_is_used() -> None:
@@ -408,14 +418,19 @@ def test_temporary_access_applies_in_its_period_and_wins_over_the_default() -> N
     search(
         adapter, HOUSE.coordinates, CAMPUS.coordinates, NINE + timedelta(days=8), arrive_by=False
     )
-    assert inner.calls[0].origin == station.coordinates  # inside the period
-    assert inner.calls[1].origin == STOP.coordinates  # after it: the default again
+    # inside the period, then after it: the default again (each time the direct way as well)
+    assert [c.origin for c in inner.calls if c.origin_access] == [
+        station.coordinates,
+        STOP.coordinates,
+    ]
 
 
 def test_a_failed_request_is_an_outage_even_when_another_access_regime_answered() -> None:
     class SecondFails(Recorder):
+        """The search of the second regime (after the temporary access) fails."""
+
         def plan(self, request: PlanRequest) -> PlanPage:
-            if self.calls:
+            if request.time >= NINE + timedelta(minutes=15):
                 raise RoutingUnavailableError("down")
             return super().plan(request)
 
@@ -429,7 +444,8 @@ def test_a_failed_request_is_an_outage_even_when_another_access_regime_answered(
     )
     with pytest.raises(RoutingUnavailableError):
         find_trips(AccessRouting(inner, [temporary]), query)
-    assert len(inner.calls) == 1  # the first regime answered, the second failed
+    # the first regime answered (through the access point and directly), the second failed
+    assert [c.origin_access for c in inner.calls] == [True, False]
 
 
 def test_two_temporal_accesses_use_departure_and_arrival_separately() -> None:
@@ -441,7 +457,7 @@ def test_two_temporal_accesses_use_departure_and_arrival_separately() -> None:
         NINE + timedelta(hours=1),
         NINE + timedelta(hours=2),
     )
-    inner = Recorder(minutes=50)
+    inner = Recorder(minutes=50, remote=())
     adapter = AccessRouting(inner, [origin, destination])
     results = find_trips(
         adapter,
@@ -459,15 +475,30 @@ def test_two_temporal_accesses_use_departure_and_arrival_separately() -> None:
         and j.arrival == NINE + timedelta(minutes=72)
         for j in results.journeys
     )
+    # an access leg only where its access applies; the direct way is searched too
     assert all(
-        j.legs[0].mode == ACCESS_MODE
-        if origin.applies(j.departure)
-        else j.legs[0].mode != ACCESS_MODE
-        for j in results.journeys
+        origin.applies(j.departure) or j.legs[0].mode != ACCESS_MODE for j in results.journeys
     )
     assert all(
-        j.legs[-1].mode == ACCESS_MODE
-        if destination.applies(j.arrival)
-        else j.legs[-1].mode != ACCESS_MODE
-        for j in results.journeys
+        destination.applies(j.arrival) or j.legs[-1].mode != ACCESS_MODE for j in results.journeys
     )
+    assert any(ACCESS_MODE not in {leg.mode for leg in j.legs} for j in results.journeys)
+
+
+def test_a_saved_access_is_one_way_and_a_better_direct_journey_wins() -> None:
+    """10/12: the campus is reached from the station in 15 min, but the bus stops closer before
+    the station: the direct journey arrives earlier and is kept; the access way stays an
+    alternative. One access stated for a single search stays the only way."""
+    station = Place("station", "Gare", Coordinates(50.45, 3.94))
+    inner = Recorder(remote=())
+    adapter = AccessRouting(inner, [Access(CAMPUS, station, timedelta(minutes=15))])
+    journeys = search(adapter, OTHER.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
+    assert [r.destination for r in inner.calls] == [station.coordinates, CAMPUS.coordinates]
+    best, other = journeys
+    assert best.arrival == NINE + timedelta(minutes=60) and len(best.legs) == 1
+    assert other.legs[-1].mode == ACCESS_MODE and other.arrival == NINE + timedelta(minutes=75)
+    once = AccessRouting(
+        Recorder(remote=()), [Access(CAMPUS, station, timedelta(minutes=15), one_off=True)]
+    )
+    (only,) = search(once, OTHER.coordinates, CAMPUS.coordinates, NINE, arrive_by=False)
+    assert only.legs[-1].mode == ACCESS_MODE

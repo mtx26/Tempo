@@ -1,8 +1,10 @@
 """Transport access points and realistic journeys, around any routing provider (MOTIS).
 
-A place may be reached from public transport only through another place after a fixed,
-user-given duration ("from this house I am driven to that bus stop in 10 minutes"). The wrapper
-routes such journeys through MOTIS from/to the access point (from or to its platforms when it
+A place may be reached from public transport through another place after a fixed, user-given
+duration ("from this house I am driven to that bus stop in 10 minutes"). A saved access point is
+one way among others: the search also routes the place itself and keeps the better journey
+(``itinerary._ways``; 10/12: the bus stopping closer to the campus before the station). The wrapper
+routes the journeys through an access point with MOTIS from/to it (from or to its platforms when it
 has a MOTIS stop id, see ``PlanRequest.origin_access``) and adds one ``ACCESS`` leg of that
 exact duration, so every caller (planning, day journeys, departure checks, conversation
 searches) gets complete door-to-door journeys without knowing about access points. A query

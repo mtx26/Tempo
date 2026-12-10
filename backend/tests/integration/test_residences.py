@@ -442,7 +442,11 @@ def test_temporary_access_serves_planned_journeys_and_keeps_the_default(session:
         wrapped, TripQuery(home, campus, depart_after=NOW + timedelta(days=1, hours=2))
     )  # 08/12
     find_trips(wrapped, TripQuery(home, campus, depart_after=NOW + timedelta(days=3)))  # 10/12
-    assert routing.origins == [Coordinates(50.60, 4.55), Coordinates(50.66, 4.60)]
+    # through the access point in force (the direct way from home searched too)
+    assert [o for o in routing.origins if o != home] == [
+        Coordinates(50.60, 4.55),
+        Coordinates(50.66, 4.60),
+    ]
     assert (
         op(
             session,
@@ -501,6 +505,15 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
     assert questions[0].resolved_at is not None
 
 
+class NoBusAtHome(FakeRouting):
+    """No transport near home: only its access point reaches it."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        home = (50.668, 4.612)
+        ends = {(p.lat, p.lon) for p in (request.origin, request.destination)}
+        return PlanPage() if home in ends else super().plan(request)
+
+
 def test_planned_journey_from_a_place_with_access_starts_before_the_first_transport(
     session: Session,
 ) -> None:
@@ -513,7 +526,7 @@ def test_planned_journey_from_a_place_with_access_starts_before_the_first_transp
     seed(session)
     place(session, "stop_a", 50.66, 4.60)
     set_access(session, "home", access_place_id="stop_a", access_minutes=10)
-    replan(session, FakeRouting(), NOW, TZ, reason="access")
+    replan(session, NoBusAtHome(), NOW, TZ, reason="access")
     items = op(session, "get_schedule", {"start": "2026-12-07T00:00", "end": "2026-12-14T00:00"})
     trips = [
         i

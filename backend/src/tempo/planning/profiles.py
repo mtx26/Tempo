@@ -95,6 +95,7 @@ def context_hash(routing: AccessRouting, query: TripQuery) -> str:
                     access.point.name,
                     identity(access.point.coordinates),
                     access.duration.total_seconds(),
+                    "or direct",  # one way among others (``itinerary._ways``, 10/12)
                 ],
                 utc(lower).isoformat(),
                 utc(upper).isoformat(),
