@@ -44,11 +44,13 @@ from tempo.transport.routing import Journey
 class Issue:
     """A diagnostic of the plan: its kind (``code``), what it is about (``subject``, its
     identity: the same point keeps it from one plan to the next whatever its figures) and its
-    message (``text``)."""
+    message (``text``); ``at``: the time of the journey it is about (an arrival deadline, a return
+    departure), if any."""
 
     code: str
     subject: str
     text: str
+    at: datetime | None = None
 
 
 class TravelStatus(StrEnum):

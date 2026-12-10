@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import SESSION_SETTING, WORK_CATEGORIES
+from tempo.const import DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -591,6 +591,12 @@ def _publish_issues(
             due_at=outcome.question_due.get(question),
         )
     for issue in outcome.issues:
+        if (
+            issue.code == "impossible_connection"
+            and issue.at is not None
+            and utc(issue.at) - utc(now) <= DEPARTURE_LOOKAHEAD
+        ):
+            continue  # the departure check tells the next ride that gets there (10/12)
         key = f"issue:{issue.code}:{digest(issue.subject)}"
         raised.add(key)
         notify(session, "plan_issue", "Tempo : point à vérifier", issue.text, key)

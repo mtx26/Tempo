@@ -12,9 +12,9 @@ Rules (ARCHITECTURE.md "Departure re-check"):
   soft ones rank.
 - Target: arrive ``buffer`` before the event. If no journey keeps the buffer, the earliest arrival
   still before the event start ⇒ AT_RISK; arriving after the start ⇒ LATE (with minutes); no
-  journey at all ⇒ IMPOSSIBLE. Each status is reported, never hidden.
+  journey at all ⇒ IMPOSSIBLE. Each status is returned; the worker decides what it notifies.
 - Within ``ARRIVED_RADIUS_M`` of the event place ⇒ ALREADY_THERE (no trip needed).
-- ``reason`` is in the user's words (French): the worker sends it as is; a routing outage or
+- ``reason`` is in the user's words (French), kept in the check state; a routing outage or
   refusal gives the cause the routing client reports.
 """
 

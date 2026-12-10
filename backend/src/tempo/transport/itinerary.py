@@ -900,11 +900,16 @@ def _steps(legs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return steps
 
 
-def _ride(leg: dict[str, Any], tz: ZoneInfo) -> list[str]:
-    """A ride: its times, mode, line and direction, then from where to where (tracks)."""
+def ride_name(leg: dict[str, Any]) -> str:
+    """A ride as the passenger looks for it at the stop: its mode and line (« Bus E110 »)."""
     mode = str(leg["mode"])
     name = RIDE_NAMES.get(mode) or ("Train" if "RAIL" in mode else None)
-    what = " ".join(part for part in (name, leg.get("line")) if part) or mode
+    return " ".join(part for part in (name, leg.get("line")) if part) or mode
+
+
+def _ride(leg: dict[str, Any], tz: ZoneInfo) -> list[str]:
+    """A ride: its times, mode, line and direction, then from where to where (tracks)."""
+    what = ride_name(leg)
     if headsign := leg.get("headsign"):
         what += f" direction {headsign}"
     if leg.get("cancelled"):

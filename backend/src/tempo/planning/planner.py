@@ -446,7 +446,7 @@ class Tables:
         if strict and (found := relaxed()) is not None:
             names = [c.label for c in strict if c.missed(found, tz)]
             text += f" ; exclu par la condition de trajet stricte {', '.join(names)}"
-        return Issue(code, journey_label(origin, destination, when), text)
+        return Issue(code, journey_label(origin, destination, when), text, when)
 
     def trips(
         self,

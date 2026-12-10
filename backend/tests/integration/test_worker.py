@@ -37,6 +37,7 @@ from tempo.db.models import (
 from tempo.db.store import (
     acknowledge_replan,
     active_version,
+    digest,
     get_setting,
     replan_request,
     replan_state,
@@ -50,6 +51,7 @@ from tempo.planning.service import replan
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
+from tempo.transport.travel import Issue
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
 from tests.integration.conftest import class_rows, one_class, reset, residences, study_task
@@ -612,9 +614,8 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
     now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)  # outbound planned 09:20 -> 09:50
     assert departure_job(sessions, FakeRouting(), now, TZ) == "unknown_position"
     with sessions() as s:
-        # D15: an unknown position is a warning the user hears about, never silence.
-        unknown = [n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]
-        assert len(unknown) == 1 and "Position inconnue" in unknown[0].title
+        # An unknown position has no alert of its own: the reminders say it (10/12).
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]
         s.add(
             PhonePositionRow(
                 entity_id="device_tracker.phone",
@@ -637,13 +638,12 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
         alerts = [
             n
             for n in s.scalars(select(NotificationRow))
-            if n.kind == "departure" and "Arrivée juste" in n.title
+            if n.kind == "departure" and "ce sera juste" in n.title
         ]
-        assert len(alerts) == 1 and "Analyse" in alerts[0].title
-        assert "Début : 10:00" in alerts[0].message
+        assert len(alerts) == 1 and "Analyse à 10h00" in alerts[0].message
     departure_job(sessions, FakeRouting(), now + timedelta(seconds=30), TZ)
     with sessions() as s:
-        assert len([n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]) == 2
+        assert len([n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]) == 1
 
 
 def test_the_departure_check_applies_the_trip_conditions(sessions: sessionmaker[Session]) -> None:
@@ -880,7 +880,8 @@ def test_departure_reminder_follows_the_plan_without_gps(
             n for n in s.scalars(select(NotificationRow)) if n.kind == "departure_reminder"
         ]
         assert len(reminders) == 1
-        assert "début 10:00, départ prévu 09:20" in reminders[0].message
+        assert reminders[0].title == "Pars à 9h20"
+        assert "Analyse à 10h00 (horaire prévu, sans suivi en direct)" in reminders[0].message
         # The only ways back are the evening returns from the classes (decision of 06/12).
         assert all(t["origin"] == "campus" for t in published_trips(s) if t["returning"])
 
@@ -911,35 +912,65 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
             s.commit()
         return [(n["title"], n["tag"]) for n in listed if n["kind"].startswith("departure")]
 
-    # No phone position: the alert and the reminder of the planned departure (09:20, 60 min
-    # threshold) are new together, the alert alone is to be delivered, the reminder never.
-    assert check(9, 0, delivered=False) == [("Position inconnue avant Analyse", trip)]
-    assert check(9, 2, delivered=False) == [("Position inconnue avant Analyse", trip)]
-    # The 15 min reminder replaces the alert, never delivered once replaced.
-    assert check(9, 5) == [("Départ à 09:20 pour Analyse", trip)]
+    # No phone position: no alert of its own (10/12), the reminder of the planned departure
+    # (09:20, 60 min threshold) alone.
+    assert check(9, 0, delivered=False) == [("Pars à 9h20", trip)]
+    assert check(9, 2, delivered=False) == [("Pars à 9h20", trip)]
+    # The 15 min reminder replaces the first one, never delivered once replaced.
+    assert check(9, 5) == [("Pars à 9h20", trip)]
     assert check(9, 7) == []  # nothing new: the reminder stays shown
-    with sessions() as s:
-        s.add(
-            PhonePositionRow(
-                entity_id="device_tracker.phone",
-                latitude=50.668,
-                longitude=4.612,
-                accuracy_m=15,
-                observed_at=datetime(2026, 12, 7, 9, 20, tzinfo=TZ),
-                received_at=datetime(2026, 12, 7, 9, 20, tzinfo=TZ),
+
+    def fresh_position(hour: int, minute: int) -> None:
+        with sessions() as s:
+            at = datetime(2026, 12, 7, hour, minute, tzinfo=TZ)
+            s.merge(
+                PhonePositionRow(
+                    entity_id="device_tracker.phone",
+                    latitude=50.668,
+                    longitude=4.612,
+                    accuracy_m=15,
+                    observed_at=at,
+                    received_at=at,
+                )
             )
-        )
-        s.commit()
-    assert check(9, 21) == [("Arrivée juste pour Analyse", trip)]
-    # The position grows old: the first alert again, delivered anew though acknowledged.
-    assert check(9, 32) == [("Position inconnue avant Analyse", trip)]
+            s.commit()
+
+    fresh_position(9, 20)
+    (alert,) = check(9, 21)
+    assert alert[0].endswith("ce sera juste") and alert[1] == trip
+    # The position grows old: no alert, the reminder of a past departure neither.
+    assert check(9, 32) == []
+    # Fresh again, now late: the next ride that gets there.
+    fresh_position(9, 33)
+    assert check(9, 33) == [("Retard de 3 min : pars à 9h33", trip)]
     with sessions() as s:
         alerts = {
             n.dedupe_key.removeprefix(f"{trip}:"): n.resolved_at is None
             for n in s.scalars(select(NotificationRow))
             if n.kind in ("departure", "departure_reminder")
         }
-    assert alerts == {"unknown_position": True, "60": False, "15": False, "at_risk": False}
+    assert alerts == {"60": False, "15": False, "at_risk": False, "late": True}
+
+
+def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Request of 10/12: within ``DEPARTURE_LOOKAHEAD`` of its deadline, the departure check
+    tells the next ride that gets there; the plan's « correspondance impossible » is not
+    notified on top of it (any longer: it is, as before)."""
+    configure(sessions)
+    soon, later = (
+        Issue("impossible_connection", subject, "Correspondance impossible", NOW + delay)
+        for subject, delay in (("soon", timedelta(hours=1)), ("later", timedelta(hours=3)))
+    )
+    outcome = PlanningOutcome(OutcomeStatus.NO_SOLUTION, None, issues=[soon, later])
+    with sessions.begin() as s:
+        service._publish_issues(s, outcome, [], NOW)
+    with sessions() as s:
+        keys = [n.dedupe_key for n in s.scalars(select(NotificationRow))]
+    assert [k for k in keys if k.startswith("issue:")] == [
+        f"issue:impossible_connection:{digest('later')}"
+    ]
 
 
 class Refusing(FakeRouting):
@@ -977,9 +1008,10 @@ def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
         assert replan_request(s) is None
         notes = list(s.scalars(select(NotificationRow)))
         (reminder,) = [n for n in notes if n.kind == "departure_reminder"]
-        assert "départ prévu 09:20" in reminder.message
-        (alert,) = [n for n in notes if n.kind == "departure"]
-        assert "Itinéraire indisponible" in alert.title and "HTTP 429" in alert.message
+        assert reminder.title == "Pars à 9h20" and "horaire prévu" in reminder.message
+        # No alert of its own (10/12): the cause stays in the state Home Assistant shows.
+        assert not [n for n in notes if n.kind == "departure"]
+        assert "HTTP 429" in get_setting(s, "departure_check")["reason"]
 
 
 def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> None:

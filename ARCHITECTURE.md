@@ -1977,7 +1977,7 @@ flowchart TD
  CHECK --> STATUS{Encore faisable ?}
  STATUS -->|Oui| KEEP[Rappels de départ 60 et 15 min, configurables]
  STATUS -->|Non| ALERT[Partir plus tôt, en retard, impossible]
- STATUS -->|Inconnu| WARN[Position ou routage inconnu]
+ STATUS -->|Inconnu| KEEP
  RP --> DB[(État durable)]
  REM --> N[Notifications]
  ALERT --> N
@@ -2003,17 +2003,29 @@ flowchart TD
   90 j, propositions décidées 180 j, plans remplacés et séances de l'étude et des tâches terminées 30 j,
   tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
   l'historique et restent (§5).
-- Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; le
-  message ne donne que l'heure officielle de début et l'heure de départ ; sur le
+- Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; sur le
   prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
-  clé de notification : `departure:<fin du trajet en heure locale>:<seuil>`), recalculés avec
-  la position réelle et le temps réel ; sans position fiable, sans routage ou quand le routage refuse la
-  requête (HTTP 4xx, réponse mal formée : « itinéraire indisponible » avec sa cause, aucun
-  recalcul demandé pour ce seul motif), l'utilisateur est averti et les rappels suivent le
-  départ du planning publié, en le disant. La raison d'une alerte de départ est en français
-  (position du téléphone indisponible, trop ancienne ou imprécise, arrivée en deçà de la marge,
-  arrivée après le début, aucun trajet) ; une panne ou un refus du routage donne la cause
-  rapportée par le client MOTIS, telle quelle.
+  clé de notification : `departure:<début officiel de l'engagement en heure locale>:<seuil>`,
+  la même quelle que soit la fin du bloc de trajet, tolérance de cours et replanifications
+  comprises), recalculés avec la position réelle et le temps réel ; sans position fiable, sans
+  routage ou quand le routage refuse la requête (HTTP 4xx, réponse mal formée, aucun recalcul
+  demandé pour ce seul motif), les rappels suivent le départ du planning publié et le disent
+  (« horaire prévu, sans suivi en direct ») ; cette situation n'a pas d'alerte à elle (demande
+  de l'utilisateur du 10/12 : moins de notifications), sauf si le trajet publié est impossible
+  (« Aucun trajet trouvé », jamais le silence) ; sa raison reste dans l'état du contrôle
+  (`departure_check.reason`, affiché par Home Assistant).
+- Texte des alertes et rappels de départ (demande de l'utilisateur du 10/12 : court, sans
+  jargon) : le titre dit quoi faire et quand (« Pars à 7h02 », « Pars maintenant », « Pars plus
+  tôt, à 6h55 », « Pars à 7h02, ce sera juste », « Retard de 12 min : pars à 7h40 », « Aucun
+  trajet trouvé ») ; le message donne le premier véhicule du trajet et son heure, l'arrivée
+  quand elle compte (juste ou en retard), puis l'engagement et son heure officielle de début
+  (« Bus E110 de 7h14 · S-INFO-103 à 8h15 »). En retard, le trajet donné est le prochain qui y
+  mène (arrivée au plus tôt, `check_departure`), le retard compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et
+  raisons restent dans l'état du contrôle et la description du trajet, jamais dans la
+  notification.
+- Un point « correspondance impossible » dont l'heure d'arrivée visée est à moins de
+  `DEPARTURE_LOOKAHEAD` n'est pas notifié (demande du 10/12) : le contrôle de départ suit ce
+  trajet et donne le prochain véhicule qui y mène ; plus tôt, il l'est comme avant.
 - Notifications créées par une seule fonction backend, une par clé : un point qui revient
   garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
   Questions, points du plan, alertes de charge et échéances non tenues (une par activité) se
@@ -2178,7 +2190,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). |
-| B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan) ; position ou routage inconnus notifiés ; une seule source de notifications (HA ne les duplique plus). |
+| B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan, dit dans le rappel) ; textes courts, prochain véhicule en cas de retard, une notification par engagement (10/12) ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
 | B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm (dépôt maison depuis le 08/12) prête pour un déploiement manuel via Portainer (images GHCR `tempo-backend` et `tempo-routing` publiées par la CI sur étiquette de version, image officielle `postgres:16.16-alpine3.24` épinglée, aucun fichier du dépôt monté ; décisions 12-13 ci-dessous). Déploiement : la 0.15.0 tourne en production depuis le 08/12 (schéma 0037, pile Swarm `tempo` sur Portainer, worker actif, coachbox, Lia 0.1.0 comme second agent de conversation) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |
@@ -6953,6 +6965,17 @@ Revue de `eaef313`.
   `test_travel_profiles.py`. `test_api_planning.py::test_activities` place son entraînement en
   2036 (l'API compare à l'horloge réelle ; il échouait depuis le 10/12 et a bloqué la CI de
   la 0.16.4, jamais publiée).
+- 10/12, demande de l'utilisateur (0.16.6) : notifications trop nombreuses, trop longues et
+  incompréhensibles (captures du matin : « Retard prévu… avis associé par MOTIS
+  (STOP_MOVED)… », deux « point à vérifier » pour le même cours, la même alerte remise deux
+  fois). Textes courts des alertes et rappels de départ avec le véhicule et son heure, le
+  prochain qui y mène en cas de retard (D15) ; une notification par engagement (clé sur son
+  début officiel : la fin du bloc de trajet changeait avec la tolérance et les replanifications,
+  d'où une nouvelle étiquette et un doublon) ; plus d'alerte propre à une position ou un routage
+  inconnus (les rappels le disent) ; « correspondance impossible » à moins de 2 h laissée au
+  contrôle de départ. Tests : `test_departure.py`, `test_worker.py` (dont
+  `test_an_imminent_impossible_connection_is_left_to_the_departure_check`),
+  `test_review_gaps.py`. Non vérifié sur le téléphone réel avant la mise en service.
 
 ## 13. Décisions techniques conservées
 

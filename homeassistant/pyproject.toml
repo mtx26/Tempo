@@ -1,6 +1,6 @@
 [project]
 name = "tempo-homeassistant"
-version = "0.16.5"
+version = "0.16.6"
 description = "Development environment for the Tempo Home Assistant integration (not a package)"
 requires-python = ">=3.13.2,<3.14"
 

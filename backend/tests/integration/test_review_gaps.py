@@ -135,5 +135,5 @@ def test_departure_reminders_fire_once_per_threshold(sessions: sessionmaker[Sess
         reminders = [
             n.title for n in s.scalars(select(NotificationRow)) if n.kind == "departure_reminder"
         ]
-    # C18: departure time and official start only.
-    assert len(reminders) == 2 and all(r.startswith("Départ à ") for r in reminders)
+    # The departure time in the title (short notifications, 10/12).
+    assert len(reminders) == 2 and all(r.startswith("Pars à ") for r in reminders)

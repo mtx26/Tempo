@@ -295,11 +295,12 @@ def notify_trip(
     new = [key for key in keys if key not in opened]
     for (kind, title, message, _), key in zip(raised, keys, strict=True):
         notify(session, kind, title, message, key)
-    if new:  # the most urgent one replaces the others
-        for row in session.scalars(trip_open.where(NotificationRow.dedupe_key != new[0])):
+    for row in session.scalars(trip_open):
+        if row.dedupe_key not in keys:  # no longer raised: closed, delivered anew if raised
+            row.acknowledged_at = row.acknowledged_at or now
+            row.resolved_at = now
+        elif new and row.dedupe_key != new[0]:  # the most urgent new one replaces it
             row.acknowledged_at = row.acknowledged_at or now  # never delivered after it
-            if row.dedupe_key not in keys:
-                row.resolved_at = now
 
 
 def notification_tag(row: NotificationRow) -> str:

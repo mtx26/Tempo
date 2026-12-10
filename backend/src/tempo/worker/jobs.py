@@ -99,8 +99,8 @@ from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
-from tempo.transport.departure import DepartureStatus, check_departure
-from tempo.transport.itinerary import journey_payload, search
+from tempo.transport.departure import DepartureAdvice, DepartureStatus, check_departure
+from tempo.transport.itinerary import journey_payload, leg_payload, ride_name, search
 from tempo.transport.location import (
     LocatedEvent,
     PhonePosition,
@@ -111,6 +111,7 @@ from tempo.transport.location import (
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
+    STREET_MODES,
     Journey,
     RoutingProvider,
     RoutingRefusedError,
@@ -126,11 +127,11 @@ ALERT_STATUSES = frozenset(
         DepartureStatus.AT_RISK,
         DepartureStatus.LATE,
         DepartureStatus.IMPOSSIBLE,
-        DepartureStatus.UNKNOWN_POSITION,
-        DepartureStatus.UNKNOWN_ROUTING,
     }
 )
-"""Every status the user must hear about (D15: unknown position or routing is a warning)."""
+"""The statuses the user hears about as soon as they appear. An unknown position or routing is
+said by the departure reminders, which then follow the published plan (user's request of
+10/12: fewer notifications)."""
 REPLAN_STATUSES = frozenset(
     {
         DepartureStatus.LEAVE_EARLIER,
@@ -628,6 +629,8 @@ class _Trip:
     """Place id the journey leaves from (``gps``: the phone position at planning time)."""
     serves: tuple[str, ...]
     """The events it leaves and reaches (a direct journey between two activities: both)."""
+    legs: list[dict[str, Any]]
+    """The planned journey (``journey_payload``)."""
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
@@ -659,6 +662,7 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             datetime.fromisoformat(trip.get("event_start") or trip["end"]),
             trip["origin"],
             tuple(trip.get("serves", ())),
+            list(trip.get("legs") or ()),
         )
     return None
 
@@ -763,19 +767,35 @@ def departure_job(
             request_replan(session, now)
         set_setting(session, "departure_check", state)
         raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
-        if advice.status in ALERT_STATUSES:
-            title = _departure_title(advice.status, trip.title)
-            message = _departure_message(state, tz)
-            raised.append(("departure", title, message, advice.status.value))
-        # Without a usable live answer, reminders still follow the PLANNED departure.
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
             DepartureStatus.UNKNOWN_ROUTING,
         )
-        leave_at = trip.departure if unknown else advice.leave_at
-        if reminder := _reminder(session, advice.status, leave_at, trip, now, tz, planned=unknown):
+        # No live check and nothing planned in time: said, never left silent.
+        alert = (
+            DepartureAdvice(DepartureStatus.IMPOSSIBLE)
+            if unknown and trip.departure is None
+            else advice
+        )
+        live = (
+            []
+            if advice.journey is None
+            else [leg_payload(leg, operator_key="agency") for leg in advice.journey.legs]
+        )
+        if alert.status in ALERT_STATUSES:
+            title, message = _departure_alert(alert, live, trip, tz)
+            raised.append(("departure", title, message, alert.status.value))
+        # Without a usable live answer, reminders still follow the PLANNED departure.
+        if unknown:
+            reminder = _reminder(session, trip.departure, trip.legs, trip, now, tz, planned=True)
+        elif advice.status in REMINDER_STATUSES:
+            reminder = _reminder(session, advice.leave_at, live, trip, now, tz)
+        else:
+            reminder = None
+        if reminder:
             raised.append(reminder)
-        notify_trip(session, trip.end.astimezone(tz).isoformat(), raised, now)
+        # One trip per commitment, whatever the end of its block (class tolerance, re-plans).
+        notify_trip(session, trip.event_start.astimezone(tz).isoformat(), raised, now)
         session.commit()
         return advice.status.value
 
@@ -785,16 +805,14 @@ REMINDER_STATUSES = frozenset(
         DepartureStatus.ON_TIME,
         DepartureStatus.LEAVE_NOW,
         DepartureStatus.LEAVE_EARLIER,
-        DepartureStatus.UNKNOWN_POSITION,
-        DepartureStatus.UNKNOWN_ROUTING,
     }
 )
 
 
 def _reminder(
     session: Session,
-    status: DepartureStatus,
     leave_at: datetime | None,
+    legs: list[dict[str, Any]],
     trip: _Trip,
     now: datetime,
     tz: ZoneInfo,
@@ -803,51 +821,68 @@ def _reminder(
 ) -> tuple[str, str, str, str] | None:
     """Configurable departure reminders (setting ``reminder_minutes``, default 60 and 15): the
     smallest threshold already reached, as ``notify_trip`` takes it (its alert: the
-    threshold). ``planned``: the live check was not possible, the reminder uses the departure
-    of the published plan and says so."""
-    if leave_at is None or status not in REMINDER_STATUSES:
+    threshold). Without a live check (unknown position or routing), the reminder gives the
+    departure of the published plan and says so."""
+    if leave_at is None:
         return None
     left = (leave_at - now).total_seconds() / 60
     thresholds = sorted(get_setting(session, "reminder_minutes") or [])
     reached = [m for m in thresholds if 0 <= left <= m]
     if not reached:
         return None
-    local = leave_at.astimezone(tz).strftime("%H:%M")
-    starts = trip.event_start.astimezone(tz).strftime("%H:%M")
-    return (
-        "departure_reminder",
-        f"Départ à {local} pour {trip.title}",
-        f"{trip.title} : début {starts}, départ {'prévu' if planned else 'conseillé'} {local}"
-        + (" (position ou itinéraire en temps réel indisponible)." if planned else "."),
-        str(reached[0]),
-    )
+    message = _trip_line(legs, None, trip, tz)
+    if planned:
+        message += " (horaire prévu, sans suivi en direct)"
+    return ("departure_reminder", f"Pars à {_hm(leave_at, tz)}", message, str(reached[0]))
 
 
-def _departure_title(status: DepartureStatus, destination: str) -> str:
-    return {
-        DepartureStatus.LEAVE_NOW: f"Partez maintenant pour {destination}",
-        DepartureStatus.LEAVE_EARLIER: f"Partez plus tôt pour {destination}",
-        DepartureStatus.AT_RISK: f"Arrivée juste pour {destination}",
-        DepartureStatus.LATE: f"Retard prévu pour {destination}",
-        DepartureStatus.IMPOSSIBLE: f"Aucun trajet trouvé vers {destination}",
-        DepartureStatus.UNKNOWN_POSITION: f"Position inconnue avant {destination}",
-        DepartureStatus.UNKNOWN_ROUTING: f"Itinéraire indisponible pour {destination}",
-    }.get(status, destination)
+def _departure_alert(
+    advice: DepartureAdvice, legs: list[dict[str, Any]], trip: _Trip, tz: ZoneInfo
+) -> tuple[str, str]:
+    """Title and message of a departure alert, short (user's request of 10/12): what to do in
+    the title, the ride to take and the commitment in the message; the official start only
+    (the tolerance never changes the start shown). Late, the ride is the next one that gets
+    there (``check_departure``: the earliest arrival)."""
+    leave = "" if advice.leave_at is None else _hm(advice.leave_at, tz)
+    arrival = None if advice.journey is None else advice.journey.arrival
+    match advice.status:
+        case DepartureStatus.LEAVE_NOW:
+            title, arrival = "Pars maintenant", None
+        case DepartureStatus.LEAVE_EARLIER:
+            title, arrival = f"Pars plus tôt, à {leave}", None
+        case DepartureStatus.AT_RISK:
+            title = f"Pars à {leave}, ce sera juste"
+        case DepartureStatus.LATE if arrival is not None:
+            # Counted from the official start shown, not from the end of the tolerance.
+            late = -(-int((arrival - trip.event_start).total_seconds()) // 60)
+            title = f"Retard de {late} min : pars à {leave}"
+        case _:  # IMPOSSIBLE (LATE always has a journey here: the trip ends after now)
+            return "Aucun trajet trouvé", "Aucun trajet à temps · " + _trip_line([], None, trip, tz)
+    return title, _trip_line(legs, arrival, trip, tz)
 
 
-def _departure_message(state: dict[str, Any], tz: ZoneInfo) -> str:
-    """Official start and departure time only (the tolerance never changes the start shown)."""
-    starts = datetime.fromisoformat(state["event_start"]).astimezone(tz)
-    parts = [f"Début : {starts.strftime('%H:%M')}"]
-    if state["leave_at"]:
-        leave = datetime.fromisoformat(state["leave_at"]).astimezone(tz)
-        parts.append(f"Départ : {leave.strftime('%H:%M')}")
-    if state["minutes_late"]:
-        parts.append(f"retard estimé {state['minutes_late']} min")
-    if state["reason"]:
-        parts.append(state["reason"])
-    parts += state["warnings"]
-    return " — ".join(parts) or "Vérifiez votre trajet."
+def _trip_line(
+    legs: list[dict[str, Any]], arrival: datetime | None, trip: _Trip, tz: ZoneInfo
+) -> str:
+    """« Bus E110 de 7h14, arrivée 8h05 · Analyse à 8h15 »: the first ride of the journey (on
+    foot when there is none), its arrival when it matters, then the commitment."""
+    parts = []
+    ride = next((leg for leg in legs if leg["mode"] not in STREET_MODES), None)
+    if ride is not None:
+        parts.append(f"{ride_name(ride)} de {_hm(datetime.fromisoformat(ride['start']), tz)}")
+    elif legs and all(leg["mode"] == "WALK" for leg in legs):
+        parts.append("À pied")
+    if arrival is not None:
+        parts.append(f"arrivée {_hm(arrival, tz)}")
+    head = ", ".join(parts)
+    commitment = f"{trip.title} à {_hm(trip.event_start, tz)}"
+    return f"{head} · {commitment}" if head else commitment
+
+
+def _hm(moment: datetime, tz: ZoneInfo) -> str:
+    """A time as said in French: « 7h05 »."""
+    local = moment.astimezone(tz)
+    return f"{local.hour}h{local:%M}"
 
 
 # --- retention ---

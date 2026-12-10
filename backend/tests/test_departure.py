@@ -2,13 +2,13 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from tempo.const import BUFFER
 from tempo.transport.departure import DepartureStatus, check_departure
+from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import LocatedEvent, PhonePosition
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
@@ -19,7 +19,7 @@ from tempo.transport.routing import (
     RoutingUnavailableError,
     ServiceAlert,
 )
-from tempo.worker.jobs import _departure_message
+from tempo.worker.jobs import _departure_alert, _Trip
 from tests.test_itinerary import condition, conditions
 
 NOW = datetime(2026, 12, 1, 7, 30, tzinfo=UTC)
@@ -220,15 +220,20 @@ def test_the_reasons_are_told_in_french() -> None:
         "aucun trajet": "aucun trajet trouvé depuis votre position",
         "en retard": "arrivée au plus tôt après le début",
     }
-    state: dict[str, Any] = {
-        "event_start": LECTURE.start.isoformat(),
-        "leave_at": None,
-        "minutes_late": 0,
-        "reason": told["position absente"].reason,
-        "warnings": [],
-    }
-    assert _departure_message(state, ZoneInfo("Europe/Brussels")) == (
-        "Début : 10:00 — position du téléphone indisponible"
+    # The notification of a late trip gives the next ride that gets there (user's request of
+    # 10/12): short, no reason or operator notice in it.
+    late = told["en retard"]
+    course = _Trip(
+        LECTURE.start, LECTURE.start, None, CAMPUS, "Cours", LECTURE.start, "home", (), []
+    )
+    legs = journey_payload(late.journey, operator_key="agency")["legs"]
+    assert _departure_alert(late, legs, course, ZoneInfo("Europe/Brussels")) == (
+        "Retard de 10 min : pars à 9h30",
+        "Train IC de 9h30, arrivée 10h10 · Cours à 10h00",
+    )
+    assert _departure_alert(told["aucun trajet"], [], course, ZoneInfo("Europe/Brussels")) == (
+        "Aucun trajet trouvé",
+        "Aucun trajet à temps · Cours à 10h00",
     )
 
 
