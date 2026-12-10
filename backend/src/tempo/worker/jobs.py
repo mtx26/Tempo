@@ -782,7 +782,12 @@ def departure_job(
             if advice.journey is None
             else [leg_payload(leg, operator_key="agency") for leg in advice.journey.legs]
         )
-        if alert.status in ALERT_STATUSES:
+        # The planner moves a flexible session the user cannot reach in time: no alert, the
+        # reminder of its new time follows (user's decision of 10/12).
+        movable = _movable(session, trip)
+        if alert.status in ALERT_STATUSES and not (
+            movable is not None and alert.status in REPLAN_STATUSES
+        ):
             title, message = _departure_alert(alert, live, trip, tz)
             raised.append(("departure", title, message, alert.status.value))
         # Without a usable live answer, reminders still follow the PLANNED departure.
@@ -794,8 +799,10 @@ def departure_job(
             reminder = None
         if reminder:
             raised.append(reminder)
-        # One trip per commitment, whatever the end of its block (class tolerance, re-plans).
-        notify_trip(session, trip.event_start.astimezone(tz).isoformat(), raised, now)
+        # One trip per commitment, whatever the end of its block (class tolerance, re-plans):
+        # an activity the planner may move keeps its trip when it is moved (10/12).
+        identity = trip.event_start.astimezone(tz).isoformat() if movable is None else movable
+        notify_trip(session, identity, raised, now, trip.event_start)
         session.commit()
         return advice.status.value
 
@@ -859,6 +866,20 @@ def _departure_alert(
         case _:  # IMPOSSIBLE (LATE always has a journey here: the trip ends after now)
             return _commitment(trip, tz), "Aucun trajet trouvé à temps"
     return _commitment(trip, tz), _trip_line(action, legs, arrival, tz)
+
+
+def _movable(session: Session, trip: _Trip) -> str | None:
+    """The activity of the flexible session the trip reaches, if the planner may still move
+    it (not locked), as the identity of its trip."""
+    found = session.scalar(
+        select(PlanItemRow.activity_id).where(
+            PlanItemRow.kind == "session",
+            PlanItemRow.start_at == trip.event_start,
+            PlanItemRow.locked.is_(False),
+            PlanItemRow.activity_id.is_not(None),
+        )
+    )
+    return None if found is None else str(found)
 
 
 def _commitment(trip: _Trip, tz: ZoneInfo) -> str:

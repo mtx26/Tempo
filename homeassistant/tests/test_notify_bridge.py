@@ -76,6 +76,7 @@ async def test_a_trip_alert_replaces_the_previous_one(
         "title": "Partez plus tôt pour Analyse",
         "message": "Début : 10:00 — Départ : 09:10",
         "created_at": "2026-11-23T08:30:00+01:00",
+        "due_at": "2026-11-23T10:00:00+01:00",
         "tag": trip,
     }
     mock_backend(aioclient_mock, notifications=[alert])
@@ -262,7 +263,8 @@ async def test_the_live_notification_of_a_trip_ends_once_it_has_started(
         "title": "Analyse à 10h00",
         "message": "Pars maintenant · Bus E110 de 9h40",
         "created_at": "2026-11-23T08:30:00+01:00",
-        "tag": f"departure:{start.isoformat()}",
+        "due_at": start.isoformat(),
+        "tag": "departure:activity-1",
     }
     mock_backend(aioclient_mock, notifications=[alert])
     await setup_entry(hass, entry)

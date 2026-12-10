@@ -42,7 +42,7 @@ CLAUDE_HINT = (
 
 
 TRIP_PREFIX = "departure:"
-"""Backend tag of the alerts and reminders of one trip: ``departure:<official start>``."""
+"""Backend tag of the alerts and reminders of one trip (their ``due_at``: its start)."""
 
 
 def phone_tag(tag: str) -> str:
@@ -109,8 +109,11 @@ class TempoNotificationBridge:
         message = str(notification.get("message") or "")
         tag = f"tempo_{notification['tag']}"
         data: dict[str, Any] = {"tag": phone_tag(tag)}
-        if str(notification["tag"]).startswith(TRIP_PREFIX):
+        due = notification.get("due_at")
+        if str(notification["tag"]).startswith(TRIP_PREFIX) and due:
             data |= {"live_update": True, "notification_icon": "mdi:bus-clock"}
+        else:
+            due = None
         if notification_id not in self._surfaced:
             persistent_notification.async_create(
                 self._hass, message, title=title, notification_id=tag
@@ -119,21 +122,26 @@ class TempoNotificationBridge:
         if tag not in self._in_flight:
             self._in_flight.add(tag)
             self._hass.async_create_task(
-                self._async_deliver(notification_id, title, message, tag, data),
+                self._async_deliver(notification_id, title, message, tag, data, due),
                 eager_start=True,
             )
 
     async def _async_deliver(
-        self, notification_id: str, title: str, message: str, tag: str, data: dict[str, Any]
+        self,
+        notification_id: str,
+        title: str,
+        message: str,
+        tag: str,
+        data: dict[str, Any],
+        due: str | None,
     ) -> None:
         try:
             service = self.notify_service
             if service is not None and not self._surfaced.get(notification_id):
                 await self._async_call_notify(service, title, message, data)
                 self._surfaced[notification_id] = True
-                if data.get("live_update"):
-                    start = tag.removeprefix(f"tempo_{TRIP_PREFIX}")
-                    self._live[data["tag"]] = datetime.fromisoformat(start)
+                if due is not None:
+                    self._live[data["tag"]] = datetime.fromisoformat(due)
             await self._coordinator.client.ack_notification(notification_id)
         except (HomeAssistantError, TempoError) as err:
             LOGGER.warning("Tempo notification delivery will be retried (%s)", type(err).__name__)

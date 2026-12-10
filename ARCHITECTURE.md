@@ -2020,13 +2020,19 @@ flowchart TD
   maintenant », « Pars plus tôt, à 6h55 », « Pars à 7h02, ce sera juste », « Retard de 12 min :
   pars à 7h40 », « Aucun trajet trouvé à temps »), puis le premier véhicule du trajet et son
   heure, et l'arrivée quand elle compte (« Pars à 7h02 · Bus E110 de 7h14 »).
+- Activité que le planificateur peut déplacer (séance flexible non verrouillée : étude,
+  entraînement, tâche ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
+  « aucun trajet » ; le recalcul la déplace et le rappel de son nouvel horaire suit. Son trajet
+  garde une seule identité, l'activité (`departure:<activité>:…`, un engagement fixe : son
+  début officiel) : une seule notification, mise à jour ; déplacée (autre `due_at`, le début
+  de l'engagement), elle est remise de nouveau avec le nouvel horaire (`store.notify_trip`).
 - Notification en direct (demande du 10/12) : sur le téléphone, Home Assistant envoie les
   notifications d'un trajet comme une seule notification en direct (`live_update` de
   l'application compagnon : Live Activity sur iOS 17.2+, Live Update sur Android ; Home
   Assistant 2026.7+), mise à jour sur place par chaque nouvelle et close
   (`clear_notification`) une fois l'engagement commencé ; l'étiquette envoyée au téléphone ne
   garde que lettres, chiffres, `-` et `_` (64 au plus, `phone_tag`). La liste des
-  notifications en direct est en mémoire : après un redémarrage de Home Assistant, celle en
+  notifications en direct est en mémoire (close au `due_at` servi par `list_notifications`) : après un redémarrage de Home Assistant, celle en
   cours n'est plus close par Tempo (iOS la retire au bout de 8 h). En retard, le trajet donné est le prochain qui y
   mène (arrivée au plus tôt, `check_departure`), le retard compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et
   raisons restent dans l'état du contrôle et la description du trajet, jamais dans la

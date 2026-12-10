@@ -39,6 +39,7 @@ from tempo.db.store import (
     active_version,
     digest,
     get_setting,
+    notify_trip,
     replan_request,
     replan_state,
     request_replan,
@@ -976,6 +977,76 @@ def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
     assert [k for k in keys if k.startswith("issue:")] == [
         f"issue:impossible_connection:{digest('later')}"
     ]
+
+
+def test_a_session_the_planner_may_move_has_no_lateness_alert(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Decision of 10/12: arriving just in time or late at a flexible session the planner may
+    move gives no alert (the plan moves it, its reminder follows); its trip is the activity."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)  # at_risk from the planned origin
+    start = datetime(2026, 12, 7, 10, 0, tzinfo=TZ)
+    with sessions() as s:
+        act = next(a for a in class_rows(s) if a.start_at == start)
+        s.add(
+            PlanItemRow(
+                kind="session",
+                activity_id=act.id,
+                start_at=start,
+                end_at=start + timedelta(hours=1),
+            )
+        )
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.668,
+                longitude=4.612,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.commit()
+        activity = str(act.id)
+    assert departure_job(sessions, FakeRouting(), now, TZ) == "at_risk"
+    with sessions() as s:
+        notes = [n for n in s.scalars(select(NotificationRow)) if n.kind.startswith("departure")]
+        assert not [n for n in notes if n.kind == "departure"]
+        assert all(n.dedupe_key.startswith(f"departure:{activity}:") for n in notes)
+
+
+def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Session]) -> None:
+    """Decision of 10/12: an activity the planner moves keeps one trip (one notification on the
+    phone, updated); its new time is delivered again, never left as the old text."""
+    configure(sessions)
+    first, moved = NOW + timedelta(hours=1), NOW + timedelta(hours=3)
+    reminder = [("departure_reminder", "Séance à 9h00", "Pars à 8h20", "60")]
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", reminder, NOW, first)
+    with sessions.begin() as s:
+        (row,) = s.scalars(
+            select(NotificationRow).where(NotificationRow.kind == "departure_reminder")
+        )
+        row.acknowledged_at = NOW  # delivered
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", reminder, NOW, first)  # the same: not delivered again
+        (row,) = s.scalars(
+            select(NotificationRow).where(NotificationRow.kind == "departure_reminder")
+        )
+        assert row.acknowledged_at == NOW
+    later = [("departure_reminder", "Séance à 11h00", "Pars à 10h20", "60")]
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", later, NOW, moved)
+    with sessions() as s:
+        (row,) = s.scalars(
+            select(NotificationRow).where(NotificationRow.kind == "departure_reminder")
+        )
+        assert (row.acknowledged_at, row.resolved_at, row.due_at) == (None, None, moved)
+        assert row.message == "Pars à 10h20"
 
 
 class Refusing(FakeRouting):
