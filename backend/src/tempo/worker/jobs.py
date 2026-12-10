@@ -630,7 +630,7 @@ class _Trip:
     serves: tuple[str, ...]
     """The events it leaves and reaches (a direct journey between two activities: both)."""
     legs: list[dict[str, Any]]
-    """The planned journey (``journey_payload``)."""
+    """The planned journey (``journey_payload``), as MOTIS last observed it when it did."""
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
@@ -662,7 +662,7 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             datetime.fromisoformat(trip.get("event_start") or trip["end"]),
             trip["origin"],
             tuple(trip.get("serves", ())),
-            list(trip.get("legs") or ()),
+            list((trip.get("observed") or trip).get("legs") or ()),
         )
     return None
 
