@@ -7111,11 +7111,12 @@ Revue de `eaef313`.
   request failed: ConnectError)… » est partie : jargon, pour une coupure de quelques secondes.
   Une coupure courte est désormais silencieuse ; seule une panne encore là au nouvel essai,
   15 min plus tard, est dite en mots simples (§8). Les noms de ligne du TEC finissant par « / »
-  (« 134/ », tel quel dans ses horaires GTFS) sont dits sans (`motis._line`). Le trajet
+  (« 134/ », tel quel dans ses horaires GTFS) avaient été dits sans ; retiré en 0.20.2 à la
+  demande de l'utilisateur : ils restent affichés comme le TEC les écrit. Le trajet
   « 16:49–18:00 » de l'agenda venait de l'aperçu de 11:30 (absence au cours de l'après-midi et
   départ chez papa), resté en attente faute d'accord : Tempo croyait l'utilisateur au cours
   jusqu'à 15:30 ; le calcul suivant, depuis la position, le retire. Tests : `test_worker.py`
-  (`test_a_motis_outage_keeps_the_published_plan_and_tries_again`), `test_motis.py`.
+  (`test_a_motis_outage_keeps_the_published_plan_and_tries_again`).
 - 11/12, demande de l'utilisateur (0.18.2) : deux notifications « Trajet vers Chez papa » à
   15 min d'écart, empilées, en jargon (« avis associé par MOTIS (OTHER_EFFECT) — … »).
   L'utilisateur n'a jamais demandé ces notifications d'avis : un comportement ancien du suivi

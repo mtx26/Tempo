@@ -42,7 +42,9 @@ def later(day: int, hour: int) -> datetime:
 
 @pytest.fixture
 def api(database_url: str, engine: Engine) -> Iterator[TestClient]:
-    with TestClient(create_app(Settings(api_token=TOKEN, database_url=database_url))) as client:
+    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    app.state.clock = lambda: NOW  # the tests' dates, whatever the real day (11/12: deadlines)
+    with TestClient(app) as client:
         yield client
     reset(engine)
 
