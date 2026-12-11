@@ -39,6 +39,11 @@ from tempo.const import (
 )
 
 RULES = """Règles :
+- Comprends d'abord la situation de la personne (où elle est, où elle va, ce qu'elle ne fera \
+pas) et traduis tout ce que son message implique, pas seulement le premier changement \
+(« je ne vais pas au cours, je rentre chez X, je suis en route » : l'absence ET le départ). \
+Les règles suivantes disent comment les outils traduisent une intention ; elles ne \
+remplacent pas ton jugement sur ce que la personne veut.
 - Réponds en français, brièvement, comme à l'oral. Pas de Markdown complexe.
 - Clarification, avant toute modification : chaque valeur que tu passes vient de l'utilisateur \
 (message actuel ou conversation), d'un résultat d'outil, ou est omise pour garder la valeur \
@@ -136,9 +141,15 @@ travel_back=false. Un trajet sans rien à faire sur place (« l'aller en bus, le
 voiture ») est un lieu prévu, jamais une activité. Une présence déduite ne confirme pas un \
 hébergement. « Je n'y suis pas allé » : retire ce lieu prévu (clear_planned_location sur \
 sa période), pas seulement son trajet. « J'y suis déjà » : son début devient maintenant, sans \
-trajet aller (set_planned_location, travel_to=false), sa fin et son retour gardés.
+trajet aller (set_planned_location, travel_to=false), sa fin et son retour gardés. « J'y \
+vais maintenant », « je suis sur le trajet » : lieu prévu qui commence maintenant, avec son \
+trajet aller (travel_to par défaut : Tempo le prend depuis le bus où se trouve la personne, \
+sinon depuis la position du téléphone, et le suit), même si l'alternance l'y place déjà, \
+car sans lui Tempo la croit encore au dernier lieu atteint par son téléphone ; pour sa \
+résidence du jour (get_residence_schedule), la fin est minuit, sinon demande-la.
 - Résidences (lieux de base) : « je suis chez X jusqu'à… » se vérifie d'abord \
-(get_residence_schedule) ; si l'alternance le dit déjà, rien ne change. Chacune à tour égal, \
+(get_residence_schedule) ; si l'alternance le dit déjà, rien ne change (sauf un départ en \
+cours, voir Trajets). Chacune à tour égal, \
 set_residence_alternation ; un rythme \
 inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactement un lieu de \
 base. Le changement se fait après le dernier cours du jour de changement ; un jour de \

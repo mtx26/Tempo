@@ -41,6 +41,7 @@ from tempo.db.store import (
     get_setting,
     notification_tag,
     notify_trip,
+    phone_position,
     replan_request,
     replan_state,
     request_replan,
@@ -824,6 +825,93 @@ def test_reaching_another_known_place_replans_from_there(
     ), late
 
 
+def test_a_journey_under_way_is_planned_from_the_phone_and_the_bus(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Prod, 11/12: the phone last reached a known place (papa's); on the bus home, the user says
+    « je vais au kot, je suis sur le trajet ». Lia records a planned location beginning now with
+    its journey (``conversation.RULES``): that journey leaves from the phone position now, or
+    from the next stop of the bus the departure check found the user on with that position,
+    when it gets there; the next journey leaves from home once it has arrived. Once the phone
+    is home, no journey there is left."""
+    configure(sessions)
+    exact_class_times(sessions)
+    with sessions() as s:
+        s.add(PlaceRow(id="papa", name="Chez papa", latitude=50.70, longitude=4.40))
+        set_setting(s, "phone_place", {"id": "papa", "at": NOW.isoformat()})
+        s.commit()
+    ics_sync(sessions, FEED, NOW, TZ)
+    now = NOW + timedelta(minutes=30)
+    on_the_way = PhonePositionRow(
+        entity_id="device_tracker.phone",
+        latitude=50.69,
+        longitude=4.50,
+        accuracy_m=15,
+        observed_at=now - timedelta(minutes=1),
+        received_at=now,
+    )
+
+    def trips() -> list[dict[str, Any]]:
+        with sessions() as s:
+            request_replan(s, now)
+            s.commit()
+        replan_job(sessions, FakeRouting(), now, TZ)
+        with sessions() as s:
+            return published_trips(s)
+
+    assert trips()[0]["origin"] == "papa"
+    with sessions() as s:
+        s.add(on_the_way)
+        ctx = OpContext(session=s, now=now, tz=TZ, actor="test")
+        end = datetime(2026, 12, 7, 9, tzinfo=TZ).isoformat()
+        where = {"place_id": "home", "start": now.isoformat(), "end": end}
+        assert run_operation(ctx, "set_planned_location", where)["ok"]
+        s.commit()
+    heading, *after = trips()
+    assert (heading["origin"], heading["destination"], heading["returning"]) == (
+        "gps",
+        "home",
+        False,
+    )
+    assert datetime.fromisoformat(heading["start"]) >= now
+    assert after[0]["origin"] == "home"
+    assert datetime.fromisoformat(after[0]["start"]) >= datetime.fromisoformat(heading["end"])
+    # Already left: no departure alert (review of 11/12), only the ride followed on board.
+    assert departure_job(sessions, FakeRouting(), now, TZ) is None
+    with sessions() as s:
+        kinds = s.scalars(select(NotificationRow.kind)).all()
+        assert not [k for k in kinds if k.startswith("departure")], kinds
+
+    def ride(arrival: datetime) -> list[dict[str, Any]]:
+        with sessions() as s:
+            seen = on_the_way.observed_at.isoformat()
+            stop = {"lat": 50.68, "lon": 4.55, "stop_id": "s1"}
+            found = {"next_stop": stop, "arrival": arrival.isoformat(), "seen": seen}
+            set_setting(s, "vehicle_sighting", {"trip_id": "b", "lat": 0, "lon": 0, "ride": found})
+            s.commit()
+        return trips()
+
+    # On board (the worker's departure check): from the bus's next stop, when it gets there;
+    # a stop the bus has passed is no longer one.
+    stop = datetime(2026, 12, 7, 6, 45, tzinfo=TZ)
+    heading = ride(stop)[0]
+    assert (heading["origin_name"], heading["destination"]) == ("Arrêt suivant", "home")
+    assert datetime.fromisoformat(heading["start"]) >= stop
+    assert ride(now - timedelta(minutes=1))[0]["origin_name"] == "Position actuelle"
+
+    def reached(place: str) -> list[dict[str, Any]]:
+        with sessions() as s:
+            at = (now + timedelta(minutes=5)).isoformat()
+            set_setting(s, "phone_place", {"id": place, "at": at})
+            s.commit()
+        return trips()
+
+    # Another known place reached since it began: the user is there, no journey under way.
+    assert [t["origin"] for t in reached("campus")][:1] != ["gps"]
+    # Home: the phone reached it after the planned location began.
+    assert reached("home")[0]["origin"] == "home"
+
+
 def test_the_away_replan_waits_until_the_planner_uses_the_position(
     sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1082,6 +1170,11 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
     assert shown == [("departure", "Dans le Bus · puis Tram de 9h35")]
     with sessions() as s:
         assert get_setting(s, "departure_check")["status"] == "on_board"
+        # Where the bus goes next, with the position it was found with (``service._heading``).
+        ride = get_setting(s, "vehicle_sighting")["ride"]
+        assert ride["arrival"] == datetime(2026, 12, 7, 9, 35, tzinfo=TZ).isoformat()
+        assert (ride["next_stop"]["lat"], ride["next_stop"]["lon"]) == (CHANGE.lat, CHANGE.lon)
+        assert ride["seen"] == phone_position(s).observed_at.isoformat()  # type: ignore[union-attr]
     # The bus late: the planned tram is missed, the next one said (and delivered anew); after
     # the start of the class, the delay too (user's request of 11/12).
     routing.tram, routing.tram_at = "tram-2", datetime(2026, 12, 7, 9, 45, tzinfo=TZ)

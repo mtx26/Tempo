@@ -1213,6 +1213,28 @@ Résidences multiples (générique, rien de personnel dans le code) :
   (demande de l'utilisateur du 08/12) : « je n'y suis pas allé » retire le lieu prévu
   (`clear_planned_location`), pas seulement son trajet ; « j'y suis déjà » avance son début à
   maintenant, sans trajet aller, sa fin et son retour gardés. Le GPS n'intervient pas (option A du 08/12).
+  « Je suis sur le trajet » / « j'y vais maintenant » (décision de l'utilisateur du 11/12,
+  option B) : lieu prévu qui commence maintenant avec son trajet aller, même quand l'alternance
+  y place déjà l'utilisateur (sans lui, il reste au dernier lieu atteint par le téléphone) ;
+  pour sa résidence du jour, jusqu'à minuit (la résidence est la même ensuite : la fin n'est
+  pas un changement de base). Ce trajet en cours (`engine.Heading`,
+  `heading_journey`, `planning.service._heading`) part de l'arrêt suivant du véhicule où le
+  contrôle de départ a trouvé l'utilisateur à bord avec la même position
+  (`vehicle_sighting.ride`, écrit par `worker.jobs.departure_job`), sinon de la position
+  fraîche du téléphone, maintenant ; il arrive au plus tôt, il est suivi comme un trajet vers
+  un engagement (contrôle de départ, à bord) et le trajet suivant part une fois arrivé. Plus de
+  trajet en cours quand le dernier lieu atteint par le téléphone (`phone_place`) est ce lieu
+  (même avant son début : l'utilisateur y est allé, puis il est sorti) ou un lieu connu atteint
+  depuis son début (il est alors là), sans position fraîche, à moins de 150 m (ou de la
+  précision) du lieu, ou sans itinéraire trouvé (l'utilisateur est alors sur place, comme
+  avant). Le contrôle de départ ne donne aucune alerte de départ pour ce trajet : seulement le
+  suivi à bord. Limite : depuis la position, la recherche d'itinéraire couvre 2 h
+  (`DEPARTURE_LOOKAHEAD`) ; un trajet en cours introuvable disparaît sans être signalé ;
+  rentrer au dernier lieu connu atteint (« je rentre au kot, je suis sur le trajet » après
+  être parti du kot) ne donne pas de trajet en cours (prix de la règle de la promenade : sans
+  arrivée mémorisée par lieu prévu, Tempo ne distingue pas les deux) ; passer près d'un lieu
+  connu en route arrête le trajet en cours. Revue indépendante du 11/12 : trajet fantôme d'un long lieu prévu
+  et alerte « ce sera juste » sur un trajet déjà en cours, corrigés avant publication.
   Consignes du 08/12 (incidents de Lia) : `place_id` `""` retire le lieu d'une activité, à sa
   création comme pour toutes ses portées (un entraînement sans lieu se fait à la base en
   vigueur) ; un trajet vers le lieu d'une activité se corrige sur l'activité, jamais par un lieu
@@ -7074,6 +7096,21 @@ Revue de `eaef313`.
   une logique unifiée, réutilisée). Tests :
   `test_worker.py` (`test_refresh_platform_then_cancellation_preserves_plan_blocks`),
   `test_alerts.py`, `test_departure.py`.
+
+- 11/12, demande de l'utilisateur (0.19.0) : « Je ne vais pas en cours cet après-midi, je
+  vais à Grand-Reng, je suis sur le trajet » : Lia a noté l'absence, puis rien d'autre
+  (l'alternance mettait déjà Chez papa ce jour-là) ; Tempo croyait l'utilisateur encore au
+  bâtiment Rosa Parks (dernier lieu atteint) et prévoyait un trajet Rosa Parks → Chez papa à
+  13:33. Rejoué sur une copie de la production avec le vrai MOTIS. L'utilisateur a choisi
+  l'option B : le trajet en cours est planifié et suivi (§7, « je suis sur le trajet »),
+  rejoué : 11:31 → 11:50 depuis l'arrêt suivant du bus 134. Consigne de Lia : une première
+  règle générale demande de comprendre toute la situation et de traduire tout ce que le
+  message implique (l'utilisateur la trouvait trop « dirigée »). Le report de
+  « Développement dirigé par les modèles » au 19/12 dans le même aperçu n'est pas une règle :
+  trois calculs du même aperçu (solveur `FEASIBLE` en 20 s) ont donné trois déplacements
+  différents ; non corrigé ici. Tests : `test_worker.py`
+  (`test_a_journey_under_way_is_planned_from_the_phone_and_the_bus`,
+  `test_on_board_follows_the_ride_and_ends_the_live_notification`), `test_mcp_lia.py`.
 
 ## 13. Décisions techniques conservées
 

@@ -648,6 +648,9 @@ class _Trip:
     """The events it leaves and reaches (a direct journey between two activities: both)."""
     legs: list[dict[str, Any]]
     """The planned journey (``journey_payload``), as MOTIS last observed it when it did."""
+    under_way: bool = False
+    """The journey of a planned location the user is already on the way to
+    (``engine.heading_journey``): followed on board, never a departure alert."""
 
 
 def _next_outbound(session: Session, now: datetime) -> _Trip | None:
@@ -680,6 +683,7 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             trip["origin"],
             tuple(trip.get("serves", ())),
             list((trip.get("observed") or trip).get("legs") or ()),
+            under_way=trip["origin"] == "gps" and (row.anchor or "").startswith("stay-in:"),
         )
     return None
 
@@ -781,9 +785,22 @@ def departure_job(
             )
             and (onward := _journey_on(session, routing, trip, vehicle, tz)) is not None
         ):
+            # Where the vehicle goes next, for the journey of a planned location the user is on
+            # the way to (``planning.service._heading``), with the position it was found with.
+            stop = vehicle.next_stop
+            ride = {
+                "next_stop": {"lat": stop.lat, "lon": stop.lon, "stop_id": stop.stop_id},
+                "arrival": vehicle.arrival.isoformat(),
+                "seen": position.observed_at.isoformat(),
+            }
+            set_setting(session, "vehicle_sighting", {**sighting, "ride": ride})
             _follow_ride(session, trip, vehicle, onward, identity, now, tz)
             session.commit()
             return DepartureStatus.ON_BOARD.value
+        if trip.under_way:  # already left: nothing to tell before the ride is found
+            set_setting(session, "departure_check", None)
+            session.commit()
+            return None
         # The outbound block ends at the commitment start (the margin is inside the block).
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)

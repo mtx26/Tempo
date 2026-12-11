@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
+from tempo.const import ARRIVED_RADIUS_M, DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -59,10 +59,12 @@ from tempo.planning.engine import (
     Commitment,
     CommitmentKind,
     Conflict,
+    Heading,
     OutcomeStatus,
     PlanningInput,
     PlanningOutcome,
     free_minutes,
+    position_place,
 )
 from tempo.planning.planner import plan
 from tempo.planning.profiles import reader
@@ -78,8 +80,14 @@ from tempo.scheduler.model import (
 )
 from tempo.timeutil import Interval, end_of_day, local_midnight, subtract, utc
 from tempo.transport.itinerary import journey_payload
-from tempo.transport.location import PositionStatus, assess_position, last_change
-from tempo.transport.places import Place
+from tempo.transport.location import (
+    DeclaredStay,
+    PhonePosition,
+    PositionStatus,
+    assess_position,
+    last_change,
+)
+from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import RoutingProvider
 from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 
@@ -474,6 +482,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
 
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)
+    if assess_position(position, now) is not PositionStatus.FRESH:
+        position = None
     since = last_change(now, stays, alternation)
     reached = get_setting(session, "phone_place")
     compromised = {  # journeys found compromised in real time: their pairs routed directly
@@ -513,7 +523,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             if reached and utc(datetime.fromisoformat(reached["at"])) > utc(since)
             else None
         ),
-        position=position if assess_position(position, now) is PositionStatus.FRESH else None,
+        position=position,
+        heading=_heading(session, stays, position, reached, now),
         trips=trip_conditions(session, tz),
         preferences=preferences,
         buffer=timedelta(minutes=int(get_setting(session, "buffer_minutes"))),
@@ -530,6 +541,48 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         ),
     )
     return LoadedInput(data, spread, warnings, questions)
+
+
+def _heading(
+    session: Session,
+    stays: list[DeclaredStay],
+    position: PhonePosition | None,
+    reached: dict[str, Any] | None,
+    now: datetime,
+) -> Heading | None:
+    """The planned location the user is on the way to (« je suis sur le trajet », 11/12): in
+    force now, with a journey there, its fresh phone position away from it, and no known place
+    reached since it began nor its place reached last (``reached``,
+    ``worker.jobs._follow_phone_place``: the user is then somewhere known, or was there and
+    has gone out). Its journey leaves from the next stop of the vehicle the departure check
+    found the user on board with that position (``vehicle_sighting.ride``), when it has not
+    got there yet, else from the position now."""
+    if position is None:
+        return None
+    for stay in stays:
+        known = reached is not None and (
+            reached["id"] == stay.place.id
+            or utc(datetime.fromisoformat(reached["at"])) >= utc(stay.start)
+        )
+        if (
+            stay.travel_to
+            and not known
+            and utc(stay.start) <= utc(now) < utc(stay.end)
+            and position.coordinates.distance_m(stay.place.coordinates)
+            > max(ARRIVED_RADIUS_M, position.accuracy_m)
+        ):
+            ride = (get_setting(session, "vehicle_sighting") or {}).get("ride")
+            if (
+                ride is not None
+                and utc(datetime.fromisoformat(ride["seen"])) == utc(position.observed_at)
+                and utc(leaves := datetime.fromisoformat(ride["arrival"])) > utc(now)
+            ):
+                # Not the phone position, but standing for it (id ``planner.GPS``): the worker
+                # follows the ride from there like one from the position.
+                stop = Coordinates(**ride["next_stop"])
+                return Heading(stay, Place("gps", "Arrêt suivant", stop), leaves)
+            return Heading(stay, position_place(position), now)
+    return None
 
 
 LABELS = {

@@ -123,6 +123,11 @@ def test_lia_receives_gemini_s_tools_and_instructions(server: str) -> None:
             assert "« J'y suis déjà » : son début devient maintenant" in SERVICE
             assert "un entraînement sans lieu se fait à la base en vigueur" in SERVICE
             assert "si l'alternance le dit déjà, rien ne change" in SERVICE
+            # A departure under way is a planned location from now (prod, 11/12).
+            assert (
+                "« je suis sur le trajet » : lieu prévu qui commence maintenant, avec son"
+                in SERVICE
+            )
             assert "un accord, un refus ou un abandon passe par decide_proposal" in SERVICE
             tools = (await client.list_tools()).tools
             assert [(t.name, t.description, t.input_schema) for t in tools[: len(gemini)]] == [

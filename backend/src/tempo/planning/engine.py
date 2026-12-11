@@ -164,6 +164,18 @@ the pair is routed directly). The routing gives the access points and the journe
 
 
 @dataclass(frozen=True, slots=True)
+class Heading:
+    """The planned location the user is on the way to (« je suis sur le trajet », 11/12):
+    begun, with a journey there, not reached since its start, the phone position away from it;
+    its journey leaves from ``origin`` at ``leaves``: the phone position now, or the next stop
+    of the vehicle the user is on when it gets there (``planning.service._heading``)."""
+
+    stay: DeclaredStay
+    origin: Place
+    leaves: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class PlanningInput:
     now: datetime
     horizon_end: datetime
@@ -190,6 +202,9 @@ class PlanningInput:
     (``worker.jobs._follow_phone_place``): the user is there now, before ``initial_place``."""
     position: PhonePosition | None = None
     """Fresh and accurate phone position: the origin of the next journey when away."""
+    heading: Heading | None = None
+    """The planned location the user is on the way to (``Heading``): its journey
+    (``heading_journey``) comes first, the next one leaves once it has arrived."""
     trips: TripConditions = field(default_factory=TripConditions)
     """The conditions of the journeys (``slot.trips``), read by the travel tables."""
     profiles: ProfileReader | None = None
@@ -764,6 +779,8 @@ def _start(
     if previous is None:
         base, gps = first_origin(data, event.start, base, event.depart_from)
         after = after if gps is None else gps
+        arrival = [b.end for b in heading_journey(data, legs).blocks]
+        after = max([*arrival, *([] if after is None else [after])], key=utc, default=None)
     return base, True, _since(data, event.start, after, legs)
 
 
@@ -781,7 +798,8 @@ def first_origin(
         return departure or base, None
     base = departure or data.reached or data.initial_place or base
     if (
-        data.position is not None
+        data.heading is None  # on the way: from where it goes (``heading_journey``)
+        and data.position is not None
         and utc(first) - now <= DEPARTURE_LOOKAHEAD
         and (
             base is None
@@ -789,9 +807,34 @@ def first_origin(
             > max(ARRIVED_RADIUS_M, data.position.accuracy_m)
         )
     ):
-        return Place("gps", "Position actuelle", data.position.coordinates), now
+        return position_place(data.position), now
     reached = departure is None and base is not None and base == data.reached
     return base, now if reached else None
+
+
+def position_place(position: PhonePosition) -> Place:
+    """The phone position as the origin of a journey (its coordinates stay in Tempo)."""
+    return Place("gps", "Position actuelle", position.coordinates)
+
+
+def heading_journey(data: PlanningInput, legs: Legs) -> TravelPlan:
+    """The journey of the planned location the user is on the way to (``data.heading``),
+    arriving as early as it can, published as a journey to its place (not a way back: the
+    worker follows the ride on board, ``worker.jobs.departure_job``), its arrival standing for
+    the start. None found: nothing (the user at the place, as before it began)."""
+    if data.heading is None:
+        return TravelPlan()
+    stay, leaves = data.heading.stay, data.heading.leaves
+    here = LocatedEvent(leaves - MINUTE, leaves, data.heading.origin)
+    found = legs([here], end_place=stay.place, anchor=f"stay-in:{stay.ref}")
+    return TravelPlan(
+        [
+            replace(b, returning=False, event_title=stay.place.name, event_start=b.end)
+            for b in found.blocks
+            if b.status is TravelStatus.ROUTED
+        ],
+        warnings=found.warnings,
+    )
 
 
 type _Parts = list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock | None]]]
@@ -844,6 +887,9 @@ def route_outings(
     # way back (``_at_end``).
     parts: _Parts = []
     route = functools.partial(_route, data, out, parts, legs, avoid)
+    heading = heading_journey(data, legs)
+    out.travel += heading.blocks
+    out.warnings += heading.warnings
 
     chain: list[LocatedEvent] = []
     departure: tuple[Place | None, bool, datetime | None] = (None, True, None)
