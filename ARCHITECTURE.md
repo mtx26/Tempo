@@ -1798,9 +1798,12 @@ cours ⇒ question, seule cette journée est incertaine pour les entraînements 
 panne MOTIS (sonde au début du calcul, ou première recherche sans réponse : connexion, délai,
 HTTP 5xx) ⇒ aucun nouveau plan : rien du calcul interrompu n'est gardé (séances manquées
 comprises, retrouvées au calcul suivant), le plan publié reste inchangé (aucune version
-enregistrée, demande de recalcul non acquittée), la notification `routing_outage` l'annonce
-avec sa cause (« indisponible (cause) : ancien planning gardé jusqu'au retour du calcul
-d'itinéraire », une par jour, résolue au prochain plan publié) et le worker réessaie après
+enregistrée, demande de recalcul non acquittée) ; une coupure courte (redémarrage de MOTIS)
+reste silencieuse : seule une panne encore là au nouvel essai (deux calculs de suite en échec,
+`job_run`) est notifiée (`routing_outage`, « Trajets indisponibles : Tempo ne peut pas calculer
+les trajets pour le moment. Ton planning actuel est gardé et sera mis à jour dès que
+possible. », une par jour, résolue au prochain plan publié ; demande de l'utilisateur du
+11/12) et le worker réessaie après
 `REPLAN_RETRY_AFTER` (15 min) ; en conversation, `plan_now` répond que le routage est
 indisponible et que l'ancien planning est gardé ; solveur sans réponse ou violation ⇒ l'ancien
 plan reste actif. Une panne technique ne détruit jamais le dernier plan valide.
@@ -7102,6 +7105,16 @@ Revue de `eaef313`.
   celles que le téléphone envoie de lui-même mettent la suite à jour (demande du 11/12). Tests :
   `test_worker.py` (`test_on_board_follows_the_ride_and_ends_the_live_notification`),
   `homeassistant/tests/test_notify_bridge.py`.
+- 11/12, demande de l'utilisateur (0.20.1) : au déploiement de la 0.20.0, MOTIS redémarrait et
+  une notification « Routage indisponible — Le calcul d'itinéraire est indisponible (MOTIS
+  request failed: ConnectError)… » est partie : jargon, pour une coupure de quelques secondes.
+  Une coupure courte est désormais silencieuse ; seule une panne encore là au nouvel essai,
+  15 min plus tard, est dite en mots simples (§8). Les noms de ligne du TEC finissant par « / »
+  (« 134/ », tel quel dans ses horaires GTFS) sont dits sans (`motis._line`). Le trajet
+  « 16:49–18:00 » de l'agenda venait de l'aperçu de 11:30 (absence au cours de l'après-midi et
+  départ chez papa), resté en attente faute d'accord : Tempo croyait l'utilisateur au cours
+  jusqu'à 15:30 ; le calcul suivant, depuis la position, le retire. Tests : `test_worker.py`
+  (`test_a_motis_outage_keeps_the_published_plan_and_tries_again`), `test_motis.py`.
 - 11/12, demande de l'utilisateur (0.18.2) : deux notifications « Trajet vers Chez papa » à
   15 min d'écart, empilées, en jargon (« avis associé par MOTIS (OTHER_EFFECT) — … »).
   L'utilisateur n'a jamais demandé ces notifications d'avis : un comportement ancien du suivi

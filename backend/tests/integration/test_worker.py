@@ -444,9 +444,9 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
     sessions: sessionmaker[Session],
 ) -> None:
     """Refonte U, R4: MOTIS down when the requested re-plan runs: no new plan, the published one
-    stays as it is, the outage is notified (« ancien planning gardé ») and the request tried
-    again after ``REPLAN_RETRY_AFTER``; MOTIS back, the plan is published and the notice
-    resolved."""
+    stays as it is and the request is tried again after ``REPLAN_RETRY_AFTER``. A short outage
+    is silent; still down at the retry, it is notified in plain words (11/12); MOTIS back, the
+    plan is published and the notice resolved."""
     configure(sessions)
     ics_sync(sessions, FEED, NOW, TZ)
     assert replan_job(sessions, FakeRouting(), NOW, TZ) is not None
@@ -470,12 +470,20 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
         assert published(s) == plan_before
         assert [v.id for v in s.scalars(select(ScheduleVersion))] == [version.id]
         assert replan_request(s) is not None
-        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
-        assert "ancien planning gardé" in notice.message and notice.resolved_at is None
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
         run = s.get(JobRunRow, "replan")
         assert run is not None and (run.last_error or "").startswith("RoutingUnavailableError")
     assert replan_job(sessions, FakeRouting(), down + timedelta(minutes=1), TZ) is None
-    assert replan_job(sessions, FakeRouting(), down + REPLAN_RETRY_AFTER, TZ) == "requested"
+    still = down + REPLAN_RETRY_AFTER
+    assert replan_job(sessions, FakeRouting(fail=True), still, TZ) == "requested"
+    with sessions() as s:
+        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
+        assert notice.title == "Trajets indisponibles" and notice.resolved_at is None
+        assert notice.message == (
+            "Tempo ne peut pas calculer les trajets pour le moment. Ton planning actuel est "
+            "gardé et sera mis à jour dès que possible."
+        )
+    assert replan_job(sessions, FakeRouting(), still + REPLAN_RETRY_AFTER, TZ) == "requested"
     with sessions() as s:
         again = active_version(s)
         assert again is not None and again.id != version.id
@@ -515,8 +523,6 @@ def test_a_session_missed_during_an_outage_is_counted_by_the_next_plan(
         row = s.get(PlanItemRow, past_id)
         assert row is not None and row.state == "planned"
         assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "missed_block"]
-        (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
-        assert "indisponible (MOTIS down)" in notice.message
     assert replan_job(sessions, FakeRouting(), down + REPLAN_RETRY_AFTER, TZ) == "requested"
     with sessions() as s:
         row = s.get(PlanItemRow, past_id)

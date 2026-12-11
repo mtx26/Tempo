@@ -427,16 +427,20 @@ def replan_job(
                 error = f"PlanRejected: {version.solver_status}"
         except RoutingUnavailableError as exc:
             error = f"RoutingUnavailableError: {exc}"
-            retry = REPLAN_RETRY_AFTER // timedelta(minutes=1)
-            notify(
-                session,
-                "routing_outage",
-                "Routage indisponible",
-                f"Le calcul d'itinéraire est indisponible ({exc}) : ancien planning gardé "
-                "jusqu'au retour du calcul d'itinéraire. Nouvel essai automatique toutes les "
-                f"{retry} min.",
-                f"routing_outage:{now.astimezone(tz).date().isoformat()}",
-            )
+            # A short outage (MOTIS restarting) stays silent: said only when the retry after
+            # ``REPLAN_RETRY_AFTER`` fails too, in plain words (user's request of 11/12).
+            previous = session.get(JobRunRow, "replan")
+            if previous is not None and (previous.last_error or "").startswith(
+                "RoutingUnavailableError"
+            ):
+                notify(
+                    session,
+                    "routing_outage",
+                    "Trajets indisponibles",
+                    "Tempo ne peut pas calculer les trajets pour le moment. Ton planning actuel "
+                    "est gardé et sera mis à jour dès que possible.",
+                    f"routing_outage:{now.astimezone(tz).date().isoformat()}",
+                )
         except PlanningNotConfiguredError as exc:
             error = "PlanningNotConfiguredError: missing planning inputs"
             notify(

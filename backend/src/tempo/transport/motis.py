@@ -147,7 +147,7 @@ def _vehicles(
             Vehicle(
                 str(trip["tripId"]),
                 str(segment["mode"]),
-                trip.get("displayName"),
+                _line(trip.get("displayName")),
                 path,
                 next_stop,
                 arrival,
@@ -155,6 +155,12 @@ def _vehicles(
             for trip in segment["trips"]
         ]
     return tuple(found)
+
+
+def _line(name: str | None) -> str | None:
+    """A line as said at the stop: the TEC names some lines with a trailing ``/`` (« 134/ »,
+    11/12), never shown."""
+    return name.rstrip("/ ") or None if name else None
 
 
 def _time(value: Any) -> datetime:
@@ -207,7 +213,7 @@ def _leg(raw: dict[str, Any]) -> Leg:
         cancelled=bool(
             raw.get("cancelled") or origin.get("cancelled") or destination.get("cancelled")
         ),
-        line=raw.get("displayName") or raw.get("routeShortName") or raw.get("tripShortName"),
+        line=_line(raw.get("displayName") or raw.get("routeShortName") or raw.get("tripShortName")),
         agency=raw.get("agencyName"),
         departure_track=origin.get("track"),
         arrival_track=destination.get("track"),

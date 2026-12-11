@@ -494,3 +494,17 @@ def test_vehicles_near_a_point_at_a_time() -> None:
         phone, at, 300.0, timedelta(0)
     )
     assert 600 < phone.distance_to_path_m(on_time.path) < 700
+
+
+def test_a_tec_line_is_named_without_its_trailing_slash() -> None:
+    """The TEC names some lines « 134/ » (11/12): shown « 134 »."""
+    body = json.loads(json.dumps(AVAILABLE))
+    rail = next(leg for j in body["itineraries"] for leg in j["legs"] if leg.get("routeShortName"))
+    rail["displayName"] = rail["routeShortName"] = "134/"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=body)
+
+    journeys = client(handler).plan(PlanRequest(ORIGIN, DESTINATION, ARRIVE_BY, arrive_by=True))
+    assert "134" in {leg.line for j in journeys.journeys for leg in j.legs}
+    assert "134/" not in {leg.line for j in journeys.journeys for leg in j.legs}
