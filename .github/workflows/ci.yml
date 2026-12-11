@@ -1,6 +1,8 @@
 # CI: tests on every push and pull request; images published to GHCR only after green tests.
 #   push to main  -> ghcr.io/<owner>/tempo-{backend,routing}:latest and :sha-<short>
-#   tag vX.Y.Z    -> same images tagged X.Y.Z (the version to pin in Portainer: TEMPO_VERSION)
+#   tag vX.Y.Z    -> same images tagged X.Y.Z (the version to pin in Portainer: TEMPO_VERSION);
+#                    the tests are not run again when the CI already passed on main for that commit
+#                    (push main, wait for it, then push the tag)
 # Deployment stays manual (Portainer): nothing here touches the server.
 name: CI
 
@@ -13,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -36,22 +39,39 @@ jobs:
       run:
         working-directory: backend
     steps:
+      - name: Already tested on main
+        id: tested
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh run list -R "$GITHUB_REPOSITORY" -w CI -b main -c "$GITHUB_SHA" -s success --json databaseId -q length)
+          echo "skip=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: steps.tested.outputs.skip != 'true'
       - uses: astral-sh/setup-uv@v6
+        if: steps.tested.outputs.skip != 'true'
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Install
+        if: steps.tested.outputs.skip != 'true'
         run: uv sync --locked
       - name: Format
+        if: steps.tested.outputs.skip != 'true'
         run: uv run ruff format --check .
       - name: Lint
+        if: steps.tested.outputs.skip != 'true'
         run: uv run ruff check .
       - name: Types
+        if: steps.tested.outputs.skip != 'true'
         run: uv run mypy src tests
-      - name: Tests (coverage >= 90 %)
-        run: uv run pytest -q --cov=tempo --cov-fail-under=90
+      - name: Tests (coverage >= 90 %, in parallel)
+        if: steps.tested.outputs.skip != 'true'
+        run: uv run pytest -q -n auto --cov=tempo --cov-fail-under=90
       - name: Dependency vulnerability audit
+        if: steps.tested.outputs.skip != 'true'
         run: |
           uv export --format requirements-txt --no-hashes --no-emit-project -o "$RUNNER_TEMP/req.txt"
           uvx pip-audit --disable-pip --no-deps -r "$RUNNER_TEMP/req.txt"
