@@ -201,7 +201,8 @@ available, including after a commitment while you wait for the return trip.
 
 Home Assistant displays the plan passively: the `calendar.tempo` calendar, the remaining work in
 `todo.tempo_tasks`, sensors (next event, next departure, plan status, proposals, …) and
-notifications. There are no business buttons or forms. Each calendar item keeps its identifier
+notifications. There are no business buttons or forms: the buttons of a notification only answer
+Lia, as a message would. Each calendar item keeps its identifier
 from one computation to the next (an activity session, a trip). Past sessions remain displayed
 with their state (done, partial, missed). Study, tasks, training and outings are a single kind
 of data, the activity, planned as one block or in sessions. The remaining-work list shows open

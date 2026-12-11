@@ -1,7 +1,16 @@
 """Surface Tempo notifications, proposals and departure alerts in Home Assistant.
 
-Notifications are informative only: they carry no action button. Approving or refusing a
-proposal, or changing anything, is done by talking to the Tempo assistant.
+A notification never changes anything by itself: its buttons only answer Lia, the home's
+assistant, as if the user wrote to her (user's request of 11/12), and Lia changes Tempo through
+the conversation like any other message:
+
+* a question « tu vas au cours ? » (``attendance``) has « J'y vais », « Je n'y vais pas » and
+  « Répondre » (a text): the answer goes to Lia with the question, in a conversation of its own
+  (``lia-tempo-<notification>``);
+* a change to confirm asked in a conversation with Lia (``lia-``), and each reply of Lia to an
+  answer given on the phone, has « Accepter », « Refuser » (when a change waits for the user)
+  and « Répondre »: said to Lia in that conversation;
+* Lia's reply replaces the notification answered (one per conversation, its ``tag``).
 
 * every new unread backend notification becomes a persistent notification, is pushed to the
   optional notify service, and is then acknowledged in the backend so it is not shown twice;
@@ -25,12 +34,13 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlencode
 
 from homeassistant.components import persistent_notification
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -51,6 +61,17 @@ CLAUDE_HINT = (
 )
 
 
+LIA_CONVERSATION = "lia-"
+"""The conversations of Lia (the ids its card makes): their changes are confirmed with Lia."""
+ACTION_EVENT = "mobile_app_notification_action"
+ACTION_PREFIX = "TEMPO_"
+QUESTION_ACTIONS = {"GO": "J'y vais", "SKIP": "Je n'y vais pas"}
+"""The answers of a question (``attendance``), said to Lia after the question."""
+CONFIRM_ACTIONS = {"YES": "Accepter", "NO": "Refuser"}
+"""The answers of a change to confirm, said to Lia as they are."""
+UNAVAILABLE = "Lia ne peut pas répondre pour le moment. Réponds-lui dans sa carte."
+
+
 TRIP_PREFIX = "departure:"
 """Backend tag of the alerts and reminders of one trip (their ``due_at``: its start)."""
 
@@ -58,6 +79,20 @@ TRIP_PREFIX = "departure:"
 def phone_tag(tag: str) -> str:
     """The tag as the companion app takes it: letters, digits, ``-`` and ``_``, at most 64."""
     return re.sub(r"[^A-Za-z0-9_-]", "_", tag)[:64]
+
+
+def question_conversation(notification_id: str) -> str:
+    """The conversation with Lia where a question is answered."""
+    return f"{LIA_CONVERSATION}tempo-{notification_id}"
+
+
+def _actions(key: str, answers: dict[str, str], reply: str = "SAY") -> list[dict[str, str]]:
+    """The buttons of a notification answered to Lia, then « Répondre » (a text)."""
+    buttons = [
+        {"action": f"{ACTION_PREFIX}{verb}_{key}", "title": t} for verb, t in answers.items()
+    ]
+    text = {"action": f"{ACTION_PREFIX}{reply}_{key}", "title": "Répondre", "behavior": "textInput"}
+    return [*buttons, text]
 
 
 class TempoNotificationBridge:
@@ -73,6 +108,8 @@ class TempoNotificationBridge:
         self._surfaced: dict[str, bool] = {}
         self._in_flight: set[str] = set()
         self._notified_proposals: set[str] = set()
+        self._answering: set[str] = set()
+        """Conversations with an answer given on the phone: Lia's reply is notified with it."""
         self._location_requested = datetime.min.replace(tzinfo=dt_util.UTC)
         self._live: dict[str, str] = {}
         """Live notifications on the phone (phone tag) and the start that ends them (ISO)."""
@@ -89,6 +126,7 @@ class TempoNotificationBridge:
         """Load the live notifications to end, listen to coordinator updates, process."""
         self._live = await self._store.async_load() or {}
         self._unsubs.append(self._coordinator.async_add_listener(self._async_process))
+        self._unsubs.append(self._hass.bus.async_listen(ACTION_EVENT, self._async_action))
         self._async_process()
 
     @callback
@@ -129,6 +167,11 @@ class TempoNotificationBridge:
             title, message, due = "", "clear_notification", None
         elif str(notification["tag"]).startswith(TRIP_PREFIX) and due:
             data |= {"live_update": True, "notification_icon": "mdi:bus-clock"}
+        elif notification.get("kind") == "attendance":  # answered to Lia (user's request, 11/12)
+            data = {
+                "tag": phone_tag(question_conversation(notification_id)),
+                "actions": _actions(notification_id, QUESTION_ACTIONS, "ASK"),
+            }
         else:
             due = None
         if notification_id not in self._surfaced:
@@ -220,28 +263,130 @@ class TempoNotificationBridge:
         if (service := self.notify_service) is None or proposal.get("id") is None:
             return
         proposal_id = str(proposal["id"])
-        tag = f"tempo_proposal_{proposal_id}"
-        if proposal_id in self._notified_proposals or tag in self._in_flight:
+        conversation = proposal.get("conversation_id")
+        lia = (
+            conversation
+            if isinstance(conversation, str) and conversation.startswith(LIA_CONVERSATION)
+            else None
+        )
+        # One notification per conversation with Lia: the reply to an answer given on the
+        # phone carries the change to confirm (``_async_answer``).
+        tag = phone_tag(lia) if lia else f"tempo_proposal_{proposal_id}"
+        if (
+            proposal_id in self._notified_proposals
+            or tag in self._in_flight
+            or conversation in self._answering
+        ):
             return
         title = f"Tempo : {proposal.get('title') or 'modification à approuver'}"
         # Confirmed where it was asked (user's decision of 08/12): Claude's with Claude.
         claude = proposal.get("requested_by") == "claude"
         hint = CLAUDE_HINT if claude else PROPOSAL_HINT
-        # The page (Lia's card) only for what is decided there, not Claude's requests.
-        page = None if claude else self._entry.options.get(CONF_PROPOSAL_PAGE)
-        if page and (conversation := proposal.get("conversation_id")):
-            # Opened on the conversation where the request is answered (user's choice of 08/12).
-            page += ("&" if "?" in page else "?") + urlencode({"conversation": conversation})
-        # clickAction: the Android app; url: the iOS app.
-        data = {"tag": tag} | ({"clickAction": page, "url": page} if page else {})
+        data: dict[str, Any] = {"tag": tag} | ({} if claude else self._page(conversation))
+        if lia:
+            data["actions"] = _actions(lia, CONFIRM_ACTIONS)
         self._in_flight.add(tag)
         self._hass.async_create_task(
             self._async_deliver_proposal(service, proposal_id, title, hint, data),
             eager_start=True,
         )
 
+    def _page(self, conversation: Any) -> dict[str, str]:
+        """What a tap opens, with the option: the page of Lia's card (``clickAction``: the
+        Android app; ``url``: the iOS app), on the conversation where it is answered (user's
+        choice of 08/12)."""
+        page = self._entry.options.get(CONF_PROPOSAL_PAGE)
+        if not page:
+            return {}
+        if conversation:
+            page += ("&" if "?" in page else "?") + urlencode({"conversation": conversation})
+        return {"clickAction": page, "url": page}
+
+    @callback
+    def _async_action(self, event: Event) -> None:
+        """A button of a notification answered to Lia (``_actions``)."""
+        action = str(event.data.get("action") or "")
+        verb, _, key = action.removeprefix(ACTION_PREFIX).partition("_")
+        if not action.startswith(ACTION_PREFIX) or not key:
+            return
+        answer = (QUESTION_ACTIONS | CONFIRM_ACTIONS).get(verb) or (
+            str(event.data.get("reply_text") or "").strip() if verb in ("ASK", "SAY") else ""
+        )
+        if not answer:
+            return
+        self._hass.async_create_task(
+            self._async_answer(verb, key, answer, event.context.user_id), eager_start=True
+        )
+
+    async def _async_answer(self, verb: str, key: str, answer: str, user: str | None) -> None:
+        """Say the answer to Lia, then notify her reply in place of the notification answered,
+        with the change it leaves to confirm, if any."""
+        if (service := self.notify_service) is None:
+            return
+        question = verb in ("GO", "SKIP", "ASK")
+        conversation = question_conversation(key) if question else key
+        title, text = "Lia", answer
+        self._answering.add(conversation)
+        try:
+            if question:
+                asked = await self._coordinator.client.result("list_notifications", {"limit": 50})
+                found = next((n for n in asked["notifications"] if str(n.get("id")) == key), None)
+                if found is None:
+                    return
+                title = str(found.get("title") or "Tempo")
+                text = (
+                    f"Tempo me demande : « {title} : {found.get('message')} » Ma réponse : {answer}"
+                )
+            spoken = await self._async_ask_lia(text, conversation, user)
+            await self._coordinator.async_refresh()
+            pending = next(
+                (
+                    p
+                    for p in (self._coordinator.data.proposals if self._coordinator.data else [])
+                    if p.get("conversation_id") == conversation
+                    and p.get("status", "pending") == "pending"
+                ),
+                None,
+            )
+            if pending is not None:
+                self._notified_proposals.add(str(pending["id"]))
+            data: dict[str, Any] = {
+                "tag": phone_tag(conversation),
+                "actions": _actions(conversation, CONFIRM_ACTIONS if pending else {}),
+            } | self._page(conversation)
+            await self._async_call_notify(service, title, spoken or UNAVAILABLE, data)
+        except (HomeAssistantError, TempoError) as err:
+            LOGGER.warning("Tempo answer to Lia failed (%s)", type(err).__name__)
+        finally:
+            self._answering.discard(conversation)
+
+    async def _async_ask_lia(self, text: str, conversation: str, user: str | None) -> str | None:
+        """Lia's reply to ``text`` in ``conversation`` (her Assist agent); None without Lia."""
+        agent = next(
+            (
+                e.entity_id
+                for e in er.async_get(self._hass).entities.values()
+                if e.platform == "lia" and e.domain == "conversation"
+            ),
+            None,
+        )
+        if agent is None:
+            LOGGER.warning("Lia's conversation agent was not found: the answer was not sent")
+            return None
+        result = await self._hass.services.async_call(
+            "conversation",
+            "process",
+            {"agent_id": agent, "text": text, "conversation_id": conversation, "language": "fr"},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=user),
+        )
+        response: dict[str, Any] = cast(dict[str, Any], result or {})
+        speech = (response.get("response") or {}).get("speech") or {}
+        return str((speech.get("plain") or {}).get("speech") or "").strip() or None
+
     async def _async_deliver_proposal(
-        self, service: str, proposal_id: str, title: str, hint: str, data: dict[str, str]
+        self, service: str, proposal_id: str, title: str, hint: str, data: dict[str, Any]
     ) -> None:
         tag = data["tag"]
         try:

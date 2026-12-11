@@ -23,7 +23,7 @@ import traceback
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -47,6 +47,7 @@ from tempo.const import (
     ICS_PAST,
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
+    LEFT_PLACE_RADIUS_M,
     MAX_ICS_BYTES,
     NEAR_TERM_CHANGE,
     NIGHTLY_REPLAN,
@@ -717,6 +718,82 @@ def _follow_phone_place(session: Session, position: PhonePosition | None, now: d
         request_replan(session, now)
 
 
+def _ask_attendance(session: Session, lesson: ActivityRow, message: str, tz: ZoneInfo) -> None:
+    """Ask once whether the user goes to this class (user's request of 11/12): the question
+    (``attendance``) is answered on the phone, to Lia, as if told to her (Home Assistant)."""
+    title = f"{lesson.title} à {_hm(lesson.earliest_start_at, tz)}"
+    notify(session, "attendance", title, message, f"attendance:{lesson.id}")
+
+
+def _ask_if_leaving(
+    session: Session, position: PhonePosition | None, now: datetime, tz: ZoneInfo
+) -> None:
+    """The phone, last at the place of a class of the day still to come, is now
+    ``LEFT_PLACE_RADIUS_M`` away from it: « tu vas encore au cours ? »."""
+    last = get_setting(session, "phone_place")
+    if (
+        last is None
+        or position is None
+        or assess_position(position, now) is not PositionStatus.FRESH
+    ):
+        return
+    tomorrow = datetime.combine(now.astimezone(tz).date() + timedelta(days=1), time(), tz)
+    lesson = next(
+        (
+            row
+            for row in session.scalars(
+                select(ActivityRow)
+                .where(
+                    ActivityRow.kind == "class",
+                    ActivityRow.status == "active",
+                    ActivityRow.place_id.is_not(None),
+                    ActivityRow.latest_end_at > now,
+                    ActivityRow.earliest_start_at < tomorrow,
+                )
+                .order_by(ActivityRow.earliest_start_at)
+            )
+            if (attended := row.attended()) is not None and attended[1] > now
+        ),
+        None,
+    )
+    place = None if lesson is None else session.get(PlaceRow, lesson.place_id)
+    before = session.get(PlaceRow, last["id"])
+    if (
+        lesson is not None
+        and place is not None
+        and before is not None
+        and place.coordinates.distance_m(before.coordinates) <= ACCESS_SNAP_RADIUS_M
+        and position.coordinates.distance_m(place.coordinates) > LEFT_PLACE_RADIUS_M
+    ):
+        message = f"Tu as quitté {place.name}. Tu vas encore au cours ?"
+        _ask_attendance(session, lesson, message, tz)
+
+
+def _ask_if_not_leaving(
+    session: Session, trip: _Trip, position: PhonePosition | None, now: datetime, tz: ZoneInfo
+) -> None:
+    """Too late for a class and the phone still where its journey leaves from: « tu vas au
+    cours ? »."""
+    if (
+        trip.origin == "gps"
+        or position is None
+        or assess_position(position, now) is not PositionStatus.FRESH
+        or position.coordinates.distance_m(_coordinates(session, trip.origin))
+        > max(ARRIVED_RADIUS_M, position.accuracy_m)
+    ):
+        return
+    lesson = session.scalar(
+        select(ActivityRow).where(
+            ActivityRow.kind == "class",
+            ActivityRow.status == "active",
+            ActivityRow.earliest_start_at == trip.event_start,
+            ActivityRow.place_id == trip.destination.id,
+        )
+    )
+    if lesson is not None:
+        _ask_attendance(session, lesson, "Tu n'es pas parti. Tu vas au cours ?", tz)
+
+
 def _uses_position(check: dict[str, Any]) -> bool:
     """Whether a re-plan at the time of this departure check leaves from the phone position:
     the planner uses it from ``DEPARTURE_LOOKAHEAD`` before the commitment
@@ -739,6 +816,7 @@ def departure_job(
     with sessions() as session:
         position = phone_position(session)
         _follow_phone_place(session, position, now)
+        _ask_if_leaving(session, position, now, tz)
         session.commit()  # never holds ``replan_state`` during the routing below
         trip = _next_outbound(session, now)
         if trip is None:
@@ -834,6 +912,8 @@ def departure_job(
         ):
             request_replan(session, now)
         set_setting(session, "departure_check", state)
+        if advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE):
+            _ask_if_not_leaving(session, trip, position, now, tz)
         raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,

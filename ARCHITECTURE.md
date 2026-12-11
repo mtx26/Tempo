@@ -2055,6 +2055,21 @@ flowchart TD
   garde une seule identité, l'activité (`departure:<activité>:…`, un engagement fixe : son
   début officiel) : une seule notification, mise à jour ; déplacée (autre `due_at`, le début
   de l'engagement), elle est remise de nouveau avec le nouvel horaire (`store.notify_trip`).
+- Question « tu vas au cours ? » (demande de l'utilisateur du 11/12), posée une fois par
+  cours (clé `attendance:<cours>`, type `attendance`), à chaque contrôle de départ, sans LLM :
+  le téléphone, dont le dernier lieu atteint (`phone_place`) est le lieu du prochain cours du
+  jour encore à venir (présence déclarée comprise, absent : rien), en est à plus de
+  `LEFT_PLACE_RADIUS_M` (2 km, valeur choisie sans consigne : « je quitte Mons ») : « Tu as
+  quitté <lieu>. Tu vas encore au cours ? » ; ou le contrôle du trajet d'un cours est en
+  retard ou impossible et le téléphone est encore au départ du trajet : « Tu n'es pas parti.
+  Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Sur le téléphone,
+  elle a « J'y vais », « Je n'y vais pas » et « Répondre » (texte) : Home Assistant dit la
+  réponse à Lia, avec la question, dans une conversation à elle (`lia-tempo-<notification>`),
+  comme un message de l'utilisateur ; Lia applique ses règles (absence, trajet en cours,
+  aperçu à confirmer) et sa réponse remplace la question. Un changement qui attend l'accord de
+  l'utilisateur dans une conversation avec Lia (`lia-…`) a « Accepter », « Refuser » et
+  « Répondre », dits à Lia dans cette conversation : une notification par conversation. Les
+  boutons ne changent rien eux-mêmes (§2 : la conversation reste la seule interface).
 - Notification en direct (demande du 10/12) : sur le téléphone, Home Assistant envoie les
   notifications d'un trajet comme une seule notification en direct (`live_update` de
   l'application compagnon : Live Activity sur iOS 17.2+, Live Update sur Android ; Home
@@ -7111,6 +7126,20 @@ Revue de `eaef313`.
   différents ; non corrigé ici. Tests : `test_worker.py`
   (`test_a_journey_under_way_is_planned_from_the_phone_and_the_bus`,
   `test_on_board_follows_the_ride_and_ends_the_live_notification`), `test_mcp_lia.py`.
+
+- 11/12, demande de l'utilisateur (0.20.0) : quand Tempo voit l'utilisateur quitter le lieu
+  d'un cours du jour encore à venir, ou ne pas partir pour un cours, une notification lui
+  demande s'il y va, avec une réponse directe sur la notification qui agit comme un message à
+  Lia (§10). Décisions prises sans consigne : seuil de 2 km (`LEFT_PLACE_RADIUS_M`) ; « pas
+  parti » = contrôle en retard ou impossible avec le téléphone au départ du trajet ; une
+  seule question par cours ; « Accepter » et « Refuser » aussi sur les autres changements à
+  confirmer d'une conversation avec Lia (la confirmation de l'aperçu suit la règle générale :
+  rien n'est appliqué sans l'accord). Les boutons visent l'application iOS (« Répondre » :
+  `behavior: textInput` ; Android n'accepte un texte que pour l'action `REPLY`). Non vérifié
+  sur un vrai téléphone. Tests : `test_worker.py` (`…asks_whether_the_user_goes`,
+  `test_late_away_from_the_origin_asks_nothing`,
+  `test_leaving_after_the_last_class_of_the_day_asks_nothing`),
+  `homeassistant/tests/test_notify_bridge.py`.
 
 ## 13. Décisions techniques conservées
 

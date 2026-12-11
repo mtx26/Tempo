@@ -165,6 +165,10 @@ ARRIVED_RADIUS_M = 150.0
 """A trusted position this close to the destination: already there, no trip needed."""
 ACCESS_SNAP_RADIUS_M = 300.0
 """A position this close to a place uses the place's transport access point."""
+LEFT_PLACE_RADIUS_M = 2000.0
+"""A trusted position this far from the place of a class of the day still to come, the phone
+having been there: the user has left it (« je quitte Mons ») and is asked whether they still go
+(user's request of 11/12)."""
 ON_BOARD_RADIUS_M = 300.0
 """A trusted position this close to where a vehicle MOTIS has there may be at its time, twice
 in two places: the user is on board (user's requests of 10/12 and 11/12)."""

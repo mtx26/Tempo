@@ -2,9 +2,10 @@
 
 Tempo is a self-hosted personal planner managed by natural-language conversation. This
 integration provides the Assist conversation agent, a read-only calendar, sensors and the
-remaining-work list, pushes the phone GPS position and surfaces notifications; it refreshes at
-once after a change made through Lia, the home's assistant (event ``lia_reply``). It exposes no
-business form, button or service: every change goes through the conversation. It talks to the
+remaining-work list, pushes the phone GPS position and surfaces notifications, whose buttons
+answer Lia, the home's assistant; it refreshes at once after a change made through Lia (event
+``lia_reply``). It exposes no business form, button or service: every change goes through the
+conversation. It talks to the
 private Tempo backend over the internal network with a bearer token.
 """
 

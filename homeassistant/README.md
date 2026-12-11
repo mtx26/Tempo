@@ -37,7 +37,7 @@ The backend, its architecture, its configuration and its deployment are document
 
 | Area | Status |
 |---|---|
-| Integration (version 0.19.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
+| Integration (version 0.20.0) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
 | Contract with the backend | **Tested** by the backend tests (and their CI): a contract test runs this integration's real API client against the real backend. |
 | Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py`). |
 | Installation through HACS | **Verified**: installed through HACS (custom repository) in the production Home Assistant (08/12). |
@@ -77,6 +77,7 @@ flowchart LR
 | Sensors | Next event, Next departure, Departure status, Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and a diagnostic Settings sensor. |
 | Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
 | Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant; with the option *Page opened by a notification to confirm* (for example `/lovelace/lia`, the dashboard of Lia's card), a tap on that notification opens the page, where the conversation is shown, with `?conversation=<id>`: the conversation where the request is answered (`conversation_id`, read in `list_proposals` by the REST clients only, such as this integration, never by a model), which Lia's card opens (`clickAction` on Android, `url` on iOS, keys of the companion app); not for a request prepared with Claude, decided with Claude. |
+| Answers on the phone | A question « tu vas au cours ? » (kind `attendance`) has the buttons *J'y vais*, *Je n'y vais pas* and *Répondre* (a text, iOS `textInput`). The answer is said to Lia, the home's assistant (`conversation.process` with Lia's agent, the phone's user as context), with the question, in a conversation of its own (`lia-tempo-<notification>`). Lia's reply replaces the question on the phone (same `tag`). When a change waits for the user's agreement in a conversation with Lia (`lia-…`), its notification, and Lia's reply to an answer given on the phone, has *Accepter*, *Refuser* and *Répondre*, said to Lia in that conversation: one notification per conversation. Lia's agent missing: « Lia ne peut pas répondre pour le moment ». Button events: `mobile_app_notification_action`, `TEMPO_<answer>_<notification or conversation>`. |
 | Diagnostics | Downloadable diagnostics with the token and coordinates redacted. |
 
 The **Departure status** sensor takes one of these states: `on_time`, `leave_now`,
@@ -85,8 +86,8 @@ The **Departure status** sensor takes one of these states: `on_time`, `leave_now
 `no_solution`, `invalid` or `none`.
 
 The integration provides **no business service, button, form or dashboard** that changes the
-plan: every change goes through the conversation. Notifications are informative and carry no
-action button. The integration screens only hold technical configuration: URL, token, tracker,
+plan: every change goes through the conversation. A notification's buttons only answer Lia, the
+home's assistant, as a message of the user would (see *Answers on the phone*). The integration screens only hold technical configuration: URL, token, tracker,
 polling interval, notify service, page opened by a notification to confirm, AI model, public
 calendar address and university timetable iCal URL.
 
@@ -160,8 +161,8 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
    - **AI model**: the Gemini models available in the backend's Google Cloud project. The
      backend tests a model before using it. The field is absent when the backend has no AI
      configured.
-   - **Notify service** (optional): an existing `notify` service, for departure alerts and
-     informative notifications.
+   - **Notify service** (optional): an existing `notify` service, for departure alerts,
+     notifications and the questions answered on the phone.
 
 **Options**, editable at any time from the integration's **Configure** button: AI model, phone
 tracker, polling interval (default 60 s, minimum 30 s), notify service, page opened by a

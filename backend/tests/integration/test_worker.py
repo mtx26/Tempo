@@ -1827,3 +1827,125 @@ def test_relative_reminder_ends_after_its_target(sessions: sessionmaker[Session]
     reminders_job(sessions, datetime(2026, 12, 8, 16, 0, tzinfo=TZ), TZ)
     with sessions() as s:
         assert s.scalars(select(ReminderRow)).one().status == "done"
+
+
+def _phone_at(sessions: sessionmaker[Session], now: datetime, lat: float, lon: float) -> None:
+    with sessions() as s:
+        s.merge(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=lat,
+                longitude=lon,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.commit()
+
+
+def _questions(sessions: sessionmaker[Session]) -> list[NotificationRow]:
+    with sessions() as s:
+        return list(s.scalars(select(NotificationRow).where(NotificationRow.kind == "attendance")))
+
+
+def test_still_at_home_after_the_departure_for_a_class_asks_whether_the_user_goes(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's request of 11/12: the departure for a class is past and the phone is still where
+    the journey leaves from: Tempo asks once whether the user goes (answered on the phone)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    on_time = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
+    _phone_at(sessions, on_time, 50.668, 4.612)
+    assert departure_job(sessions, FakeRouting(), on_time, TZ) == "at_risk"
+    assert not _questions(sessions)  # still in time: no question
+    late = datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
+    _phone_at(sessions, late, 50.668, 4.612)
+    assert departure_job(sessions, FakeRouting(), late, TZ) in ("late", "impossible")
+    departure_job(sessions, FakeRouting(), late + timedelta(minutes=2), TZ)
+    (question,) = _questions(sessions)
+    assert question.title == "Analyse à 10h00"
+    assert question.message == "Tu n'es pas parti. Tu vas au cours ?"
+    with sessions() as s:
+        lesson = s.scalar(select(ActivityRow).where(ActivityRow.kind == "class"))
+        assert lesson is not None
+        assert question.dedupe_key == f"attendance:{lesson.id}"
+
+
+def test_late_away_from_the_origin_asks_nothing(sessions: sessionmaker[Session]) -> None:
+    """Late but already gone from the journey's origin: on the way, nothing is asked."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    late = datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
+    _phone_at(sessions, late, 50.70, 4.50)
+    departure_job(sessions, FakeRouting(), late, TZ)
+    assert not _questions(sessions)
+
+
+@pytest.mark.parametrize(
+    ("where", "attendance", "asked"),
+    [
+        ((50.70, 4.40), None, True),  # about 12 km from the campus
+        ((50.86, 4.36), None, False),  # about 1.3 km: still around
+        ((50.70, 4.40), "absent", False),  # already said not to go
+    ],
+)
+def test_leaving_the_place_of_a_class_still_to_come_asks_whether_the_user_goes(
+    sessions: sessionmaker[Session],
+    where: tuple[float, float],
+    attendance: str | None,
+    asked: bool,
+) -> None:
+    """User's request of 11/12: the phone was at the campus and goes away from it while a class
+    of the day is still to come: Tempo asks once whether the user still goes."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    if attendance:
+        with sessions() as s:
+            lesson = s.scalar(
+                select(ActivityRow)
+                .where(ActivityRow.kind == "class")
+                .order_by(ActivityRow.earliest_start_at)
+            )
+            assert lesson is not None
+            ctx = OpContext(session=s, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
+            done = run_operation(
+                ctx,
+                "set_class_attendance",
+                {"activity_id": str(lesson.id), "attendance": attendance},
+            )
+            assert done["ok"], done
+            s.commit()
+    with sessions() as s:
+        set_setting(s, "phone_place", {"id": "campus", "at": NOW.isoformat()})
+        s.commit()
+    now = datetime(2026, 12, 7, 8, 0, tzinfo=TZ)  # the 10:00 class still to come
+    _phone_at(sessions, now, *where)
+    departure_job(sessions, FakeRouting(), now, TZ)
+    departure_job(sessions, FakeRouting(), now + timedelta(minutes=2), TZ)
+    questions = _questions(sessions)
+    assert len(questions) == int(asked)
+    if asked:
+        assert questions[0].title == "Analyse à 10h00"
+        assert questions[0].message == "Tu as quitté Campus. Tu vas encore au cours ?"
+
+
+def test_leaving_after_the_last_class_of_the_day_asks_nothing(
+    sessions: sessionmaker[Session],
+) -> None:
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    with sessions() as s:
+        set_setting(s, "phone_place", {"id": "campus", "at": NOW.isoformat()})
+        s.commit()
+    now = datetime(2026, 12, 7, 12, 30, tzinfo=TZ)  # the day's class is over
+    _phone_at(sessions, now, 50.70, 4.40)
+    departure_job(sessions, FakeRouting(), now, TZ)
+    assert not _questions(sessions)
