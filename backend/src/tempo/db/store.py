@@ -314,10 +314,10 @@ def notify_trip(
 
 def notification_tag(row: NotificationRow) -> str:
     """What a notification replaces where it is shown (Home Assistant, the phone): the alerts
-    and reminders of one trip replace each other (``departure:<trip>``), any other notification
-    is its own (its id)."""
+    and reminders of one trip replace each other (``departure:<trip>``), and so do the news of
+    one journey (``transport:<journey>``); any other notification is its own (its id)."""
     key = row.dedupe_key
-    return key.rpartition(":")[0] if key.startswith("departure:") else str(row.id)
+    return key.rpartition(":")[0] if key.startswith(("departure:", "transport:")) else str(row.id)
 
 
 def resolve_absent(

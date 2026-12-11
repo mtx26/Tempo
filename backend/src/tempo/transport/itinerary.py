@@ -594,11 +594,8 @@ def journey_notes(journey: Journey, *, planning_snapshot: bool = False) -> Journ
             minutes = int(late.total_seconds() // 60)
             source = "indiqué à la planification" if planning_snapshot else "indiqué par MOTIS"
             specific.append(f"retard {source} +{minutes} min sur {leg.line or leg.mode}")
-    specific += [
-        f"avis associé par MOTIS ({alert.effect}) — {alert.header}"
-        for alert in journey.disruptions
-        if alert.impact_periods
-    ]
+    # The operator's own words, without MOTIS's codes (user's request of 11/12).
+    specific += [f"Avis : {alert.header}" for alert in journey.disruptions if alert.impact_periods]
     agencies = sorted(
         {
             leg.agency or leg.mode

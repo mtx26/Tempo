@@ -185,7 +185,7 @@ def test_warnings_report_delay_and_timed_disruption() -> None:
     advice = check_departure(LECTURE, fresh(), Provider([journey]), now=NOW, buffer=BUFFER)
     assert advice.warnings == [
         "retard indiqué par MOTIS +4 min sur IC",
-        "avis associé par MOTIS (DETOUR) — Travaux IC",
+        "Avis : Travaux IC",
     ]
 
 

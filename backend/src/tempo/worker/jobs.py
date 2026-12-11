@@ -562,7 +562,9 @@ def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: dat
                     "transport",
                     f"Trajet vers {trip['destination_name']}",
                     message,
-                    f"transport:{digest(trip['itinerary_id'] + ':' + message)}",
+                    # One per trip on the phone (``notification_tag``): a new notice replaces
+                    # the previous one (user's request of 11/12).
+                    f"transport:{digest(trip['itinerary_id'])}:{digest(message)}",
                 )
             if disrupted and replan_request(session) is None:
                 request_replan(session, now)
@@ -603,7 +605,10 @@ def _observe(
     )
     newly = disrupted and trip.get("refresh_status") != "disrupted"
     previous = trip.get("observed") or trip
-    messages = [note for note in observed["warnings"] if note not in previous.get("warnings", [])]
+    # As for the departure alerts (0.16.6), the notices and line delays stay in the journey's
+    # description, never in a notification: the user never asked for them (11/12); only a new
+    # platform and a compromised journey are notified.
+    messages: list[str] = []
     for before, after in zip(
         (leg for leg in previous.get("legs", []) if leg.get("trip_id")),
         (leg for leg in observed["legs"] if leg.get("trip_id")),

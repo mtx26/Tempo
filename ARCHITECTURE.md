@@ -1335,7 +1335,11 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   Les observations enrichissent le trajet publié : le worker n'écrit que `plan_item.observed`
   du trajet, et seulement s'il n'a pas été republié entre-temps. Les créneaux planifiés et les
   horaires théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
-  déclenche une notification. Une suppression, une correspondance compromise ou un
+  déclenche une notification « Trajet vers … », comme un trajet compromis ; celles d'un même
+  trajet se remplacent sur le téléphone (`transport:<trajet>:<message>`, `notification_tag`).
+  Comme pour les alertes de départ, les avis et retards de ligne restent dans la description du
+  trajet, jamais dans une notification ; un avis s'y écrit dans les mots de l'exploitant
+  (« Avis : … »), sans les codes de MOTIS (demande du 11/12). Une suppression, une correspondance compromise ou un
   dépassement de la marge d'arrivée déclenche la replanification locale.
 - Les préférences de transport sont des conditions de trajet (§5 ; `set_condition` avec
   `trips`, `delete_condition`, listées par `get_rules`), permanentes ou datées, voulues ou
@@ -7059,6 +7063,17 @@ Revue de `eaef313`.
   celles que le téléphone envoie de lui-même mettent la suite à jour (demande du 11/12). Tests :
   `test_worker.py` (`test_on_board_follows_the_ride_and_ends_the_live_notification`),
   `homeassistant/tests/test_notify_bridge.py`.
+- 11/12, demande de l'utilisateur (0.18.2) : deux notifications « Trajet vers Chez papa » à
+  15 min d'écart, empilées, en jargon (« avis associé par MOTIS (OTHER_EFFECT) — … »).
+  L'utilisateur n'a jamais demandé ces notifications d'avis : un comportement ancien du suivi
+  des trajets, jamais validé, que le nettoyage de la 0.16.6 n'avait pas couvert. Les
+  nouvelles d'un trajet (`refresh_travel`) suivent la règle des alertes de départ (0.16.6) :
+  avis et retards de ligne dans la description du trajet seulement ; changement de quai et
+  trajet compromis notifiés, une notification par trajet sur le téléphone (étiquette par
+  trajet) ; un avis s'écrit « Avis : <texte de l'exploitant> » (demande de l'utilisateur :
+  une logique unifiée, réutilisée). Tests :
+  `test_worker.py` (`test_refresh_platform_then_cancellation_preserves_plan_blocks`),
+  `test_alerts.py`, `test_departure.py`.
 
 ## 13. Décisions techniques conservées
 

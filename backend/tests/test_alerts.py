@@ -134,8 +134,7 @@ def test_alerts_do_not_affect_the_choice_between_itineraries() -> None:
     assert only_disrupted.blocks[0].journey is disrupted
     assert not only_disrupted.issues
     assert only_disrupted.warnings == [
-        "avis associé par MOTIS (NO_SERVICE) — Ligne E69 interrompue "
-        "(Kot -> Campus (2026-12-01T08:50:00+00:00))",
+        "Avis : Ligne E69 interrompue (Kot -> Campus (2026-12-01T08:50:00+00:00))",
     ]
 
 
@@ -177,7 +176,7 @@ def test_return_trip_warnings() -> None:
     back = journey(11, 5, alerts=(NO_SERVICE,))
     plan = day_travel([lecture()], Fixed([back]), start_place=CAMPUS, end_place=HOME)
     assert plan.blocks[0].journey is back
-    assert plan.warnings and plan.warnings[0].startswith("avis associé par MOTIS (NO_SERVICE)")
+    assert plan.warnings and plan.warnings[0].startswith("Avis : Ligne E69")
 
 
 def test_general_notices_are_grouped_and_native_timed_associations_are_kept() -> None:

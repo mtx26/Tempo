@@ -39,6 +39,7 @@ from tempo.db.store import (
     active_version,
     digest,
     get_setting,
+    notification_tag,
     notify_trip,
     replan_request,
     replan_state,
@@ -1339,7 +1340,10 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
             )
         )
 
-    platform = replace(journey, legs=(replace(leg, realtime=True, departure_track="2"),))
+    # A late departure (a line delay): in the journey's description, never notified (11/12).
+    late_start = departure + timedelta(minutes=4)
+    late = replace(leg, realtime=True, departure_track="2", start=late_start)
+    platform = replace(journey, legs=(late,), departure=late_start)
     assert jobs.refresh_travel(sessions, lambda _: platform, NOW) == 1
     with sessions() as session:
         assert replan_request(session) is None
@@ -1347,12 +1351,20 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
         assert datetime.fromisoformat(trip["end"]) == end  # the plan's times are untouched
         assert trip["legs"][0]["departure_track"] == "1"
         assert trip["observed"]["legs"][0]["departure_track"] == "2"
-        assert "nouveau quai 2" in session.scalars(select(NotificationRow)).one().message
+        assert trip["observed"]["warnings"] == [
+            "retard indiqué à la planification +4 min sur REGIONAL_RAIL"
+        ]
+        assert session.scalars(select(NotificationRow)).one().message == (
+            "REGIONAL_RAIL : nouveau quai 2."
+        )
 
-    cancelled = replace(platform, legs=(replace(leg, realtime=True, cancelled=True),))
+    cancelled = replace(platform, legs=(replace(late, cancelled=True),))
     assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
     with sessions() as session:
         assert replan_request(session) is not None
+        # The news of one journey replace each other on the phone (user's request of 11/12).
+        news = session.scalars(select(NotificationRow)).all()
+        assert len(news) == 2 and len({notification_tag(n) for n in news}) == 1
 
 
 def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> None:
