@@ -168,10 +168,13 @@ class TempoNotificationBridge:
         elif str(notification["tag"]).startswith(TRIP_PREFIX) and due:
             data |= {"live_update": True, "notification_icon": "mdi:bus-clock"}
         elif notification.get("kind") == "attendance":  # answered to Lia (user's request, 11/12)
-            data = {
-                "tag": phone_tag(question_conversation(notification_id)),
-                "actions": _actions(notification_id, QUESTION_ACTIONS, "ASK"),
-            }
+            due, data = (
+                None,
+                {
+                    "tag": phone_tag(question_conversation(notification_id)),
+                    "actions": _actions(notification_id, QUESTION_ACTIONS, "ASK"),
+                },
+            )
         else:
             due = None
         if notification_id not in self._surfaced:
@@ -329,9 +332,13 @@ class TempoNotificationBridge:
         self._answering.add(conversation)
         try:
             if question:
-                asked = await self._coordinator.client.result("list_notifications", {"limit": 50})
+                # Delivered, the question is acknowledged: searched among the read ones too.
+                asked = await self._coordinator.client.result(
+                    "list_notifications", {"unread_only": False, "limit": 50}
+                )
                 found = next((n for n in asked["notifications"] if str(n.get("id")) == key), None)
                 if found is None:
+                    LOGGER.warning("Tempo question %s answered on the phone was not found", key)
                     return
                 title = str(found.get("title") or "Tempo")
                 text = (
@@ -348,15 +355,20 @@ class TempoNotificationBridge:
                 ),
                 None,
             )
-            if pending is not None:
-                self._notified_proposals.add(str(pending["id"]))
             data: dict[str, Any] = {
                 "tag": phone_tag(conversation),
                 "actions": _actions(conversation, CONFIRM_ACTIONS if pending else {}),
             } | self._page(conversation)
             await self._async_call_notify(service, title, spoken or UNAVAILABLE, data)
+            if pending is not None:
+                self._notified_proposals.add(str(pending["id"]))
         except (HomeAssistantError, TempoError) as err:
             LOGGER.warning("Tempo answer to Lia failed (%s)", type(err).__name__)
+            try:  # said on the phone, in place of the notification answered
+                data = {"tag": phone_tag(conversation)} | self._page(conversation)
+                await self._async_call_notify(service, title, UNAVAILABLE, data)
+            except HomeAssistantError:
+                LOGGER.warning("Tempo could not tell the phone that Lia did not answer")
         finally:
             self._answering.discard(conversation)
 

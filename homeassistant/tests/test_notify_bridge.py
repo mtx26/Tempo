@@ -474,6 +474,9 @@ async def test_a_question_is_answered_on_the_phone_to_lia(
     )
     await hass.async_block_till_done(wait_background_tasks=True)
     [call] = said
+    # Delivered, the question was acknowledged: it is searched among the read ones too.
+    lookups = calls(aioclient_mock, "POST", "/v1/operations/list_notifications")
+    assert {"unread_only": False, "limit": 50} in [c[2] for c in lookups]
     assert call.data["conversation_id"] == TAG
     assert call.data["text"] == (
         "Tempo me demande : « Analyse à 14h00 : Tu as quitté Campus. Tu vas encore au cours ? »"
@@ -534,3 +537,21 @@ async def test_a_change_asked_to_lia_has_its_buttons(
         "TEMPO_NO_lia-0a",
         "TEMPO_SAY_lia-0a",
     ]
+
+
+async def test_lia_failing_is_said_on_the_phone(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """Lia fails to answer: the phone says so in place of the question."""
+    notify_calls, _ = await _with_lia(hass, aioclient_mock, mock_config_entry)
+
+    async def broken(call: ServiceCall) -> ServiceResponse:
+        raise HomeAssistantError("down")
+
+    hass.services.async_register(
+        "conversation", "process", broken, supports_response=SupportsResponse.ONLY
+    )
+    hass.bus.async_fire("mobile_app_notification_action", {"action": "TEMPO_GO_q-1"})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    last = notify_calls[-1].data
+    assert last["data"]["tag"] == TAG and last["message"].startswith("Lia ne peut pas répondre")

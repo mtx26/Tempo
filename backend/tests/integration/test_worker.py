@@ -1949,3 +1949,49 @@ def test_leaving_after_the_last_class_of_the_day_asks_nothing(
     _phone_at(sessions, now, 50.70, 4.40)
     departure_job(sessions, FakeRouting(), now, TZ)
     assert not _questions(sessions)
+
+
+def test_still_at_home_for_a_class_joined_later_asks_too(sessions: sessionmaker[Session]) -> None:
+    """A class the user said they join at 11:00: the question follows that start."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    with sessions() as s:
+        lesson = s.scalar(
+            select(ActivityRow)
+            .where(ActivityRow.kind == "class")
+            .order_by(ActivityRow.earliest_start_at)
+        )
+        assert lesson is not None
+        ctx = OpContext(session=s, now=NOW, tz=TZ, actor="test", routing=FakeRouting())
+        done = run_operation(
+            ctx,
+            "set_class_attendance",
+            {
+                "activity_id": str(lesson.id),
+                "attendance": "partial",
+                "arrive_at": "2026-12-07T11:00:00+01:00",
+            },
+        )
+        assert done["ok"], done
+        s.commit()
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    late = datetime(2026, 12, 7, 10, 45, tzinfo=TZ)
+    _phone_at(sessions, late, 50.668, 4.612)
+    departure_job(sessions, FakeRouting(), late, TZ)
+    assert [q.message for q in _questions(sessions)] == ["Tu n'es pas parti. Tu vas au cours ?"]
+
+
+def test_a_place_reached_another_day_asks_nothing(sessions: sessionmaker[Session]) -> None:
+    """The campus reached the day before (the phone never reached a known place since): the
+    user has not left it today."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    with sessions() as s:
+        set_setting(s, "phone_place", {"id": "campus", "at": (NOW - timedelta(days=1)).isoformat()})
+        s.commit()
+    now = datetime(2026, 12, 7, 8, 0, tzinfo=TZ)
+    _phone_at(sessions, now, 50.70, 4.40)
+    departure_job(sessions, FakeRouting(), now, TZ)
+    assert not _questions(sessions)

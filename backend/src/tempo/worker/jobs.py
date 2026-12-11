@@ -81,6 +81,7 @@ from tempo.db.models import (
 from tempo.db.store import (
     access_routing,
     active_version,
+    attended,
     digest,
     get_setting,
     notify,
@@ -725,11 +726,26 @@ def _ask_attendance(session: Session, lesson: ActivityRow, message: str, tz: Zon
     notify(session, "attendance", title, message, f"attendance:{lesson.id}")
 
 
+def _classes(
+    session: Session, start: datetime, end: datetime
+) -> list[tuple[ActivityRow, datetime, datetime]]:
+    """The classes with a place the user attends over ``[start, end)``, by attended start."""
+    return sorted(
+        (
+            item
+            for item in attended(session, start, end)
+            if item[0].kind == "class" and item[0].place_id
+        ),
+        key=lambda item: item[1],
+    )
+
+
 def _ask_if_leaving(
     session: Session, position: PhonePosition | None, now: datetime, tz: ZoneInfo
 ) -> None:
-    """The phone, last at the place of a class of the day still to come, is now
-    ``LEFT_PLACE_RADIUS_M`` away from it: « tu vas encore au cours ? »."""
+    """The phone, at the place of a class of the day still to come since today (the last
+    known place it reached), is now ``LEFT_PLACE_RADIUS_M`` away from it: « tu vas encore au
+    cours ? ». A class under way counts: the user leaves it before its end."""
     last = get_setting(session, "phone_place")
     if (
         last is None
@@ -737,25 +753,11 @@ def _ask_if_leaving(
         or assess_position(position, now) is not PositionStatus.FRESH
     ):
         return
-    tomorrow = datetime.combine(now.astimezone(tz).date() + timedelta(days=1), time(), tz)
-    lesson = next(
-        (
-            row
-            for row in session.scalars(
-                select(ActivityRow)
-                .where(
-                    ActivityRow.kind == "class",
-                    ActivityRow.status == "active",
-                    ActivityRow.place_id.is_not(None),
-                    ActivityRow.latest_end_at > now,
-                    ActivityRow.earliest_start_at < tomorrow,
-                )
-                .order_by(ActivityRow.earliest_start_at)
-            )
-            if (attended := row.attended()) is not None and attended[1] > now
-        ),
-        None,
-    )
+    today = now.astimezone(tz).date()
+    if datetime.fromisoformat(last["at"]).astimezone(tz).date() != today:
+        return
+    tomorrow = datetime.combine(today + timedelta(days=1), time(), tz)
+    lesson = next((row for row, *_ in _classes(session, now, tomorrow)), None)
     place = None if lesson is None else session.get(PlaceRow, lesson.place_id)
     before = session.get(PlaceRow, last["id"])
     if (
@@ -770,25 +772,26 @@ def _ask_if_leaving(
 
 
 def _ask_if_not_leaving(
-    session: Session, trip: _Trip, position: PhonePosition | None, now: datetime, tz: ZoneInfo
+    session: Session, trip: _Trip, position: PhonePosition, now: datetime, tz: ZoneInfo
 ) -> None:
-    """Too late for a class and the phone still where its journey leaves from: « tu vas au
-    cours ? »."""
+    """Too late for a class and the fresh phone position still where its journey leaves from:
+    « tu vas au cours ? »."""
     if (
         trip.origin == "gps"
-        or position is None
         or assess_position(position, now) is not PositionStatus.FRESH
         or position.coordinates.distance_m(_coordinates(session, trip.origin))
         > max(ARRIVED_RADIUS_M, position.accuracy_m)
     ):
         return
-    lesson = session.scalar(
-        select(ActivityRow).where(
-            ActivityRow.kind == "class",
-            ActivityRow.status == "active",
-            ActivityRow.earliest_start_at == trip.event_start,
-            ActivityRow.place_id == trip.destination.id,
-        )
+    lesson = next(
+        (
+            row
+            for row, start, _ in _classes(
+                session, trip.event_start, trip.event_start + timedelta(minutes=1)
+            )
+            if start == trip.event_start and row.place_id == trip.destination.id
+        ),
+        None,
     )
     if lesson is not None:
         _ask_attendance(session, lesson, "Tu n'es pas parti. Tu vas au cours ?", tz)
@@ -912,7 +915,7 @@ def departure_job(
         ):
             request_replan(session, now)
         set_setting(session, "departure_check", state)
-        if advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE):
+        if advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE) and position:
             _ask_if_not_leaving(session, trip, position, now, tz)
         raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         unknown = advice.status in (

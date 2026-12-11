@@ -11,7 +11,7 @@ Tempo est un gestionnaire personnel global auto-hébergé. **La conversation en 
 (texte ou voix) est l'unique interface de gestion quotidienne.** Home Assistant fournit la
 conversation, le GPS du téléphone, les notifications et l'affichage passif du calendrier et du
 travail restant. Aucun formulaire métier, menu, bouton de validation, site ou compte
-supplémentaire ; seule la configuration technique initiale de l'intégration passe par les
+supplémentaire (les boutons d'une notification ne font que répondre à Lia, comme un message, §10) ; seule la configuration technique initiale de l'intégration passe par les
 écrans de Home Assistant. L'IA comprend les demandes libres, les références contextuelles et
 les demandes composées, consulte et modifie le domaine via des opérations typées et
 authentifiées, et explique les résultats réels. Les automatismes essentiels sont déterministes
@@ -2057,11 +2057,13 @@ flowchart TD
   de l'engagement), elle est remise de nouveau avec le nouvel horaire (`store.notify_trip`).
 - Question « tu vas au cours ? » (demande de l'utilisateur du 11/12), posée une fois par
   cours (clé `attendance:<cours>`, type `attendance`), à chaque contrôle de départ, sans LLM :
-  le téléphone, dont le dernier lieu atteint (`phone_place`) est le lieu du prochain cours du
-  jour encore à venir (présence déclarée comprise, absent : rien), en est à plus de
+  le téléphone, dont le dernier lieu atteint (`phone_place`, atteint le jour même) est le lieu
+  du prochain cours du jour pas encore fini (présence déclarée comprise, absent : rien ; un
+  cours commencé compte : partir avant sa fin), en est à plus de
   `LEFT_PLACE_RADIUS_M` (2 km, valeur choisie sans consigne : « je quitte Mons ») : « Tu as
   quitté <lieu>. Tu vas encore au cours ? » ; ou le contrôle du trajet d'un cours est en
-  retard ou impossible et le téléphone est encore au départ du trajet : « Tu n'es pas parti.
+  retard ou impossible et le téléphone est encore au départ du trajet (le cours au début où
+  l'utilisateur le rejoint, arrivée déclarée comprise) : « Tu n'es pas parti.
   Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Sur le téléphone,
   elle a « J'y vais », « Je n'y vais pas » et « Répondre » (texte) : Home Assistant dit la
   réponse à Lia, avec la question, dans une conversation à elle (`lia-tempo-<notification>`),
@@ -7136,7 +7138,12 @@ Revue de `eaef313`.
   confirmer d'une conversation avec Lia (la confirmation de l'aperçu suit la règle générale :
   rien n'est appliqué sans l'accord). Les boutons visent l'application iOS (« Répondre » :
   `behavior: textInput` ; Android n'accepte un texte que pour l'action `REPLY`). Non vérifié
-  sur un vrai téléphone. Tests : `test_worker.py` (`…asks_whether_the_user_goes`,
+  sur un vrai téléphone. La réponse dite à Lia cite la question, donc le titre du cours venu
+  de l'iCal de l'utilisateur, entre guillemets : un contenu importé que les consignes de Lia
+  traitent comme une donnée ; risque accepté pour un flux personnel (usage local, pas de
+  protection en plus). Une réponse que Lia ne donne pas (panne) est dite sur le téléphone.
+  Tests : `test_worker.py` (`…asks_whether_the_user_goes`, `…joined_later_asks_too`,
+  `test_a_place_reached_another_day_asks_nothing`,
   `test_late_away_from_the_origin_asks_nothing`,
   `test_leaving_after_the_last_class_of_the_day_asks_nothing`),
   `homeassistant/tests/test_notify_bridge.py`.
