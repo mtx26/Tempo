@@ -367,8 +367,8 @@ async def test_the_phone_position_is_asked_for_around_a_departure(
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """Request of 10/12: from 30 min before a checked departure, the phone is asked for its
-    position every 2 min (the iPhone sends it rarely by itself); not earlier, nor without a
-    departure check."""
+    position every 2 min (the iPhone sends it rarely by itself); not earlier, nor on board
+    (request of 11/12), nor without a departure check."""
     notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
 
     def asked() -> int:
@@ -388,6 +388,12 @@ async def test_the_phone_position_is_asked_for_around_a_departure(
     freezer.tick(timedelta(minutes=1))
     await poll(hass)
     assert asked() == 2
+    aioclient_mock.clear_requests()
+    summary["departure_check"]["status"] = "on_board"
+    mock_backend(aioclient_mock, summary=summary, notifications=[])
+    freezer.tick(timedelta(minutes=5))
+    await poll(hass)
+    assert asked() == 2  # on board: no request (request of 11/12)
     aioclient_mock.clear_requests()
     mock_backend(aioclient_mock, summary=_no_check(), notifications=[])
     freezer.tick(timedelta(minutes=5))

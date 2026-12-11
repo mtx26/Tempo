@@ -748,6 +748,14 @@ def departure_job(
         # never for one passing by, nor while waiting at a stop.
         # The first place seen with a vehicle stays with the worker: never shown (``_gps``).
         previous = get_setting(session, "departure_check") or {}
+        # On board, the phone is no longer asked for its position (user's request of 11/12):
+        # the ride stays followed until a fresh position updates it.
+        if (
+            previous.get("status") == DepartureStatus.ON_BOARD
+            and previous.get("event_start") == trip.event_start.isoformat()
+            and (position is None or assess_position(position, now) is not PositionStatus.FRESH)
+        ):
+            return DepartureStatus.ON_BOARD.value
         seen = get_setting(session, "vehicle_sighting")
         vehicle = _vehicle(session, vehicles, trip, position, now, seen)
         sighting = _sighting(seen, vehicle, None if position is None else position.coordinates)
@@ -766,9 +774,9 @@ def departure_job(
                     and vehicle.trip_id in _rides_left(trip, utc(position.observed_at))
                 )
             )
-            and (taken := _journey_on(session, routing, trip, vehicle, tz)) is not None
+            and (onward := _journey_on(session, routing, trip, vehicle, tz)) is not None
         ):
-            _follow_ride(session, trip, *taken, identity, now, tz)
+            _follow_ride(session, trip, vehicle, onward, identity, now, tz)
             session.commit()
             return DepartureStatus.ON_BOARD.value
         # The outbound block ends at the commitment start (the margin is inside the block).
@@ -899,12 +907,10 @@ def _sighting(
 
 def _journey_on(
     session: Session, routing: RoutingProvider, trip: _Trip, vehicle: Vehicle, tz: ZoneInfo
-) -> tuple[list[dict[str, Any]], int] | None:
-    """The journey the user is on, and its ride: the planned one; on another vehicle, the
-    journey on from its next stop with the trip's conditions (none found: unknown)."""
-    planned = [leg.get("trip_id") for leg in trip.legs]
-    if vehicle.trip_id in planned:
-        return trip.legs, planned.index(vehicle.trip_id)
+) -> Journey | None:
+    """The journey on from the next stop of the vehicle the user is on, when it gets there (real
+    time), with the trip's conditions: the planned change when it is still made, else the next
+    one (user's request of 11/12). None found: unknown."""
     query = TripQuery(
         vehicle.next_stop,
         trip.destination.coordinates,
@@ -915,18 +921,9 @@ def _journey_on(
         ),
     )
     try:
-        best = find_trips(access_routing(session, routing), query).best
+        return find_trips(access_routing(session, routing), query).best
     except RoutingUnavailableError:
         return None
-    if best is None:
-        return None
-    ride = {"mode": vehicle.mode, "line": vehicle.line, "trip_id": vehicle.trip_id}
-    onward = [
-        leg_payload(leg, operator_key="agency")
-        for leg in best.legs
-        if leg.trip_id != vehicle.trip_id
-    ]
-    return [ride, *onward], 0
 
 
 def _ended(session: Session, identity: str, due_at: datetime) -> bool:
@@ -960,29 +957,58 @@ def _check_state(trip: _Trip, now: datetime, advice: DepartureAdvice) -> dict[st
 def _follow_ride(
     session: Session,
     trip: _Trip,
-    legs: list[dict[str, Any]],
-    ride: int,
+    vehicle: Vehicle,
+    onward: Journey,
     identity: str,
     now: datetime,
     tz: ZoneInfo,
 ) -> None:
-    """On board: no departure check. On the last ride of the trip, its live notification ends
-    (``departure_end``) and so does the check (``_ended``); before a change, it tells the next
-    ride."""
-    leg = legs[ride]
-    after = next((x for x in legs[ride + 1 :] if x["mode"] not in STREET_MODES), None)
+    """On board: no departure check. Before a change, the notification tells the next ride
+    (``_journey_on``): a planned change missed and an arrival after the start are said, and
+    delivered anew. On the last ride the live notification ends (``departure_end``) and so
+    does the check (``_ended``)."""
     set_setting(
         session,
         "departure_check",
         _check_state(trip, now, DepartureAdvice(DepartureStatus.ON_BOARD)),
     )
+    on = f"Dans le {ride_name({'mode': vehicle.mode, 'line': vehicle.line})}"
+    after = next(
+        (
+            leg
+            for leg in onward.legs
+            if leg.mode not in STREET_MODES and leg.trip_id != vehicle.trip_id
+        ),
+        None,
+    )
     if after is None:
-        raised = [("departure_end", _commitment(trip, tz), f"Dans le {ride_name(leg)}", "on_board")]
-    else:
-        then = f"{ride_name(after)} de {_hm(datetime.fromisoformat(after['start']), tz)}"
-        message = f"Dans le {ride_name(leg)} · puis {then}"
-        raised = [("departure", _commitment(trip, tz), message, f"on_board_{ride}")]
-    notify_trip(session, identity, raised, now, trip.event_start)
+        raised = [("departure_end", _commitment(trip, tz), on, "on_board")]
+        notify_trip(session, identity, raised, now, trip.event_start)
+        return
+    planned = [leg.get("trip_id") for leg in trip.legs if leg["mode"] not in STREET_MODES]
+    change = (
+        planned[planned.index(vehicle.trip_id) + 1 :]
+        if vehicle.trip_id in planned
+        else [after.trip_id]
+    )
+    missed = bool(change) and after.trip_id != change[0]
+    late = max(0, -(-(utc(onward.arrival) - utc(trip.event_start)) // timedelta(minutes=1)))
+    then = f"{ride_name(leg_payload(after, operator_key='agency'))} de {_hm(after.start, tz)}"
+    message = (
+        ("" if not late else f"Retard de {late} min : ")
+        + f"{on} · puis {then}"
+        + (" (correspondance ratée)" if missed else "")
+        + (f", arrivée {_hm(onward.arrival, tz)}" if missed or late else "")
+    )
+    # A new notification for each next ride (and once late), delivered anew to the phone.
+    alert = f"ride_{digest(vehicle.trip_id + ' ' + str(after.trip_id))}" + ("_late" if late else "")
+    notify_trip(
+        session,
+        identity,
+        [("departure", _commitment(trip, tz), message, alert)],
+        now,
+        trip.event_start,
+    )
 
 
 REMINDER_STATUSES = frozenset(

@@ -173,12 +173,14 @@ class TempoNotificationBridge:
         """During a trip, from ``LOCATION_REQUEST_BEFORE`` its departure, ask the phone for its
         position every ``LOCATION_REQUEST_INTERVAL`` (the iPhone sends it rarely by itself):
         the departure check sees a missed ride, or the user on board (user's request of
-        10/12)."""
+        10/12). On board, no more requests: the positions the phone sends itself still update
+        the ride (user's request of 11/12)."""
         service, now = self.notify_service, dt_util.utcnow()
-        departure = departure_time(data)
+        departure, check = departure_time(data), (data.summary or {}).get("departure_check")
         if (
             service is None
-            or not (data.summary or {}).get("departure_check")
+            or not check
+            or check.get("status") == "on_board"
             or departure is None
             or now < departure - LOCATION_REQUEST_BEFORE
             or now - self._location_requested < LOCATION_REQUEST_INTERVAL

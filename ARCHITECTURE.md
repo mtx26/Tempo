@@ -2049,17 +2049,23 @@ flowchart TD
   sinon le seul (plusieurs : inconnu). L'utilisateur est à bord quand il est vu avec le même
   véhicule en deux endroits (`vehicle_sighting` : le premier, gardé par le worker, jamais
   montré) : jamais pour un bus qui passe devant chez lui ou qu'il attend à l'arrêt ; déjà à
-  bord, le véhicule suivant du trajet prévu est pris dès qu'il est parti. Un autre véhicule que prévu
-  : la suite du trajet est calculée depuis son prochain arrêt, avec les conditions du trajet
-  (aucune trouvée : le contrôle de départ continue). À bord : pas de contrôle de départ (état
-  `on_board`). Avant une correspondance, la notification dit le véhicule suivant (« Dans le Bus
-  E110 · puis Tram 4 de 7h40 ») ; dans le dernier véhicule, la notification en direct est
+  bord, le véhicule suivant du trajet prévu est pris dès qu'il est parti. À chaque position à
+  bord, la suite du trajet est calculée par MOTIS depuis le prochain arrêt du véhicule, à son
+  heure d'arrivée (temps réel compris), avec les conditions du trajet (aucune trouvée : le
+  contrôle de départ continue). À bord : pas de contrôle de départ (état `on_board`). Avant une
+  correspondance, la notification dit le véhicule suivant (« Dans le Bus E110 · puis Tram 4 de
+  7h40 ») ; si ce n'est plus celui prévu, « (correspondance ratée) » et l'arrivée, et après le
+  début de l'engagement « Retard de X min : » (chaque véhicule suivant, puis le retard, est une
+  nouvelle notification ; dans un autre véhicule que prévu, rien n'est dit raté) ; à bord, sans
+  position fraîche, le suivi reste tel quel ; dans le dernier véhicule, la notification en direct est
   close (`departure_end`) et le contrôle du trajet s'arrête (`_ended` : rien sur la marche
   jusqu'à l'engagement). Ailleurs (bus raté, encore à l'arrêt), le contrôle de départ donne le
   prochain véhicule. Tant qu'un contrôle de
   départ existe, à partir de 30 min avant le départ, Home Assistant demande la position au
   téléphone toutes les 2 min (`request_location_update`, commande hors du quota de
-  notifications de l'application compagnon) : l'iPhone ne l'envoie pas souvent de lui-même.
+  notifications de l'application compagnon) : l'iPhone ne l'envoie pas souvent de lui-même ;
+  plus à bord (demande du 11/12), où les positions que le téléphone envoie de lui-même
+  continuent de mettre la suite à jour.
 - Un point « correspondance impossible » vers le prochain engagement atteint par un trajet
   (celui que le contrôle de départ suit), à moins de `DEPARTURE_LOOKAHEAD`, n'est pas notifié
   (demande du 10/12) : le contrôle donne le prochain véhicule qui y mène. Plus tôt, ou vers un
@@ -7042,10 +7048,17 @@ Revue de `eaef313`.
   qui passe ou qu'on attend ne doit pas clore le suivi) ; recherche seulement une fois parti du
   lieu de départ du trajet (demande du 11/12). Les trajets enregistrés en 0.17.0 gardent leurs
   arrêts (`stops`) dans `/v1/schedule` jusqu'au prochain plan. Approche voisine :
-  PublicTransitSnapper (Université de Fribourg). Limite : à bord, un retard qui fait manquer la correspondance n'est pas signalé.
-  Tests : `test_worker.py` (`test_on_board_follows_the_ride_and_ends_the_live_notification`,
+  PublicTransitSnapper (Université de Fribourg). Tests : `test_worker.py`
+  (`test_on_board_follows_the_ride_and_ends_the_live_notification`,
   `test_on_board_another_vehicle_than_planned`), `test_motis.py`
   (`test_vehicles_near_a_point_at_a_time`).
+- 11/12, demande de l'utilisateur (0.18.1) : à bord, une correspondance ratée n'était pas
+  signalée. À chaque position à bord, la suite est recalculée par MOTIS depuis le prochain arrêt
+  du véhicule à son heure d'arrivée (D15) : « (correspondance ratée) », l'arrivée et « Retard de
+  X min » si l'engagement commence avant. À bord, Home Assistant ne demande plus la position :
+  celles que le téléphone envoie de lui-même mettent la suite à jour (demande du 11/12). Tests :
+  `test_worker.py` (`test_on_board_follows_the_ride_and_ends_the_live_notification`),
+  `homeassistant/tests/test_notify_bridge.py`.
 
 ## 13. Décisions techniques conservées
 
