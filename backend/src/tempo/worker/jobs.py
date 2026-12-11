@@ -415,6 +415,7 @@ def replan_job(
             return None
         started = datetime.now(UTC)
         request = replan_request(session)
+        tried = replan_state(session).attempt_at  # the previous attempt
         with sessions.begin() as attempt:
             record_replan_attempt(attempt, now, request)
         error = None
@@ -427,11 +428,15 @@ def replan_job(
                 error = f"PlanRejected: {version.solver_status}"
         except RoutingUnavailableError as exc:
             error = f"RoutingUnavailableError: {exc}"
-            # A short outage (MOTIS restarting) stays silent: said only when the retry after
-            # ``REPLAN_RETRY_AFTER`` fails too, in plain words (user's request of 11/12).
+            # A short outage (MOTIS restarting) stays silent: said only when the previous
+            # attempt, at least ``REPLAN_RETRY_AFTER`` before, failed too (a new request may
+            # come sooner), in plain words (user's request of 11/12).
             previous = session.get(JobRunRow, "replan")
-            if previous is not None and (previous.last_error or "").startswith(
-                "RoutingUnavailableError"
+            if (
+                previous is not None
+                and (previous.last_error or "").startswith("RoutingUnavailableError")
+                and tried is not None
+                and now - tried >= REPLAN_RETRY_AFTER
             ):
                 notify(
                     session,

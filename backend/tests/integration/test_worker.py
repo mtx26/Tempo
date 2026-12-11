@@ -473,8 +473,14 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
         assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
         run = s.get(JobRunRow, "replan")
         assert run is not None and (run.last_error or "").startswith("RoutingUnavailableError")
-    assert replan_job(sessions, FakeRouting(), down + timedelta(minutes=1), TZ) is None
-    still = down + REPLAN_RETRY_AFTER
+        request_replan(s, down)  # a change meanwhile: tried again at once, still silent
+        s.commit()
+    soon = down + timedelta(minutes=1)
+    assert replan_job(sessions, FakeRouting(fail=True), soon, TZ) == "requested"
+    with sessions() as s:
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
+    assert replan_job(sessions, FakeRouting(), soon + timedelta(minutes=1), TZ) is None
+    still = soon + REPLAN_RETRY_AFTER
     assert replan_job(sessions, FakeRouting(fail=True), still, TZ) == "requested"
     with sessions() as s:
         (notice,) = [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]

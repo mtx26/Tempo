@@ -1799,8 +1799,9 @@ panne MOTIS (sonde au début du calcul, ou première recherche sans réponse : c
 HTTP 5xx) ⇒ aucun nouveau plan : rien du calcul interrompu n'est gardé (séances manquées
 comprises, retrouvées au calcul suivant), le plan publié reste inchangé (aucune version
 enregistrée, demande de recalcul non acquittée) ; une coupure courte (redémarrage de MOTIS)
-reste silencieuse : seule une panne encore là au nouvel essai (deux calculs de suite en échec,
-`job_run`) est notifiée (`routing_outage`, « Trajets indisponibles : Tempo ne peut pas calculer
+reste silencieuse : seule une panne encore là au moins `REPLAN_RETRY_AFTER` après l'essai
+précédent, lui aussi en échec (`job_run`, `replan_state.attempt_at` ; un essai plus tôt, sur une
+nouvelle demande, ne compte pas), est notifiée (`routing_outage`, « Trajets indisponibles : Tempo ne peut pas calculer
 les trajets pour le moment. Ton planning actuel est gardé et sera mis à jour dès que
 possible. », une par jour, résolue au prochain plan publié ; demande de l'utilisateur du
 11/12) et le worker réessaie après
