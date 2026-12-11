@@ -36,7 +36,7 @@ class Coordinates:
 
     def distance_to_path_m(self, path: Sequence["Coordinates"]) -> float:
         """Distance in metres to the polyline ``path`` (its segments, projected flat around
-        this point: exact enough over the few kilometres between two stops)."""
+        this point: exact enough over a few kilometres)."""
         scale = math.cos(math.radians(self.lat))
 
         def flat(c: "Coordinates") -> tuple[float, float]:

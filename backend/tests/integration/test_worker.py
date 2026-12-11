@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -51,6 +51,7 @@ from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
+from tempo.transport.motis import Vehicle
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
 from tempo.transport.travel import Issue, TravelBlock, TravelStatus
@@ -958,94 +959,141 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
     assert alerts == {"60": False, "15": False, "at_risk": False, "late": True}
 
 
+HOME_STOP, CHANGE, CAMPUS_STOP = (
+    Coordinates(50.668, 4.612),
+    Coordinates(50.76, 4.48),
+    Coordinates(50.85, 4.35),
+)
+
+
 class TwoRides(FakeRouting):
-    """The bus from home to a change stop half-way, then the tram to the campus, with the
-    stops each ride serves."""
+    """The bus from home to a change stop half-way (trip ``bus-1``), then the tram to the
+    campus (``tram-1``)."""
 
     def plan(self, request: PlanRequest) -> PlanPage:
-        home, change, campus = (
-            Coordinates(50.668, 4.612),
-            Coordinates(50.76, 4.48),
-            Coordinates(50.85, 4.35),
-        )
-        page = super().plan(request)
-
         def split(journey: Journey) -> Journey:
             (leg,) = journey.legs
             middle = leg.start + (leg.end - leg.start) / 2
-            bus = replace(
-                leg,
-                end=middle,
-                scheduled_end=middle,
-                stops=((home, leg.start), (change, middle)),
-            )
-            tram = replace(
-                leg,
-                mode="TRAM",
-                start=middle,
-                scheduled_start=middle,
-                stops=((change, middle), (campus, leg.end)),
-            )
+            bus = replace(leg, end=middle, scheduled_end=middle, trip_id="bus-1")
+            tram = replace(leg, mode="TRAM", start=middle, scheduled_start=middle, trip_id="tram-1")
             return replace(journey, legs=(bus, tram), transfers=1)
 
-        return PlanPage(tuple(split(j) for j in page.journeys))
+        return PlanPage(tuple(split(j) for j in super().plan(request).journeys))
 
 
-def test_on_board_follows_the_ride_and_ends_the_live_notification(
-    sessions: sessionmaker[Session],
-) -> None:
-    """User's request of 10/12: the phone near the line of a ride while it runs is on board;
-    no departure check then. Before a change the notification tells the next ride; on the last
-    ride it ends (``departure_end``), and so does the check of the trip. Near the first stop,
-    the check goes on."""
-    configure(sessions)
-    exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
-    routing = TwoRides()
-    replan_job(sessions, routing, NOW, TZ)
+def on_board_check(
+    sessions: sessionmaker[Session], routing: RoutingProvider
+) -> Callable[..., tuple[str | None, list[tuple[str, str]]]]:
+    """A departure check at 09:<minute> with a fresh position there and the ``vehicles`` MOTIS
+    has near it; what it says, and the open notifications of the trip."""
 
-    def at(minute: int, lat: float, lon: float) -> tuple[str | None, list[tuple[str, str]]]:
+    def at(
+        minute: int, here: Coordinates, *vehicles: Vehicle
+    ) -> tuple[str | None, list[tuple[str, str]]]:
         now = datetime(2026, 12, 7, 9, minute, tzinfo=TZ)
         with sessions() as s:
             s.merge(
                 PhonePositionRow(
                     entity_id="device_tracker.phone",
-                    latitude=lat,
-                    longitude=lon,
+                    latitude=here.lat,
+                    longitude=here.lon,
                     accuracy_m=15,
                     observed_at=now,
                     received_at=now,
                 )
             )
             s.commit()
-        status = departure_job(sessions, routing, now, TZ)
+
+        def near(
+            point: Coordinates, when: datetime, radius: float, slack: timedelta
+        ) -> tuple[Vehicle, ...]:
+            assert point != HOME_STOP  # still at the trip's origin: MOTIS is not asked
+            assert (point, when, radius, slack) == (here, now, 300.0, timedelta(minutes=2))
+            return vehicles
+
+        status = departure_job(sessions, routing, now, TZ, near)
         with sessions() as s:
-            open_ = [
+            shown = [
                 (n.kind, n.message)
                 for n in s.scalars(select(NotificationRow))
                 if n.dedupe_key.startswith("departure:") and n.resolved_at is None
             ]
-        return status, open_
+        return status, shown
 
+    return at
+
+
+def vehicle(trip_id: str, at: Coordinates, mode: str = "BUS", line: str | None = None) -> Vehicle:
+    """A vehicle MOTIS may have at ``at`` then (its stretch of line around it)."""
+    arrival = datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
+    path = (Coordinates(at.lat - 0.001, at.lon), Coordinates(at.lat + 0.001, at.lon))
+    return Vehicle(trip_id, mode, line, path, CAMPUS_STOP, arrival)
+
+
+ON_THE_WAY = (Coordinates(50.70, 4.57), Coordinates(50.714, 4.546), Coordinates(50.805, 4.415))
+
+
+def test_on_board_follows_the_ride_and_ends_the_live_notification(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's requests of 10/12 and 11/12: the phone seen in two places with a vehicle of the
+    planned journey where MOTIS may have it is on board; no departure check then (once only, or
+    twice in the same place: passing by, waiting at a stop). Before a change the notification
+    tells the next ride, taken at once once it has left; on the last ride it ends
+    (``departure_end``), and so does the check of the trip."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+    at = on_board_check(sessions, routing)
+    first, second, tram = ON_THE_WAY
     # The bus 09:20 -> 09:35, then the tram 09:35 -> 09:50 (FakeRouting: 30 min).
-    status, _ = at(20, 50.668, 4.612)  # at the first stop: not on board
+    status, _ = at(20, HOME_STOP, vehicle("bus-1", HOME_STOP))
     assert status != "on_board"
-    status, _ = at(21, 50.6662, 4.6145)  # ~250 m from the first stop: may still wait there
-    assert status != "on_board"
-    status, shown = at(27, 50.714, 4.546)  # half-way along the bus line
+    for minute in (23, 25):
+        status, _ = at(minute, first, vehicle("bus-1", first))
+        assert status != "on_board"
+    with sessions() as s:
+        assert get_setting(s, "vehicle_sighting")["trip_id"] == "bus-1"
+        assert "vehicle" not in get_setting(s, "departure_check")  # never shown
+    status, shown = at(27, second, vehicle("bus-1", second))
     assert status == "on_board"
     assert shown == [("departure", "Dans le Bus · puis Tram de 9h35")]
     with sessions() as s:
         assert get_setting(s, "departure_check")["status"] == "on_board"
-    status, shown = at(42, 50.805, 4.415)  # on the tram, the last ride
+    # At the change stop before the tram leaves, the tram is not taken yet.
+    status, shown = at(34, CHANGE, vehicle("tram-1", CHANGE, "TRAM"))
+    assert status != "on_board" and all(kind != "departure_end" for kind, _ in shown)
+    status, shown = at(42, tram, vehicle("tram-1", tram, "TRAM"))
     assert status == "on_board"
     assert shown == [("departure_end", "Dans le Tram")]
     # Off the last ride (the walk to the class): the trip is over, nothing more is said.
-    status, shown = at(51, 50.851, 4.351)
+    status, shown = at(51, Coordinates(50.851, 4.351))
     assert status == "on_board"
     assert shown == [("departure_end", "Dans le Tram")]
     with sessions() as s:
         assert get_setting(s, "departure_check") is None
+
+
+def test_on_board_another_vehicle_than_planned(sessions: sessionmaker[Session]) -> None:
+    """User's request of 11/12: on another bus than planned, the journey goes on from its next
+    stop (here recomputed: the bus from there); two vehicles there, unknown: the check goes
+    on; one far from the phone is not that one."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+    at = on_board_check(sessions, routing)
+    first, second, _ = ON_THE_WAY
+    status, _ = at(25, first, vehicle("E110-7h14", first, line="E110"), vehicle("E111", first))
+    assert status != "on_board"
+    status, _ = at(26, first, vehicle("E110-7h14", first, line="E110"), vehicle("E111", second))
+    assert status != "on_board"  # E111 is elsewhere: E110 seen once here
+    status, shown = at(28, second, vehicle("E110-7h14", second, line="E110"))
+    assert status == "on_board"
+    assert shown == [("departure", "Dans le Bus E110 · puis Bus de 9h45")]
 
 
 def test_an_imminent_impossible_connection_is_left_to_the_departure_check(

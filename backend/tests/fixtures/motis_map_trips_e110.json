@@ -1,0 +1,26 @@
+[
+ {
+  "trips": [
+   {
+    "tripId": "20261211_07:14_tec_gt:tec:51207542-C2026-choi-Sem-N-3-85",
+    "displayName": "E110"
+   }
+  ],
+  "mode": "BUS",
+  "from": {
+   "name": "ERQUELINNES Route de Mons",
+   "stopId": "tec_gs:tec:H1so142d",
+   "lat": 50.312743999999995,
+   "lon": 4.134557999999999
+  },
+  "to": {
+   "name": "ERQUELINNES Ravel 108",
+   "stopId": "tec_gs:tec:Ceqrave2",
+   "lat": 50.333169,
+   "lon": 4.098633
+  },
+  "departure": "2026-12-11T06:31:00Z",
+  "arrival": "2026-12-11T06:34:00Z",
+  "polyline": "oaz}~A{hj{FrAnBqNf[qKbV{EdKiGpMg\\br@iA`CsNbZcSxa@gWli@ar@hxA{Wnj@oi@dgAau@h~As^tv@qVdk@cOzXoi@xiAyInQuKvTeG|L}A~C{GrOaFzJ}HdOiOt\\gEfJaDvGk\\ft@mMtX_a@bz@oFbLsCbGeGpNgF`IsATeD~GcAtBa@z@uFpKwAnCyE~I_B|C_Qj]uDzHy@hBo@tAkEhKmE~KiAvCqCjGu@dBCtByEdLmKbVcMtVkDtHoNnZwUpe@wFfLiQh_@qQxc@kZlo@o\\tr@{Rna@qAh@_CxEcGfLwH`OaCnE_ExHoGzLsGzNaS|a@uWnk@kIfSwC|JaWfi@qm@|qAubAxwB}Vji@uXbl@sGpNoH~OgD~Dwb@t~@aAvBmDfHoNhZqAhCgAiB"
+ }
+]

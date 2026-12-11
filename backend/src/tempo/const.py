@@ -166,9 +166,11 @@ ARRIVED_RADIUS_M = 150.0
 ACCESS_SNAP_RADIUS_M = 300.0
 """A position this close to a place uses the place's transport access point."""
 ON_BOARD_RADIUS_M = 300.0
-"""A trusted position this close to the line between the stops of a ride, while the vehicle
-runs it and away from its first stop: the user is on board (user's request of 10/12; roads
-stray from the straight line between two stops)."""
+"""A trusted position this close to where a vehicle MOTIS has there may be at its time, twice
+in two places: the user is on board (user's requests of 10/12 and 11/12)."""
+VEHICLE_SLACK = timedelta(minutes=2)
+"""A vehicle may run this much late or early on its timetable (MOTIS has no live data for most
+buses): the bus of 11/12 was 1 min behind."""
 DEPARTURE_LOOKAHEAD = timedelta(hours=2)
 """The next departure is checked live, and the phone position used, this long before it."""
 LEAVE_NOW_WINDOW = timedelta(minutes=5)

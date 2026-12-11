@@ -10,7 +10,9 @@ an outage.
 """
 
 import hashlib
+import itertools
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -21,9 +23,8 @@ from urllib.parse import urlsplit
 import httpx2
 
 from tempo.timeutil import utc
-from tempo.transport.places import Coordinates
+from tempo.transport.places import EARTH_RADIUS_M, Coordinates
 from tempo.transport.routing import (
-    STREET_MODES,
     Journey,
     Leg,
     PlanPage,
@@ -35,6 +36,8 @@ from tempo.transport.routing import (
 
 PLAN_PATH = "/api/v6/plan"
 REFRESH_PATH = "/api/v6/refresh-itinerary"
+MAP_TRIPS_PATH = "/api/v6/map/trips"
+POLYLINE_PRECISION = 6
 GEOCODE_PATH = "/api/v1/geocode"
 HEALTH_PATH = "/api/v1/health"
 METRICS_PATH = "/metrics"
@@ -69,6 +72,89 @@ class ServedTimetable:
     """Digest of its timetable gauges: changes with every imported graph."""
     last_day: date
     """Last service day of its datasets (UTC): later days cannot be routed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Vehicle:
+    """A vehicle running between two of its stops at a given time (``MotisClient.vehicles``)."""
+
+    trip_id: str
+    mode: str
+    line: str | None
+    path: tuple[Coordinates, ...]
+    """Where it may be then along its line's shape, by its times at both stops (as MOTIS's
+    map) give or take the slack asked: buses run late or early."""
+    next_stop: Coordinates
+    """The stop it runs to (with its MOTIS stop id)."""
+    arrival: datetime
+    """When it reaches ``next_stop`` (real time when MOTIS has it)."""
+
+
+def _decode(polyline: str) -> list[Coordinates]:
+    """A Google encoded polyline of precision 6 (``POLYLINE_PRECISION``)."""
+    values: list[int] = []
+    number = shift = 0
+    for char in polyline:
+        chunk = ord(char) - 63
+        number |= (chunk & 0x1F) << shift
+        shift += 5
+        if chunk < 0x20:
+            values.append(~(number >> 1) if number & 1 else number >> 1)
+            number = shift = 0
+    lat = lon = 0
+    points = []
+    for d_lat, d_lon in zip(values[::2], values[1::2], strict=True):
+        lat, lon = lat + d_lat, lon + d_lon
+        points.append(Coordinates(lat / 10**POLYLINE_PRECISION, lon / 10**POLYLINE_PRECISION))
+    return points
+
+
+def _stretch(points: list[Coordinates], start: float, end: float) -> tuple[Coordinates, ...]:
+    """The part of the line ``points`` from ``start`` to ``end`` of the way along (0 to 1)."""
+    lengths = [a.distance_m(b) for a, b in itertools.pairwise(points)]
+    total = sum(lengths) or 1.0
+    stretch, done = [], 0.0
+    for (a, b), length in zip(itertools.pairwise(points), lengths, strict=True):
+        for share in (start, end):
+            if done <= share * total <= done + length and length > 0:
+                t = (share * total - done) / length
+                stretch.append(
+                    Coordinates(a.lat + t * (b.lat - a.lat), a.lon + t * (b.lon - a.lon))
+                )
+        if start * total < done + length and done + length < end * total:
+            stretch.append(b)
+        done += length
+    return tuple(stretch) or (points[-1],)  # ``points`` is never empty (``_vehicles``)
+
+
+def _vehicles(
+    segments: list[dict[str, Any]], at: datetime, slack: timedelta
+) -> tuple[Vehicle, ...]:
+    """The vehicles of the ``map/trips`` segments they may run within ``slack`` of ``at``
+    (between their two stops), one per trip a segment serves."""
+    found = []
+    for segment in segments:
+        departure, arrival = _time(segment["departure"]), _time(segment["arrival"])
+        points = _decode(segment["polyline"])
+        if not points or not (departure < at + slack and at - slack < arrival):
+            continue
+        span = (arrival - departure) or timedelta(seconds=1)
+        start, end = (min(max((t - departure) / span, 0.0), 1.0) for t in (at - slack, at + slack))
+        path = _stretch(points, start, end)
+        stop = segment["to"]
+        next_stop = Coordinates(float(stop["lat"]), float(stop["lon"]), stop.get("stopId"))
+        found += [
+            Vehicle(
+                str(trip["tripId"]),
+                str(segment["mode"]),
+                trip.get("displayName"),
+                path,
+                next_stop,
+                arrival,
+            )
+            for trip in segment["trips"]
+        ]
+    return tuple(found)
 
 
 def _time(value: Any) -> datetime:
@@ -142,15 +228,6 @@ def _leg(raw: dict[str, Any]) -> Leg:
         intermediate_stops=tuple(
             stop["name"] for stop in raw.get("intermediateStops") or () if stop.get("name")
         ),
-        stops=tuple(
-            (Coordinates(float(stop["lat"]), float(stop["lon"])), _time(at))
-            for stop in (origin, *(raw.get("intermediateStops") or ()), destination)
-            if "lat" in stop
-            and "lon" in stop
-            and (at := stop.get("departure") or stop.get("arrival"))
-        )
-        if raw["mode"] not in STREET_MODES
-        else (),
     )
 
 
@@ -368,6 +445,28 @@ class MotisClient:
             return self._call(METRICS_PATH, {}, lambda response: _served(response.text))
         except RoutingRefusedError as exc:
             raise RoutingUnavailableError(f"MOTIS timetable: {exc}") from exc
+
+    def vehicles(
+        self, near: Coordinates, at: datetime, radius_m: float, slack: timedelta
+    ) -> tuple[Vehicle, ...]:
+        """The vehicles MOTIS has running within ``slack`` of ``at`` on lines crossing the
+        ``radius_m`` box around ``near`` (``map/trips``, the search of MOTIS's map: timetable
+        and real time), each with where it may be then (``Vehicle.path``): the user's request
+        of 11/12, which vehicle the phone is on."""
+        lat = radius_m / (math.pi / 180 * EARTH_RADIUS_M)
+        lon = lat / math.cos(math.radians(near.lat))
+        at = utc(at, "vehicle time")
+        params = {
+            "min": f"{near.lat - lat:.6f},{near.lon - lon:.6f}",
+            "max": f"{near.lat + lat:.6f},{near.lon + lon:.6f}",
+            "startTime": (at - slack).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "endTime": (at + slack).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "zoom": "20",
+            "precision": str(POLYLINE_PRECISION),
+        }
+        return self._call(
+            MAP_TRIPS_PATH, params, lambda response: _vehicles(response.json(), at, slack)
+        )
 
     def refresh_itinerary(self, itinerary_id: str) -> Journey:
         """MOTIS's current view of a published itinerary (``RoutingRefusedError`` when it

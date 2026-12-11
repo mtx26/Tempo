@@ -103,7 +103,12 @@ def tick(
     )
     run_job(sessions, "reminders", lambda: reminders_job(sessions, now, tz))
     if due_departure:
-        run_job(sessions, "departure_check", lambda: departure_job(sessions, routing, now, tz))
+        vehicles = routing.vehicles if isinstance(routing, MotisClient) else None
+        run_job(
+            sessions,
+            "departure_check",
+            lambda: departure_job(sessions, routing, now, tz, vehicles),
+        )
     run_job(
         sessions,
         "retention",

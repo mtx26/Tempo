@@ -61,6 +61,7 @@ from tempo.const import (
     TRAVEL_REFRESH_FAR,
     TRAVEL_REFRESH_HORIZON,
     TRAVEL_REFRESH_NEAR,
+    VEHICLE_SLACK,
     VERSION_RETENTION,
     WORK_CATEGORIES,
 )
@@ -101,7 +102,15 @@ from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
 from tempo.transport.departure import DepartureAdvice, DepartureStatus, check_departure
-from tempo.transport.itinerary import journey_payload, leg_payload, ride_name, search
+from tempo.transport.itinerary import (
+    Objective,
+    TripQuery,
+    find_trips,
+    journey_payload,
+    leg_payload,
+    ride_name,
+    search,
+)
 from tempo.transport.location import (
     LocatedEvent,
     PhonePosition,
@@ -109,7 +118,7 @@ from tempo.transport.location import (
     assess_position,
     place_at,
 )
-from tempo.transport.motis import ServedTimetable
+from tempo.transport.motis import ServedTimetable, Vehicle
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
     STREET_MODES,
@@ -145,6 +154,8 @@ REPLAN_STATUSES = frozenset(
 is computed again from where the user really is."""
 
 Sessions = sessionmaker[Session]
+Vehicles = Callable[[Coordinates, datetime, float, timedelta], tuple[Vehicle, ...]]
+"""The vehicles near a point at a time (``MotisClient.vehicles``)."""
 
 
 class JobError(RuntimeError):
@@ -714,6 +725,7 @@ def departure_job(
     routing: RoutingProvider,
     now: datetime,
     tz: ZoneInfo,
+    vehicles: Vehicles | None = None,
 ) -> str | None:
     with sessions() as session:
         position = phone_position(session)
@@ -732,8 +744,31 @@ def departure_job(
             set_setting(session, "departure_check", None)
             session.commit()
             return DepartureStatus.ON_BOARD.value
-        if (ride := _on_board(trip.legs, position, now)) is not None:
-            _follow_ride(session, trip, ride, identity, now, tz)
+        # On board once seen with the same vehicle in two places (user's request of 11/12):
+        # never for one passing by, nor while waiting at a stop.
+        # The first place seen with a vehicle stays with the worker: never shown (``_gps``).
+        previous = get_setting(session, "departure_check") or {}
+        seen = get_setting(session, "vehicle_sighting")
+        vehicle = _vehicle(session, vehicles, trip, position, now, seen)
+        sighting = _sighting(seen, vehicle, None if position is None else position.coordinates)
+        set_setting(session, "vehicle_sighting", sighting)
+        # Already on board, the next ride of the planned journey (left: ``_vehicle``) needs no
+        # second place.
+        if (
+            vehicle is not None
+            and position is not None
+            and sighting is not None
+            and (
+                position.coordinates.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
+                > max(ON_BOARD_RADIUS_M, position.accuracy_m)
+                or (
+                    previous.get("status") == DepartureStatus.ON_BOARD
+                    and vehicle.trip_id in _rides_left(trip, utc(position.observed_at))
+                )
+            )
+            and (taken := _journey_on(session, routing, trip, vehicle, tz)) is not None
+        ):
+            _follow_ride(session, trip, *taken, identity, now, tz)
             session.commit()
             return DepartureStatus.ON_BOARD.value
         # The outbound block ends at the commitment start (the margin is inside the block).
@@ -753,7 +788,6 @@ def departure_job(
             ),
         )
         state = _check_state(trip, now, advice)
-        previous = get_setting(session, "departure_check") or {}
         if (
             advice.status in REPLAN_STATUSES
             and position is not None
@@ -807,30 +841,92 @@ def departure_job(
         return advice.status.value
 
 
-def _on_board(
-    legs: list[dict[str, Any]], position: PhonePosition | None, now: datetime
-) -> int | None:
-    """The ride of the trip (index in ``legs``) the phone is on (user's request of 10/12): a
-    fresh position near where its vehicle was when it was taken, within ``ON_BOARD_RADIUS_M``
-    (or the position's accuracy when larger) of the line between the stops it was running
-    between (one more on each side: delays, the time of a stop is the minute), and away from
-    its first stop (still there, the user may be waiting: the check goes on)."""
-    if position is None or assess_position(position, now) is not PositionStatus.FRESH:
+def _vehicle(
+    session: Session,
+    vehicles: Vehicles | None,
+    trip: _Trip,
+    position: PhonePosition | None,
+    now: datetime,
+    seen: dict[str, Any] | None,
+) -> Vehicle | None:
+    """The vehicle MOTIS has where and when a fresh position was taken (user's request of
+    11/12): within ``ON_BOARD_RADIUS_M`` (or the position's accuracy when larger) of where it
+    may be then (``VEHICLE_SLACK``): the one already seen, else a ride of the planned journey
+    that has left, else the only one there (several: unknown). Asked only once the phone has
+    left the trip's origin."""
+    if (
+        vehicles is None
+        or position is None
+        or assess_position(position, now) is not PositionStatus.FRESH
+    ):
         return None
-    here, seen = position.coordinates, utc(position.observed_at)
+    here = position.coordinates
     radius = max(ON_BOARD_RADIUS_M, position.accuracy_m)
-    for index, leg in enumerate(legs):
-        stops = [
-            (Coordinates(lat, lon), utc(datetime.fromisoformat(at)))
-            for lat, lon, at in leg.get("stops") or ()
-        ]
-        if len(stops) < 2 or not stops[0][1] <= seen <= stops[-1][1]:
-            continue
-        reached = max(i for i, (_, at) in enumerate(stops) if at <= seen)
-        near = [stop for stop, _ in stops[max(reached - 1, 0) : reached + 3]]
-        if here.distance_to_path_m(near) <= radius and here.distance_m(stops[0][0]) > radius:
-            return index
-    return None
+    if trip.origin != "gps" and here.distance_m(_coordinates(session, trip.origin)) <= radius:
+        return None
+    try:
+        observed = utc(position.observed_at)
+        found = vehicles(here, observed, radius, VEHICLE_SLACK)
+    except (RoutingUnavailableError, RoutingRefusedError):
+        return None
+    found = tuple(v for v in found if here.distance_to_path_m(v.path) <= radius)
+    for chosen in ({(seen or {}).get("trip_id")}, _rides_left(trip, observed)):
+        if taken := next((v for v in found if v.trip_id in chosen), None):
+            return taken
+    return found[0] if len({v.trip_id for v in found}) == 1 else None
+
+
+def _rides_left(trip: _Trip, at: datetime) -> set[str]:
+    """The rides of the planned journey that have left their first stop at ``at``."""
+    return {
+        leg["trip_id"]
+        for leg in trip.legs
+        if leg.get("trip_id") and utc(datetime.fromisoformat(leg["start"])) <= at
+    }
+
+
+def _sighting(
+    previous: dict[str, Any] | None, vehicle: Vehicle | None, here: Coordinates | None
+) -> dict[str, Any] | None:
+    """Where the phone was first seen with this vehicle (``vehicle_sighting``, kept by the
+    worker alone)."""
+    if vehicle is None or here is None:
+        return None
+    if previous is not None and previous["trip_id"] == vehicle.trip_id:
+        return previous
+    return {"trip_id": vehicle.trip_id, "lat": here.lat, "lon": here.lon}
+
+
+def _journey_on(
+    session: Session, routing: RoutingProvider, trip: _Trip, vehicle: Vehicle, tz: ZoneInfo
+) -> tuple[list[dict[str, Any]], int] | None:
+    """The journey the user is on, and its ride: the planned one; on another vehicle, the
+    journey on from its next stop with the trip's conditions (none found: unknown)."""
+    planned = [leg.get("trip_id") for leg in trip.legs]
+    if vehicle.trip_id in planned:
+        return trip.legs, planned.index(vehicle.trip_id)
+    query = TripQuery(
+        vehicle.next_stop,
+        trip.destination.coordinates,
+        depart_after=vehicle.arrival,
+        objective=Objective.EARLIEST_ARRIVAL,
+        preference=trip_conditions(session, tz).scorer(
+            trip.origin, trip.destination.id, trip.serves
+        ),
+    )
+    try:
+        best = find_trips(access_routing(session, routing), query).best
+    except RoutingUnavailableError:
+        return None
+    if best is None:
+        return None
+    ride = {"mode": vehicle.mode, "line": vehicle.line, "trip_id": vehicle.trip_id}
+    onward = [
+        leg_payload(leg, operator_key="agency")
+        for leg in best.legs
+        if leg.trip_id != vehicle.trip_id
+    ]
+    return [ride, *onward], 0
 
 
 def _ended(session: Session, identity: str, due_at: datetime) -> bool:
@@ -862,13 +958,19 @@ def _check_state(trip: _Trip, now: datetime, advice: DepartureAdvice) -> dict[st
 
 
 def _follow_ride(
-    session: Session, trip: _Trip, ride: int, identity: str, now: datetime, tz: ZoneInfo
+    session: Session,
+    trip: _Trip,
+    legs: list[dict[str, Any]],
+    ride: int,
+    identity: str,
+    now: datetime,
+    tz: ZoneInfo,
 ) -> None:
     """On board: no departure check. On the last ride of the trip, its live notification ends
     (``departure_end``) and so does the check (``_ended``); before a change, it tells the next
     ride."""
-    leg = trip.legs[ride]
-    after = next((x for x in trip.legs[ride + 1 :] if x["mode"] not in STREET_MODES), None)
+    leg = legs[ride]
+    after = next((x for x in legs[ride + 1 :] if x["mode"] not in STREET_MODES), None)
     set_setting(
         session,
         "departure_check",

@@ -279,9 +279,6 @@ def test_recorded_real_response_parses_into_consistent_journeys() -> None:
     assert "STIB" in agencies
     stib_legs = [leg for j in journeys for leg in j.legs if leg.agency == "STIB"]
     assert all(not leg.realtime for leg in stib_legs)  # STIB publishes no realtime feed
-    # A ride keeps the coordinates of the stops it serves, a walk none (on-board check).
-    for leg in (leg for j in journeys for leg in j.legs):
-        assert (len(leg.stops) >= 2) is leg.is_transit
 
 
 def test_server_error_message_is_kept_as_the_cause() -> None:
@@ -457,3 +454,43 @@ def test_an_unreadable_timetable_is_a_routing_error(status: int, text: str) -> N
     motis = client(lambda request: httpx2.Response(status, text=text))
     with pytest.raises(RoutingUnavailableError):
         motis.timetable()
+
+
+def test_vehicles_near_a_point_at_a_time() -> None:
+    """``map/trips`` around the point, within the slack of that instant (user's request of
+    11/12; recorded answer of the production MOTIS, 11/12 07:33 local): the vehicles between
+    two stops then, each with the stretch of its line's shape it may be on, by its times at
+    both stops give or take the slack, and the stop it runs to. The phone in that bus (1 min
+    behind its timetable) is on that stretch with 2 min of slack, 650 m away without."""
+    at = datetime(2026, 12, 11, 6, 33, 55, tzinfo=UTC)
+    phone = Coordinates(50.3287, 4.1064)
+    segments = json.loads(
+        (Path(__file__).parent / "fixtures" / "motis_map_trips_e110.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    later = {**segments[0], "departure": "2026-12-11T06:40:00Z", "arrival": "2026-12-11T06:43:00Z"}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/api/v6/map/trips"
+        params = request.url.params
+        assert (params["startTime"], params["endTime"]) == (
+            "2026-12-11T06:31:55Z",
+            "2026-12-11T06:35:55Z",
+        )
+        assert params["precision"] == "6"
+        low, high = (tuple(map(float, params[k].split(","))) for k in ("min", "max"))
+        assert 50.3259 < low[0] < 50.3261 and 50.3313 < high[0] < 50.3315
+        return httpx2.Response(200, json=[*segments, later])
+
+    slack = timedelta(minutes=2)
+    (bus,) = client(handler).vehicles(phone, at, 300.0, slack)
+    assert (bus.mode, bus.line) == ("BUS", "E110")
+    assert bus.trip_id.startswith("20261211_07:14_tec")
+    assert bus.next_stop == Coordinates(50.333169, 4.098633, "tec_gs:tec:Ceqrave2")
+    assert bus.arrival == datetime(2026, 12, 11, 6, 34, tzinfo=UTC)
+    assert phone.distance_to_path_m(bus.path) < 50
+    (on_time,) = client(lambda _: httpx2.Response(200, json=segments)).vehicles(
+        phone, at, 300.0, timedelta(0)
+    )
+    assert 600 < phone.distance_to_path_m(on_time.path) < 700

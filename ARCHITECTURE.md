@@ -2037,18 +2037,26 @@ flowchart TD
   `list_notifications`) ; l'étiquette envoyée au téléphone ne garde que lettres, chiffres, `-`
   et `_` (64 au plus, `phone_tag`). Les notifications en direct à clore sont enregistrées par
   Home Assistant (`Store`) : closes aussi après un redémarrage.
-- Dans le transport (demande du 10/12) : une position fraîche du téléphone est à bord d'un
-  véhicule du trajet quand, à l'heure où elle a été prise, elle est à moins de
-  `ON_BOARD_RADIUS_M` (ou de sa précision si elle est plus grande) de la ligne entre les arrêts
-  où ce véhicule passait alors (heures de passage de MOTIS, temps réel compris, un arrêt de plus
-  de chaque côté ; `Leg.stops`) et à plus de cette distance de son premier arrêt (encore à
-  l'arrêt, l'utilisateur attend peut-être). À bord : pas de contrôle de départ (état
+- Dans le transport (demandes du 10/12 et du 11/12) : pendant le contrôle de départ d'un trajet
+  et une fois le téléphone parti de son lieu de départ (jamais sinon), MOTIS dit quels
+  véhicules roulent alors sur les lignes qui passent près d'une position fraîche du téléphone
+  (`map/trips`, la recherche de sa carte des véhicules, horaires et temps réel ;
+  `MotisClient.vehicles`) et où chacun peut être à l'heure de la position : la portion du tracé
+  réel de sa ligne entre ses deux arrêts que ses horaires donnent, à `VEHICLE_SLACK` près (un
+  bus sans temps réel roule en avance ou en retard). Le véhicule à moins de
+  `ON_BOARD_RADIUS_M` (ou de la précision de la position si elle est plus grande) : celui
+  déjà vu d'abord, puis celui du trajet prévu (même `trip_id`) parti de son premier arrêt,
+  sinon le seul (plusieurs : inconnu). L'utilisateur est à bord quand il est vu avec le même
+  véhicule en deux endroits (`vehicle_sighting` : le premier, gardé par le worker, jamais
+  montré) : jamais pour un bus qui passe devant chez lui ou qu'il attend à l'arrêt ; déjà à
+  bord, le véhicule suivant du trajet prévu est pris dès qu'il est parti. Un autre véhicule que prévu
+  : la suite du trajet est calculée depuis son prochain arrêt, avec les conditions du trajet
+  (aucune trouvée : le contrôle de départ continue). À bord : pas de contrôle de départ (état
   `on_board`). Avant une correspondance, la notification dit le véhicule suivant (« Dans le Bus
   E110 · puis Tram 4 de 7h40 ») ; dans le dernier véhicule, la notification en direct est
   close (`departure_end`) et le contrôle du trajet s'arrête (`_ended` : rien sur la marche
-  jusqu'à l'engagement). Ailleurs (bus raté, encore près de l'arrêt), le contrôle de départ
-  continue et donne le prochain véhicule. Les arrêts servent au seul worker : ni
-  `/v1/schedule`, ni le résumé, ni `search_journey` ne les montrent. Tant qu'un contrôle de
+  jusqu'à l'engagement). Ailleurs (bus raté, encore à l'arrêt), le contrôle de départ donne le
+  prochain véhicule. Tant qu'un contrôle de
   départ existe, à partir de 30 min avant le départ, Home Assistant demande la position au
   téléphone toutes les 2 min (`request_location_update`, commande hors du quota de
   notifications de l'application compagnon) : l'iPhone ne l'envoie pas souvent de lui-même.
@@ -7023,6 +7031,21 @@ Revue de `eaef313`.
   trajets suivants). Tests : `test_worker.py`
   (`test_on_board_follows_the_ride_and_ends_the_live_notification`), `test_departure.py`,
   `test_motis.py`, `homeassistant/tests/test_notify_bridge.py`.
+- 11/12, demande de l'utilisateur (0.18.0) : dans un autre bus que prévu (le planning n'avait
+  aucun trajet, correspondance jugée impossible), Tempo ne le voyait pas et disait « Retard,
+  pars à 7h46 ». La comparaison maison à la ligne droite entre les arrêts (0.17.0, `Leg.stops`)
+  est remplacée par la recherche des véhicules de MOTIS (`map/trips`, D15) : n'importe quel
+  véhicule, tracé réel, temps réel ; vérifiée sur le trajet du 11/12 (position de 7h33 :
+  le seul véhicule trouvé, le bus E110, 1 min en retard sur ses horaires d'où
+  `VEHICLE_SLACK`, réponse enregistrée dans `tests/fixtures/motis_map_trips_e110.json`). Vu deux
+  fois en deux endroits avec le même véhicule avant d'être à bord (revue indépendante : un bus
+  qui passe ou qu'on attend ne doit pas clore le suivi) ; recherche seulement une fois parti du
+  lieu de départ du trajet (demande du 11/12). Les trajets enregistrés en 0.17.0 gardent leurs
+  arrêts (`stops`) dans `/v1/schedule` jusqu'au prochain plan. Approche voisine :
+  PublicTransitSnapper (Université de Fribourg). Limite : à bord, un retard qui fait manquer la correspondance n'est pas signalé.
+  Tests : `test_worker.py` (`test_on_board_follows_the_ride_and_ends_the_live_notification`,
+  `test_on_board_another_vehicle_than_planned`), `test_motis.py`
+  (`test_vehicles_near_a_point_at_a_time`).
 
 ## 13. Décisions techniques conservées
 

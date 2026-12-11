@@ -249,16 +249,11 @@ def test_distance() -> None:
 
 
 def test_distance_to_path() -> None:
-    """Distance to the line between stops: its nearest segment, else its nearest stop."""
+    """Distance to a line: its nearest segment, else its nearest point."""
     a, b = Coordinates(50.0, 4.0), Coordinates(50.0, 4.1)  # ~7.2 km east-west
-    north = Coordinates(50.001, 4.05)  # ~111 m north of the middle of the segment
-    assert 105 < north.distance_to_path_m([a, b]) < 117
-    assert (
-        abs(
-            Coordinates(50.0, 4.2).distance_to_path_m([a, b]) - b.distance_m(Coordinates(50.0, 4.2))
-        )
-        < 50
-    )
+    assert 105 < Coordinates(50.001, 4.05).distance_to_path_m([a, b]) < 117  # ~111 m north
+    beyond = Coordinates(50.0, 4.2)
+    assert abs(beyond.distance_to_path_m([a, b]) - b.distance_m(beyond)) < 50
     assert a.distance_to_path_m([a]) == 0
 
 
