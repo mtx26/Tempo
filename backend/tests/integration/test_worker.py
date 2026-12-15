@@ -51,6 +51,7 @@ from tempo.planning import service
 from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
 from tempo.planning.planner import plan
 from tempo.planning.service import replan
+from tempo.transport.access import AccessRouting
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.motis import Vehicle
@@ -967,6 +968,44 @@ def test_the_away_replan_waits_until_the_planner_uses_the_position(
     assert check(7, 58) is None  # the 10:00 class 2 h 02 away: the planner ignores the GPS
     assert check(8, 0) is not None  # 2 h before: asked, the status unchanged
     assert check(8, 2) is None  # once
+
+
+def test_the_planned_ride_is_judged_like_the_check_from_the_phone(
+    sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #4 (0.21.1): whether the planned ride still gets there in time is judged door to
+    door with the routing of the check from the phone, saved access points included."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    given: dict[str, object] = {}
+
+    def check(target: object, position: object, routing: object, **kwargs: object) -> object:
+        given["check"] = routing
+        return DepartureAdvice(DepartureStatus.LATE, minutes_late=30)
+
+    def ride(routing: object, *args: object) -> None:
+        given["ride"] = routing
+
+    monkeypatch.setattr(jobs, "check_departure", check)
+    monkeypatch.setattr(jobs, "planned_ride", ride)
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)
+    with sessions() as s:
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=50.5,
+                longitude=4.5,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now - timedelta(minutes=1),
+            )
+        )
+        s.commit()
+    departure_job(sessions, FakeRouting(), now, TZ)
+    assert isinstance(given["ride"], AccessRouting)
+    assert given["ride"] is given["check"]
 
 
 def test_departure_reminder_follows_the_plan_without_gps(

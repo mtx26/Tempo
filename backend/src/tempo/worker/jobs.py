@@ -910,10 +910,11 @@ def departure_job(
         # The outbound block ends at the commitment start (the margin is inside the block).
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
+        door_to_door = access_routing(session, routing)
         advice = check_departure(
             target,
             position,
-            access_routing(session, routing),
+            door_to_door,
             now=now,
             buffer=buffer,
             planned_departure=trip.departure,
@@ -928,7 +929,7 @@ def departure_job(
         # told to leave now for it. Too late itself, its lateness is said at once.
         held = (
             planned_ride(
-                access_routing(session, routing),
+                door_to_door,
                 trip.legs,
                 position,
                 _coordinates(session, trip.origin),

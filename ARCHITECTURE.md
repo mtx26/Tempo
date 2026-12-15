@@ -2057,7 +2057,8 @@ flowchart TD
   15/12) : quand aucun trajet depuis la position ne garde la marge (juste,
   en retard ou impossible), le contrôle demande à MOTIS, en temps réel, les trajets depuis
   l'arrêt de montée du premier véhicule du trajet prévu à partir de la minute où la position a
-  été prise (`departure.planned_ride`). Si ce véhicule y part encore, que son trajet arrive avant
+  été prise (`departure.planned_ride`), de porte à porte comme le contrôle depuis le téléphone
+  (`find_trips` avec les points d'accès enregistrés, 0.21.1). Si ce véhicule y part encore, que son trajet arrive avant
   le début moins la marge et que le téléphone est au départ du trajet ou à une distance de
   l'arrêt qui ne dépasse pas celle du départ : « Pars maintenant » avec ce véhicule à son heure
   réelle (`leave_now`), ni retard, ni question, ni recalcul. Une position prise avant son départ
@@ -7197,7 +7198,9 @@ Revue de `eaef313`.
   par rejeu MOTIS : ses heures sont à la minute, et le contrôle écartait tout départ à pied
   antérieur à l'instant du contrôle, à la seconde près. Un bus prévu trop en retard lui-même :
   retard dit tout de suite, question seulement après son départ sans l'utilisateur. Non
-  vérifié : un vrai matin (issue #4, statut « à vérifier » après déploiement).
+  vérifié : un vrai matin (issue #4, statut « à vérifier » après déploiement). En 0.21.0,
+  l'arrivée par le bus prévu était jugée par un trajet MOTIS direct jusqu'au lieu, sans ses
+  points d'accès enregistrés ; corrigé en 0.21.1 (même recherche que le contrôle de départ).
 - Découverte : en production, aucun trajet publié n'a d'`itinerary_id`, donc rien n'est
   rafraîchi en temps réel (issue #18). Le rejeu le reproduit.
 
