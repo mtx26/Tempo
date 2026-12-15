@@ -205,7 +205,7 @@ def planned_ride(
         page = routing.plan(PlanRequest(stop, destination, taken))
     except RoutingUnavailableError:
         return None
-    return next(
+    return min(
         (
             journey
             for journey in page.journeys
@@ -214,5 +214,6 @@ def planned_ride(
                 for leg in journey.legs
             )
         ),
-        None,
+        key=lambda journey: utc(journey.arrival),
+        default=None,
     )

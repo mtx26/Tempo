@@ -2062,8 +2062,8 @@ flowchart TD
   l'arrêt qui ne dépasse pas celle du départ : « Pars maintenant » avec ce véhicule à son heure
   réelle (`leave_now`), ni retard, ni question, ni recalcul. Une position prise avant son départ
   ne prouve donc jamais qu'il est manqué. Un bus prévu qui n'arrive plus à temps lui-même est
-  dit en retard tout de suite, comme avant, mais sans la question « tu vas au cours ? » tant
-  qu'il n'est pas parti (issue #5). Vu une première fois dans un véhicule du trajet prévu parti, rien
+  dit en retard tout de suite, comme avant, mais sans la question « tu vas au cours ? » ni
+  recalcul tant qu'il n'est pas parti (issue #5). Vu une première fois dans un véhicule du trajet prévu parti, rien
   de nouveau n'est dit avant le second endroit (à bord). La position d'un arrêt de montée vient
   de MOTIS (`Leg.origin_point`, étapes en véhicule seulement : le début d'une marche peut être
   la position du téléphone, qui ne sort pas de Tempo). Limites : sans arrêt connu (profils de

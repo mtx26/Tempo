@@ -944,6 +944,7 @@ def departure_job(
         state = _check_state(trip, now, advice)
         if (
             advice.status in REPLAN_STATUSES
+            and held is None  # nothing planned again before the planned bus has left (#5)
             and position is not None
             and trip.origin != "gps"
             and position.coordinates.distance_m(_coordinates(session, trip.origin))

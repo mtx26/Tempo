@@ -352,8 +352,9 @@ def test_replay_keeps_its_geometry() -> None:
 
 def test_the_planned_bus_itself_too_late(sessions: sessionmaker[Session], line: BusLine) -> None:
     """The planned bus runs 60 min late: it no longer gets there in time, the delay is said at
-    once with the bus that gets there first, as before issue #4; but « Tu vas au cours ? » waits
-    until that bus has left without the user (user's decision of 15/12, issue #5)."""
+    once with the bus that gets there first, as before issue #4; but « Tu vas au cours ? » and
+    a new plan wait until that bus has left without the user (user's decision of 15/12, issue
+    #5)."""
     leaves = at(8, 46)
     home = [Phone(at(7, 30) + timedelta(minutes=m), HOME) for m in range(0, 81, 8)]
     day = replay(sessions, line, at(7, 30, 7), at(8, 52), [Delay(at(7, 0), 60), *home])
@@ -362,3 +363,4 @@ def test_the_planned_bus_itself_too_late(sessions: sessionmaker[Session], line: 
     )
     asked = [when for when, kind, _ in day.received if kind == "attendance"]
     assert asked and all(when > leaves for when in asked), day.timeline
+    assert all(when > leaves for when in day.replans), day.timeline
