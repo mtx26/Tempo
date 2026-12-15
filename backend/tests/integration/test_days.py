@@ -95,7 +95,7 @@ class BusLine:
         legs = (
             Leg("WALK", "here", "stop", start - to_stop, start, start - to_stop, start, False),
             Leg("BUS", "stop", "stop", start, end, run.departure, planned_end, True, line="7",
-                trip_id=run.trip_id),
+                trip_id=run.trip_id, origin_point=run.board),
             Leg("WALK", "stop", "there", end, end + from_stop, end, end + from_stop, False),
         )  # fmt: skip
         return Journey(legs, legs[0].start, legs[-1].end, 0, "fake")

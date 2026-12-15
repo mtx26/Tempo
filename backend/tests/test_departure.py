@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tempo.const import BUFFER
-from tempo.transport.departure import DepartureStatus, check_departure
+from tempo.transport.departure import DepartureStatus, check_departure, planned_ride
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import LocatedEvent, PhonePosition
 from tempo.transport.places import Coordinates, Place
@@ -272,3 +272,101 @@ def test_the_trip_conditions_apply_to_the_advice() -> None:
         LECTURE, fresh(), Provider([train], [train]), now=NOW, preference=never, buffer=BUFFER
     )
     assert alone.status is DepartureStatus.IMPOSSIBLE
+
+
+STOP = Coordinates(50.6716, 4.612, "stop-1")
+"""400 m north of ``HERE``, where the planned bus is boarded."""
+
+
+def bus(departure: datetime, trip_id: str = "bus-1", cancelled: bool = False) -> Journey:
+    end = departure + timedelta(minutes=30)
+    leg = Leg("BUS", "stop", "campus", departure, end, departure, end, True,
+              cancelled=cancelled, trip_id=trip_id, origin_point=STOP)  # fmt: skip
+    return Journey((leg,), departure, end, 0, "test")
+
+
+PLANNED = journey_payload(
+    Journey(
+        (
+            Leg(
+                "WALK",
+                "home",
+                "stop",
+                NOW,
+                NOW + timedelta(minutes=6),
+                NOW,
+                NOW + timedelta(minutes=6),
+                False,
+            ),
+            *bus(NOW + timedelta(minutes=6)).legs,
+        ),
+        NOW,
+        NOW + timedelta(minutes=36),
+        0,
+        "test",
+    ),
+    operator_key="agency",
+)["legs"]
+
+
+DEADLINE = NOW + timedelta(hours=1)
+"""The planned journey gets there 54 min before it."""
+
+
+@pytest.mark.parametrize(
+    ("where", "taken", "answer", "caught"),
+    [
+        # At home, the bus leaving after the minute of the position: still to catch.
+        (HERE, 0, [bus(NOW + timedelta(minutes=6))], True),
+        # On the way, the bus late: it leaves in the same minute as the position.
+        (Coordinates(50.6705, 4.612), 0, [bus(NOW + timedelta(seconds=30))], True),
+        # The position taken before the bus left: never proof of a miss.
+        (HERE, 3, [bus(NOW - timedelta(minutes=2))], True),
+        # Left before the position was taken, cancelled or another bus only: missed.
+        (HERE, 0, [bus(NOW - timedelta(minutes=1))], False),
+        (HERE, 0, [bus(NOW + timedelta(minutes=6), cancelled=True)], False),
+        (HERE, 0, [bus(NOW + timedelta(minutes=6), "bus-2")], False),
+        # Elsewhere, farther from the stop than home: the check from there applies.
+        (Coordinates(50.66, 4.612), 0, [bus(NOW + timedelta(minutes=6))], False),
+    ],
+)
+def test_the_planned_ride_is_missed_only_once_it_has_left(
+    where: Coordinates, taken: int, answer: list[Journey], caught: bool
+) -> None:
+    """Issue #4: MOTIS is asked, live, for the rides leaving the boarding stop from the minute
+    the position was taken."""
+    provider = Provider([], answer)
+    position = PhonePosition(where, 15.0, NOW - timedelta(minutes=taken), "phone")
+    ride = planned_ride(provider, PLANNED, position, HERE, CAMPUS.coordinates, DEADLINE)
+    assert (ride is not None) is caught
+    if caught:
+        assert provider.calls == [((NOW - timedelta(minutes=taken)).replace(second=0), False)]
+
+
+def test_a_planned_journey_without_a_known_boarding_stop_is_never_held() -> None:
+    """Legs stored before the boarding stops were (``origin_point``), a walk only, or a routing
+    outage: the check from the phone applies as before."""
+    position = fresh(age=0)
+    unknown = [{**leg, "origin_point": None} for leg in PLANNED]
+    assert (
+        planned_ride(
+            Provider([], [bus(NOW)]), unknown, position, HERE, CAMPUS.coordinates, DEADLINE
+        )
+        is None
+    )
+    assert (
+        planned_ride(
+            Provider([], [bus(NOW)]), PLANNED[:1], position, HERE, CAMPUS.coordinates, DEADLINE
+        )
+        is None
+    )
+    down = Provider([], fail=True)
+    assert planned_ride(down, PLANNED, position, HERE, CAMPUS.coordinates, DEADLINE) is None
+
+
+def test_a_planned_ride_too_late_itself_is_not_held() -> None:
+    """Issue #4 (review): still to leave, but its journey gets there after the deadline: the
+    check from the phone applies (its lateness is said)."""
+    provider = Provider([], [bus(NOW + timedelta(minutes=6))])
+    soon = NOW + timedelta(minutes=30)
+    assert planned_ride(provider, PLANNED, fresh(age=0), HERE, CAMPUS.coordinates, soon) is None

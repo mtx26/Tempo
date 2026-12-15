@@ -2053,6 +2053,24 @@ flowchart TD
   trajet donné est le prochain qui y mène (arrivée au plus tôt, `check_departure`), le retard
   compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et raisons
   restent dans l'état du contrôle et la description du trajet, jamais dans la notification.
+- Bus prévu manqué seulement une fois parti (issue #4, option recommandée en attente de la
+  décision de l'utilisateur) : quand aucun trajet depuis la position ne garde la marge (juste,
+  en retard ou impossible), le contrôle demande à MOTIS, en temps réel, les trajets depuis
+  l'arrêt de montée du premier véhicule du trajet prévu à partir de la minute où la position a
+  été prise (`departure.planned_ride`). Si ce véhicule y part encore, que son trajet arrive avant
+  le début moins la marge et que le téléphone est au départ du trajet ou à une distance de
+  l'arrêt qui ne dépasse pas celle du départ : « Pars maintenant » avec ce véhicule à son heure
+  réelle (`leave_now`), ni retard, ni question, ni recalcul. Une position prise avant son départ
+  ne prouve donc jamais qu'il est manqué. Un bus prévu qui n'arrive plus à temps lui-même est
+  dit en retard comme avant. Vu une première fois dans un véhicule du trajet prévu parti, rien
+  de nouveau n'est dit avant le second endroit (à bord). La position d'un arrêt de montée vient
+  de MOTIS (`Leg.origin_point`, étapes en véhicule seulement : le début d'une marche peut être
+  la position du téléphone, qui ne sort pas de Tempo). Limites : sans arrêt connu (profils de
+  trajet calculés avant), depuis une origine `gps` ou MOTIS indisponible, le contrôle reste celui
+  d'avant ; sans nouvelle position après le départ du bus (Home Assistant la demande toutes les
+  2 min), le retard attend la suivante ou la péremption de la position ; un recalcul venu
+  d'ailleurs (iCal, conversation, nouveau lieu atteint) ne garde pas le bus prévu. Journées
+  rejouées : `tests/integration/test_days.py` (issue #3).
 - Activité que le planificateur peut déplacer (séance flexible non verrouillée : étude,
   entraînement, tâche ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
   « aucun trajet » ; le recalcul la déplace et le rappel de son nouvel horaire suit. Son trajet
@@ -2067,7 +2085,8 @@ flowchart TD
   `LEFT_PLACE_RADIUS_M` (2 km, valeur choisie sans consigne : « je quitte Mons ») : « Tu as
   quitté <lieu>. Tu vas encore au cours ? » ; ou le contrôle du trajet d'un cours est en
   retard ou impossible et le téléphone est encore au départ du trajet (le cours au début où
-  l'utilisateur le rejoint, arrivée déclarée comprise) : « Tu n'es pas parti.
+  l'utilisateur le rejoint, arrivée déclarée comprise ; en général pas tant que le bus prévu
+  peut encore être pris, issue #5) : « Tu n'es pas parti.
   Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Sur le téléphone,
   elle a « J'y vais », « Je n'y vais pas » et « Répondre » (texte) : Home Assistant dit la
   réponse à Lia, avec la question, dans une conversation à elle (`lia-tempo-<notification>`),
@@ -7162,6 +7181,20 @@ Revue de `eaef313`.
   `test_late_away_from_the_origin_asks_nothing`,
   `test_leaving_after_the_last_class_of_the_day_asks_nothing`),
   `homeassistant/tests/test_notify_bridge.py`.
+
+### Départ du matin : bus prévu manqué seulement une fois parti (issues #3, #4, #5, 15/12/2026)
+
+- **Partiel.** `tests/integration/test_days.py` rejoue la matinée du 15/12 (géométrie
+  synthétique) à la seconde près sur la 0.20.2 : retard et question dès le départ prévu, retard
+  et recalcul pendant la marche vers l'arrêt. Avec la règle du §10 (« Bus prévu manqué
+  seulement une fois parti ») : aucun retard, ni question, ni recalcul, puis « Dans le Bus ».
+  Un bus vraiment manqué donne toujours le retard, le bus suivant et la question, après son
+  départ ; un bus prévu trop en retard lui-même est dit en retard comme avant. Cause vérifiée
+  par rejeu MOTIS : ses heures sont à la minute, et le contrôle écartait tout départ à pied
+  antérieur à l'instant du contrôle, à la seconde près. Non vérifié : un vrai matin
+  (issue #4, statut « à vérifier » après déploiement), et la décision de l'utilisateur.
+- Découverte : en production, aucun trajet publié n'a d'`itinerary_id`, donc rien n'est
+  rafraîchi en temps réel (issue #18). Le rejeu le reproduit.
 
 ## 13. Décisions techniques conservées
 

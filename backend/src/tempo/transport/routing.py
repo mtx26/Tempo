@@ -96,6 +96,8 @@ class Leg:
     destination_stop_id: str | None = None
     headsign: str | None = None
     intermediate_stops: tuple[str, ...] = ()
+    origin_point: Coordinates | None = None
+    """Where the leg starts (a ride: its boarding stop), when the provider gives it."""
 
     def __post_init__(self) -> None:
         start, end = utc(self.start, "leg start"), utc(self.end, "leg end")

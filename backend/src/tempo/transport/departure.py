@@ -16,11 +16,16 @@ Rules (ARCHITECTURE.md "Departure re-check"):
 - Within ``ARRIVED_RADIUS_M`` of the event place ⇒ ALREADY_THERE (no trip needed).
 - ``reason`` is in the user's words (French), kept in the check state; a routing outage or
   refusal gives the cause the routing client reports.
+- The planned ride is missed only once it has left (issue #4): ``planned_ride`` gives the
+  journey by it while it may still be caught and still gets there in time; the worker then
+  tells the user to leave now for it, never lateness.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from tempo.const import ARRIVED_RADIUS_M, LEAVE_NOW_WINDOW
 from tempo.timeutil import utc
@@ -32,7 +37,14 @@ from tempo.transport.location import (
     PositionStatus,
     assess_position,
 )
-from tempo.transport.routing import Journey, RoutingUnavailableError
+from tempo.transport.places import Coordinates
+from tempo.transport.routing import (
+    STREET_MODES,
+    Journey,
+    PlanRequest,
+    RoutingProvider,
+    RoutingUnavailableError,
+)
 
 
 class DepartureStatus(StrEnum):
@@ -162,4 +174,46 @@ def check_departure(
         minutes_late=-(-int((arrival - start).total_seconds()) // 60),
         reason="arrivée au plus tôt après le début",
         warnings=journey_notes(earliest).all,
+    )
+
+
+def planned_ride(
+    routing: RoutingProvider,
+    legs: Sequence[Mapping[str, Any]],
+    position: PhonePosition,
+    origin: Coordinates,
+    destination: Coordinates,
+    deadline: datetime,
+) -> Journey | None:
+    """The journey, live, by the first ride of the planned journey (``journey_payload`` legs)
+    from its boarding stop, while that ride may still be caught from ``position`` and still
+    gets there by ``deadline`` (issue #4); None otherwise or when not known.
+
+    The phone is where the journey leaves from (``origin``), or no farther from the boarding
+    stop than ``origin`` is; and MOTIS, live, still has that ride leaving the stop at or after
+    the minute the position was taken (its times are whole minutes). A position taken before
+    the ride left never proves it missed; a ride cancelled or unknown to MOTIS is."""
+    ride = next((leg for leg in legs if leg["mode"] not in STREET_MODES), None)
+    point = None if ride is None else ride.get("origin_point")
+    if ride is None or point is None or not ride.get("trip_id"):
+        return None
+    stop = Coordinates(point["lat"], point["lon"], ride.get("origin_stop_id"))
+    if position.coordinates.distance_m(stop) > origin.distance_m(stop) + position.accuracy_m:
+        return None
+    taken = utc(position.observed_at).replace(second=0, microsecond=0)
+    try:
+        page = routing.plan(PlanRequest(stop, destination, taken))
+    except RoutingUnavailableError:
+        return None
+    return next(
+        (
+            journey
+            for journey in page.journeys
+            if utc(journey.arrival) <= utc(deadline)
+            and any(
+                leg.trip_id == ride["trip_id"] and not leg.cancelled and utc(leg.start) >= taken
+                for leg in journey.legs
+            )
+        ),
+        None,
     )

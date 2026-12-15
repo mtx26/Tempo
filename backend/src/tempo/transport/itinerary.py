@@ -651,6 +651,9 @@ def leg_payload(leg: Leg, *, operator_key: str) -> dict[str, Any]:
         "departure_time_status": time_status(leg.departure_time_reason),
         "arrival_time_status": time_status(leg.arrival_time_reason),
         "skipped_stops": list(leg.skipped_stops),
+        "origin_point": None
+        if leg.origin_point is None
+        else {"lat": leg.origin_point.lat, "lon": leg.origin_point.lon},
     }
 
 
@@ -728,6 +731,7 @@ STATIC_LEG = frozenset(
         "arrival_track",
         "departure_time_reason",
         "arrival_time_reason",
+        "origin_point",
     }
 )
 """Passenger fields a stored leg keeps (with its intermediate stops). The others are either
@@ -766,6 +770,8 @@ def journey_from_payload(raw: dict[str, Any]) -> Journey:
             destination_stop_id=leg["destination_stop_id"],
             headsign=leg["headsign"],
             intermediate_stops=tuple(leg["intermediate_stops"]),
+            # Absent from the profiles computed before boarding stops were kept (issue #4).
+            origin_point=None if not (p := leg.get("origin_point")) else Coordinates(**p),
         )
         for leg in raw["legs"]
     )

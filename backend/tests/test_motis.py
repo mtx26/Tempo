@@ -68,6 +68,8 @@ def test_itineraries_are_parsed_with_realtime_flags() -> None:
     assert rail.agency == "SNCB"
     assert rail.delay == timedelta(minutes=2)
     assert transit.uses_realtime is True
+    # Where it is boarded (issue #4: whether the planned ride may still be caught).
+    assert rail.origin_point == Coordinates(50.669, 4.615)
 
 
 def test_one_posted_request_covers_the_whole_window() -> None:

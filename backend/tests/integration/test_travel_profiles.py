@@ -473,7 +473,8 @@ def motis_body(page: PlanPage) -> dict[str, Any]:
             "legs": [
                 {
                     "mode": leg.mode,
-                    "from": {"name": leg.origin_name},
+                    # MOTIS always gives a place's position (here none matters).
+                    "from": {"name": leg.origin_name, "lat": 0.0, "lon": 0.0},
                     "to": {"name": leg.destination_name},
                     "startTime": stamp(leg.start),
                     "endTime": stamp(leg.end),

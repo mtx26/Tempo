@@ -25,6 +25,7 @@ import httpx2
 from tempo.timeutil import utc
 from tempo.transport.places import EARTH_RADIUS_M, Coordinates
 from tempo.transport.routing import (
+    STREET_MODES,
     Journey,
     Leg,
     PlanPage,
@@ -228,6 +229,11 @@ def _leg(raw: dict[str, Any]) -> Leg:
         intermediate_stops=tuple(
             stop["name"] for stop in raw.get("intermediateStops") or () if stop.get("name")
         ),
+        # A boarding stop only: the start of a walk may be the phone's position (it stays in
+        # Tempo, never in a journey given out).
+        origin_point=None
+        if raw["mode"] in STREET_MODES
+        else Coordinates(float(origin["lat"]), float(origin["lon"])),
     )
 
 

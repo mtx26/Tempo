@@ -103,11 +103,17 @@ from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
-from tempo.transport.departure import DepartureAdvice, DepartureStatus, check_departure
+from tempo.transport.departure import (
+    DepartureAdvice,
+    DepartureStatus,
+    check_departure,
+    planned_ride,
+)
 from tempo.transport.itinerary import (
     Objective,
     TripQuery,
     find_trips,
+    journey_notes,
     journey_payload,
     leg_payload,
     ride_name,
@@ -154,6 +160,9 @@ REPLAN_STATUSES = frozenset(
 )
 """Statuses reached only from a fresh phone position: away from the planned origin, the plan
 is computed again from where the user really is."""
+HELD_STATUSES = REPLAN_STATUSES - {DepartureStatus.LEAVE_EARLIER}
+"""No journey from the phone keeps the margin: said only once the planned ride is missed
+(``planned_ride``)."""
 
 Sessions = sessionmaker[Session]
 Vehicles = Callable[[Coordinates, datetime, float, timedelta], tuple[Vehicle, ...]]
@@ -859,6 +868,11 @@ def departure_job(
         vehicle = _vehicle(session, vehicles, trip, position, now, seen)
         sighting = _sighting(seen, vehicle, None if position is None else position.coordinates)
         set_setting(session, "vehicle_sighting", sighting)
+        planned_left = (
+            vehicle is not None
+            and position is not None
+            and vehicle.trip_id in _rides_left(trip, utc(position.observed_at))
+        )
         # Already on board, the next ride of the planned journey (left: ``_vehicle``) needs no
         # second place.
         if (
@@ -868,10 +882,7 @@ def departure_job(
             and (
                 position.coordinates.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
                 > max(ON_BOARD_RADIUS_M, position.accuracy_m)
-                or (
-                    previous.get("status") == DepartureStatus.ON_BOARD
-                    and vehicle.trip_id in _rides_left(trip, utc(position.observed_at))
-                )
+                or (previous.get("status") == DepartureStatus.ON_BOARD and planned_left)
             )
             and (onward := _journey_on(session, routing, trip, vehicle, tz)) is not None
         ):
@@ -891,6 +902,11 @@ def departure_job(
             set_setting(session, "departure_check", None)
             session.commit()
             return None
+        # Seen once with a ride of the planned journey that has left: on board but for the
+        # second place, nothing new is said meanwhile (issue #4).
+        if planned_left and previous.get("event_start") == trip.event_start.isoformat():
+            session.commit()
+            return str(previous["status"])
         # The outbound block ends at the commitment start (the margin is inside the block).
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
@@ -907,6 +923,28 @@ def departure_job(
                 trip.origin, trip.destination.id, trip.serves
             ),
         )
+        # The planned ride is missed only once it has left (issue #4): while it may still be
+        # caught and gets there in time, no lateness, no question and no new plan; the user is
+        # told to leave now for it.
+        if (
+            advice.status in HELD_STATUSES
+            and position is not None
+            and trip.origin != "gps"
+            and (
+                held := planned_ride(
+                    routing,
+                    trip.legs,
+                    position,
+                    _coordinates(session, trip.origin),
+                    trip.destination.coordinates,
+                    trip.end - buffer,
+                )
+            )
+            is not None
+        ):
+            advice = DepartureAdvice(
+                DepartureStatus.LEAVE_NOW, held, warnings=journey_notes(held).all
+            )
         state = _check_state(trip, now, advice)
         if (
             advice.status in REPLAN_STATUSES
