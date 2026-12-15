@@ -2069,7 +2069,10 @@ flowchart TD
   trajet calculés avant), depuis une origine `gps` ou MOTIS indisponible, le contrôle reste celui
   d'avant ; sans nouvelle position après le départ du bus (Home Assistant la demande toutes les
   2 min), le retard attend la suivante ou la péremption de la position ; un recalcul venu
-  d'ailleurs (iCal, conversation, nouveau lieu atteint) ne garde pas le bus prévu. Journées
+  d'ailleurs (iCal, conversation, nouveau lieu atteint) ne garde pas le bus prévu. Une séance
+  que le planificateur peut déplacer reçoit aussi « Pars maintenant » tant que le bus prévu
+  reste possible (plus de recalcul pour elle avant). L'avis gardé n'a pas d'heure de départ
+  (`leave_at` vide) : Home Assistant montre le départ planifié et les rappels s'arrêtent. Journées
   rejouées : `tests/integration/test_days.py` (issue #3).
 - Activité que le planificateur peut déplacer (séance flexible non verrouillée : étude,
   entraînement, tâche ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
