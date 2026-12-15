@@ -928,7 +928,7 @@ def departure_job(
         # told to leave now for it. Too late itself, its lateness is said at once.
         held = (
             planned_ride(
-                routing,
+                access_routing(session, routing),
                 trip.legs,
                 position,
                 _coordinates(session, trip.origin),

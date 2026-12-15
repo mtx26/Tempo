@@ -41,8 +41,6 @@ from tempo.transport.places import Coordinates
 from tempo.transport.routing import (
     STREET_MODES,
     Journey,
-    PlanRequest,
-    RoutingProvider,
     RoutingUnavailableError,
 )
 
@@ -178,7 +176,7 @@ def check_departure(
 
 
 def planned_ride(
-    routing: RoutingProvider,
+    routing: Routing,
     legs: Sequence[Mapping[str, Any]],
     position: PhonePosition,
     origin: Coordinates,
@@ -192,7 +190,8 @@ def planned_ride(
     The phone is where the journey leaves from (``origin``), or no farther from the boarding
     stop than ``origin`` is; and MOTIS, live, still has that ride leaving the stop at or after
     the minute the position was taken (its times are whole minutes). A position taken before
-    the ride left never proves it missed; a ride cancelled or unknown to MOTIS is."""
+    the ride left never proves it missed; a ride cancelled or unknown to MOTIS is. The journey
+    goes to the door as every departure check does (``find_trips``, saved access included)."""
     ride = next((leg for leg in legs if leg["mode"] not in STREET_MODES), None)
     point = None if ride is None else ride.get("origin_point")
     if ride is None or point is None or not ride.get("trip_id"):
@@ -202,13 +201,16 @@ def planned_ride(
         return None
     taken = utc(position.observed_at).replace(second=0, microsecond=0)
     try:
-        page = routing.plan(PlanRequest(stop, destination, taken))
+        found = find_trips(
+            routing,
+            TripQuery(stop, destination, depart_after=taken, objective=Objective.EARLIEST_ARRIVAL),
+        )
     except RoutingUnavailableError:
         return None
     return min(
         (
             journey
-            for journey in page.journeys
+            for journey in found.journeys
             if any(
                 leg.trip_id == ride["trip_id"] and not leg.cancelled and utc(leg.start) >= taken
                 for leg in journey.legs

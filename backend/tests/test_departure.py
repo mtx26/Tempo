@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tempo.const import BUFFER
+from tempo.transport.access import Access, AccessRouting
 from tempo.transport.departure import DepartureStatus, check_departure, planned_ride
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import LocatedEvent, PhonePosition
@@ -353,3 +354,27 @@ def test_a_planned_journey_without_a_known_boarding_stop_is_never_held() -> None
     )
     down = Provider([], fail=True)
     assert planned_ride(down, PLANNED, position, HERE, CAMPUS.coordinates) is None
+
+
+def test_the_planned_ride_is_judged_door_to_door_through_saved_access() -> None:
+    """The planned ride is followed to the door as the check from the phone and the planning do
+    (``AccessRouting``): through the campus access point (the station, then 15 min), or by
+    walking from the stop when that is better; never a shorter arrival than either."""
+    station = Place("station", "Gare", Coordinates(50.80, 4.35))
+    access = Access(CAMPUS, station, timedelta(minutes=15))
+
+    class Ways(Provider):
+        def plan(self, request: PlanRequest) -> PlanPage:
+            ride = bus(NOW + timedelta(minutes=6))
+            if request.destination != station.coordinates:  # to the campus itself: a long walk
+                walk = Leg("WALK", "campus stop", "campus", ride.arrival, ride.arrival
+                           + timedelta(minutes=25), ride.arrival, ride.arrival
+                           + timedelta(minutes=25), False)  # fmt: skip
+                ride = Journey((*ride.legs, walk), ride.departure, walk.end, 0, "test")
+            return PlanPage((ride,))
+
+    routing = AccessRouting(Ways([]), [access])
+    ride = planned_ride(routing, PLANNED, fresh(age=0), HERE, CAMPUS.coordinates)
+    assert ride is not None
+    assert ride.legs[-1].mode == "ACCESS"
+    assert ride.arrival == NOW + timedelta(minutes=6 + 30 + 15)
