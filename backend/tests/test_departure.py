@@ -309,10 +309,6 @@ PLANNED = journey_payload(
 )["legs"]
 
 
-DEADLINE = NOW + timedelta(hours=1)
-"""The planned journey gets there 54 min before it."""
-
-
 @pytest.mark.parametrize(
     ("where", "taken", "answer", "caught"),
     [
@@ -337,7 +333,7 @@ def test_the_planned_ride_is_missed_only_once_it_has_left(
     the position was taken."""
     provider = Provider([], answer)
     position = PhonePosition(where, 15.0, NOW - timedelta(minutes=taken), "phone")
-    ride = planned_ride(provider, PLANNED, position, HERE, CAMPUS.coordinates, DEADLINE)
+    ride = planned_ride(provider, PLANNED, position, HERE, CAMPUS.coordinates)
     assert (ride is not None) is caught
     if caught:
         assert provider.calls == [((NOW - timedelta(minutes=taken)).replace(second=0), False)]
@@ -349,24 +345,11 @@ def test_a_planned_journey_without_a_known_boarding_stop_is_never_held() -> None
     position = fresh(age=0)
     unknown = [{**leg, "origin_point": None} for leg in PLANNED]
     assert (
-        planned_ride(
-            Provider([], [bus(NOW)]), unknown, position, HERE, CAMPUS.coordinates, DEADLINE
-        )
-        is None
+        planned_ride(Provider([], [bus(NOW)]), unknown, position, HERE, CAMPUS.coordinates) is None
     )
     assert (
-        planned_ride(
-            Provider([], [bus(NOW)]), PLANNED[:1], position, HERE, CAMPUS.coordinates, DEADLINE
-        )
+        planned_ride(Provider([], [bus(NOW)]), PLANNED[:1], position, HERE, CAMPUS.coordinates)
         is None
     )
     down = Provider([], fail=True)
-    assert planned_ride(down, PLANNED, position, HERE, CAMPUS.coordinates, DEADLINE) is None
-
-
-def test_a_planned_ride_too_late_itself_is_not_held() -> None:
-    """Issue #4 (review): still to leave, but its journey gets there after the deadline: the
-    check from the phone applies (its lateness is said)."""
-    provider = Provider([], [bus(NOW + timedelta(minutes=6))])
-    soon = NOW + timedelta(minutes=30)
-    assert planned_ride(provider, PLANNED, fresh(age=0), HERE, CAMPUS.coordinates, soon) is None
+    assert planned_ride(down, PLANNED, position, HERE, CAMPUS.coordinates) is None

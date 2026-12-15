@@ -925,23 +925,19 @@ def departure_job(
         )
         # The planned ride is missed only once it has left (issue #4): while it may still be
         # caught and gets there in time, no lateness, no question and no new plan; the user is
-        # told to leave now for it.
-        if (
-            advice.status in HELD_STATUSES
-            and position is not None
-            and trip.origin != "gps"
-            and (
-                held := planned_ride(
-                    routing,
-                    trip.legs,
-                    position,
-                    _coordinates(session, trip.origin),
-                    trip.destination.coordinates,
-                    trip.end - buffer,
-                )
+        # told to leave now for it. Too late itself, its lateness is said at once.
+        held = (
+            planned_ride(
+                routing,
+                trip.legs,
+                position,
+                _coordinates(session, trip.origin),
+                trip.destination.coordinates,
             )
-            is not None
-        ):
+            if advice.status in HELD_STATUSES and position is not None and trip.origin != "gps"
+            else None
+        )
+        if held is not None and held.arrival <= trip.end - buffer:
             advice = DepartureAdvice(
                 DepartureStatus.LEAVE_NOW, held, warnings=journey_notes(held).all
             )
@@ -962,7 +958,13 @@ def departure_job(
         ):
             request_replan(session, now)
         set_setting(session, "departure_check", state)
-        if advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE) and position:
+        # Late because the planned bus itself is: no question while it is still to come
+        # (user's decision of 15/12, issue #5).
+        if (
+            advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE)
+            and position
+            and held is None
+        ):
             _ask_if_not_leaving(session, trip, position, now, tz)
         raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         unknown = advice.status in (

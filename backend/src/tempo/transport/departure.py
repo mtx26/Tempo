@@ -17,7 +17,7 @@ Rules (ARCHITECTURE.md "Departure re-check"):
 - ``reason`` is in the user's words (French), kept in the check state; a routing outage or
   refusal gives the cause the routing client reports.
 - The planned ride is missed only once it has left (issue #4): ``planned_ride`` gives the
-  journey by it while it may still be caught and still gets there in time; the worker then
+  journey by it while it may still be caught; when it still gets there in time, the worker
   tells the user to leave now for it, never lateness.
 """
 
@@ -183,11 +183,11 @@ def planned_ride(
     position: PhonePosition,
     origin: Coordinates,
     destination: Coordinates,
-    deadline: datetime,
 ) -> Journey | None:
     """The journey, live, by the first ride of the planned journey (``journey_payload`` legs)
-    from its boarding stop, while that ride may still be caught from ``position`` and still
-    gets there by ``deadline`` (issue #4); None otherwise or when not known.
+    from its boarding stop, while that ride may still be caught from ``position`` (issue #4);
+    None once it is missed or when not known. Whether it still gets there in time is the
+    caller's.
 
     The phone is where the journey leaves from (``origin``), or no farther from the boarding
     stop than ``origin`` is; and MOTIS, live, still has that ride leaving the stop at or after
@@ -209,8 +209,7 @@ def planned_ride(
         (
             journey
             for journey in page.journeys
-            if utc(journey.arrival) <= utc(deadline)
-            and any(
+            if any(
                 leg.trip_id == ride["trip_id"] and not leg.cancelled and utc(leg.start) >= taken
                 for leg in journey.legs
             )

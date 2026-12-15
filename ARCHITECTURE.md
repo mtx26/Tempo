@@ -2053,8 +2053,8 @@ flowchart TD
   trajet donné est le prochain qui y mène (arrivée au plus tôt, `check_departure`), le retard
   compté depuis le début officiel. Les avis de l'exploitant, retards de ligne et raisons
   restent dans l'état du contrôle et la description du trajet, jamais dans la notification.
-- Bus prévu manqué seulement une fois parti (issue #4, option recommandée en attente de la
-  décision de l'utilisateur) : quand aucun trajet depuis la position ne garde la marge (juste,
+- Bus prévu manqué seulement une fois parti (issue #4, décisions de l'utilisateur du
+  15/12) : quand aucun trajet depuis la position ne garde la marge (juste,
   en retard ou impossible), le contrôle demande à MOTIS, en temps réel, les trajets depuis
   l'arrêt de montée du premier véhicule du trajet prévu à partir de la minute où la position a
   été prise (`departure.planned_ride`). Si ce véhicule y part encore, que son trajet arrive avant
@@ -2062,7 +2062,8 @@ flowchart TD
   l'arrêt qui ne dépasse pas celle du départ : « Pars maintenant » avec ce véhicule à son heure
   réelle (`leave_now`), ni retard, ni question, ni recalcul. Une position prise avant son départ
   ne prouve donc jamais qu'il est manqué. Un bus prévu qui n'arrive plus à temps lui-même est
-  dit en retard comme avant. Vu une première fois dans un véhicule du trajet prévu parti, rien
+  dit en retard tout de suite, comme avant, mais sans la question « tu vas au cours ? » tant
+  qu'il n'est pas parti (issue #5). Vu une première fois dans un véhicule du trajet prévu parti, rien
   de nouveau n'est dit avant le second endroit (à bord). La position d'un arrêt de montée vient
   de MOTIS (`Leg.origin_point`, étapes en véhicule seulement : le début d'une marche peut être
   la position du téléphone, qui ne sort pas de Tempo). Limites : sans arrêt connu (profils de
@@ -2088,8 +2089,8 @@ flowchart TD
   `LEFT_PLACE_RADIUS_M` (2 km, valeur choisie sans consigne : « je quitte Mons ») : « Tu as
   quitté <lieu>. Tu vas encore au cours ? » ; ou le contrôle du trajet d'un cours est en
   retard ou impossible et le téléphone est encore au départ du trajet (le cours au début où
-  l'utilisateur le rejoint, arrivée déclarée comprise ; en général pas tant que le bus prévu
-  peut encore être pris, issue #5) : « Tu n'es pas parti.
+  l'utilisateur le rejoint, arrivée déclarée comprise ; jamais tant que le bus prévu part
+  encore, même en retard, issue #5) : « Tu n'es pas parti.
   Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Sur le téléphone,
   elle a « J'y vais », « Je n'y vais pas » et « Répondre » (texte) : Home Assistant dit la
   réponse à Lia, avec la question, dans une conversation à elle (`lia-tempo-<notification>`),
@@ -7194,8 +7195,9 @@ Revue de `eaef313`.
   Un bus vraiment manqué donne toujours le retard, le bus suivant et la question, après son
   départ ; un bus prévu trop en retard lui-même est dit en retard comme avant. Cause vérifiée
   par rejeu MOTIS : ses heures sont à la minute, et le contrôle écartait tout départ à pied
-  antérieur à l'instant du contrôle, à la seconde près. Non vérifié : un vrai matin
-  (issue #4, statut « à vérifier » après déploiement), et la décision de l'utilisateur.
+  antérieur à l'instant du contrôle, à la seconde près. Un bus prévu trop en retard lui-même :
+  retard dit tout de suite, question seulement après son départ sans l'utilisateur. Non
+  vérifié : un vrai matin (issue #4, statut « à vérifier » après déploiement).
 - Découverte : en production, aucun trajet publié n'a d'`itinerary_id`, donc rien n'est
   rafraîchi en temps réel (issue #18). Le rejeu le reproduit.
 
