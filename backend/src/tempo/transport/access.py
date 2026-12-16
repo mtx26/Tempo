@@ -17,7 +17,7 @@ when it assembles access legs. Temporary access applies at the actual departure 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
 from tempo.const import ACCESS_SNAP_RADIUS_M, MAX_JOURNEY
 from tempo.timeutil import utc
@@ -88,13 +88,19 @@ class AccessRouting:
     def door_to_door(journey: Journey, start: Access | None, end: Access | None) -> Journey:
         return around(
             journey,
-            None if start is None else (start.place.name, start.point.name, start.duration),
-            None if end is None else (end.point.name, end.place.name, end.duration),
+            None
+            if start is None
+            else AccessStep(start.place.name, start.point.name, start.duration),
+            None if end is None else AccessStep(end.point.name, end.place.name, end.duration),
         )
 
 
-AccessStep = tuple[str, str, timedelta]
-"""An access leg: from, to, duration."""
+class AccessStep(NamedTuple):
+    """An access leg of a journey."""
+
+    origin: str
+    destination: str
+    duration: timedelta
 
 
 def around(journey: Journey, before: AccessStep | None, after: AccessStep | None) -> Journey:
@@ -105,11 +111,11 @@ def around(journey: Journey, before: AccessStep | None, after: AccessStep | None
     legs = list(journey.legs)
     departure, arrival = journey.departure, journey.arrival
     if before is not None:
-        departure = journey.departure - before[2]
-        legs.insert(0, _leg(before[0], before[1], departure, journey.departure))
+        departure = journey.departure - before.duration
+        legs.insert(0, _leg(before.origin, before.destination, departure, journey.departure))
     if after is not None:
-        arrival = journey.arrival + after[2]
-        legs.append(_leg(after[0], after[1], journey.arrival, arrival))
+        arrival = journey.arrival + after.duration
+        legs.append(_leg(after.origin, after.destination, journey.arrival, arrival))
     return replace(journey, legs=tuple(legs), departure=departure, arrival=arrival)
 
 
@@ -120,7 +126,7 @@ def published_access(legs: list[dict[str, Any]]) -> tuple[AccessStep | None, Acc
         if leg.get("mode") != ACCESS_MODE:
             return None
         start, end = datetime.fromisoformat(leg["start"]), datetime.fromisoformat(leg["end"])
-        return (leg["from"], leg["to"], end - start)
+        return AccessStep(leg["from"], leg["to"], end - start)
 
     return (step(legs[0]), step(legs[-1]) if len(legs) > 1 else None) if legs else (None, None)
 

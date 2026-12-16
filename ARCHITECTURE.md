@@ -1355,7 +1355,12 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
 - Le worker interroge `/api/v6/refresh-itinerary` sur les itinéraires natifs proches
   (chaque minute dans les deux heures, puis toutes les cinq minutes jusqu'à six heures).
   Les observations enrichissent le trajet publié : le worker n'écrit que `plan_item.observed`
-  du trajet, et seulement s'il n'a pas été republié entre-temps. Les créneaux planifiés et les
+  du trajet, et seulement s'il n'a pas été republié entre-temps. Un trajet par un point
+  d'accès garde son itinéraire MOTIS (`access.around`) ; MOTIS ne rafraîchit que la partie
+  entre les points de transport, et les étapes d'accès publiées l'entourent de nouveau
+  (`access.published_access`) : départ, arrivée et marges restent de porte à porte (issue
+  #18). Est aussi compromis, dans le code seul, un premier véhicule annoncé avant le départ
+  publié. Les créneaux planifiés et les
   horaires théoriques restent disponibles pour la validation et l'affichage. Un changement de quai
   déclenche une notification « Trajet vers … », comme un trajet compromis ; celles d'un même
   trajet se remplacent sur le téléphone (`transport:<trajet>:<message>`, `notification_tag`).
@@ -7202,7 +7207,11 @@ Revue de `eaef313`.
   l'arrivée par le bus prévu était jugée par un trajet MOTIS direct jusqu'au lieu, sans ses
   points d'accès enregistrés ; corrigé en 0.21.1 (même recherche que le contrôle de départ).
 - Découverte : en production, aucun trajet publié n'a d'`itinerary_id`, donc rien n'est
-  rafraîchi en temps réel (issue #18). Le rejeu le reproduit.
+  rafraîchi en temps réel (issue #18) : tous passent par un point d'accès, dont l'assemblage
+  perdait l'identifiant depuis le 29/11. Corrigé dans la branche `fix/refresh-access`, non
+  publiée (décision de l'utilisateur attendue : retour de « Nouveau quai » et « Trajet
+  compromis »). Une fois publiée, elle n'agit qu'après la reconstruction des profils de trajet
+  (import de nuit ou nouveaux profils) et la publication suivante.
 
 ## 13. Décisions techniques conservées
 

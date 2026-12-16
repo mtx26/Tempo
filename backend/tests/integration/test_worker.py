@@ -1623,6 +1623,21 @@ def test_refresh_keeps_the_access_legs_of_the_published_journey(
             "Trajet compromis. Tempo vérifie les alternatives."
         )
 
+    # The rule of today (code only, see issue #18): a first ride leaving before the published
+    # departure, access included, is compromised too; MOTIS's ride alone was never compared to
+    # the door-to-door start before.
+    early = replace(leg, start=departure - timedelta(minutes=1))
+    ahead = replace(ride, legs=(early,), departure=early.start)
+    with sessions.begin() as session:
+        (row,) = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
+        row.observed = None
+    assert jobs.refresh_travel(sessions, lambda _: ahead, NOW + timedelta(minutes=2)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        first = datetime.fromisoformat(trip["observed"]["departure"])
+        assert first == published.departure - timedelta(minutes=1)
+
 
 def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> None:
     def broken() -> None:
