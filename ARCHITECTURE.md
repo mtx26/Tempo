@@ -2285,8 +2285,9 @@ flowchart TD
   Sa liste `problems` les nomme en clair : base indisponible, worker arrêté, MOTIS
   indisponible, relais indisponible, flux temps réel non servi (périmé, invalide ou absent ;
   un flux dégradé reste servi) et job en échec. L'intégration HA en fait le capteur
-  « Problèmes de service », qu'une automatisation HA signale au téléphone (issue #20) ; un
-  backend en panne rend le capteur indisponible, ce que l'automatisation signale aussi.
+  « Problèmes de service » ; les tableaux de bord HA l'affichent en tuile d'alerte, visible
+  seulement en cas de problème ou de capteur indisponible (backend en panne), sans
+  notification (choix de l'utilisateur, issue #20).
   La projection autorise des champs et types précis, avec un code d'erreur public. Les journaux donnent les durées et les statuts de
   l'API et de MOTIS sans les paramètres des requêtes. Gemini journalise la durée de ses appels
   réussis et l'API signale ses pannes. Docker et Glances restent les sources pour les ressources
@@ -7244,11 +7245,11 @@ Revue de `eaef313`.
   entités), nouvel essai au tour suivant. Le quota ne change pas (une requête par
   intervalle). `TRIP_UPDATE_MAX_AGE` (90 s) reste la limite d'affichage d'un trajet vérifié
   par le worker.
-- `/v1/diagnostics` donne `problems`, lu par le capteur HA « Problèmes de service ».
-  L'automatisation HA d'alerte des services prévient le téléphone après 20 min de problème
-  (plus que le nouvel essai à 15 min d'une tâche : `travel_profiles` échoue une fois pendant
-  le redémarrage de MOTIS à chaque déploiement) et après 10 min de capteur indisponible
-  (backend en panne). Un flux TEC livré après 90 s reste « dégradé » dans
+- `/v1/diagnostics` donne `problems`, lu par le capteur HA « Problèmes de service ». Les
+  pages Serveur et Maison de HA l'affichent en tuile d'alerte (problème ou capteur
+  indisponible), sans notification : l'utilisateur ne veut qu'une alerte dans les pages
+  concernées. Un déploiement l'allume environ 15 min : `travel_profiles` échoue pendant le
+  redémarrage de MOTIS jusqu'à son nouvel essai. Un flux TEC livré après 90 s reste « dégradé » dans
   `/health` (seuil de retard inchangé) : servi, donc pas un problème.
 - À vérifier en production : `parser_error` des TripUpdates dans les journaux MOTIS proche de
   zéro, retard d'un bus TEC visible en continu un vrai matin.
