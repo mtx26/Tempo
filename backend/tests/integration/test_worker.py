@@ -96,11 +96,12 @@ def ics(*events: tuple[str, str, str, str]) -> bytes:
     return "\r\n".join(body).encode()
 
 
-FEED = ics(
+FEED_EVENTS = (
     ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
     ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
     ("c@u", "20261209T140000", "20261209T160000", "Auditoire A.1"),
 )
+FEED = ics(*FEED_EVENTS)
 
 
 @pytest.fixture
@@ -148,6 +149,44 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
         moved_class = "« Analyse » : 08/12 10:00-12:00, Campus → 08/12 13:00-15:00, Campus"
         assert any(message.startswith(moved_class) for message in changes), changes
         assert not any(" 0 " in message for message in changes)
+
+
+def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #9 (O1): the plan reads the classes up to its horizon, and up to the latest
+    deadline of flexible work beyond it. A change whose old and new times are both later (a
+    class entering the rolling import window, one moved or removed far ahead) asks for no new
+    plan: the nightly plan reads it when it matters. One moved into what is read does."""
+    configure(sessions)  # horizon: 4 days
+    far = ("f@u", "20270115T100000", "20270115T120000", "Auditoire A.1")
+    ics_sync(sessions, FEED, NOW, TZ)
+
+    def requested(feed: bytes, hours: int) -> bool:
+        with sessions.begin() as s:
+            if (waiting := replan_request(s)) is not None:
+                acknowledge_replan(s, waiting)
+        assert sum(ics_sync(sessions, feed, NOW + timedelta(hours=hours), TZ).values()) == 1
+        with sessions() as s:
+            return replan_request(s) is not None
+
+    assert not requested(ics(*FEED_EVENTS, far), 1)  # entering the window, far ahead
+    later = ("f@u", "20270116T100000", "20270116T120000", "Auditoire A.1")
+    assert not requested(ics(*FEED_EVENTS, later), 2)  # moved, still far
+    assert requested(ics(*FEED_EVENTS, ("f@u", "20261209T080000", "20261209T090000", "x")), 3)
+    assert requested(ics(*FEED_EVENTS, later), 4)  # moved back out: its old time was read
+    assert not requested(ics(*FEED_EVENTS), 5)  # removed far ahead
+    with sessions.begin() as s:  # work due after that class: the plan reads up to it
+        s.add(
+            ActivityRow(
+                kind="study",
+                title="Mémoire",
+                duration_minutes=600,
+                earliest_start_at=NOW,
+                latest_end_at=datetime(2027, 1, 20, tzinfo=TZ),
+            )
+        )
+    assert requested(ics(*FEED_EVENTS, far), 6)
 
 
 def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Session]) -> None:

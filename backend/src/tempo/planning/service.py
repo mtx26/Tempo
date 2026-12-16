@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from tempo.const import ARRIVED_RADIUS_M, DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
@@ -357,6 +357,24 @@ def _commitment(
     )
 
 
+def _horizon_end(session: Session, now: datetime, tz: ZoneInfo) -> datetime:
+    horizon_days = int(get_setting(session, "horizon_days"))
+    return end_of_day((now + timedelta(days=horizon_days)).astimezone(tz).date(), tz)
+
+
+def read_until(session: Session, now: datetime, tz: ZoneInfo) -> datetime:
+    """How far a calculation reads the fixed activities: its horizon, and the latest deadline
+    of flexible work beyond it (``_spread`` reads the classes up to there). A change entirely
+    later asks for no new plan (issue #9)."""
+    deadline = session.scalar(
+        select(func.max(ActivityRow.latest_end_at)).where(
+            ActivityRow.status == "active", ActivityRow.scheduling == "flexible"
+        )
+    )
+    horizon_end = _horizon_end(session, now, tz)
+    return horizon_end if deadline is None else max(horizon_end, deadline)
+
+
 def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     """The input of a calculation: the commitments (classes, fixed activities, sessions kept
     as they are with journeys), and the rest of every flexible activity to place
@@ -365,8 +383,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     alternation = residence_alternation(session, directory, tz, now)
     if alternation is None:
         raise PlanningNotConfiguredError("aucune résidence configurée")
-    horizon_days = int(get_setting(session, "horizon_days"))
-    horizon_end = end_of_day((now + timedelta(days=horizon_days)).astimezone(tz).date(), tz)
+    horizon_end = _horizon_end(session, now, tz)
     rules = load_rules(session, now, horizon_end, tz)
 
     commitments: list[Commitment] = []

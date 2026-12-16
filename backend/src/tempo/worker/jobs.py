@@ -99,7 +99,13 @@ from tempo.db.store import (
 from tempo.domain.models import FixedEvent
 from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
-from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
+from tempo.planning.service import (
+    REPLAN_LOCK,
+    PlanningNotConfiguredError,
+    lock_replan,
+    read_until,
+    replan,
+)
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
@@ -314,7 +320,9 @@ def ics_sync(
                     "les éléments verrouillés ou commencés restent en place.",
                     f"ics_changed:{run.id}",
                 )
-            request_replan(session, now, "ics")
+            until = read_until(session, now, tz)
+            if any(_read(c, now, until) for c in changes):
+                request_replan(session, now, "ics")
         for warning in [*imported.warnings, *imported.skipped]:
             # Skipped items (all-day or invalid events) are never dropped silently.
             notify(
@@ -354,6 +362,15 @@ def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: d
             due_at=event.start,
         )
     resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
+
+
+def _read(change: dict[str, Any], now: datetime, until: datetime) -> bool:
+    """Its old or new time overlaps what a calculation reads (``planning.service.read_until``)."""
+    return any(
+        datetime.fromisoformat(v["start_at"]) < until and datetime.fromisoformat(v["end_at"]) > now
+        for v in (change.get("before"), change.get("after"))
+        if v
+    )
 
 
 def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
