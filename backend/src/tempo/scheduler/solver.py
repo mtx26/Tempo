@@ -1706,7 +1706,9 @@ def solve(
         deadline_misses=misses,
         solver_status=status_name,
         objective=solver.objective_value,
-        bound=solver.best_objective_bound,
+        bound=max(solver.best_objective_bound, stopper.bound)
+        if stopper.reached
+        else solver.best_objective_bound,
         effort=found,
         prepared_seconds=prepared,
         solver_seconds=spent,

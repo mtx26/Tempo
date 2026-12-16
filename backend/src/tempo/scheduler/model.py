@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from tempo.const import BREAK_MINUTES, GRID_MINUTES, SAME_ACTIVITY_GAP_MINUTES
@@ -423,11 +423,24 @@ class PlanResult:
     solver_status: str = ""
     objective: float | None = None
     bound: float | None = None
-    """CP-SAT's best bound of the objective: equal to ``objective`` once optimal (issue #9)."""
+    """The best proven bound of the objective (CP-SAT's, or the analytic one once reached):
+    equal to ``objective`` once optimal (issue #9)."""
     prepared_seconds: float | None = None
     """From the start of planning to the solve (routing tables included)."""
     solver_seconds: float | None = None
     """CP-SAT's own wall time."""
+
+    @property
+    def measures(self) -> dict[str, Any]:
+        """What the solve cost and gave, as each plan's audit records it (issue #9)."""
+        return {
+            "solver_status": self.solver_status,
+            "objective": self.objective,
+            "bound": self.bound,
+            "prepared_seconds": self.prepared_seconds,
+            "solver_seconds": self.solver_seconds,
+        }
+
     effort: dict[str, Effort] = field(default_factory=dict)
     passages: list[tuple[Step, Step, Passage]] = field(default_factory=list)
     """The arcs of the circuit taken, in order (from, to, how)."""

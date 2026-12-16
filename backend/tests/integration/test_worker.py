@@ -1566,6 +1566,7 @@ def test_every_replan_records_its_causes_and_what_it_cost(
     ics_sync(sessions, FEED, NOW, TZ)
     with sessions.begin() as s:
         request_replan(s, NOW, "operation")  # replaces the waiting request: both causes kept
+        request_replan(s, NOW, "ics")  # a cause already waiting is not repeated
     replan_job(sessions, FakeRouting(), NOW, TZ)
     with sessions() as s:
         entries = list(s.scalars(select(AuditEntry).order_by(AuditEntry.at)))

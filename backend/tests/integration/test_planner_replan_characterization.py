@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
+    AuditEntry,
     ConditionRow,
     NotificationRow,
     PlaceRow,
@@ -282,6 +283,15 @@ def test_no_answer_from_the_solver_rejects_the_attempt_and_keeps_the_previous_pl
     monkeypatch.setattr(cp_model.CpSolver, "solve", lambda self, *a, **k: cp_model.UNKNOWN)
     attempt = replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="slow")
     assert attempt.state == "rejected" and attempt.summary["status"] == "no_solution"
+    # Issue #9: an attempt stopped at the time limit is measured too (no objective, no bound).
+    (audited,) = session.scalars(
+        select(AuditEntry).where(
+            AuditEntry.action == "replan", AuditEntry.entity_id == str(attempt.id)
+        )
+    )
+    assert audited.details["solver_status"] == "UNKNOWN"
+    assert audited.details["objective"] is None and audited.details["bound"] is None
+    assert audited.details["prepared_seconds"] >= 0 and audited.details["solver_seconds"] >= 0
     session.refresh(previous)
     assert previous.state == "active"
     assert any(n.kind == "plan_rejected" for n in session.scalars(select(NotificationRow)))

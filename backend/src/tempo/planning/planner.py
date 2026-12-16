@@ -1275,6 +1275,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
             conflicts=conflicts,
             questions=outings.questions,
             question_due=outings.question_due,
+            measures=result.measures,
         )
 
     # The journeys of the plan: those the model reserved (the tolerance aside).

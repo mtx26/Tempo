@@ -19,8 +19,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, and_, case, delete, or_, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import ColumnElement, and_, case, cast, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
 from tempo.const import (
@@ -182,13 +182,26 @@ def request_replan(session: Session, now: datetime, reason: str) -> None:
     worker records its attempt in a separate short transaction while its re-plan transaction
     holds the lock: a writer holding this row while waiting for the lock would deadlock with
     it."""
-    waiting = replan_state(session)
-    reasons = (waiting.reasons or []) if waiting.revision is not None else []
-    _upsert_replan_state(
-        session,
-        revision=uuid.uuid4(),
-        requested_at=now,
-        reasons=list(dict.fromkeys([*reasons, reason])),
+    table = ReplanStateRow.__table__
+    stmt = insert(ReplanStateRow).values(revision=uuid.uuid4(), requested_at=now, reasons=[reason])
+    added = cast([reason], JSONB)
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["singleton"],
+            set_={
+                "revision": stmt.excluded.revision,
+                "requested_at": stmt.excluded.requested_at,
+                # Computed on the row itself: a request written meanwhile keeps its cause.
+                "reasons": case(
+                    (table.c.revision.is_(None), added),
+                    (
+                        func.coalesce(table.c.reasons, cast([], JSONB)).contains(added),
+                        table.c.reasons,
+                    ),
+                    else_=func.coalesce(table.c.reasons, cast([], JSONB)).op("||")(added),
+                ),
+            },
+        )
     )
 
 

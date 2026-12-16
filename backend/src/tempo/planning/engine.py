@@ -282,6 +282,8 @@ class PlanningOutcome:
     questions: list[str] = field(default_factory=list)
     """Missing information to ask the user; only the affected items and periods wait."""
     question_due: dict[str, datetime] = field(default_factory=dict)
+    measures: dict[str, Any] = field(default_factory=dict)
+    """``PlanResult.measures``, kept when the solver found nothing too."""
 
 
 def free_minutes(
@@ -1483,6 +1485,7 @@ def _conclude(
     outcome = PlanningOutcome(
         status=OutcomeStatus.COMPLETE,
         result=result,
+        measures=result.measures,
         unplaced_activities=list(result.unplaced),
         travel=final.travel,
         issues=final.issues,

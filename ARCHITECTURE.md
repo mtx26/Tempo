@@ -643,7 +643,7 @@ résidences), `planned_location` (lieux prévus),
 occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
 `proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
 `sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
-demande de recalcul et dernière tentative du worker), `app_setting` (réglages, heure de tous
+demande de recalcul, ses motifs et dernière tentative du worker), `app_setting` (réglages, heure de tous
 les changements de lieu de base `residence_switch_at`, valeurs générales des séances
 `session_preferences`).
 
@@ -1626,6 +1626,16 @@ La demande de recalcul porte une révision (`replan_state.revision`, nouvelle à
 demande). Le service acquitte la révision lue avec les entrées dans la transaction qui publie
 le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande disponible. Une
 écriture concurrente est préservée.
+
+Chaque demande dit ce qui l'a faite (`replan_state.reasons` : `ics`, `transport`, `place`,
+`departure`, `series`, `proposal`, `operation`), cumulé sans doublon tant qu'elle attend, dans
+l'écriture même (une demande concurrente garde son motif). L'audit `replan` de chaque calcul
+porte `reason` (qui l'a lancé : `requested`, `nightly`, `stale`, `assistant`…), `causes` (les
+motifs de la demande lue, absents sans demande), `solver_status`, `objective`, `bound` (meilleure
+borne prouvée), `prepared_seconds` (du début du calcul au solveur, trajets compris) et
+`solver_seconds`, réponse du solveur absente comprise (issue #9). L'unité est le calcul : un plan
+rejeté, ou une demande arrivée pendant le calcul, garde ses motifs pour l'essai suivant, qui les
+audite de nouveau.
 
 **Contraintes dures** (solveur et validateur, jamais relâchées) :
 - aucun chevauchement entre engagements, trajets, périodes incertaines, séances et activités ;
@@ -7203,6 +7213,14 @@ Revue de `eaef313`.
   points d'accès enregistrés ; corrigé en 0.21.1 (même recherche que le contrôle de départ).
 - Découverte : en production, aucun trajet publié n'a d'`itinerary_id`, donc rien n'est
   rafraîchi en temps réel (issue #18). Le rejeu le reproduit.
+
+### Recalculs du planning mesurés (issue #9, étape O5, 16/12/2026)
+
+- Chaque calcul audite ses motifs et ce qu'il a coûté (§8, demande de recalcul) : de quoi
+  compter les recalculs par cause et comparer leur qualité avant de les réduire (O1 : iCal
+  lointain ; O2/O3 : limite déterministe). Aucun comportement visible ne change. Migration
+  `0038` (`replan_state.reasons`), montée et descente vérifiées par les tests de persistance.
+- Non encore mesuré en production (version suivante).
 
 ## 13. Décisions techniques conservées
 
