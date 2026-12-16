@@ -7231,7 +7231,7 @@ Revue de `eaef313`.
   recalcul (§6, synchronisation). En production, 18 synchronisations sur 30 « avec changement »
   n'ajoutaient qu'un cours entré dans la fenêtre glissante, 28 des 64 recalculs `requested`.
   Le compte `added` de `sync_run` compte encore ces entrées dans la fenêtre. Effet de bord
-  voulu : un aperçu de la conversation en attente (`plan_changes`, dont la révision suit la
+  (à valider par l'utilisateur avec O1) : un aperçu de la conversation en attente (`plan_changes`, dont la révision suit la
   demande de recalcul) n'est plus rendu obsolète par un tel changement.
 
 ## 13. Décisions techniques conservées
