@@ -834,11 +834,12 @@ flowchart TD
   cours et résout la question ; un alias changé met aussi à jour les cours à la
   synchronisation suivante. L'avis « Horaire universitaire modifié » ne porte que sur un cours
   ajouté, supprimé ou dont les heures changent (un lieu trouvé ne résout que la question). Une
-  synchronisation ne demande un recalcul que si l'ancienne ou la nouvelle heure d'un cours
-  changé chevauche ce que le calcul lit (`planning.service.read_until` : de maintenant à la fin
-  de l'horizon, ou à la dernière échéance d'une activité flexible si elle est plus loin) ; un
-  cours qui entre dans la fenêtre glissante, ou change bien plus tard, attend le recalcul de
-  nuit (issue #9, étape O1). Un événement TENTATIVE est un cours comme un autre ; disparition ou
+  synchronisation ne demande un recalcul que pour un changement annoncé, ou si l'ancienne ou la
+  nouvelle heure d'un cours changé commence avant la limite de ce que le calcul lit
+  (`planning.service.read_until` : la fin du jour de l'horizon, ou de la dernière échéance
+  d'une activité flexible que le calcul lit, si elle est plus loin ; un cours déjà passé compte, il fixe le
+  changement de résidence de son jour) ; un cours qui entre dans la fenêtre glissante, ou change
+  bien plus tard, attend le recalcul de nuit (issue #9, étape O1). Un événement TENTATIVE est un cours comme un autre ; disparition ou
   annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
   seule règle contre les suppressions massives :
   un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
@@ -7229,7 +7230,9 @@ Revue de `eaef313`.
 - O1 : un changement iCal entièrement au-delà de ce que le calcul lit ne demande plus de
   recalcul (§6, synchronisation). En production, 18 synchronisations sur 30 « avec changement »
   n'ajoutaient qu'un cours entré dans la fenêtre glissante, 28 des 64 recalculs `requested`.
-  Le compte `added` de `sync_run` compte encore ces entrées dans la fenêtre.
+  Le compte `added` de `sync_run` compte encore ces entrées dans la fenêtre. Effet de bord
+  voulu : un aperçu de la conversation en attente (`plan_changes`, dont la révision suit la
+  demande de recalcul) n'est plus rendu obsolète par un tel changement.
 
 ## 13. Décisions techniques conservées
 

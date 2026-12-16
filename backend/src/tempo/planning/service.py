@@ -363,16 +363,21 @@ def _horizon_end(session: Session, now: datetime, tz: ZoneInfo) -> datetime:
 
 
 def read_until(session: Session, now: datetime, tz: ZoneInfo) -> datetime:
-    """How far a calculation reads the fixed activities: its horizon, and the latest deadline
-    of flexible work beyond it (``_spread`` reads the classes up to there). A change entirely
+    """How far a calculation reads the fixed activities: the end of the local day of its
+    horizon, or of the latest deadline of flexible work beyond it (``_spread`` reads the classes
+    up to there, the residence alternation the whole day of a change). A class change entirely
     later asks for no new plan (issue #9)."""
-    deadline = session.scalar(
+    horizon_end = _horizon_end(session, now, tz)
+    deadline = session.scalar(  # of the flexible work a calculation reads (``build_input``)
         select(func.max(ActivityRow.latest_end_at)).where(
-            ActivityRow.status == "active", ActivityRow.scheduling == "flexible"
+            ActivityRow.status == "active",
+            ActivityRow.scheduling == "flexible",
+            ActivityRow.earliest_start_at < horizon_end,
         )
     )
-    horizon_end = _horizon_end(session, now, tz)
-    return horizon_end if deadline is None else max(horizon_end, deadline)
+    if deadline is None or deadline <= horizon_end:
+        return horizon_end
+    return end_of_day(deadline.astimezone(tz).date(), tz)
 
 
 def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:

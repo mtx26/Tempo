@@ -154,10 +154,11 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
 def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
     sessions: sessionmaker[Session],
 ) -> None:
-    """Issue #9 (O1): the plan reads the classes up to its horizon, and up to the latest
-    deadline of flexible work beyond it. A change whose old and new times are both later (a
-    class entering the rolling import window, one moved or removed far ahead) asks for no new
-    plan: the nightly plan reads it when it matters. One moved into what is read does."""
+    """Issue #9 (O1): the plan reads the classes up to the end of the day of its horizon, or of
+    the latest deadline of flexible work beyond it. A change whose old and new times both start
+    later (a class entering the rolling import window, one moved or removed far ahead) asks for
+    no new plan: the nightly plan reads it when it matters. One moved into what is read does,
+    and so does a change of a class already over (the residence change of its day)."""
     configure(sessions)  # horizon: 4 days
     far = ("f@u", "20270115T100000", "20270115T120000", "Auditoire A.1")
     ics_sync(sessions, FEED, NOW, TZ)
@@ -176,17 +177,54 @@ def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
     assert requested(ics(*FEED_EVENTS, ("f@u", "20261209T080000", "20261209T090000", "x")), 3)
     assert requested(ics(*FEED_EVENTS, later), 4)  # moved back out: its old time was read
     assert not requested(ics(*FEED_EVENTS), 5)  # removed far ahead
-    with sessions.begin() as s:  # work due after that class: the plan reads up to it
+    assert not requested(ics(*FEED_EVENTS, later), 6)  # back in the feed (restored), far
+    with sessions.begin() as s:  # work not read yet (it starts after the horizon)
+        s.add(
+            ActivityRow(
+                kind="study",
+                title="Plus tard",
+                duration_minutes=600,
+                earliest_start_at=datetime(2027, 1, 10, tzinfo=TZ),
+                latest_end_at=datetime(2027, 1, 30, tzinfo=TZ),
+            )
+        )
+    elsewhere = (*later[:3], "Auditoire B.2")
+    assert not requested(ics(*FEED_EVENTS, elsewhere), 6)  # its place only, far
+    assert not requested(ics(*FEED_EVENTS), 6)
+    # A class over (today's residence change is the end of its last class) still counts.
+    assert requested(ics(*FEED_EVENTS[1:]), 7)
+    with sessions.begin() as s:  # work due that day: the plan reads up to the end of it
         s.add(
             ActivityRow(
                 kind="study",
                 title="Mémoire",
                 duration_minutes=600,
                 earliest_start_at=NOW,
-                latest_end_at=datetime(2027, 1, 20, tzinfo=TZ),
+                latest_end_at=datetime(2027, 1, 15, 12, tzinfo=TZ),
             )
         )
-    assert requested(ics(*FEED_EVENTS, far), 6)
+    evening = ("g@u", "20270115T160000", "20270115T180000", "Auditoire A.1")
+    assert requested(ics(*FEED_EVENTS[1:], evening), 8)
+    next_day = ("h@u", "20270116T080000", "20270116T100000", "Auditoire A.1")
+    assert not requested(ics(*FEED_EVENTS[1:], evening, next_day), 9)
+
+
+def test_an_ics_change_told_to_the_user_is_always_replanned(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #9 (O1): « Horaire universitaire modifié » covers the coming 7 days and says the
+    plan is recalculated, even past a shorter horizon (here 4 days)."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    with sessions.begin() as s:
+        waiting = replan_request(s)
+        assert waiting is not None
+        acknowledge_replan(s, waiting)
+    sixth = ("n@u", "20261212T100000", "20261212T120000", "Auditoire A.1")
+    ics_sync(sessions, ics(*FEED_EVENTS, sixth), NOW + timedelta(hours=1), TZ)
+    with sessions() as s:
+        assert any(n.kind == "ics_changed" for n in s.scalars(select(NotificationRow)))
+        assert replan_request(s) is not None
 
 
 def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Session]) -> None:

@@ -320,8 +320,9 @@ def ics_sync(
                     "les éléments verrouillés ou commencés restent en place.",
                     f"ics_changed:{run.id}",
                 )
+            # Past changes count too: the day's residence change is the end of its last class.
             until = read_until(session, now, tz)
-            if any(_read(c, now, until) for c in changes):
+            if soon or any(_starts_before(c, until) for c in changes):
                 request_replan(session, now, "ics")
         for warning in [*imported.warnings, *imported.skipped]:
             # Skipped items (all-day or invalid events) are never dropped silently.
@@ -364,10 +365,10 @@ def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: d
     resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
 
 
-def _read(change: dict[str, Any], now: datetime, until: datetime) -> bool:
-    """Its old or new time overlaps what a calculation reads (``planning.service.read_until``)."""
+def _starts_before(change: dict[str, Any], until: datetime) -> bool:
+    """Its old or new time starts before ``until`` (``planning.service.read_until``)."""
     return any(
-        datetime.fromisoformat(v["start_at"]) < until and datetime.fromisoformat(v["end_at"]) > now
+        datetime.fromisoformat(v["start_at"]) < until
         for v in (change.get("before"), change.get("after"))
         if v
     )
