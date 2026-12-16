@@ -1645,7 +1645,10 @@ def solve(
     stopper = _StopAtBound(
         objective_lower_bound([(builder.to_plan[d.id], *prefs.lengths(d)) for d in families])
     )
+    before = perf_counter()
+    prepared = None if started is None else before - started
     status = solver.solve(builder.model, stopper)
+    spent = perf_counter() - before
     status_name = solver.status_name(status)
     if stopper.reached and status == cp_model.FEASIBLE:
         status_name = "OPTIMAL_BY_BOUND"
@@ -1656,6 +1659,8 @@ def solve(
             sessions=list(problem.fixed),
             unplanned_minutes={d.id: m for d in problem.demands if (m := prefs.to_plan(d))},
             solver_status=status_name,
+            prepared_seconds=prepared,
+            solver_seconds=spent,
         )
     clock = builder.clock
     planned = [
@@ -1701,7 +1706,10 @@ def solve(
         deadline_misses=misses,
         solver_status=status_name,
         objective=solver.objective_value,
+        bound=solver.best_objective_bound,
         effort=found,
+        prepared_seconds=prepared,
+        solver_seconds=spent,
         passages=_route(builder, solver),
     )
 

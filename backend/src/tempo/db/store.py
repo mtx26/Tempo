@@ -170,8 +170,11 @@ def _upsert_replan_state(session: Session, **values: Any) -> None:
     )
 
 
-def request_replan(session: Session, now: datetime) -> None:
-    """Ask for a new plan: a new revision, which replaces a request still waiting.
+def request_replan(session: Session, now: datetime, reason: str) -> None:
+    """Ask for a new plan: a new revision, which replaces a request still waiting. ``reason``
+    (what asked: ``ics``, ``transport``, ``place``, ``departure``, ``series``, ``proposal``,
+    ``operation``) joins those of the request it replaces: the plan that reads it audits them,
+    so the re-plans can be counted by cause (issue #9).
 
     Locking invariant of ``replan_state``: a transaction that writes it takes the planner lock
     (``planning.service.lock_replan``) first, as every catalogue operation and worker job that
@@ -179,7 +182,14 @@ def request_replan(session: Session, now: datetime) -> None:
     worker records its attempt in a separate short transaction while its re-plan transaction
     holds the lock: a writer holding this row while waiting for the lock would deadlock with
     it."""
-    _upsert_replan_state(session, revision=uuid.uuid4(), requested_at=now)
+    waiting = replan_state(session)
+    reasons = (waiting.reasons or []) if waiting.revision is not None else []
+    _upsert_replan_state(
+        session,
+        revision=uuid.uuid4(),
+        requested_at=now,
+        reasons=list(dict.fromkeys([*reasons, reason])),
+    )
 
 
 def replan_state(session: Session) -> ReplanStateRow:
@@ -212,7 +222,7 @@ def acknowledge_replan(session: Session, request: uuid.UUID) -> None:
         session.execute(
             update(ReplanStateRow)
             .where(ReplanStateRow.revision == request)
-            .values(revision=None, requested_at=None)
+            .values(revision=None, requested_at=None, reasons=None)
         )
 
 

@@ -25,6 +25,7 @@ from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
+    AuditEntry,
     ConditionRow,
     JobRunRow,
     NotificationRow,
@@ -223,7 +224,7 @@ def test_replan_scheduling(sessions: sessionmaker[Session]) -> None:
     assert replan_job(sessions, FakeRouting(), later, TZ) == "first plan"
     assert replan_job(sessions, FakeRouting(), later + timedelta(minutes=1), TZ) is None
     with sessions() as s:
-        request_replan(s, later + timedelta(minutes=2))
+        request_replan(s, later + timedelta(minutes=2), "test")
         s.commit()
     assert replan_job(sessions, FakeRouting(), later + timedelta(minutes=3), TZ) == "requested"
     night = datetime(2026, 12, 8, 3, 1, tzinfo=TZ)
@@ -237,7 +238,7 @@ def test_interrupted_replan_keeps_request_and_retry_delay(
 ) -> None:
     configure(sessions)
     with sessions.begin() as session:
-        request_replan(session, NOW)
+        request_replan(session, NOW, "test")
 
     def interrupted(*args: object, **kwargs: object) -> ScheduleVersion:
         raise KeyboardInterrupt
@@ -261,7 +262,7 @@ def test_busy_planner_leaves_the_worker_request_and_attempt_untouched(
 ) -> None:
     configure(sessions)
     with sessions.begin() as session:
-        request_replan(session, NOW)
+        request_replan(session, NOW, "test")
     with sessions.begin() as api:
         api.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": service.REPLAN_LOCK})
         assert replan_job(sessions, FakeRouting(), NOW, TZ) is None
@@ -347,7 +348,7 @@ def test_killed_worker_rolls_back_publication_and_history(
     with sessions.begin() as session:
         version = active_version(session)
         assert version is not None
-        request_replan(session, NOW)
+        request_replan(session, NOW, "test")
         previous_id = version.id
         previous_run = session.get(JobRunRow, "replan")
         assert previous_run is not None
@@ -398,7 +399,7 @@ def test_worker_reconnects_after_a_postgres_restart(
     worker_sessions = sessionmaker(worker_engine)
     try:
         with worker_sessions.begin() as session:
-            request_replan(session, NOW)
+            request_replan(session, NOW, "test")
         subprocess.run(  # noqa: S603
             [docker, "restart", "--time", "1", container], check=True, timeout=35
         )
@@ -427,7 +428,7 @@ def test_unknown_replan_does_not_acknowledge_request(
     sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with sessions.begin() as session:
-        request_replan(session, NOW)
+        request_replan(session, NOW, "test")
 
     def unknown(session: Session, *args: object, **kwargs: object) -> ScheduleVersion:
         version = ScheduleVersion(state="rejected", solver_status="UNKNOWN", summary={})
@@ -463,7 +464,7 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
         assert version is not None
         plan_before = published(s)
         assert any(row[1] == "travel" for row in plan_before)
-        request_replan(s, NOW + timedelta(minutes=1))
+        request_replan(s, NOW + timedelta(minutes=1), "test")
         s.commit()
     down = NOW + timedelta(minutes=2)
     assert replan_job(sessions, FakeRouting(fail=True), down, TZ) == "requested"
@@ -474,7 +475,7 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
         assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "routing_outage"]
         run = s.get(JobRunRow, "replan")
         assert run is not None and (run.last_error or "").startswith("RoutingUnavailableError")
-        request_replan(s, down)  # a change meanwhile: tried again at once, still silent
+        request_replan(s, down, "test")  # a change meanwhile: tried again at once, still silent
         s.commit()
     soon = down + timedelta(minutes=1)
     assert replan_job(sessions, FakeRouting(fail=True), soon, TZ) == "requested"
@@ -521,7 +522,7 @@ def test_a_session_missed_during_an_outage_is_counted_by_the_next_plan(
             state="planned",
         )
         s.add(past)
-        request_replan(s, NOW)
+        request_replan(s, NOW, "test")
         s.commit()
         past_id = past.id
     down = NOW + timedelta(hours=3)
@@ -549,13 +550,13 @@ def test_replan_preserves_another_transactions_new_revision(
 ) -> None:
     configure(sessions)
     with sessions.begin() as session:
-        request_replan(session, NOW)
+        request_replan(session, NOW, "test")
 
     with sessions.begin() as writer:
 
         def concurrent_request(data: PlanningInput, routing: RoutingProvider) -> PlanningOutcome:
             # The wall time can coincide. Only the revision distinguishes these requests.
-            request_replan(writer, NOW)
+            request_replan(writer, NOW, "test")
             if writer_commits_before_publication:
                 writer.commit()
             return plan(data, routing)
@@ -600,7 +601,7 @@ def test_assistant_does_not_acknowledge_unpublished_replan(
 ) -> None:
     configure(sessions)
     with sessions.begin() as session:
-        request_replan(session, NOW)
+        request_replan(session, NOW, "test")
 
     def inconclusive(*args: object) -> PlanningOutcome:
         return PlanningOutcome(OutcomeStatus.NO_SOLUTION, None)
@@ -806,7 +807,7 @@ def test_reaching_another_known_place_replans_from_there(
     def outbound(hour: int, minute: int) -> dict[str, Any]:
         """The first journey to the class, from a plan computed at that time."""
         with sessions() as s:
-            request_replan(s, NOW)
+            request_replan(s, NOW, "test")
             s.commit()
         replan_job(sessions, FakeRouting(), datetime(2026, 12, 7, hour, minute, tzinfo=TZ), TZ)
         with sessions() as s:
@@ -866,7 +867,7 @@ def test_a_journey_under_way_is_planned_from_the_phone_and_the_bus(
 
     def trips() -> list[dict[str, Any]]:
         with sessions() as s:
-            request_replan(s, now)
+            request_replan(s, now, "test")
             s.commit()
         replan_job(sessions, FakeRouting(), now, TZ)
         with sessions() as s:
@@ -1552,6 +1553,28 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
         # The news of one journey replace each other on the phone (user's request of 11/12).
         news = session.scalars(select(NotificationRow)).all()
         assert len(news) == 2 and len({notification_tag(n) for n in news}) == 1
+
+
+def test_every_replan_records_its_causes_and_what_it_cost(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #9: each plan records what asked for it (the causes of the waiting request, a new
+    one joining those it replaces) and what it cost (time before the solver, CP-SAT time,
+    objective and bound), so the re-plans can be counted by cause and their quality compared."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    with sessions.begin() as s:
+        request_replan(s, NOW, "operation")  # replaces the waiting request: both causes kept
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    with sessions() as s:
+        entries = list(s.scalars(select(AuditEntry).order_by(AuditEntry.at)))
+    (plan,) = [e.details for e in entries if e.action == "replan"]
+    assert plan["causes"] == ["ics", "operation"]
+    assert plan["solver_status"] in ("OPTIMAL", "FEASIBLE", "OPTIMAL_BY_BOUND")
+    assert plan["objective"] is not None and plan["bound"] is not None
+    assert plan["bound"] <= plan["objective"]
+    assert plan["prepared_seconds"] >= 0 and plan["solver_seconds"] >= 0
 
 
 def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> None:

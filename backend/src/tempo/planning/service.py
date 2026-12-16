@@ -48,6 +48,7 @@ from tempo.db.store import (
     phone_position,
     place_directory,
     replan_request,
+    replan_state,
     residence_alternation,
     resolve_absent,
     trip_conditions,
@@ -972,6 +973,7 @@ def replan(
     nor published (the published plan stays until MOTIS answers again)."""
     lock_replan(session)
     requested = replan_request(session)
+    causes = replan_state(session).reasons if requested is not None else None
     routing_with_access = access_routing(session, routing)
     missed = mark_missed_blocks(session, now)
     close_periods(session, now)
@@ -1117,6 +1119,13 @@ def replan(
         str(version.id),
         reason=reason,
         status=outcome.status.value,
+        # What asked for it and what it cost (issue #9).
+        causes=causes,
+        solver_status=result.solver_status if result else None,
+        objective=result.objective if result else None,
+        bound=result.bound if result else None,
+        prepared_seconds=result.prepared_seconds if result else None,
+        solver_seconds=result.solver_seconds if result else None,
     )
     if usable and requested is not None:
         acknowledge_replan(session, requested)

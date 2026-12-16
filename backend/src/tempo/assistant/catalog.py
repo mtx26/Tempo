@@ -3159,7 +3159,7 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
     if ctx.routing is None:
         if body.dry_run:
             raise OpError("simulation impossible : routage indisponible dans l'API")
-        request_replan(ctx.session, ctx.now)
+        request_replan(ctx.session, ctx.now, "operation")
         return {
             "status": "requested",
             "detail": "routage indisponible dans l'API : le worker replanifie sous une minute",
@@ -3613,7 +3613,7 @@ def run_operation(ctx: OpContext, name: str, arguments: dict[str, Any]) -> dict[
                     fields=sorted(arguments),
                 )
                 if op.replan:
-                    request_replan(ctx.session, ctx.now)
+                    request_replan(ctx.session, ctx.now, "operation")
             ctx.session.flush()
     except (OpError, ValidationError) as exc:
         return {"ok": False, "error": validation_detail(exc)}

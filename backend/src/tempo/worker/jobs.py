@@ -314,7 +314,7 @@ def ics_sync(
                     "les éléments verrouillés ou commencés restent en place.",
                     f"ics_changed:{run.id}",
                 )
-            request_replan(session, now)
+            request_replan(session, now, "ics")
         for warning in [*imported.warnings, *imported.skipped]:
             # Skipped items (all-day or invalid events) are never dropped silently.
             notify(
@@ -587,7 +587,7 @@ def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: dat
                     f"transport:{digest(trip['itinerary_id'])}:{digest(message)}",
                 )
             if disrupted and replan_request(session) is None:
-                request_replan(session, now)
+                request_replan(session, now, "transport")
     return recorded
 
 
@@ -734,7 +734,7 @@ def _follow_phone_place(session: Session, position: PhonePosition | None, now: d
         return
     set_setting(session, "phone_place", {"id": place.id, "at": now.isoformat()})
     if last is not None:  # the first place seen is no change
-        request_replan(session, now)
+        request_replan(session, now, "place")
 
 
 def _ask_attendance(session: Session, lesson: ActivityRow, message: str, tz: ZoneInfo) -> None:
@@ -958,7 +958,7 @@ def departure_job(
             )
             and replan_request(session) is None
         ):
-            request_replan(session, now)
+            request_replan(session, now, "departure")
         set_setting(session, "departure_check", state)
         # Late because the planned bus itself is: no question while it is still to come
         # (user's decision of 15/12, issue #5).
@@ -1410,7 +1410,7 @@ def series_job(sessions: Sessions, now: datetime) -> int:
         lock_replan(session)
         created = expand_all_series(session, now)
         if created:
-            request_replan(session, now)
+            request_replan(session, now, "series")
         session.commit()
         return created
 

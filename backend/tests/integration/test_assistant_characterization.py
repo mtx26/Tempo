@@ -1458,7 +1458,7 @@ def test_an_agreement_then_a_change_of_what_the_preview_created_in_one_message(
 def _obsolete(sessions: sessionmaker[Session]) -> None:
     """The plan the waiting preview was computed on is asked again: its revision changes."""
     with sessions.begin() as s:
-        request_replan(s, NOW)
+        request_replan(s, NOW, "test")
 
 
 def test_an_obsolete_agreement_then_a_new_request_in_one_message(

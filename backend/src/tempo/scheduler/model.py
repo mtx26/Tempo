@@ -422,6 +422,12 @@ class PlanResult:
     not a miss (``effort``)."""
     solver_status: str = ""
     objective: float | None = None
+    bound: float | None = None
+    """CP-SAT's best bound of the objective: equal to ``objective`` once optimal (issue #9)."""
+    prepared_seconds: float | None = None
+    """From the start of planning to the solve (routing tables included)."""
+    solver_seconds: float | None = None
+    """CP-SAT's own wall time."""
     effort: dict[str, Effort] = field(default_factory=dict)
     passages: list[tuple[Step, Step, Passage]] = field(default_factory=list)
     """The arcs of the circuit taken, in order (from, to, how)."""

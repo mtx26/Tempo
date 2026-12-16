@@ -708,6 +708,8 @@ class ReplanStateRow(Base):
     requested_at: Mapped[datetime | None]
     attempt_at: Mapped[datetime | None]
     attempt_revision: Mapped[uuid.UUID | None]
+    reasons: Mapped[list[str] | None] = mapped_column(JSONB)
+    """What asked for the request still waiting (``request_replan``), for the plan's audit."""
 
 
 class JobRunRow(Base):

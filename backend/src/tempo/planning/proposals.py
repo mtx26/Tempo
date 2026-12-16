@@ -107,7 +107,7 @@ def decide(
     ):
         row.status, row.decided_at = "obsolete", now
         if not conversational:
-            request_replan(session, now)
+            request_replan(session, now, "proposal")
         audit(session, actor, "proposal_obsolete", "proposal", str(row.id), kind=row.kind)
         return proposal_out(row)
     if approve and draft:
@@ -118,6 +118,6 @@ def decide(
             apply_plan_changes(row.details)
         else:  # a source's change on a protected element (coach_plan_change)
             _apply_coach_change(session, row, tz)
-            request_replan(session, now)
+            request_replan(session, now, "proposal")
     audit(session, actor, "proposal_" + row.status, "proposal", str(row.id), kind=row.kind)
     return proposal_out(row)
