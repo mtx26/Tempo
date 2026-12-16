@@ -14,9 +14,10 @@ MOTIS receives the time budget left after personal access. Tempo checks the fina
 when it assembles access legs. Temporary access applies at the actual departure or arrival.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
+from typing import Any
 
 from tempo.const import ACCESS_SNAP_RADIUS_M, MAX_JOURNEY
 from tempo.timeutil import utc
@@ -85,17 +86,43 @@ class AccessRouting:
 
     @staticmethod
     def door_to_door(journey: Journey, start: Access | None, end: Access | None) -> Journey:
-        if start is None and end is None:
-            return journey
-        legs = list(journey.legs)
-        departure, arrival = journey.departure, journey.arrival
-        if start is not None:
-            departure = journey.departure - start.duration
-            legs.insert(0, _leg(start.place.name, start.point.name, departure, journey.departure))
-        if end is not None:
-            arrival = journey.arrival + end.duration
-            legs.append(_leg(end.point.name, end.place.name, journey.arrival, arrival))
-        return Journey(tuple(legs), departure, arrival, journey.transfers, journey.source)
+        return around(
+            journey,
+            None if start is None else (start.place.name, start.point.name, start.duration),
+            None if end is None else (end.point.name, end.place.name, end.duration),
+        )
+
+
+AccessStep = tuple[str, str, timedelta]
+"""An access leg: from, to, duration."""
+
+
+def around(journey: Journey, before: AccessStep | None, after: AccessStep | None) -> Journey:
+    """``journey`` (MOTIS's, between transport points) with its access legs, door to door; its
+    MOTIS itinerary id is kept, so the journey is refreshed live (issue #18)."""
+    if before is None and after is None:
+        return journey
+    legs = list(journey.legs)
+    departure, arrival = journey.departure, journey.arrival
+    if before is not None:
+        departure = journey.departure - before[2]
+        legs.insert(0, _leg(before[0], before[1], departure, journey.departure))
+    if after is not None:
+        arrival = journey.arrival + after[2]
+        legs.append(_leg(after[0], after[1], journey.arrival, arrival))
+    return replace(journey, legs=tuple(legs), departure=departure, arrival=arrival)
+
+
+def published_access(legs: list[dict[str, Any]]) -> tuple[AccessStep | None, AccessStep | None]:
+    """The access legs of a published journey (``journey_payload`` legs), first and last."""
+
+    def step(leg: dict[str, Any]) -> AccessStep | None:
+        if leg.get("mode") != ACCESS_MODE:
+            return None
+        start, end = datetime.fromisoformat(leg["start"]), datetime.fromisoformat(leg["end"])
+        return (leg["from"], leg["to"], end - start)
+
+    return (step(legs[0]), step(legs[-1]) if len(legs) > 1 else None) if legs else (None, None)
 
 
 Routing = RoutingProvider | AccessRouting

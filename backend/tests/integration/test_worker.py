@@ -22,7 +22,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
+from tempo.const import BUFFER_MINUTES, MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -51,7 +51,7 @@ from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
 from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.planning.views import summary
-from tempo.transport.access import AccessRouting
+from tempo.transport.access import Access, AccessRouting
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.motis import Vehicle
@@ -1552,6 +1552,76 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
         # The news of one journey replace each other on the phone (user's request of 11/12).
         news = session.scalars(select(NotificationRow)).all()
         assert len(news) == 2 and len({notification_tag(n) for n in news}) == 1
+
+
+def test_refresh_keeps_the_access_legs_of_the_published_journey(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #18: a journey through saved access points (driven to the station, then a walk to
+    the campus) keeps its MOTIS itinerary id and is refreshed; MOTIS answers for the ride only,
+    and the published access legs surround it again: the departure, the arrival and the margins
+    are door to door."""
+    home, station = (
+        Place("home", "Maison", Coordinates(50.5, 4.5)),
+        Place("station", "Gare", Coordinates(50.6, 4.4)),
+    )
+    platform, campus = (
+        Place("quai", "Quai", Coordinates(50.8, 4.3)),
+        Place("campus", "Campus", Coordinates(50.85, 4.35)),
+    )
+    departure, arrival = NOW + timedelta(minutes=15), NOW + timedelta(minutes=45)
+    leg = Leg("REGIONAL_RAIL", "Gare", "Quai", departure, arrival, departure, arrival, False,
+              trip_id="train")  # fmt: skip
+    ride = Journey((leg,), departure, arrival, 0, "motis", "native")
+    published = AccessRouting.door_to_door(
+        ride,
+        Access(home, station, timedelta(minutes=10)),
+        Access(campus, platform, timedelta(minutes=15)),
+    )
+    assert published.itinerary_id == "native"
+    event = published.arrival + timedelta(minutes=BUFFER_MINUTES)
+    with sessions.begin() as session:
+        version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+        session.add(version)
+        session.flush()
+        session.add(
+            PlanItemRow(
+                kind="travel",
+                anchor="to:event:x",
+                start_at=published.departure,
+                end_at=event,
+                state="routed",
+                origin_id="home",
+                destination_id="campus",
+                version_id=version.id,
+                journey={
+                    **journey_payload(published, operator_key="agency", complete=True),
+                    "event_start": event.isoformat(),
+                    "destination_name": "Campus",
+                },
+            )
+        )
+
+    assert jobs.refresh_travel(sessions, lambda _: ride, NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        observed = trip["observed"]
+        assert [step["mode"] for step in observed["legs"]] == ["ACCESS", "REGIONAL_RAIL", "ACCESS"]
+        assert datetime.fromisoformat(observed["departure"]) == published.departure
+        assert datetime.fromisoformat(observed["arrival"]) == published.arrival
+        assert trip["refresh_status"] == "checked" and replan_request(session) is None
+
+    # 5 min late: on time without the final access, compromised with it.
+    late = replace(leg, start=departure + timedelta(minutes=5), end=arrival + timedelta(minutes=5))
+    delayed = replace(ride, legs=(late,), departure=late.start, arrival=late.end)
+    assert jobs.refresh_travel(sessions, lambda _: delayed, NOW + timedelta(minutes=1)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        assert replan_request(session) is not None
+        assert session.scalars(select(NotificationRow)).one().message == (
+            "Trajet compromis. Tempo vérifie les alternatives."
+        )
 
 
 def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> None:

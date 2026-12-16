@@ -103,6 +103,7 @@ from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
+from tempo.transport.access import around, published_access
 from tempo.transport.departure import (
     DepartureAdvice,
     DepartureStatus,
@@ -612,7 +613,9 @@ def _observe(
     user, and whether the trip is newly compromised (a re-plan is then requested)."""
     patch: dict[str, Any] = {"refresh_attempt_at": now.isoformat(), "refresh_status": "unavailable"}
     try:
-        journey = fetch(trip["itinerary_id"])
+        # MOTIS answers between transport points: the published access legs surround it again,
+        # door to door as published (never the access points saved since).
+        journey = around(fetch(trip["itinerary_id"]), *published_access(trip.get("legs", [])))
     except (RoutingUnavailableError, RoutingRefusedError):
         return patch, [], False
     observed = journey_payload(journey, operator_key="agency")
