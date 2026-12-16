@@ -41,7 +41,6 @@ from tempo.db.store import (
     get_setting,
     notification_tag,
     notify_trip,
-    phone_position,
     replan_request,
     replan_state,
     request_replan,
@@ -51,6 +50,7 @@ from tempo.planning import service
 from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
 from tempo.planning.planner import plan
 from tempo.planning.service import replan
+from tempo.planning.views import summary
 from tempo.transport.access import AccessRouting
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
@@ -896,12 +896,36 @@ def test_a_journey_under_way_is_planned_from_the_phone_and_the_bus(
         assert not [k for k in kinds if k.startswith("departure")], kinds
 
     def ride(arrival: datetime) -> list[dict[str, Any]]:
-        with sessions() as s:
-            seen = on_the_way.observed_at.isoformat()
-            stop = {"lat": 50.68, "lon": 4.55, "stop_id": "s1"}
-            found = {"next_stop": stop, "arrival": arrival.isoformat(), "seen": seen}
-            set_setting(s, "vehicle_sighting", {"trip_id": "b", "lat": 0, "lon": 0, "ride": found})
-            s.commit()
+        """The departure check finds the user on a bus (seen at two places, the phone at the
+        second one as it is now) that gets to its next stop at ``arrival``."""
+        stop = Coordinates(50.68, 4.55, "s1")
+
+        def bus(
+            point: Coordinates, when: datetime, radius: float, slack: timedelta
+        ) -> tuple[Vehicle, ...]:
+            path = (
+                Coordinates(point.lat - 0.001, point.lon),
+                Coordinates(point.lat + 0.001, point.lon),
+            )
+            return (Vehicle("b", "BUS", None, path, stop, arrival),)
+
+        def phone(where: Coordinates, seen: datetime) -> None:
+            with sessions() as s:
+                s.merge(
+                    PhonePositionRow(
+                        entity_id="device_tracker.phone",
+                        latitude=where.lat,
+                        longitude=where.lon,
+                        accuracy_m=15,
+                        observed_at=seen,
+                        received_at=now,
+                    )
+                )
+                s.commit()
+            departure_job(sessions, FakeRouting(), now, TZ, bus)
+
+        phone(Coordinates(50.69, 4.45), now - timedelta(minutes=3))  # first sighting
+        phone(Coordinates(on_the_way.latitude, on_the_way.longitude), on_the_way.observed_at)
         return trips()
 
     # On board (the worker's departure check): from the bus's next stop, when it gets there;
@@ -1214,18 +1238,36 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
         status, _ = at(minute, first, vehicle("bus-1", first))
         assert status != "on_board"
     with sessions() as s:
-        assert get_setting(s, "vehicle_sighting")["trip_id"] == "bus-1"
-        assert "vehicle" not in get_setting(s, "departure_check")  # never shown
+        shown_check = summary(s, datetime(2026, 12, 7, 9, 25, tzinfo=TZ), TZ)["departure_check"]
+        assert "vehicle" not in shown_check  # never shown
     status, shown = at(27, second, vehicle("bus-1", second))
     assert status == "on_board"
     assert shown == [("departure", "Dans le Bus · puis Tram de 9h35")]
     with sessions() as s:
-        assert get_setting(s, "departure_check")["status"] == "on_board"
-        # Where the bus goes next, with the position it was found with (``service._heading``).
-        ride = get_setting(s, "vehicle_sighting")["ride"]
-        assert ride["arrival"] == datetime(2026, 12, 7, 9, 35, tzinfo=TZ).isoformat()
-        assert (ride["next_stop"]["lat"], ride["next_stop"]["lon"]) == (CHANGE.lat, CHANGE.lon)
-        assert ride["seen"] == phone_position(s).observed_at.isoformat()  # type: ignore[union-attr]
+        now = datetime(2026, 12, 7, 9, 27, tzinfo=TZ)
+        assert summary(s, now, TZ)["departure_check"]["status"] == "on_board"
+    # What the planning takes from it (``service._heading``): the user on the way to a planned
+    # location leaves from the bus's next stop, when it gets there, as long as the position is
+    # the one the bus was found with; with another one, from where the phone is.
+    now = datetime(2026, 12, 7, 9, 27, tzinfo=TZ)
+    with sessions() as s:
+        stay = {
+            "place_id": "campus",
+            "start": now.isoformat(),
+            "end": datetime(2026, 12, 7, 11, tzinfo=TZ).isoformat(),
+        }
+        assert run_operation(OpContext(s, now, TZ, "test"), "set_planned_location", stay)["ok"]
+        heading = service.build_input(s, now, TZ).data.heading
+        assert heading is not None and heading.origin.name == "Arrêt suivant"
+        assert (heading.origin.coordinates.lat, heading.origin.coordinates.lon) == (
+            CHANGE.lat,
+            CHANGE.lon,
+        )
+        assert heading.leaves == datetime(2026, 12, 7, 9, 35, tzinfo=TZ)
+        s.execute(update(PhonePositionRow).values(observed_at=now + timedelta(minutes=1)))
+        later = service.build_input(s, now + timedelta(minutes=1), TZ).data.heading
+        assert later is not None and later.origin.name == "Position actuelle"
+        s.rollback()
     # The bus late: the planned tram is missed, the next one said (and delivered anew); after
     # the start of the class, the delay too (user's request of 11/12).
     routing.tram, routing.tram_at = "tram-2", datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
@@ -1252,7 +1294,8 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
     status = departure_job(sessions, routing, datetime(2026, 12, 7, 9, 42, tzinfo=TZ), TZ)
     assert status == "on_board"
     with sessions() as s:
-        assert get_setting(s, "departure_check")["status"] == "on_board"
+        now = datetime(2026, 12, 7, 9, 42, tzinfo=TZ)
+        assert summary(s, now, TZ)["departure_check"]["status"] == "on_board"
         assert [
             n.message
             for n in s.scalars(select(NotificationRow))
@@ -1270,7 +1313,7 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
     assert status == "on_board"
     assert shown == [("departure_end", "Dans le Tram")]
     with sessions() as s:
-        assert get_setting(s, "departure_check") is None
+        assert summary(s, datetime(2026, 12, 7, 9, 51, tzinfo=TZ), TZ)["departure_check"] is None
 
 
 def test_on_board_another_vehicle_than_planned(sessions: sessionmaker[Session]) -> None:
