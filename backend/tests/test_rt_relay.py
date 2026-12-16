@@ -185,6 +185,11 @@ def test_late_copies_do_not_lengthen_the_back_off_of_a_real_failure() -> None:
     portal, clock = Portal(), Clock()
     late = RT_FEED_MAX_AGE + timedelta(seconds=1)
     relay = make_relay(portal, clock)
+    portal.status = 500
+    with pytest.raises(RelayUnavailableError):
+        relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    clock.now += timedelta(minutes=5)
+    portal.status = 200
     for _ in range(3):
         portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now - late)
         with pytest.raises(RelayUnavailableError, match="stale"):
@@ -200,7 +205,7 @@ def test_late_copies_do_not_lengthen_the_back_off_of_a_real_failure() -> None:
     clock.now += timedelta(minutes=5)
     portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now)
     assert relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
-    assert len(portal.requests) == 5
+    assert len(portal.requests) == 6
 
 
 def test_cached_within_interval_and_refetched_after() -> None:

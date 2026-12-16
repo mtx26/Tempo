@@ -1336,13 +1336,14 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
   seule raison d'être du relais : quota, 429/`Retry-After`, rejet d'un flux périmé, réparation
   des `start_time` TEC.
 - Relais (`transport/rt_relay.py`, une seule réplique) : détient la clé, plafonne à 80 % du
-  quota, recul exponentiel. Un 429 suspend **tous** les flux (le quota est par compte) jusqu'à
-  `Retry-After` (secondes ou date HTTP, jamais raccourci, au moins 5 min) ; un 401/403 est
-  journalisé comme clé refusée. Le relais sert les copies pendant 3 min pour les TripUpdates
-  (`RT_FEED_MAX_AGE` : une minute d'interrogation plus le retard du portail, jusqu'à 115 s
-  pour le TEC, mesuré le 16/12, issue #20) et 10 min pour les alertes. Une copie déjà trop
-  vieille à sa récupération n'est pas une panne : il redemande au tour suivant, sans recul. Il vérifie aussi chaque timestamp de TripUpdate au moment du
-  service. Un en-tête frais permet de relayer les entités sans horodatage individuel et
+  quota, recul linéaire plafonné (5 min par échec consécutif, 1 h au plus). Un 429 suspend
+  **tous** les flux (le quota est par compte) jusqu'à `Retry-After` (secondes ou date HTTP,
+  jamais raccourci, au moins 5 min) ; un 401/403 est journalisé comme clé refusée. Le relais
+  sert les copies pendant 3 min pour les TripUpdates (`RT_FEED_MAX_AGE` : une minute
+  d'interrogation plus le retard du portail, jusqu'à 115 s pour le TEC, mesuré le 16/12,
+  issue #20) et 10 min pour les alertes. Une copie déjà trop vieille à sa récupération n'est
+  pas une panne : il redemande au tour suivant, sans recul, et remet le compteur d'échecs à
+  zéro. Il vérifie aussi chaque timestamp de TripUpdate au moment du service. Un en-tête frais permet de relayer les entités sans horodatage individuel et
   les annulations. Les prévisions datées périmées et les timestamps au-delà de la tolérance
   de deux minutes sont filtrés. Le relais répond 503 si un instantané non vide perd toutes
   ses entités utilisables. Les alertes sans timestamp restent consultatives.

@@ -297,7 +297,8 @@ class FeedRelay:
             entry.validation = "stale"
             entry.rejected_produced_at = exc.produced_at
             # The portal answered with a late copy, not an error: ask again at the next poll,
-            # without growing the back-off of a real failure.
+            # and a real failure afterwards starts its back-off afresh.
+            entry.failures = 0
             entry.last_error = f"{item.name}: {exc}"
             entry.retry_at = now + self._plan.interval(item.kind)
             logger.info("realtime feed copy too old, asked again next poll: %s", entry.last_error)
