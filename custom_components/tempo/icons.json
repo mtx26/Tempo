@@ -25,6 +25,9 @@
       "issues": {
         "default": "mdi:alert-circle-outline"
       },
+      "service_problems": {
+        "default": "mdi:server-network-off"
+      },
       "trainings_to_confirm": {
         "default": "mdi:run-fast"
       },

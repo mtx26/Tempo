@@ -213,6 +213,9 @@ PLACES: list[dict[str, Any]] = [
 ]
 
 
+DIAGNOSTICS: dict[str, Any] = {"problems": ["Horaires temps réel TEC indisponibles"]}
+
+
 def op(name: str) -> str:
     """URL of an operation of the backend catalogue."""
     return f"{BASE}/v1/operations/{name}"
@@ -241,6 +244,7 @@ def mock_backend(
     notifications: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
     places: list[dict[str, Any]] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> None:
     """Register the read operations plus the technical writes."""
     aioclient_mock.get(
@@ -270,6 +274,9 @@ def mock_backend(
     )
     mock_result(aioclient_mock, "get_context", SETTINGS if settings is None else settings)
     mock_result(aioclient_mock, "list_places", {"places": PLACES if places is None else places})
+    aioclient_mock.get(
+        f"{BASE}/v1/diagnostics", json=DIAGNOSTICS if diagnostics is None else diagnostics
+    )
     mock_result(aioclient_mock, "acknowledge_notification", {"acknowledged": "x"})
     mock_result(aioclient_mock, "update_settings", {"updated": []})
     aioclient_mock.post(f"{BASE}/v1/location", status=204)

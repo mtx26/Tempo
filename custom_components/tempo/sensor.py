@@ -284,6 +284,14 @@ SENSORS: tuple[TempoSensorEntityDescription, ...] = (
         attrs_fn=_issues_attrs,
     ),
     TempoSensorEntityDescription(
+        key="service_problems",
+        translation_key="service_problems",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: len(data.problems),
+        attrs_fn=lambda data: {"problems": data.problems},
+    ),
+    TempoSensorEntityDescription(
         key="settings",
         translation_key="settings",
         entity_category=EntityCategory.DIAGNOSTIC,

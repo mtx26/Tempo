@@ -140,6 +140,9 @@
       "trainings_to_confirm": {
         "name": "Trainings to confirm"
       },
+      "service_problems": {
+        "name": "Service problems"
+      },
       "settings": {
         "name": "Settings"
       }

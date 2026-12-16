@@ -39,7 +39,7 @@ from tempo.const import (
     WORKER_HEARTBEAT_MAX_AGE,
 )
 from tempo.db.store import job_statuses, replan_request
-from tempo.transport.feeds import FEEDS, Operator
+from tempo.transport.feeds import FEEDS, FeedKind, Operator
 from tempo.transport.motis import HEALTH_PATH, MotisClient
 
 _bearer = HTTPBearer(auto_error=False)
@@ -150,6 +150,35 @@ def _relay_status(payload: dict[str, Any]) -> dict[str, Any]:
             item.value for item in Operator if isinstance(static, list) and item.value in static
         ],
     }
+
+
+_OPERATOR_NAMES = {Operator.TEC: "TEC", Operator.SNCB: "SNCB", Operator.DE_LIJN: "De Lijn"}
+_NOT_SERVED = frozenset({"stale", "unavailable", "invalid"})
+
+
+def _problems(report: dict[str, Any]) -> list[str]:
+    """What is configured and failing, in plain words: Home Assistant alerts on it (#20)."""
+    problems = []
+    if report["postgresql"]["status"] == "unavailable":
+        problems.append("Base de données indisponible")
+    if report["worker"]["status"] in ("missing_heartbeat", "stale_heartbeat"):
+        problems.append("Worker arrêté")
+    if report["motis"]["status"] == "unavailable":
+        problems.append("MOTIS indisponible")
+    relay = report["gtfs_realtime"]
+    if relay["status"] != "unconfigured" and not relay.get("feeds"):
+        problems.append("Relais temps réel indisponible")
+    for item in FEEDS:
+        state = relay.get("feeds", {}).get(item.name, {}).get("state")
+        if state in _NOT_SERVED:
+            what = "Horaires" if item.kind is FeedKind.TRIP_UPDATES else "Alertes"
+            problems.append(f"{what} temps réel {_OPERATOR_NAMES[item.operator]} indisponibles")
+    problems.extend(
+        f"Tâche {job['name']} en échec"
+        for job in report["postgresql"].get("jobs", ())
+        if job["status"] == "error"
+    )
+    return problems
 
 
 def _database_status(factory: sessionmaker[Session] | None) -> dict[str, Any]:
@@ -311,7 +340,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "/health",
             )
         database = _database_status(getattr(app.state, "sessions", None))
-        return {
+        report = {
             "backend": {"status": "ok", "version": __version__},
             "postgresql": database,
             "worker": _worker_status(database, app.state.clock()),
@@ -319,6 +348,7 @@ def create_app(settings: Settings) -> FastAPI:
             "gtfs_realtime": relay,
             "gemini_configured": app.state.assistant is not None,
         }
+        return {**report, "problems": _problems(report)}
 
     @app.get("/v1/openapi.json", include_in_schema=False, dependencies=[Depends(require_token)])
     @cache

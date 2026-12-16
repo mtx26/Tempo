@@ -140,6 +140,9 @@
       "trainings_to_confirm": {
         "name": "Entraînements à confirmer"
       },
+      "service_problems": {
+        "name": "Problèmes de service"
+      },
       "settings": {
         "name": "Réglages"
       }

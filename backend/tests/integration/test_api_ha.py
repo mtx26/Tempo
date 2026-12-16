@@ -78,6 +78,8 @@ def test_diagnostics_is_private_and_reuses_postgresql_stats(api: TestClient) -> 
     assert body["postgresql"]["waiting_locks"] >= 0
     assert body["motis"]["status"] == "unconfigured"
     assert body["worker"]["status"] == "missing_heartbeat"
+    # What Home Assistant alerts on (issue #20): only what is configured and failing.
+    assert body["problems"] == ["Worker arrêté"]
 
 
 def test_diagnostics_distinguishes_upstream_state_and_redacts_backend_details(
@@ -147,6 +149,12 @@ def test_diagnostics_distinguishes_upstream_state_and_redacts_backend_details(
             assert body["worker"]["status"] == "stale_heartbeat"
             job = body["postgresql"]["jobs"][0]
             assert job["last_error"] == "JobError" and job["last_success"]
+            assert body["problems"] == [
+                "Worker arrêté",
+                "MOTIS indisponible",
+                "Horaires temps réel TEC indisponibles",
+                "Tâche reminders en échec",
+            ]
     finally:
         with engine.begin() as conn:
             conn.execute(delete(JobRunRow).where(JobRunRow.name == "reminders"))

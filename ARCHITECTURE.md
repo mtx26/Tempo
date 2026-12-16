@@ -1338,8 +1338,10 @@ Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
 - Relais (`transport/rt_relay.py`, une seule réplique) : détient la clé, plafonne à 80 % du
   quota, recul exponentiel. Un 429 suspend **tous** les flux (le quota est par compte) jusqu'à
   `Retry-After` (secondes ou date HTTP, jamais raccourci, au moins 5 min) ; un 401/403 est
-  journalisé comme clé refusée. Le relais sert les copies pendant 90 s pour les TripUpdates et
-  10 min pour les alertes. Il vérifie aussi chaque timestamp de TripUpdate au moment du
+  journalisé comme clé refusée. Le relais sert les copies pendant 3 min pour les TripUpdates
+  (`RT_FEED_MAX_AGE` : une minute d'interrogation plus le retard du portail, jusqu'à 115 s
+  pour le TEC, mesuré le 16/12, issue #20) et 10 min pour les alertes. Une copie déjà trop
+  vieille à sa récupération n'est pas une panne : il redemande au tour suivant, sans recul. Il vérifie aussi chaque timestamp de TripUpdate au moment du
   service. Un en-tête frais permet de relayer les entités sans horodatage individuel et
   les annulations. Les prévisions datées périmées et les timestamps au-delà de la tolérance
   de deux minutes sont filtrés. Le relais répond 503 si un instantané non vide perd toutes
@@ -2279,6 +2281,11 @@ flowchart TD
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
   `/v1/diagnostics` authentifié combine les statistiques PostgreSQL, l'historique `job_run`,
   le dernier succès des jobs, le dernier signal du worker et les états de MOTIS et du relais.
+  Sa liste `problems` les nomme en clair : base indisponible, worker arrêté, MOTIS
+  indisponible, relais indisponible, flux temps réel non servi (périmé, invalide ou absent ;
+  un flux dégradé reste servi) et job en échec. L'intégration HA en fait le capteur
+  « Problèmes de service », qu'une automatisation HA signale au téléphone (issue #20) ; un
+  backend en panne rend le capteur indisponible, ce que l'automatisation signale aussi.
   La projection autorise des champs et types précis, avec un code d'erreur public. Les journaux donnent les durées et les statuts de
   l'API et de MOTIS sans les paramètres des requêtes. Gemini journalise la durée de ses appels
   réussis et l'API signale ses pannes. Docker et Glances restent les sources pour les ressources
@@ -2465,7 +2472,8 @@ validateur complet peut être exécuté sur une archive autorisée avec la CLI d
 La qualification individuelle est testée avec des instantanés GTFS-RT capturés et des
 horodatages contrôlés. La capture De Lijn comprend cinq prévisions datées de 24 à 237 s
 par rapport à l'en-tête. Les huit entités de la capture TEC ont un timestamp absent ou
-nul. Le filtre à 90 s distingue ces cas, qui requièrent une nouvelle mesure en recette.
+nul. Le filtre à 90 s distingue ces cas, qui requièrent une nouvelle mesure en recette
+(faite le 16/12 : filtre du relais porté à 3 min, issue #20).
 MOTIS v2.11.4 ne donne pas l'horodatage de la prévision par étape.
 Les sorties Tempo conservent la provenance et indiquent une fraîcheur individuelle inconnue
 jusqu'à la péremption de l'instantané. Restent à vérifier avec les services sources, les
@@ -7222,6 +7230,26 @@ Revue de `eaef313`.
   `0038` (`replan_state.reasons`), montée et descente vérifiées par les tests de persistance.
 - Non encore mesuré en production (version suivante).
 
+### Temps réel servi entre deux interrogations, pannes signalées dans HA (issue #20, 16/12/2026)
+
+- Mesure du 16/12 (4 h) : MOTIS n'a pas pu charger les TripUpdates dans 37 % des cas pour le
+  TEC, 28 % pour De Lijn et 5 % pour la SNCB. Le relais ne servait une copie que 90 s après sa
+  production, or le portail la livre de 55 à 115 s après pour le TEC, et il interroge toutes
+  les minutes ; une copie déjà trop vieille déclenchait de plus un recul de 5 min. MOTIS
+  (`incremental_rt_update: false`) retirait alors tout le temps réel de l'opérateur : un bus
+  en retard de 5 min était affiché à l'heure. C'est la « nouvelle mesure en recette » annoncée
+  ci-dessus pour le filtre à 90 s.
+- Option A retenue par l'utilisateur : `RT_FEED_MAX_AGE` = 3 min pour le relais (copie et
+  entités), nouvel essai au tour suivant. Le quota ne change pas (une requête par
+  intervalle). `TRIP_UPDATE_MAX_AGE` (90 s) reste la limite d'affichage d'un trajet vérifié
+  par le worker.
+- `/v1/diagnostics` donne `problems`, lu par le capteur HA « Problèmes de service » ;
+  une automatisation HA prévient le téléphone après 10 min, aussi quand le capteur est
+  indisponible (backend en panne). Un flux TEC livré après 90 s reste « dégradé » dans
+  `/health` (seuil de retard inchangé) : servi, donc pas un problème.
+- À vérifier en production : `parser_error` des TripUpdates dans les journaux MOTIS proche de
+  zéro, retard d'un bus TEC visible en continu un vrai matin.
+
 ## 13. Décisions techniques conservées
 
 - Un dépôt public sous licence MIT depuis 0.11.0 : backend, worker, base, routage,
@@ -7257,7 +7285,8 @@ Revue de `eaef313`.
 - Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`),
   celle des services connectés aussi (éléments de leur source).
   L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_activities`,
-  `list_proposals`, `list_notifications`, `get_context`, `list_places`) et règle ses paramètres
+  `list_proposals`, `list_notifications`, `get_context`, `list_places`), plus `/v1/diagnostics`
+  pour l'état des services, et règle ses paramètres
   techniques par `update_settings`. `ai/llm.py` ne porte que l'accès Vertex AI de la
   conversation et de l'API.
 

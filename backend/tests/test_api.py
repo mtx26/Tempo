@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from tempo import __version__
-from tempo.api.app import create_app
+from tempo.api.app import _problems, create_app
 from tempo.config import Settings
 
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
@@ -89,3 +89,26 @@ def test_each_service_token_opens_only_its_own_use() -> None:
         "/v1/operations/list_activities", json={}, headers={"Authorization": f"Bearer {COACHBOX}"}
     )
     assert read.status_code == 403
+
+
+def test_problems_name_what_is_configured_and_failing() -> None:
+    """Issue #20: a feed that is not served is a problem, a degraded one is not."""
+    healthy = {
+        "postgresql": {"status": "ok", "jobs": [{"name": "replan", "status": "ok"}]},
+        "worker": {"status": "active"},
+        "motis": {"status": "unconfigured"},
+        "gtfs_realtime": {"status": "unconfigured", "feeds": {}},
+    }
+    assert _problems(healthy) == []
+    unreachable = {**healthy, "gtfs_realtime": {"status": "unavailable", "reachable": False}}
+    assert _problems(unreachable) == ["Relais temps réel indisponible"]
+    feeds = {
+        "tec/gtfs-rt-trip-updates": {"state": "degraded"},
+        "delijn/gtfs-rt-trip-updates": {"state": "invalid"},
+        "nmbssncb/gtfs-rt-alerts": {"state": "stale"},
+    }
+    relay = {"status": "degraded", "feeds": feeds}
+    assert _problems({**healthy, "gtfs_realtime": relay}) == [
+        "Horaires temps réel De Lijn indisponibles",
+        "Alertes temps réel SNCB indisponibles",
+    ]

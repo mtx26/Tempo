@@ -415,7 +415,9 @@ For the national graph, `config/belgium.yml` reads real-time data through the re
 portal quota. The development stack expects the national graph in the external Docker volume
 `tempo-routing-belgium` (`server -d /data/belgium`), imported with `config/belgium.yml`.
 
-The relay rejects TripUpdates messages older than 90 s and alerts older than 10 min. A recent
+The relay serves TripUpdates messages up to 3 min old (one poll plus the portal's delay, up to
+115 s for TEC) and alerts up to 10 min old; a copy already too old is asked again at the next
+poll, without back-off. A recent
 feed header allows relaying entities without an individual timestamp, and cancellations.
 Expired dated predictions are filtered out. The worker refreshes nearby native itineraries and
 distinguishes scheduled times and platforms from predictions in iCal and Home Assistant.
@@ -536,7 +538,9 @@ The coordinates of a place come from the user and are never guessed.
   gathers PostgreSQL connections, size and lock waits, the latest jobs and their last success,
   the pending replan and the worker's last heartbeat. MOTIS and the relay report their
   reachability and operational state separately. The relay publishes, per feed, the counts of
-  fresh, stale and untimestamped entities.
+  fresh, stale and untimestamped entities. Its `problems` list names what is configured and
+  failing (database, worker, MOTIS, relay, a realtime feed not served, a failed job): the Home
+  Assistant integration exposes it as the diagnostic sensor "Service problems".
 - The Docker logs record the latency and result of the API, MOTIS and Gemini calls, as well as
   GTFS imports, graph switches and GTFS-RT matching. Glances and Docker provide CPU, memory and
   free disk space. Tempo limits the MOTIS cache to one planning computation, so that results

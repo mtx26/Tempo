@@ -134,6 +134,10 @@ class TempoApiClient:
         """GET /v1/status: validates the token."""
         return cast(dict[str, Any], await self._get("/v1/status"))
 
+    async def diagnostics(self) -> dict[str, Any]:
+        """GET /v1/diagnostics: service health, with its ``problems`` in plain words."""
+        return cast(dict[str, Any], await self._get("/v1/diagnostics"))
+
     async def post_location(self, payload: dict[str, Any]) -> None:
         """POST /v1/location: the phone's real GPS position (telemetry, not an operation)."""
         await self._send("POST", "/v1/location", payload)

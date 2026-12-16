@@ -141,6 +141,8 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             client = api_module.TempoApiClient(http, server, TOKEN)
             assert (await client.health())["status"] == "ok"
             assert "version" in await client.status()
+            # coordinator.py: the service problems sensor.
+            assert isinstance((await client.diagnostics())["problems"], list)
             op = client.operation
             await op(
                 "upsert_place",

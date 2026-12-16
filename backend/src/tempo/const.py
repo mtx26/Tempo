@@ -151,7 +151,12 @@ every five minutes up to this far ahead."""
 MAX_FEED_AGE = timedelta(minutes=10)
 """Age limit for service alerts and generic validator calls."""
 TRIP_UPDATE_MAX_AGE = timedelta(seconds=90)
-"""GTFS Realtime best practices, for feeds published every 30 seconds."""
+"""A planned trip's realtime check older than this is shown as stale (GTFS Realtime best
+practices, for feeds published every 30 seconds; the worker checks every minute)."""
+RT_FEED_MAX_AGE = timedelta(minutes=3)
+"""The relay serves a TripUpdates copy until it is this old: one poll (a minute) plus the
+portal's delay, up to 115 s for TEC (measured 16/12/2026, issue #20). Below this, a copy that
+is a bit old is still truer than the static timetable MOTIS falls back to without one."""
 MAX_CLOCK_SKEW = timedelta(minutes=2)
 """A feed or prediction timestamp this far in the future is clock drift, not an error."""
 

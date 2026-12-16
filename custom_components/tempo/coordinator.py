@@ -41,6 +41,8 @@ class TempoData:
     settings: dict[str, Any] = field(default_factory=dict)
     """Operation get_context: home place, tracker, horizon, margins, planned locations."""
     places: list[dict[str, Any]] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    """What is configured and failing (/v1/diagnostics ``problems``): service problems sensor."""
 
 
 def changes_planning(reply: Mapping[str, Any]) -> bool:
@@ -79,7 +81,7 @@ type TempoConfigEntry = ConfigEntry[TempoRuntimeData]
 
 
 class TempoCoordinator(DataUpdateCoordinator[TempoData]):
-    """Poll summary, schedule, tasks, proposals, notifications, context and places."""
+    """Poll summary, schedule, tasks, proposals, notifications, context, places, health."""
 
     config_entry: TempoConfigEntry
 
@@ -102,7 +104,7 @@ class TempoCoordinator(DataUpdateCoordinator[TempoData]):
         try:
             (
                 (summary, schedule, tasks, proposals, notifications),
-                (settings, places),
+                (settings, places, diagnostics),
             ) = await asyncio.gather(
                 asyncio.gather(
                     self.client.summary(),
@@ -111,7 +113,9 @@ class TempoCoordinator(DataUpdateCoordinator[TempoData]):
                     self.client.proposals(),
                     self.client.notifications(),
                 ),
-                asyncio.gather(self.client.context(), self.client.places()),
+                asyncio.gather(
+                    self.client.context(), self.client.places(), self.client.diagnostics()
+                ),
             )
         except TempoAuthError as err:
             raise ConfigEntryAuthFailed(
@@ -131,4 +135,5 @@ class TempoCoordinator(DataUpdateCoordinator[TempoData]):
             notifications=list(notifications or []),
             settings=dict(settings or {}),
             places=list(places or []),
+            problems=[str(problem) for problem in (diagnostics or {}).get("problems") or []],
         )

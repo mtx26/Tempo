@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from .conftest import SUMMARY, mock_backend, setup_entry
+from .conftest import DIAGNOSTICS, SUMMARY, mock_backend, setup_entry
 
 
 async def test_sensor_states(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
@@ -59,6 +59,11 @@ async def test_sensor_states(hass: HomeAssistant, init_integration: MockConfigEn
     assert issues.state == "1"
     assert issues.attributes["issues"] == SUMMARY["issues"]
 
+    problems = hass.states.get("sensor.tempo_service_problems")
+    assert problems is not None
+    assert problems.state == "1"
+    assert problems.attributes["problems"] == DIAGNOSTICS["problems"]
+
 
 async def test_sensor_empty_summary(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
@@ -72,8 +77,9 @@ async def test_sensor_empty_summary(
         plan_status="none",
         issues=[],
     )
-    mock_backend(aioclient_mock, summary=summary, notifications=[], proposals=[])
+    mock_backend(aioclient_mock, summary=summary, notifications=[], proposals=[], diagnostics={})
     await setup_entry(hass, mock_config_entry)
+    assert hass.states.get("sensor.tempo_service_problems").state == "0"  # type: ignore[union-attr]
     assert hass.states.get("sensor.tempo_next_event").state == "unknown"  # type: ignore[union-attr]
     assert hass.states.get("sensor.tempo_next_departure").state == "unknown"  # type: ignore[union-attr]
     assert hass.states.get("sensor.tempo_departure_status").state == "none"  # type: ignore[union-attr]

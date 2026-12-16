@@ -39,7 +39,7 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tempo import __version__
-from tempo.const import DOCKER_SECRETS_DIR, MAX_FEED_AGE, TRIP_UPDATE_MAX_AGE
+from tempo.const import DOCKER_SECRETS_DIR, MAX_FEED_AGE, RT_FEED_MAX_AGE
 from tempo.transport.feeds import (
     FEEDS,
     KEY_HEADER,
@@ -72,7 +72,7 @@ KIND_PATHS = {"trip-updates": FeedKind.TRIP_UPDATES, "alerts": FeedKind.SERVICE_
 
 
 def _max_age(kind: FeedKind) -> timedelta:
-    return TRIP_UPDATE_MAX_AGE if kind is FeedKind.TRIP_UPDATES else MAX_FEED_AGE
+    return RT_FEED_MAX_AGE if kind is FeedKind.TRIP_UPDATES else MAX_FEED_AGE
 
 
 def _qualify(
@@ -296,7 +296,11 @@ class FeedRelay:
         except StaleFeedError as exc:
             entry.validation = "stale"
             entry.rejected_produced_at = exc.produced_at
-            self._backoff(entry, now, f"{item.name}: {exc}")
+            # The portal answered with a late copy, not an error: ask again at the next poll,
+            # without growing the back-off of a real failure.
+            entry.last_error = f"{item.name}: {exc}"
+            entry.retry_at = now + self._plan.interval(item.kind)
+            logger.info("realtime feed copy too old, asked again next poll: %s", entry.last_error)
             return
         except InvalidFeedError as exc:
             entry.validation = "invalid"

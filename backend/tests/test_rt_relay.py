@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from tempo.const import RT_FEED_MAX_AGE
 from tempo.transport.feeds import (
     FEEDS,
     KEY_HEADER,
@@ -130,7 +131,7 @@ def test_copy_that_expires_during_request_is_never_served() -> None:
         clock=clock,
     )
     relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
-    clock.now = produced + timedelta(seconds=89)
+    clock.now = produced + RT_FEED_MAX_AGE - timedelta(seconds=1)
     portal.status = 503
     with pytest.raises(RelayUnavailableError, match="stale"):
         relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
@@ -147,6 +148,59 @@ def test_tec_is_served_repaired_with_the_key_header() -> None:
     assert request.headers[KEY_HEADER] == KEY.get_secret_value()
     assert str(request.url) == feed(Operator.TEC, FeedKind.TRIP_UPDATES).url
     assert request.url.host == "api-management-opendata-production.azure-api.net"
+
+
+def test_a_copy_published_late_is_served_until_the_next_poll() -> None:
+    """The TEC copies reach the portal 55 to 115 s after they are produced (16/12/2026): one
+    fetched that late is still served until the next poll, a minute later (issue #20)."""
+    portal, clock = Portal(), Clock()
+    portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now - timedelta(seconds=115))
+    relay = make_relay(portal, clock)
+    first = relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    clock.now += timedelta(seconds=59)
+    assert relay.get(Operator.TEC, FeedKind.TRIP_UPDATES) == first
+    assert len(portal.requests) == 1
+
+
+def test_a_copy_already_too_old_is_asked_again_at_the_next_poll() -> None:
+    """A late copy is not an upstream failure: no five-minute back-off, during which MOTIS
+    had no realtime at all for the operator (issue #20); still one request per interval."""
+    portal, clock = Portal(), Clock()
+    late = RT_FEED_MAX_AGE + timedelta(seconds=1)
+    portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now - late)
+    relay = make_relay(portal, clock)
+    with pytest.raises(RelayUnavailableError, match="stale"):
+        relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    clock.now += timedelta(seconds=30)
+    with pytest.raises(RelayUnavailableError, match="stale"):
+        relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    assert len(portal.requests) == 1
+    clock.now += timedelta(seconds=30)
+    portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now - timedelta(seconds=60))
+    assert relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    assert len(portal.requests) == 2
+
+
+def test_late_copies_do_not_lengthen_the_back_off_of_a_real_failure() -> None:
+    portal, clock = Portal(), Clock()
+    late = RT_FEED_MAX_AGE + timedelta(seconds=1)
+    relay = make_relay(portal, clock)
+    for _ in range(3):
+        portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now - late)
+        with pytest.raises(RelayUnavailableError, match="stale"):
+            relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+        clock.now += timedelta(minutes=1)
+    portal.status = 500
+    with pytest.raises(RelayUnavailableError):
+        relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    health = relay.status()["feeds"]
+    assert isinstance(health, dict)
+    assert health["tec/gtfs-rt-trip-updates"]["consecutive_errors"] == 1
+    portal.status = 200
+    clock.now += timedelta(minutes=5)
+    portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now)
+    assert relay.get(Operator.TEC, FeedKind.TRIP_UPDATES)
+    assert len(portal.requests) == 5
 
 
 def test_cached_within_interval_and_refetched_after() -> None:
@@ -193,24 +247,25 @@ def test_upstream_error_keeps_serving_a_still_fresh_copy() -> None:
 
 def test_old_trip_updates_are_expired_while_alerts_are_still_usable() -> None:
     portal, clock = Portal(), Clock()
-    portal.body_by_operator["tec"] = _restamp(TEC_TU, clock.now - timedelta(seconds=91))
+    too_old = clock.now - RT_FEED_MAX_AGE - timedelta(seconds=1)
+    portal.body_by_operator["tec"] = _restamp(TEC_TU, too_old)
     portal.body_by_operator["nmbssncb"] = _restamp(
-        (FIXTURES / "sncb_alerts.pbf").read_bytes(), clock.now - timedelta(seconds=91)
+        (FIXTURES / "sncb_alerts.pbf").read_bytes(), too_old
     )
     client = TestClient(create_relay_app(make_relay(portal, clock)))
     assert client.get("/feeds/tec/trip-updates.pbf").status_code == 503
     assert client.get("/feeds/nmbssncb/alerts.pbf").status_code == 200
     health = client.get("/health").json()["feeds"]
     assert health["tec/gtfs-rt-trip-updates"]["state"] == "stale"
-    assert health["tec/gtfs-rt-trip-updates"]["age_seconds"] == 91
+    assert health["tec/gtfs-rt-trip-updates"]["age_seconds"] == RT_FEED_MAX_AGE.seconds + 1
 
 
 def test_recent_header_supports_undated_predictions_but_does_not_refresh_old_predictions() -> None:
     portal, clock = Portal(), Clock()
     payload = decode(_restamp(DELIJN_TU, clock.now))
-    payload.entity[0].trip_update.timestamp -= 91
+    payload.entity[0].trip_update.timestamp -= RT_FEED_MAX_AGE.seconds + 1
     payload.entity[1].trip_update.ClearField("timestamp")
-    payload.entity[2].trip_update.timestamp -= 80
+    payload.entity[2].trip_update.timestamp -= RT_FEED_MAX_AGE.seconds - 10
     portal.body_by_operator["delijn"] = payload.SerializeToString()
     relay = make_relay(portal, clock)
     ids = {
@@ -234,7 +289,7 @@ def test_fresh_snapshot_keeps_cancellations_even_with_old_individual_timestamp()
     portal, clock = Portal(), Clock()
     payload = decode(_restamp(DELIJN_TU, clock.now))
     for entity in payload.entity:
-        entity.trip_update.timestamp -= 100
+        entity.trip_update.timestamp -= RT_FEED_MAX_AGE.seconds + 10
     portal.body_by_operator["delijn"] = payload.SerializeToString()
     with pytest.raises(RelayUnavailableError, match="no usable trip updates"):
         make_relay(portal, clock).get(Operator.DE_LIJN, FeedKind.TRIP_UPDATES)
