@@ -22,7 +22,9 @@ from tempo.transport.gtfs_update import (
 NOW = datetime(2026, 11, 24, 2, tzinfo=UTC)
 
 
-def gtfs(end: str = "20270131", extra: dict[str, str] | None = None) -> bytes:
+def gtfs(
+    end: str = "20270131", extra: dict[str, str] | None = None, without: tuple[str, ...] = ()
+) -> bytes:
     files = {
         "agency.txt": "agency_id,agency_name,agency_url,agency_timezone\nA,Agency,https://example.test,Europe/Brussels\n",
         "stops.txt": "stop_id,stop_name,stop_lat,stop_lon\nS1,Stop,50,4\n",
@@ -37,6 +39,8 @@ def gtfs(end: str = "20270131", extra: dict[str, str] | None = None) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         for name, content in files.items():
+            if name in without:
+                continue
             # Fixed timestamp: the archive bytes are the same whenever it is built.
             archive.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), content)
     return buffer.getvalue()
@@ -55,6 +59,27 @@ def test_validation_rules() -> None:
         archive.writestr("stops.txt", "stop_id\n")
     with pytest.raises(InvalidGtfsError, match="missing"):
         validate_gtfs(incomplete.getvalue(), NOW.date(), None)
+
+
+def test_a_feed_of_dated_trips_without_calendar_txt_is_accepted() -> None:
+    """Issue #17: from 18/01/2027 the STIB feed has dated trips and services, only
+    ``calendar_dates.txt`` (no ``calendar.txt``) and a 14-day horizon; its stops end in « Z »
+    and belong to a station."""
+    dated = gtfs(
+        without=("calendar.txt",),
+        extra={
+            "stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n"
+            "P1,Station,50,4,1,\nS1Z,Stop,50,4,0,P1\n",
+            "trips.txt": "route_id,service_id,trip_id\nR1,C1-20261124,T1-20261124\n",
+            "stop_times.txt": "trip_id,stop_id,stop_sequence,arrival_time,departure_time\n"
+            "T1-20261124,S1Z,1,08:00:00,08:00:00\n",
+            "calendar_dates.txt": "service_id,date,exception_type\n"
+            + "".join(
+                f"C1-20261124,{(NOW.date() + timedelta(days=d)):%Y%m%d},1\n" for d in range(15)
+            ),
+        },
+    )
+    assert validate_gtfs(dated, NOW.date(), None) == NOW.date() + timedelta(days=14)
 
 
 class Portal:
