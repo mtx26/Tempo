@@ -584,6 +584,9 @@ image 0.15.0 (`python -m tempo.db upgrade`), then with this one. Rolling back be
 longer possible with this image: restore a backup, or use the 0.15.0 image and its downgrades.
 The notes of the former revisions are in the Git history (README of 0.15.0).
 
+Tempo 0.21.2 adds **0038**: a nullable `replan_state.reasons` column (what asked for the waiting
+re-plan, issue #9); its downgrade drops it. No data is rewritten.
+
 ## Operations
 
 - **GTFS-RT relay health**: `GET /health` reports, per feed, its state, the validation of the
