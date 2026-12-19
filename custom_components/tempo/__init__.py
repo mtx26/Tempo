@@ -82,7 +82,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> boo
 
     tracker = entry.options.get(CONF_TRACKER_ENTITY_ID, entry.data.get(CONF_TRACKER_ENTITY_ID))
     if tracker:
-        pusher = TempoLocationPusher(hass, client, tracker)
+        pusher = TempoLocationPusher(hass, client, tracker, entry.options.get(CONF_ZONES, []))
         entry.runtime_data.location = pusher
         pusher.async_start()
         entry.async_on_unload(pusher.async_stop)

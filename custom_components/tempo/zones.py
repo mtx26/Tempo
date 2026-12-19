@@ -28,17 +28,20 @@ def zone_of(state: State) -> Zone | None:
     latitude = state.attributes.get(ATTR_LATITUDE)
     longitude = state.attributes.get(ATTR_LONGITUDE)
     radius = state.attributes.get(ATTR_RADIUS)
-    if not all(isinstance(v, int | float) for v in (latitude, longitude, radius)):
-        return None
-    if radius <= 0:  # type: ignore[operator]
+    if not (
+        isinstance(latitude, int | float)
+        and isinstance(longitude, int | float)
+        and isinstance(radius, int | float)
+        and radius > 0
+    ):
         return None
     name = state.attributes.get(ATTR_FRIENDLY_NAME) or state.object_id
     return {
         "entity_id": state.entity_id,
         "name": str(name),
-        "latitude": float(latitude),  # type: ignore[arg-type]
-        "longitude": float(longitude),  # type: ignore[arg-type]
-        "radius_m": float(radius),  # type: ignore[arg-type]
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "radius_m": float(radius),
     }
 
 

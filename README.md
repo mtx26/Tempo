@@ -596,7 +596,8 @@ re-plan, issue #9); its downgrade drops it. No data is rewritten.
 Tempo 0.22.0 adds **0039** and **0040**. 0039 drops the `conversation_turn` table and the
 `llm_model` setting (Lia holds the conversation, issue #32); its downgrade recreates the table
 empty. 0040 adds the nullable `place.zone` (unique) and `place.radius_m` (positive) columns
-(the Home Assistant zone of a known place, issue #34); its downgrade drops them.
+(the Home Assistant zone of a known place, issue #34) and `phone_position.in_zones` (the zones
+Home Assistant puts the phone in); its downgrade drops them.
 
 ## Operations
 

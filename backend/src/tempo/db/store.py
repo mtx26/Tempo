@@ -118,8 +118,13 @@ def phone_position(session: Session) -> PhonePosition | None:
     row = session.get(PhonePositionRow, tracker) if tracker else None
     if row is None:
         return None
+    zones = None if row.in_zones is None else tuple(row.in_zones)
     return PhonePosition(
-        Coordinates(row.latitude, row.longitude), row.accuracy_m, row.observed_at, row.entity_id
+        Coordinates(row.latitude, row.longitude),
+        row.accuracy_m,
+        row.observed_at,
+        row.entity_id,
+        zones,
     )
 
 
@@ -451,7 +456,8 @@ def active_version(session: Session) -> ScheduleVersion | None:
 
 def place_directory(session: Session) -> PlaceDirectory:
     places = [
-        Place(p.id, p.name, p.coordinates, p.radius_m) for p in session.scalars(select(PlaceRow))
+        Place(p.id, p.name, p.coordinates, p.radius_m, p.zone)
+        for p in session.scalars(select(PlaceRow))
     ]
     aliases = {a.alias: a.place_id for a in session.scalars(select(PlaceAliasRow))}
     return PlaceDirectory(places, aliases)

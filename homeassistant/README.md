@@ -62,8 +62,11 @@ flowchart LR
   reads the plan, the remaining work, the proposals and the notifications through the backend's
   read operations (`/v1/operations/<name>`, `/v1/status`).
 - **Position.** The integration watches the configured `device_tracker` and sends its
-  coordinates to `POST /v1/location`. A new position is sent when at least 60 s have passed since
-  the previous one or when the phone has moved more than 100 m.
+  coordinates to `POST /v1/location`, with the zones chosen as known places that the phone is in
+  (`in_zones`, by Home Assistant's own rule: since 0.22.0, Home Assistant alone decides the
+  presence at those places). A new position is sent when at least 60 s have passed since the
+  previous one, when the phone has moved more than 100 m, or when it entered or left one of
+  those zones.
 - **Known places** (since 0.22.0). The zones chosen in the options are Tempo's known places:
   their name, position and radius are sent to `PUT /v1/zones` once Home Assistant has started
   and whenever one of them changes (not when someone enters or leaves it). Tempo keeps the

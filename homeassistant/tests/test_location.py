@@ -9,6 +9,8 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
+from custom_components.tempo.const import CONF_ZONES
+
 from .conftest import BASE, TRACKER, calls, mock_backend, setup_entry
 
 HOME = {"latitude": 50.8466, "longitude": 4.3528, "gps_accuracy": 12}
@@ -36,6 +38,7 @@ async def test_initial_state_and_change_are_pushed(
             "longitude": 4.3528,
             "accuracy_m": 12.0,
             "observed_at": "2026-11-23T07:00:00+00:00",
+            "in_zones": [],
         }
     ]
 
@@ -90,4 +93,29 @@ async def test_push_failure_is_retried(
     frozen_now.tick(timedelta(seconds=5))
     hass.states.async_set(TRACKER, "home", {**HOME, "gps_accuracy": 10})
     await hass.async_block_till_done()
+    assert len(_pushes(aioclient_mock)) == 2
+
+
+async def test_the_zones_the_phone_is_in_are_said(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    frozen_now: FrozenDateTimeFactory,
+) -> None:
+    """Issue #34: each push lists the chosen zones the phone is in, by Home Assistant's rule
+    (distance less accuracy within the radius); entering a zone is pushed at once."""
+    zone = {"friendly_name": "Maison", "latitude": 50.8466, "longitude": 4.3528, "radius": 60}
+    hass.states.async_set("zone.home", "0", zone)
+    hass.states.async_set("zone.other", "0", zone)  # not chosen: never said
+    hass.states.async_set(TRACKER, "not_home", {**HOME, "latitude": 50.8472})  # ~67 m north
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(mock_config_entry, options={CONF_ZONES: ["zone.home"]})
+    mock_backend(aioclient_mock)
+    await setup_entry(hass, mock_config_entry)
+    assert _pushes(aioclient_mock)[-1]["in_zones"] == ["zone.home"]  # 67 - 12 < 60
+
+    frozen_now.tick(timedelta(seconds=10))
+    hass.states.async_set(TRACKER, "not_home", {**HOME, "latitude": 50.8474})  # ~89 m
+    await hass.async_block_till_done()
+    assert _pushes(aioclient_mock)[-1]["in_zones"] == []  # left it: pushed within 60 s
     assert len(_pushes(aioclient_mock)) == 2

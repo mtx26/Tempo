@@ -62,6 +62,8 @@ class Place:
     coordinates: Coordinates
     radius_m: float | None = None
     """The phone is there within it (a zone of Home Assistant); None: ``ARRIVED_RADIUS_M``."""
+    zone: str | None = None
+    """The zone of Home Assistant the place is (``place.zone``, issue #34)."""
 
 
 ROOMS = re.compile(r"[,;\n]")

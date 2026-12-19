@@ -45,6 +45,9 @@ class PositionIn(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     accuracy_m: float = Field(ge=0)
     observed_at: AwareDatetime
+    in_zones: list[Annotated[str, Field(pattern=r"^zone\.[a-z0-9_]{1,200}$")]] | None = None
+    """The zones chosen in the integration that the phone is in, as Home Assistant decides
+    (issue #34): Tempo's presence at those places; absent from an older integration."""
 
 
 @router.post("/location", status_code=status.HTTP_204_NO_CONTENT)

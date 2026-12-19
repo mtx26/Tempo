@@ -41,6 +41,9 @@ class PhonePosition:
     accuracy_m: float
     observed_at: datetime
     entity_id: str
+    zones: tuple[str, ...] | None = None
+    """The zones chosen in Home Assistant that the phone is in, as Home Assistant decides
+    (``in_zones``, issue #34); None: not said (an older integration), Tempo measures."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,9 +267,16 @@ def assess_position(position: PhonePosition | None, now: datetime) -> PositionSt
 
 
 def place_at(position: PhonePosition, places: Sequence[Place]) -> Place | None:
-    """The known place the phone is at: the nearest within its reach, its zone's radius
-    (issue #34) or ``ARRIVED_RADIUS_M``, or the position's accuracy when larger; None
-    elsewhere."""
+    """The known place the phone is at. Home Assistant alone decides for the places of its
+    zones (issue #34): the place of a zone the phone is in (``position.zones``), the smallest
+    one when they overlap. The other places, and all of them when Home Assistant said nothing,
+    by distance: the nearest within its reach, its zone's radius or ``ARRIVED_RADIUS_M``, or
+    the position's accuracy when larger; None elsewhere."""
+    if position.zones is not None:
+        inside = [p for p in places if p.zone is not None and p.zone in position.zones]
+        if inside:
+            return min(inside, key=lambda p: p.radius_m or ARRIVED_RADIUS_M)
+        places = [p for p in places if p.zone is None]
     _, place = min(
         (
             (distance, p)

@@ -187,6 +187,9 @@ class PhonePositionRow(Base):
     accuracy_m: Mapped[float]
     observed_at: Mapped[datetime]
     received_at: Mapped[datetime]
+    in_zones: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    """The chosen zones of Home Assistant the phone is in, as it decides (issue #34); None:
+    not said by the integration."""
 
 
 class PlaceRow(Base):

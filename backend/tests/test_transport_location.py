@@ -137,3 +137,24 @@ def test_the_phone_is_in_a_zone_within_its_radius() -> None:
     assert place_at(PhonePosition(near, 350.0, NOW, "device_tracker.phone"), [plain]) == plain
     small = Place("kot", "Kot", near, radius_m=50)  # the nearest place whose reach covers it
     assert place_at(PhonePosition(spot, 20.0, NOW, "x"), [zone, small]) == zone
+
+
+def test_home_assistant_alone_decides_presence_in_its_zones() -> None:
+    """Issue #34: with the zones Home Assistant puts the phone in (``in_zones``), a place of a
+    zone is reached only when Home Assistant says so, wherever Tempo would measure it; the
+    other places are still measured."""
+    spot = Coordinates(50.7, 4.6)
+    far = Coordinates(50.7090, 4.6)  # about 1 km north
+    home = Place("home", "Maison", spot, radius_m=100, zone="zone.home")
+    papa = Place("papa", "Chez papa", far, radius_m=100, zone="zone.papa")
+    stop = Place("arret", "Arrêt", spot)  # no zone: measured
+    big = Place("ville", "Ville", spot, radius_m=5000, zone="zone.ville")
+
+    def at(where: Coordinates, zones: tuple[str, ...] | None) -> Place | None:
+        return place_at(PhonePosition(where, 20.0, NOW, "x", zones), [home, papa, stop, big])
+
+    assert at(spot, ("zone.papa",)) == papa  # Home Assistant's verdict, not the distance
+    assert at(spot, ("zone.home", "zone.ville")) == home  # overlapping: the smallest zone
+    assert at(spot, ()) == stop  # in no zone: the zones are never measured, the stop is
+    assert at(far, ()) is None
+    assert at(spot, None) in (home, stop)  # not said: measured, the nearest

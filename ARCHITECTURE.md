@@ -938,7 +938,12 @@ zone sont écrits sur le lieu ; l'ancien nom devient un alias ; l'arrêt MOTIS, 
 accès restent ceux de Tempo. Le catalogue refuse de renommer, déplacer ou supprimer un lieu lié
 (`upsert_place`, `delete_place` : « se change dans Home Assistant ») ; `list_places` donne `zone`
 et `radius_m`. Une zone retirée des options laisse son lieu, délié. Un changement demande un
-recalcul (`place`). Le lieu de base atteint par le téléphone (`phone_place`) est le domicile du
+recalcul (`place`). **La présence dans une zone est décidée une fois, par Home Assistant** :
+chaque position poussée dit les zones choisies où est le téléphone (`in_zones`, règle de HA :
+distance au centre moins la précision, dans le rayon ; `phone_position.in_zones`). `place_at`
+prend alors le lieu de cette zone (la plus petite si elles se recouvrent) et ne mesure plus que
+les lieux sans zone ; sans `in_zones` (intégration plus ancienne), il mesure tous les lieux, une
+zone dans son rayon. Le lieu de base atteint par le téléphone (`phone_place`) est le domicile du
 jour publié (`summary` `departures.today.home`) et l'origine du premier trajet du matin.
 
 **Un seul modèle de présence** (`transport/location.py`, `planning/engine.route_outings`),
@@ -946,8 +951,8 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
 - position réelle seulement si fraîche et précise (`assess_position`, aussi pour
   le champ `gps` de `get_location`, qui donne l'âge et la fiabilité sans les coordonnées), pour les trajets
   immédiats ; le worker enregistre le dernier lieu connu qu'elle atteint (le plus proche à
-  moins de 150 m, ou du rayon de sa zone Home Assistant, ou de sa précision si elle est plus
-  large : `place_at` ; état `phone_place`)
+  moins de 150 m, ou de sa précision si elle est plus large ; pour un lieu d'une zone de Home
+  Assistant, le verdict de HA, `in_zones` : `place_at` ; état `phone_place`)
   et demande un recalcul dès qu'il change (décision de l'utilisateur du 09/12 ; le premier
   lieu vu est seulement enregistré ; des lieux à moins de 300 m l'un de l'autre, comme les
   bâtiments d'un campus, comptent pour un seul, `ACCESS_SNAP_RADIUS_M`). Tant qu'aucun changement de base déclaré ne le suit, ce

@@ -3,7 +3,7 @@
 MOTIS stop, aliases and accesses."""
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -17,8 +17,9 @@ from tempo.api.app import create_app
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.config import Settings
 from tempo.db.models import PlaceAccessRow, PlaceAliasRow, PlaceRow
-from tempo.db.store import replan_request, set_setting
+from tempo.db.store import get_setting, phone_position, replan_request, set_setting
 from tempo.planning.views import summary
+from tempo.worker.jobs import _follow_phone_place
 from tests.integration.conftest import reset, residences
 
 pytestmark = pytest.mark.integration
@@ -134,3 +135,30 @@ def test_the_home_of_the_day_is_the_residence_where_the_phone_is(
         assert summary(s, now, TZ)["home"] == {"id": "chez_papa", "name": "Chez papa"}
         set_setting(s, "phone_place", {"id": "gare", "at": now.isoformat()})  # not a residence
         assert summary(s, now, TZ)["home"]["id"] != "gare"
+
+
+def test_home_assistant_says_which_zone_the_phone_is_in(api: TestClient, engine: Engine) -> None:
+    """Presence is decided once, by Home Assistant (``in_zones``): the place reached, hence the
+    morning's origin, is the zone the phone is really in."""
+    push(api, {**HOME, "radius_m": 100}, {**PAPA, "radius_m": 250})
+    with Session(engine) as s:
+        set_setting(s, "tracker_entity_id", "device_tracker.phone")
+        s.commit()
+    now = datetime.now(UTC)
+    fix = {"entity_id": "device_tracker.phone", "latitude": 50.4535, "longitude": 3.95}
+    fix |= {"accuracy_m": 30, "observed_at": now.isoformat()}  # ~390 m from the zone's centre
+    sent = api.post("/v1/location", headers=AUTH, json={**fix, "in_zones": ["zone.chez_papa"]})
+    assert sent.status_code == 204, sent.text
+    with Session(engine) as s:
+        seen = phone_position(s)
+        assert seen is not None and seen.zones == ("zone.chez_papa",)
+        _follow_phone_place(s, seen, now)
+        assert get_setting(s, "phone_place")["id"] == "chez_papa"  # HA's verdict, not 390 m
+    later = (now + timedelta(seconds=1)).isoformat()
+    sent = api.post("/v1/location", headers=AUTH, json={**fix, "observed_at": later})
+    assert sent.status_code == 204  # an older integration says nothing: Tempo measures
+    with Session(engine) as s:
+        seen = phone_position(s)
+        assert seen is not None and seen.zones is None
+    bad = api.post("/v1/location", headers=AUTH, json={**fix, "in_zones": ["home"]})
+    assert bad.status_code == 422
