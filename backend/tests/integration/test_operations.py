@@ -300,7 +300,10 @@ def test_a_calendar_of_deadlines_is_never_busy_time(session: Session) -> None:
     assert ok(session, "get_context")["deadline_calendars"] == ["calendar.remises"]
     titles = [c.title for c in build_input(session, NOW, TZ).data.commitments]
     assert "Rapport" not in titles and "Algèbre" in titles
-    day = {"start": due.isoformat(), "end": (due + timedelta(minutes=30)).isoformat()}
+    day: dict[str, Any] = {
+        "start": due.isoformat(),
+        "end": (due + timedelta(minutes=30)).isoformat(),
+    }
     [item] = ok(session, "get_schedule", **day)["items"]
     assert item["title"] == "Rapport" and item["busy"] is False  # shown, not busy
     assert ok(session, "free_time", **day)["free_minutes"] == 30

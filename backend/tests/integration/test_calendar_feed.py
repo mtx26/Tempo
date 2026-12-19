@@ -68,10 +68,10 @@ def test_feeds_publish_only_what_tempo_creates_in_two_calendars(
     assert str(calendars["planning"]["X-WR-CALNAME"]) == "Planning Tempo"
     assert str(calendars["trajets"]["X-WR-CALNAME"]) == "Trajets Tempo"
     assert any(str(e["SUMMARY"]).startswith("Étude : ") for e in planning)  # study blocks
-    kinds = {str(e["CATEGORIES"].cats[0]) for e in planning}
+    kinds = {str(e.decoded("CATEGORIES")[0]) for e in planning}
     assert "class" not in kinds and "travel" not in kinds, kinds  # provenance, not title
     assert classes and not classes & {str(e["UID"]) for e in planning}
-    assert trips and {str(e["CATEGORIES"].cats[0]) for e in trips} == {"travel"}
+    assert trips and {str(e.decoded("CATEGORIES")[0]) for e in trips} == {"travel"}
     uids = [str(e["UID"]) for e in planning + trips]
     assert len(uids) == len(set(uids)) and all(u.endswith("@tempo") for u in uids)
     for event in planning + trips:
