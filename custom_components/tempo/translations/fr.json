@@ -41,7 +41,7 @@
         },
         "data_description": {
           "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
-          "notify_service": "Le service mobile_app de votre téléphone, pour les alertes de départ et les notifications."
+          "notify_service": "Le service mobile_app de votre téléphone, ou un script de notification (champs title, message, sujet, data), pour les alertes de départ et les notifications."
         }
       }
     },
@@ -51,7 +51,7 @@
       "invalid_url": "URL invalide (http ou https requis).",
       "unknown": "Erreur inattendue.",
       "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre.",
-      "invalid_notify_service": "Service de notification inconnu (attendu : notify.xxx)."
+      "invalid_notify_service": "Service de notification inconnu (attendu : notify.xxx ou script.xxx)."
     },
     "abort": {
       "already_configured": "Ce backend Tempo est déjà configuré.",
@@ -73,7 +73,7 @@
         },
         "data_description": {
           "scan_interval": "Secondes entre deux interrogations du backend (minimum 30).",
-          "notify_service": "Par exemple notify.mobile_app_telephone, pour les notifications informatives et les alertes de départ.",
+          "notify_service": "Par exemple notify.mobile_app_telephone, ou un script de notification (champs title, message, sujet, data) qui délivre au téléphone ; pour les notifications informatives et les alertes de départ.",
           "proposal_page": "Pour l'application compagnon : le chemin du tableau de bord de la carte de Lia, par exemple /lovelace/lia. Un appui sur la notification d'un changement à confirmer l'ouvre, avec la conversation (pas pour une demande de Claude). Vide : l'application s'ouvre comme avant.",
           "llm_model": "Modèles Gemini disponibles dans le projet Google Cloud ; le backend teste le modèle avant de l'utiliser.",
           "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
@@ -85,7 +85,7 @@
     "error": {
       "cannot_connect": "Impossible de se connecter au backend Tempo.",
       "invalid_auth": "Jeton invalide.",
-      "invalid_notify_service": "Service de notification inconnu (format attendu : notify.xxx).",
+      "invalid_notify_service": "Service de notification inconnu (format attendu : notify.xxx ou script.xxx).",
       "unknown": "Erreur inattendue.",
       "model_unavailable": "Ce modèle n'est pas accessible pour le projet Google Cloud ; choisissez-en un autre.",
       "invalid_ics_url": "URL iCal invalide : une adresse https est attendue.",

@@ -48,6 +48,7 @@ from .const import (
     DOMAIN,
     LOGGER,
     MIN_SCAN_INTERVAL,
+    NOTIFY_DOMAINS,
 )
 from .coordinator import TempoConfigEntry
 
@@ -101,17 +102,18 @@ async def _patch_settings(client: TempoApiClient, payload: dict[str, Any]) -> di
 
 
 def _notify_selector(hass: HomeAssistant) -> SelectSelector:
-    """Notify services known to Home Assistant (another name can still be typed)."""
-    names = sorted(f"notify.{name}" for name in hass.services.async_services_for_domain("notify"))
+    """Notify services and scripts known to Home Assistant (another name can still be typed)."""
+    notify = [f"notify.{name}" for name in hass.services.async_services_for_domain("notify")]
+    names = sorted([*notify, *hass.states.async_entity_ids("script")])
     return SelectSelector(
         SelectSelectorConfig(options=names, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
     )
 
 
 def _check_notify(hass: HomeAssistant, notify: str) -> dict[str, str]:
+    domain, _, name = notify.partition(".")
     if notify and (
-        not notify.startswith("notify.")
-        or not hass.services.has_service("notify", notify.removeprefix("notify."))
+        not notify.startswith(NOTIFY_DOMAINS) or not hass.services.has_service(domain, name)
     ):
         return {CONF_NOTIFY_SERVICE: "invalid_notify_service"}
     return {}

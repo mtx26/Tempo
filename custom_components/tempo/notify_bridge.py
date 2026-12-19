@@ -27,6 +27,12 @@ notification (``live_update``: a Live Activity on iOS, a Live Update on Android)
 place by each new one and ended once the commitment has started (user's request of 10/12);
 the live notifications still to end are saved (``Store``), so a restart of Home Assistant
 still ends them.
+
+The option names a ``notify.xxx`` service, or a notification script (``script.xxx``) that
+delivers for the whole home: it takes ``title``, ``message``, ``sujet`` and ``data``, and only
+delivers (its own rules: quiet hours, interruption level, group). Tempo keeps every decision of
+its notifications (when, text, buttons, tags, live notifications): ``data`` reaches the phone
+as it is, and Tempo never sends the same notification twice.
 """
 
 from __future__ import annotations
@@ -51,6 +57,7 @@ from .const import (
     LOCATION_REQUEST_BEFORE,
     LOCATION_REQUEST_INTERVAL,
     LOGGER,
+    NOTIFY_DOMAINS,
 )
 from .coordinator import TempoConfigEntry, TempoCoordinator, TempoData
 from .sensor import departure_time
@@ -70,6 +77,8 @@ QUESTION_ACTIONS = {"GO": "J'y vais", "SKIP": "Je n'y vais pas"}
 CONFIRM_ACTIONS = {"YES": "Accepter", "NO": "Refuser"}
 """The answers of a change to confirm, said to Lia as they are."""
 UNAVAILABLE = "Lia ne peut pas répondre pour le moment. Réponds-lui dans sa carte."
+SUBJECT = "tempo"
+"""The subject given to a notification script: Tempo is the only sender of its notifications."""
 
 
 TRIP_PREFIX = "departure:"
@@ -118,9 +127,9 @@ class TempoNotificationBridge:
 
     @property
     def notify_service(self) -> str | None:
-        """Return the configured notify service (``notify.xxx``), if any."""
+        """Return the configured notify service (``notify.xxx``) or script (``script.xxx``)."""
         value = self._entry.options.get(CONF_NOTIFY_SERVICE)
-        return value if isinstance(value, str) and value.startswith("notify.") else None
+        return value if isinstance(value, str) and value.startswith(NOTIFY_DOMAINS) else None
 
     async def async_start(self) -> None:
         """Load the live notifications to end, listen to coordinator updates, process."""
@@ -413,6 +422,7 @@ class TempoNotificationBridge:
         self, service: str, title: str, message: str, data: dict[str, Any]
     ) -> None:
         domain, _, name = service.partition(".")
-        await self._hass.services.async_call(
-            domain, name, {"title": title, "message": message, "data": data}, blocking=True
-        )
+        payload = {"title": title, "message": message, "data": data}
+        if domain == "script":  # the home's notification script: urgency left to its default
+            payload["sujet"] = SUBJECT
+        await self._hass.services.async_call(domain, name, payload, blocking=True)

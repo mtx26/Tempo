@@ -555,3 +555,38 @@ async def test_lia_failing_is_said_on_the_phone(
     await hass.async_block_till_done(wait_background_tasks=True)
     last = notify_calls[-1].data
     assert last["data"]["tag"] == TAG and last["message"].startswith("Lia ne peut pas répondre")
+
+
+async def test_a_notification_script_delivers_tempo_data_unchanged(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """The home's notification script only delivers: Tempo gives its subject and keeps its
+    tag and live notification in ``data`` as it is (infrastructure gateway)."""
+    script_calls = async_mock_service(hass, "script", "notifier")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
+    )
+    trip = "departure:2026-11-23T10:00:00+01:00"
+    alert = {
+        "id": "alert-1",
+        "kind": "departure",
+        "title": "Départ à 09:10 pour Analyse",
+        "message": "Analyse : début 10:00, départ conseillé 09:10.",
+        "created_at": "2026-11-23T08:30:00+01:00",
+        "due_at": "2026-11-23T10:00:00+01:00",
+        "tag": trip,
+    }
+    mock_backend(aioclient_mock, notifications=[alert])
+    await setup_entry(hass, entry)
+    (sent,) = [c.data for c in script_calls if "departure" in c.data["data"]["tag"]]
+    assert sent["sujet"] == "tempo"
+    assert "urgence" not in sent
+    assert sent["title"] == "Départ à 09:10 pour Analyse"
+    assert sent["data"] == {
+        "tag": "tempo_departure_2026-11-23T10_00_00_01_00",
+        "live_update": True,
+        "notification_icon": "mdi:bus-clock",
+    }

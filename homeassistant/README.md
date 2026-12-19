@@ -104,7 +104,12 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
   server.
 - **A phone `device_tracker`** that provides `latitude`, `longitude` and `gps_accuracy`
   attributes. Without them, no position is sent.
-- **Optionally, a notify service** (`notify.xxx`), for example the phone's `mobile_app` service.
+- **Optionally, a notify service** (`notify.xxx`), for example the phone's `mobile_app` service,
+  or a notification script (`script.xxx`) that delivers every notification of the home. Such a
+  script takes the fields `title`, `message`, `sujet` (Tempo sends `tempo`) and `data`, and must
+  pass `data` to the phone unchanged (tags, buttons, `live_update`); it may add its own delivery
+  rules (quiet hours, interruption level, group) but must not drop or merge notifications:
+  Tempo never sends the same one twice.
 
 | Home Assistant | Python | Result |
 |---|---|---|
@@ -161,7 +166,7 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
    - **AI model**: the Gemini models available in the backend's Google Cloud project. The
      backend tests a model before using it. The field is absent when the backend has no AI
      configured.
-   - **Notify service** (optional): an existing `notify` service, for departure alerts,
+   - **Notify service** (optional): an existing `notify` service or notification script, for departure alerts,
      notifications and the questions answered on the phone.
 
 **Options**, editable at any time from the integration's **Configure** button: AI model, phone
