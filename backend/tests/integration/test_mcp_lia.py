@@ -4,6 +4,7 @@ Gemini receives today, and the turn kept by Lia between calls (``requests.turn_c
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import httpx2
@@ -192,6 +193,36 @@ def test_a_turn_kept_by_lia_previews_then_applies(server: str, engine: Engine) -
             closed = await lia.end("C'est abandonné.")
             assert closed["status"] == "rejected", closed
             assert places(engine) == ["campus", "home"]
+
+    asyncio.run(scenario())
+
+
+def test_a_confirmed_reminder_is_notified_once_through_lia(server: str, engine: Engine) -> None:
+    """maison#1: the reply of the turn that confirms a reminder carries one notification for
+    Lia's gateway (``notify``); the preview carries none, the reminder is still sent later."""
+    at = (datetime.now(UTC) + timedelta(days=2)).replace(microsecond=0).isoformat()
+
+    async def scenario() -> None:
+        async with connect(server) as client:
+            lia = Lia(client)
+            await lia.start("Rappelle-moi d'appeler le garage")
+            outcome = await lia.call("create_reminder", {"message": "Appeler le garage", "at": at})
+            assert outcome["ok"], outcome
+            preview = await lia.end("Je prépare le rappel.")
+            assert preview["status"] == "pending_confirmation" and "notify" not in preview
+            await lia.start("oui")
+            await lia.call(
+                "decide_proposal", {"proposal_id": preview["proposal_id"], "approve": True}
+            )
+            done = await lia.end("C'est noté.")
+            assert done["status"] == "completed", done
+            [note] = done["notify"]
+            assert note["title"] == "Rappel programmé" and note["sujet"] == "rappel"
+            assert note["urgence"] == "info" and note["message"].startswith(
+                "Appeler le garage : le "
+            )
+            await lia.start("merci")
+            assert "notify" not in await lia.end("Avec plaisir.")
 
     asyncio.run(scenario())
 

@@ -162,7 +162,12 @@ M -- T
   clé d'idempotence (même clé : même réponse, autre message : erreur). Un tour jamais terminé ne
   laisse rien. Contrat de Lia : un seul tour à la fois par fil (le verrou du fil n'est tenu que
   le temps d'un appel ; deux tours entrelacés dans un fil laisseraient deux demandes en
-  attente) et la clé de Home Assistant toujours relayée. Lia tient l'historique de la
+  attente) et la clé de Home Assistant toujours relayée. Un rappel que le tour a réellement
+  créé (une demande confirmée ; un aperçu est annulé et n'en laisse aucun) ajoute à la réponse
+  `notify` une note « Rappel programmé » (`api/lia.py` `confirmed_reminders` : `sujet` `rappel`,
+  `urgence` `info`), que Lia envoie une seule fois par la porte de notification de la maison
+  (`script.notifier`, maison#1) ; le rappel lui-même part toujours à son heure par le worker et
+  l'intégration de Tempo. Lia tient l'historique de la
   conversation, le modèle, le budget de temps du tour et ses interruptions, et la réponse
   « modèle indisponible » (rien n'est alors gardé par Tempo, ni pour la clé). Mémoire de Lia (choix de
   l'utilisateur du 08/12, option A, « comme un chatbot ») : une mémoire par personne, quelle que

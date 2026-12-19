@@ -16,6 +16,7 @@ Assistant reads (``conversation_response``), kept for the idempotency key given 
 
 import json
 import logging
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -49,6 +50,7 @@ from tempo.application.requests import (
     turn_call,
 )
 from tempo.assistant.catalog import OpContext, OpError, Strict, validation_detail
+from tempo.db.models import ActivityRow, ReminderRow
 
 ACTOR = "assistant"
 """The actor of the conversation's changes."""
@@ -179,6 +181,8 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
                     return outcome, {TURN: turn.model_dump(mode="json")}
                 reply = outcome
             response = conversation_response(reply, ctx)
+            if notes := confirmed_reminders(ctx):
+                response["notify"] = notes
             if kept.key is not None:
                 remember_response(session, kept.key, kept.fingerprint, response)
             return response, {REPLY: response}
@@ -211,6 +215,36 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
         on_call_tool=call_tool,
     )
     return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True)
+
+
+def confirmed_reminders(ctx: OpContext) -> list[dict[str, Any]]:
+    """What Lia sends through the home's notification gateway (``script.notifier``) for the
+    reminders the turn really created: those of a request the person confirmed (a preview is
+    undone, so it leaves none). One note per reminder, only in this reply (Lia never sends it
+    again); the reminder itself is still sent at its time by the worker and Tempo's integration.
+    """
+    notes: list[dict[str, Any]] = []
+    for value in ctx.created:
+        row = ctx.session.get(ReminderRow, value)
+        if row is None or row.status != "active":
+            continue
+        if row.remind_at is not None:
+            when = f"le {row.remind_at.astimezone(ctx.tz):%d/%m à %H:%M}"
+            when += ", puis selon sa récurrence" if row.rrule else ""
+        else:
+            target = ctx.session.get(ActivityRow, uuid.UUID(row.target_id or ""))
+            title = "l'activité" if target is None else f"« {target.title} »"
+            when = f"{row.offset_minutes} min avant {title}"
+        notes.append(
+            {
+                "title": "Rappel programmé",
+                "message": f"{row.message} : {when}.",
+                "sujet": "rappel",
+                "urgence": "info",
+                "data": {"tag": f"tempo_reminder_set_{row.id}"},
+            }
+        )
+    return notes
 
 
 def _error(detail: str) -> types.CallToolResult:
