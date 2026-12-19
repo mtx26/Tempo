@@ -976,7 +976,8 @@ class EventIn(Strict):
         "updated in place, never duplicated; one the user locked, edited, completed or "
         "cancelled is kept and a new version becomes a proposal. A flexible one without "
         "duration, or a race without start (with the window of its day: window_start, "
-        "window_end), waits to be confirmed (to_confirm) and the user is told",
+        "window_end), waits to be confirmed (to_confirm) and the user is told (a Moodle "
+        "deadline is only listed with its deadline)",
     )
     suggested_day: date | None = Field(
         default=None,

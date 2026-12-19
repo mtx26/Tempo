@@ -324,6 +324,12 @@ def test_moodlebox_writes_its_deadlines_as_tasks_and_marks_them_handed_in(
             planned = build_input(s, NOW, TZ).data.activities
             assert activity["id"] not in {request.activity_id for request in planned}
             assert s.scalars(select(NotificationRow)).all() == []
+        moved = client.post(
+            "/v1/operations/create_event", json={**task, "deadline": "2026-12-12"}, headers=auth
+        )
+        assert moved.json()["result"]["outcome"] == "updated"
+        with sessions() as s:  # a new version still to confirm, still not told
+            assert s.scalars(select(NotificationRow)).all() == []
         coach = client.post(
             "/v1/operations/create_event", json={**task, "source": "coach"}, headers=auth
         )

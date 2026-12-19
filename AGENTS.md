@@ -1,6 +1,6 @@
 # Tempo — instructions de développement
 
-Réponds toujours en français. Le code, les commentaires et la documentation technique peuvent être en anglais ou en français.
+Réponds toujours en français. Le code, les commentaires, le README et la documentation (`docs/`) sont en anglais ; un fichier en français est traduit quand on le modifie.
 
 ## Respect des demandes et autonomie
 

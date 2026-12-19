@@ -299,7 +299,8 @@ coachbox, `source: moodle` for moodlebox, else 403).
 The independent **moodlebox** service sends the Moodle deadlines the same way (since 0.22.0):
 each is a task (`kind: task`, `deadline`, source `moodle`), kept but not planned until it has an
 estimate, and sent again in place with `completed: true` once handed in: the task is then
-done, even without an estimate.
+done, even without an estimate. Without an estimate it is only listed with its deadline, never
+told as « Séances à confirmer » (since 0.22.1): the user gives its duration to Lia.
 
 Tempo no longer reads the coach's e-mails. The independent **coachbox** service (separate
 `coachbox` repository, image `ghcr.io/mtx26/coachbox`) reads the mailbox, extracts the sessions

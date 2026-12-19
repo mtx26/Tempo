@@ -7307,7 +7307,8 @@ Revue de `eaef313`.
   changements de cours typés, un changement de lieu seul annoncé (#22) ; zones de HA comme lieux connus, présence dans une zone
   décidée par HA (`in_zones`), migration `0040` (#34) ; échéances Moodle écrites par moodlebox
   comme tâches de source `moodle`, terminées en place une fois rendues, migration `0041`
-  (décision du 19/12).
+  (décision du 19/12) ; en 0.22.1, une échéance Moodle sans estimation n'est plus annoncée
+  « Séances à confirmer » (#35).
 - **Partiel** (#25) : un agenda marqué d'échéances n'est jamais du temps occupé, là où les
   événements deviennent des contraintes (`ActivityRow.blocks_time`) ; mais aucun agenda de HA
   n'est encore importé (l'import reste l'URL iCal du worker, `ics_sync`, qui demande toujours
