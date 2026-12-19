@@ -39,6 +39,7 @@ from tempo.const import (
     MIN_SESSION_MINUTES,
     PREFERRED_WEIGHT,
     SEARCH_SPAN,
+    SERVICE_SOURCES,
     SESSION_MINUTES,
     SESSION_SETTING,
     SWITCH_AT_SETTING,
@@ -1159,7 +1160,8 @@ def _put(
 ) -> tuple[ActivityRow, dict[str, Any]]:
     """Write the activity ``values`` describe: a new one, or the element of a service
     (``source`` + ``external_id``) created or updated in place (``upsert_from_source``, with
-    its suggested day and time and its order ``after``; one to confirm is told to the user).
+    its suggested day and time and its order ``after``; one to confirm is told to the user,
+    except a Moodle deadline).
     Returns it and, for a service, what happened (``outcome``: created, updated, unchanged,
     proposed, or completed: its work handed in, ``completed``)."""
     if body.source is None or body.external_id is None:
@@ -1194,7 +1196,10 @@ def _put(
     if body.completed and row.status not in ("done", "cancelled"):
         close(ctx.session, row, "done")  # handed in: done, whatever the user changed
         outcome = "completed"
-    if outcome in ("created", "updated") and row.status == "to_confirm":
+    # A Moodle deadline without its estimate is only listed: the user gives its duration to
+    # Lia when they want time reserved (user's decision of 19/12, #35).
+    told = body.source != SERVICE_SOURCES["moodlebox"]
+    if told and outcome in ("created", "updated") and row.status == "to_confirm":
         day = "" if body.suggested_day is None else f" ({body.suggested_day:%d/%m})"
         ask_to_confirm(ctx.session, [f"{row.title}{day}"], origin)
     return row, {"outcome": outcome}

@@ -154,7 +154,9 @@ M -- T
   `tempo_moodlebox_token`, source `moodle` ; une échéance est une tâche (`create_event`,
   `kind` `task`, `deadline`), gardée sans être planifiée tant qu'elle n'a pas d'estimation
   (`to_confirm`), et renvoyée en place avec `completed` une fois rendue : elle est alors
-  terminée, même sans estimation (migration `0041`).
+  terminée, même sans estimation (migration `0041`). Sans estimation, elle n'est pas annoncée
+  « Séances à confirmer » : seulement listée avec son échéance, l'utilisateur donne sa durée à
+  Lia s'il veut du temps réservé (décision du 19/12, #35).
 - **Serveur MCP de Lia** (`/mcp` avec le jeton de Lia, `api/lia.py`, étape E3 du plan A) :
   Lia, l'unique agent de conversation (hors de Tempo), reçoit la consigne du service
   (`SERVICE`), les outils `model_tools` dans un ordre stable (`decide_proposal` marqué `lia/first`) et

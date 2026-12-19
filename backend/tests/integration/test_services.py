@@ -299,8 +299,9 @@ def test_moodlebox_writes_its_deadlines_as_tasks_and_marks_them_handed_in(
     database_url: str, sessions: sessionmaker[Session]
 ) -> None:
     """moodlebox, a service like coachbox with its own token (user's decision of 19/12): a
-    deadline is a task of source ``moodle``; without an estimate it is kept but not planned;
-    sent again with ``completed`` once handed in, the same task is done."""
+    deadline is a task of source ``moodle``; without an estimate it is kept but not planned,
+    nor told as a session to confirm (#35); sent again with ``completed`` once handed in, the
+    same task is done."""
     settings = Settings(api_token=TOKEN, moodlebox_token=MOODLEBOX, database_url=database_url)
     app = create_app(settings)
     app.state.clock = lambda: NOW
@@ -319,9 +320,10 @@ def test_moodlebox_writes_its_deadlines_as_tasks_and_marks_them_handed_in(
         assert result["outcome"] == "created"
         activity = result["activity"]
         assert (activity["status"], activity["duration_minutes"]) == ("to_confirm", None)
-        with sessions() as s:  # kept, never planned until estimated
+        with sessions() as s:  # kept, never planned until estimated, nor told
             planned = build_input(s, NOW, TZ).data.activities
             assert activity["id"] not in {request.activity_id for request in planned}
+            assert s.scalars(select(NotificationRow)).all() == []
         coach = client.post(
             "/v1/operations/create_event", json={**task, "source": "coach"}, headers=auth
         )
