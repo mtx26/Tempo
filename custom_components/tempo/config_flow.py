@@ -104,9 +104,9 @@ async def _patch_settings(client: TempoApiClient, payload: dict[str, Any]) -> di
 
 
 def _notify_selector(hass: HomeAssistant) -> SelectSelector:
-    """Notify services and scripts known to Home Assistant (another name can still be typed)."""
-    notify = [f"notify.{name}" for name in hass.services.async_services_for_domain("notify")]
-    names = sorted([*notify, *hass.states.async_entity_ids("script")])
+    """Scripts known to Home Assistant: the home's notification script (another name can still
+    be typed)."""
+    names = sorted(hass.states.async_entity_ids("script"))
     return SelectSelector(
         SelectSelectorConfig(options=names, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
     )

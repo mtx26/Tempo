@@ -25,7 +25,7 @@ from tempo.db.models import (
     ScheduleVersion,
     WorkLogRow,
 )
-from tempo.db.store import active_version, propose, set_setting
+from tempo.db.store import active_version, notify, propose, set_setting
 from tempo.domain.ops import DomainError, expand_all_series, logged
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input, replan
@@ -1826,3 +1826,20 @@ def _union(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datet
         else:
             merged.append((begins, ends))
     return merged
+
+
+def test_a_departure_alert_says_its_status_for_its_urgency(session: Session) -> None:
+    """infrastructure#9: Home Assistant gives each notification its urgency; a departure alert
+    lists its status (late, leave_earlier...), a reminder or anything else none."""
+    trip = "departure:2026-12-08T10:00:00+01:00"
+    due = datetime(2026, 12, 8, 10, tzinfo=TZ)
+    notify(session, "departure", "Analyse", "Retard de 3 min", f"{trip}:late", due_at=due)
+    notify(session, "departure_reminder", "Analyse", "Pars à 9h20", f"{trip}:15", due_at=due)
+    notify(session, "plan_issue", "Tempo : point à vérifier", "x", "issue:1")
+    listed = ok(session, "list_notifications")["notifications"]
+    assert {(n["kind"], n["departure_status"]) for n in listed} == {
+        ("departure", "late"),
+        ("departure_reminder", None),
+        ("plan_issue", None),
+    }
+    assert {n["tag"] for n in listed if n["kind"].startswith("departure")} == {trip}

@@ -49,7 +49,7 @@ The backend, its architecture, its configuration and its deployment are document
 flowchart LR
     coordinator["Polling coordinator"] -- "read operations" --> backend
     coordinator --> entities["Calendar, to-do list,<br/>sensors"]
-    coordinator --> notifications["Persistent notifications<br/>+ optional notify service"]
+    coordinator --> notifications["Persistent notifications<br/>+ optional notification script"]
     tracker["Phone device_tracker"] -- "POST /v1/location" --> backend["Tempo backend<br/>(internal network)"]
     lia["Lia (event lia_reply)"] -- "refresh" --> coordinator
 ```
@@ -85,7 +85,7 @@ flowchart LR
 | Sensors | Next event, Next departure, Departure status, First departure today and tomorrow (since 0.22.0: advised departure as state; attributes `status` planned / none / unavailable, so « no journey » is never mistaken for a failing computation, `steps` with lines and stops, `lines`, `home`, `computed_at`, `information_at`), Home of the day (the place the first journey leaves from, else the base location of the day), Class changes (typed: `moved`, `changed`, `disappeared` to check, `restored`, each with the class's stable `id`), Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and diagnostic Service problems (`/v1/diagnostics`: what is configured and failing, listed in the `problems` attribute) and Settings sensors. |
 | Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
 | Known places | Sends the zones chosen in the options (name, position, radius) to the backend (since 0.22.0). |
-| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant; with the option *Page opened by a notification to confirm* (for example `/lovelace/lia`, the dashboard of Lia's card), a tap on that notification opens the page, where the conversation is shown, with `?conversation=<id>`: the conversation where the request is answered (`conversation_id`, read in `list_proposals` by the REST clients only, such as this integration, never by a model), which Lia's card opens (`clickAction` on Android, `url` on iOS, keys of the companion app); not for a request prepared with Claude, decided with Claude. |
+| Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If the home's notification script is configured, the notification is also sent to it, with its urgency (since 0.22.0: `urgent` for a compromised trip or an earlier departure, `important` for a departure, a class attendance question, a reminder, a changed class or news of a journey, `info` for the rest), and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notification script (`info`), with a reminder to answer the assistant; with the option *Page opened by a notification to confirm* (for example `/lovelace/lia`, the dashboard of Lia's card), a tap on that notification opens the page, where the conversation is shown, with `?conversation=<id>`: the conversation where the request is answered (`conversation_id`, read in `list_proposals` by the REST clients only, such as this integration, never by a model), which Lia's card opens (`clickAction` on Android, `url` on iOS, keys of the companion app); not for a request prepared with Claude, decided with Claude. |
 | Answers on the phone | A question « tu vas au cours ? » (kind `attendance`) has the buttons *J'y vais*, *Je n'y vais pas* and *Répondre* (a text, iOS `textInput`). The answer is said to Lia, the home's assistant (`conversation.process` with Lia's agent, the phone's user as context), with the question, in a conversation of its own (`lia-tempo-<notification>`). Lia's reply replaces the question on the phone (same `tag`). When a change waits for the user's agreement in a conversation with Lia (`lia-…`), its notification, and Lia's reply to an answer given on the phone, has *Accepter*, *Refuser* and *Répondre*, said to Lia in that conversation: one notification per conversation. Lia's agent missing: « Lia ne peut pas répondre pour le moment ». Button events: `mobile_app_notification_action`, `TEMPO_<answer>_<notification or conversation>`. |
 | Diagnostics | Downloadable diagnostics with the token and coordinates redacted. |
 
@@ -97,12 +97,12 @@ The **Departure status** sensor takes one of these states: `on_time`, `leave_now
 The integration provides **no business service, button, form or dashboard** that changes the
 plan: every change goes through the conversation. A notification's buttons only answer Lia, the
 home's assistant, as a message of the user would (see *Answers on the phone*). The integration
-screens only hold technical configuration: URL, token, tracker, polling interval, notify
-service, page opened by a notification to confirm, public calendar address and university
+screens only hold technical configuration: URL, token, tracker, polling interval,
+notification script, page opened by a notification to confirm, public calendar address and university
 timetable iCal URL.
 
 Some displayed texts come from the backend or are in French: calendar labels (for example
-"Cours", "Étude", "Trajet") and the proposal reminder sent to the notify service.
+"Cours", "Étude", "Trajet") and the proposal reminder sent to the notification script.
 
 ## Requirements and compatibility
 
@@ -114,10 +114,11 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
   server.
 - **A phone `device_tracker`** that provides `latitude`, `longitude` and `gps_accuracy`
   attributes. Without them, no position is sent.
-- **Optionally, a notify service** (`notify.xxx`), for example the phone's `mobile_app` service,
-  or a notification script (`script.xxx`) that delivers every notification of the home. Such a
-  script takes the fields `title`, `message`, `sujet` (Tempo sends `tempo`) and `data`, and must
-  pass `data` to the phone unchanged (tags, buttons, `live_update`); it may add its own delivery
+- **Optionally, a notification script** (`script.xxx`) that delivers every notification of the
+  home to the phone (since 0.22.0 the only way: a `notify.xxx` service is no longer used). It
+  takes the fields `title`, `message`, `sujet` (Tempo sends `tempo`), `urgence` (`info`,
+  `important` or `urgent`, chosen by Tempo for each notification) and `data`, and must pass
+  `data` to the phone unchanged (tags, buttons, `live_update`); it may add its own delivery
   rules (quiet hours, interruption level, group) but must not drop or merge notifications:
   Tempo never sends the same one twice.
 
@@ -170,11 +171,11 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
    trusted network.
 2. **Phone location**: the phone's `device_tracker`, used as your real position.
 3. **Settings**:
-   - **Notify service** (optional): an existing `notify` service or notification script, for
-     departure alerts, notifications and the questions answered on the phone.
+   - **Notification script** (optional): the home's notification script, for departure
+     alerts, notifications and the questions answered on the phone.
 
 **Options**, editable at any time from the integration's **Configure** button: phone
-tracker, polling interval (default 60 s, minimum 30 s), notify service, page opened by a
+tracker, polling interval (default 60 s, minimum 30 s), notification script, page opened by a
 notification to confirm, public calendar
 address, known places (zones), calendars of deadlines and university timetable iCal URL. The **calendars of
 deadlines** (since 0.22.0; for example a calendar of submissions) are sent to Tempo, which never treats

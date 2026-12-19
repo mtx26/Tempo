@@ -36,10 +36,10 @@
         "title": "Settings",
         "description": "Technical settings, all editable later in the integration options. Places, rules, tasks and events are managed in conversation with Lia (the home's assistant) or Claude.",
         "data": {
-          "notify_service": "Notify service (optional)"
+          "notify_service": "Notification script (optional)"
         },
         "data_description": {
-          "notify_service": "Your phone's mobile_app service, or a notification script (fields title, message, sujet, data), for departure alerts and informative notifications."
+          "notify_service": "The home's notification script (fields title, message, sujet, urgence, data), the only way to the phone: departure alerts and notifications, each with its urgency."
         }
       }
     },
@@ -48,7 +48,7 @@
       "invalid_auth": "Invalid token.",
       "invalid_url": "Invalid URL (http or https required).",
       "unknown": "Unexpected error.",
-      "invalid_notify_service": "Unknown notify service (expected notify.xxx or script.xxx)."
+      "invalid_notify_service": "Unknown notification script (expected script.xxx)."
     },
     "abort": {
       "already_configured": "This Tempo backend is already configured.",
@@ -62,7 +62,7 @@
         "data": {
           "tracker_entity_id": "Phone device tracker",
           "scan_interval": "Polling interval",
-          "notify_service": "Notify service (optional)",
+          "notify_service": "Notification script (optional)",
           "proposal_page": "Page opened by a notification to confirm (optional)",
           "calendar_base_url": "Public calendar address (optional)",
           "zones": "Known places (zones)",
@@ -71,7 +71,7 @@
         },
         "data_description": {
           "scan_interval": "Seconds between two polls of the backend (minimum 30).",
-          "notify_service": "For example notify.mobile_app_phone, or a notification script (fields title, message, sujet, data) that delivers to the phone; used for informative notifications and departure alerts.",
+          "notify_service": "The home's notification script (fields title, message, sujet, urgence, data) that delivers to the phone; used for departure alerts and notifications, each with its urgency. A notify service is no longer used.",
           "proposal_page": "For the companion app: the path of the dashboard with Lia's card, for example /lovelace/lia. Tapping the notification of a change to confirm opens it, with the conversation (not for a request prepared with Claude). Empty: the app opens as before.",
           "calendar_base_url": "The https address of the Cloudflare host that publishes /calendar/, without a path.",
           "zones": "Zones of Home Assistant that are Tempo's places: their name, position and radius come from Home Assistant (Tempo keeps the public transport stop). A zone left out stays a place in Tempo, no longer updated.",
@@ -84,7 +84,7 @@
     "error": {
       "cannot_connect": "Failed to connect to the Tempo backend.",
       "invalid_auth": "Invalid token.",
-      "invalid_notify_service": "Unknown notify service (expected notify.xxx or script.xxx).",
+      "invalid_notify_service": "Unknown notification script (expected script.xxx).",
       "unknown": "Unexpected error.",
       "invalid_ics_url": "Invalid iCal URL: an https address is expected.",
       "invalid_page": "Enter a path starting with /, for example /lovelace/lia."

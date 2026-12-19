@@ -158,7 +158,7 @@ async def test_options_flow(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
     """Options change the tracker (pushed to the backend), interval and notify service."""
-    async_mock_service(hass, "notify", "mobile_app_phone")
+    async_mock_service(hass, "script", "notifier")
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
     assert result["type"] is FlowResultType.FORM
 
@@ -175,7 +175,7 @@ async def test_options_flow(
     chosen = {
         CONF_TRACKER_ENTITY_ID: "device_tracker.other",
         CONF_SCAN_INTERVAL: 120,
-        CONF_NOTIFY_SERVICE: "notify.mobile_app_phone",
+        CONF_NOTIFY_SERVICE: "script.notifier",
     }
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**chosen, CONF_PROPOSAL_PAGE: "lovelace/lia"}
@@ -232,14 +232,14 @@ async def test_first_setup_chooses_notify_and_home(
     """The first configuration sets the notify service."""
     mock_backend(aioclient_mock)
     aioclient_mock.post(f"{BASE}/v1/operations/upsert_place", json={"ok": True, "result": {}})
-    async_mock_service(hass, "notify", "mobile_app_phone")
+    async_mock_service(hass, "script", "notifier")
     flow_id = await _to_settings(hass)
     result = await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        {CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["options"] == {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"}
+    assert result["options"] == {CONF_NOTIFY_SERVICE: "script.notifier"}
 
 
 async def test_options_show_the_phone_calendar_url(

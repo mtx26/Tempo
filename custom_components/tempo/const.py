@@ -11,8 +11,9 @@ LOGGER = logging.getLogger(__package__)
 
 CONF_TRACKER_ENTITY_ID: Final = "tracker_entity_id"
 CONF_NOTIFY_SERVICE: Final = "notify_service"
-NOTIFY_DOMAINS: Final = ("notify.", "script.")
-"""A notify service, or a script that delivers the home's notifications (``notify_bridge``)."""
+NOTIFY_DOMAINS: Final = ("script.",)
+"""The home's notification script, the only door to the phone (``notify_bridge``,
+infrastructure#9); a ``notify.xxx`` service is no longer used."""
 CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
 CONF_PROPOSAL_PAGE: Final = "proposal_page"
 """Home Assistant page a tap on a change-to-confirm notification opens (``/lovelace/lia``: the

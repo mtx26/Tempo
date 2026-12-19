@@ -28,11 +28,12 @@ place by each new one and ended once the commitment has started (user's request 
 the live notifications still to end are saved (``Store``), so a restart of Home Assistant
 still ends them.
 
-The option names a ``notify.xxx`` service, or a notification script (``script.xxx``) that
-delivers for the whole home: it takes ``title``, ``message``, ``sujet`` and ``data``, and only
-delivers (its own rules: quiet hours, interruption level, group). Tempo keeps every decision of
-its notifications (when, text, buttons, tags, live notifications): ``data`` reaches the phone
-as it is, and Tempo never sends the same notification twice.
+The option names the home's notification script (``script.xxx``, the only door to the phone,
+infrastructure#9; a ``notify.xxx`` service is no longer used): it takes ``title``,
+``message``, ``sujet``, ``urgence`` and ``data``, and only delivers (its own rules: quiet hours,
+interruption level, group). Tempo keeps every decision of its notifications (when, text,
+buttons, tags, live notifications, urgency: ``urgency``): ``data`` reaches the phone as it is,
+and Tempo never sends the same notification twice.
 """
 
 from __future__ import annotations
@@ -79,6 +80,23 @@ CONFIRM_ACTIONS = {"YES": "Accepter", "NO": "Refuser"}
 UNAVAILABLE = "Lia ne peut pas répondre pour le moment. Réponds-lui dans sa carte."
 SUBJECT = "tempo"
 """The subject given to a notification script: Tempo is the only sender of its notifications."""
+URGENT_DEPARTURES = frozenset({"leave_earlier", "at_risk", "late", "impossible"})
+"""Departure alerts of an earlier departure or a compromised trip (``departure_status``)."""
+IMPORTANT = frozenset(
+    {"departure", "departure_reminder", "attendance", "reminder", "ics_changed", "transport"}
+)
+"""Departure, attendance at a class, reminder, changed class, news of a journey."""
+
+
+def urgency(notification: dict[str, Any]) -> str:
+    """How urgent a notification is for the script (infrastructure#9): ``urgent`` for a
+    compromised trip or an earlier departure, ``important`` for the kinds of ``IMPORTANT``,
+    ``info`` for the others (a point of the plan to check, an iCal warning, a question...). An
+    update in place carries the urgency of its own notification."""
+    kind = notification.get("kind")
+    if kind == "departure" and notification.get("departure_status") in URGENT_DEPARTURES:
+        return "urgent"
+    return "important" if kind in IMPORTANT else "info"
 
 
 TRIP_PREFIX = "departure:"
@@ -127,12 +145,19 @@ class TempoNotificationBridge:
 
     @property
     def notify_service(self) -> str | None:
-        """Return the configured notify service (``notify.xxx``) or script (``script.xxx``)."""
+        """Return the configured notification script (``script.xxx``)."""
         value = self._entry.options.get(CONF_NOTIFY_SERVICE)
         return value if isinstance(value, str) and value.startswith(NOTIFY_DOMAINS) else None
 
     async def async_start(self) -> None:
         """Load the live notifications to end, listen to coordinator updates, process."""
+        configured = self._entry.options.get(CONF_NOTIFY_SERVICE)
+        if configured and self.notify_service is None:
+            LOGGER.warning(
+                "Tempo no longer notifies through %s: choose the home's notification script "
+                "(script.xxx) in the integration options",
+                configured,
+            )
         self._live = await self._store.async_load() or {}
         self._unsubs.append(self._coordinator.async_add_listener(self._async_process))
         self._unsubs.append(self._hass.bus.async_listen(ACTION_EVENT, self._async_action))
@@ -194,7 +219,9 @@ class TempoNotificationBridge:
         if tag not in self._in_flight:
             self._in_flight.add(tag)
             self._hass.async_create_task(
-                self._async_deliver(notification_id, title, message, tag, data, due),
+                self._async_deliver(
+                    notification_id, title, message, tag, data, due, urgency(notification)
+                ),
                 eager_start=True,
             )
 
@@ -206,11 +233,12 @@ class TempoNotificationBridge:
         tag: str,
         data: dict[str, Any],
         due: str | None,
+        urgence: str,
     ) -> None:
         try:
             service = self.notify_service
             if service is not None and not self._surfaced.get(notification_id):
-                await self._async_call_notify(service, title, message, data)
+                await self._async_call_notify(service, title, message, data, urgence)
                 self._surfaced[notification_id] = True
                 if due is not None:
                     self._live[data["tag"]] = due
@@ -419,10 +447,16 @@ class TempoNotificationBridge:
             self._in_flight.discard(tag)
 
     async def _async_call_notify(
-        self, service: str, title: str, message: str, data: dict[str, Any]
+        self, service: str, title: str, message: str, data: dict[str, Any], urgence: str = "info"
     ) -> None:
+        """Deliver through the home's notification script (``urgence``: ``urgency``; the
+        technical messages, proposals and Lia's replies are ``info``)."""
         domain, _, name = service.partition(".")
-        payload = {"title": title, "message": message, "data": data}
-        if domain == "script":  # the home's notification script: urgency left to its default
-            payload["sujet"] = SUBJECT
+        payload = {
+            "title": title,
+            "message": message,
+            "sujet": SUBJECT,
+            "urgence": urgence,
+            "data": data,
+        }
         await self._hass.services.async_call(domain, name, payload, blocking=True)

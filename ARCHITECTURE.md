@@ -2053,8 +2053,18 @@ flowchart TD
  RP --> DB[(État durable)]
  REM --> N[Notifications]
  ALERT --> N
- N --> HA[Home Assistant : persistantes + notify facultatif]
+ N --> HA[Home Assistant : persistantes + script de notification de la maison]
 ```
+
+- **Livraison au téléphone** (infrastructure#9) : par le seul script de notification de la
+  maison (`script.xxx`, option de l'intégration ; un service `notify.xxx` n'est plus utilisé),
+  qui ne fait que délivrer. Tempo garde toutes ses décisions et donne à chaque notification son
+  sujet (`tempo`) et son urgence (`notify_bridge.urgency`) : `urgent` pour un trajet compromis
+  ou un départ avancé (alerte `departure` de statut `leave_earlier`, `at_risk`, `late` ou
+  `impossible`, lu dans `departure_status` de `list_notifications`), `important` pour un départ,
+  une présence au cours, un rappel, un cours modifié ou une nouvelle d'un trajet, `info` pour le
+  reste (point à vérifier du planning, avertissement iCal, question, proposition, fin d'une
+  notification en direct). Une mise à jour en place porte l'urgence de sa propre notification.
 
 - Rappels utilisateur (`reminder`) : à heure fixe (éventuellement RRULE) ou N minutes avant une
   activité ou un cours ; l'échéance est recalculée depuis la cible à chaque contrôle (un
@@ -7286,8 +7296,8 @@ Revue de `eaef313`.
 ### Unification de l'architecture : Tempo 0.22.0 (19/12/2026)
 
 - **Vérifié** (tests automatisés, PostgreSQL réel ; intégration HA contre un backend simulé) :
-  un jeton par client, le jeton commun facultatif (#33) ; notifications par le script de
-  notification de la maison (infrastructure#9) ; Lia seule couche de conversation, boucle et
+  un jeton par client, le jeton commun facultatif (#33) ; notifications par le seul script de
+  notification de la maison, avec l'urgence de chaque type (infrastructure#9) ; Lia seule couche de conversation, boucle et
   adaptateur Gemini retirés, migration `0039` (#32) ; rappel confirmé avec Lia annoncé une fois
   par la porte de notification de la maison (maison#1) ; flux « Planning Tempo » et « Trajets
   Tempo » séparés, sans cours importé, identifiants stables, flux vide valide, minuit et

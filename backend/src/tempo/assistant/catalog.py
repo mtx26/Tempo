@@ -700,6 +700,11 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 "created_at": _iso(n.created_at),
                 "due_at": _iso(n.due_at),
                 "tag": notification_tag(n),
+                # A departure alert's status (late, leave_earlier...): how urgent it is for the
+                # home's notification script (infrastructure#9); None for any other.
+                "departure_status": n.dedupe_key.rpartition(":")[2]
+                if n.kind == "departure"
+                else None,
             }
             for n in ctx.session.scalars(query)
         ]

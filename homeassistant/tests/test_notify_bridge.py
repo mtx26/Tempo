@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
 from homeassistant.core import (
@@ -70,12 +71,12 @@ async def test_a_trip_alert_replaces_the_previous_one(
 ) -> None:
     """The alerts and reminders of one trip share the backend's tag: the new one replaces the
     one shown, as a persistent notification and on the phone, where it is pushed as usual."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     trip = "departure:2026-11-23T10:00:00+01:00"
     alert = {
@@ -122,12 +123,12 @@ async def test_proposal_pushed_once_without_actions(
 ) -> None:
     """A pending proposal outside a conversation with Lia is pushed once, without button, and
     an action event that is not one of Tempo's buttons says nothing to anyone."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     mock_backend(aioclient_mock)
     await setup_entry(hass, entry)
@@ -150,13 +151,13 @@ async def test_a_tap_on_a_proposal_opens_the_chosen_page(
 ) -> None:
     """With the option, a tap on the notification of a change to confirm opens that page (the
     dashboard of Lia's card); the other notifications open the app as before."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
         options={
-            CONF_NOTIFY_SERVICE: "notify.mobile_app_phone",
+            CONF_NOTIFY_SERVICE: "script.notifier",
             CONF_PROPOSAL_PAGE: "/lovelace/lia",
         },
     )
@@ -192,7 +193,7 @@ async def test_no_notify_service_no_push(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
 ) -> None:
     """Without notify service, only persistent notifications are created."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     mock_backend(aioclient_mock)
     await setup_entry(hass, mock_config_entry)
     assert notify_calls == []
@@ -209,12 +210,12 @@ async def test_failed_mobile_delivery_is_retried_before_ack(
         if attempts[tag] == 1:
             raise HomeAssistantError("temporarily unavailable")
 
-    hass.services.async_register("notify", "mobile_app_phone", deliver)
+    hass.services.async_register("script", "notifier", deliver)
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     mock_backend(aioclient_mock)
     await setup_entry(hass, entry)
@@ -231,12 +232,12 @@ async def test_a_request_of_claude_is_confirmed_with_claude(
 ) -> None:
     """A request prepared with Claude stays shown, its notification says it is confirmed in the
     conversation with Claude, not with Tempo (user's decision of 08/12)."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     claude = {**PROPOSALS[0], "id": "prop-c", "kind": "plan_changes", "requested_by": "claude"}
     mock_backend(aioclient_mock, proposals=[claude])
@@ -255,12 +256,12 @@ async def test_the_live_notification_of_a_trip_ends_once_it_has_started(
 ) -> None:
     """Request of 10/12: the live notification of a trip is cleared on the phone once its
     commitment has started, and only then."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     start = dt_util.utcnow() + timedelta(minutes=30)
     alert = {
@@ -284,7 +285,15 @@ async def test_the_live_notification_of_a_trip_ends_once_it_has_started(
     await poll(hass)
     await poll(hass)
     ends = [c.data for c in notify_calls if c.data["message"] == "clear_notification"]
-    assert ends == [{"title": "", "message": "clear_notification", "data": {"tag": tag}}]
+    assert ends == [
+        {
+            "title": "",
+            "message": "clear_notification",
+            "sujet": "tempo",
+            "urgence": "info",
+            "data": {"tag": tag},
+        }
+    ]
 
 
 async def test_a_live_notification_still_ends_after_a_restart(
@@ -295,12 +304,12 @@ async def test_a_live_notification_still_ends_after_a_restart(
 ) -> None:
     """The live notifications to end are saved: after a restart of Home Assistant, the one of a
     trip whose commitment has started is still ended on the phone."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     started = (dt_util.utcnow() - timedelta(minutes=5)).isoformat()
     coming = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
@@ -322,7 +331,7 @@ def _with_phone(entry: MockConfigEntry) -> MockConfigEntry:
         domain=entry.domain,
         unique_id=entry.unique_id,
         data=dict(entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
 
 
@@ -333,7 +342,7 @@ async def test_on_board_the_last_ride_ends_the_live_notification(
 ) -> None:
     """Request of 10/12: on board the last ride of a trip (``departure_end``), its live
     notification ends on the phone and in Home Assistant."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = _with_phone(mock_config_entry)
     end = {
         "id": "end-1",
@@ -351,6 +360,8 @@ async def test_on_board_the_last_ride_ends_the_live_notification(
         {
             "title": "",
             "message": "clear_notification",
+            "sujet": "tempo",
+            "urgence": "info",
             "data": {"tag": "tempo_departure_activity-1"},
         }
     ]
@@ -374,7 +385,7 @@ async def test_the_phone_position_is_asked_for_around_a_departure(
     """Request of 10/12: from 30 min before a checked departure, the phone is asked for its
     position every 2 min (the iPhone sends it rarely by itself); not earlier, nor on board
     (request of 11/12), nor without a departure check."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
 
     def asked() -> int:
         return sum(c.data["message"] == "request_location_update" for c in notify_calls)
@@ -426,7 +437,7 @@ async def _with_lia(
 ) -> tuple[list[ServiceCall], list[ServiceCall]]:
     """Tempo with a phone and a question, Lia's agent answering « Lia répond. »; after her
     reply, the backend lists ``proposals_after``."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     er.async_get(hass).async_get_or_create("conversation", "lia", "lia_assistant")
     said: list[ServiceCall] = []
 
@@ -441,7 +452,7 @@ async def _with_lia(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     mock_backend(aioclient_mock, notifications=[QUESTION], proposals=[])
     await setup_entry(hass, entry)
@@ -522,12 +533,12 @@ async def test_a_change_asked_to_lia_has_its_buttons(
 ) -> None:
     """A change to confirm asked in a conversation with Lia: one notification for that
     conversation, with « Accepter », « Refuser » and « Répondre »."""
-    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+        options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
     mock_backend(aioclient_mock, proposals=[{**PROPOSALS[0], "conversation_id": "lia-0a"}])
     await setup_entry(hass, entry)
@@ -560,8 +571,9 @@ async def test_lia_failing_is_said_on_the_phone(
 async def test_a_notification_script_delivers_tempo_data_unchanged(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
 ) -> None:
-    """The home's notification script only delivers: Tempo gives its subject and keeps its
-    tag and live notification in ``data`` as it is (infrastructure gateway)."""
+    """The home's notification script only delivers (infrastructure#9): Tempo gives its
+    subject and the urgency of each kind, and keeps its tag and live notification in ``data``
+    as it is; a compromised trip is urgent, a departure important, a point to check info."""
     script_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
@@ -578,15 +590,42 @@ async def test_a_notification_script_delivers_tempo_data_unchanged(
         "created_at": "2026-11-23T08:30:00+01:00",
         "due_at": "2026-11-23T10:00:00+01:00",
         "tag": trip,
+        "departure_status": "leave_now",
     }
-    mock_backend(aioclient_mock, notifications=[alert])
+    late = {**alert, "id": "alert-2", "tag": "departure:other", "departure_status": "late"}
+    point = {**alert, "id": "issue-1", "kind": "plan_issue", "tag": "issue-1", "due_at": None}
+    point.pop("departure_status")
+    mock_backend(aioclient_mock, notifications=[alert, late, point])
     await setup_entry(hass, entry)
-    (sent,) = [c.data for c in script_calls if "departure" in c.data["data"]["tag"]]
-    assert sent["sujet"] == "tempo"
-    assert "urgence" not in sent
-    assert sent["title"] == "Départ à 09:10 pour Analyse"
-    assert sent["data"] == {
+    sent = {c.data["data"]["tag"]: c.data for c in script_calls}
+    departure = sent["tempo_departure_2026-11-23T10_00_00_01_00"]
+    assert (departure["sujet"], departure["urgence"]) == ("tempo", "important")
+    assert departure["title"] == "Départ à 09:10 pour Analyse"
+    assert departure["data"] == {
         "tag": "tempo_departure_2026-11-23T10_00_00_01_00",
         "live_update": True,
         "notification_icon": "mdi:bus-clock",
     }
+    assert sent["tempo_departure_other"]["urgence"] == "urgent"
+    assert sent["tempo_issue-1"]["urgence"] == "info"
+
+
+async def test_a_notify_service_is_no_longer_used(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """infrastructure#9: the script is the only door to the phone; an option still naming a
+    notify service delivers nothing to it and says so."""
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        unique_id=mock_config_entry.unique_id,
+        data=dict(mock_config_entry.data),
+        options={CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"},
+    )
+    mock_backend(aioclient_mock)
+    await setup_entry(hass, entry)
+    assert notify_calls == []
+    assert "no longer notifies through notify.mobile_app_phone" in caplog.text
