@@ -629,18 +629,6 @@ class ReminderRow(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
-class ConversationTurnRow(Base):
-    """Recent conversation history (context for references such as "déplace-le")."""
-
-    __tablename__ = "conversation_turn"
-    __table_args__ = (Index("ix_conversation_turn_conv", "conversation_id", "created_at"),)
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    conversation_id: Mapped[str] = mapped_column(String(100))
-    role: Mapped[str] = mapped_column(String(10))
-    content: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime]
-
-
 class ProposalRow(Base):
     """Change to a protected commitment awaiting the user's approval in Home Assistant."""
 

@@ -17,8 +17,6 @@ CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
 CONF_PROPOSAL_PAGE: Final = "proposal_page"
 """Home Assistant page a tap on a change-to-confirm notification opens (``/lovelace/lia``: the
 dashboard of Lia's card, with the conversation); empty: the app opens as before."""
-CONF_LLM_MODEL: Final = "llm_model"
-"""Not stored in the entry: the backend holds the choice (GET/PUT /v1/llm)."""
 CONF_ICS_URL: Final = "ics_url"
 """Kept by the backend (PUT /v1/ics), shown in the options (GET /v1/ics), never stored in the
 entry nor logged."""
@@ -32,11 +30,6 @@ LIA_SERVER_NAME: Final = "tempo"
 DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 30
 DEFAULT_TIMEOUT_SECONDS: Final = 15
-LLM_PROBE_SECONDS: Final = 40
-"""The backend tests the chosen model with one short request before saving it."""
-CONVERSATION_TIMEOUT_SECONDS: Final = 150
-"""The backend assistant stops starting model calls after 60 s; one re-plan and the
-final answer still fit: the user hears the real outcome, never a client timeout."""
 
 WORK_KINDS: Final = ("study", "task")
 """Activities whose remaining work the to-do list shows (study and tasks)."""

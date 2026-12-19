@@ -104,7 +104,7 @@ def waiting(engine: Engine) -> int:
         return len(list(session.scalars(select(ProposalRow))))
 
 
-def test_lia_receives_gemini_s_tools_and_instructions(server: str) -> None:
+def test_lia_receives_the_model_s_tools_and_instructions(server: str) -> None:
     gemini = [
         *tool_definitions(),
         *(
@@ -148,7 +148,7 @@ def test_lia_receives_gemini_s_tools_and_instructions(server: str) -> None:
 def test_lia_s_token_opens_only_mcp(server: str) -> None:
     with httpx2.Client(base_url=server, headers={"Authorization": f"Bearer {LIA}"}) as rest:
         assert rest.get("/v1/operations").status_code == 403
-        assert rest.post("/v1/conversation", json={"text": "salut"}).status_code == 403
+        assert rest.post("/v1/operations/get_summary", json={}).status_code == 403
 
 
 def test_a_turn_kept_by_lia_previews_then_applies(server: str, engine: Engine) -> None:

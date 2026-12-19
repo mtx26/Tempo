@@ -1,19 +1,18 @@
-"""Tempo's MCP server for Lia (``/mcp`` with Lia's token, step E3, ARCHITECTURE.md §2): Lia
-holds the conversation with Gemini, Tempo keeps every rule of the turn.
+"""Tempo's MCP server for Lia (``/mcp`` with Lia's token, ARCHITECTURE.md §2): Lia holds the
+conversation with its model, Tempo keeps every rule of the turn and calls no model.
 
-Lia receives what Gemini receives today: the instructions (``SERVICE``: ``SYSTEM`` without
-Tempo's identity, Lia keeps its own) and the model's tools (``model_tools``, same order), plus
-the turn's own tools (``_meta`` ``lia/protocol``, never given to the model): ``start_turn``,
-``end_turn`` and ``interrupt_turn``. ``decide_proposal`` carries ``lia/first``: Lia runs it
-before the other calls of an answer, as the loop does today.
+Lia receives the instructions (``SERVICE``: no identity, Lia keeps its own) and the model's tools
+(``model_tools``), plus the turn's own tools (``_meta`` ``lia/protocol``, never given to the
+model): ``start_turn``, ``end_turn`` and ``interrupt_turn``. ``decide_proposal`` carries
+``lia/first``: Lia runs it before the other calls of an answer.
 
 The turn is kept by Lia between calls (``requests.turn_call``): ``start_turn`` gives the
 model's prompt and ``lia/turn``; each call gives ``lia/turn`` back with ``lia/calls`` (calls in
 the model's answer) and receives the outcome the model reads with the next ``lia/turn``. A call
-that ends the turn, ``end_turn`` and ``interrupt_turn`` receive ``lia/reply``: the response of
-``POST /v1/conversation``, kept for the idempotency key given to ``start_turn``. Each call is its
-own transaction under the lock of the thread (the key of ``/v1/conversation``); a turn that
-never ends leaves nothing."""
+that ends the turn, ``end_turn`` and ``interrupt_turn`` receive ``lia/reply``: the reply Home
+Assistant reads (``conversation_response``), kept for the idempotency key given to
+``start_turn``. Each call is its own transaction under the lock of the thread
+(``thread_scope``); a turn that never ends leaves nothing."""
 
 import json
 import logging
@@ -52,7 +51,7 @@ from tempo.application.requests import (
 from tempo.assistant.catalog import OpContext, OpError, Strict, validation_detail
 
 ACTOR = "assistant"
-"""Lia's calls change Tempo as the conversation did (same actor)."""
+"""The actor of the conversation's changes."""
 TURN, CALLS, REPLY = "lia/turn", "lia/calls", "lia/reply"
 logger = logging.getLogger(__name__)
 

@@ -8,7 +8,6 @@ import os
 import uuid
 from collections.abc import Iterator
 from datetime import date, datetime
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -17,7 +16,6 @@ from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from tempo.application.conversation import LiveTurn, ProtocolTurn
 from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES, SWITCH_AT_SETTING
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
@@ -26,6 +24,17 @@ from tempo.domain.models import FixedEvent
 from tempo.sync.ics_repository import class_row
 from tempo.timeutil import end_of_day
 from tempo.transport.location import rotation
+
+# The conversation corpus runs through Lia's own loop (``lia_pilot``, issue #32), installed with
+# the tests (TEMPO_TEST_LIA_REPO, README « Tests », and in CI): left out without it.
+try:
+    import lia  # noqa: F401
+except ImportError:
+    collect_ignore = [
+        "test_assistant.py",
+        "test_assistant_characterization.py",
+        "test_turn_protocol.py",
+    ]
 
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
 """The night the schema (revision 0037) writes in an empty database (former activity hours)."""
@@ -182,21 +191,3 @@ def one_class(session: Session, uid: str) -> ActivityRow:
     """The one class stored of this UID."""
     (row,) = class_rows(session, uid=uid)
     return row
-
-
-LIA = "lia"
-PILOTS: dict[str, Any] = {"live": LiveTurn, "protocol": ProtocolTurn}
-"""How the loop drives a turn: in Tempo, or call by call as Lia does (``requests.turn_call``);
-with ``TEMPO_TEST_LIA_REPO``, also by Lia's own loop (``lia_pilot``)."""
-if os.environ.get("TEMPO_TEST_LIA_REPO"):
-    PILOTS[LIA] = LIA
-PILOT: list[Any] = [LiveTurn]
-"""The way of the running test (``pilot``), read by the tests' ``assistant()``."""
-
-
-@pytest.fixture(params=list(PILOTS))
-def pilot(request: pytest.FixtureRequest) -> Iterator[str]:
-    """Run a conversation test with both ways of driving a turn (08/12, Lia out of Tempo)."""
-    PILOT[0] = PILOTS[request.param]
-    yield request.param
-    PILOT[0] = LiveTurn

@@ -46,8 +46,8 @@ class TempoData:
 
 
 def changes_planning(reply: Mapping[str, Any]) -> bool:
-    """A conversation reply after which the displayed data is stale: a change or a preview
-    (Tempo's agent, or Lia's turn with Tempo's server)."""
+    """A reply of Lia's turn with Tempo's server after which the displayed data is stale: a
+    change or a preview."""
     return bool(reply.get("changed") or reply.get("proposal_id"))
 
 

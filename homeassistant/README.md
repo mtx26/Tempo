@@ -1,7 +1,8 @@
 # Tempo for Home Assistant
 
 Home Assistant custom integration for **[Tempo](https://github.com/mtx26/Tempo)**, a self-hosted
-personal planner that you manage only through conversation, by text or voice. Since 0.11.0 it
+personal planner that you manage only through conversation, with Lia (the home's assistant,
+[maison](https://github.com/mtx26/maison)) or Claude. Since 0.11.0 it
 lives in the Tempo repository: the integration in
 [`custom_components/tempo`](../custom_components/tempo) at the root (where HACS looks for it), its
 development project here, in `homeassistant/`. Up to 0.10.0 it was in the
@@ -11,7 +12,6 @@ The Tempo backend combines a university timetable, study workload, tasks, sports
 competitions, personal events, places and public transport into a single plan. This integration
 is the Home Assistant interface to that backend:
 
-- it connects Assist to the Tempo assistant, which is the only way to change the plan;
 - it displays the plan as read-only Home Assistant entities: calendar, to-do list and sensors;
 - it relays the backend's notifications, including departure alerts;
 - it sends the phone's real position to the backend, which uses it to compute departures.
@@ -47,17 +47,17 @@ The backend, its architecture, its configuration and its deployment are document
 
 ```mermaid
 flowchart LR
-    user["User<br/>(Assist, text or voice)"] --> agent["Tempo conversation agent"]
-    agent -- "POST /v1/conversation" --> backend["Tempo backend<br/>(internal network)"]
     coordinator["Polling coordinator"] -- "read operations" --> backend
     coordinator --> entities["Calendar, to-do list,<br/>sensors"]
     coordinator --> notifications["Persistent notifications<br/>+ optional notify service"]
-    tracker["Phone device_tracker"] -- "POST /v1/location" --> backend
+    tracker["Phone device_tracker"] -- "POST /v1/location" --> backend["Tempo backend<br/>(internal network)"]
+    lia["Lia (event lia_reply)"] -- "refresh" --> coordinator
 ```
 
-- **Conversation.** The Tempo agent sends the user's text to `POST /v1/conversation` with the
-  Assist conversation ID, so follow-up requests such as "move it" keep their context. The answer
-  spoken or displayed is the backend's answer; the integration never makes one up.
+- **Conversation.** Since 0.22.0 the integration has no conversation agent of its own: the
+  conversation goes through Lia (repository maison), which drives Tempo through its `/mcp`
+  server, or through Claude. The integration refreshes its entities after a change or a preview
+  made through Lia (event `lia_reply`, see [Using the assistant](#using-the-assistant)).
 - **Polling.** A coordinator polls the backend at the configured interval (60 s by default) and
   reads the plan, the remaining work, the proposals and the notifications through the backend's
   read operations (`/v1/operations/<name>`, `/v1/status`).
@@ -71,7 +71,6 @@ flowchart LR
 
 | Element | Role |
 |---|---|
-| **Tempo** conversation agent (entity "Assistant") | The **only management interface**: create, move, cancel or lock items, report work as done, accept or refuse a proposal, set places, availability and reminders, ask what changed. Declared for French and English in Assist. |
 | Calendar `calendar.tempo` | Read-only: classes, events, training sessions, competitions, study sessions and journeys. |
 | To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (open study and task activities, read through `list_activities`). |
 | Sensors | Next event, Next departure, Departure status, Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and diagnostic Service problems (`/v1/diagnostics`: what is configured and failing, listed in the `problems` attribute) and Settings sensors. |
@@ -87,9 +86,10 @@ The **Departure status** sensor takes one of these states: `on_time`, `leave_now
 
 The integration provides **no business service, button, form or dashboard** that changes the
 plan: every change goes through the conversation. A notification's buttons only answer Lia, the
-home's assistant, as a message of the user would (see *Answers on the phone*). The integration screens only hold technical configuration: URL, token, tracker,
-polling interval, notify service, page opened by a notification to confirm, AI model, public
-calendar address and university timetable iCal URL.
+home's assistant, as a message of the user would (see *Answers on the phone*). The integration
+screens only hold technical configuration: URL, token, tracker, polling interval, notify
+service, page opened by a notification to confirm, public calendar address and university
+timetable iCal URL.
 
 Some displayed texts come from the backend or are in French: calendar labels (for example
 "Cours", "Étude", "Trajet") and the proposal reminder sent to the notify service.
@@ -122,9 +122,6 @@ release. Update the backend first, then the integration right after. From 0.9.x:
 moves from the backend's Docker secret to this integration's options (`/v1/ics`): enter it
 again in the options once both are updated, the field appears only when the backend serves
 `/v1/ics`.
-
-A conversation request waits up to 150 s for the backend's answer: the backend assistant's 60 s
-budget plus one replanning.
 
 ## Installation
 
@@ -163,13 +160,10 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
    trusted network.
 2. **Phone location**: the phone's `device_tracker`, used as your real position.
 3. **Settings**:
-   - **AI model**: the Gemini models available in the backend's Google Cloud project. The
-     backend tests a model before using it. The field is absent when the backend has no AI
-     configured.
-   - **Notify service** (optional): an existing `notify` service or notification script, for departure alerts,
-     notifications and the questions answered on the phone.
+   - **Notify service** (optional): an existing `notify` service or notification script, for
+     departure alerts, notifications and the questions answered on the phone.
 
-**Options**, editable at any time from the integration's **Configure** button: AI model, phone
+**Options**, editable at any time from the integration's **Configure** button: phone
 tracker, polling interval (default 60 s, minimum 30 s), notify service, page opened by a
 notification to confirm, public calendar
 address and university timetable iCal URL. When the public calendar address is set (the `https`
@@ -186,12 +180,13 @@ when the backend serves `/v1/ics` (Tempo backend 0.10.0 or later).
 
 If the backend rejects the token, Home Assistant asks for a new one (reauthentication).
 
-Places, residences, rules, tasks and events are not configured here: tell the assistant.
+Places, residences, rules, tasks and events are not configured here: tell Lia or Claude.
 
 ## Using the assistant
 
-In Assist, select the **Tempo** agent and speak or type normally. The backend assistant is
-currently instructed to answer in French. Examples, with English translations:
+Up to 0.21 the integration provided a **Tempo** agent in Assist. Since 0.22.0, talk to Lia
+(the home's assistant, with its own agent in Assist) or to Claude; Tempo's instructions ask for
+answers in French. Examples, with English translations:
 
 - « Prévois 15 heures de physique avant vendredi » (*Plan 15 hours of physics before Friday*)
 - « Dentiste jeudi à 14 h au centre-ville » (*Dentist on Thursday at 2 pm downtown*)
@@ -204,7 +199,7 @@ currently instructed to answer in French. Examples, with English translations:
 The full list of what the assistant can do is in the
 [backend README](https://github.com/mtx26/Tempo#using-tempo).
 
-With Lia (the home's assistant, [maison](https://github.com/mtx26/maison)), Tempo is one of
+With Lia ([maison](https://github.com/mtx26/maison)), Tempo is one of
 Lia's servers. The integration listens to Lia's event `lia_reply` and refreshes its entities
 after a change or a preview by Tempo. It also serves the element `tempo-plan-preview`
 (`/tempo_static/tempo-plan-preview.js`, loaded on every dashboard), which Lia's card uses to draw

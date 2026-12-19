@@ -226,14 +226,6 @@ def mock_result(aioclient_mock: AiohttpClientMocker, name: str, result: Any) -> 
     aioclient_mock.post(op(name), json={"ok": True, "result": deepcopy(result)})
 
 
-LLM_STATE: dict[str, Any] = {
-    "enabled": True,
-    "model": "gemini-3.5-flash-lite",
-    "default": "gemini-3.5-flash-lite",
-    "models": ["gemini-3.5-flash", "gemini-3.5-flash-lite"],
-}
-
-
 def mock_backend(
     aioclient_mock: AiohttpClientMocker,
     *,
@@ -280,8 +272,6 @@ def mock_backend(
     mock_result(aioclient_mock, "acknowledge_notification", {"acknowledged": "x"})
     mock_result(aioclient_mock, "update_settings", {"updated": []})
     aioclient_mock.post(f"{BASE}/v1/location", status=204)
-    aioclient_mock.get(f"{BASE}/v1/llm", json=LLM_STATE)
-    aioclient_mock.put(f"{BASE}/v1/llm", json={**LLM_STATE, "model": "gemini-3.5-flash"})
     aioclient_mock.get(f"{BASE}/v1/ics", json={"configured": False, "url": None, "sync": None})
     aioclient_mock.put(f"{BASE}/v1/ics", json={"configured": True, "url": "x", "sync": None})
 
@@ -302,7 +292,7 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 
 @pytest.fixture(autouse=True)
 async def core_components(hass: HomeAssistant) -> None:
-    """Set up the core component (always loaded in a real instance; conversation needs it).
+    """Set up the core component (always loaded in a real instance).
 
     The frontend and its HTTP server are taken as loaded (the test environment has no frontend
     build): the preview's registration is recorded on ``hass.http`` and the frontend's module list.

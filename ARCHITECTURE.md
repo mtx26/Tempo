@@ -104,7 +104,7 @@ M -- T
   la nuit.
 - **Clarification** : une information manquante, ambiguë ou contradictoire fait l'objet d'une
   question ; seuls l'élément et la période concernés attendent, le reste est planifié. Rien
-  n'est supposé. Les questions du planificateur restent disponibles dans Assist par ordre
+  n'est supposé. Les questions du planificateur restent disponibles dans la conversation (Lia) par ordre
   d'urgence. Une demande en cours de clarification garde ses opérations dans le même fil,
   y compris après un redémarrage.
 - **Accord** : seuls les éléments verrouillés demandent un déverrouillage explicite
@@ -127,9 +127,11 @@ M -- T
   l'utilisateur du 03/12), pour toute catégorie, tâches comprises.
 - Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel ou de résultat
   inventé. Un plan partiel ou en panne est annoncé comme tel.
-- L'IA (Gemini) interprète la conversation ; le code déterministe vérifie, OR-Tools planifie,
-  MOTIS calcule les trajets. La planification et le worker ne dépendent jamais du LLM ; sans
-  Gemini, la conversation annonce la panne et ne modifie rien.
+- L'IA interprète la conversation : Lia, hors de Tempo, unique couche de conversation
+  (issue #32, 19/12/2026), par le serveur MCP de Tempo ; le code déterministe vérifie,
+  OR-Tools planifie, MOTIS calcule les trajets. Tempo n'a ni modèle de langage, ni boucle de
+  conversation, ni réglage de modèle ; l'API, la planification et le worker ne dépendent jamais
+  d'un LLM. Une panne du modèle est annoncée par Lia et le tour interrompu ne modifie rien.
 - Tempo ne lit aucune boîte e-mail : les e-mails du coach sont lus par coachbox, service
   indépendant (seul l'expéditeur autorisé, jamais la boîte entière), qui écrit les séances par
   l'API comme tout service connecté (demande de l'utilisateur du 01/12).
@@ -148,32 +150,32 @@ M -- T
   (`tempo_claude_token`) rien de l'API REST, seulement `/mcp` ; celui de Lia
   (`tempo_lia_token`) non plus.
 - **Serveur MCP de Lia** (`/mcp` avec le jeton de Lia, `api/lia.py`, étape E3 du plan A) :
-  Lia, l'agent de conversation hors de Tempo, reçoit ce que Gemini reçoit aujourd'hui (consigne
-  `SYSTEM`, outils `model_tools` dans le même ordre ; `decide_proposal` marqué `lia/first`) et
+  Lia, l'unique agent de conversation (hors de Tempo), reçoit la consigne du service
+  (`SERVICE`), les outils `model_tools` dans un ordre stable (`decide_proposal` marqué `lia/first`) et
   trois outils du tour marqués `lia/protocol`, jamais donnés au modèle : `start_turn` (message,
   fil, clé d'idempotence de Home Assistant), `end_turn` (réponse du modèle) et
   `interrupt_turn`. Le tour est gardé par Lia dans `_meta` `lia/turn` (état `TurnState`, instant
   du tour, clé) et rendu à chaque appel avec `lia/calls` ; chaque appel passe par `turn_call`
-  (§12, étape E2) dans sa propre transaction, sous le verrou du fil de `/v1/conversation`
-  (`thread_scope`, même clé), acteur `assistant`. L'appel qui termine le tour reçoit `lia/reply`,
-  la réponse de `POST /v1/conversation` (`conversation_response`), gardée avec ses effets pour la
+  (§12, étape E2) dans sa propre transaction, sous le verrou consultatif du fil
+  (`thread_scope`), acteur `assistant`. L'appel qui termine le tour reçoit `lia/reply`,
+  la réponse du tour (`conversation_response`), gardée avec ses effets pour la
   clé d'idempotence (même clé : même réponse, autre message : erreur). Un tour jamais terminé ne
   laisse rien. Contrat de Lia : un seul tour à la fois par fil (le verrou du fil n'est tenu que
   le temps d'un appel ; deux tours entrelacés dans un fil laisseraient deux demandes en
   attente) et la clé de Home Assistant toujours relayée. Lia tient l'historique de la
-  conversation, le budget de temps du tour et ses interruptions, et la réponse « Gemini
-  indisponible » (rien n'est alors gardé par Tempo, ni pour la clé). Mémoire de Lia (choix de
+  conversation, le modèle, le budget de temps du tour et ses interruptions, et la réponse
+  « modèle indisponible » (rien n'est alors gardé par Tempo, ni pour la clé). Mémoire de Lia (choix de
   l'utilisateur du 08/12, option A, « comme un chatbot ») : une mémoire par personne, quelle que
   soit la fenêtre Assist ; ses 40 derniers messages, chacun avec sa réponse, sont rendus au
   modèle ; les messages de plus de 30 jours sont effacés. Lia mène donc les tours d'une
   personne dans un seul fil de Tempo (`lia`) : un aperçu fait dans une fenêtre se décide dans
-  une autre. La règle de 12 messages sur 24 h par fil (ci-dessous, §4) reste celle de l'agent
-  de Tempo jusqu'à son retrait (E7). À la bascule, l'historique de Tempo est recopié une fois
-  dans Lia. Lia est générique (choix du 08/12 : « Lia ne doit rien avoir de Tempo ») : Tempo est un
+  une autre. L'agent Assist « Tempo », `POST /v1/conversation`, la boucle d'appels d'outils,
+  l'adaptateur Gemini, `/v1/llm` et l'historique `conversation_turn` sont retirés (E7,
+  issue #32 ; migration 0039). Lia est générique (choix du 08/12 : « Lia ne doit rien avoir de Tempo ») : Tempo est un
   serveur parmi d'autres (`LIA_SERVERS`, nom `tempo`) ; après chaque réponse, l'intégration de
   Lia émet l'événement Home Assistant `lia_reply` (serveurs du tour, réponse) et l'intégration
   de Tempo se rafraîchit si Tempo en était et qu'il y a un changement ou un aperçu
-  (`changes_planning`, la règle de son propre agent). Un aperçu porte aussi, dans `display` de la réponse,
+  (`changes_planning`). Un aperçu porte aussi, dans `display` de la réponse,
   un bloc pour la carte de Lia (`_plan_preview`) : l'élément `tempo-plan-preview` (défini par
   l'intégration de Tempo, servi par elle et chargé par le frontend avec
   `add_extra_js_url`) dessine les jours qui changent, avant et après (créneau retiré barré,
@@ -221,8 +223,8 @@ M -- T
 ```mermaid
 flowchart TD
  U[Utilisateur] <-->|Langage naturel| H[Conversation Home Assistant / HACS]
- H <-->|POST /v1/conversation| A[Assistant et contexte]
- A <--> L[Gemini - Vertex AI]
+ LIA[Lia - agent de conversation] <-->|/mcp, jeton de Lia| A[Assistant et contexte]
+ H <--> LIA
  A <--> T[Catalogue d'opérations typées]
  T <--> API[FastAPI authentifiée]
  SV[Services autorisés - coachbox, e-mails du coach] -->|/v1/operations, jeton| API
@@ -254,7 +256,7 @@ flowchart TD
  V --> U
 ```
 
-Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules, vérifiées par les contrats d'import de `backend/pyproject.toml` : `const` (constantes et valeurs par défaut, aucune dépendance interne) puis `timeutil` à la base, puis `transport` (qui ne dépend que de `timeutil`, `const` et `logs`) et `domain/models`, indépendants l'un de l'autre, puis `db` (qui utilise leurs types), `domain/ops` (règles, au-dessus de `db`), `ai`, `scheduler`, `sync`, `planning`, `assistant` (catalogue), `application` (conversation), enfin `api` et `worker`, indépendants l'un de l'autre. `planning`, `scheduler`, `sync` et `worker` n'importent jamais `assistant` ni `application` (§2). La conversation et ses demandes (`application/conversation.py`, `application/requests.py`) n'importent, même indirectement, ni `ai`, ni le SDK Google, ni l'adaptateur `application/gemini.py`. PostgreSQL est la source
+Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules, vérifiées par les contrats d'import de `backend/pyproject.toml` : `const` (constantes et valeurs par défaut, aucune dépendance interne) puis `timeutil` à la base, puis `transport` (qui ne dépend que de `timeutil`, `const` et `logs`) et `domain/models`, indépendants l'un de l'autre, puis `db` (qui utilise leurs types), `domain/ops` (règles, au-dessus de `db`), `scheduler`, `sync`, `planning`, `assistant` (catalogue), `application` (conversation), enfin `api` et `worker`, indépendants l'un de l'autre. `planning`, `scheduler`, `sync` et `worker` n'importent jamais `assistant` ni `application` (§2). PostgreSQL est la source
 de vérité ; Home Assistant n'est pas une seconde base de planning. MOTIS calcule les
 itinéraires, OR-Tools résout les contraintes, Tempo orchestre. Aucune passerelle IA
 supplémentaire.
@@ -262,9 +264,8 @@ supplémentaire.
 | Module | Responsabilité |
 |---|---|
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
-| `application/` | Conversation indépendante du fournisseur de modèle. `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : boucle d'appels d'outils (`ToolLoopAssistant`), consignes, protocole `ChatModel` ; bornée par un budget de 60 s (aucun nouvel appel au-delà, réponse avec ce qui a réellement été fait), sans plafond d'étapes ni de changements. `gemini.py` : seul adaptateur du fournisseur, Gemini via Google Cloud Vertex AI (`GeminiChat`, SDK `google-genai`, compte de service, modèle `TEMPO_LLM_MODEL`, `gemini-3.5-flash-lite` par défaut, appel automatique de fonctions désactivé), client Vertex AI de `ai/llm.py` ; une panne ou un blocage de Gemini est annoncé tel quel (rien n'est modifié). |
-| `ai/` | Accès Vertex AI (`llm.py`) partagé par l'adaptateur de la conversation et l'API : client (`build_gemini_client`), modèles du projet, modèle choisi dans Home Assistant, ligne d'usage de chaque appel. Tempo n'interprète plus aucun e-mail (coachbox, §6). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/conversation`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/llm` (`api/llm.py`, réglage technique : modèles Gemini du projet listés au plus une fois par heure, modèle choisi testé par une mini-requête avant d'être enregistré en base, lu à chaque conversation, `TEMPO_LLM_MODEL` restant la valeur par défaut ; jamais exposé au LLM), `/v1/ics` (`api/ics.py`, réglage technique : URL iCal de l'université saisie dans les options de HA et affichée en clair (08/12) ; `GET` rend l'URL enregistrée et la dernière synchronisation (`job_statuses`) ; `PUT` l'enregistre (https seulement) ou l'efface (`null`), un refus 422 ne cite pas la valeur ; stockée en clair dans `app_setting`, donc dans les sauvegardes ; jamais journalisée, auditée sans sa valeur, jamais lue par le catalogue ni exposée au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et pour description le texte de `transport.itinerary.describe_travel`, le même que dans Home Assistant (`travel_details` de `get_schedule`, 08/12) : « Départ 12:18, arrivée 14:09 à Chez maman, 6 min avant « Séance de cotes ». », une ligne par étape en heure locale (« 12:38 → 13:15  Train IC direction Herstal » puis « de Mons (quai 5) à Charleroi-Central (quai 7) » ; les trajets à pied et l'accès déclaré regroupés : « Rejoindre … , 20 min », « Changer à pied vers … , 3 min »), puis « À savoir : » (correspondance non garantie, autre possibilité, alertes)) pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `application/` | Ce que Tempo donne à la conversation de Lia ; Tempo n'appelle aucun modèle (issue #32). `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants ; brouillons, reprise, `decide_proposal`. `conversation.py` : consigne du service (`SERVICE`, règles `RULES`) servie à Lia ; la boucle d'appels d'outils, son budget de temps et le modèle sont ceux de Lia (`lia.loop`). |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/ics` (`api/ics.py`, réglage technique : URL iCal de l'université saisie dans les options de HA et affichée en clair (08/12) ; `GET` rend l'URL enregistrée et la dernière synchronisation (`job_statuses`) ; `PUT` l'enregistre (https seulement) ou l'efface (`null`), un refus 422 ne cite pas la valeur ; stockée en clair dans `app_setting`, donc dans les sauvegardes ; jamais journalisée, auditée sans sa valeur, jamais lue par le catalogue ni exposée au LLM), et `/calendar/<jeton>.ics` (`api/calendar_feed.py`) : flux iCalendar **en lecture seule** du plan publié (éléments du calendrier HA sauf les cours, déjà présents via l'agenda de l'université ; de J−14 à J+60 ; un trajet a pour titre ses seules lignes, p. ex. « E110 → 18 », et pour description le texte de `transport.itinerary.describe_travel`, le même que dans Home Assistant (`travel_details` de `get_schedule`, 08/12) : « Départ 12:18, arrivée 14:09 à Chez maman, 6 min avant « Séance de cotes ». », une ligne par étape en heure locale (« 12:38 → 13:15  Train IC direction Herstal » puis « de Mons (quai 5) à Charleroi-Central (quai 7) » ; les trajets à pied et l'accès déclaré regroupés : « Rejoindre … , 20 min », « Changer à pied vers … , 3 min »), puis « À savoir : » (correspondance non garantie, autre possibilité, alertes)) pour l'abonnement d'un agenda de téléphone ; `/v1/status` donne `calendar_path` à Home Assistant, qui affiche l'URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -285,7 +286,7 @@ sequenceDiagram
  actor U as Utilisateur
  participant H as HA / HACS
  participant A as Assistant
- participant L as LLM
+ participant L as Lia et son modèle
  participant DB as PostgreSQL
  participant P as Planificateur
  U->>H: Ajouter le travail à Solre-sur-Sambre sans trajet
@@ -346,8 +347,8 @@ Contrat (implémenté) :
   le planning, demande une replanification (nouvelle révision dans `replan_state`). Tempo
   recalcule lui-même, pour un aperçu et à la confirmation ; l'assistant n'appelle `plan_now` que sur demande de l'utilisateur
   (recalcul, simulation, réorganisation).
-- `POST /v1/conversation` et `POST /v1/operations/{name}` (mutations) acceptent
-  `Idempotency-Key`. La requête et sa réponse sont enregistrées dans la même transaction.
+- `POST /v1/operations/{name}` (mutations) et `start_turn` de Lia (clé de Home Assistant)
+  acceptent `Idempotency-Key`. La requête et sa réponse sont enregistrées dans la même transaction.
   Les retries simultanés avec la même clé sont sérialisés, la réponse est rejouée pendant
   2 jours et une nouvelle charge utile avec cette clé reçoit `409`. Le journal de travail a
   aussi sa propre clé de déduplication.
@@ -448,9 +449,9 @@ Contrat (implémenté) :
   Ne s'y ajoute pas une demande décidée dans le même message (« oui, et ajoute… »), expirée
   ou d'un autre fil. Une question ouverte du planning n'est posée qu'une fois par
   conversation.
-- Chaque fil est sérialisé et son historique est limité aux 12 derniers messages sur 24 h
-  (agent de Tempo ; Lia : 40 messages par personne sur 30 jours, §2).
-  L'historique et les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
+- Chaque fil est sérialisé ; l'historique est tenu par Lia (40 messages par personne sur
+  30 jours, §2), Tempo n'en garde plus (issue #32).
+  Les brouillons sont rattachés au couple utilisateur et fil. Home Assistant
   transmet son identifiant utilisateur quand il est disponible. Les clients sans identifiant
   utilisent le profil Tempo. Le jeton d'API identifie un client de confiance. Les historiques
   antérieurs dépourvus d'identité sont écartés. Les propositions antérieures gardent leur
@@ -476,31 +477,29 @@ Contrat (implémenté) :
   accord au message suivant). La décision s'applique aussitôt, au
   niveau du tour, avant les changements qu'il prépare : rien de ce qui est annulé ensuite
   (aperçu requis, interruption) ne la défait ; demandée après un changement déjà préparé, elle
-  est refusée (« Décide la proposition avant de préparer d'autres changements. ») ; une panne de
-  Gemini annule tout le tour, décision comprise. Le backend relit la proposition sous le verrou du planificateur, vérifie fil, échéance (15 min
+  est refusée (« Décide la proposition avant de préparer d'autres changements. ») ; une panne du
+  modèle (tour interrompu par Lia) annule tout le tour, décision comprise. Le backend relit la proposition sous le verrou du planificateur, vérifie fil, échéance (15 min
   pour un aperçu, 24 h pour un brouillon, aucune pour le planificateur et le coach) et
   révision, puis rejoue les étapes approuvées ensemble ; en cas d'échec, la décision et le lot
   sont annulés ensemble. La réponse est le fait réel (confirmé, refusé, plus valable). Un
   brouillon ne se confirme pas (il attend sa précision) mais peut être abandonné. Une décision
-  passe par Gemini : pendant une panne, rien n'est décidé (`llm_unavailable`). Consignes du
+  passe par le modèle de Lia : pendant une panne, rien n'est décidé (tour interrompu). Consignes du
   08/12 : un accord sur un aperçu ou un refus passe par `decide_proposal`, jamais par un
   recalcul, et rien n'est annoncé qu'aucun outil n'a fait ; `delete_place` vient après les
   étapes du même lot qui retirent ses usages.
-- Une panne ou un refus Gemini annule le tour et retourne `llm_unavailable`. Une sortie
+- Une panne ou un refus du modèle annule le tour (Lia appelle `interrupt_turn`). Une sortie
   tronquée, le budget de temps épuisé, une opération répétée ou un changement en échec non
   corrigé annule aussi toutes les écritures métier du tour. Rien du tour n'est gardé (décision de l'utilisateur du 08/12 : un lot en échec
   ne laisse aucun brouillon en attente, qui retiendrait les demandes suivantes du fil) ; une
   demande en attente du fil (aperçu ou brouillon) reste telle quelle et, si le tour avait
-  préparé un changement, la réponse dit que la nouvelle demande n'y a pas été ajoutée. La planification et le worker fonctionnent indépendamment
-  de Gemini.
-- Durée : l'assistant ne lance plus d'appel au modèle après 60 s (chaque appel borné par le
-  temps restant) ; Home Assistant attend jusqu'à 150 s, de sorte que l'utilisateur entend le
-  résultat réel plutôt qu'une expiration côté client pendant qu'un changement s'applique. Ce
+  préparé un changement, la réponse dit que la nouvelle demande n'y a pas été ajoutée. La planification et le worker fonctionnent sans
+  aucun modèle.
+- Durée : le budget de temps du tour est celui de Lia (aucun nouvel appel au modèle au-delà,
+  `lia.loop`) ; Tempo ne borne pas un tour. Ce
   budget est la seule borne d'un tour : ni nombre d'étapes, ni nombre de changements, ni
   nombre d'activités à conserver n'est plafonné.
-- Limites de la conversation : seules restent celles du modèle, le budget de 60 s, la coupe
-  d'un résultat d'outil à 30 000 caractères (`MAX_TOOL_RESULT_CHARS`), l'historique de
-  12 messages sur 24 h et les longueurs dérivées des colonnes. Ni le message de
+- Limites de la conversation : seules restent celles du modèle et de Lia (budget du tour,
+  historique, taille d'un résultat d'outil) et les longueurs dérivées des colonnes. Ni le message de
   l'utilisateur, ni un message de l'historique, ni la question d'un brouillon, ni un texte
   de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, rappels de
   départ, plages d'une condition), ni la période de `get_schedule`, ni le
@@ -1241,7 +1240,7 @@ Résidences multiples (générique, rien de personnel dans le code) :
   l'ordre de la semaine du coach sont ses conditions (source `coach`) ; la semaine reste la
   fenêtre de la séance.
 - **Heures transmises au modèle** : les horodatages des résultats d'outils sont convertis
-  dans le fuseau configuré avant d'être donnés à Gemini (constaté en production : le modèle
+  dans le fuseau configuré avant d'être donnés au modèle (constaté en production : le modèle
   lisait des heures UTC comme locales, cours de l'après-midi et bus annoncés une heure trop
   tôt).
 - **Clarification** (dans la conversation, sans couche supplémentaire) : une seule règle de
@@ -1250,8 +1249,8 @@ Résidences multiples (générique, rien de personnel dans le code) :
   si une valeur manque ou si plusieurs lectures changent ce qui serait modifié (ponctuel ou
   permanent, période, lieu, élément), aucune modification, même réversible : une question, puis
   exécution avec la réponse combinée à la demande en attente. Les champs obligatoires des
-  opérations (ex. durée d'accès) restent refusés s'ils manquent. Gemini est appelé avec un
-  raisonnement « medium » : vérifié avec le vrai Gemini (`gemini-3.5-flash-lite` et
+  opérations (ex. durée d'accès) restent refusés s'ils manquent. Le modèle (réglé par Lia) est
+  appelé avec un raisonnement « medium » : vérifié avec le vrai Gemini (`gemini-3.5-flash-lite` et
   `gemini-3.5-flash`), il ne pose plus 18:00 pour « vendredi soir » et demande « Je vais chez
   papa » (loger ou trajet ? dès maintenant ?) au lieu de créer une exception. Limite connue :
   le modèle léger interprète parfois une réponse groupée (« juste ce week-end ») pour deux
@@ -1946,7 +1945,7 @@ stateDiagram-v2
 - **Un seul mécanisme d'accord** : la proposition (`coach_plan_change`, `plan_changes`)
   enregistre l'empreinte de son entrée (`input_revision`). À l'accord,
   une empreinte différente rend la proposition obsolète. Le prochain aperçu d'un lot
-  conversationnel doit être demandé dans Assist.
+  conversationnel doit être demandé à Lia.
 - Conflits entre engagements de toutes catégories (cours, compétitions, rendez-vous fixes,
   activités verrouillées ou commencées, séances d'étude verrouillées), détectés en un seul
   endroit (`planning/engine.find_conflicts`) et repris dans le résumé de chaque version, même
@@ -1960,16 +1959,15 @@ stateDiagram-v2
 - Accord et refus se font en conversation, en langage naturel (§4). Objectif : éviter les
   modifications involontaires, sans sécurité excessive pour un usage personnel. Garanties :
   aucune opération du catalogue ne décide une proposition ; `decide_proposal` n'existe que dans
-  un tour ouvert par un message de l'utilisateur (`POST /v1/conversation`) et seulement sur une
+  un tour ouvert par un message de l'utilisateur (`start_turn` de Lia) et seulement sur une
   demande en attente avant ce message (une proposition d'une source créée entre deux tours
   est décidable), jamais sur une demande préparée ou révisée pendant le tour, ni après un
-  changement préparé dans le tour ; une panne de Gemini annule tout le tour ;
+  changement préparé dans le tour ; une panne du modèle annule tout le tour ;
   révision, échéance et rejeu sont vérifiés par `proposals.decide` sous le verrou du
   planificateur ; la réponse affiche le fait réel. Limites : la décision repose sur
-  l'interprétation de Gemini (erreur possible) ; un contenu importé lu pendant le tour pourrait
-  l'influencer ; un « oui » est attribué à l'utilisateur parce qu'il arrive dans le texte de
-  `/v1/conversation` (pour un futur client MCP, un LLM tiers pourrait relayer « oui » : point à
-  traiter à l'étape 8).
+  l'interprétation du modèle (erreur possible) ; un contenu importé lu pendant le tour pourrait
+  l'influencer ; un « oui » est attribué à l'utilisateur parce qu'il arrive comme message de
+  `start_turn`, que seul le jeton de Lia ouvre (Claude décide par `confirm_changes`, §2).
 - Les questions du planificateur et des sources passent par
   `db.store.notify` (dédupliquées par clé). Les notifications
   `question` persistantes (redémarrages compris) avec leur échéance (`due_at`) et leur
@@ -1979,7 +1977,7 @@ stateDiagram-v2
     cours, examen incertain : une seule question par série, texte stable) : affichées une fois
     dans Home Assistant (notification persistante), closes quand le dernier plan ne les soulève
     plus, rouvertes si elles reviennent (sans nouvelle notification).
-  - À chaque message, Tempo transmet à Gemini la question du planificateur la plus urgente.
+  - À chaque message, Tempo transmet au modèle la question du planificateur la plus urgente.
     Tempo peut l'ajouter à sa réponse informative ou à une confirmation, dont le recalcul
     clôt une question résolue. Une clarification
     active est présentée dans la réponse de son fil et conservée dans sa proposition (§4).
@@ -2192,7 +2190,7 @@ flowchart TD
   (`RoutingUnavailableError`, sans nom de lieu) et le tour suivant attend
   `REPLAN_RETRY_AFTER`, compté depuis l'heure du tour, comme une replanification automatique.
   Une panne ne supprime rien.
-- Aucun job ne dépend du LLM : le worker n'a ni client Gemini ni réglage Vertex AI.
+- Aucun job ne dépend d'un LLM : Tempo n'a aucun client de modèle (issue #32).
 - Le worker et les écrivains des entrées du planning prennent le verrou consultatif avant
   les verrous de lignes. Le worker enregistre la tentative et la révision dans une courte
   transaction (`replan_state`). La publication du plan, l'acquittement et l'historique de succès partagent
@@ -2229,7 +2227,8 @@ flowchart TD
  end
  HA <-->|Port publié sur le nœud, jeton| API
  C[Agenda du téléphone] -->|Tunnel Cloudflare facultatif : /calendar/ seul| API
- API <--> L[Gemini facultatif : Google Cloud Vertex AI]
+ LIA[Lia, hors de la pile de Tempo] <-->|/mcp, jeton de Lia| API
+ LIA <--> L[Gemini : Google Cloud Vertex AI]
  I[iCal université] --> W
  MB[Boîte e-mail du coach, IMAP] --> CB
  CB <--> L
@@ -2238,7 +2237,7 @@ flowchart TD
 ```
 
 - Réseaux : `backend` et `routing` internes ; `egress` pour le worker (iCal), le relais, la
-  mise à jour des données, l'API (LLM) et coachbox (IMAP, LLM ; il y joint l'API,
+  mise à jour des données et coachbox (IMAP, LLM ; il y joint l'API,
   `http://api:8000`). `api` publie un seul port sur le
   nœud (`TEMPO_API_PORT`, défaut 18000, mode `host`) : Home Assistant, en réseau `host`,
   l'appelle à `http://<IP du serveur>:18000` ; ce port n'est pas ouvert sur Internet. Un tunnel
@@ -2283,8 +2282,7 @@ flowchart TD
   seulement en cas de problème ou de capteur indisponible (backend en panne), sans
   notification (choix de l'utilisateur, issue #20).
   La projection autorise des champs et types précis, avec un code d'erreur public. Les journaux donnent les durées et les statuts de
-  l'API et de MOTIS sans les paramètres des requêtes. Gemini journalise la durée de ses appels
-  réussis et l'API signale ses pannes. Docker et Glances restent les sources pour les ressources
+  l'API et de MOTIS sans les paramètres des requêtes. Docker et Glances restent les sources pour les ressources
   de l'hôte. Une collecte OpenTelemetry exigerait une destination de télémétrie adaptée.
 - coachbox (dépôt séparé, image `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`) tourne dans la
   pile de production (dépôt maison), une réplique, durci comme les autres services (racine en lecture seule, /tmp
@@ -7259,16 +7257,9 @@ Revue de `eaef313`.
   sous licence MIT, `mtx26/coachbox`. Les fichiers du skill Graphify restent sous leur licence d'origine
   (Apache-2.0, voir `.claude/skills/graphify/NOTICE`).
 - Python 3.13 + `uv` (verrou `backend/uv.lock`), Ruff, mypy `--strict`, pytest ; `tzdata`
-  explicite ; client HTTP `httpx2` ; LLM : uniquement Gemini sur Google Cloud Vertex AI (SDK
-  `google-genai`, facturé au projet Google Cloud, éligible à ses crédits). Modèle par défaut
-  `gemini-3.5-flash-lite`, réglable (`TEMPO_LLM_MODEL`), choisi sur mesure réelle (2026-11) :
-  le plus rapide des modèles accessibles (2 à 5 s par demande), sans jetons de réflexion
-  facturés, appels d'outils corrects ; `gemini-3.8-flash` dépassait le délai (504).
-  Cache : le cache implicite de Gemini suffit (57 % des jetons d'entrée servis depuis le cache
-  sur une conversation réelle) grâce à un préfixe stable (consignes puis outils, ordre fixe,
-  vérifié par test) ; un cache explicite ajouterait un stockage facturé à l'heure et un cycle
-  de vie à gérer pour un usage intermittent : non retenu. Mesure : une ligne `llm usage` par
-  appel (jetons, cache, latence), sans contenu.
+  explicite ; client HTTP `httpx2` ; aucun LLM dans Tempo : le modèle (Gemini sur Google Cloud
+  Vertex AI), son choix, son cache et sa mesure sont ceux de Lia (issue #32). Tempo garde un
+  préfixe stable pour son cache implicite : consigne puis outils, ordre fixe, vérifié par test.
 - iCal : `icalendar` + `recurring-ical-events`, avec pré-analyse de la source car la
   bibliothèque ajoute un RECURRENCE-ID aux événements non récurrents et inverse silencieusement
   DTSTART/DTEND incohérents.
@@ -7280,13 +7271,12 @@ Revue de `eaef313`.
   comme tout service connecté ; un élément protégé par l'utilisateur donne une proposition
   (demande de l'utilisateur du 01/12 ; elle remplace la règle « un e-mail libre interprété par
   LLM n'est jamais appliqué sans approbation »).
-- Une seule surface métier : le catalogue d'opérations (`/v1/conversation`, `/v1/operations`),
+- Une seule surface métier : le catalogue d'opérations (`/v1/operations`, et `/mcp` pour Lia et Claude),
   celle des services connectés aussi (éléments de leur source).
   L'intégration HA lit elle aussi par opérations (`get_summary`, `get_schedule`, `list_activities`,
   `list_proposals`, `list_notifications`, `get_context`, `list_places`), plus `/v1/diagnostics`
   pour l'état des services, et règle ses paramètres
-  techniques par `update_settings`. `ai/llm.py` ne porte que l'accès Vertex AI de la
-  conversation et de l'API.
+  techniques par `update_settings`.
 
 ### Refonte vers l'architecture E (décision du 30/11/2026)
 
@@ -7359,8 +7349,8 @@ mesures et prototypes de conception sont conservés hors dépôt.
   - Expiration : PLAN_PROPOSAL_VALIDITY pour une demande de conversation, 24 h pour un
     brouillon. Les propositions du planificateur et du coach n'expirent pas.
 - **IA.**
-  - La logique métier de la conversation est indépendante de Gemini, derrière des contrats
-    communs prêts pour un client MCP. Gemini n'est qu'un adaptateur.
+  - La logique métier de la conversation est indépendante du modèle, servie à Lia par MCP ;
+    Tempo n'a plus d'adaptateur de modèle (issue #32).
   - L'adaptateur MCP, OAuth et le fournisseur d'identité sont différés.
 - **Données datées typées.**
   - Lieux prévus, accès temporaires et présences aux cours sont stockés dans des tables

@@ -6,7 +6,6 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "conversation",
     "frontend",
     "http"
   ],

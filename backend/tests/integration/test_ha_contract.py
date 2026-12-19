@@ -15,7 +15,6 @@ import types
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -29,7 +28,6 @@ from tempo.config import Settings
 from tempo.db.store import notify
 from tempo.planning.service import replan
 from tests.integration.conftest import reset
-from tests.integration.test_llm_settings import FakeModels
 from tests.test_engine import Timetable
 
 COMPONENT = Path(__file__).resolve().parents[3] / "custom_components" / "tempo"
@@ -84,7 +82,6 @@ CONTEXT_KEYS = {  # get_context: sensor.py _residences_value, _settings_attrs
 }  # fmt: skip
 STAY_KEYS = {"place_id"}  # context.planned_locations: sensor.py _settings_attrs
 PLACE_KEYS = {"id", "name"}  # list_places: sensor.py _place_name, _settings_attrs
-LLM_KEYS = {"enabled", "model", "default", "models"}  # GET/PUT /v1/llm: config_flow.py
 
 
 def has_keys(found: dict[str, Any], keys: set[str]) -> None:
@@ -288,10 +285,6 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             departure = (next_departure["start"], next_departure["departure"])
             assert {datetime.fromisoformat(t) for t in departure} == {outbound_at}
 
-            # Conversation without Gemini: the error is reported, nothing changes.
-            question = await client.conversation("combien d'heures d'étude il me reste ?", "c1")
-            assert question["used_llm"] is False and question["changed"] is False
-            assert question["error"] == "llm_unavailable"
             with pytest.raises(api_module.TempoNotFoundError):
                 await op("no_such_operation", {})
             with pytest.raises(api_module.TempoApiError):
@@ -335,29 +328,5 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                 has_keys(stay, STAY_KEYS)
             for place in await client.places():
                 has_keys(place, PLACE_KEYS)
-
-            # LLM model of the options: without Gemini the state says so and a choice is a
-            # conflict (409); with it the model is probed, saved, and the default comes back
-            # with None.
-            assert await client.llm() == {
-                "enabled": False,
-                "model": None,
-                "default": "gemini-3.5-flash-lite",
-                "models": [],
-            }
-            with pytest.raises(api_module.TempoConflictError):
-                await client.set_llm_model("gemini-3.5-flash")
-            APP[0].state.gemini = SimpleNamespace(models=FakeModels())
-            state = await client.llm()
-            has_keys(state, LLM_KEYS)
-            assert state["enabled"] and state["model"] == "gemini-3.5-flash-lite"
-            assert "gemini-3.5-flash" in state["models"]
-            chosen = await client.set_llm_model("gemini-3.5-flash")
-            assert chosen["model"] == "gemini-3.5-flash" and chosen["default"] == state["default"]
-            assert (await client.llm())["model"] == "gemini-3.5-flash"
-            with pytest.raises(api_module.TempoApiError, match="inaccessible") as probe:
-                await client.set_llm_model("gemini-2.5-flash")
-            assert probe.value.status == 422
-            assert (await client.set_llm_model(None))["model"] == "gemini-3.5-flash-lite"
 
     asyncio.run(scenario())

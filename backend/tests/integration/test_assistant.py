@@ -1,14 +1,14 @@
-"""Conversational assistant on a REAL PostgreSQL with a scripted Gemini client.
+"""The conversation corpus on a REAL PostgreSQL with a scripted Gemini client, through Lia's own
+loop (``lia_pilot``: Lia holds the conversation, issue #32).
 
 The scripted client stands in for Gemini on Vertex AI (no network, no cost): it proves the
-harness runs the operations the model asks for, returns their real results, keeps going until
-the model answers, and falls back to the deterministic parser when the LLM is unavailable."""
+turn runs the operations the model asks for, returns their real results and keeps going until
+the model answers; a model that cannot answer leaves nothing of the turn."""
 
 import itertools
 import logging
 import uuid
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -17,34 +17,31 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from google.auth import exceptions as auth_exceptions
+from google.auth import exceptions
 from google.genai import types
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from tempo.api import assistant as conversation_routes
 from tempo.api.app import create_app
-from tempo.application.conversation import SYSTEM, LLMUnavailableError, ToolLoopAssistant
-from tempo.application.gemini import GeminiChat
+from tempo.application.conversation import SERVICE
 from tempo.assistant.catalog import CATALOG, OpContext, OpError, run_operation
 from tempo.config import Settings
 from tempo.db.models import (
     ActivityRow,
-    ConversationTurnRow,
     NotificationRow,
     ProposalRow,
     ReminderRow,
     ScheduleVersion,
-    SettingRow,
 )
 from tempo.db.store import active_version, replan_request
-from tests.integration.conftest import LIA, PILOT, reset
+from tests.integration.conftest import reset
+from tests.integration.lia_pilot import LiaAssistant, LLMUnavailableError, converse
 from tests.integration.test_planning_service import NOW, TZ, published_trips, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("pilot")]
-"""Every conversation test runs with both ways of driving a turn (``conftest.pilot``)."""
+pytestmark = pytest.mark.integration
+auth_exceptions: Any = exceptions  # typed or not, depending on how Lia was installed
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -86,14 +83,9 @@ class ScriptedModels:
         return step
 
 
-def assistant(models: ScriptedModels, **options: Any) -> ToolLoopAssistant:
-    client = SimpleNamespace(models=models)
-    if PILOT[0] == LIA and "turns" not in options:
-        from tests.integration.lia_pilot import LiaAssistant
-
-        return LiaAssistant(client, "gemini-model-under-test", **options)  # type: ignore[return-value]
-    options.setdefault("turns", PILOT[0])
-    return ToolLoopAssistant(GeminiChat(client, "gemini-model-under-test"), **options)
+def assistant(models: ScriptedModels, **options: Any) -> LiaAssistant:
+    """Lia's loop over Tempo's turn, with the scripted Gemini client."""
+    return LiaAssistant(SimpleNamespace(models=models), **options)
 
 
 def tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
@@ -183,17 +175,16 @@ def test_solre_workday_survives_clarification(
     app.state.routing = FakeRouting()
     app.state.clock = lambda: now
     with TestClient(app) as api:
-        initial = api.post(
-            "/v1/conversation",
-            headers=AUTH,
-            json={
+        initial = converse(
+            api,
+            {
                 "text": (
                     "Demain, je travaille toute la journée avec mon père dans la maison de "
                     "Florne à Solre-sur-Sambre. Je viens en voiture, donc pas besoin de noter "
                     "le transport."
                 )
             },
-        ).json()
+        )
         assert initial["status"] == "clarification" and not initial["changed"]
         assert "J'ai ajouté" not in initial["reply"]
         draft_id = initial["draft_id"]
@@ -221,11 +212,9 @@ def test_solre_workday_survives_clarification(
             )
         )
         app.state.assistant = assistant(llm)
-        preview = api.post(
-            "/v1/conversation",
-            headers=AUTH,
-            json={"text": "L'entraînement annule-le et oui je vais toujours chez ma copine."},
-        ).json()
+        preview = converse(
+            api, {"text": "L'entraînement annule-le et oui je vais toujours chez ma copine."}
+        )
         assert preview["proposal_id"] == draft_id and not preview["changed"], preview
         for label in (
             "Solre-sur-Sambre",
@@ -247,10 +236,10 @@ def test_solre_workday_survives_clarification(
             assert work_step["arguments"] == work and cancel_step == {**cancellation, "ids": []}
         assert preview["reply"].endswith("Êtes-vous d'accord ?")
         llm.script += decision_turn(draft_id)
-        approval = api.post("/v1/conversation", headers=AUTH, json={"text": "Oui, vas-y."}).json()
+        approval = converse(api, {"text": "Oui, vas-y."})
         assert approval["changed"], approval
         llm.script += [decision(draft_id), response(say("C'est déjà fait."))]
-        duplicate = api.post("/v1/conversation", headers=AUTH, json={"text": "Oui !"}).json()
+        duplicate = converse(api, {"text": "Oui !"})
         assert not duplicate["changed"]
     with sessions() as session:
         added = session.scalars(select(ActivityRow).where(ActivityRow.title == work["title"])).one()
@@ -386,9 +375,7 @@ def test_revise_workday_preview_after_question_about_hours(
     assert (session.get(PlaceRow, "solre_sur_sambre") is not None) == with_saved_place
 
 
-def test_compound_request_previews_real_results_before_applying(
-    session: Session, pilot: str
-) -> None:
+def test_compound_request_previews_real_results_before_applying(session: Session) -> None:
     seed(session)
     llm = ScriptedModels(
         response(say("Je regarde."), tool_use("get_context", {})),
@@ -434,10 +421,8 @@ def test_compound_request_previews_real_results_before_applying(
     results = tool_results(llm.requests[2])
     assert len(results) == 2 and all(r["ok"] for r in results)
     plan = tool_results(llm.requests[3])[0]
-    if pilot != "live":  # computed once, at the end of the turn (user's decision of 08/12)
-        assert plan["result"]["status"] == "deferred"
-    else:
-        assert plan["result"]["published"] is True
+    # computed once, at the end of the turn (user's decision of 08/12)
+    assert plan["result"]["status"] == "deferred"
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Physique")) is None
     assert replan_request(session) is None
     assert reply.proposal_id is not None
@@ -449,7 +434,7 @@ def test_compound_request_previews_real_results_before_applying(
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
     # the request carries the stable cached system prompt, tools and today's date
     first = llm.requests[0]
-    assert first["config"].system_instruction == SYSTEM
+    assert first["config"].system_instruction == SERVICE
     declarations = first["config"].tools[0].function_declarations
     assert any(d.name == "create_event" for d in declarations)
     assert first["config"].automatic_function_calling.disable is True
@@ -480,7 +465,7 @@ def test_failed_operation_is_reported_to_the_model_and_rolled_back(
         response(say("Combien de temps dure la sortie ?")),
     )
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    with caplog.at_level(logging.INFO):  # Tempo's logger, or Lia's (pilot)
+    with caplog.at_level(logging.INFO):  # Lia's logger
         reply = assistant(llm).reply(ctx, "ajoute une sortie vendredi soir", [])
     usage = [r.getMessage() for r in caplog.records if "llm usage" in r.getMessage()]
     assert len(usage) == 2 and all("purpose=conversation" in line for line in usage)
@@ -508,7 +493,8 @@ def test_runaway_loop_is_bounded_by_the_time_budget(session: Session) -> None:
     seed(session)
     llm = ScriptedModels(*[response(tool_use("get_summary", {})) for _ in range(20)])
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    reply = assistant(llm, clock=itertools.count(0, 10).__next__).reply(ctx, "boucle", [])
+    clock = itertools.count(0, 10).__next__
+    reply = assistant(llm, budget_seconds=60, clock=clock).reply(ctx, "boucle", [])
     assert "manque de temps" in reply.text and len(llm.requests) == 5
 
 
@@ -877,7 +863,9 @@ def test_a_refusal_alone_and_a_refusal_cut_short_are_told_as_they_are(session: S
             tool_use("create_event", DENTIST),
         )
     )
-    cut = assistant(llm, clock=lambda: next(ticks)).reply(ctx, "non, et le dentiste", [])
+    cut = assistant(llm, budget_seconds=60, clock=lambda: next(ticks)).reply(
+        ctx, "non, et le dentiste", []
+    )
     assert cut.text == (
         f"Refusé : les changements de l'aperçu.\n{AFTER_REFUSAL}\n"
         "Je manque de temps pour finir. Aucune modification appliquée."
@@ -887,8 +875,8 @@ def test_a_refusal_alone_and_a_refusal_cut_short_are_told_as_they_are(session: S
 def test_the_instructions_leave_the_replan_to_tempo() -> None:
     """The code re-plans after a change, for a preview and at confirmation: the model is not
     told to call plan_now after changes (06/12, A6)."""
-    assert "Après des changements qui touchent le planning, appelle plan_now" not in SYSTEM
-    assert "Un refus clôt la demande" in SYSTEM
+    assert "Après des changements qui touchent le planning, appelle plan_now" not in SERVICE
+    assert "Un refus clôt la demande" in SERVICE
 
 
 def test_a_replan_is_not_a_step_of_a_request(session: Session) -> None:
@@ -992,53 +980,6 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     reset(engine)
 
 
-def test_conversation_route_keeps_context_and_reports_outages(
-    sessions: sessionmaker[Session], database_url: str
-) -> None:
-    with sessions() as s:
-        seed(s)
-        s.commit()
-    llm = ScriptedModels(
-        response(tool_use("list_activities", {})),
-        response(say("Vous avez une tâche : maths.")),
-        response(say("Elle compte 300 minutes.")),
-        outage(),
-    )
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    with TestClient(app) as api:
-        app.state.assistant = assistant(llm)
-        first = api.post(
-            "/v1/conversation",
-            headers=AUTH,
-            json={"text": "quelles tâches ?", "conversation_id": "phone"},
-        )
-        assert first.status_code == 200, first.text
-        assert first.json()["used_llm"] and first.json()["reply"] == "Vous avez une tâche : maths."
-        second = api.post(
-            "/v1/conversation",
-            headers=AUTH,
-            json={"text": "combien de temps pour elle ?", "conversation_id": "phone"},
-        )
-        assert second.json()["reply"] == "Elle compte 300 minutes."
-        # the reference "elle" is resolvable: previous turns were sent back
-        history = llm.requests[2]["contents"]
-        assert history[0].role == "user" and history[0].parts[0].text == "quelles tâches ?"
-        assert history[1].role == "model"
-        # Gemini outage: reported as is, nothing changed, nothing invented
-        third = api.post(
-            "/v1/conversation",
-            headers=AUTH,
-            json={"text": "combien d'heures d'étude il me reste ?"},
-        )
-        assert third.status_code == 200
-        assert third.json()["used_llm"] is False and third.json()["error"] == "llm_unavailable"
-        assert third.json()["changed"] is False
-        assert api.post("/v1/conversation", json={"text": "x"}).status_code == 401
-    with sessions() as s:
-        # 2 LLM exchanges kept as context; the failed one is not a conversation turn
-        assert len(list(s.scalars(select(ConversationTurnRow)))) == 4
-
-
 def test_operations_api_catalogue_and_idempotency(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
@@ -1123,11 +1064,11 @@ def test_llm_outage_after_a_change_rolls_back_the_turn(session: Session) -> None
     ("error", "reason"),
     [
         (
-            auth_exceptions.TransportError("token endpoint unreachable"),  # type: ignore[no-untyped-call]
+            auth_exceptions.TransportError("token endpoint unreachable"),
             "LLM injoignable",
         ),
         (
-            auth_exceptions.RefreshError("invalid_grant"),  # type: ignore[no-untyped-call]
+            auth_exceptions.RefreshError("invalid_grant"),
             "accès Vertex AI refusé (compte de service)",
         ),
     ],
@@ -1150,32 +1091,12 @@ def test_vertex_token_refresh_failure_is_reported_without_writes(
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
     with TestClient(app) as api:
         app.state.assistant = assistant(llm)
-        answer = api.post("/v1/conversation", headers=AUTH, json={"text": "ajoute 1 h d'économie"})
-    assert answer.status_code == 200, answer.text
-    body = answer.json()
+        body = converse(api, {"text": "ajoute 1 h d'économie"})
     assert body["error"] == "llm_unavailable" and body["changed"] is False
     assert reason in body["reply"] and "Rien n'a été modifié" in body["reply"]
     with sessions() as s:
         assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Économie")) is None
-        assert list(s.scalars(select(ConversationTurnRow))) == []
         assert replan_request(s) is None
-
-
-def test_conversation_replays_only_the_same_idempotent_request(
-    sessions: sessionmaker[Session], database_url: str
-) -> None:
-    scripted = ScriptedModels(response(say("Bonjour.")))
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    app.state.assistant = assistant(scripted)
-    headers = {**AUTH, "Idempotency-Key": "same-voice-message"}
-    with TestClient(app) as api:
-        first = api.post("/v1/conversation", headers=headers, json={"text": "Bonjour"})
-        retry = api.post("/v1/conversation", headers=headers, json={"text": "Bonjour"})
-        other = api.post("/v1/conversation", headers=headers, json={"text": "Au revoir"})
-    assert first.status_code == retry.status_code == 200
-    assert first.json() == retry.json()
-    assert other.status_code == 409
-    assert len(scripted.requests) == 1
 
 
 def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
@@ -1263,14 +1184,11 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
     app.state.assistant = assistant(script)
     app.state.routing = FakeRouting()
     app.state.clock = lambda: NOW
-    approval_key = {**AUTH, "Idempotency-Key": "same-approval"}
     with TestClient(app) as api:
-        preview = api.post(
-            "/v1/conversation", headers=AUTH, json={"text": "simule", "user_id": "a"}
-        )
-        assert preview.status_code == 200 and not preview.json()["changed"]
-        proposal_id = preview.json()["proposal_id"]
-        assert preview.json()["reply"].endswith("Êtes-vous d'accord ?")
+        preview = converse(api, {"text": "simule", "user_id": "a"})
+        assert not preview["changed"]
+        proposal_id = preview["proposal_id"]
+        assert preview["reply"].endswith("Êtes-vous d'accord ?")
         with sessions() as session:
             row = session.get(ProposalRow, uuid.UUID(proposal_id))
             assert row is not None
@@ -1287,11 +1205,9 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
             response(tool_use("decide_proposal", answer)),
             response(say("Aucune demande à confirmer.")),
         ]
-        response_other = api.post(
-            "/v1/conversation", headers=AUTH, json={"text": "oui", "user_id": "b"}
-        )
-        assert not response_other.json()["changed"]
-        assert not response_other.json()["operations"][0]["ok"]
+        response_other = converse(api, {"text": "oui", "user_id": "b"})
+        assert not response_other["changed"]
+        assert not response_other["operations"][0]["ok"]
         if decision == "expired":
             app.state.clock = lambda: NOW + timedelta(minutes=16)
         if decision == "stale":
@@ -1313,16 +1229,9 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
             response(say("C'est noté.")),  # the model reads the outcome and answers
         ]
         said = "non merci" if decision == "rejected" else "ouais vas-y"
-        payload = {"text": said, "user_id": "a"}
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            calls = [
-                pool.submit(api.post, "/v1/conversation", headers=approval_key, json=payload)
-                for _ in range(2)
-            ]
-            first, retry = [call.result(timeout=20) for call in calls]
-        assert first.json() == retry.json()  # one decision, replayed by its key
-        assert first.json()["operations"][0]["name"] == "decide_proposal"
-        assert first.json()["changed"] == (decision in {"approved", "rejected"})
+        first = converse(api, {"text": said, "user_id": "a"})
+        assert first["operations"][0]["name"] == "decide_proposal"
+        assert first["changed"] == (decision in {"approved", "rejected"})
     with sessions() as session:
         tasks = list(
             session.scalars(select(ActivityRow).where(ActivityRow.title == "Lot approuvé"))
@@ -1332,7 +1241,7 @@ def test_proposal_api_binds_user_revision_arguments_and_expiry(
         assert row is not None
         expected = {"expired": "pending", "stale": "obsolete"}.get(decision, decision)
         assert row.status == expected
-    assert len(script.requests) == 6  # preview, the other user, the decision (2 each); no replay
+    assert len(script.requests) == 6  # preview, the other user, the decision (2 each)
 
 
 TRANSACTIONAL = {
@@ -1440,83 +1349,6 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
     row = session.get(ProposalRow, uuid.UUID(proposal))
     assert row is not None and row.status == "pending"
     assert ctx.changed == [] and replan_request(session) is None
-
-
-def test_idempotent_retry_after_a_failure_before_commit(
-    sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with sessions.begin() as session:
-        seed(session)
-    payload = {"kind": "study", "title": "Unique", "duration_minutes": 60, "splittable": True}
-    cycle = [response(tool_use("create_event", payload)), response(say("Tâche enregistrée."))]
-    script = ScriptedModels(*cycle, *cycle)
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    app.state.assistant = assistant(script)
-    app.state.routing = FakeRouting()
-    app.state.clock = lambda: NOW
-    save = conversation_routes.remember_response
-    attempts = 0
-
-    def failed_once(*args: Any) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise RuntimeError("interruption avant le commit")
-        save(*args)
-
-    monkeypatch.setattr(conversation_routes, "remember_response", failed_once)
-    headers = {**AUTH, "Idempotency-Key": "once"}
-    body = {"text": "Enregistre une heure pour Unique."}
-    with TestClient(app, raise_server_exceptions=False) as api:
-        assert api.post("/v1/conversation", headers=headers, json=body).status_code == 500
-        with sessions() as session:
-            assert list(session.scalars(select(ProposalRow))) == []
-            assert replan_request(session) is None
-        successful = api.post("/v1/conversation", headers=headers, json=body)
-        replay = api.post("/v1/conversation", headers=headers, json=body)
-        assert successful.status_code == replay.status_code == 200
-        assert successful.json() == replay.json()
-        assert successful.json()["status"] == "pending_confirmation", successful.json()
-    with sessions() as session:  # one preview, nothing applied: no direct creation (07/12)
-        assert len(list(session.scalars(select(ProposalRow)))) == 1
-        assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Unique")) is None
-
-
-def test_expired_idempotency_record_can_be_reused_before_the_worker_purge(
-    sessions: sessionmaker[Session], database_url: str
-) -> None:
-    script = ScriptedModels(response(say("Premier.")), response(say("Second.")))
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    app.state.assistant = assistant(script)
-    headers = {**AUTH, "Idempotency-Key": "expired"}
-    with TestClient(app) as api:
-        assert (
-            api.post("/v1/conversation", headers=headers, json={"text": "Premier"}).status_code
-            == 200
-        )
-        with sessions.begin() as session:
-            row = session.scalar(select(SettingRow).where(SettingRow.key.like("idem:%")))
-            assert row is not None
-            record = {
-                **row.value["value"],
-                "at": (datetime.now(UTC) - timedelta(days=3)).isoformat(),
-            }
-            row.value = {"value": record}
-        second = api.post("/v1/conversation", headers=headers, json={"text": "Second"})
-        assert second.status_code == 200 and second.json()["reply"] == "Second."
-
-
-def test_model_chosen_in_home_assistant_is_used_without_restart(session: Session) -> None:
-    from tempo.const import LLM_MODEL_SETTING
-    from tempo.db.store import set_setting
-
-    llm = ScriptedModels(response(say("Bonjour.")), response(say("Re.")))
-    ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant")
-    agent = assistant(llm)
-    agent.reply(ctx, "salut", [])
-    set_setting(session, LLM_MODEL_SETTING, "gemini-other-model")
-    agent.reply(ctx, "salut", [])
-    assert [r["model"] for r in llm.requests] == ["gemini-model-under-test", "gemini-other-model"]
 
 
 def test_open_questions_are_asked_one_at_a_time_by_urgency(session: Session) -> None:
@@ -1858,9 +1690,7 @@ def test_only_owner_and_thread_can_resume_or_cancel(
     with TestClient(app) as api:
         owner = {"user_id": "a", "conversation_id": "first"}
         other = {"user_id": user, "conversation_id": thread}
-        first = api.post(
-            "/v1/conversation", headers=AUTH, json={**owner, "text": "rapport 3 h"}
-        ).json()
+        first = converse(api, {**owner, "text": "rapport 3 h"})
         assert first["status"] == "missing_information"
         draft_id = first["draft_id"]
         public = api.post("/v1/operations/list_proposals", headers=AUTH, json={}).json()
@@ -1869,7 +1699,7 @@ def test_only_owner_and_thread_can_resume_or_cancel(
             response(tool_use("resume_request", {"draft_id": draft_id})),
             response(say("Je ne trouve pas cette demande.")),
         ]
-        wrong = api.post("/v1/conversation", headers=AUTH, json={**other, "text": "oui"}).json()
+        wrong = converse(api, {**other, "text": "oui"})
         assert not wrong["changed"] and "introuvable" in tool_results(llm.requests[-1])[0]["error"]
         sent = llm.requests[-2]["contents"]
         assert len(sent) == 1 and "rapport 3 h" not in sent[0].parts[0].text
@@ -1881,9 +1711,7 @@ def test_only_owner_and_thread_can_resume_or_cancel(
             ("non, laisse tomber", owner, False, "rejected"),
         ):
             llm.script += decision_turn(draft_id, approve)
-            outcome = api.post(
-                "/v1/conversation", headers=AUTH, json={**scope, "text": said}
-            ).json()
+            outcome = converse(api, {**scope, "text": said})
             assert not outcome["changed"]
             assert outcome["status"] == status, outcome
     with sessions() as session:
@@ -1943,7 +1771,7 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
     ]
 
 
-def test_a_new_request_joins_the_draft_of_its_thread_and_a_clarification_is_idempotent(
+def test_a_new_request_joins_the_draft_of_its_thread(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
     """A clarification retried with the same key is made once. Another request while the draft
@@ -1984,19 +1812,8 @@ def test_a_new_request_joins_the_draft_of_its_thread_and_a_clarification_is_idem
     app.state.routing = FakeRouting()
     app.state.clock = lambda: NOW
     with TestClient(app) as api:
-        key = {**AUTH, "Idempotency-Key": "clarification-retry"}
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            requests = [
-                pool.submit(
-                    api.post, "/v1/conversation", headers=key, json={"text": "Ajoute le projet"}
-                )
-                for _ in range(2)
-            ]
-            first, retry = [request.result(timeout=20).json() for request in requests]
-        assert first == retry
-        second = api.post(
-            "/v1/conversation", headers=AUTH, json={"text": "Prépare un autre projet indépendant"}
-        ).json()
+        first = converse(api, {"text": "Ajoute le projet"})
+        second = converse(api, {"text": "Prépare un autre projet indépendant"})
         assert len(llm.requests) == 3
         assert second["status"] == "clarification", second
         assert second["draft_id"] == first["draft_id"] and "proposal_id" not in second
@@ -2009,7 +1826,7 @@ def test_a_new_request_joins_the_draft_of_its_thread_and_a_clarification_is_idem
         deadline = {"step": 1, "arguments": {"deadline": "2026-12-11"}}
         answer = {"draft_id": first["draft_id"], "edits": [deadline]}
         llm.script.append(response(tool_use("resume_request", answer)))
-        third = api.post("/v1/conversation", headers=AUTH, json={"text": "Vendredi"}).json()
+        third = converse(api, {"text": "Vendredi"})
     assert third["status"] == "pending_confirmation", third
     assert third["proposal_id"] == first["draft_id"]
     assert all(f"« {title} »" in third["reply"] for title in (work["title"], other["title"]))

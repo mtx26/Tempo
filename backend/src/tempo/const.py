@@ -41,7 +41,6 @@ SETTING_DEFAULTS: dict[str, object] = {
 SWITCH_AT_SETTING = "residence_switch_at"
 """Time of every change of base location the user stated (``"HH:MM"``); absent: after the last
 class of each change day, asked on a change day without class."""
-LLM_MODEL_SETTING = "llm_model"
 ICS_URL_SETTING = "ics_url"
 """University iCal URL saved from Home Assistant (``PUT /v1/ics``), stored in clear; never
 returned, logged, nor read by the operation catalogue."""
@@ -246,13 +245,6 @@ Claude (user's decisions of 08/12); a client reads it as ``requested_by``."""
 LIA = "lia"
 """Lia's client through ``/mcp`` (``api/lia.py``): the conversation agent outside Tempo."""
 
-HISTORY_TURNS = 12
-HISTORY_WINDOW = timedelta(hours=24)
-"""Recent messages within one user's Assist conversation."""
-CONVERSATION_BUDGET_SECONDS = 60.0
-"""No new model call after this; Home Assistant waits longer (one re-plan + the answer)."""
-MIN_CALL_SECONDS = 5.0
-MAX_TOOL_RESULT_CHARS = 30_000
 MAX_NOTES_CHARS = 10_000
 """Notes of an activity or a task (a column without length): longer is refused by the
 catalogue, in the conversation as for a connected service (422 from ``/v1/operations``, coachbox

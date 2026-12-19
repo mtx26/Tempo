@@ -3,32 +3,15 @@
 Secrets are typed ``SecretStr`` so they never appear in ``repr`` or logs.
 """
 
-from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
+from pydantic import AnyHttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tempo.const import DOCKER_SECRETS_DIR
 
 
-class LlmSettings(BaseSettings):
-    """Optional LLM of the conversation (API): Gemini on Google Cloud Vertex AI, billed by the
-    Google Cloud project. Needs the project id and a service-account key file (Docker secret
-    ``tempo_gcp_credentials``) with the Vertex AI User role. Without complete settings the
-    conversation reports that Gemini is unavailable; planning, synchronisation and every
-    background job work without it."""
-
-    llm_model: str = Field(default="gemini-3.5-flash-lite", pattern=r"^[a-z0-9][a-z0-9.-]{2,60}$")
-    """Gemini model available in the project. Default chosen on real measurements (2026-11):
-    fastest of the working models, no billed thinking tokens, correct tool use."""
-    vertex_project_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
-    vertex_region: str = Field(default="global", pattern=r"^[a-z0-9-]{2,40}$")
-    vertex_credentials_file: Path = DOCKER_SECRETS_DIR / "tempo_gcp_credentials"
-    """Service-account JSON key (never in the image or the repository)."""
-
-
-class Settings(LlmSettings):
+class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="TEMPO_",
         extra="ignore",

@@ -68,7 +68,6 @@ from tempo.const import (
 )
 from tempo.db.models import (
     ActivityRow,
-    ConversationTurnRow,
     JobRunRow,
     NotificationRow,
     PlaceRow,
@@ -1416,14 +1415,8 @@ def series_job(sessions: Sessions, now: datetime) -> int:
 
 
 def conversation_retention_job(sessions: Sessions, now: datetime) -> int:
-    """Delete old conversation turns, old expired drafts and expired idempotency records."""
+    """Delete old expired drafts and expired idempotency records."""
     with sessions() as session:
-        turns = _deleted(
-            session,
-            delete(ConversationTurnRow).where(
-                ConversationTurnRow.created_at < now - CONVERSATION_RETENTION
-            ),
-        )
         keys = _deleted(
             session,
             delete(SettingRow).where(
@@ -1441,4 +1434,4 @@ def conversation_retention_job(sessions: Sessions, now: datetime) -> int:
         )
         set_setting(session, "conversation_retention_success_at", now.isoformat())
         session.commit()
-        return turns + keys + drafts
+        return keys + drafts

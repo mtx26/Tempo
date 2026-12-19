@@ -40,7 +40,6 @@ from .api import (
 from .const import (
     CONF_CALENDAR_BASE_URL,
     CONF_ICS_URL,
-    CONF_LLM_MODEL,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
@@ -119,42 +118,6 @@ def _check_notify(hass: HomeAssistant, notify: str) -> dict[str, str]:
     return {}
 
 
-async def _llm_state(client: TempoApiClient) -> dict[str, Any]:
-    """Backend LLM state; empty when unavailable (the model field is then not shown)."""
-    try:
-        return await client.llm()
-    except TempoError as err:
-        LOGGER.warning("Could not read the Tempo LLM settings: %s", err)
-        return {}
-
-
-def _llm_fields(state: dict[str, Any]) -> dict[vol.Marker, Any]:
-    if not state.get("enabled") or not state.get("models"):
-        return {}
-    selector = SelectSelector(
-        SelectSelectorConfig(options=list(state["models"]), mode=SelectSelectorMode.DROPDOWN)
-    )
-    return {vol.Optional(CONF_LLM_MODEL): selector}
-
-
-async def _choose_model(
-    client: TempoApiClient, state: dict[str, Any], model: str | None
-) -> dict[str, str]:
-    """Send the chosen model to the backend (only when it changed)."""
-    if not model or not state.get("enabled") or model == state.get("model"):
-        return {}
-    try:
-        await client.set_llm_model(model)
-    except TempoAuthError:
-        return {"base": "invalid_auth"}
-    except TempoApiError as err:
-        LOGGER.warning("Model %s refused by the Tempo backend: %s", model, err)
-        return {CONF_LLM_MODEL: "model_unavailable"}
-    except TempoError:
-        return {"base": "cannot_connect"}
-    return {}
-
-
 class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the Tempo config flow."""
 
@@ -164,7 +127,6 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the flow."""
         self._data: dict[str, Any] = {}
-        self._llm: dict[str, Any] | None = None
 
     def _setup_client(self) -> TempoApiClient:
         return _client(
@@ -227,29 +189,18 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """First technical settings: AI model, notify service."""
-        client = self._setup_client()
-        if self._llm is None:
-            self._llm = await _llm_state(client)
+        """First technical setting: the notify service."""
         errors: dict[str, str] = {}
         if user_input is not None:
             notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
             errors = _check_notify(self.hass, notify)
             if not errors:
-                errors = await _choose_model(client, self._llm, user_input.get(CONF_LLM_MODEL))
-            if not errors:
                 options = {CONF_NOTIFY_SERVICE: notify} if notify else {}
                 return self.async_create_entry(title="Tempo", data=self._data, options=options)
-        fields: dict[vol.Marker, Any] = {
-            **_llm_fields(self._llm),
-            vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
-        }
-        suggested = {CONF_LLM_MODEL: self._llm.get("model")}
+        fields = {vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass)}
         return self.async_show_form(
             step_id="settings",
-            data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(fields), user_input or suggested
-            ),
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), user_input),
             errors=errors,
         )
 
@@ -354,9 +305,9 @@ class TempoOptionsFlow(OptionsFlowWithReload):
     _ics_shown: dict[str, Any] = {}  # noqa: RUF012  (replaced per flow, never mutated)
 
     """Technical options: phone tracker, polling interval, notify service, page opened by a
-    notification to confirm, AI model, public calendar address, university iCal URL
-    (shown in clear). Everything else (places, residences,
-    rules, tasks, events) is managed by conversation with the Tempo assistant.
+    notification to confirm, public calendar address, university iCal URL (shown in clear).
+    Everything else (places, residences, rules, tasks, events) is managed by conversation with
+    Lia (the home's assistant) or Claude.
     """
 
     def _client(self) -> TempoApiClient:
@@ -379,7 +330,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
         current_tracker = entry.options.get(
             CONF_TRACKER_ENTITY_ID, entry.data.get(CONF_TRACKER_ENTITY_ID)
         )
-        llm = await _llm_state(client)
         ics = await _ics_state(client)
         calendar_path = await _calendar_path(client)
         if user_input is not None:
@@ -389,8 +339,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             page = (user_input.get(CONF_PROPOSAL_PAGE) or "").strip()
             if not errors and page and not page.startswith("/"):
                 errors = {CONF_PROPOSAL_PAGE: "invalid_page"}
-            if not errors:
-                errors = await _choose_model(client, llm, user_input.get(CONF_LLM_MODEL))
             if not errors and tracker != current_tracker:
                 errors = await _push_tracker(client, tracker)
             if not errors:
@@ -420,7 +368,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     mode=NumberSelectorMode.BOX,
                 )
             ),
-            **_llm_fields(llm),
             vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
             vol.Optional(CONF_PROPOSAL_PAGE): TextSelector(),
             vol.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
@@ -430,7 +377,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
         }
         base = entry.options.get(CONF_CALENDAR_BASE_URL, "")
         suggested = {
-            CONF_LLM_MODEL: llm.get("model"),
             CONF_TRACKER_ENTITY_ID: current_tracker,
             CONF_SCAN_INTERVAL: entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),

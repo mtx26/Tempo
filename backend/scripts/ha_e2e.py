@@ -1,7 +1,7 @@
 """End-to-end check: REAL Home Assistant + Tempo integration + dev backend (Docker).
 
 Onboards a throw-away HA instance, adds the Tempo integration through its config flow, then
-talks to Tempo through HA's conversation API and checks the backend state. Development only:
+drives Tempo through HA (phone tracker) and checks the backend state. Development only:
 never point it at a real Home Assistant (it creates a user and a config entry).
 
     uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_ha_token
@@ -13,10 +13,8 @@ a fresh HA container on 127.0.0.1:18123 joined to the ``tempo-dev_front`` networ
 
 import sys
 import time
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx2
 
@@ -152,8 +150,9 @@ def main() -> None:
         states = http.get(f"{HA}/api/states", headers=auth).json()
         tempo = sorted(s["entity_id"] for s in states if "tempo" in s["entity_id"])
         print("entities:", tempo)
-        agent = next((e for e in tempo if e.startswith("conversation.")), None)
-        check("conversation agent exists", agent is not None, str(agent))
+        check(  # Lia is the only conversation layer (#32)
+            "no Tempo conversation agent", not any(e.startswith("conversation.") for e in tempo)
+        )
         check("calendar entity exists", any(e.startswith("calendar.") for e in tempo))
         check("todo entity exists", any(e.startswith("todo.") for e in tempo))
         services = {
@@ -162,24 +161,7 @@ def main() -> None:
         business = sorted(services.get("tempo", {}))
         check("no business service registered", business == [], str(business))
 
-        def say(text: str) -> str:
-            r = http.post(
-                f"{HA}/api/conversation/process",
-                headers=auth,
-                json={"text": text, "agent_id": agent, "language": "fr", "conversation_id": "e2e"},
-            )
-            r.raise_for_status()
-            speech = r.json()["response"]["speech"]["plain"]["speech"]
-            print(f"  > {text}\n  < {speech}")
-            return str(speech)
-
-        today = datetime.now(ZoneInfo("Europe/Brussels")).date()
-        target = (today + timedelta(days=10)).strftime("%d/%m/%Y")
-        # Without Gemini credentials the conversation says so and changes nothing.
-        answer = say(f"ajoute 2h de maths pour le {target}")
-        check("Gemini outage reported to the user", "Rien n'a été modifié" in answer, answer)
         tasks = op(http, "list_activities")["activities"]
-        check("nothing changed without Gemini", "maths" not in [t["title"] for t in tasks])
 
         # Real GPS path: the phone tracker state changes in HA -> pushed to the backend.
         http.post(

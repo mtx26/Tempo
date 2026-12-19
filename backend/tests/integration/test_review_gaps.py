@@ -25,11 +25,10 @@ from tempo.db.store import set_setting
 from tempo.planning.service import replan
 from tempo.worker.jobs import departure_job
 from tests.integration.conftest import add_class, reset
-from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("pilot")]
+pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
 NOW = datetime(2026, 12, 7, 6, tzinfo=TZ)
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
@@ -63,6 +62,10 @@ def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[S
 def test_coach_change_on_protected_session_becomes_a_proposal(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
+    pytest.importorskip("lia", reason="conversation through Lia (TEMPO_TEST_LIA_REPO)")
+    from tests.integration.lia_pilot import converse
+    from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
+
     session = {
         "source": "coach",
         "external_id": "m1#2",
@@ -93,10 +96,8 @@ def test_coach_change_on_protected_session_becomes_a_proposal(
             kept = s.get(ActivityRow, row_id)
             assert kept is not None and kept.notes == "ma version"  # not overwritten
         app.state.assistant = assistant(ScriptedModels(*decision_turn(str(proposal.id))))
-        decided = api.post(
-            "/v1/conversation", json={"text": "oui, prends sa version"}, headers=AUTH
-        )
-        assert decided.json()["status"] == "completed", decided.text
+        decided = converse(api, {"text": "oui, prends sa version"})
+        assert decided["status"] == "completed", decided
     with sessions() as s:
         updated = s.get(ActivityRow, row_id)
         assert updated is not None and updated.duration_minutes == 65

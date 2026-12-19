@@ -1,12 +1,9 @@
-"""Conversation and operation routes (bearer token required, mounted in ``api.app``).
+"""Operation routes (bearer token required, mounted in ``api.app``), and what the turn of a
+conversation shares with them (idempotency, the thread's lock, the reply), served to Lia by
+``api.lia``: Tempo calls no model, Lia holds the conversation (ARCHITECTURE.md §2, §4).
 
-- ``POST /v1/conversation``: the natural-language interface used by Home Assistant (text or
-  voice). The Gemini assistant runs catalogue operations and records the user's own decision on
-  a waiting request (``decide_proposal``, outside the catalogue); when Gemini is unavailable
-  (not configured, outage, refusal) the error is reported to the user as is: there is no second
-  conversational path. Planning and background jobs never depend on it.
 - ``GET /v1/operations`` / ``POST /v1/operations/{name}``: the typed operation catalogue for
-  authenticated clients (same validation and rules as the assistant). An ``Idempotency-Key``
+  authenticated clients (same validation and rules as the conversation). An ``Idempotency-Key``
   header makes a mutation safe to retry. The services the token authorises write their own
   elements (``source`` + ``external_id``) through the same operations; the OpenAPI schema
   (``GET /v1/openapi.json``, ``api.app``) documents each operation with its input.
@@ -21,15 +18,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import models_json_schema
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from tempo.api.location import SessionDep
-from tempo.application.conversation import LLMUnavailableError, ToolLoopAssistant
 from tempo.application.requests import Reply
 from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
-from tempo.const import HISTORY_TURNS, HISTORY_WINDOW, IDEMPOTENCY_RETENTION, SERVICE_SOURCES
-from tempo.db.models import ConversationTurnRow, ProposalRow, column_length
+from tempo.const import IDEMPOTENCY_RETENTION, SERVICE_SOURCES
+from tempo.db.models import ProposalRow, column_length
 from tempo.db.store import get_setting, set_setting
 from tempo.transport.routing import RoutingProvider
 
@@ -162,70 +158,6 @@ class ConversationIn(BaseModel):
     )
 
 
-def _history(session: Session, scope: str, now: datetime) -> list[dict[str, str]]:
-    rows = list(
-        session.scalars(
-            select(ConversationTurnRow)
-            .where(
-                ConversationTurnRow.conversation_id == scope,
-                ConversationTurnRow.created_at >= now - HISTORY_WINDOW,
-            )
-            .order_by(ConversationTurnRow.created_at.desc())
-            .limit(HISTORY_TURNS)
-        )
-    )
-    turns = [{"role": r.role, "content": r.content} for r in reversed(rows)]
-    while turns and turns[0]["role"] != "user":
-        turns.pop(0)  # the API requires the first message to be the user's
-    return turns
-
-
-def _remember(session: Session, scope: str, role: str, content: str) -> None:
-    session.add(
-        ConversationTurnRow(
-            conversation_id=scope,
-            role=role,
-            content=content,
-            created_at=datetime.now(UTC),
-        )
-    )
-    session.flush()
-
-
-@router.post("/conversation")
-def conversation(
-    body: ConversationIn,
-    request: Request,
-    session: SessionDep,
-    idempotency_key: IdempotencyKey = None,
-) -> dict[str, Any]:
-    key = fingerprint = None
-    if idempotency_key:
-        payload = conversation_payload(body)
-        key, fingerprint, previous = idempotency(session, "conversation", idempotency_key, payload)
-        if previous is not None:
-            return previous
-    ctx = _context(request, session, "assistant")
-    ctx.user_id = body.user_id
-    ctx.conversation_id = body.conversation_id
-    scope = thread_scope(session, body.user_id, body.conversation_id)
-    assistant: ToolLoopAssistant | None = getattr(request.app.state, "assistant", None)
-    if assistant is None:
-        return _unavailable("assistant Gemini non configuré (compte de service Vertex AI)")
-    history = _history(session, scope, ctx.now)
-    try:
-        reply = assistant.reply(ctx, body.text, history)
-    except LLMUnavailableError as exc:
-        logger.warning("assistant unavailable: %s", exc)
-        return _unavailable(str(exc))
-    response = conversation_response(reply, ctx)
-    _remember(session, scope, "user", body.text)
-    _remember(session, scope, "assistant", response["reply"])
-    if key is not None:
-        remember_response(session, key, fingerprint, response)
-    return response
-
-
 def conversation_payload(body: ConversationIn) -> dict[str, Any]:
     """What an idempotency key of a turn is kept for (``idempotency``)."""
     payload = body.model_dump(mode="json")
@@ -235,9 +167,9 @@ def conversation_payload(body: ConversationIn) -> dict[str, Any]:
 
 
 def thread_scope(session: Session, user_id: str, conversation_id: str) -> str:
-    """The key of a conversation thread (history), its lock taken: one turn or call of a turn
-    at a time in a thread, whichever agent it comes from."""
-    # A stable, unambiguous key for both history and serialization of turns in the same thread.
+    """The key of a conversation thread, its lock taken: one call of a turn at a time in a
+    thread, whichever agent it comes from."""
+    # A stable, unambiguous key serializing the calls of turns in the same thread.
     scope = "scope:" + hashlib.sha256(json.dumps([user_id, conversation_id]).encode()).hexdigest()
     session.execute(
         text("SELECT pg_advisory_xact_lock(hashtext('conversation'), hashtext(:scope))"),
@@ -262,16 +194,3 @@ def conversation_response(reply: Reply, ctx: OpContext) -> dict[str, Any]:
     if reply.display:
         response["display"] = reply.display
     return response
-
-
-def _unavailable(reason: str) -> dict[str, Any]:
-    """Gemini could not answer: nothing was changed, the user is told so."""
-    return {
-        "reply": f"Je ne peux pas traiter la demande pour l'instant : {reason}. Rien n'a été "
-        "modifié ; réessayez dans un moment.",
-        "used_llm": False,
-        "operations": [],
-        "changed": False,
-        "status": "interrupted",
-        "error": "llm_unavailable",
-    }

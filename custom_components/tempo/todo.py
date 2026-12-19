@@ -1,8 +1,9 @@
 """Read-only to-do list showing Tempo's remaining work (study and task activities).
 
 Passive display only: items cannot be created, edited or deleted here. Tasks are managed by
-conversation with the Tempo assistant ("ajoute 15 h de physique avant vendredi", "j'ai fait
-45 minutes de physique"), which applies the business rules and the work log.
+conversation with Lia, the home's assistant, or Claude ("ajoute 15 h de physique avant
+vendredi", "j'ai fait 45 minutes de physique"); Tempo applies the business rules and the work
+log.
 """
 
 from __future__ import annotations

@@ -25,9 +25,6 @@ SETTINGS: dict[str, type[BaseSettings]] = {
     "migrate": MigrationSettings,
 }
 PREFIX = "TEMPO_"
-EXTRA_SECRET_FILES = {"api": {"tempo_gcp_credentials"}}
-"""``Settings.vertex_credentials_file`` defaults to ``/run/secrets/tempo_gcp_credentials``: a
-file the API reads without it being a field named after it."""
 
 KEY = re.compile(r"^(\s*)(<<|[A-Za-z0-9_.-]+):\s*(.*?)\s*$")
 
@@ -126,9 +123,7 @@ def test_every_tempo_variable_is_a_field_of_the_settings(name: str, service: str
 def test_every_mounted_secret_is_declared_and_read(name: str, service: str) -> None:
     services, declared = parse((DEPLOY / name).read_text(encoding="utf-8"))
     fields = field_names(SETTINGS[service])
-    readable = {f"{PREFIX.lower()}{field}" for field in fields} | EXTRA_SECRET_FILES.get(
-        service, set()
-    )
+    readable = {f"{PREFIX.lower()}{field}" for field in fields}
     for source, target in services[service]["secrets"]:
         assert source in declared, f"{name}: {service} mounts {source}, absent from `secrets`"
         assert (target or source) in readable, (

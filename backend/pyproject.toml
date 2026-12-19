@@ -8,7 +8,6 @@ dependencies = [
     "alembic>=1.20.1",
     "astral>=3.2",
     "fastapi>=0.165",
-    "google-genai>=1.0",
     "gtfs-realtime-bindings>=2.0",
     "httpx2>=2.16",
     "icalendar>=7.3.2",
@@ -80,7 +79,9 @@ module = ["recurring_ical_events"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["lia.*"]  # Lia's loop, for the corpus with TEMPO_TEST_LIA_REPO (tests/integration/lia_pilot.py)
+# Lia's loop and its Gemini SDK, for the conversation corpus with TEMPO_TEST_LIA_REPO
+# (tests/integration/lia_pilot.py): installed with Lia, not with Tempo.
+module = ["lia.*", "google.genai.*", "google.auth.*"]
 ignore_missing_imports = true
 
 # Dependency hygiene (declared vs imported); run inside the project environment.
@@ -119,7 +120,7 @@ name = "const n'a aucune dépendance interne"
 type = "forbidden"
 source_modules = ["tempo.const"]
 forbidden_modules = [
-    "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
+    "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
     "tempo.domain", "tempo.logs", "tempo.planning", "tempo.scheduler", "tempo.sync",
     "tempo.timeutil", "tempo.transport", "tempo.worker",
 ]
@@ -129,7 +130,7 @@ name = "transport ne dépend que de timeutil (et des modules de base const, logs
 type = "forbidden"
 source_modules = ["tempo.transport"]
 forbidden_modules = [
-    "tempo.ai", "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
+    "tempo.api", "tempo.application", "tempo.assistant", "tempo.config", "tempo.db",
     "tempo.domain", "tempo.planning", "tempo.scheduler", "tempo.sync", "tempo.worker",
 ]
 
@@ -143,7 +144,6 @@ layers = [
     "tempo.planning",
     "tempo.sync",
     "tempo.scheduler",
-    "tempo.ai",
     "tempo.domain.ops",
     "tempo.db",
     "tempo.transport | tempo.domain.models",
@@ -157,9 +157,3 @@ type = "forbidden"
 # planning, scheduler and sync sit below assistant in the layers contract.
 source_modules = ["tempo.worker"]
 forbidden_modules = ["tempo.application", "tempo.assistant"]
-
-[[tool.importlinter.contracts]]
-name = "La conversation ne dépend pas de Gemini (seul application.gemini le connaît, §3)"
-type = "forbidden"
-source_modules = ["tempo.application.conversation", "tempo.application.requests"]
-forbidden_modules = ["tempo.application.gemini", "tempo.ai", "google"]

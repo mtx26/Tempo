@@ -61,7 +61,6 @@ def test_manifest() -> None:
         project = re.search(r'^version = "([^"]+)"', text, re.M)
         assert project is not None and manifest["version"] == project.group(1)  # one version
     assert manifest["config_flow"] is True
-    assert "conversation" in manifest["dependencies"]
     assert manifest["documentation"].startswith("https://")
     assert manifest["issue_tracker"].startswith("https://")
 
@@ -122,7 +121,7 @@ def test_translations_cover_code() -> None:
                 and isinstance(node.value, ast.Constant)
             ):
                 used.add(str(node.value.value))
-    entity_keys = {d.translation_key for d in SENSORS} | {"tasks", "assistant"}
+    entity_keys = {d.translation_key for d in SENSORS} | {"tasks"}
     exception_keys = used - entity_keys
     assert exception_keys <= set(strings["exceptions"]), exception_keys - set(strings["exceptions"])
     for description in SENSORS:
@@ -131,7 +130,6 @@ def test_translations_cover_code() -> None:
     assert "services" not in strings  # no business service actions
     assert not (COMPONENT / "services.yaml").exists()
     assert "tasks" in strings["entity"]["todo"]
-    assert "assistant" in strings["entity"]["conversation"]
     # Enum sensor states are all translated.
     for description in SENSORS:
         if description.options:

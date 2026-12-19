@@ -1,6 +1,6 @@
-"""Guard rails of the conversation (Lia) observed through ``ToolLoopAssistant`` and
-``POST /v1/conversation`` with a scripted Gemini client (and once without any provider), on a
-REAL PostgreSQL.
+"""Guard rails of the conversation observed through Lia's own loop (``lia_pilot``: a message as
+Lia delivers it, ``converse``) with a scripted Gemini client (and once without any provider),
+on a REAL PostgreSQL.
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: requests and
 their confirmation in natural language by the user, conversation logic independent of
@@ -21,12 +21,13 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from lia.loop import ModelTurn, ToolCall
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
-from tempo.application.conversation import SYSTEM, ModelTurn, ToolCall, ToolLoopAssistant
+from tempo.application.conversation import SERVICE
 from tempo.application.requests import _effect, finish, open_turn, stage
 from tempo.assistant.catalog import CATALOG, NoInput, OpContext, Operation, run_operation
 from tempo.config import Settings
@@ -48,6 +49,7 @@ from tempo.db.models import (
 from tempo.db.store import request_replan
 from tempo.worker.jobs import conversation_retention_job, retention_job
 from tests.integration.conftest import add_class, reset, study_task
+from tests.integration.lia_pilot import LiaAssistant, converse
 from tests.integration.test_assistant import (
     AUTH,
     TOKEN,
@@ -64,8 +66,7 @@ from tests.integration.test_assistant import (
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.test_engine import FakeRouting
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("pilot")]
-"""Every conversation test runs with both ways of driving a turn (``conftest.pilot``)."""
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
@@ -95,13 +96,7 @@ def app_with(database_url: str, models: ScriptedModels | None, now: datetime = N
 
 
 def talk(api: TestClient, message: str, user: str = "student", thread: str = "phone") -> Any:
-    reply = api.post(
-        "/v1/conversation",
-        headers=AUTH,
-        json={"text": message, "user_id": user, "conversation_id": thread},
-    )
-    assert reply.status_code == 200, reply.text
-    return reply.json()
+    return converse(api, {"text": message, "user_id": user, "conversation_id": thread})
 
 
 # --- every change is previewed: the retained product rule ----
@@ -818,7 +813,7 @@ def test_imported_text_reaches_the_model_only_as_a_tool_result(session: Session)
     assert [o["name"] for o in reply.operations] == ["get_schedule"] and ctx.changed == []
     assert injection in json.dumps(tool_results(models.requests[1]), ensure_ascii=False)
     for request in models.requests:
-        assert request["config"].system_instruction == SYSTEM and injection not in SYSTEM
+        assert request["config"].system_instruction == SERVICE and injection not in SERVICE
     assert reply.text == "Vous avez un cours vendredi."
 
 
@@ -944,7 +939,7 @@ def test_a_failed_read_does_not_replace_the_answer_of_the_model(session: Session
 
 
 def test_only_the_users_answer_after_the_presentation_decides_a_request(
-    sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch, pilot: str
+    sessions: sessionmaker[Session], database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No operation of the catalogue decides a request. The model records the user's own answer
     (``decide_proposal``, a control tool of the conversation) only on a request that waited
@@ -1002,8 +997,7 @@ def test_only_the_users_answer_after_the_presentation_decides_a_request(
         )
     with sessions() as s:
         # what a read writes is undone when Lia drives the turn call by call (C18)
-        prepared = set() if pilot != "live" else {(made, "pending")}
-        assert {(p.id, p.status) for p in s.scalars(select(ProposalRow))} == prepared | {
+        assert {(p.id, p.status) for p in s.scalars(select(ProposalRow))} == {
             (uuid.UUID(previewed["proposal_id"]), "approved"),
             (uuid.UUID(another), "rejected"),
         }
@@ -1131,10 +1125,10 @@ class Scripted:
         self.answers = list(answers)
         self.results: list[list[tuple[ToolCall, dict[str, Any]]]] = []
 
-    def open(self, session: Session, history: list[dict[str, str]], text: str) -> list[str]:
+    def open(self, history: list[dict[str, str]], text: str) -> list[str]:
         return [text]
 
-    def step(self, conversation: Any, seconds: float) -> ModelTurn:
+    async def step(self, conversation: Any, seconds: float) -> ModelTurn:
         return self.answers.pop(0)
 
     def add_results(
@@ -1174,10 +1168,11 @@ def test_a_client_without_gemini_prepares_then_the_user_decides(
         "1", "decide_proposal", {"proposal_id": preview.proposal_id, "approve": True}
     )
     model = Scripted(ModelTurn([agreement]), ModelTurn([], "C'est noté."))
-    done = ToolLoopAssistant(model).reply(ctx, "oui", [])
+    done = LiaAssistant(chat=model).reply(ctx, "oui", [])
     assert done.status == "completed" and done.text.startswith("Confirmé"), done.text
     assert model.results == [[(agreement, {"ok": True, "result": done.operations[0]["summary"]})]]
-    assert runs == {"create_event": 4}  # two creations, the preview then the approval
+    # two creations: the preview, the decision simulated in its call, then the approval
+    assert runs == {"create_event": 6}
     task = session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
     event = session.scalars(select(ActivityRow).where(ActivityRow.title == "Coiffeur")).one()
     assert (str(task.id), str(event.id)) == (
@@ -1305,7 +1300,7 @@ def test_a_simulation_alone_is_an_answer_without_a_request(
 
 
 def test_a_read_after_a_replan_of_the_turn_sees_the_new_plan(
-    sessions: sessionmaker[Session], database_url: str, pilot: str
+    sessions: sessionmaker[Session], database_url: str
 ) -> None:
     """Counter-review, missing tests (E0): ``plan_now`` without option then ``explain_plan`` in
     one message: the read sees the plan just published (a new version, with the activity added
@@ -1335,12 +1330,9 @@ def test_a_read_after_a_replan_of_the_turn_sees_the_new_plan(
     # the read comes after the re-plan of the turn: the session added since the first plan is in
     # the diff of the active version it reads (the first plan had no session for « chimie »)
     plan = explained["result"]["active_plan"]
-    if pilot != "live":  # the re-plan comes at the end of the turn: the read sees the
-        # previous plan (user's decision of 08/12, « un seul calcul »)
-        assert chemistry_id not in plan["diff"]["added_sessions"], plan["diff"]
-    else:
-        assert plan["diff"]["added_sessions"] == [chemistry_id], plan["diff"]
-        assert plan["reason"] == "assistant" and plan["status"] == "complete"
+    # the re-plan comes at the end of the turn: the read sees the previous plan (user's
+    # decision of 08/12, « un seul calcul »)
+    assert chemistry_id not in plan["diff"]["added_sessions"], plan["diff"]
     assert (done["status"], done["changed"], done.get("proposal_id")) == ("completed", True, None)
     assert done["reply"] == "Planning mis à jour : « chimie » : 1 séance(s) ajoutée(s)."
     assert _requests(sessions) == []

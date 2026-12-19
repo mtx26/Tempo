@@ -1,17 +1,14 @@
-"""A turn driven call by call (``requests.turn_call``), the way Lia drives Tempo: what only this
-way shows. The rest of its behaviour is the conversation corpus, run with both ways
-(``conftest.pilot``)."""
+"""A turn driven call by call (``requests.turn_call``), the way Lia drives Tempo (``lia_pilot``):
+re-plans of a turn, decisions and failed batches."""
 
 import json
 from collections import Counter
-from collections.abc import Callable
 from typing import Any
 
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tempo.application.conversation import LiveTurn, ProtocolTurn, TurnPort
 from tempo.application.requests import TurnState, end_turn, model_tools, start_turn, turn_call
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.db.models import (
@@ -125,47 +122,36 @@ def test_a_simulated_call_leaves_no_trace(session: Session) -> None:
         ),
     ],
 )
-@pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
 def test_the_re_plans_of_a_turn_are_those_of_the_process(
     session: Session,
     replans: Counter[str],
     script: list[Any],
     expected: int,
-    turns: Callable[[OpContext, str], TurnPort],
 ) -> None:
     """Driven call by call, a turn computes as many re-plans as in the process (user's decision
     of 08/12: a re-plan to publish runs once, at the end of the turn)."""
     seed(session)
-    assistant(ScriptedModels(*script), turns=turns).reply(context(session), "message", [])
+    assistant(ScriptedModels(*script)).reply(context(session), "message", [])
     assert replans["replan"] == expected
 
 
-@pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
-def test_an_agreement_costs_one_re_plan(
-    session: Session, replans: Counter[str], turns: Callable[[OpContext, str], TurnPort]
-) -> None:
+def test_an_agreement_costs_one_re_plan(session: Session, replans: Counter[str]) -> None:
     """« oui » applies the preview with one re-plan, as in the process: the simulated decision
     does not re-plan (M1)."""
     seed(session)
     ctx = context(session)
     script = [response(tool_use("create_event", STUDY)), response(say("Prêt."))]
-    preview = assistant(ScriptedModels(*script), turns=LiveTurn).reply(ctx, "physique", [])
+    preview = assistant(ScriptedModels(*script)).reply(ctx, "physique", [])
     assert preview.proposal_id is not None
     replans.clear()
     ctx = context(session)
-    done = assistant(ScriptedModels(*decision_turn(preview.proposal_id)), turns=turns).reply(
-        ctx, "oui", []
-    )
+    done = assistant(ScriptedModels(*decision_turn(preview.proposal_id))).reply(ctx, "oui", [])
     assert done.status == "completed", done.text
     assert replans["replan"] == 1
 
 
-@pytest.mark.parametrize(("turns", "expected"), [(LiveTurn, 1), (ProtocolTurn, 2)])
 def test_a_failed_control_costs_the_re_plans_of_the_turn_again(
-    session: Session,
-    replans: Counter[str],
-    turns: Callable[[OpContext, str], TurnPort],
-    expected: int,
+    session: Session, replans: Counter[str]
 ) -> None:
     """A control runs for real with the turn's re-plans (not simulated first: one computation
     when it succeeds); when it fails, they are computed again at the end (review of b28b14d)."""
@@ -175,9 +161,9 @@ def test_a_failed_control_costs_the_re_plans_of_the_turn_again(
         response(tool_use("clarify_request", {})),
         response(say("Voilà.")),
     ]
-    reply = assistant(ScriptedModels(*script), turns=turns).reply(context(session), "message", [])
+    reply = assistant(ScriptedModels(*script)).reply(context(session), "message", [])
     assert reply.status != "interrupted", reply.text
-    assert replans["replan"] == expected
+    assert replans["replan"] == 2
 
 
 def test_the_model_is_told_how_a_waiting_request_is_decided(session: Session) -> None:
@@ -186,7 +172,7 @@ def test_the_model_is_told_how_a_waiting_request_is_decided(session: Session) ->
     seed(session)
     ctx = context(session)
     script = [response(tool_use("create_event", STUDY)), response(say("Prêt."))]
-    preview = assistant(ScriptedModels(*script), turns=LiveTurn).reply(ctx, "physique", [])
+    preview = assistant(ScriptedModels(*script)).reply(ctx, "physique", [])
     assert preview.proposal_id is not None
     text, _ = start_turn(context(session), "oui")
     assert str(preview.proposal_id) in text
@@ -209,10 +195,7 @@ def anchors(session: Session) -> set[str | None]:
     return set(session.scalars(query))
 
 
-@pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
-def test_a_training_without_a_place_any_more_has_no_journey_to_it(
-    session: Session, turns: Callable[[OpContext, str], TurnPort]
-) -> None:
+def test_a_training_without_a_place_any_more_has_no_journey_to_it(session: Session) -> None:
     """« la séance n'a pas de lieu » (08/12): place_id "" removes it; once agreed, the training
     takes place at the base: no journey goes to it any more."""
     seed(session)
@@ -221,11 +204,11 @@ def test_a_training_without_a_place_any_more_has_no_journey_to_it(
     assert f"to:activity:{training.id}" in anchors(session)
     change = {"activity_id": str(training.id), "place_id": ""}
     script = [response(tool_use("update_event", change)), response(say("Prêt."))]
-    preview = assistant(ScriptedModels(*script), turns=turns).reply(
+    preview = assistant(ScriptedModels(*script)).reply(
         context(session), "la séance n'a pas de lieu", []
     )
     assert preview.proposal_id is not None, preview.text
-    done = assistant(ScriptedModels(*decision_turn(preview.proposal_id)), turns=turns).reply(
+    done = assistant(ScriptedModels(*decision_turn(preview.proposal_id))).reply(
         context(session), "oui", []
     )
     assert done.status == "completed", done.text
@@ -238,10 +221,7 @@ def test_a_training_without_a_place_any_more_has_no_journey_to_it(
     ).first()
 
 
-@pytest.mark.parametrize("turns", [LiveTurn, ProtocolTurn])
-def test_a_failed_batch_leaves_nothing_waiting(
-    session: Session, turns: Callable[[OpContext, str], TurnPort]
-) -> None:
+def test_a_failed_batch_leaves_nothing_waiting(session: Session) -> None:
     """User's decision of 08/12: a batch with a failed step leaves no draft that the next
     requests of the thread would join; the reply gives the error."""
     seed(session)
@@ -250,7 +230,7 @@ def test_a_failed_batch_leaves_nothing_waiting(
         response(tool_use("delete_place", {"place_id": "campus"})),
         response(say("Prêt.")),
     ]
-    reply = assistant(ScriptedModels(*script), turns=turns).reply(context(session), "lot", [])
+    reply = assistant(ScriptedModels(*script)).reply(context(session), "lot", [])
     assert (reply.status, reply.draft_id, reply.proposal_id) == ("interrupted", None, None)
     assert "lieu encore utilisé" in reply.text and "Aucune modification appliquée." in reply.text
     assert session.scalar(select(func.count()).select_from(ProposalRow)) == 0

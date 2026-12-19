@@ -5,17 +5,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote
-from uuid import uuid4
 
 import aiohttp
 from yarl import URL
 
-from .const import (
-    CONVERSATION_TIMEOUT_SECONDS,
-    DEFAULT_TIMEOUT_SECONDS,
-    LLM_PROBE_SECONDS,
-    WORK_KINDS,
-)
+from .const import DEFAULT_TIMEOUT_SECONDS, WORK_KINDS
 
 
 class TempoError(Exception):
@@ -84,14 +78,10 @@ class TempoApiClient:
         params: dict[str, str] | None = None,
         json: Any = None,
         auth: bool = True,
-        seconds: float = DEFAULT_TIMEOUT_SECONDS,
-        idempotency_key: str | None = None,
     ) -> Any:
         headers = {"Accept": "application/json"}
         if auth:
             headers["Authorization"] = f"Bearer {self._token}"
-        if idempotency_key is not None:
-            headers["Idempotency-Key"] = idempotency_key
         try:
             async with self._session.request(
                 method,
@@ -99,7 +89,7 @@ class TempoApiClient:
                 params=params,
                 json=json,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=seconds),
+                timeout=aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT_SECONDS),
             ) as resp:
                 if resp.status in (401, 403):
                     raise TempoAuthError("authentication rejected")
@@ -185,17 +175,6 @@ class TempoApiClient:
         """Operation update_settings (technical setup: tracker, home place)."""
         await self.result("update_settings", values)
 
-    async def llm(self) -> dict[str, Any]:
-        """GET /v1/llm: LLM enabled, model in use, default and selectable models."""
-        return cast(dict[str, Any], await self._get("/v1/llm"))
-
-    async def set_llm_model(self, model: str | None) -> dict[str, Any]:
-        """PUT /v1/llm: the backend probes the model before saving it (422 if inaccessible)."""
-        return cast(
-            dict[str, Any],
-            await self._request("PUT", "/v1/llm", json={"model": model}, seconds=LLM_PROBE_SECONDS),
-        )
-
     async def ics(self) -> dict[str, Any]:
         """GET /v1/ics: the saved university iCal URL (``url``, None: none) and its last
         synchronisation."""
@@ -204,38 +183,6 @@ class TempoApiClient:
     async def set_ics_url(self, url: str | None) -> dict[str, Any]:
         """PUT /v1/ics: save the university iCal URL (None erases it)."""
         return cast(dict[str, Any], await self._send("PUT", "/v1/ics", {"url": url}))
-
-    async def conversation(
-        self,
-        text: str,
-        conversation_id: str | None,
-        *,
-        user_id: str | None = None,
-        idempotency_key: str | None = None,
-    ) -> dict[str, Any]:
-        """POST /v1/conversation: natural-language request, real outcome in ``reply``."""
-        payload: dict[str, Any] = {"text": text}
-        if conversation_id:
-            payload["conversation_id"] = conversation_id[:100]
-        if user_id:
-            payload["user_id"] = user_id
-        key = idempotency_key or uuid4().hex
-        for last_attempt in (False, True):
-            try:
-                return cast(
-                    dict[str, Any],
-                    await self._request(
-                        "POST",
-                        "/v1/conversation",
-                        json=payload,
-                        seconds=CONVERSATION_TIMEOUT_SECONDS,
-                        idempotency_key=key,
-                    ),
-                )
-            except TempoConnectionError as err:
-                if last_attempt or not isinstance(err.__cause__, aiohttp.ServerDisconnectedError):
-                    raise
-        raise AssertionError("conversation retry did not complete")
 
     async def operation(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """POST /v1/operations/{name}: ``{"ok": true, "result": ...}`` (422 when refused)."""

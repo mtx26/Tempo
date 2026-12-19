@@ -115,7 +115,6 @@ def test_every_route_requires_the_token(api: TestClient) -> None:
     assert api.get("/v1/operations").status_code == 401
     for name in ("get_summary", "list_places", "plan_now"):
         assert api.post(f"/v1/operations/{name}", json={}).status_code == 401
-    assert api.post("/v1/conversation", json={"text": "x"}).status_code == 401
     assert api.post("/v1/location", json={}).status_code == 401
 
 
