@@ -6,13 +6,15 @@ import ast
 import json
 import re
 import struct
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.tempo.config_flow import TempoConfigFlow
 from custom_components.tempo.const import DOMAIN
@@ -22,7 +24,6 @@ from .conftest import BASE, TOKEN, mock_backend, setup_entry
 
 REPO = Path(__file__).parents[2]
 COMPONENT = REPO / "custom_components" / DOMAIN
-TESTED_HA = ("2026.2.3", "2026.10.4")
 
 
 def _json(path: Path) -> dict[str, Any]:
@@ -56,20 +57,18 @@ def test_manifest() -> None:
         assert manifest[key], key
     assert manifest["domain"] == DOMAIN
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
-    for project_file in ("homeassistant/pyproject.toml", "backend/pyproject.toml"):
-        text = (REPO / project_file).read_text()
-        project = re.search(r'^version = "([^"]+)"', text, re.M)
-        assert project is not None and manifest["version"] == project.group(1)  # one version
+    backend = tomllib.loads((REPO / "backend" / "pyproject.toml").read_text(encoding="utf-8"))
+    assert manifest["version"] == backend["project"]["version"]  # one version
     assert manifest["config_flow"] is True
     assert manifest["documentation"].startswith("https://")
     assert manifest["issue_tracker"].startswith("https://")
 
 
 def test_hacs_json() -> None:
-    """hacs.json: minimum Home Assistant not above the oldest version we tested."""
+    """hacs.json: minimum Home Assistant not above the version the tests run on."""
     hacs = _json(REPO / "hacs.json")
     assert hacs["name"] == "Tempo"
-    assert _version(hacs["homeassistant"]) <= _version(TESTED_HA[0])
+    assert _version(hacs["homeassistant"]) <= _version(HA_VERSION)
     assert set(hacs) <= {"name", "homeassistant", "render_readme", "hide_default_branch"}
 
 

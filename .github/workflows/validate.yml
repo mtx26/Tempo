@@ -41,9 +41,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv python install 3.13
-      - run: uv sync --frozen
-      - run: uv run --frozen ruff check . ../custom_components
-      - run: uv run --frozen ruff format --check . ../custom_components
-      - run: uv run --frozen mypy
-      - run: uv run --frozen pytest -q
+      # uv installs the Python that requires-python asks for.
+      - run: uv sync --locked
+      - run: uv run --locked ruff check . ../custom_components
+      - run: uv run --locked ruff format --check . ../custom_components
+      - run: uv run --locked mypy
+      - run: uv run --locked pytest -q
