@@ -6,7 +6,7 @@ global simulation, direct journeys between activities and location, through the 
 only (operations).
 Development data only (archives every task, creates and cancels test events):
 
-    uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token
+    uv run python scripts/live_scenario.py ../deploy/secrets/tempo_ha_token
 """
 
 import sys

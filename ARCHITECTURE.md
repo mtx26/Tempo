@@ -208,17 +208,11 @@ M -- T
   DNS rebinding désactivée) : le jeton porteur, qu'un navigateur n'ajoute pas seul, en tient
   lieu ; à revoir avec l'exposition par le tunnel. `GET /mcp` ouvre un flux SSE que le
   client ferme lui-même (comportement du SDK). L'acteur du journal est
-  le service. Le jeton commun (`tempo_api_token`) reste accepté avec tous ses pouvoirs tant que
-  Home Assistant et coachbox n'ont pas basculé sur le leur (production : sur accord), puis il
-  est retiré ; tant qu'un service le détient, la limite à sa source reste une convention de
-  confiance. Ce que permet réellement le jeton commun : toute opération du catalogue par
-  `POST /v1/operations/{name}`, appliquée directement, sans aperçu ni accord
-  (`api/assistant.py`, `run_operation`) ; un message à Lia par `POST /v1/conversation`, donc
-  aussi un « oui » qui confirme un aperçu en attente ; le remplacement ou l'effacement de la
-  source des cours (`PUT /v1/ics`) et la lecture de son URL (`GET /v1/ics`) ; la position du téléphone (`POST /v1/location`) ; le
-  modèle Gemini (`PUT /v1/llm`) ; la lecture de `/v1/status`, dont `calendar_path` contient le
-  jeton du calendrier, de `/v1/diagnostics` et du schéma `/v1/openapi.json`. coachbox, qui lit
-  des contenus externes (e-mails), le détient tant qu'il n'a pas basculé sur le sien.
+  le service. Il n'y a plus de jeton commun (issue #33, 19/12/2026) : chaque client a le
+  sien (Home Assistant, coachbox, Claude, Lia), et la limite d'un service à sa source est
+  appliquée par l'API. `tempo_api_token` reste lu s'il est monté, avec tous les pouvoirs de
+  Home Assistant, pour la seule transition : sans lui, seuls les jetons dédiés sont acceptés ;
+  le secret est supprimé en production une fois retiré de la stack.
 
 ## 3. Architecture logique
 

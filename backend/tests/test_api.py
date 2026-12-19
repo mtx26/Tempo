@@ -91,6 +91,13 @@ def test_each_service_token_opens_only_its_own_use() -> None:
     assert read.status_code == 403
 
 
+def test_without_the_shared_token_only_dedicated_tokens_open_the_api() -> None:
+    """Issue #33: no shared token configured, Home Assistant's own token opens the API."""
+    client = TestClient(create_app(Settings(ha_token=HA)))
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {HA}"}).is_success
+    assert client.get("/v1/status", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 401
+
+
 def test_problems_name_what_is_configured_and_failing() -> None:
     """Issue #20: a feed that is not served is a problem, a degraded one is not."""
     healthy = {

@@ -50,7 +50,7 @@ services:
     environment:
       TEMPO_MOTIS_URL: http://routing:8080   # same as the Swarm stack (plan_now, search_journey)
       TEMPO_RT_RELAY_URL: http://tempo-rt-relay:8090
-    secrets: [tempo_api_token, tempo_database_url]
+    secrets: [tempo_ha_token, tempo_database_url]
     read_only: true
     tmpfs: [/tmp]
     ports: ["127.0.0.1:18000:8000"]
@@ -109,7 +109,7 @@ secrets:
   tempo_bmc_partner_key: {file: ./secrets/tempo_bmc_partner_key}
   postgres_password: {file: ./secrets/postgres_password}
   tempo_database_url: {file: ./secrets/tempo_database_url}
-  tempo_api_token: {file: ./secrets/tempo_api_token}
+  tempo_ha_token: {file: ./secrets/tempo_ha_token}
 
 volumes:
   pgdata: {}

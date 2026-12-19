@@ -4,7 +4,7 @@ Onboards a throw-away HA instance, adds the Tempo integration through its config
 talks to Tempo through HA's conversation API and checks the backend state. Development only:
 never point it at a real Home Assistant (it creates a user and a config entry).
 
-    uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_api_token
+    uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_ha_token
 
 Prerequisites (README.md "Recette Home Assistant réelle"): dev stack up (api on 127.0.0.1:18000),
 a fresh HA container on 127.0.0.1:18123 joined to the ``tempo-dev_front`` network with

@@ -1,6 +1,6 @@
 """Generate LOCAL development secrets for deploy/compose.dev.yml (never for production).
 
-Writes deploy/secrets/{postgres_password,tempo_database_url,tempo_api_token}; the folder is
+Writes deploy/secrets/{postgres_password,tempo_database_url,tempo_ha_token}; the folder is
 git-ignored. Existing files are kept (re-running does not rotate secrets). Prints no secret.
 """
 
@@ -27,7 +27,7 @@ def main() -> None:
     write_once(
         "tempo_database_url", f"postgresql+psycopg://tempo:{password}@postgres:5432/tempo"
     )
-    write_once("tempo_api_token", secrets.token_urlsafe(32))
+    write_once("tempo_ha_token", secrets.token_urlsafe(32))
 
 
 if __name__ == "__main__":
