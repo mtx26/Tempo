@@ -1,9 +1,11 @@
-# CI: tests on every push and pull request; images published to GHCR only after green tests.
-#   push to main  -> ghcr.io/<owner>/tempo-{backend,routing}:latest and :sha-<short>
-#   tag vX.Y.Z    -> same images tagged X.Y.Z (the version to pin in Portainer: TEMPO_VERSION);
-#                    the tests are not run again when the CI already passed on main for that commit
-#                    (push main, wait for it, then push the tag)
-# Deployment stays manual (Portainer): nothing here touches the server.
+# CI: checks on pushes to main, pull requests and manual runs; images published to GHCR only after
+# green checks on main; a version tag releases what main already built and tested.
+#   push to main  -> checks, then ghcr.io/<owner>/tempo-{backend,routing}:sha-<short> (7 characters)
+#   tag vX.Y.Z    -> no checks and no build: the tag must match backend/pyproject.toml and
+#                    custom_components/tempo/manifest.json, the CI of main on the same commit must be
+#                    green (waited for if still running), then its sha-<short> images are tagged X.Y.Z
+#                    and the release "Tempo X.Y.Z" is created with the annotated tag's message as notes
+# The production stack pins X.Y.Z. Deployment stays manual: nothing here touches the server.
 name: CI
 
 on:
@@ -15,7 +17,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -24,10 +25,12 @@ concurrency:
 jobs:
   tests:
     name: Lint, types, tests (PostgreSQL 16)
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # The production stack's image
+        image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
         env:
           POSTGRES_PASSWORD: ci-only-not-a-secret
         ports: ["5432:5432"]
@@ -35,60 +38,37 @@ jobs:
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       TEMPO_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only-not-a-secret@localhost:5432/postgres
-      # Lia (public repository mtx26/maison): the conversation corpus runs through its loop (#32)
-      LIA_REF: v0.1.8
     defaults:
       run:
         working-directory: backend
     steps:
-      - name: Already tested on main
-        id: tested
-        if: startsWith(github.ref, 'refs/tags/')
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          n=$(gh run list -R "$GITHUB_REPOSITORY" -w CI -b main -c "$GITHUB_SHA" -s success --json databaseId -q length)
-          echo "skip=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.tested.outputs.skip != 'true'
-      - uses: actions/checkout@v4
-        if: steps.tested.outputs.skip != 'true'
-        with:
-          repository: mtx26/maison
-          ref: ${{ env.LIA_REF }}
-          path: maison
-          sparse-checkout: lia
       - uses: astral-sh/setup-uv@v6
-        if: steps.tested.outputs.skip != 'true'
         with:
+          version: "0.13.9"  # the uv of backend/Dockerfile
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Install
-        if: steps.tested.outputs.skip != 'true'
         run: uv sync --locked
       - name: Format
-        if: steps.tested.outputs.skip != 'true'
         run: uv run ruff format --check .
       - name: Lint
-        if: steps.tested.outputs.skip != 'true'
         run: uv run ruff check .
       - name: Types
-        if: steps.tested.outputs.skip != 'true'
-        run: uv run --with-editable ../maison/lia mypy src tests
-      - name: Tests (coverage >= 90 %, in parallel)
-        if: steps.tested.outputs.skip != 'true'
-        run: uv run --with-editable ../maison/lia pytest -q -n auto --cov=tempo --cov-fail-under=90
+        run: uv run mypy src tests
+      - name: Import contracts (ARCHITECTURE.md §3)
+        run: uv run --group analysis lint-imports
       - name: Dependency vulnerability audit
-        if: steps.tested.outputs.skip != 'true'
         run: |
           uv export --format requirements-txt --no-hashes --no-emit-project -o "$RUNNER_TEMP/req.txt"
-          uvx pip-audit --disable-pip --no-deps -r "$RUNNER_TEMP/req.txt"
+          uvx pip-audit@2.10.1 --disable-pip --no-deps -r "$RUNNER_TEMP/req.txt"
+      - name: Tests (coverage threshold in pyproject.toml, in parallel)
+        run: uv run pytest -q -n auto --cov=tempo
 
   images:
     name: Image ${{ matrix.name }}
     needs: tests
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -110,10 +90,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=short
-            type=semver,pattern={{version}}
+          tags: type=sha,format=short
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -123,3 +100,87 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  # Version tag: promote, then release; each job holds only its own permissions.
+  version:
+    name: Tag matches the versions
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the tag with backend/pyproject.toml and manifest.json
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          backend=$(grep -m 1 '^version = ' backend/pyproject.toml | cut -d '"' -f 2)
+          integration=$(jq -r .version custom_components/tempo/manifest.json)
+          echo "tag $tag, backend $backend, integration $integration"
+          if [ "$backend" != "$tag" ] || [ "$integration" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match backend/pyproject.toml ($backend) and custom_components/tempo/manifest.json ($integration)"
+            exit 1
+          fi
+
+  main-ci:
+    name: CI of main green on this commit
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Wait for the CI of main on this commit
+        run: |
+          run=$(gh run list -w ci.yml -b main -e push -c "$GITHUB_SHA" -L 1 --json databaseId -q '.[0].databaseId')
+          if [ -z "$run" ]; then
+            echo "::error::No CI run of main for $GITHUB_SHA: push main, wait for its green CI, then tag that commit"
+            exit 1
+          fi
+          gh run watch "$run" -i 30 > /dev/null
+          conclusion=$(gh run view "$run" --json conclusion -q .conclusion)
+          if [ "$conclusion" != success ]; then
+            echo "::error::The CI of main for $GITHUB_SHA ended with '$conclusion', not success: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+            exit 1
+          fi
+
+  promote:
+    name: Images X.Y.Z from main's sha-<short>
+    needs: [version, main-ci]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the images of main X.Y.Z, without rebuilding
+        run: |
+          for name in tempo-backend tempo-routing; do
+            image="ghcr.io/$GITHUB_REPOSITORY_OWNER/$name"
+            docker buildx imagetools create -t "$image:${GITHUB_REF_NAME#v}" "$image:sha-${GITHUB_SHA::7}"
+          done
+
+  release:
+    name: Release Tempo X.Y.Z
+    needs: promote
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the release from the annotated tag
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists: left as is"
+            exit 0
+          fi
+          # checkout fetches the tag as a plain ref to the commit; --notes-from-tag reads the local tag
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "Tempo ${GITHUB_REF_NAME#v}" --notes-from-tag

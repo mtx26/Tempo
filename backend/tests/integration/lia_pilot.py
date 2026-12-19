@@ -1,7 +1,6 @@
 """The conversation corpus driven by Lia's own loop (issue #32: Tempo calls no model, Lia holds
-the conversation). Lia is the ``lia`` project of the maison repository, installed with the
-tests: ``TEMPO_TEST_LIA_REPO=<maison> uv run --with-editable <maison>/lia pytest``; without it
-the corpus is skipped (``conftest.pilot``).
+the conversation). Lia is the ``lia`` project of the maison repository, a development
+dependency pinned to its release tag (``[tool.uv.sources]`` in pyproject.toml).
 
 Lia's loop and Gemini adapter run as in Lia, over the turn kept call by call
 (``ProtocolTurn``: what Tempo's MCP server runs for each call, ``api.lia``) instead of HTTP; the

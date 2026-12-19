@@ -27,7 +27,7 @@ Ne modifie aucun fichier pendant la validation.
    - `uv run ruff format --check .`
    - `uv run ruff check .`
    - `uv run mypy src tests`
-   - `uv run pytest -q --cov=tempo --cov-fail-under=90` (seuil de la CI)
+   - `uv run pytest -q --cov=tempo` (seuil de 90 % : `fail_under` de `[tool.coverage.report]`)
    - `uv run --group analysis lint-imports`
 4. **Selon la portée** : `TEMPO_TEST_MOTIS_URL` pour le routage (le contrat Home Assistant
    s'exécute avec les tests backend), pour un schéma `uv run python -m tempo.db upgrade`, puis

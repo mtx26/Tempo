@@ -329,7 +329,7 @@ from each e-mail and sends them through this API (source `coach`, external ident
 - For routing data: a Belgian Mobility Standard key (data.belgianmobility.io). It is mandatory
   for the real-time relay and the routing data updater.
 - Optional: the university iCal URL, for the timetable (entered in the Home Assistant
-  integration options); a checkout of Lia (separate project), for the conversation tests.
+  integration options).
 
 The commands below use Bash. On Windows they are written for Git Bash (`cygpath`,
 `MSYS_NO_PATHCONV`).
@@ -342,8 +342,9 @@ uv sync
 # Disposable PostgreSQL 16 for the tests (keep it running; it prints TEMPO_TEST_DATABASE_URL)
 uv run --no-project --python 3.12 --with pgserver python scripts/dev_postgres.py .pgdata
 # Quality checks (in another terminal)
-uv run ruff format --check . && uv run ruff check . && uv run --with-editable <lia>/lia mypy src tests
-TEMPO_TEST_DATABASE_URL=... uv run --with-editable <lia>/lia pytest -q --cov=tempo
+uv run ruff format --check . && uv run ruff check . && uv run mypy src tests
+uv run --group analysis lint-imports
+TEMPO_TEST_DATABASE_URL=... uv run pytest -q --cov=tempo
 ```
 
 Optional test variables. Without them, the tests concerned are **skipped with their reason**,
@@ -352,22 +353,25 @@ never silently passed:
 - `TEMPO_TEST_MOTIS_URL`: MOTIS Brussels.
 - `TEMPO_TEST_MOTIS_BE_URL`: national MOTIS.
 - `TEMPO_TEST_BMC_KEY`: real Belgian Mobility gateway (3 requests).
-- Lia (`<lia>` above, `TEMPO_TEST_LIA_REPO` by convention): a checkout of Lia's repository at
-  the tag CI uses (`LIA_REF` in `.github/workflows/ci.yml`), installed with
-  `--with-editable <lia>/lia`. The conversation corpus (`test_assistant.py`,
-  `test_assistant_characterization.py`, `test_turn_protocol.py`, part of `test_review_gaps.py`)
-  runs through Lia's own loop (`tests/integration/lia_pilot.py`). Without Lia these modules are
-  left out of the run (the exception to the rule above); CI always runs them.
 - `TEMPO_TEST_POSTGRES_CONTAINER`: PostgreSQL restart test. It uses a disposable Docker
   container named `tempo-audit-…`, published on a fixed local port, and restarts it.
+
+The conversation corpus (`test_assistant.py`, `test_assistant_characterization.py`,
+`test_turn_protocol.py`, part of `test_review_gaps.py`) runs through Lia's own loop
+(`tests/integration/lia_pilot.py`). Lia is a development dependency, pinned to its release tag
+in `[tool.uv.sources]` of `backend/pyproject.toml` (`uv sync` installs it from the public
+`mtx26/maison` repository); the images do not contain it. The coverage threshold (90 %) is
+`fail_under` in `[tool.coverage.report]`.
 
 If `dev_postgres.py` times out after an abrupt stop, PostgreSQL often starts anyway on the
 displayed port (see `.pgdata/log`).
 
-CI (`.github/workflows/ci.yml`) runs the same checks on pushes to `main`, on `v*` tags and on
-pull requests: Ruff format and lint, mypy, pytest on PostgreSQL 16 with at least 90 % coverage
-(the contract with the real Home Assistant client of `custom_components/tempo` and the
-conversation corpus through Lia included), and `pip-audit`.
+CI (`.github/workflows/ci.yml`) runs the same checks on pushes to `main`, on pull requests and
+on manual runs: Ruff format and lint, mypy, the import contracts, `pip-audit`, then pytest on the
+production's PostgreSQL 16 image with at least 90 % coverage (the contract with the real Home
+Assistant client of `custom_components/tempo` and the conversation corpus through Lia included).
+A version tag runs no checks: it releases what `main` already tested
+([Releasing a version](#releasing-a-version)).
 
 The Home Assistant integration is tested on Linux or WSL only, from `homeassistant/`
 (`.github/workflows/validate.yml`: hassfest, HACS, Ruff, mypy strict, pytest): see
@@ -384,8 +388,8 @@ uv run --project backend --group analysis python .claude/skills/metrics/scripts/
 ```
 
 Results are written to `.analysis/<label>/` (ignored by Git). The import contracts
-(`[tool.importlinter]` in `backend/pyproject.toml`) transcribe ARCHITECTURE.md §3:
-`cd backend && uv run --group analysis lint-imports`.
+(`[tool.importlinter]` in `backend/pyproject.toml`, run with the quality checks above)
+transcribe ARCHITECTURE.md §3.
 
 Claude Code loads the specialised agents from `.claude/agents/`, the skills from
 `.claude/skills/` (`/audit`, `/design-architecture`, `/refactor`, `/validate`, `/metrics`, and
@@ -562,10 +566,11 @@ The production stack (with coachbox, Lia, their secrets, upgrades and rollbacks)
 this repository. This repository publishes the images and states what they read; a stack
 needs nothing else.
 
-- **Images** (CI `.github/workflows/ci.yml`): tests run on pushes to `main`, on `v*` tags and
-  on pull requests. When they pass on a push, CI publishes `ghcr.io/mtx26/tempo-backend` and
-  `tempo-routing` (MOTIS v2.11.4 + `routing/config/belgium.yml`) to GHCR: `latest` and
-  `sha-<short>` on every push to `main`, and `X.Y.Z` for a `vX.Y.Z` tag. The images are public.
+- **Images** (CI `.github/workflows/ci.yml`): when the checks pass on a push to `main`, CI
+  publishes `ghcr.io/mtx26/tempo-backend` and `tempo-routing` (MOTIS v2.11.4 +
+  `routing/config/belgium.yml`) to GHCR, tagged `sha-<short>` (the commit's first 7
+  characters). A `vX.Y.Z` tag adds the tag `X.Y.Z` to these same images, without rebuilding
+  them. Stacks pin `X.Y.Z`; no `latest` tag is published. The images are public.
 - **`tempo-backend` commands**: `python -m tempo.db upgrade` (or `downgrade <revision>`: run it
   with the **newer** image, the only one that knows its migrations), `python -m tempo.api`
   (port 8000, `GET /health`), `python -m tempo.worker` (touches `/tmp/tempo-worker.alive` after
@@ -584,6 +589,23 @@ needs nothing else.
   `/data/current`, imports a new graph when `/input/READY` (read-only, the output of
   `gtfs_update`) changes, checked every `CHECK_SECONDS` (300 by default), and switches only on
   success. Port 8080 (`GET /api/v1/health`).
+
+### Releasing a version
+
+1. Set the version `X.Y.Z` in `backend/pyproject.toml` (then run `uv lock` in `backend/`) and in
+   `custom_components/tempo/manifest.json`.
+2. Push `main` and wait for its CI to pass.
+3. Tag that commit with an annotated tag whose message is the short release notes, and push it:
+
+   ```bash
+   git tag -a vX.Y.Z -m "Short release notes"
+   git push origin vX.Y.Z
+   ```
+
+The tag's CI checks that the tag matches both versions and that the CI of `main` passed on the
+same commit (it waits while that CI runs, and fails if it is cancelled, failed or missing). It
+then tags the images `sha-<short>` as `X.Y.Z` and creates the GitHub release "Tempo X.Y.Z",
+marked latest, with the tag's message as notes (an existing release is left as is).
 
 ### Schema migration notes
 

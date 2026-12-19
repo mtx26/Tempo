@@ -25,17 +25,6 @@ from tempo.sync.ics_repository import class_row
 from tempo.timeutil import end_of_day
 from tempo.transport.location import rotation
 
-# The conversation corpus runs through Lia's own loop (``lia_pilot``, issue #32), installed with
-# the tests (TEMPO_TEST_LIA_REPO, README « Tests », and in CI): left out without it.
-try:
-    import lia  # noqa: F401
-except ImportError:
-    collect_ignore = [
-        "test_assistant.py",
-        "test_assistant_characterization.py",
-        "test_turn_protocol.py",
-    ]
-
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
 """The night the schema (revision 0037) writes in an empty database (former activity hours)."""
 
