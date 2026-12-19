@@ -125,10 +125,13 @@ def feed(database_url: str, now: datetime) -> list[Any]:
         )
     )
     app.state.clock = lambda: now
-    with TestClient(app) as api:
-        response = api.get(f"/calendar/{FEED_TOKEN}.ics")
-    assert response.status_code == 200
-    return list(Calendar.from_ical(response.content).walk("VEVENT"))
+    events = []
+    with TestClient(app) as api:  # both feeds (issue #28)
+        for name in ("planning", "trajets"):
+            response = api.get(f"/calendar/{FEED_TOKEN}/{name}.ics")
+            assert response.status_code == 200
+            events += Calendar.from_ical(response.content).walk("VEVENT")
+    return events
 
 
 def bare_week(

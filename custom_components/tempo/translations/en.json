@@ -76,7 +76,7 @@
           "deadline_calendars": "Calendars whose events are deadlines (for example Moodle submissions): Tempo never treats them as busy time. Tempo's own calendars are not offered.",
           "ics_url": "The https address of the timetable feed, kept by Tempo and shown here: empty the field to erase it. Tempo synchronises a new URL at its worker's next round, usually within a minute or two."
         },
-        "description": "Technical settings only. Places, rules, tasks and events are managed in conversation with Lia (the home's assistant) or Claude.\n\nPhone calendar subscription URL (keep it secret): {calendar_url}\n\nUniversity timetable (iCal), last synchronisation: {ics_sync}"
+        "description": "Technical settings only. Places, rules, tasks and events are managed in conversation with Lia (the home's assistant) or Claude.\n\nPhone calendar subscription URLs, Tempo's plan and trips (keep them secret): {calendar_url}\n\nUniversity timetable (iCal), last synchronisation: {ics_sync}"
       }
     },
     "error": {
@@ -89,6 +89,14 @@
     }
   },
   "entity": {
+    "calendar": {
+      "planning": {
+        "name": "Planning"
+      },
+      "trajets": {
+        "name": "Trips"
+      }
+    },
     "sensor": {
       "next_event": {
         "name": "Next event"

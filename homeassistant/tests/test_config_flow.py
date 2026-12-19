@@ -248,7 +248,8 @@ async def test_options_show_the_phone_calendar_url(
     """The subscription URL is shown in the options form, never as an entity."""
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
     assert result["description_placeholders"]["calendar_url"] == (
-        "<public address>/calendar/feed-secret.ics"
+        "planning : <public address>/calendar/feed-secret/planning.ics ; "
+        "trajets : <public address>/calendar/feed-secret/trajets.ics"
     )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
@@ -263,7 +264,8 @@ async def test_options_show_the_phone_calendar_url(
     assert init_integration.options[CONF_CALENDAR_BASE_URL] == "https://tempo.example.com"
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
     assert result["description_placeholders"]["calendar_url"] == (
-        "https://tempo.example.com/calendar/feed-secret.ics"
+        "planning : https://tempo.example.com/calendar/feed-secret/planning.ics ; "
+        "trajets : https://tempo.example.com/calendar/feed-secret/trajets.ics"
     )
 
 

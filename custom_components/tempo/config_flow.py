@@ -249,19 +249,21 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-async def _calendar_path(client: TempoApiClient) -> str | None:
-    """Path of the read-only phone calendar feed (None: feed not configured or unreachable)."""
+async def _calendar_paths(client: TempoApiClient) -> dict[str, str] | None:
+    """Paths of the read-only phone calendar feeds, « planning » and « trajets » (None: feeds
+    not configured or unreachable)."""
     try:
-        return (await client.status()).get("calendar_path")
+        return (await client.status()).get("calendar_paths")
     except TempoError:
         return None
 
 
-def _calendar_url(base: str, path: str | None) -> str:
-    """Subscription URL shown in the options (never stored as an entity: it is a secret)."""
-    if path is None:
+def _calendar_url(base: str, paths: dict[str, str] | None) -> str:
+    """Subscription URLs shown in the options (never stored as entities: they are secret)."""
+    if not paths:
         return "-"
-    return f"{base}{path}" if base else f"<public address>{path}"
+    host = base or "<public address>"
+    return " ; ".join(f"{name} : {host}{path}" for name, path in sorted(paths.items()))
 
 
 async def _ics_state(client: TempoApiClient) -> dict[str, Any]:
@@ -345,7 +347,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_TRACKER_ENTITY_ID, entry.data.get(CONF_TRACKER_ENTITY_ID)
         )
         ics = await _ics_state(client)
-        calendar_path = await _calendar_path(client)
+        calendar_paths = await _calendar_paths(client)
         if user_input is not None:
             notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
             errors = _check_notify(self.hass, notify)
@@ -409,7 +411,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="init",
             description_placeholders={
-                "calendar_url": _calendar_url(base, calendar_path),
+                "calendar_url": _calendar_url(base, calendar_paths),
                 "ics_sync": _ics_sync(ics),
             },
             data_schema=self.add_suggested_values_to_schema(

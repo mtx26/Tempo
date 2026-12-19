@@ -1,7 +1,8 @@
-"""Read-only iCalendar feed of the published plan (subscribed by a phone calendar app)."""
+"""Read-only iCalendar feeds of the published plan (subscribed by a phone calendar app):
+« Planning Tempo » and « Trajets Tempo » (issue #28)."""
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,9 +12,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
+from tempo.api.calendar_feed import to_ical
 from tempo.config import Settings
 from tempo.planning.service import replan
-from tests.integration.conftest import reset
+from tests.integration.conftest import class_rows, reset
 from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
 
@@ -38,31 +40,48 @@ def client(database_url: str, calendar_token: str | None = None) -> TestClient:
     return TestClient(app)
 
 
-def test_feed_lists_the_published_plan(sessions: sessionmaker[Session], database_url: str) -> None:
+def feeds(api: TestClient) -> dict[str, Calendar]:
+    """Both feeds (« Planning Tempo », « Trajets Tempo »), each a valid calendar."""
+    out = {}
+    for name in ("planning", "trajets"):
+        response = api.get(f"/calendar/{FEED_TOKEN}/{name}.ics")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/calendar")
+        assert API_TOKEN not in response.text and FEED_TOKEN not in response.text
+        out[name] = Calendar.from_ical(response.content)
+    return out
+
+
+def test_feeds_publish_only_what_tempo_creates_in_two_calendars(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Issue #28: the plan without journeys, and the journeys alone; an imported class is used
+    to plan but never published again; no event in both; each journey linked to its activity."""
     with sessions() as s:
         seed(s)
         replan(s, FakeRouting(), NOW, TZ, reason="test")
+        classes = {f"activity:{row.id}@tempo" for row in class_rows(s)}
         s.commit()
     with client(database_url, calendar_token=FEED_TOKEN) as api:
-        response = api.get(f"/calendar/{FEED_TOKEN}.ics")
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/calendar")
-    calendar = Calendar.from_ical(response.content)
-    events = list(calendar.walk("VEVENT"))
-    assert events, "the published plan has items"
-    titles = {str(e["SUMMARY"]) for e in events}
-    assert any(t.startswith("Étude : ") for t in titles)  # study blocks
-    uids = [str(e["UID"]) for e in events]
+        calendars = feeds(api)
+    planning, trips = (list(calendars[n].walk("VEVENT")) for n in ("planning", "trajets"))
+    assert str(calendars["planning"]["X-WR-CALNAME"]) == "Planning Tempo"
+    assert str(calendars["trajets"]["X-WR-CALNAME"]) == "Trajets Tempo"
+    assert any(str(e["SUMMARY"]).startswith("Étude : ") for e in planning)  # study blocks
+    kinds = {str(e["CATEGORIES"].cats[0]) for e in planning}
+    assert "class" not in kinds and "travel" not in kinds, kinds  # provenance, not title
+    assert classes and not classes & {str(e["UID"]) for e in planning}
+    assert trips and {str(e["CATEGORIES"].cats[0]) for e in trips} == {"travel"}
+    uids = [str(e["UID"]) for e in planning + trips]
     assert len(uids) == len(set(uids)) and all(u.endswith("@tempo") for u in uids)
-    for event in events:
+    for event in planning + trips:
         start, end = event.decoded("DTSTART"), event.decoded("DTEND")
         assert end > start
         assert NOW - timedelta(days=15) < end and start < NOW + timedelta(days=61)
-    assert str(calendar["X-WR-CALNAME"]) == "Tempo"
-    # Classes are left out: the phone already subscribes to the university calendar.
-    assert "CATEGORIES:class" not in response.text
-    trips = [e for e in events if "CATEGORIES:travel" in e.to_ical().decode()]
-    assert trips, "journeys are in the feed"
+    # Each journey: its activity (a class, which is in no feed of Tempo, or a published item).
+    related = {str(e["RELATED-TO"]) for e in trips if "RELATED-TO" in e}
+    assert related and related <= classes | set(uids), related
+    assert related & classes  # the journey to a class: only the journey is published
     # Title: only the lines to take; description: departure and arrival, one line per step
     # (``describe_travel``, Home Assistant's text too).
     assert {str(e["SUMMARY"]) for e in trips} == {"BUS"}
@@ -70,25 +89,49 @@ def test_feed_lists_the_published_plan(sessions: sessionmaker[Session], database
     assert all(d.startswith("Départ ") for d in details), details
     assert any("  Bus" in d and "de a à b" in d for d in details), details
     assert not any("+00:00" in d or "UTC" in d for d in details)  # local times only
-    assert API_TOKEN not in response.text and FEED_TOKEN not in response.text
+
+
+def test_a_day_without_journey_gives_a_valid_empty_feed(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    with client(database_url, calendar_token=FEED_TOKEN) as api:
+        calendars = feeds(api)
+    assert [list(c.walk("VEVENT")) for c in calendars.values()] == [[], []]
+    assert str(calendars["trajets"]["VERSION"]) == "2.0"
+
+
+def test_a_journey_after_midnight_and_across_the_change_of_time_keeps_its_instants() -> None:
+    """Times are written in UTC: a journey leaving before midnight, the night clocks go
+    forward (Brussels, 28/03/2027), arrives at the right instant."""
+    leave = datetime(2027, 3, 27, 23, 40, tzinfo=TZ)
+    arrive = datetime(2027, 3, 28, 3, 10, tzinfo=TZ)  # summer time: +02:00
+    item = {"type": "travel", "id": "travel:x", "title": "Trajet", "legs": []}
+    item |= {"start": leave.isoformat(), "end": arrive.isoformat(), "status": "routed"}
+    [event] = Calendar.from_ical(to_ical([item], NOW, TZ)).walk("VEVENT")
+    assert event.decoded("DTSTART") == datetime(2027, 3, 27, 22, 40, tzinfo=UTC)
+    assert event.decoded("DTEND") == datetime(2027, 3, 28, 1, 10, tzinfo=UTC)
+    assert event.decoded("DTEND") - event.decoded("DTSTART") == timedelta(hours=2, minutes=30)
 
 
 def test_wrong_or_missing_token_reveals_nothing(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
     with client(database_url, calendar_token=FEED_TOKEN) as api:
-        assert api.get("/calendar/not-the-token.ics").status_code == 404
-        assert api.get(f"/calendar/{API_TOKEN}.ics").status_code == 404  # API token is not it
+        assert api.get("/calendar/not-the-token/planning.ics").status_code == 404
+        assert api.get(f"/calendar/{API_TOKEN}/trajets.ics").status_code == 404  # not this token
+        assert api.get(f"/calendar/{FEED_TOKEN}/other.ics").status_code == 404
+        assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 404  # the former feed
     with client(database_url) as api:  # feed not configured: the route does not exist
-        assert api.get(f"/calendar/{FEED_TOKEN}.ics").status_code == 404
+        assert api.get(f"/calendar/{FEED_TOKEN}/planning.ics").status_code == 404
 
 
-def test_home_assistant_gets_the_feed_path_with_its_service_token(database_url: str) -> None:
+def test_home_assistant_gets_the_feed_paths_with_its_service_token(database_url: str) -> None:
     auth = {"Authorization": f"Bearer {API_TOKEN}"}
     with client(database_url, calendar_token=FEED_TOKEN) as api:
         assert api.get("/v1/status").status_code == 401
-        assert api.get("/v1/status", headers=auth).json()["calendar_path"] == (
-            f"/calendar/{FEED_TOKEN}.ics"
-        )
+        assert api.get("/v1/status", headers=auth).json()["calendar_paths"] == {
+            "planning": f"/calendar/{FEED_TOKEN}/planning.ics",
+            "trajets": f"/calendar/{FEED_TOKEN}/trajets.ics",
+        }
     with client(database_url) as api:
-        assert api.get("/v1/status", headers=auth).json()["calendar_path"] is None
+        assert api.get("/v1/status", headers=auth).json()["calendar_paths"] is None

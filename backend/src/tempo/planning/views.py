@@ -165,6 +165,7 @@ def schedule_items(
             {
                 "type": act.kind,
                 "id": f"activity:{act.id}" if row is None else f"block:{row.id}",
+                "source": act.source,
                 "activity_id": str(act.id),
                 "block_id": None if row is None else str(row.id),
                 "title": f"Étude : {act.title}" if act.kind == "study" else act.title,
@@ -257,6 +258,7 @@ def schedule_items(
             {
                 "type": "travel",
                 "id": f"travel:{row.id}",
+                "activity_ref": served(row.anchor),
                 "title": f"Trajet {trip['origin_name']} → {trip['destination_name']}",
                 "start": trip["start"],
                 "end": trip["end"],
@@ -281,6 +283,20 @@ def schedule_items(
         )
     items.sort(key=lambda i: utc(datetime.fromisoformat(i["start"])))
     return items
+
+
+SERVED = ("to:", "back:", "home:")
+"""Anchors of a journey that serves an activity (``PlanItemRow.anchor``)."""
+
+
+def served(anchor: str | None) -> str | None:
+    """The item (``activity:<id>`` or ``block:<id>``, its ``id`` in the schedule) a journey
+    serves: going there, or back from it; None for the evening return, a stay or a switch."""
+    for prefix in SERVED:
+        if anchor and anchor.startswith(prefix):
+            ref = anchor.removeprefix(prefix)
+            return ref if ref.startswith(("activity:", "block:")) else None
+    return None
 
 
 def no_journey(item: dict[str, Any], reasons: dict[str, str]) -> str | None:

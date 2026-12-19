@@ -76,7 +76,7 @@
           "deadline_calendars": "Agendas dont les événements sont des échéances (les remises Moodle, par exemple) : Tempo ne les compte jamais comme du temps occupé. Les agendas de Tempo ne sont pas proposés.",
           "ics_url": "L'adresse https du flux de l'horaire, enregistrée par Tempo et affichée ici : videz le champ pour l'effacer. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes."
         },
-        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nURL d'abonnement de l'agenda du téléphone (à garder secrète) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
+        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nURL d'abonnement des agendas du téléphone, planning et trajets de Tempo (à garder secrètes) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
       }
     },
     "error": {
@@ -89,6 +89,14 @@
     }
   },
   "entity": {
+    "calendar": {
+      "planning": {
+        "name": "Planning"
+      },
+      "trajets": {
+        "name": "Trajets"
+      }
+    },
     "sensor": {
       "next_event": {
         "name": "Prochain événement"

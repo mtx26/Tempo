@@ -1,17 +1,25 @@
-"""Read-only iCalendar feed of the published plan, for a phone calendar subscription.
+"""Read-only iCalendar feeds of the published plan, for a phone calendar subscription
+(issue #28): Tempo publishes only what it creates, in two feeds that never share an event.
 
-``GET /calendar/<token>.ics`` lists what Home Assistant's calendar shows (``schedule_items``)
-except classes (the phone already subscribes to the university calendar): the sessions of
-the activities (study, tasks, trainings, outings), the fixed activities and journeys, from 14
-days ago to 60 days ahead. Nothing can be changed through it (the conversation stays the only
-business interface).
+- ``GET /calendar/<token>/planning.ics`` (« Planning Tempo »): the activities and their
+  sessions (study, tasks, trainings, outings, fixed activities), without the journeys;
+  an imported class is never published again (filtered by its provenance, ``source`` ``ical``,
+  never by its title or type): Tempo still uses it to plan.
+- ``GET /calendar/<token>/trajets.ics`` (« Trajets Tempo »): one event per journey, from the
+  departure to the arrival, titled by its lines, with its steps and stops (``describe_travel``)
+  and a link (``RELATED-TO``) to the activity it serves.
+
+From 14 days ago to 60 days ahead, times in UTC (right after midnight and across a change of
+time); identifiers stable when the plan is computed again (an activity, a session and a
+journey keep their row). A day without journey gives a valid feed without event. Nothing can
+be changed through them (the conversation stays the only business interface).
 Calendar apps cannot send an Authorization header, so the URL carries a dedicated secret
 (``calendar_token``), compared in constant time; a wrong token gets 404 (the feed's existence
 is not revealed).
 """
 
 import hmac
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -21,30 +29,39 @@ from icalendar import Calendar, Event
 
 from tempo.api.location import SessionDep
 from tempo.const import CALENDAR_FUTURE, CALENDAR_PAST
+from tempo.db.models import ICAL
 from tempo.planning.views import schedule_items
 from tempo.transport.itinerary import describe_travel
 
 REFRESH = "PT15M"
+CALENDARS = {"planning": "Planning Tempo", "trajets": "Trajets Tempo"}
+"""The feeds by path name, with their calendar name."""
+
+
+def planning(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What Tempo creates, journeys apart: never an imported class (its provenance)."""
+    return [i for i in items if i["type"] != "travel" and i.get("source") != ICAL]
+
+
+def journeys(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [i for i in items if i["type"] == "travel"]
 
 
 def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/calendar/{presented}.ics", include_in_schema=False)
-    def feed(presented: str, request: Request, session: SessionDep) -> Response:
-        if not hmac.compare_digest(presented.encode(), token):
+    @router.get("/calendar/{presented}/{name}.ics", include_in_schema=False)
+    def feed(presented: str, name: str, request: Request, session: SessionDep) -> Response:
+        if not hmac.compare_digest(presented.encode(), token) or name not in CALENDARS:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         clock: Callable[[], datetime] = request.app.state.clock
         now = clock()
-        items = [
-            item
-            for item in schedule_items(
-                session, now - CALENDAR_PAST, now + CALENDAR_FUTURE, tz=tz, as_of=now
-            )
-            if item["type"] != "class"  # already on the phone through the university calendar
-        ]
+        items = schedule_items(
+            session, now - CALENDAR_PAST, now + CALENDAR_FUTURE, tz=tz, as_of=now
+        )
+        chosen = planning(items) if name == "planning" else journeys(items)
         return Response(
-            content=to_ical(items, now, tz),
+            content=to_ical(chosen, now, tz, CALENDARS[name], related=items),
             media_type="text/calendar; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
@@ -52,12 +69,21 @@ def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
     return router
 
 
-def to_ical(items: list[dict[str, Any]], now: datetime, tz: ZoneInfo) -> bytes:
+def to_ical(
+    items: list[dict[str, Any]],
+    now: datetime,
+    tz: ZoneInfo,
+    name: str = "Tempo",
+    *,
+    related: Sequence[dict[str, Any]] = (),
+) -> bytes:
+    """``items`` as a calendar named ``name``; a journey is linked to the item of ``related``
+    it serves (``RELATED-TO``: its UID, whichever feed publishes it)."""
     calendar = Calendar()
     calendar.add("prodid", "-//Tempo//Planning//FR")
     calendar.add("version", "2.0")
     calendar.add("calscale", "GREGORIAN")
-    calendar.add("x-wr-calname", "Tempo")
+    calendar.add("x-wr-calname", name)
     calendar.add("refresh-interval;value=duration", REFRESH)
     calendar.add("x-published-ttl", REFRESH)
     stamp = now.astimezone(UTC)
@@ -82,9 +108,31 @@ def to_ical(items: list[dict[str, Any]], now: datetime, tz: ZoneInfo) -> bytes:
         event.add("categories", [item["type"]])
         if item.get("busy") is False:
             event.add("transp", "TRANSPARENT")
+        if item["type"] == "travel" and (target := _served(item, related)) is not None:
+            event.add("related-to", f"{target}@tempo")
         calendar.add_component(event)
     payload: bytes = calendar.to_ical()
     return payload
+
+
+def _served(journey: dict[str, Any], items: Sequence[dict[str, Any]]) -> str | None:
+    """The id of the item a journey serves: its ``activity_ref``, else (a session of an
+    activity of one block, named by its activity) that activity's session nearest the journey."""
+    ref = journey.get("activity_ref")
+    if not ref:
+        return None
+    ids = {i["id"] for i in items}
+    if ref in ids:
+        return str(ref)
+    activity = str(ref).removeprefix("activity:")
+    sessions = [i for i in items if i.get("activity_id") == activity]
+    start = datetime.fromisoformat(journey["start"])
+    nearest = min(
+        sessions,
+        key=lambda i: abs(datetime.fromisoformat(i["start"]) - start),
+        default=None,
+    )
+    return None if nearest is None else str(nearest["id"])
 
 
 def _description(item: dict[str, Any], tz: ZoneInfo) -> str:

@@ -244,7 +244,10 @@ def mock_backend(
         json={
             "version": "0.6.0",
             "timezone": "Europe/Brussels",
-            "calendar_path": "/calendar/feed-secret.ics",
+            "calendar_paths": {
+                "planning": "/calendar/feed-secret/planning.ics",
+                "trajets": "/calendar/feed-secret/trajets.ics",
+            },
         },
     )
     mock_result(aioclient_mock, "get_summary", summary or SUMMARY)

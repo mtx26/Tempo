@@ -21,7 +21,7 @@ from starlette.routing import Route
 from tempo import __version__
 from tempo.api.assistant import document_operations
 from tempo.api.assistant import router as assistant_router
-from tempo.api.calendar_feed import calendar_router
+from tempo.api.calendar_feed import CALENDARS, calendar_router
 from tempo.api.ics import router as ics_router
 from tempo.api.lia import lia_manager
 from tempo.api.location import router as location_router
@@ -315,13 +315,15 @@ def create_app(settings: Settings) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/v1/status", dependencies=[Depends(require_token)])
-    def service_status() -> dict[str, str | None]:
+    def service_status() -> dict[str, Any]:
         feed = settings.calendar_token
         return {
             "version": __version__,
             "timezone": settings.timezone,
-            # Shown in Home Assistant's options so the phone subscription URL can be copied.
-            "calendar_path": None if feed is None else f"/calendar/{feed.get_secret_value()}.ics",
+            # Shown in Home Assistant's options so the phone subscription URLs can be copied.
+            "calendar_paths": None
+            if feed is None
+            else {name: f"/calendar/{feed.get_secret_value()}/{name}.ics" for name in CALENDARS},
         }
 
     @app.get("/v1/diagnostics", dependencies=[Depends(require_token)])

@@ -15,33 +15,48 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.tempo.calendar import describe_item, item_to_event
 
-from .conftest import BASE, SCHEDULE, calls
+from .conftest import BASE, SCHEDULE, calls, mock_backend
 
-ENTITY = "calendar.tempo"
+ENTITY = "calendar.tempo_planning"  # calendar.tempo on an install before 0.22.0
+TRIPS = "calendar.tempo_trips"  # calendar.tempo_trajets in French
 TZ = ZoneInfo("Europe/Brussels")
+IMPORTED = {
+    "type": "class",
+    "id": "activity:imported",
+    "source": "ical",
+    "title": "Physique",
+    "start": "2026-11-23T15:00:00+01:00",
+    "end": "2026-11-23T17:00:00+01:00",
+    "fixed": True,
+}
 
 
 async def test_state_is_next_event(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
-    """The calendar state reflects the next upcoming item (travel first here)."""
-    state = hass.states.get(ENTITY)
+    """Each calendar's state is its next upcoming item: the journey in « Trajets », the
+    next activity in « Planning » (issue #28)."""
+    state = hass.states.get(TRIPS)
     assert state is not None
     assert state.state == "off"
     assert state.attributes["message"] == "Home → Campus Plaine"
     assert state.attributes["start_time"] == "2026-11-23 09:20:00"
     assert state.attributes["description"].startswith("Départ 09:20, arrivée 09:55")
+    planning = hass.states.get(ENTITY)
+    assert planning is not None and planning.attributes["message"] == "Algèbre"
 
 
-async def _get_events(hass: HomeAssistant, start: datetime, end: datetime) -> list[dict[str, Any]]:
+async def _get_events(
+    hass: HomeAssistant, start: datetime, end: datetime, entity: str = ENTITY
+) -> list[dict[str, Any]]:
     response = await hass.services.async_call(
         CALENDAR_DOMAIN,
         "get_events",
         {"start_date_time": start, "end_date_time": end},
-        target={"entity_id": ENTITY},
+        target={"entity_id": entity},
         blocking=True,
         return_response=True,
     )
     assert response is not None
-    return list(response[ENTITY]["events"])  # type: ignore[index, call-overload]
+    return list(response[entity]["events"])  # type: ignore[index, call-overload]
 
 
 async def test_get_events_mapping(
@@ -52,21 +67,30 @@ async def test_get_events_mapping(
     events = await _get_events(
         hass, datetime(2026, 11, 23, tzinfo=TZ), datetime(2026, 11, 24, tzinfo=TZ)
     )
-    assert [e["summary"] for e in events] == [
-        "Home → Campus Plaine",
-        "Algèbre",
-        "Étude : Analyse",
-        "Footing",
-    ]
-    assert events[1]["location"] == "Campus Plaine"
-    assert "Horaire fixe" in events[1]["description"]
-    assert "Verrouillé" in events[2]["description"]
-    assert "État" not in events[2]["description"]
-    assert "Notes : Zone 2" in events[3]["description"]
-    assert "Déplaçable" in events[3]["description"]
+    assert [e["summary"] for e in events] == ["Algèbre", "Étude : Analyse", "Footing"]
+    assert events[0]["location"] == "Campus Plaine"
+    assert "Horaire fixe" in events[0]["description"]
+    assert "Verrouillé" in events[1]["description"]
+    assert "État" not in events[1]["description"]
+    assert "Notes : Zone 2" in events[2]["description"]
+    assert "Déplaçable" in events[2]["description"]
     fetched = calls(aioclient_mock, "POST", "/v1/operations/get_schedule")
     assert len(fetched) == 1
     assert fetched[0][2]["start"] == "2026-11-23T00:00:00+01:00"
+
+
+async def test_imported_classes_are_in_no_calendar_and_journeys_only_in_trips(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """Issue #28: an imported class (its provenance) is in no calendar of Tempo; no event is
+    in both."""
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, schedule=[*SCHEDULE, IMPORTED])
+    day = (datetime(2026, 11, 23, tzinfo=TZ), datetime(2026, 11, 24, tzinfo=TZ))
+    planning = [e["summary"] for e in await _get_events(hass, *day)]
+    trips = [e["summary"] for e in await _get_events(hass, *day, entity=TRIPS)]
+    assert trips == ["Home → Campus Plaine"]
+    assert "Physique" not in planning + trips and not set(planning) & set(trips)
 
 
 async def test_get_events_long_range_in_one_request(

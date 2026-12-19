@@ -1,4 +1,6 @@
-"""Calendar entity exposing the Tempo plan (classes, study, training, races, travel)."""
+"""Calendars of the Tempo plan (issue #28): « Planning » (what Tempo creates: study, tasks,
+trainings, races, fixed activities; never an imported class, filtered by its provenance) and
+« Trajets » (one event per journey). No event is in both."""
 
 from __future__ import annotations
 
@@ -42,8 +44,18 @@ async def async_setup_entry(
     entry: TempoConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the Tempo calendar."""
-    async_add_entities([TempoCalendarEntity(entry.runtime_data.coordinator)])
+    """Set up the Tempo calendars."""
+    coordinator = entry.runtime_data.coordinator
+    async_add_entities([TempoCalendarEntity(coordinator), TempoTravelCalendarEntity(coordinator)])
+
+
+def planned(item: dict[str, Any]) -> bool:
+    """In « Planning »: created by Tempo, journeys apart (an imported class: source ical)."""
+    return item.get("type") != "travel" and item.get("source") != "ical"
+
+
+def journey(item: dict[str, Any]) -> bool:
+    return item.get("type") == "travel"
 
 
 def describe_item(item: dict[str, Any]) -> str:
@@ -86,13 +98,15 @@ def item_to_event(item: dict[str, Any]) -> CalendarEvent | None:
 
 
 class TempoCalendarEntity(TempoEntity, CalendarEntity):
-    """The Tempo plan as a single calendar."""
+    """« Planning Tempo »: the plan, journeys and imported classes apart (``calendar.tempo``)."""
 
-    _attr_name = None
+    _attr_translation_key = "planning"
+    _key = "calendar"
+    _shows = staticmethod(planned)
 
     def __init__(self, coordinator: TempoCoordinator) -> None:
         """Initialize the calendar."""
-        super().__init__(coordinator, "calendar")
+        super().__init__(coordinator, self._key)
 
     @property
     def event(self) -> CalendarEvent | None:
@@ -100,7 +114,7 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         now = dt_util.utcnow()
         best: CalendarEvent | None = None
         for item in self.coordinator.data.schedule:
-            event = item_to_event(item)
+            event = item_to_event(item) if self._shows(item) else None
             if event is None or event.end_datetime_local <= now:
                 continue
             if best is None or event.start_datetime_local < best.start_datetime_local:
@@ -119,5 +133,14 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
                 translation_key="schedule_fetch_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        events = [event for item in items if (event := item_to_event(item)) is not None]
+        shown = (item_to_event(item) for item in items if self._shows(item))
+        events = [event for event in shown if event is not None]
         return [e for e in events if e.end_datetime_local > start_date and e.start < end_date]
+
+
+class TempoTravelCalendarEntity(TempoCalendarEntity):
+    """« Trajets Tempo »: one event per journey, from its departure to its arrival."""
+
+    _attr_translation_key = "trajets"
+    _key = "travel_calendar"
+    _shows = staticmethod(journey)

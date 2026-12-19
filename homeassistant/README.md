@@ -71,7 +71,7 @@ flowchart LR
 
 | Element | Role |
 |---|---|
-| Calendar `calendar.tempo` | Read-only: classes, events, training sessions, competitions, study sessions and journeys. |
+| Calendars « Planning » (`calendar.tempo`) and « Trajets » (since 0.22.0) | Read-only. Planning: what Tempo creates (events, training sessions, competitions, study sessions and tasks), never an imported class (filtered by provenance). Trajets: one event per journey, departure to arrival, with its lines and stops. No event is in both. |
 | To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (open study and task activities, read through `list_activities`). |
 | Sensors | Next event, Next departure, Departure status, Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and diagnostic Service problems (`/v1/diagnostics`: what is configured and failing, listed in the `problems` attribute) and Settings sensors. |
 | Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
@@ -170,7 +170,7 @@ address, calendars of deadlines and university timetable iCal URL. The **calenda
 deadlines** (since 0.22.0; for example Moodle submissions) are sent to Tempo, which never treats
 their events as busy time; Tempo's own calendars are not offered. When the public calendar address is set (the `https`
 address of the host that publishes `/calendar/`, without a path), the options form shows the
-phone calendar subscription URL. Keep this URL secret.
+phone calendar subscription URLs (« planning » and « trajets », since 0.22.0). Keep them secret.
 
 The **university timetable iCal URL** (an `https` address) is kept by the backend
 (`PUT /v1/ics`), never in the integration's entry nor its logs. The options show the saved URL in
