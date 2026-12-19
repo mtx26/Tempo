@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from tempo.const import (
     CONVERSATION_DRAFT_KIND,
+    DEADLINE_CALENDARS_SETTING,
     MAX_SCHEDULE_SPAN,
     SETTING_DEFAULTS,
     SWITCH_AT_SETTING,
@@ -101,6 +102,11 @@ def get_setting(session: Session, key: str) -> Any:
     row = session.get(SettingRow, key)
     value = None if row is None else row.value.get("value")
     return SETTING_DEFAULTS.get(key) if value is None else value
+
+
+def deadline_calendars(session: Session) -> frozenset[str]:
+    """The calendars whose events are deadlines, never busy time (issue #25)."""
+    return frozenset(get_setting(session, DEADLINE_CALENDARS_SETTING) or ())
 
 
 def set_setting(session: Session, key: str, value: Any) -> None:

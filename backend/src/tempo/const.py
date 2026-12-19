@@ -44,6 +44,9 @@ class of each change day, asked on a change day without class."""
 ICS_URL_SETTING = "ics_url"
 """University iCal URL saved from Home Assistant (``PUT /v1/ics``), stored in clear; never
 returned, logged, nor read by the operation catalogue."""
+DEADLINE_CALENDARS_SETTING = "deadline_calendars"
+"""Calendars of deadlines (feed names, Home Assistant ``calendar.*`` ids): their events are
+shown, never busy time (issue #25)."""
 
 # --- activities and their sessions --------------------------------------------------------------
 

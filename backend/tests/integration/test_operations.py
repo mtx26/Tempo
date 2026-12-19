@@ -32,6 +32,7 @@ from tempo.planning.service import build_input, replan
 from tempo.transport.motis import AddressMatch
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
+from tests.integration.conftest import add_class
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.test_engine import FakeRouting
 
@@ -281,6 +282,28 @@ def test_all_day_events_informative_or_busy(session: Session) -> None:
     version = replan(session, FakeRouting(), NOW, TZ, reason="t2")
     for block in study_rows(session, version):
         assert block.start_at.astimezone(TZ).day not in (9, 10)
+
+
+def test_a_calendar_of_deadlines_is_never_busy_time(session: Session) -> None:
+    """Issue #25: the events of a calendar of deadlines are shown, never busy: no commitment,
+    no journey, the time stays free; the other calendars stay busy."""
+    seed(session)
+    due, other = at(8, 21), at(9, 21)
+    add_class(
+        session, "r", due, due + timedelta(minutes=30), "Rapport", None, feed="calendar.remises"
+    )
+    add_class(
+        session, "c", other, other + timedelta(hours=1), "Algèbre", None, feed="calendar.cours"
+    )
+    session.flush()
+    ok(session, "update_settings", deadline_calendars=["calendar.remises"])
+    assert ok(session, "get_context")["deadline_calendars"] == ["calendar.remises"]
+    titles = [c.title for c in build_input(session, NOW, TZ).data.commitments]
+    assert "Rapport" not in titles and "Algèbre" in titles
+    day = {"start": due.isoformat(), "end": (due + timedelta(minutes=30)).isoformat()}
+    [item] = ok(session, "get_schedule", **day)["items"]
+    assert item["title"] == "Rapport" and item["busy"] is False  # shown, not busy
+    assert ok(session, "free_time", **day)["free_minutes"] == 30
 
 
 def test_flexible_outing_is_placed_in_its_window(session: Session) -> None:

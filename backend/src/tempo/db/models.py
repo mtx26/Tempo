@@ -4,6 +4,7 @@ Migrations live in ``tempo/db/alembic``; ``tests/integration`` asserts they matc
 """
 
 import uuid
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
@@ -350,6 +351,11 @@ def occurrence_ref(feed: str, uid: str, recurrence_id: str | None) -> str:
     return f"{feed}|{uid}|{recurrence_id or ''}"
 
 
+def feed_of(ref: str | None) -> str:
+    """The feed of a class's identity (``occurrence_ref``)."""
+    return (ref or "").split("|", 1)[0]
+
+
 def series_ref(ref: str) -> str:
     """The beginning of the identity of every occurrence of the same series (feed, UID)."""
     return ref.rsplit("|", 1)[0] + "|"
@@ -507,6 +513,13 @@ class ActivityRow(Base):
             return self.earliest_start_at
         planned = [s.start_at for s in self.sessions if s.state == "planned"]
         return min(planned) if planned else None
+
+    def blocks_time(self, deadlines: Collection[str]) -> bool:
+        """It takes time: not an informative all-day event, nor an event of a calendar of
+        deadlines (``deadlines``: their feeds, ``store.deadline_calendars``; issue #25)."""
+        if self.all_day and not self.busy:
+            return False
+        return not (self.source == ICAL and feed_of(self.source_ref) in deadlines)
 
     def attended(self) -> tuple[datetime, datetime] | None:
         """The time of a fixed activity as the user attends it: None when absent, else the

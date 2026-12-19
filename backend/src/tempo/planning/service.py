@@ -41,6 +41,7 @@ from tempo.db.store import (
     active_version,
     attended,
     audit,
+    deadline_calendars,
     declared_stays,
     digest,
     get_setting,
@@ -389,9 +390,10 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         )
     ).all()
     done = logged(session, [act.id for act in rows])
+    deadlines = deadline_calendars(session)
     for act in rows:
-        if act.all_day and not act.busy:
-            continue  # informative all-day event: shown, blocks nothing
+        if not act.blocks_time(deadlines):
+            continue  # informative all-day event, or a deadline: shown, blocks nothing
         ref = f"activity:{act.id}"
         place = None if act.all_day else directory.get(act.place_id)
         departure = directory.get(act.depart_place_id)

@@ -15,6 +15,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.tempo.const import (
     CONF_CALENDAR_BASE_URL,
+    CONF_DEADLINE_CALENDARS,
     CONF_ICS_URL,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
@@ -194,6 +195,25 @@ async def test_options_flow(
     coordinator = init_integration.runtime_data.coordinator
     assert coordinator.update_interval is not None
     assert coordinator.update_interval.total_seconds() == 120
+
+
+async def test_options_mark_calendars_of_deadlines(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """Issue #25: the calendars of deadlines chosen are sent to Tempo (never busy time)."""
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    chosen = {
+        CONF_TRACKER_ENTITY_ID: init_integration.data[CONF_TRACKER_ENTITY_ID],
+        CONF_SCAN_INTERVAL: 120,
+        CONF_DEADLINE_CALENDARS: ["calendar.remises"],
+    }
+    result = await hass.config_entries.options.async_configure(result["flow_id"], chosen)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert init_integration.options[CONF_DEADLINE_CALENDARS] == ["calendar.remises"]
+    assert calls(aioclient_mock, "POST", "/v1/operations/update_settings")[-1][2] == {
+        "deadline_calendars": ["calendar.remises"]
+    }
 
 
 async def _to_settings(hass: HomeAssistant) -> str:

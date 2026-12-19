@@ -32,6 +32,7 @@ from tempo.const import (
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
+    DEADLINE_CALENDARS_SETTING,
     JOURNEY_ALTERNATIVES,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
@@ -307,6 +308,7 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "class_tolerance_minutes": get_setting(ctx.session, "class_tolerance_minutes"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
         "session_preferences": get_setting(ctx.session, SESSION_SETTING) or {},
+        "deadline_calendars": get_setting(ctx.session, DEADLINE_CALENDARS_SETTING) or [],
         "planned_locations": _planned_locations(ctx),
         "base_locations": bases,
         "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
@@ -360,7 +362,7 @@ def free_time(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
     busy = []
     for item in schedule_items(ctx.session, start, end, tz=ctx.tz, as_of=ctx.now):
         stated = item.get("attendance", {})
-        if stated.get("absent") or (item.get("all_day") and not item.get("busy")):
+        if stated.get("absent") or not item.get("busy", True):
             continue
         # As attended (``ActivityRow.attended``): the stated arrival and departure.
         begins = datetime.fromisoformat(stated.get("arrive_at", item["start"]))
@@ -2260,6 +2262,11 @@ class SettingsChangeIn(Strict):
     )
     departure_reminder_minutes: list[Annotated[int, Field(ge=0)]] | None = Field(
         default=None, description="Minutes before the advised leave time"
+    )
+    deadline_calendars: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None,
+        description="Calendars of deadlines (Home Assistant calendar entity ids or feed names): "
+        "their events are shown, never busy time (replaces the list)",
     )
     session_preferences: dict[str, int] | None = Field(
         default=None,

@@ -13,6 +13,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_API_TOKEN, CONF_SCAN_INTERVAL, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
@@ -39,6 +40,7 @@ from .api import (
 )
 from .const import (
     CONF_CALENDAR_BASE_URL,
+    CONF_DEADLINE_CALENDARS,
     CONF_ICS_URL,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
@@ -106,6 +108,18 @@ def _notify_selector(hass: HomeAssistant) -> SelectSelector:
     names = sorted([*notify, *hass.states.async_entity_ids("script")])
     return SelectSelector(
         SelectSelectorConfig(options=names, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
+    )
+
+
+def _deadline_selector(hass: HomeAssistant, entry_id: str) -> EntitySelector:
+    """Calendars of Home Assistant, Tempo's own left out (it publishes them)."""
+    own = [
+        e.entity_id
+        for e in er.async_entries_for_config_entry(er.async_get(hass), entry_id)
+        if e.domain == "calendar"
+    ]
+    return EntitySelector(
+        EntitySelectorConfig(domain="calendar", multiple=True, exclude_entities=own)
     )
 
 
@@ -341,6 +355,9 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 errors = {CONF_PROPOSAL_PAGE: "invalid_page"}
             if not errors and tracker != current_tracker:
                 errors = await _push_tracker(client, tracker)
+            deadlines = sorted(user_input.get(CONF_DEADLINE_CALENDARS) or [])
+            if not errors and deadlines != entry.options.get(CONF_DEADLINE_CALENDARS, []):
+                errors = await _patch_settings(client, {CONF_DEADLINE_CALENDARS: deadlines})
             if not errors:
                 errors = await _save_ics_url(client, self._ics_shown, user_input)
             if not errors:
@@ -350,6 +367,8 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 }
                 if notify:
                     options[CONF_NOTIFY_SERVICE] = notify
+                if deadlines:
+                    options[CONF_DEADLINE_CALENDARS] = deadlines
                 if page:
                     options[CONF_PROPOSAL_PAGE] = page
                 base = (user_input.get(CONF_CALENDAR_BASE_URL) or "").strip().rstrip("/")
@@ -373,6 +392,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             vol.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
+            vol.Optional(CONF_DEADLINE_CALENDARS): _deadline_selector(self.hass, entry.entry_id),
             **_ics_fields(ics),
         }
         base = entry.options.get(CONF_CALENDAR_BASE_URL, "")
@@ -382,6 +402,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
             CONF_PROPOSAL_PAGE: entry.options.get(CONF_PROPOSAL_PAGE, ""),
             CONF_CALENDAR_BASE_URL: base,
+            CONF_DEADLINE_CALENDARS: entry.options.get(CONF_DEADLINE_CALENDARS, []),
             CONF_ICS_URL: ics.get("url") or "",
         }
         self._ics_shown = ics  # what the submitted field is compared with

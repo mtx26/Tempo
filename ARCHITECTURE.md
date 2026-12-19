@@ -726,6 +726,12 @@ Règles du modèle :
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
+- Agendas d'échéances (issue #25) : le réglage `deadline_calendars` (noms de flux, identifiants
+  `calendar.*` de Home Assistant, choisis dans les options de l'intégration ou par
+  `update_settings`) classe un agenda : ses événements sont affichés, jamais du temps occupé
+  (`ActivityRow.blocks_time`, appliqué là où les événements deviennent des contraintes :
+  `planning.service.build_input`, `views.schedule_items` (`busy`) et `free_time`). La
+  synchronisation iCal (`worker.jobs.ics_sync`, `sync.ics_repository`) est inchangée.
 - Trajets d'une activité, cours compris (étape T2, décision de l'utilisateur du 03/12 : un
   trajet appartient toujours à son activité) : `travel_to` (aller ; faux : l'utilisateur s'y
   rend par ses propres moyens), `travel_back` (retour ; faux : il rentre par ses propres

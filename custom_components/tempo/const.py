@@ -20,6 +20,8 @@ dashboard of Lia's card, with the conversation); empty: the app opens as before.
 CONF_ICS_URL: Final = "ics_url"
 """Kept by the backend (PUT /v1/ics), shown in the options (GET /v1/ics), never stored in the
 entry nor logged."""
+CONF_DEADLINE_CALENDARS: Final = "deadline_calendars"
+"""Calendars of deadlines: their events are never busy time in Tempo (issue #25)."""
 
 LIA_REPLY_EVENT: Final = "lia_reply"
 """Fired by Lia's integration (the home's generic assistant, repository maison) after each reply,
