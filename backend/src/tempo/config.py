@@ -38,9 +38,10 @@ class Settings(BaseSettings):
     turn (``api/lia.py``); nothing of the REST API."""
 
     calendar_token: SecretStr | None = None
-    """Secret path segment of the read-only iCalendar feed ``/calendar/<token>.ics`` (Docker
-    secret ``tempo_calendar_token``), generated apart from the API token: calendar apps cannot
-    send a header, so the URL itself is the credential. Unset: no feed."""
+    """Secret path segment of the read-only iCalendar feeds ``/calendar/<token>/planning.ics``
+    and ``/calendar/<token>/trajets.ics`` (Docker secret ``tempo_calendar_token``), generated
+    apart from the client tokens: calendar apps cannot send a header, so the URL itself is the
+    credential. Unset: no feed."""
 
     database_url: SecretStr | None = None
     """SQLAlchemy URL of PostgreSQL (e.g. from the Docker secret ``tempo_database_url``)."""

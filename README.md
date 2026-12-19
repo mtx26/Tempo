@@ -1,17 +1,18 @@
 # Tempo
 
 Tempo is a self-hosted personal planner that you manage **only through conversation**, by text
-or voice, in [Home Assistant](https://www.home-assistant.io/). It combines your university
+or voice, with Lia, the home's assistant in [Home Assistant](https://www.home-assistant.io/)
+(a separate project). It combines your university
 timetable, study workload, tasks, sports training and competitions, personal events, places and
 public transport into a single plan. It recomputes the plan automatically when something
 changes and tells you when to leave.
 
 This repository contains the backend (the HTTP API, the autonomous worker, the database schema,
 the planner, the routing setup and the local development stack) and, since 0.11.0, the Home Assistant
-integration (conversation agent, calendar, sensors, notifications, phone location):
+integration (calendars, sensors, notifications, phone location, known places):
 `custom_components/tempo` at the root, where HACS looks for it, and its development project in
 [`homeassistant/`](homeassistant) ([its README](homeassistant/README.md)). Up to 0.10.0 the
-integration lived in [mtx26/tempo-homeassistant](https://github.com/mtx26/tempo-homeassistant).
+integration lived in a separate repository.
 
 > [!NOTE]
 > The reference specification, [ARCHITECTURE.md](ARCHITECTURE.md), and the development rules,
@@ -36,19 +37,18 @@ integration lived in [mtx26/tempo-homeassistant](https://github.com/mtx26/tempo-
 
 ## Status
 
-Tempo is functional and tested locally against a real PostgreSQL, a real MOTIS and a real Home
-Assistant client. Version 0.9.0 runs in production since 2026-12-06; 0.10.0, released on
-2026-12-07, is not deployed yet.
+Tempo is functional and tested against a real PostgreSQL, a real MOTIS and a real Home Assistant
+client. It runs in production; each version is tagged `vX.Y.Z`.
 
 | Area | Status |
 |---|---|
 | Events, tasks, study planning, scheduling conditions, places, transport routing, combined planning, plan stability, conflicts, approvals, notifications, autonomous worker, explanations | **Implemented and tested.** Automated tests run on a real PostgreSQL 16, and on a real MOTIS where routing is involved. |
-| Conversation (Gemini) | **Implemented, partially verified.** The tests use a simulated Gemini client. Real Gemini was exercised on 2026-11-26 on earlier conversation flows. The newer clarification tool selection has not been verified against real Gemini yet. |
+| Conversation (Lia) | **Implemented, partially verified.** Since 0.22.0 the conversation goes only through Lia, the home's assistant (a separate project), over Tempo's MCP server `/mcp`; Tempo calls no model. The conversation corpus runs through Lia's own loop with a simulated model (`tests/integration/lia_pilot.py`). |
 | University timetable (iCal) | **Implemented, partially verified.** Tested on fixtures. The real university feed was validated locally on 2026-11-25. The worker runs in production since 2026-12-06 (0.9.0). |
-| Coach sessions (coachbox) | **Implemented, partially verified.** The API path used by connected services is tested. coachbox itself (separate repository) is tested against simulated services. The real coachbox has not been tested against Tempo. It is deployed in production since 2026-12-06 (one replica, with 0.9.0). |
+| Coach sessions (coachbox) | **Implemented, partially verified.** The API path used by connected services is tested. coachbox itself (separate repository) is tested against simulated services. The real coachbox has not been tested against Tempo. It runs in production. |
 | Docker stack | **Run locally.** The full stack (PostgreSQL, migrations, API, worker, real-time relay, national MOTIS) has been started and used locally, including a backup and a restore drill against its database. |
 | Home Assistant integration | **Implemented and tested.** Its tests use a simulated backend. A backend contract test runs the real integration client against the real backend. A disposable Home Assistant 2026.11.2 container was driven against the development stack. Installed through HACS in the production Home Assistant (08/12). |
-| Production | **Deployed.** 0.15.0 runs since 2026-12-08 (Swarm stack `tempo` of the maison repository in Portainer, worker active, coachbox and Lia 1/1, schema `0037`). Versions are tagged `vX.Y.Z` and CI publishes the container images to GHCR. The restore drill on the server is left to the owner. |
+| Production | **Deployed** as a Docker Swarm stack kept outside this repository, with coachbox and Lia alongside. Versions are tagged `vX.Y.Z` and CI publishes the container images to GHCR ([Container image contract](#container-image-contract)). The restore drill is left to the owner. |
 
 The detailed status, requirement by requirement and with the tests that prove each one, is in
 [ARCHITECTURE.md §12](ARCHITECTURE.md#12-état-réel-et-recette).
@@ -62,9 +62,11 @@ ARCHITECTURE.md §3.
 
 ```mermaid
 flowchart LR
-  user((User)) -->|text or voice| ha["Home Assistant<br/>Tempo integration"]
+  user((User)) -->|text or voice| lia["Lia<br/>home's assistant, separate"]
+  user -->|reads| ha["Home Assistant<br/>Tempo integration"]
+  lia <-->|"/mcp: instructions, tools, turn"| api
   coachbox["coachbox<br/>separate service"] -->|"/v1/operations"| api
-  ha <-->|"conversation, plan, GPS"| api
+  ha <-->|"plan, GPS, zones"| api
   subgraph backend["Tempo backend (Docker)"]
     api["FastAPI API<br/>assistant and operation catalog"]
     worker["Worker<br/>no LLM"]
@@ -74,7 +76,6 @@ flowchart LR
     relay["GTFS-RT relay"]
     updater["Routing data updater"]
   end
-  api <-->|tool calls| gemini["Gemini<br/>Vertex AI"]
   api --> solver
   worker --> solver
   api <--> db
@@ -92,23 +93,22 @@ flowchart LR
 
 | Component | Role |
 |---|---|
-| **FastAPI** (`python -m tempo.api`) | Authenticated HTTP API. Every read and change goes through a single typed operation catalog (`tempo.assistant.catalog`), shared by the conversation, Home Assistant and connected services. `/health` is public. `/v1/status`, `/v1/diagnostics`, `/v1/conversation`, `/v1/operations`, `/v1/openapi.json`, `/v1/llm`, `/v1/ics` and `/v1/location` require the bearer token. `/calendar/<token>.ics` is an optional read-only iCalendar feed. |
-| **PostgreSQL 16** | Single source of truth: activities, places, scheduling conditions, published plans, proposals, notifications, conversations and job state. Home Assistant never stores planning data. The schema is managed by Alembic migrations (`python -m tempo.db upgrade`). |
+| **FastAPI** (`python -m tempo.api`) | Authenticated HTTP API. Every read and change goes through a single typed operation catalog (`tempo.assistant.catalog`), shared by the conversation, Home Assistant and connected services. `/health` is public. `/v1/status`, `/v1/diagnostics`, `/v1/operations`, `/v1/openapi.json`, `/v1/ics`, `/v1/location` and `/v1/zones` require a client's bearer token (one per client, [Configuration](#configuration)). `/mcp` serves Lia and Claude, each with its own token. `/calendar/<token>/planning.ics` and `/calendar/<token>/trajets.ics` are optional read-only iCalendar feeds. |
+| **PostgreSQL 16** | Single source of truth: activities, places, scheduling conditions, published plans, proposals and the drafts of pending requests, notifications and job state. Home Assistant never stores planning data. The schema is managed by Alembic migrations (`python -m tempo.db upgrade`). |
 | **OR-Tools CP-SAT** | Runs inside the API and the worker. **One** constraint model places study and every flexible activity around fixed events and mandatory travel over a 14-day horizon. An independent validator checks the final plan before it is published. Time limit: 30 s in the worker, 20 s during a conversation. |
 | **MOTIS** (v2.11.4, official binary pinned by SHA-256) | Self-hosted door-to-door routing on Belgian GTFS timetables and OpenStreetMap, plus local geocoding for address search. Real-time data for SNCB, TEC and De Lijn arrive through the GTFS-RT relay. STIB is routed on its static GTFS only. GPS coordinates are never sent to an external routing service. |
-| **Gemini** on Google Cloud Vertex AI | Interprets the conversation only. It calls catalog operations as tools; the code validates each call and applies the business rules. The default model is `gemini-3.5-flash-lite`, selectable from Home Assistant. A conversation turn has a 60 s budget. If Gemini is unavailable, Tempo says so and changes nothing. |
+| **Lia** (separate project) | The only conversation layer: the home's assistant, in Home Assistant. Lia calls its model, keeps the history and drives Tempo through `/mcp`; Tempo serves the instructions, the catalog operations as tools and the state of the turn, validates each call and applies the business rules. Tempo itself calls no model. If the model is unavailable, Lia says so and nothing changes. |
 | **Worker** (`python -m tempo.worker`) | Runs without the LLM: iCal synchronisation (every 30 min, and at its next round for a new URL), recurring series, travel profiles, replanning, reminders, departure check (every 2 min) and data retention. Job state is stored in the `job_run` table. |
 | **GTFS-RT relay** (`python -m tempo.transport.rt_relay`) | Polls the Belgian Mobility real-time feeds within the portal quota and serves them to MOTIS on the internal network (port 8090, never published). |
 | **Routing data updater** (`python -m tempo.transport.gtfs_update`) | Downloads GTFS timetables from the Belgian Mobility portal and OpenStreetMap extracts, validates them and replaces them atomically. The MOTIS supervisor then rebuilds the graph while the previous one keeps serving. |
-| **Home Assistant integration** ([`custom_components/tempo`](custom_components/tempo), [README](homeassistant/README.md)) | Conversation agent, read-only calendar and task list, sensors, notifications, and the phone position from the configured `device_tracker`. |
+| **Home Assistant integration** ([`custom_components/tempo`](custom_components/tempo), [README](homeassistant/README.md)) | Read-only calendars « Planning » and « Trajets » and task list, sensors (first departure today and tomorrow, home of the day, class changes, …), notifications, the phone position from the configured `device_tracker` and the zones chosen as known places. |
 | **coachbox** (separate service) | Reads the coach's e-mails and writes the training sessions through the API, like any connected service. Tempo itself reads no mailbox. |
 
 ### How the components interact
 
-1. **Conversation.** You talk to the Tempo agent in Assist. The integration sends the text to
-   `POST /v1/conversation` with the Assist conversation ID and an `Idempotency-Key`. The backend
-   gives Gemini the conversation and the operation catalog. Gemini answers with tool calls,
-   which the backend checks against strict schemas and runs through the domain rules.
+1. **Conversation.** You talk to Lia. For each turn Lia calls Tempo's MCP server (`/mcp`):
+   Tempo gives the instructions and the operation catalog as tools, and Lia's model answers with
+   tool calls, which Tempo checks against strict schemas and runs through the domain rules.
 2. **Preview and confirmation.** Every change, even a simple, isolated creation, is simulated,
    shown as a preview and rolled back. It is applied only when you confirm in the same thread.
 3. **Planning.** CP-SAT places the flexible activities around fixed events, using MOTIS travel
@@ -118,8 +118,9 @@ flowchart LR
    timetable, replans, computes travel profiles, sends reminders and checks departures against
    the phone position and real-time data.
 5. **Display.** The integration polls the backend (every 60 s by default). It shows the plan as
-   a read-only calendar, the remaining work as a read-only to-do list, plus sensors and
-   notifications. It pushes the phone's GPS position to `/v1/location`.
+   two read-only calendars (« Planning » and « Trajets »), the remaining work as a read-only
+   to-do list, plus sensors and notifications. It pushes the phone's GPS position to
+   `/v1/location` and the zones chosen as known places to `/v1/zones`.
 
 ## Features
 
@@ -128,7 +129,8 @@ flowchart LR
   ask questions about the plan. There are no business buttons or forms.
 - **University timetable.** Classes and exams synchronised from the university iCal feed are
   fixed. Changes and cancellations are applied without duplicates. Room names are mapped to
-  buildings through aliases.
+  buildings through aliases. A calendar marked as deadlines in the integration options (for
+  example the Moodle submissions) is never busy time.
 - **Study and tasks.** Workload per subject or task, with optional deadlines, split into
   sessions of 60 to 120 minutes by default and spread regularly until the deadline. Nothing is scheduled
   after a deadline without your approval. You report the minutes actually worked.
@@ -138,8 +140,11 @@ flowchart LR
   locations.
 - **Scheduling conditions.** A single kind of rule: wanted or avoided, strict or weighted, for
   everything, a category or one activity, permanent or temporary.
-- **Places and presence.** Known places and aliases, residences in any rhythm, planned stays, and
-  the real GPS position, taken only from the configured phone tracker.
+- **Places and presence.** The zones of Home Assistant chosen in the integration options are the
+  known places (name, position, radius; Tempo keeps their stop, aliases and accesses), plus
+  residences in any rhythm, planned stays, and the real GPS position, taken only from the
+  configured phone tracker. The phone inside a zone is at that place: the morning's first trip
+  leaves from it.
 - **Transport.** Mandatory, direct trips between consecutive commitments. Door-to-door
   itineraries by arrival deadline, earliest departure or time window. Preferred or avoided
   lines and modes, maximum journey time.
@@ -151,12 +156,14 @@ flowchart LR
   history, based only on real results.
 - **Connected services.** Trusted services write their own items through the same operations
   as the conversation ([details](#connected-services-api)).
-- **Phone calendar feed.** An optional, read-only iCalendar subscription to the published plan.
+- **Phone calendar feeds.** Two optional, read-only iCalendar subscriptions: « Planning Tempo »
+  (what Tempo creates, never an imported class) and « Trajets Tempo » (one event per trip, with
+  its lines and stops, linked to its activity).
 
 ## Using Tempo
 
-In Home Assistant, select the **Tempo** conversation agent in Assist and speak naturally. The
-assistant is instructed to answer in French. Example requests, with English translations:
+Talk to Lia, the home's assistant in Home Assistant, and speak naturally. Tempo's instructions
+ask for answers in French. Example requests, with English translations:
 
 - « Prévois 15 heures de physique avant vendredi » (*plan 15 hours of physics before Friday*;
   nothing is scheduled after the deadline without your approval).
@@ -199,16 +206,16 @@ The plan books a trip from the time you actually need to leave. For an 8:20 bus 
 five-minute walk to the stop, the trip starts at 8:15. The time before that departure remains
 available, including after a commitment while you wait for the return trip.
 
-Home Assistant displays the plan passively: the `calendar.tempo` calendar, the remaining work in
-`todo.tempo_tasks`, sensors (next event, next departure, plan status, proposals, …) and
-notifications. There are no business buttons or forms: the buttons of a notification only answer
+Home Assistant displays the plan passively: the calendars « Planning » (`calendar.tempo`) and
+« Trajets », the remaining work in `todo.tempo_tasks`, sensors (next event, first departure today
+and tomorrow, home of the day, class changes, plan status, proposals, …) and notifications. There are no business buttons or forms: the buttons of a notification only answer
 Lia, as a message would. Each calendar item keeps its identifier
 from one computation to the next (an activity session, a trip). Past sessions remain displayed
 with their state (done, partial, missed). Study, tasks, training and outings are a single kind
 of data, the activity, planned as one block or in sessions. The remaining-work list shows open
 study and tasks.
 
-The conversation goes through Gemini: if it is unavailable, Tempo says so and changes nothing.
+The conversation goes through Lia: if its model is unavailable, Lia says so and nothing changes.
 Synchronisation, planning, trips, reminders and the departure check never depend on the LLM and
 remain automatic. Anything that is not fixed, started or locked can be moved, including today.
 Lock an item (« Verrouille mon entraînement ») to keep it in place, and unlock it to release it.
@@ -238,8 +245,8 @@ departure is needed. A strict preference that makes a class unreachable is repor
 To review a compound request, ask for example « Simule l'annulation de mon rendez-vous de sport
 et le déplacement de ma séance de physique » (*simulate cancelling my sports appointment and
 moving my physics session*). Tempo records the batch after the simulation and asks for your
-approval: answer simply (« oui, vas-y », « non merci ») within 15 minutes in the same Assist
-thread. Nothing is applied in the reply that prepares the request. One request waits per thread:
+approval: answer simply (« oui, vas-y », « non merci ») within 15 minutes in the same
+conversation. Nothing is applied in the reply that prepares the request. One request waits per thread:
 a new request in the same thread is added to it, the preview shows everything that changes, and
 your answer applies to all of it. If the new request cannot be added (or the reply is cut
 short), Tempo says why and the pending preview stays as it was. You can confirm and ask for
@@ -247,7 +254,7 @@ something else in the same sentence (« oui, et ajoute le dentiste demain », *y
 dentist tomorrow*): the confirmation applies to the pending request, and the new request gets
 its own preview. A refusal ends the message: nothing else is prepared, and Tempo asks you to
 say the other request again. If the plan or one of its inputs has changed, ask for a new
-preview. The decision goes through Gemini: during an outage, nothing is decided.
+preview. The decision goes through Lia: during an outage of its model, nothing is decided.
 
 If Tempo asks for a clarification, answer in the same thread. Prepared operations and their
 constraints stay as a draft for 24 hours after the last clarification. The preview groups the
@@ -263,13 +270,9 @@ same way during synchronisation, each room by its building, which is the part be
 dot (« NiDeVinci.Vaughan »: alias « NiDeVinci »). An unknown building is asked once, and the
 class is placed at the next synchronisation (at most 30 minutes) after the alias is added.
 
-Home Assistant sends one `Idempotency-Key` per turn and reuses the same key after a dropped
-connection. Other HTTP clients can provide this key too. Update the backend before the Home
-Assistant integration so that the API accepts the `user_id` field sent by Assist.
-
 ### Connected services (API)
 
-A trusted service (the coach, for example) writes its own items through the API, with the API
+A trusted service (the coach, for example) writes its own items through the API, with its own
 token (`Authorization: Bearer …`) and the same operations as the conversation:
 
 - `POST /v1/operations/create_event` with `source` (the service name, for example `coach`, not
@@ -289,15 +292,13 @@ preferences: Tempo may move the session). `after` lists the external identifiers
 already-sent items that the item must never precede.
 
 The OpenAPI schema of the API, with every operation and its fields, is served behind the token
-at `GET /v1/openapi.json`. An `Idempotency-Key` makes a request safe to repeat. The API token is
-shared: the rule that a service only writes the items of its own source is a trust convention,
-not an enforced check.
+at `GET /v1/openapi.json`. An `Idempotency-Key` makes a request safe to repeat. Each client has
+its own token; coachbox's only writes the items of its source (`source: coach`, else 403).
 
 Tempo no longer reads the coach's e-mails. The independent **coachbox** service (separate
-`coachbox` repository, image `ghcr.io/mtx26/coachbox`) reads the mailbox, has Gemini read each
-e-mail and sends the sessions through this API (source `coach`, external identifier
+`coachbox` repository, image `ghcr.io/mtx26/coachbox`) reads the mailbox, extracts the sessions
+from each e-mail and sends them through this API (source `coach`, external identifier
 `<Message-ID>#<n>`). Its configuration, secrets and operation are described in its own README.
-The production stack in [mtx26/maison](https://github.com/mtx26/maison) runs it.
 
 ## Repository layout
 
@@ -305,7 +306,7 @@ The production stack in [mtx26/maison](https://github.com/mtx26/maison) runs it.
 |---|---|
 | [`backend/`](backend) | Python package `tempo` (FastAPI API, worker, scheduler, transport, synchronisation), tests, benchmarks, scripts, `Dockerfile`. |
 | [`routing/`](routing) | MOTIS image (`Dockerfile`); configurations `config/brussels.yml` (test) and `config/belgium.yml` (national); `scripts/supervisor.sh`, which rebuilds the graphs atomically when the data or the configuration change while the graph in service keeps answering. Local geocoding (`geocoding: true`) powers address search. |
-| [`deploy/`](deploy) | `compose.dev.yml` (local stack) and its secret helper script. The production stack is in [mtx26/maison](https://github.com/mtx26/maison). |
+| [`deploy/`](deploy) | `compose.dev.yml` (local stack) and its secret helper script. The production stack is not in this repository: it runs the published images ([Container image contract](#container-image-contract)). |
 | [`.github/workflows/`](.github/workflows) | CI: format, lint, type checks, tests, dependency audit and image publication. |
 | [`.claude/`](.claude), [`.agents/`](.agents) | Development agents, skills and hooks (see [Static analysis and development agents](#static-analysis-and-development-agents)). |
 | [`custom_components/tempo/`](custom_components/tempo), [`hacs.json`](hacs.json) | Home Assistant integration, at the root as HACS requires. |
@@ -320,9 +321,8 @@ The production stack in [mtx26/maison](https://github.com/mtx26/maison) runs it.
   `$LOCALAPPDATA/Programs/DockerDesktop/resources/bin`.
 - For routing data: a Belgian Mobility Standard key (data.belgianmobility.io). It is mandatory
   for the real-time relay and the routing data updater.
-- Optional: a Google Cloud project with Vertex AI and a service account key, for the
-  conversation; the university iCal URL, for the timetable (entered in the Home Assistant
-  integration options).
+- Optional: the university iCal URL, for the timetable (entered in the Home Assistant
+  integration options); a checkout of Lia (separate project), for the conversation tests.
 
 The commands below use Bash. On Windows they are written for Git Bash (`cygpath`,
 `MSYS_NO_PATHCONV`).
@@ -335,8 +335,8 @@ uv sync
 # Disposable PostgreSQL 16 for the tests (keep it running; it prints TEMPO_TEST_DATABASE_URL)
 uv run --no-project --python 3.12 --with pgserver python scripts/dev_postgres.py .pgdata
 # Quality checks (in another terminal)
-uv run ruff format --check . && uv run ruff check . && uv run mypy src tests
-TEMPO_TEST_DATABASE_URL=... uv run pytest -q --cov=tempo
+uv run ruff format --check . && uv run ruff check . && uv run --with-editable <lia>/lia mypy src tests
+TEMPO_TEST_DATABASE_URL=... uv run --with-editable <lia>/lia pytest -q --cov=tempo
 ```
 
 Optional test variables. Without them, the tests concerned are **skipped with their reason**,
@@ -345,10 +345,12 @@ never silently passed:
 - `TEMPO_TEST_MOTIS_URL`: MOTIS Brussels.
 - `TEMPO_TEST_MOTIS_BE_URL`: national MOTIS.
 - `TEMPO_TEST_BMC_KEY`: real Belgian Mobility gateway (3 requests).
-- `TEMPO_TEST_LIA_REPO`: a checkout of [maison](https://github.com/mtx26/maison); the
-  conversation corpus (`test_assistant.py`, `test_assistant_characterization.py`,
-  `test_review_gaps.py`) also runs through Lia's own loop (`tests/integration/lia_pilot.py`):
-  `TEMPO_TEST_LIA_REPO=<checkout> uv run --with-editable <checkout>/lia pytest ...`.
+- Lia (`<lia>` above, `TEMPO_TEST_LIA_REPO` by convention): a checkout of Lia's repository at
+  the tag CI uses (`LIA_REF` in `.github/workflows/ci.yml`), installed with
+  `--with-editable <lia>/lia`. The conversation corpus (`test_assistant.py`,
+  `test_assistant_characterization.py`, `test_turn_protocol.py`, part of `test_review_gaps.py`)
+  runs through Lia's own loop (`tests/integration/lia_pilot.py`). Without Lia these modules are
+  left out of the run (the exception to the rule above); CI always runs them.
 - `TEMPO_TEST_POSTGRES_CONTAINER`: PostgreSQL restart test. It uses a disposable Docker
   container named `tempo-audit-…`, published on a fixed local port, and restarts it.
 
@@ -357,8 +359,8 @@ displayed port (see `.pgdata/log`).
 
 CI (`.github/workflows/ci.yml`) runs the same checks on pushes to `main`, on `v*` tags and on
 pull requests: Ruff format and lint, mypy, pytest on PostgreSQL 16 with at least 90 % coverage
-(the contract with the real Home Assistant client of `custom_components/tempo` included), and
-`pip-audit`.
+(the contract with the real Home Assistant client of `custom_components/tempo` and the
+conversation corpus through Lia included), and `pip-audit`.
 
 The Home Assistant integration is tested on Linux or WSL only, from `homeassistant/`
 (`.github/workflows/validate.yml`: hassfest, HACS, Ruff, mypy strict, pytest): see
@@ -476,13 +478,13 @@ docker compose -f deploy/compose.dev.yml up -d # postgres -> migrate -> api (127
 
 The stack also needs the Belgian Mobility key in `deploy/secrets/tempo_bmc_partner_key` and the
 `tempo-routing-belgium` volume (see [Local MOTIS](#local-motis)). For the university timetable,
-enter its iCal URL in the Home Assistant integration options (`PUT /v1/ics`). The development
-stack does not pass Vertex AI settings to the API.
+enter its iCal URL in the Home Assistant integration options (`PUT /v1/ics`). Lia is not part of
+the development stack.
 
 ### Real Home Assistant acceptance test
 
 A disposable, real Home Assistant (never your own instance) connected to the development stack:
-config flow, entities, Assist conversation, phone GPS, task list.
+config flow, entities, phone GPS, task list (the conversation is Lia's, not tested here).
 
 ```bash
 export PATH="$LOCALAPPDATA/Programs/DockerDesktop/resources/bin:$PATH"
@@ -493,44 +495,45 @@ cp -r custom_components/tempo/. $CFG/custom_components/tempo/
 printf 'default_config:\n' > $CFG/configuration.yaml
 MSYS_NO_PATHCONV=1 docker run -d --name tempo-ha-e2e --network tempo-dev_front \
   -p 127.0.0.1:18123:8123 -v "$(cygpath -w $CFG):/config" ghcr.io/home-assistant/home-assistant:2026.11.2
-cd backend && uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_api_token  # prints "N/M checks passed"
+cd backend && uv run python scripts/ha_e2e.py ../deploy/secrets/tempo_ha_token  # prints "N/M checks passed"
 ```
 
 An acceptance scenario on the full stack (`docker compose ... up -d`, national MOTIS) covers
 stability, minimal moves, real trips, a conflict with a locked block notified and then resolved
 by unlocking, an explained partial plan, a direct trip between activities, and location. It uses
 development data only:
-`cd backend && uv run python scripts/live_scenario.py ../deploy/secrets/tempo_api_token`.
+`cd backend && uv run python scripts/live_scenario.py ../deploy/secrets/tempo_ha_token`.
 
 ## Configuration
 
 The server configuration goes through Docker secrets (`/run/secrets/<name>`) or `TEMPO_*`
-variables. The technical settings chosen in Home Assistant (AI model, university iCal URL) are
-stored in the database. No secret is stored in Git or written to the logs.
+variables (a secret `tempo_<setting>` mounted by the stack is read from its file). The technical
+settings chosen in Home Assistant (university iCal URL, calendars of deadlines, zones) are stored
+in the database. No secret is stored in Git or written to the logs.
 
 | Setting | Service | Purpose |
 |---|---|---|
-| `tempo_api_token` (secret) | api | Service token entered in Home Assistant: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
-| `tempo_ha_token`, `tempo_coachbox_token`, `tempo_claude_token`, `tempo_lia_token` (secrets, optional) | api | One token per service, each distinct: Home Assistant's opens the API; coachbox's only writes the elements of its source (`create_event`, `delete_event` with `source: coach`, else 403); Claude's opens only the MCP server `/mcp` (mounted when it is set; read operations of the catalogue, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP); Lia's opens only `/mcp` too, where Lia (the conversation agent outside Tempo) is served the conversation's turn: Gemini's tools and instructions, the turn kept by Lia between calls (ARCHITECTURE.md §2). The production stack ([maison](https://github.com/mtx26/maison)) mounts `tempo_lia_token`; the shared `tempo_api_token` keeps working until Home Assistant and coachbox use their own. |
-| `tempo_calendar_token` (secret) | api | Token of the read-only iCalendar feed `/calendar/<token>.ics` (phone calendar), distinct from `tempo_api_token`. Without it, there is no feed. |
-| `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<role>:<password>@postgres:5432/tempo`, with a single role that owns the schema. The production stack ([maison](https://github.com/mtx26/maison)) mounts the `tempo_owner_database_url` secret under this name. |
-| `TEMPO_VERTEX_PROJECT_ID`, secret `tempo_gcp_credentials`, `TEMPO_LLM_MODEL` (default `gemini-3.5-flash-lite`, can be changed from Home Assistant in the integration settings), `TEMPO_VERTEX_REGION` (default `global`) | api | LLM of the conversational assistant: Gemini on Google Cloud Vertex AI. You need a Google Cloud project (with the Vertex AI / Agent Platform API enabled) and the JSON key of a service account with the Vertex AI User role; the model must be available to the project. Without a project or key, the conversation announces that Gemini is unavailable. The production stack also passes the project and the key to coachbox. Each call logs one `llm usage` line (usage, model, latency, input tokens including those served by the implicit cache, output and thinking tokens), never the content. |
+| `tempo_ha_token`, `tempo_coachbox_token`, `tempo_claude_token`, `tempo_lia_token` (secrets) | api | One token per client, each distinct (generate each with `python -c "import secrets; print(secrets.token_urlsafe(32))"`); a client without its token is simply not served. Home Assistant's opens the API (entered in the integration); coachbox's only writes the elements of its source (`create_event`, `delete_event` with `source: coach`, else 403); Claude's opens only the MCP server `/mcp` (read operations of the catalog, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP); Lia's opens only `/mcp` too, where Lia is served the conversation's turn: the instructions, the tools, the turn kept by Lia between calls (ARCHITECTURE.md §2). |
+| `tempo_api_token` (secret, deprecated) | api | Former token shared by every client: it still opens the whole API when set. Since 0.22.0 no client needs it: remove it once each client uses its own. |
+| `tempo_calendar_token` (secret) | api | Secret path segment of the read-only iCalendar feeds `/calendar/<token>/planning.ics` and `/calendar/<token>/trajets.ics` (phone calendar), distinct from every client token. Without it, there is no feed. |
+| `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<role>:<password>@postgres:5432/tempo`, with a single role that owns the schema. A stack can mount a secret of another name under this one (`target: tempo_database_url`). |
 | `TEMPO_MOTIS_URL` | api, worker | `http://routing:8080`. |
 | `TEMPO_RT_RELAY_URL` | api | Optional internal URL of the relay for diagnostics; `http://tempo-rt-relay:8090` in the provided stacks. |
 | `TEMPO_TIMEZONE` | api, worker | `Europe/Brussels` by default. |
-| `COACHBOX_*`, secret `coachbox_imap_password` | coachbox | Coach e-mail service: see its README and the [stack variables of maison](https://github.com/mtx26/maison#stack-variables). |
+| `COACHBOX_*` and coachbox's secrets | coachbox | Coach e-mail service: see its README. |
 | `tempo_bmc_partner_key` (secret, **mandatory**) | relay, routing data update | Belgian Mobility Standard key (data.belgianmobility.io), sent only to `api-management-opendata-production.azure-api.net` in the `bmc-partner-key` header. It provides static and real-time timetables for SNCB, TEC and De Lijn (trip updates every minute, alerts every 5 min: 43 % of the 12,000 requests/day quota). Without the key, the relay refuses to start and the update stops with an explicit message; a rejected key (401/403) is reported as such. Status and any pause after a 429: `GET /health` on the relay (`paused_until`, `requests_last_24h`, `last_error`). |
 
-On the Home Assistant side, the integration takes the internal backend URL, the token, the
-phone's `device_tracker`, an optional `notify` service, the AI model, the public calendar
-address and the university timetable iCal URL. That URL often contains a personal token: it is
+On the Home Assistant side, the integration takes the internal backend URL, its token, the
+phone's `device_tracker`, an optional `notify` service, the public calendar address, the zones
+that are the known places, the calendars of deadlines and the university timetable iCal URL. That URL often contains a personal token: it is
 saved by `PUT /v1/ics` (https only) and returned only by `GET /v1/ics` with the last
 synchronisation (from `job_run`), so that the options show it in clear (user's request of 08/12);
 it is never logged, audited without its value and never read by the operation catalogue. It is
 stored in clear in the `app_setting` table, hence in the database
 backups. The worker reads it at each round and synchronises a new URL at once. Everything else
-(places, residences, scheduling conditions, preferences, reminders) is said to the assistant.
-The coordinates of a place come from the user and are never guessed.
+(residences, scheduling conditions, preferences, reminders, places that are not zones) is said
+to the assistant. The coordinates of a place come from the user or from a Home Assistant zone
+and are never guessed.
 
 ## Observability
 
@@ -541,17 +544,16 @@ The coordinates of a place come from the user and are never guessed.
   fresh, stale and untimestamped entities. Its `problems` list names what is configured and
   failing (database, worker, MOTIS, relay, a realtime feed not served, a failed job): the Home
   Assistant integration exposes it as the diagnostic sensor "Service problems".
-- The Docker logs record the latency and result of the API, MOTIS and Gemini calls, as well as
+- The Docker logs record the latency and result of the API and MOTIS calls, as well as
   GTFS imports, graph switches and GTFS-RT matching. Glances and Docker provide CPU, memory and
   free disk space. Tempo limits the MOTIS cache to one planning computation, so that results
   are not reused between two data snapshots.
 
 ## Container image contract
 
-The production stack (Docker Swarm through Portainer, with coachbox and its secrets, upgrades
-and rollbacks) lives in [mtx26/maison](https://github.com/mtx26/maison) ([its deployment guide](https://github.com/mtx26/maison#swarm-deployment-portainer)),
-whose CI checks it against the published images. This repository publishes the images and
-states what they read.
+The production stack (with coachbox, Lia, their secrets, upgrades and rollbacks) is kept outside
+this repository. This repository publishes the images and states what they read; a stack
+needs nothing else.
 
 - **Images** (CI `.github/workflows/ci.yml`): tests run on pushes to `main`, on `v*` tags and
   on pull requests. When they pass on a push, CI publishes `ghcr.io/mtx26/tempo-backend` and
@@ -566,10 +568,10 @@ states what they read.
   read-only root and a writable `/tmp`.
 - **Settings**: `TEMPO_*` variables, or Docker secrets read from `/run/secrets/tempo_<setting>`
   (for example `tempo_database_url`), listed in [Configuration](#configuration). The relay
-  reads `tempo.transport.rt_relay.RelaySettings` (`TEMPO_RELAY_*`, Belgian Mobility key). maison's
-  contract test reads from the image `tempo.config.Settings` (api),
-  `tempo.worker.__main__.WorkerSettings` and `tempo.db.__main__.MigrationSettings`: renaming
-  them breaks it.
+  reads `tempo.transport.rt_relay.RelaySettings` (`TEMPO_RELAY_*`, Belgian Mobility key). The
+  settings classes `tempo.config.Settings` (api), `tempo.worker.__main__.WorkerSettings` and
+  `tempo.db.__main__.MigrationSettings` are part of the contract: a stack's own checks may read
+  them from the image, so renaming them is a breaking change.
 - **`tempo-routing`**: the default entry point is `/opt/motis/motis server` (a graph already
   imported); the production stack replaces it with `/opt/tempo/supervisor.sh`, which serves
   `/data/current`, imports a new graph when `/input/READY` (read-only, the output of
@@ -590,6 +592,11 @@ The notes of the former revisions are in the Git history (README of 0.15.0).
 
 Tempo 0.21.2 adds **0038**: a nullable `replan_state.reasons` column (what asked for the waiting
 re-plan, issue #9); its downgrade drops it. No data is rewritten.
+
+Tempo 0.22.0 adds **0039** and **0040**. 0039 drops the `conversation_turn` table and the
+`llm_model` setting (Lia holds the conversation, issue #32); its downgrade recreates the table
+empty. 0040 adds the nullable `place.zone` (unique) and `place.radius_m` (positive) columns
+(the Home Assistant zone of a known place, issue #34); its downgrade drops them.
 
 ## Operations
 
@@ -613,11 +620,11 @@ re-plan, issue #9); its downgrade drops it. No data is rewritten.
   `get_sources_status` and the Home Assistant sensors).
 - **Backups**: a daily backup (kept 14 days) in the `backups` volume; copy it off the node. It
   contains the university iCal URL in clear, like the rest of the database: keep copies private.
-  Monthly restore drill: [maison](https://github.com/mtx26/maison#backups).
+  Run a restore drill regularly.
 - **Retention**: read notifications are kept 90 days, decided proposals 180 days, replaced plans
-  and the sessions of completed study and tasks 30 days (the recorded work remains), and
-  conversations 7 days. Activities are never purged (history). Conversation drafts are purged
-  7 days after they expire. There is no automatic purge of `audit_entry`.
+  and the sessions of completed study and tasks 30 days (the recorded work remains).
+  Activities are never purged (history). The drafts of conversation requests are purged 7 days
+  after they expire (the conversation history is Lia's). There is no automatic purge of `audit_entry`.
 - Retention and conversation purges resume independently after a failure. The last success of
   each purge is recorded in `app_setting`.
 - `api`, `worker` and `rt-relay` run as a single replica each.
