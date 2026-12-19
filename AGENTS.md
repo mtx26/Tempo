@@ -104,7 +104,7 @@ Justifie tout ajout de complexité par un bénéfice démontrable.
 
 Mesure les composants concernés avec le skill `metrics` : référence avant la modification, comparaison après.
 
-Utilise les skills `review`, `simplify` et `code-simplifier`, lorsqu'ils sont disponibles et pertinents, pour examiner les changements significatifs et l'ensemble du code concerné.
+Utilise les skills `review` et `simplify`, lorsqu'ils sont disponibles et pertinents, pour examiner les changements significatifs et l'ensemble du code concerné.
 
 Ne limite pas leur analyse au diff Git.
 

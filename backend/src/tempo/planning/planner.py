@@ -1260,7 +1260,9 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         preferences=data.preferences,
         travel=network,
     )
-    result = solve(problem, time_limit_seconds=data.solver_seconds, started=began)
+    result = solve(
+        problem, time_limit_seconds=data.solver_seconds, started=began, confirming=data.confirming
+    )
     if result.status is PlanStatus.NO_SOLUTION:
         answer = Issue(
             "no_answer",

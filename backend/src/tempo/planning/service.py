@@ -215,10 +215,12 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
         ActivityRow.status == "active", ActivityRow.ends_after(start)
     )
     rows = session.scalars(
-        select(ConditionRow).where(
+        select(ConditionRow)
+        .where(
             ConditionRow.trips.is_(False),
             or_(ConditionRow.activity_id.is_(None), ConditionRow.activity_id.in_(placeable)),
         )
+        .order_by(ConditionRow.id)
     )
     conditions = []
     for row in rows:
@@ -376,7 +378,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     kept: list[PlannedSession] = []
     kinds: dict[str, str] = {}
     rows = session.scalars(
-        select(ActivityRow).where(
+        select(ActivityRow)
+        .where(
             ActivityRow.status == "active",
             ActivityRow.duration_minutes.is_not(None),
             # Work whose deadline passed with work left too (a missed deadline, never placed);
@@ -387,6 +390,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             ),
             ActivityRow.earliest_start_at < horizon_end,
         )
+        .order_by(ActivityRow.id)
     ).all()
     done = logged(session, [act.id for act in rows])
     for act in rows:
@@ -963,6 +967,7 @@ def replan(
     reason: str,
     mode: str = "local",
     solver_seconds: float | None = None,
+    confirmed: dict[str, list[Interval]] | None = None,
 ) -> ScheduleVersion:
     """Compute and publish a new plan within ``solver_seconds`` (else
     ``PlanningInput.solver_seconds``, the worker's budget).
@@ -978,12 +983,18 @@ def replan(
     loaded = build_input(session, now, tz)
     previous = active_version(session)
     previous_summary = {} if previous is None else previous.summary
-    if mode == "global":
+    if mode == "global" or confirmed is not None:
         loaded = replace(
             loaded,
             data=replace(
                 loaded.data,
-                activities=[replace(r, previous=()) for r in loaded.data.activities],
+                confirming=confirmed is not None,
+                activities=[
+                    replace(
+                        r, previous=tuple(confirmed.get(r.activity_id, ())) if confirmed else ()
+                    )
+                    for r in loaded.data.activities
+                ],
             ),
         )
     data = (

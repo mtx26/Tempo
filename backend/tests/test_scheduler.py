@@ -672,3 +672,17 @@ def test_the_greedy_places_study_under_two_disjoint_wanted_conditions() -> None:
     proto = builder.model.proto.solution_hint
     hinted = dict(zip(proto.vars, proto.values, strict=True))
     assert sum(hinted.get(b.present.index, 0) for b in builder.blocks) == 2  # 2 x 90 min
+
+
+def test_equivalent_days_give_the_same_replacement() -> None:
+    p = problem(
+        horizon=Interval(at(13, 0), at(25, 23, 59)),
+        availability=windows(13, 25),
+        demands=[study("a", "a", 90, at(25, 23), at(13, 0))],
+        previous_blocks=[block("a", "a", at(25, 13, 30), at(25, 15))],
+        busy=[Interval(at(25, 8), at(25, 20))],
+    )
+    first = run(p)
+    assert first.status == PlanStatus.COMPLETE
+    for _ in range(9):
+        assert run(p).sessions == first.sessions

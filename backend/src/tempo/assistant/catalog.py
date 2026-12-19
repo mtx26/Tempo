@@ -169,6 +169,9 @@ class OpContext:
     replay: list[uuid.UUID] = field(default_factory=list)
     """Identifiers to give back first: a confirmed request recreates what its preview showed."""
 
+    confirmed: dict[str, list[Interval]] | None = None
+    """Only during approval: the movable sessions shown in the preview."""
+
     def new_id(self) -> uuid.UUID:
         """Identifier of an entity an operation creates (ids that later steps can name)."""
         value = self.replay.pop(0) if self.replay else uuid.uuid4()
@@ -3174,6 +3177,7 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             reason="assistant",
             mode=body.mode,
             solver_seconds=CONVERSATION_SOLVER_SECONDS,
+            confirmed=ctx.confirmed,
         )
         plan = dict(version.summary)
         result = {

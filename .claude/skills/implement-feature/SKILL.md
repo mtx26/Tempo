@@ -15,7 +15,7 @@ Applique les [règles de Tempo](../../../AGENTS.md) pour livrer la fonctionnalit
 
 4. Implémente uniquement le nécessaire. Supprime les mécanismes remplacés. N'introduis aucune règle métier, restriction, valeur par défaut ou fonctionnalité supplémentaire sans autorisation.
 
-5. Utilise les skills `review`, `simplify` et `code-simplifier`, lorsqu'ils sont disponibles et pertinents, pour simplifier l'ensemble du code concerné. Préserve les fonctionnalités approuvées, les contrats, les performances et les garanties métier.
+5. Utilise les skills `review` et `simplify`, lorsqu'ils sont disponibles et pertinents, pour simplifier l'ensemble du code concerné. Préserve les fonctionnalités approuvées, les contrats, les performances et les garanties métier.
 
 6. Vérifie les critères d'acceptation, exécute les contrôles requis (skill `validate`) et actualise la documentation conformément aux règles de Tempo.
 

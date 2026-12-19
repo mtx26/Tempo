@@ -387,7 +387,18 @@ class _Builder:
         self.scale = self._dominance()
         preferences = cp_model.LinearExpr.sum(self.penalties)
         placing = cp_model.LinearExpr.sum(self.placing)
-        model.minimize(preferences + self.scale * placing)
+        objective = preferences + self.scale * placing
+        # A callback stopping at the first optimum races the other search workers.
+        lower = objective_lower_bound(
+            [
+                (self.to_plan[d.id], *self.prefs.lengths(d))
+                for d in self.p.demands
+                if d.id in self.to_plan
+            ]
+        )
+        if lower:
+            model.add(objective >= lower)
+        model.minimize(objective)
 
     def _prefer(self, cost: cp_model.LinearExprT, most: int) -> None:
         """A preference or stability cost, at most ``most``."""
@@ -797,6 +808,31 @@ class _Builder:
         for block in self.blocks:
             families.setdefault((block.demand.id, block.day), []).append(block)
         return families
+
+    def confirm(self) -> None:
+        """Check the preview against today's constraints without choosing other sessions."""
+        families = self._families()
+        for d in self.p.demands:
+            if d.id not in self.to_plan:
+                continue
+            for interval in d.previous:
+                start = self.clock.floor(interval.start)
+                blocks = families.get((d.id, self._day_of(start)))
+                if not blocks:
+                    self.model.add(False)
+                    return
+                block = blocks.pop(0)
+                self.model.add(block.present == 1)
+                self.model.add(block.start == start)
+                self.model.add(block.end == self.clock.floor(interval.end))
+        for remaining in families.values():
+            for block in remaining:
+                self.model.add(block.present == 0)
+        for act in self.activities:
+            start_at = act.item.previous
+            self.model.add(act.present == int(start_at is not None))
+            if start_at is not None:
+                self.model.add(act.start == self.clock.floor(start_at))
 
     def _add_stability(self) -> None:
         """Published sessions of the families: kept, shifted (cost grows with the shift) or
@@ -1605,50 +1641,39 @@ def objective_lower_bound(needs: list[tuple[int, int, int]]) -> int:
     )
 
 
-class _StopAtBound(cp_model.CpSolverSolutionCallback):
-    def __init__(self, bound: int) -> None:
-        super().__init__()
-        self.bound = bound
-        self.reached = False
-
-    def on_solution_callback(self) -> None:
-        if self.objective_value <= self.bound:
-            self.reached = True
-            self.stop_search()
-
-
 def solve(
     problem: PlanningProblem,
     *,
     time_limit_seconds: float,
     workers: int = 8,
+    confirming: bool = False,
     started: float | None = None,
 ) -> PlanResult:
     """Plan the sessions of every demand together (one CP-SAT run). ``started``: the
     ``time.perf_counter`` the time limit counts from (building the model included)."""
     builder = _Builder(problem)
     builder.build()
-    builder.warm_start()
+    if confirming:
+        builder.confirm()
+    else:
+        builder.warm_start()
     solver = cp_model.CpSolver()
     limit = time_limit_seconds
     if started is not None:
         limit = max(0.0, time_limit_seconds - (perf_counter() - started))
     solver.parameters.max_time_in_seconds = limit
     solver.parameters.num_workers = workers
+    # Synchronize parallel search in batches so thread timing does not break ties.
+    solver.parameters.interleave_search = workers > 1
+    solver.parameters.interleave_batch_size = workers
     # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget on a
     # 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one round
     # finding a first solution 10 s earlier and a better plan.
     solver.parameters.cp_model_probing_level = 0
     solver.parameters.max_presolve_iterations = 1
     prefs = problem.preferences
-    families = [d for d in problem.demands if d.id in builder.to_plan]
-    stopper = _StopAtBound(
-        objective_lower_bound([(builder.to_plan[d.id], *prefs.lengths(d)) for d in families])
-    )
-    status = solver.solve(builder.model, stopper)
+    status = solver.solve(builder.model)
     status_name = solver.status_name(status)
-    if stopper.reached and status == cp_model.FEASIBLE:
-        status_name = "OPTIMAL_BY_BOUND"
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         # Every item is optional: no answer means the time limit was hit (inconclusive).
         return PlanResult(

@@ -2093,3 +2093,40 @@ def test_draft_replays_dependent_changes_with_actual_ids(session: Session) -> No
     assert approval.status == "completed", approval
     task = session.scalars(select(ActivityRow).where(ActivityRow.title == "Projet")).one()
     assert task.duration_minutes == 120 and str(task.id) == task_id
+
+
+def test_changed_end_on_approval_rolls_back(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tempo.application import requests
+    from tempo.assistant.catalog import PlanIn, plan_now
+    from tempo.db.models import PlanItemRow
+
+    seed(session)
+    ctx = OpContext(session, NOW, TZ, "assistant", FakeRouting(), user_id="student")
+    task = {"kind": "study", "title": "Chimie", "duration_minutes": 120, "splittable": True}
+    llm = ScriptedModels(response(tool_use("create_event", task)), response(say("Voici.")))
+    preview = assistant(llm).reply(ctx, "ajoute 2 h de chimie", [])
+    assert preview.proposal_id is not None
+
+    def shifted(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
+        result = plan_now(ctx, body)
+        chemistry = session.scalars(
+            select(PlanItemRow)
+            .join(ActivityRow, ActivityRow.id == PlanItemRow.activity_id)
+            .where(ActivityRow.title == "Chimie")
+            .order_by(PlanItemRow.start_at)
+        ).first()
+        assert chemistry is not None
+        chemistry.end_at += timedelta(minutes=15)
+        session.flush()
+        return result
+
+    monkeypatch.setattr(requests, "plan_now", shifted)
+    before = active_version(session)
+    reply = assistant(ScriptedModels(*decision_turn(preview.proposal_id))).reply(ctx, "oui", [])
+    assert reply.status == "interrupted", reply.text
+    assert "nouvel aperçu" in reply.text
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Chimie")) is None
+    assert active_version(session) == before
+    assert not ctx.changed

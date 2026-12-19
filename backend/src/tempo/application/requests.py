@@ -54,12 +54,12 @@ from tempo.const import (
     WORK_CATEGORIES,
 )
 from tempo.db.models import PlaceRow, ProposalRow
-from tempo.db.store import audit, get_setting, proposal_revision, propose
+from tempo.db.store import audit, digest, get_setting, proposal_revision, propose
 from tempo.domain.ops import DomainError
 from tempo.planning.proposals import decide as decide_proposal
-from tempo.planning.service import lock_replan
+from tempo.planning.service import LEG_KEYS, lock_replan
 from tempo.planning.views import changes_by_day, schedule_items, span_words
-from tempo.timeutil import end_of_day
+from tempo.timeutil import Interval, end_of_day
 from tempo.transport.itinerary import describe_travel
 
 logger = logging.getLogger(__name__)
@@ -589,6 +589,32 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
     return decide_request(ctx, row, body)
 
 
+def _plan_window(ctx: OpContext) -> tuple[datetime, datetime]:
+    horizon = ctx.now + timedelta(days=int(get_setting(ctx.session, "horizon_days")))
+    return ctx.now, end_of_day(horizon.astimezone(ctx.tz).date(), ctx.tz)
+
+
+def _plan_digest(items: list[dict[str, Any]], result: dict[str, Any]) -> str:
+    """Compare the whole schedule, independent of regenerated row IDs and feed freshness."""
+    rows = []
+    for item in items:
+        stable = {k: v for k, v in item.items() if k not in ("id", "block_id", "series_id")}
+        if item["type"] == "travel":
+            for key in (
+                "information_at",
+                "refresh_status",
+                "stale_snapshot",
+                "alternatives",
+                "connections",
+            ):
+                stable.pop(key, None)
+            stable["legs"] = [{k: leg.get(k) for k in LEG_KEYS} for leg in item["legs"]]
+        rows.append(json.dumps(stable, sort_keys=True))
+    return digest(
+        json.dumps([sorted(rows), result.get("status"), sorted(result.get("new_problems") or [])])
+    )
+
+
 def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
     preview created, then its re-plan; the activities it keeps must be as they were. Returns
@@ -611,11 +637,21 @@ def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> s
     if not replan:
         ctx.changed.extend(execution.changed)
         return _told(effects, {}, False)
+    if "sessions" not in details:
+        raise OpError("cette proposition nécessite un nouvel aperçu")
+    execution.confirmed = {}
+    for activity, start, end in details["sessions"]:
+        execution.confirmed.setdefault(activity, []).append(
+            Interval(datetime.fromisoformat(start), datetime.fromisoformat(end))
+        )
     result = plan_now(execution, plan)
     if result.get("state") != "active":
-        raise OpError("le recalcul n'a pas abouti, le lot est annulé")
+        raise OpError("le recalcul n'a pas abouti, le lot est annulé, demandez un nouvel aperçu")
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
+    actual = schedule_items(ctx.session, *_plan_window(ctx), tz=ctx.tz, as_of=ctx.now)
+    if details.get("plan_digest") != _plan_digest(actual, result):
+        raise OpError("le planning ne correspond plus à la proposition, demandez un nouvel aperçu")
     ctx.changed.extend(execution.changed)
     return _told(effects, result, plan != PlanIn())
 
@@ -735,9 +771,7 @@ def _propose(
         at = datetime.fromisoformat(activity["planned_start"]).astimezone(ctx.tz)
         effects.append(f"Conserver « {activity['title']} » le {at:%d/%m à %H:%M}")
     told = _told(effects, result, True)
-    horizon = ctx.now + timedelta(days=int(get_setting(ctx.session, "horizon_days")))
-    last_day = horizon.astimezone(ctx.tz).date()
-    window = (ctx.now, end_of_day(last_day, ctx.tz))  # the planner's horizon
+    window = _plan_window(ctx)
     after = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     _rollback(turn)
     before = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
@@ -747,6 +781,15 @@ def _propose(
         "keep_activities": keep,
         "kept_activities": kept,
         "diff": result.get("diff"),
+        "plan_digest": _plan_digest(after, result),
+        "sessions": [
+            [item["activity_id"], item["start"], item["end"]]
+            for item in after
+            if item.get("block_id")
+            and not item["locked"]
+            and item["state"] == "planned"
+            and datetime.fromisoformat(item["start"]) > ctx.now
+        ],
     }
     reply = Reply(
         f"Aperçu à confirmer. {told} Êtes-vous d'accord ?",

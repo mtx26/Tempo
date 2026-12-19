@@ -195,6 +195,7 @@ class PlanningInput:
     better published journey (``planner._Legs._publish``), never in the model."""
     max_journey: timedelta = MAX_JOURNEY
     solver_seconds: float = WORKER_SOLVER_SECONDS
+    confirming: bool = False
     initial_place: Place | None = None
     """Where the user is now (planned location, else the last planned stop)."""
     reached: Place | None = None
