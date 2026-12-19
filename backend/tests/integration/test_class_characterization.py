@@ -209,6 +209,25 @@ def test_an_unknown_location_is_asked_once_and_placed_by_the_next_sync_after_its
     assert changes_told(sessions) == told  # its times kept: no change of the timetable told
 
 
+def test_a_change_of_place_alone_is_told_once(sessions: sessionmaker[Session]) -> None:
+    """Issue #22: a class moved to another known place, at the same times, is told (it was
+    not); the same feed again tells nothing more."""
+    configure(sessions)
+    with sessions() as s:
+        op(s, "upsert_place", place_id="labo", name="Labo", latitude=50.86, longitude=4.38)
+        op(s, "upsert_place", place_id="labo", add_aliases=["Salle 12"])
+        s.commit()
+    ics_sync(sessions, feed(ANALYSE), NOW, TZ)
+    told = changes_told(sessions)
+    elsewhere = vevent("a@u", "20261208T100000", "20261208T120000", location="Salle 12")
+    assert ics_sync(sessions, feed(elsewhere), NOW + timedelta(hours=1), TZ)["changed"] == 1
+    ics_sync(sessions, feed(elsewhere), NOW + timedelta(hours=2), TZ)
+    assert changes_told(sessions) == told + 1
+    with sessions() as s:
+        found = s.scalars(select(NotificationRow).where(NotificationRow.kind == "ics_changed"))
+        assert "« Analyse » du 08/12 10:00 : Campus → Labo" in found.all()[-1].message
+
+
 def changes_told(sessions: sessionmaker[Session]) -> int:
     """The notifications « Horaire universitaire modifié »."""
     with sessions() as s:

@@ -356,8 +356,9 @@ def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: d
 
 
 def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
-    """A class change of times in the coming days, with its old and new values (None: later,
-    or its times kept: a place found by an alias answers the question of its place only)."""
+    """A class change of times or of place in the coming days, with its old and new values
+    (None: later, or its times kept and no known place left: a place found by an alias answers
+    the question of its place only). A change of place alone is told too (issue #22)."""
     before, after = change.get("before"), change.get("after")
     starts = [datetime.fromisoformat(s["start_at"]) for s in (before, after) if s]
     if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
@@ -367,7 +368,12 @@ def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | No
             [datetime.fromisoformat(v[k]) for k in ("start_at", "end_at")] for v in (before, after)
         ]
         if times[0] == times[1]:
-            return None
+            was, now_at = before.get("location"), after.get("location")
+            if was is None or was == now_at:
+                return None
+            start = datetime.fromisoformat(after["start_at"]).astimezone(tz)
+            where = now_at or "lieu inconnu"
+            return f"« {after['summary']} » du {start:%d/%m %H:%M} : {was} → {where}"
 
     def slot(value: dict[str, Any]) -> str:
         start = datetime.fromisoformat(value["start_at"]).astimezone(tz)

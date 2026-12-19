@@ -837,7 +837,8 @@ flowchart TD
   la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
   cours et résout la question ; un alias changé met aussi à jour les cours à la
   synchronisation suivante. L'avis « Horaire universitaire modifié » ne porte que sur un cours
-  ajouté, supprimé ou dont les heures changent (un lieu trouvé ne résout que la question). Un événement TENTATIVE est un cours comme un autre ; disparition ou
+  ajouté, supprimé, dont les heures changent ou qui passe d'un lieu connu à un autre (issue
+  #22, `_ics_change` ; un lieu trouvé ne résout que la question). Un événement TENTATIVE est un cours comme un autre ; disparition ou
   annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
   seule règle contre les suppressions massives :
   un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
