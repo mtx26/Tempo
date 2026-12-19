@@ -361,7 +361,8 @@ The conversation corpus (`test_assistant.py`, `test_assistant_characterization.p
 (`tests/integration/lia_pilot.py`). Lia is a development dependency, pinned to its release tag
 in `[tool.uv.sources]` of `backend/pyproject.toml` (`uv sync` installs it from the public
 `mtx26/maison` repository); the images do not contain it. The coverage threshold (90 %) is
-`fail_under` in `[tool.coverage.report]`.
+`fail_under` in `[tool.coverage.report]`: it applies to every `pytest --cov` run, so run a subset
+of the tests without `--cov`.
 
 If `dev_postgres.py` times out after an abrupt stop, PostgreSQL often starts anyway on the
 displayed port (see `.pgdata/log`).
@@ -370,6 +371,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on pushes to `main`, on pul
 on manual runs: Ruff format and lint, mypy, the import contracts, `pip-audit`, then pytest on the
 production's PostgreSQL 16 image with at least 90 % coverage (the contract with the real Home
 Assistant client of `custom_components/tempo` and the conversation corpus through Lia included).
+`pip-audit` skips Lia itself (a git dependency, not on PyPI); its PyPI dependencies are audited.
 A version tag runs no checks: it releases what `main` already tested
 ([Releasing a version](#releasing-a-version)).
 
