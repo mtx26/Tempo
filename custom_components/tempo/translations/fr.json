@@ -149,6 +149,18 @@
       },
       "settings": {
         "name": "Réglages"
+      },
+      "departure_today": {
+        "name": "Premier départ aujourd'hui"
+      },
+      "departure_tomorrow": {
+        "name": "Premier départ demain"
+      },
+      "home": {
+        "name": "Domicile du jour"
+      },
+      "class_changes": {
+        "name": "Changements de cours"
       }
     },
     "todo": {

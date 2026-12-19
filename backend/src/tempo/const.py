@@ -44,6 +44,8 @@ class of each change day, asked on a change day without class."""
 ICS_URL_SETTING = "ics_url"
 """University iCal URL saved from Home Assistant (``PUT /v1/ics``), stored in clear; never
 returned, logged, nor read by the operation catalogue."""
+CLASS_CHANGES_PAST = timedelta(days=2)
+"""How long a change of class recorded by the synchronisation is published (issue #22)."""
 DEADLINE_CALENDARS_SETTING = "deadline_calendars"
 """Calendars of deadlines (feed names, Home Assistant ``calendar.*`` ids): their events are
 shown, never busy time (issue #25)."""

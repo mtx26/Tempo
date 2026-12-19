@@ -149,6 +149,18 @@
       },
       "settings": {
         "name": "Settings"
+      },
+      "departure_today": {
+        "name": "First departure today"
+      },
+      "departure_tomorrow": {
+        "name": "First departure tomorrow"
+      },
+      "home": {
+        "name": "Home of the day"
+      },
+      "class_changes": {
+        "name": "Class changes"
       }
     },
     "todo": {

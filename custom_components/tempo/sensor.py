@@ -208,6 +208,41 @@ def _to_confirm_attrs(data: TempoData) -> dict[str, Any]:
     }
 
 
+def _day_departure(day: str) -> Callable[[TempoData], dict[str, Any]]:
+    """The first departure of ``day`` (``today``, ``tomorrow``) as the backend gives it (issue
+    #22): status planned, none (no journey) or unavailable (the computation failing)."""
+
+    def value(data: TempoData) -> dict[str, Any]:
+        departure = (_summary(data).get("departures") or {}).get(day)
+        return departure if isinstance(departure, dict) else {}
+
+    return value
+
+
+def _departure_on(day: str) -> Callable[[TempoData], datetime | None]:
+    read = _day_departure(day)
+    return lambda data: parse_dt(read(data).get("leave_at"))
+
+
+def _home_value(data: TempoData) -> str | None:
+    home = _summary(data).get("home")
+    return str(home.get("name"))[:255] if isinstance(home, dict) else None
+
+
+def _home_attrs(data: TempoData) -> dict[str, Any]:
+    home = _summary(data).get("home") or {}
+    tomorrow = _day_departure("tomorrow")(data).get("home") or {}
+    return {
+        "place_id": home.get("id"),
+        "tomorrow": tomorrow.get("name"),
+        "tomorrow_place_id": tomorrow.get("id"),
+    }
+
+
+def _class_changes(data: TempoData) -> list[dict[str, Any]]:
+    return list(_summary(data).get("class_changes") or [])
+
+
 def _issues_attrs(data: TempoData) -> dict[str, Any]:
     summary = _summary(data)
     return {
@@ -237,6 +272,33 @@ SENSORS: tuple[TempoSensorEntityDescription, ...] = (
         options=list(DEPARTURE_STATUSES),
         value_fn=_departure_status,
         attrs_fn=_departure_status_attrs,
+    ),
+    TempoSensorEntityDescription(
+        key="departure_today",
+        translation_key="departure_today",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_departure_on("today"),
+        attrs_fn=_day_departure("today"),
+    ),
+    TempoSensorEntityDescription(
+        key="departure_tomorrow",
+        translation_key="departure_tomorrow",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_departure_on("tomorrow"),
+        attrs_fn=_day_departure("tomorrow"),
+    ),
+    TempoSensorEntityDescription(
+        key="home",
+        translation_key="home",
+        value_fn=_home_value,
+        attrs_fn=_home_attrs,
+    ),
+    TempoSensorEntityDescription(
+        key="class_changes",
+        translation_key="class_changes",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: len(_class_changes(data)),
+        attrs_fn=lambda data: {"changes": _class_changes(data)},
     ),
     TempoSensorEntityDescription(
         key="remaining_study",

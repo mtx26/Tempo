@@ -33,6 +33,18 @@
       },
       "settings": {
         "default": "mdi:cog"
+      },
+      "departure_today": {
+        "default": "mdi:bus-clock"
+      },
+      "departure_tomorrow": {
+        "default": "mdi:alarm"
+      },
+      "home": {
+        "default": "mdi:home-map-marker"
+      },
+      "class_changes": {
+        "default": "mdi:calendar-alert"
       }
     },
     "todo": {
@@ -43,6 +55,14 @@
     "conversation": {
       "assistant": {
         "default": "mdi:message-text"
+      }
+    },
+    "calendar": {
+      "planning": {
+        "default": "mdi:calendar"
+      },
+      "trajets": {
+        "default": "mdi:bus"
       }
     }
   }

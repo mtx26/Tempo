@@ -98,6 +98,44 @@ async def test_departure_falls_back_to_travel(
     assert hass.states.get("sensor.tempo_next_departure").state == "2026-11-23T08:20:00+00:00"  # type: ignore[union-attr]
 
 
+async def test_first_departures_home_and_class_changes(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """Issue #22: the first departure of today and tomorrow (no journey told apart from a
+    failing computation), the home of the day and the typed class changes."""
+    summary = deepcopy(SUMMARY)
+    home = {"id": "home", "name": "Home"}
+    summary["departures"] = {
+        "today": {"date": "2026-11-23", "status": "none", "home": home},
+        "tomorrow": {
+            "date": "2026-11-24",
+            "status": "planned",
+            "leave_at": "2026-11-24T07:40:00+01:00",
+            "lines": ["71"],
+            "steps": [{"mode": "BUS", "line": "71", "from": "Home", "to": "Campus"}],
+            "computed_at": "2026-11-23T07:55:00+01:00",
+            "home": home,
+        },
+    }
+    summary["home"] = home
+    summary["class_changes"] = [
+        {"id": "activity:c1", "change": "moved", "title": "Algèbre", "start": "x", "end": "y"}
+    ]
+    mock_backend(aioclient_mock, summary=summary, notifications=[])
+    await setup_entry(hass, mock_config_entry)
+    today = hass.states.get("sensor.tempo_first_departure_today")
+    assert today is not None and today.state == "unknown"
+    assert today.attributes["status"] == "none"
+    tomorrow = hass.states.get("sensor.tempo_first_departure_tomorrow")
+    assert tomorrow is not None and tomorrow.state == "2026-11-24T06:40:00+00:00"
+    assert tomorrow.attributes["status"] == "planned"
+    assert tomorrow.attributes["steps"][0]["line"] == "71"
+    assert hass.states.get("sensor.tempo_home_of_the_day").state == "Home"  # type: ignore[union-attr]
+    changes = hass.states.get("sensor.tempo_class_changes")
+    assert changes is not None and changes.state == "1"
+    assert changes.attributes["changes"][0] == summary["class_changes"][0]
+
+
 async def test_trainings_to_confirm(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Only activities with status to_confirm are counted and listed."""
     state = hass.states.get("sensor.tempo_trainings_to_confirm")

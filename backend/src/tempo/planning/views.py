@@ -1,32 +1,43 @@
 """Read models for Home Assistant: the merged calendar and the sensor summary."""
 
 import uuid
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tempo.const import LEAVE_NOW_WINDOW, TO_CONFIRM_PAST, TRIP_UPDATE_MAX_AGE, WORK_CATEGORIES
+from tempo.const import (
+    CLASS_CHANGES_PAST,
+    LEAVE_NOW_WINDOW,
+    TO_CONFIRM_PAST,
+    TRIP_UPDATE_MAX_AGE,
+    WORK_CATEGORIES,
+)
 from tempo.db.models import (
+    ICAL,
     SHOWN,
     ActivityRow,
+    AuditEntry,
     ClassAttendanceRow,
     NotificationRow,
     PlanItemRow,
     ProposalRow,
+    occurrence_ref,
 )
 from tempo.db.store import (
     active_version,
+    base_place,
     deadline_calendars,
     get_setting,
+    job_statuses,
     pending_proposals,
     place_directory,
 )
 from tempo.domain.ops import logged, remaining
 from tempo.planning.engine import evening
-from tempo.timeutil import utc
+from tempo.timeutil import local_midnight, utc
 
 
 def describe_changes(
@@ -384,6 +395,13 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             .order_by(ActivityRow.earliest_start_at)
         )
     ]
+    failing = version is None or any(
+        job["name"] == "replan" and job["status"] == "error" for job in job_statuses(session)
+    )
+    departures = {
+        name: first_departure(session, today + timedelta(days=shift), now, tz, plan, failing)
+        for name, shift in (("today", 0), ("tomorrow", 1))
+    }
     return {
         "now": now.isoformat(),
         "plan_status": plan.get("status", "none"),
@@ -401,7 +419,123 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         "pending_proposals": pending or 0,
         "unread_notifications": unread or 0,
         "to_confirm": to_confirm,
+        "departures": departures,
+        "home": departures["today"]["home"],
+        "class_changes": class_changes(session, now),
     }
+
+
+STEP_KEYS = (
+    *("mode", "line", "headsign", "from", "to", "start", "end"),
+    *("departure_track", "arrival_track", "cancelled"),
+)
+"""What the first departure of a day gives of each step: lines, stops, times, platforms."""
+
+
+def first_departure(
+    session: Session,
+    day: date,
+    now: datetime,
+    tz: ZoneInfo,
+    plan: dict[str, Any],
+    failing: bool,
+) -> dict[str, Any]:
+    """The first journey of ``day`` still to come (issue #22), for the tablet and Lia: the
+    advised departure, its steps and freshness, and the home it leaves from. ``status``:
+    ``planned`` (a routed journey), ``none`` (no journey that day, the plan computed fine) or
+    ``unavailable`` (no itinerary found, or the computation failing: never read as « no
+    journey »). Local days (``local_midnight``: right across a change of time)."""
+    start, end = local_midnight(day, tz), local_midnight(day + timedelta(days=1), tz)
+    trips = [
+        item
+        for item in schedule_items(session, start, end, tz=tz, as_of=now)
+        if item["type"] == "travel"
+        and utc(datetime.fromisoformat(item["start"])) >= utc(start)
+        and utc(datetime.fromisoformat(item["end"])) > utc(now)
+    ]
+    directory = place_directory(session)
+    trip = trips[0] if trips else None
+    if trip is None:
+        status = "unavailable" if failing else "none"
+        home = base_place(session, day, directory)
+    else:
+        status = "planned" if trip["status"] == "routed" else "unavailable"
+        home = directory.get(trip["origin"]) or base_place(session, day, directory)
+    out: dict[str, Any] = {
+        "date": day.isoformat(),
+        "status": status,
+        "computed_at": plan.get("planned_at"),
+        "plan_failing": failing,
+        "home": None if home is None else {"id": home.id, "name": home.name},
+    }
+    if trip is not None:
+        out |= {
+            "travel_id": trip["id"],
+            "leave_at": trip["departure"] or trip["start"],
+            "arrive_at": trip["arrival"] or trip["end"],
+            "origin": trip["origin"],
+            "destination": trip["destination"],
+            "destination_name": trip["destination_name"],
+            "event_title": trip["event_title"],
+            "event_start": trip["event_start"],
+            "activity_ref": trip["activity_ref"],
+            "lines": [leg["line"] for leg in trip["legs"] if leg.get("line")],
+            "steps": [{k: leg.get(k) for k in STEP_KEYS} for leg in trip["legs"]],
+            "information_at": trip["information_at"],
+            "stale": trip["stale_snapshot"],
+        }
+    return out
+
+
+CLASS_CHANGE_KINDS = {"changed": "changed", "removed": "disappeared", "restored": "restored"}
+"""A class change as published (issue #22): ``moved`` (its times), ``changed`` (another
+field: title, place), ``disappeared`` (gone from its calendar: to check, the source does not
+say why) or ``restored``. A failing source or a suspect download never removes anything
+(``sync.ics_repository``), so it never reads as a disappearance."""
+
+
+def class_changes(session: Session, now: datetime) -> list[dict[str, Any]]:
+    """The changes of classes still to come that the calendar synchronisation recorded over
+    ``CLASS_CHANGES_PAST`` (its audit), the latest per class, newest first; each with the
+    class's stable identifier (``activity:<id>``, the schedule's)."""
+    entries = session.scalars(
+        select(AuditEntry)
+        .where(AuditEntry.action == "ics_sync", AuditEntry.at > now - CLASS_CHANGES_PAST)
+        .order_by(AuditEntry.at.desc())
+    )
+    latest: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    for entry in entries:
+        for change in entry.details.get("changes", []):
+            if change["change"] not in CLASS_CHANGE_KINDS:
+                continue
+            ref = occurrence_ref(entry.details["source"], change["uid"], change["recurrence_id"])
+            latest.setdefault(ref, (entry.at, change))
+    if not latest:
+        return []
+    rows = session.scalars(
+        select(ActivityRow).where(ActivityRow.source == ICAL, ActivityRow.source_ref.in_(latest))
+    )
+    out = []
+    for row in rows:
+        at, change = latest[row.source_ref or ""]
+        if row.latest_end_at is None or utc(row.latest_end_at) <= utc(now):
+            continue  # over: nothing to tell
+        kind = CLASS_CHANGE_KINDS[change["change"]]
+        fields = change.get("fields") or []
+        if kind == "changed" and {"start_at", "end_at"} & set(fields):
+            kind = "moved"
+        out.append(
+            {
+                "id": f"activity:{row.id}",
+                "change": kind,
+                "title": row.title,
+                "start": row.earliest_start_at.isoformat(),
+                "end": row.latest_end_at.isoformat(),
+                "fields": fields,
+                "at": at.isoformat(),
+            }
+        )
+    return sorted(out, key=lambda c: c["at"], reverse=True)
 
 
 PREVIEW_ITEM_KEYS = ("type", "title", "start", "end", "location", "fixed")
