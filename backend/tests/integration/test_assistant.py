@@ -1,24 +1,24 @@
-"""The conversation corpus on a REAL PostgreSQL with a scripted Gemini client, through Lia's own
+"""The conversation corpus on a REAL PostgreSQL with a scripted Claude API, through Lia's own
 loop (``lia_pilot``: Lia holds the conversation, issue #32).
 
-The scripted client stands in for Gemini on Vertex AI (no network, no cost): it proves the
-turn runs the operations the model asks for, returns their real results and keeps going until
-the model answers; a model that cannot answer leaves nothing of the turn."""
+The scripted API stands in for Claude (no network, no key, no cost), built as in Lia's own tests
+(``tests/test_claude.py``): it proves the turn runs the operations the model asks for, returns
+their real results and keeps going until the model answers; a model that cannot answer leaves
+nothing of the turn."""
 
 import itertools
+import json
 import logging
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import pytest
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from fastapi.testclient import TestClient
-from google.auth import exceptions
-from google.genai import types
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -41,42 +41,63 @@ from tests.integration.test_planning_service import NOW, TZ, published_trips, se
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
-auth_exceptions: Any = exceptions  # typed or not, depending on how Lia was installed
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
-def tool_use(name: str, arguments: dict[str, Any]) -> types.Part:
-    return types.Part(
-        function_call=types.FunctionCall(id=f"fc_{uuid.uuid4().hex[:8]}", name=name, args=arguments)
+def tool_use(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "tool_use",
+        "id": f"toolu_{uuid.uuid4().hex[:8]}",
+        "name": name,
+        "input": arguments,
+    }
+
+
+def say(words: str) -> dict[str, Any]:
+    return {"type": "text", "text": words}
+
+
+def response(*content: dict[str, Any], stop: str | None = None) -> httpx2.Response:
+    """A message of the Claude API; it stops for its tool calls, if any."""
+    calls = any(block["type"] == "tool_use" for block in content)
+    body = {
+        "id": f"msg_{uuid.uuid4().hex[:8]}",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-model-under-test",
+        "content": list(content),
+        "stop_reason": stop or ("tool_use" if calls else "end_turn"),
+        "stop_sequence": None,
+        "usage": {"input_tokens": 5, "output_tokens": 7},
+    }
+    return httpx2.Response(200, json=body)
+
+
+def blocked() -> httpx2.Response:
+    return response(stop="refusal")
+
+
+def error(status: int, kind: str) -> httpx2.Response:
+    return httpx2.Response(
+        status, json={"type": "error", "error": {"type": kind, "message": "non"}}
     )
-
-
-def say(words: str) -> types.Part:
-    return types.Part.from_text(text=words)
-
-
-def response(*parts: types.Part, finish: str = "STOP") -> SimpleNamespace:
-    candidate = SimpleNamespace(
-        content=types.Content(role="model", parts=list(parts)),
-        finish_reason=types.FinishReason(finish),
-    )
-    return SimpleNamespace(candidates=[candidate], prompt_feedback=None)
-
-
-def blocked() -> SimpleNamespace:
-    return SimpleNamespace(candidates=[], prompt_feedback=SimpleNamespace(block_reason="SAFETY"))
 
 
 class ScriptedModels:
-    """Returns scripted responses in order and records every request."""
+    """The Claude API: returns scripted responses in order and records every request."""
 
-    def __init__(self, *script: SimpleNamespace | Exception) -> None:
+    def __init__(self, *script: httpx2.Response | Exception) -> None:
         self.script = list(script)
         self.requests: list[dict[str, Any]] = []
+        self.client = AsyncAnthropic(
+            api_key="k",
+            max_retries=0,
+            http_client=DefaultAsyncHttpxClient(transport=httpx2.MockTransport(self._answer)),
+        )
 
-    def generate_content(self, **kwargs: Any) -> SimpleNamespace:
-        self.requests.append({**kwargs, "contents": list(kwargs["contents"])})  # snapshot
+    def _answer(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(json.loads(request.content))
         step = self.script.pop(0)
         if isinstance(step, Exception):
             raise step
@@ -84,27 +105,27 @@ class ScriptedModels:
 
 
 def assistant(models: ScriptedModels, **options: Any) -> LiaAssistant:
-    """Lia's loop over Tempo's turn, with the scripted Gemini client."""
-    return LiaAssistant(SimpleNamespace(models=models), **options)
+    """Lia's loop over Tempo's turn, with the scripted Claude API."""
+    return LiaAssistant(models.client, **options)
 
 
 def tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
-    """Function responses sent back in the last user turn, as plain dicts."""
-    last = request["contents"][-1]
-    assert last.role == "user"
-    return [p.function_response.response for p in last.parts if p.function_response]
+    """Tool results sent back in the last user turn, as plain dicts."""
+    last = request["messages"][-1]
+    assert last["role"] == "user"
+    return [json.loads(b["content"]) for b in last["content"] if b["type"] == "tool_result"]
 
 
 def outage() -> httpx2.ConnectError:
-    return httpx2.ConnectError("Vertex AI unreachable")
+    return httpx2.ConnectError("Claude API unreachable")
 
 
-def decision(proposal_id: str, approve: bool = True) -> SimpleNamespace:
+def decision(proposal_id: str, approve: bool = True) -> httpx2.Response:
     """The model records the user's own answer on a request presented before their message."""
     return response(tool_use("decide_proposal", {"proposal_id": proposal_id, "approve": approve}))
 
 
-def decision_turn(proposal_id: str, approve: bool = True) -> list[SimpleNamespace]:
+def decision_turn(proposal_id: str, approve: bool = True) -> list[httpx2.Response]:
     """The decision, then the model's answer once it has read the outcome."""
     return [decision(proposal_id, approve), response(say("C'est noté."))]
 
@@ -351,7 +372,7 @@ def test_revise_workday_preview_after_question_about_hours(
         )
     )
     revised = agent.reply(ctx, "Oui, genre 8 à 17 h.", [])
-    assert original_id in script.requests[-1]["contents"][-1].parts[0].text
+    assert original_id in script.requests[-1]["messages"][-1]["content"]
     new_id = revised.proposal_id
     assert new_id is not None and new_id != original_id, revised.text
     assert "08:00 à 17:00" in revised.text and "Aucun trajet ajouté" in revised.text
@@ -434,15 +455,13 @@ def test_compound_request_previews_real_results_before_applying(session: Session
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
     # the request carries the stable cached system prompt, tools and today's date
     first = llm.requests[0]
-    assert first["config"].system_instruction == SERVICE
-    declarations = first["config"].tools[0].function_declarations
-    assert any(d.name == "create_event" for d in declarations)
-    assert first["config"].automatic_function_calling.disable is True
-    # identical prefix on every call (instructions, then tools): Gemini's implicit cache hits
+    assert first["system"][0]["text"] == SERVICE
+    assert any(tool["name"] == "create_event" for tool in first["tools"])
+    # identical prefix on every call (tools, then instructions): Claude's prompt cache hits
     for later in llm.requests[1:]:
-        assert later["config"].system_instruction == first["config"].system_instruction
-        assert later["config"].tools == first["config"].tools
-    assert "2026" in first["contents"][-1].parts[0].text
+        assert later["system"] == first["system"]
+        assert later["tools"] == first["tools"]
+    assert "2026" in first["messages"][-1]["content"]
     assert ctx.changed == ["create_event", "create_event", "decide_proposal"]
 
 
@@ -1045,7 +1064,7 @@ def test_concurrent_replans_never_overwrite_each_other(sessions: sessionmaker[Se
 
 
 def test_llm_outage_after_a_change_rolls_back_the_turn(session: Session) -> None:
-    """An interrupted Gemini turn leaves no business change or replan request."""
+    """An interrupted Claude turn leaves no business change or replan request."""
     seed(session)
     llm = ScriptedModels(
         response(
@@ -1061,24 +1080,21 @@ def test_llm_outage_after_a_change_rolls_back_the_turn(session: Session) -> None
 
 
 @pytest.mark.parametrize(
-    ("error", "reason"),
+    ("failure", "reason"),
     [
-        (
-            auth_exceptions.TransportError("token endpoint unreachable"),
-            "LLM injoignable",
-        ),
-        (
-            auth_exceptions.RefreshError("invalid_grant"),
-            "accès Vertex AI refusé (compte de service)",
-        ),
+        (outage(), "LLM injoignable"),
+        (error(401, "authentication_error"), "accès à l'API Claude refusé (clé)"),
     ],
-    ids=["transport", "refresh"],
+    ids=["unreachable", "denied"],
 )
-def test_vertex_token_refresh_failure_is_reported_without_writes(
-    sessions: sessionmaker[Session], database_url: str, error: Exception, reason: str
+def test_claude_api_failure_is_reported_without_writes(
+    sessions: sessionmaker[Session],
+    database_url: str,
+    failure: httpx2.Response | Exception,
+    reason: str,
 ) -> None:
-    """Vertex AI refreshes the service-account token inside a request: a network failure or
-    refused credentials at that point is an announced outage, even after a change in the turn."""
+    """The Claude API out of reach or refusing the key is an announced outage, even after a
+    change in the turn."""
     with sessions() as s:
         seed(s)
         s.commit()
@@ -1086,7 +1102,7 @@ def test_vertex_token_refresh_failure_is_reported_without_writes(
         response(
             tool_use("create_event", {"kind": "study", "title": "Économie", "duration_minutes": 60})
         ),
-        error,
+        failure,
     )
     app = create_app(Settings(api_token=TOKEN, database_url=database_url))
     with TestClient(app) as api:
@@ -1118,7 +1134,6 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
     assert ctx.changed == [] and replan_request(session) is None
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Bio")) is None
     assert len(llm.requests) == 1
-    assert llm.requests[0]["config"].http_options.timeout == 60_000
 
 
 @pytest.mark.parametrize("failure", ["repeated", "truncated"])
@@ -1134,7 +1149,7 @@ def test_interrupted_compound_turn_never_commits_a_prefix(session: Session, fail
         "repeated": [first],
         "truncated": [
             response(
-                tool_use("create_event", {"kind": "study", "title": "Lot B"}), finish="MAX_TOKENS"
+                tool_use("create_event", {"kind": "study", "title": "Lot B"}), stop="max_tokens"
             )
         ],
     }
@@ -1371,7 +1386,7 @@ def test_open_questions_are_asked_one_at_a_time_by_urgency(session: Session) -> 
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=FakeRouting())
     fresh = ScriptedModels(response(say("Bonjour !")))
     first = assistant(fresh).reply(ctx, "bonjour", [])  # a NEW conversation, no history
-    sent = fresh.requests[0]["contents"][-1].parts[0].text
+    sent = fresh.requests[0]["messages"][-1]["content"]
     assert "Où a lieu le TP ?" in sent and "1 autre(s)" in sent and "examen" not in sent
     assert first.text == "Bonjour !\nOù a lieu le TP ?"
     tp = next(n for n in session.scalars(select(NotificationRow)) if "TP" in n.message)
@@ -1426,7 +1441,7 @@ def test_a_new_request_joins_the_one_waiting_in_its_thread(session: Session, app
     assert first.proposal_id is not None, first.text
     bot.reply(ctx, "Quel temps fera-t-il demain ?", [])
     both = bot.reply(ctx, "Ajoute aussi le projet B chaque jeudi", [])
-    assert first.proposal_id in models.requests[-2]["contents"][-1].parts[0].text
+    assert first.proposal_id in models.requests[-2]["messages"][-1]["content"]
     assert both.status == "pending_confirmation", both.text
     assert both.proposal_id not in (None, first.proposal_id)
     assert both.text.startswith(
@@ -1701,8 +1716,8 @@ def test_only_owner_and_thread_can_resume_or_cancel(
         ]
         wrong = converse(api, {**other, "text": "oui"})
         assert not wrong["changed"] and "introuvable" in tool_results(llm.requests[-1])[0]["error"]
-        sent = llm.requests[-2]["contents"]
-        assert len(sent) == 1 and "rapport 3 h" not in sent[0].parts[0].text
+        sent = llm.requests[-2]["messages"]
+        assert len(sent) == 1 and "rapport 3 h" not in sent[0]["content"]
         # Another user or thread cannot decide it; its owner cannot confirm a draft (it waits
         # for its answer), only abandon it.
         for said, scope, approve, status in (
@@ -1758,7 +1773,7 @@ def test_three_clarifications_preserve_and_edit_multiple_steps(session: Session)
             response(tool_use("resume_request", {"draft_id": draft_id, **extra}))
         )
         answer = assistant(script).reply(ctx, words, [])
-        sent = script.requests[0]["contents"][-1].parts[0].text
+        sent = script.requests[0]["messages"][-1]["content"]
         assert "Rendez-vous" in sent and draft_id in sent
         if "question" in extra:
             assert answer.draft_id == draft_id and answer.status == "clarification"
@@ -1848,7 +1863,7 @@ def test_expired_draft_cannot_be_resumed(session: Session) -> None:
     )
     assistant(later).reply(replace(ctx, now=NOW + timedelta(hours=24)), "demain", [])
     assert "expirée" in tool_results(later.requests[1])[0]["error"]
-    assert "Quelle date" not in later.requests[0]["contents"][-1].parts[0].text
+    assert "Quelle date" not in later.requests[0]["messages"][-1]["content"]
 
 
 def test_text_question_does_not_suspend_prepared_operation(session: Session) -> None:

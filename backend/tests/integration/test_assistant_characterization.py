@@ -1,14 +1,14 @@
 """Guard rails of the conversation observed through Lia's own loop (``lia_pilot``: a message as
-Lia delivers it, ``converse``) with a scripted Gemini client (and once without any provider),
+Lia delivers it, ``converse``) with a scripted Claude API (and once without any provider),
 on a REAL PostgreSQL.
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: requests and
-their confirmation in natural language by the user, conversation logic independent of
-Gemini). The scripted client
-is the one of ``test_assistant.py``. Rule retained (ARCHITECTURE.md §2 « Confirmation », the
-user's decision of 07/12) : every change (creation, report, batch, cancellation, recurrence,
-lock, day-long event, setting...) is previewed and applied at confirmation, in one go. Known
-defects are written as the EXPECTED behaviour with ``xfail(strict=True)``."""
+their confirmation in natural language by the user, conversation logic independent of the
+model provider). The scripted API is the one of ``test_assistant.py``. Rule retained
+(ARCHITECTURE.md §2 « Confirmation », the user's decision of 07/12) : every change (creation,
+report, batch, cancellation, recurrence, lock, day-long event, setting...) is previewed and
+applied at confirmation, in one go. Known defects are written as the EXPECTED behaviour with
+``xfail(strict=True)``."""
 
 import json
 import re
@@ -781,7 +781,7 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
     with TestClient(app_with(database_url, second)) as api:
         resumed = talk(api, "vendredi")
         assert resumed["status"] == "pending_confirmation" and resumed["proposal_id"] == draft
-        sent = second.requests[0]["contents"][-1].parts[0].text
+        sent = second.requests[0]["messages"][-1]["content"]
         assert "Projet" in sent and draft in sent  # the waiting request reached the model
         with sessions() as s:
             assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Projet")) is None
@@ -813,7 +813,7 @@ def test_imported_text_reaches_the_model_only_as_a_tool_result(session: Session)
     assert [o["name"] for o in reply.operations] == ["get_schedule"] and ctx.changed == []
     assert injection in json.dumps(tool_results(models.requests[1]), ensure_ascii=False)
     for request in models.requests:
-        assert request["config"].system_instruction == SERVICE and injection not in SERVICE
+        assert request["system"][0]["text"] == SERVICE and injection not in SERVICE
     assert reply.text == "Vous avez un cours vendredi."
 
 
@@ -860,7 +860,7 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
     with TestClient(app_with(database_url, models, late)) as api:
         dropped = talk(api, "laisse tomber", thread="tablet")
     assert not dropped["changed"] and not dropped["operations"][0]["ok"]
-    assert draft not in models.requests[0]["contents"][-1].parts[0].text  # not in its context
+    assert draft not in models.requests[0]["messages"][-1]["content"]  # not in its context
     for after, kept in ((timedelta(0), True), (timedelta(seconds=1), False)):
         conversation_retention_job(sessions, late + CONVERSATION_RETENTION + after)
         with sessions() as s:
@@ -1137,7 +1137,7 @@ class Scripted:
         self.results.append(results)
 
 
-def test_a_client_without_gemini_prepares_then_the_user_decides(
+def test_a_client_without_a_model_prepares_then_the_user_decides(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The requests need no model provider. A turn opened by hand runs two creations (once
@@ -1570,7 +1570,7 @@ def test_a_draft_records_the_users_messages(
         assert second["draft_id"] == draft
         models.script += [response(say("Je note."))]
         talk(api, "bonjour")
-        waiting = models.requests[-1]["contents"][-1].parts[0].text
+        waiting = models.requests[-1]["messages"][-1]["content"]
     with sessions() as s:
         row = s.get(ProposalRow, uuid.UUID(draft))
         assert row is not None

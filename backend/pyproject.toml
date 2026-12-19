@@ -48,7 +48,7 @@ analysis = [
 ]
 
 [tool.uv.sources]
-lia = { git = "https://github.com/mtx26/maison", tag = "lia-v0.2.0", subdirectory = "lia" }
+lia = { git = "https://github.com/mtx26/maison", tag = "lia-v0.3.0", subdirectory = "lia" }
 
 [build-system]
 requires = ["hatchling"]
