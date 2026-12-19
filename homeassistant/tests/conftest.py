@@ -275,6 +275,7 @@ def mock_backend(
     mock_result(aioclient_mock, "acknowledge_notification", {"acknowledged": "x"})
     mock_result(aioclient_mock, "update_settings", {"updated": []})
     aioclient_mock.post(f"{BASE}/v1/location", status=204)
+    aioclient_mock.put(f"{BASE}/v1/zones", json={"changed": []})
     aioclient_mock.get(f"{BASE}/v1/ics", json={"configured": False, "url": None, "sync": None})
     aioclient_mock.put(f"{BASE}/v1/ics", json={"configured": True, "url": "x", "sync": None})
 

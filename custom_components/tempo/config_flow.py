@@ -45,6 +45,7 @@ from .const import (
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
+    CONF_ZONES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
@@ -121,6 +122,10 @@ def _deadline_selector(hass: HomeAssistant, entry_id: str) -> EntitySelector:
     return EntitySelector(
         EntitySelectorConfig(domain="calendar", multiple=True, exclude_entities=own)
     )
+
+
+ZONES_SELECTOR = EntitySelector(EntitySelectorConfig(domain="zone", multiple=True))
+"""Zones that are Tempo's known places (pushed by ``zones.py``)."""
 
 
 def _check_notify(hass: HomeAssistant, notify: str) -> dict[str, str]:
@@ -371,6 +376,8 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     options[CONF_NOTIFY_SERVICE] = notify
                 if deadlines:
                     options[CONF_DEADLINE_CALENDARS] = deadlines
+                if zones := sorted(user_input.get(CONF_ZONES) or []):
+                    options[CONF_ZONES] = zones
                 if page:
                     options[CONF_PROPOSAL_PAGE] = page
                 base = (user_input.get(CONF_CALENDAR_BASE_URL) or "").strip().rstrip("/")
@@ -394,6 +401,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             vol.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
+            vol.Optional(CONF_ZONES): ZONES_SELECTOR,
             vol.Optional(CONF_DEADLINE_CALENDARS): _deadline_selector(self.hass, entry.entry_id),
             **_ics_fields(ics),
         }
@@ -404,6 +412,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
             CONF_PROPOSAL_PAGE: entry.options.get(CONF_PROPOSAL_PAGE, ""),
             CONF_CALENDAR_BASE_URL: base,
+            CONF_ZONES: entry.options.get(CONF_ZONES, []),
             CONF_DEADLINE_CALENDARS: entry.options.get(CONF_DEADLINE_CALENDARS, []),
             CONF_ICS_URL: ics.get("url") or "",
         }

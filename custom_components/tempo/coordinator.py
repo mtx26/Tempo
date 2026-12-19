@@ -27,6 +27,7 @@ from .const import (
 if TYPE_CHECKING:
     from .location import TempoLocationPusher
     from .notify_bridge import TempoNotificationBridge
+    from .zones import TempoZonePusher
 
 
 @dataclass
@@ -74,6 +75,7 @@ class TempoRuntimeData:
     coordinator: TempoCoordinator
     backend_version: str | None = None
     location: TempoLocationPusher | None = None
+    zones: TempoZonePusher | None = None
     bridge: TempoNotificationBridge | None = None
 
 

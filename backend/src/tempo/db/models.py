@@ -191,18 +191,25 @@ class PhonePositionRow(Base):
 
 class PlaceRow(Base):
     """Named place with coordinates (home, campus, club...), managed in conversation; its
-    transport access points are rows of ``place_access``."""
+    transport access points are rows of ``place_access``. A place linked to a zone of Home
+    Assistant (``zone``, issue #34) takes its name, coordinates and radius from it (``PUT
+    /v1/zones``); Tempo keeps its MOTIS stop, aliases and accesses."""
 
     __tablename__ = "place"
     __table_args__ = (
         CheckConstraint("latitude BETWEEN -90 AND 90", name="latitude_range"),
         CheckConstraint("longitude BETWEEN -180 AND 180", name="longitude_range"),
+        CheckConstraint("radius_m > 0", name="radius_positive"),
     )
     id: Mapped[str] = mapped_column(String(50), primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     latitude: Mapped[float]
     longitude: Mapped[float]
     motis_stop_id: Mapped[str | None] = mapped_column(String(300))
+    zone: Mapped[str | None] = mapped_column(String(255), unique=True)
+    """The zone of Home Assistant it is (``zone.home``): its only source of name and place."""
+    radius_m: Mapped[float | None]
+    """The zone's radius: the phone is there within it (``transport.location.place_at``)."""
 
     @property
     def coordinates(self) -> Coordinates:

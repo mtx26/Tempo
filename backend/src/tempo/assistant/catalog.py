@@ -507,6 +507,8 @@ def list_places(ctx: OpContext, _: NoInput) -> dict[str, Any]:
                 "name": p.name,
                 "latitude": p.latitude,
                 "longitude": p.longitude,
+                "zone": p.zone,
+                "radius_m": p.radius_m,
                 "aliases": sorted(aliases.get(p.id, [])),
                 **accesses.get(p.id, {"access_place_id": None, "access_minutes": None}),
             }
@@ -1985,6 +1987,10 @@ class PlaceIn(Strict):
 )
 def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     row = ctx.session.get(PlaceRow, body.place_id)
+    if row is not None and row.zone is not None:
+        stated = {"name": body.name, "latitude": body.latitude, "longitude": body.longitude}
+        if any(value is not None and value != getattr(row, key) for key, value in stated.items()):
+            raise OpError(_in_home_assistant(row))
     if row is None:
         if body.name is None or body.latitude is None or body.longitude is None:
             raise OpError("nouveau lieu : nom et coordonnées nécessaires")
@@ -2004,6 +2010,15 @@ def upsert_place(ctx: OpContext, body: PlaceIn) -> dict[str, Any]:
     if body.add_aliases or body.remove_aliases:
         saved["aliases"] = _change_aliases(ctx, row.id, body.add_aliases, body.remove_aliases)
     return saved
+
+
+def _in_home_assistant(row: PlaceRow) -> str:
+    """Why a place of a zone is not changed here (issue #34): Home Assistant owns it."""
+    return (
+        f"{row.name} est la zone {row.zone} de Home Assistant : son nom, sa position et son rayon "
+        "se modifient dans Home Assistant (Paramètres, Zones) ; ici, seulement ses alias, son "
+        "arrêt et ses accès"
+    )
 
 
 def _change_aliases(ctx: OpContext, place_id: str, add: list[str], remove: list[str]) -> list[str]:
@@ -2159,6 +2174,8 @@ def delete_place(ctx: OpContext, body: PlaceIdIn) -> dict[str, Any]:
     row = ctx.session.get(PlaceRow, body.place_id)
     if row is None:
         raise OpError("lieu introuvable")
+    if row.zone is not None:
+        raise OpError(_in_home_assistant(row))
     uses = place_uses(ctx.session, body.place_id, ctx.now, ctx.tz)
     if uses:
         raise OpError("lieu encore utilisé (" + " ; ".join(uses) + ") : modifiez-les d'abord")

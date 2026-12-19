@@ -17,6 +17,7 @@ from tempo.transport.location import (
     PositionStatus,
     assess_position,
     base_at,
+    place_at,
     rotation,
 )
 from tempo.transport.places import Coordinates, Place, PlaceDirectory
@@ -121,3 +122,18 @@ def test_overlapping_planned_locations_are_ambiguous_not_guessed() -> None:
         DeclaredStay(POOL, datetime(2026, 12, 3, 6, tzinfo=UTC), datetime(2026, 12, 4, tzinfo=UTC)),
     ]
     assert base_at(datetime(2026, 12, 3, 12, tzinfo=UTC), stays, ALT) is None
+
+
+def test_the_phone_is_in_a_zone_within_its_radius() -> None:
+    """Issue #34: a place of a zone of Home Assistant is reached within the zone's radius;
+    the others within ``ARRIVED_RADIUS_M`` (150 m), or the position's accuracy when larger."""
+    spot = Coordinates(50.7, 4.6)
+    near = Coordinates(50.7027, 4.6)  # about 300 m north
+    zone = Place("papa", "Chez papa", spot, radius_m=400)
+    plain = Place("papa", "Chez papa", spot)
+    at = PhonePosition(near, 20.0, NOW, "device_tracker.phone")
+    assert place_at(at, [zone]) == zone
+    assert place_at(at, [plain]) is None
+    assert place_at(PhonePosition(near, 350.0, NOW, "device_tracker.phone"), [plain]) == plain
+    small = Place("kot", "Kot", near, radius_m=50)  # the nearest place whose reach covers it
+    assert place_at(PhonePosition(spot, 20.0, NOW, "x"), [zone, small]) == zone

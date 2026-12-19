@@ -22,6 +22,8 @@ CONF_ICS_URL: Final = "ics_url"
 entry nor logged."""
 CONF_DEADLINE_CALENDARS: Final = "deadline_calendars"
 """Calendars of deadlines: their events are never busy time in Tempo (issue #25)."""
+CONF_ZONES: Final = "zones"
+"""Zones of Home Assistant that are Tempo's known places (issue #34, ``zones.py``)."""
 
 LIA_REPLY_EVENT: Final = "lia_reply"
 """Fired by Lia's integration (the home's generic assistant, repository maison) after each reply,

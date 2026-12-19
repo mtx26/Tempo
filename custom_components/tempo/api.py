@@ -132,6 +132,10 @@ class TempoApiClient:
         """POST /v1/location: the phone's real GPS position (telemetry, not an operation)."""
         await self._send("POST", "/v1/location", payload)
 
+    async def put_zones(self, zones: list[dict[str, Any]]) -> None:
+        """PUT /v1/zones: the zones chosen in the options, Tempo's known places (issue #34)."""
+        await self._send("PUT", "/v1/zones", {"zones": zones})
+
     # --- reads and technical settings: the same operation catalogue as the conversation --
 
     async def summary(self) -> dict[str, Any]:

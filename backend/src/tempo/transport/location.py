@@ -264,15 +264,20 @@ def assess_position(position: PhonePosition | None, now: datetime) -> PositionSt
 
 
 def place_at(position: PhonePosition, places: Sequence[Place]) -> Place | None:
-    """The known place the phone is at: the nearest within ``ARRIVED_RADIUS_M`` (or the
-    position's accuracy when larger); None elsewhere."""
-    reach = max(ARRIVED_RADIUS_M, position.accuracy_m)
-    distance, place = min(
-        ((p.coordinates.distance_m(position.coordinates), p) for p in places),
+    """The known place the phone is at: the nearest within its reach, its zone's radius
+    (issue #34) or ``ARRIVED_RADIUS_M``, or the position's accuracy when larger; None
+    elsewhere."""
+    _, place = min(
+        (
+            (distance, p)
+            for p in places
+            if (distance := p.coordinates.distance_m(position.coordinates))
+            <= max(p.radius_m or ARRIVED_RADIUS_M, position.accuracy_m)
+        ),
         key=lambda pair: pair[0],
         default=(math.inf, None),
     )
-    return place if distance <= reach else None
+    return place
 
 
 class AmbiguousLocationError(Exception):

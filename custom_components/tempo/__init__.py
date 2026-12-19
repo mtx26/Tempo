@@ -26,6 +26,7 @@ from homeassistant.helpers.typing import ConfigType
 from .api import TempoApiClient, TempoAuthError, TempoError
 from .const import (
     CONF_TRACKER_ENTITY_ID,
+    CONF_ZONES,
     DOMAIN,
     LIA_REPLY_EVENT,
     LIA_SERVER_NAME,
@@ -35,6 +36,7 @@ from .const import (
 from .coordinator import TempoConfigEntry, TempoCoordinator, TempoRuntimeData, changes_planning
 from .location import TempoLocationPusher
 from .notify_bridge import TempoNotificationBridge
+from .zones import TempoZonePusher
 
 PLATFORMS: list[Platform] = [
     Platform.CALENDAR,
@@ -84,6 +86,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> boo
         entry.runtime_data.location = pusher
         pusher.async_start()
         entry.async_on_unload(pusher.async_stop)
+
+    zones = TempoZonePusher(hass, client, entry.options.get(CONF_ZONES, []))
+    entry.runtime_data.zones = zones
+    zones.async_start()
+    entry.async_on_unload(zones.async_stop)
 
     @callback
     def _lia_reply(event: Event) -> None:

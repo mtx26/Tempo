@@ -450,7 +450,9 @@ def active_version(session: Session) -> ScheduleVersion | None:
 
 
 def place_directory(session: Session) -> PlaceDirectory:
-    places = [Place(p.id, p.name, p.coordinates) for p in session.scalars(select(PlaceRow))]
+    places = [
+        Place(p.id, p.name, p.coordinates, p.radius_m) for p in session.scalars(select(PlaceRow))
+    ]
     aliases = {a.alias: a.place_id for a in session.scalars(select(PlaceAliasRow))}
     return PlaceDirectory(places, aliases)
 

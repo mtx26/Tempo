@@ -64,6 +64,12 @@ flowchart LR
 - **Position.** The integration watches the configured `device_tracker` and sends its
   coordinates to `POST /v1/location`. A new position is sent when at least 60 s have passed since
   the previous one or when the phone has moved more than 100 m.
+- **Known places** (since 0.22.0). The zones chosen in the options are Tempo's known places:
+  their name, position and radius are sent to `PUT /v1/zones` once Home Assistant has started
+  and whenever one of them changes (not when someone enters or leaves it). Tempo keeps the
+  place's public transport stop, aliases and accesses; a place linked to a zone is renamed or
+  moved in Home Assistant only. A zone removed from the options stays a place in Tempo,
+  unlinked. The phone inside a zone is at that place: the morning's first journey leaves from it.
 - **Authentication.** Every call except `/health` carries the backend's service token as a
   bearer token. A rejected token starts Home Assistant's reauthentication flow.
 
@@ -75,6 +81,7 @@ flowchart LR
 | To-do list `todo.tempo_tasks` ("Tasks") | Read-only: remaining work (open study and task activities, read through `list_activities`). |
 | Sensors | Next event, Next departure, Departure status, First departure today and tomorrow (since 0.22.0: advised departure as state; attributes `status` planned / none / unavailable, so « no journey » is never mistaken for a failing computation, `steps` with lines and stops, `lines`, `home`, `computed_at`, `information_at`), Home of the day (the place the first journey leaves from, else the base location of the day), Class changes (typed: `moved`, `changed`, `disappeared` to check, `restored`, each with the class's stable `id`), Remaining study, Study today, Plan status, Pending approvals, Planning issues, Trainings to confirm, and diagnostic Service problems (`/v1/diagnostics`: what is configured and failing, listed in the `problems` attribute) and Settings sensors. |
 | Position | Sends the real GPS position of the configured `device_tracker` to the backend. |
+| Known places | Sends the zones chosen in the options (name, position, radius) to the backend (since 0.22.0). |
 | Notifications | Every backend notification, including departure alerts and reminders, becomes a Home Assistant persistent notification. If a notify service is configured, the notification is also sent to it, and the integration waits for the result before acknowledging the notification in the backend. A failed delivery is retried at the next poll. Both carry the tag given by the backend (`tag`): the alerts and reminders of the same journey share it, so the latest replaces the previous one in Home Assistant and on the phone. Pending proposals are also sent once to the notify service, with a reminder to answer the assistant; with the option *Page opened by a notification to confirm* (for example `/lovelace/lia`, the dashboard of Lia's card), a tap on that notification opens the page, where the conversation is shown, with `?conversation=<id>`: the conversation where the request is answered (`conversation_id`, read in `list_proposals` by the REST clients only, such as this integration, never by a model), which Lia's card opens (`clickAction` on Android, `url` on iOS, keys of the companion app); not for a request prepared with Claude, decided with Claude. |
 | Answers on the phone | A question « tu vas au cours ? » (kind `attendance`) has the buttons *J'y vais*, *Je n'y vais pas* and *Répondre* (a text, iOS `textInput`). The answer is said to Lia, the home's assistant (`conversation.process` with Lia's agent, the phone's user as context), with the question, in a conversation of its own (`lia-tempo-<notification>`). Lia's reply replaces the question on the phone (same `tag`). When a change waits for the user's agreement in a conversation with Lia (`lia-…`), its notification, and Lia's reply to an answer given on the phone, has *Accepter*, *Refuser* and *Répondre*, said to Lia in that conversation: one notification per conversation. Lia's agent missing: « Lia ne peut pas répondre pour le moment ». Button events: `mobile_app_notification_action`, `TEMPO_<answer>_<notification or conversation>`. |
 | Diagnostics | Downloadable diagnostics with the token and coordinates redacted. |
@@ -166,7 +173,7 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
 **Options**, editable at any time from the integration's **Configure** button: phone
 tracker, polling interval (default 60 s, minimum 30 s), notify service, page opened by a
 notification to confirm, public calendar
-address, calendars of deadlines and university timetable iCal URL. The **calendars of
+address, known places (zones), calendars of deadlines and university timetable iCal URL. The **calendars of
 deadlines** (since 0.22.0; for example Moodle submissions) are sent to Tempo, which never treats
 their events as busy time; Tempo's own calendars are not offered. When the public calendar address is set (the `https`
 address of the host that publishes `/calendar/`, without a path), the options form shows the

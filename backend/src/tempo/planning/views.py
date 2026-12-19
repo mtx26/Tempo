@@ -28,6 +28,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import (
     active_version,
+    base_locations,
     base_place,
     deadline_calendars,
     get_setting,
@@ -38,6 +39,7 @@ from tempo.db.store import (
 from tempo.domain.ops import logged, remaining
 from tempo.planning.engine import evening
 from tempo.timeutil import local_midnight, utc
+from tempo.transport.places import Place
 
 
 def describe_changes(
@@ -402,6 +404,8 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
         name: first_departure(session, today + timedelta(days=shift), now, tz, plan, failing)
         for name, shift in (("today", 0), ("tomorrow", 1))
     }
+    if (here := residence_reached(session)) is not None:  # where the phone really is (#34)
+        departures["today"]["home"] = {"id": here.id, "name": here.name}
     return {
         "now": now.isoformat(),
         "plan_status": plan.get("status", "none"),
@@ -485,6 +489,18 @@ def first_departure(
             "stale": trip["stale_snapshot"],
         }
     return out
+
+
+def residence_reached(session: Session) -> Place | None:
+    """The residence the phone last reached (``phone_place``, followed by the worker within
+    the zone's radius, issue #34), when it is one of the base locations: the home of the day
+    for the tablet and Lia; None elsewhere."""
+    reached = get_setting(session, "phone_place")
+    if not reached:
+        return None
+    directory = place_directory(session)
+    homes = {base.place.id for base in base_locations(session, directory)}
+    return directory.get(reached["id"]) if reached["id"] in homes else None
 
 
 CLASS_CHANGE_KINDS = {"changed": "changed", "removed": "disappeared", "restored": "restored"}
