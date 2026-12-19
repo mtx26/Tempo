@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     """Token of the Home Assistant integration (Docker secret ``tempo_ha_token``): the API."""
     coachbox_token: SecretStr | None = None
     """Token of coachbox (``tempo_coachbox_token``): only the elements of its source."""
+    moodlebox_token: SecretStr | None = None
+    """Token of moodlebox (``tempo_moodlebox_token``): only the elements of its source, the
+    Moodle deadlines as tasks."""
     claude_token: SecretStr | None = None
     """Token of Claude (``tempo_claude_token``): only ``/mcp`` (``api/mcp.py``), nothing of the
     REST API."""
@@ -67,7 +70,7 @@ class Settings(BaseSettings):
         """The tokens set, by the client they name (``api``: the former shared one, if set)."""
         tokens = {"api": self.api_token, "ha": self.ha_token}
         tokens |= {"coachbox": self.coachbox_token, "claude": self.claude_token}
-        tokens |= {"lia": self.lia_token}
+        tokens |= {"lia": self.lia_token, "moodlebox": self.moodlebox_token}
         return {client: token for client, token in tokens.items() if token is not None}
 
     @model_validator(mode="after")

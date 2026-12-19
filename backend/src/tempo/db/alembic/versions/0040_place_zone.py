@@ -30,13 +30,13 @@ def upgrade() -> None:
     op.add_column("place", sa.Column("zone", sa.String(255), nullable=True))
     op.add_column("place", sa.Column("radius_m", sa.Float(), nullable=True))
     op.create_unique_constraint("uq_place_zone", "place", ["zone"])
-    op.create_check_constraint("ck_place_radius_positive", "place", "radius_m > 0")
+    op.create_check_constraint("radius_positive", "place", "radius_m > 0")
     op.add_column("phone_position", sa.Column("in_zones", JSONB(), nullable=True))
 
 
 def downgrade() -> None:
     op.drop_column("phone_position", "in_zones")
-    op.drop_constraint("ck_place_radius_positive", "place", type_="check")
+    op.drop_constraint("radius_positive", "place", type_="check")
     op.drop_constraint("uq_place_zone", "place", type_="unique")
     op.drop_column("place", "radius_m")
     op.drop_column("place", "zone")

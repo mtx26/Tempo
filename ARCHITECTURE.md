@@ -149,6 +149,12 @@ M -- T
   sa source (`coach`, `const.SERVICE_SOURCES`), sinon 403 ; celui de Claude
   (`tempo_claude_token`) rien de l'API REST, seulement `/mcp` ; celui de Lia
   (`tempo_lia_token`) non plus.
+- **Échéances Moodle = tâches de moodlebox** (décision de l'utilisateur du 19/12, remplace
+  « Moodle hors de Tempo ») : moodlebox est un service comme coachbox, jeton
+  `tempo_moodlebox_token`, source `moodle` ; une échéance est une tâche (`create_event`,
+  `kind` `task`, `deadline`), gardée sans être planifiée tant qu'elle n'a pas d'estimation
+  (`to_confirm`), et renvoyée en place avec `completed` une fois rendue : elle est alors
+  terminée, même sans estimation (migration `0041`).
 - **Serveur MCP de Lia** (`/mcp` avec le jeton de Lia, `api/lia.py`, étape E3 du plan A) :
   Lia, l'unique agent de conversation (hors de Tempo), reçoit la consigne du service
   (`SERVICE`), les outils `model_tools` dans un ordre stable (`decide_proposal` marqué `lia/first`) et
@@ -2335,14 +2341,14 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 
 | Besoin | État | Preuve / écart |
 |---|---|---|
-| B01 Conversation | Partiel | Client Gemini simulé et PostgreSQL réel (`tests/integration/test_assistant.py`). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Gemini réel a été testé le 26/11/2026 sur les anciens parcours. La nouvelle sélection des outils de clarification par Gemini réel reste à vérifier. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
+| B01 Conversation | Partiel | Depuis la 0.22.0, le corpus de conversation passe par la boucle de Lia elle-même (`tests/integration/lia_pilot.py`, modèle simulé, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`), en CI avec Lia au tag `LIA_REF`. Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Le modèle réel de Lia avec Tempo 0.22.0 n'est pas vérifié ici. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas en service continu au 25/11 (worker non déployé). Worker déployé et actif en production depuis le 06/12 (0.9.0, URL lue alors dans le secret `tempo_ics_url`) ; la 0.10.0, qui prend l'URL saisie dans HA, est publiée le 07/12 mais pas encore déployée. |
 | B05 Études | Vérifié | Séances de 60 à 120 min par défaut (120 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). **coachbox réel (boîte, adresse du coach, vrais en-têtes DMARC/DKIM, vrai Gemini) contre Tempo non testé.** Déployé en production le 06/12 avec la 0.9.0 (pile `tempo`, une réplique, 1/1) ; aucun import réel d'un e-mail du coach n'est consigné ici. |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
-| B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par le schéma `0037` (comparaison `pg_dump` à la chaîne fusionnée, 08/12 ; `test_persistence.py` : schéma et migrations). |
+| B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par le schéma `0037` (comparaison `pg_dump` à la chaîne fusionnée, 08/12 ; `test_persistence.py` : schéma et migrations) ; zones de Home Assistant liées aux lieux, rayon de zone pour le lieu atteint (`test_zones.py`, `test_transport_location.py`, et `homeassistant/tests/test_zones.py`). |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (règle du retour du §7, décision de l'utilisateur du 07/12 : après chaque lieu, retour là où il doit être s'il peut y rester au moins 1 h 30 avant son départ suivant, `const.HOME_STAY`, sinon directement plus loin ; sans lieu ensuite ce soir-là, retour à la base ; une seule décision, `engine._back_to` ; étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence après le dernier cours, question sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
@@ -7276,6 +7282,27 @@ Revue de `eaef313`.
   `/health` (seuil de retard inchangé) : servi, donc pas un problème.
 - À vérifier en production : `parser_error` des TripUpdates dans les journaux MOTIS proche de
   zéro, retard d'un bus TEC visible en continu un vrai matin.
+
+### Unification de l'architecture : Tempo 0.22.0 (19/12/2026)
+
+- **Vérifié** (tests automatisés, PostgreSQL réel ; intégration HA contre un backend simulé) :
+  un jeton par client, le jeton commun facultatif (#33) ; notifications par le script de
+  notification de la maison (infrastructure#9) ; Lia seule couche de conversation, boucle et
+  adaptateur Gemini retirés, migration `0039` (#32) ; rappel confirmé avec Lia annoncé une fois
+  par la porte de notification de la maison (maison#1) ; flux « Planning Tempo » et « Trajets
+  Tempo » séparés, sans cours importé, identifiants stables, flux vide valide, minuit et
+  changement d'heure (#28) ; premier départ d'aujourd'hui et de demain, domicile du jour,
+  changements de cours typés, un changement de lieu seul annoncé (#22) ; zones de HA comme lieux connus, présence dans une zone
+  décidée par HA (`in_zones`), migration `0040` (#34) ; échéances Moodle écrites par moodlebox
+  comme tâches de source `moodle`, terminées en place une fois rendues, migration `0041`
+  (décision du 19/12).
+- **Partiel** (#25) : un agenda marqué d'échéances n'est jamais du temps occupé, là où les
+  événements deviennent des contraintes (`ActivityRow.blocks_time`) ; mais aucun agenda de HA
+  n'est encore importé (l'import reste l'URL iCal du worker, `ics_sync`, qui demande toujours
+  son recalcul par `request_replan(session, now, "ics")`). Un cours supprimé est publié
+  « disparu » à vérifier (#22) : l'import ne distingue pas encore un cours annulé d'un cours
+  retiré.
+- Non vérifié en production : rien de la 0.22.0 n'y est encore déployé.
 
 ## 13. Décisions techniques conservées
 

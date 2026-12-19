@@ -987,14 +987,23 @@ class EventIn(Strict):
         description="With source: the external ids of its elements this one never starts before "
         "the end of (the service's order; sent before this one)",
     )
+    completed: bool = Field(
+        default=False,
+        description="With source, study and tasks: the work is handed in; the element, sent "
+        "again in place, is done (its remaining sessions removed)",
+    )
 
 
 def _check_source(body: EventIn) -> None:
     """The fields of a service's element come together, on one activity it does not lock."""
     if (body.source is None) != (body.external_id is None):
         raise OpError("source et external_id vont ensemble")
-    if body.source is None and (body.suggested_day or body.after):
-        raise OpError("suggested_day, after : pour l'élément d'un service (source, external_id)")
+    if body.source is None and (body.suggested_day or body.after or body.completed):
+        raise OpError(
+            "suggested_day, after, completed : pour l'élément d'un service (source, external_id)"
+        )
+    if body.completed and body.kind not in WORK_CATEGORIES:
+        raise OpError("completed : pour l'étude et les tâches seulement")
     if body.suggested_time and body.suggested_day is None:
         raise OpError("suggested_time : avec suggested_day")
     if body.source is not None and (body.rrule or body.per or body.locked):
@@ -1147,7 +1156,7 @@ def _put(
     (``source`` + ``external_id``) created or updated in place (``upsert_from_source``, with
     its suggested day and time and its order ``after``; one to confirm is told to the user).
     Returns it and, for a service, what happened (``outcome``: created, updated, unchanged,
-    proposed)."""
+    proposed, or completed: its work handed in, ``completed``)."""
     if body.source is None or body.external_id is None:
         row = ActivityRow(id=ctx.new_id(), source="assistant", **values)
         ctx.session.add(row)
@@ -1177,6 +1186,9 @@ def _put(
         after=[earlier[ref] for ref in body.after],
         new_id=ctx.new_id,
     )
+    if body.completed and row.status not in ("done", "cancelled"):
+        close(ctx.session, row, "done")  # handed in: done, whatever the user changed
+        outcome = "completed"
     if outcome in ("created", "updated") and row.status == "to_confirm":
         day = "" if body.suggested_day is None else f" ({body.suggested_day:%d/%m})"
         ask_to_confirm(ctx.session, [f"{row.title}{day}"], origin)
@@ -1526,7 +1538,8 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     if work_only and row.kind not in WORK_CATEGORIES:
         raise OpError(f"{', '.join(work_only)} : pour l'étude et les tâches seulement")
     if body.completed is False and row.status == "done":
-        row.status = "active"  # reopened, with the other changes given
+        # Reopened, with the other changes given (without its estimate: still to confirm).
+        row.status = "active" if row.duration_minutes is not None else "to_confirm"
     if body.restore and row.status == "cancelled":
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
     elif row.status not in ("active", "to_confirm") or body.restore:

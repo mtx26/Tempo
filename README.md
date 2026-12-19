@@ -130,7 +130,7 @@ flowchart LR
 - **University timetable.** Classes and exams synchronised from the university iCal feed are
   fixed. Changes and cancellations are applied without duplicates. Room names are mapped to
   buildings through aliases. A calendar marked as deadlines in the integration options (for
-  example the Moodle submissions) is never busy time.
+  example a calendar of submissions) is never busy time.
 - **Study and tasks.** Workload per subject or task, with optional deadlines, split into
   sessions of 60 to 120 minutes by default and spread regularly until the deadline. Nothing is scheduled
   after a deadline without your approval. You report the minutes actually worked.
@@ -293,7 +293,13 @@ already-sent items that the item must never precede.
 
 The OpenAPI schema of the API, with every operation and its fields, is served behind the token
 at `GET /v1/openapi.json`. An `Idempotency-Key` makes a request safe to repeat. Each client has
-its own token; coachbox's only writes the items of its source (`source: coach`, else 403).
+its own token; a service's token only writes the items of its source (`source: coach` for
+coachbox, `source: moodle` for moodlebox, else 403).
+
+The independent **moodlebox** service sends the Moodle deadlines the same way (since 0.22.0):
+each is a task (`kind: task`, `deadline`, source `moodle`), kept but not planned until it has an
+estimate, and sent again in place with `completed: true` once handed in: the task is then
+done, even without an estimate.
 
 Tempo no longer reads the coach's e-mails. The independent **coachbox** service (separate
 `coachbox` repository, image `ghcr.io/mtx26/coachbox`) reads the mailbox, extracts the sessions
@@ -513,7 +519,7 @@ in the database. No secret is stored in Git or written to the logs.
 
 | Setting | Service | Purpose |
 |---|---|---|
-| `tempo_ha_token`, `tempo_coachbox_token`, `tempo_claude_token`, `tempo_lia_token` (secrets) | api | One token per client, each distinct (generate each with `python -c "import secrets; print(secrets.token_urlsafe(32))"`); a client without its token is simply not served. Home Assistant's opens the API (entered in the integration); coachbox's only writes the elements of its source (`create_event`, `delete_event` with `source: coach`, else 403); Claude's opens only the MCP server `/mcp` (read operations of the catalog, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP); Lia's opens only `/mcp` too, where Lia is served the conversation's turn: the instructions, the tools, the turn kept by Lia between calls (ARCHITECTURE.md §2). |
+| `tempo_ha_token`, `tempo_coachbox_token`, `tempo_moodlebox_token`, `tempo_claude_token`, `tempo_lia_token` (secrets) | api | One token per client, each distinct (generate each with `python -c "import secrets; print(secrets.token_urlsafe(32))"`); a client without its token is simply not served. Home Assistant's opens the API (entered in the integration); coachbox's and moodlebox's only write the elements of their source (`create_event`, `delete_event` with `source: coach`, respectively `source: moodle`, else 403); Claude's opens only the MCP server `/mcp` (read operations of the catalog, and changes that wait as a preview until the user's yes given to Claude, Streamable HTTP); Lia's opens only `/mcp` too, where Lia is served the conversation's turn: the instructions, the tools, the turn kept by Lia between calls (ARCHITECTURE.md §2). |
 | `tempo_api_token` (secret, deprecated) | api | Former token shared by every client: it still opens the whole API when set. Since 0.22.0 no client needs it: remove it once each client uses its own. |
 | `tempo_calendar_token` (secret) | api | Secret path segment of the read-only iCalendar feeds `/calendar/<token>/planning.ics` and `/calendar/<token>/trajets.ics` (phone calendar), distinct from every client token. Without it, there is no feed. |
 | `tempo_database_url` (secret) | migrate, api, worker | `postgresql+psycopg://<role>:<password>@postgres:5432/tempo`, with a single role that owns the schema. A stack can mount a secret of another name under this one (`target: tempo_database_url`). |
@@ -593,11 +599,13 @@ The notes of the former revisions are in the Git history (README of 0.15.0).
 Tempo 0.21.2 adds **0038**: a nullable `replan_state.reasons` column (what asked for the waiting
 re-plan, issue #9); its downgrade drops it. No data is rewritten.
 
-Tempo 0.22.0 adds **0039** and **0040**. 0039 drops the `conversation_turn` table and the
+Tempo 0.22.0 adds **0039**, **0040** and **0041**. 0039 drops the `conversation_turn` table and the
 `llm_model` setting (Lia holds the conversation, issue #32); its downgrade recreates the table
 empty. 0040 adds the nullable `place.zone` (unique) and `place.radius_m` (positive) columns
 (the Home Assistant zone of a known place, issue #34) and `phone_position.in_zones` (the zones
-Home Assistant puts the phone in); its downgrade drops them.
+Home Assistant puts the phone in); its downgrade drops them. 0041 lets a study or task
+activity without its duration be done or cancelled (a Moodle deadline handed in before any
+estimate); its downgrade turns such activities back to `to_confirm`.
 
 ## Operations
 

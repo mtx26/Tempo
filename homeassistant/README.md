@@ -177,7 +177,7 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
 tracker, polling interval (default 60 s, minimum 30 s), notify service, page opened by a
 notification to confirm, public calendar
 address, known places (zones), calendars of deadlines and university timetable iCal URL. The **calendars of
-deadlines** (since 0.22.0; for example Moodle submissions) are sent to Tempo, which never treats
+deadlines** (since 0.22.0; for example a calendar of submissions) are sent to Tempo, which never treats
 their events as busy time; Tempo's own calendars are not offered. When the public calendar address is set (the `https`
 address of the host that publishes `/calendar/`, without a path), the options form shows the
 phone calendar subscription URLs (« planning » and « trajets », since 0.22.0). Keep them secret.

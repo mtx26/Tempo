@@ -399,7 +399,9 @@ class ActivityRow(Base):
             "duration_minutes IS NULL OR duration_minutes > 0", name="positive_duration"
         ),
         CheckConstraint(
-            "duration_minutes IS NOT NULL OR status = 'to_confirm'", name="duration_known"
+            # Without its duration: waiting for it, or done or cancelled as it is (0041).
+            "duration_minutes IS NOT NULL OR status IN ('to_confirm', 'done', 'cancelled')",
+            name="duration_known",
         ),
         CheckConstraint(
             "latest_end_at IS NULL OR latest_end_at > earliest_start_at", name="window"

@@ -75,7 +75,7 @@
           "proposal_page": "Pour l'application compagnon : le chemin du tableau de bord de la carte de Lia, par exemple /lovelace/lia. Un appui sur la notification d'un changement à confirmer l'ouvre, avec la conversation (pas pour une demande de Claude). Vide : l'application s'ouvre comme avant.",
           "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
           "zones": "Zones de Home Assistant qui sont les lieux de Tempo : leur nom, leur position et leur rayon viennent de Home Assistant (Tempo garde l'arrêt de transport en commun). Une zone retirée reste un lieu de Tempo, qui n'est plus mis à jour.",
-          "deadline_calendars": "Agendas dont les événements sont des échéances (les remises Moodle, par exemple) : Tempo ne les compte jamais comme du temps occupé. Les agendas de Tempo ne sont pas proposés.",
+          "deadline_calendars": "Agendas dont les événements sont des échéances (un agenda de remises, par exemple) : Tempo ne les compte jamais comme du temps occupé. Les agendas de Tempo ne sont pas proposés.",
           "ics_url": "L'adresse https du flux de l'horaire, enregistrée par Tempo et affichée ici : videz le champ pour l'effacer. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes."
         },
         "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nURL d'abonnement des agendas du téléphone, planning et trajets de Tempo (à garder secrètes) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
