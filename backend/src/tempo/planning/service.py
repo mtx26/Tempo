@@ -401,7 +401,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
 
     commitments: list[Commitment] = []
     questions: dict[str, datetime] = {}
-    exams: dict[str, list[tuple[datetime, str, str]]] = {}  # question -> (start, id, series)
+    exams: dict[str, str] = {}  # question -> title of its classes
 
     requests: list[ActivityRequest] = []
     kept: list[PlannedSession] = []
@@ -440,9 +440,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                     "séances ; en attendant, je garde toute la marge d'arrivée)"
                 )
                 questions[question] = min(questions.get(question, times[0]), times[0], key=utc)
-                exams.setdefault(question, []).append(
-                    (utc(times[0]), str(act.id), series_ref(act.source_ref or ""))
-                )
+                exams[question] = act.title
             # Not at the times the user stated (attendance): they are his own.
             late = bool(act.late_allowed) and act.attendance is None
             commitments.append(_commitment(act, ref, *times, place, departure, late=late))
@@ -572,14 +570,20 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             compromised_pairs(session, tz),
         ),
     )
-    subjects: dict[str, dict[str, Any]] = {}
-    for question, classes in exams.items():
-        # One class of each series (``set_exam`` answers for its series): its first, in the
-        # order of these classes.
-        first: dict[str, str] = {}
-        for _, activity, series in sorted(classes):
-            first.setdefault(series, activity)
-        subjects[question] = {"type": "exam", "activities": list(first.values())}
+    # The subject of an exam question: every series of its title stored, also those this
+    # calculation does not read (beyond the horizon, already answered), the answer covering
+    # them all; one class of each (``set_exam`` answers for its series), its first.
+    series: dict[str, dict[str, str]] = {}  # title -> series -> class
+    for title, source_ref, activity in session.execute(
+        select(ActivityRow.title, ActivityRow.source_ref, ActivityRow.id)
+        .where(ActivityRow.kind == "class", ActivityRow.title.in_(set(exams.values())))
+        .order_by(ActivityRow.earliest_start_at, ActivityRow.id)
+    ):
+        series.setdefault(title, {}).setdefault(series_ref(source_ref or ""), str(activity))
+    subjects: dict[str, dict[str, Any]] = {
+        question: {"type": "exam", "activities": list(series[title].values())}
+        for question, title in exams.items()
+    }
     return LoadedInput(data, spread, warnings, questions, subjects)
 
 
