@@ -288,10 +288,11 @@ def notify(
     dedupe_key: str,
     *,
     due_at: datetime | None = None,
+    subject: dict[str, Any] | None = None,
 ) -> None:
-    """One notification per ``dedupe_key``: a point raised again keeps its text current without
-    being delivered twice; once resolved, it opens again and is delivered anew (never
-    silently dropped)."""
+    """One notification per ``dedupe_key``: a point raised again keeps its text (and what a
+    question is about, ``subject``) current without being delivered twice; once resolved, it
+    opens again and is delivered anew (never silently dropped)."""
     stmt = insert(NotificationRow).values(
         id=uuid.uuid4(),
         kind=kind,
@@ -300,6 +301,7 @@ def notify(
         dedupe_key=dedupe_key[: column_length(NotificationRow.dedupe_key)],
         created_at=datetime.now(UTC),
         due_at=due_at,
+        subject=subject,
     )
     reopened = NotificationRow.resolved_at.is_not(None)
     session.execute(
@@ -309,6 +311,7 @@ def notify(
                 "title": stmt.excluded.title,
                 "message": stmt.excluded.message,
                 "due_at": stmt.excluded.due_at,
+                "subject": stmt.excluded.subject,
                 "resolved_at": None,
                 "created_at": case(
                     (reopened, stmt.excluded.created_at), else_=NotificationRow.created_at

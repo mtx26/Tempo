@@ -197,6 +197,26 @@ def test_unknown_location_is_asked_once(session: Session) -> None:
     assert (note.kind, note.due_at, note.resolved_at) == ("question", at(10, 14), None)
 
 
+def test_an_unknown_location_question_names_its_feed_and_text(session: Session) -> None:
+    """#36: the question names what it is about: the feed and the location as written."""
+    from contextlib import nullcontext
+
+    from tempo.worker.jobs import ics_sync
+    from tests.integration.test_class_characterization import feed, vevent
+
+    seed(session)
+    tp = vevent(
+        "tp-10", "20261210T140000", "20261210T160000", summary="TP", location="Salle inconnue"
+    )
+    ics_sync(lambda: nullcontext(session), feed(tp), NOW, TZ, source_name="tp")  # type: ignore[arg-type]
+    note = session.scalars(select(NotificationRow).where(NotificationRow.kind == "question")).one()
+    assert note.message == (
+        "Où a lieu « TP » (lieu indiqué : « Salle inconnue ») ? Donnez le lieu ou son adresse "
+        "pour que je planifie le trajet."
+    )
+    assert note.subject == {"type": "location", "feed": "tp", "text": "Salle inconnue"}
+
+
 def test_cancelled_and_deleted_events_do_not_block(session: Session) -> None:
     seed(session)
     for event in class_rows(session):
