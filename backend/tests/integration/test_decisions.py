@@ -769,8 +769,8 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
 
 def test_the_exam_question_names_every_series_of_its_title(session: Session) -> None:
     """Issue #36: the answer to « X est-il un examen ? » covers every series of the title
-    (user's decision of 19/12). Its subject names one class of each series still unanswered,
-    the first one, in the order of these classes (``set_exam`` answers for a series)."""
+    (user's decision of 19/12). Its subject names one class of each series, its first
+    (``set_exam`` answers for a series)."""
     seed(session)
     weekly = [  # one series, two classes
         FixedEvent("quiz", at(d, 9), at(d, 11), "Test de chimie", "Auditoire A.1", f"r{d}")
@@ -787,6 +787,29 @@ def test_the_exam_question_names_every_series_of_its_title(session: Session) -> 
         "type": "exam",
         "activities": [str(first.id), str(one_class(session, "quiz-2").id)],
     }
+
+
+def test_the_exam_subject_names_the_series_the_calculation_does_not_read(
+    session: Session,
+) -> None:
+    """Review of E3 (#36): the subject names every series of the title, also one beyond the
+    horizon (within it later, unanswered, it would ask the same question again: same key, its
+    row reopened) and one already answered. An answer applied through it covers them all."""
+    seed(session)  # horizon 6 days from 2026-12-07
+    lecture(session, "quiz", at(10, 9), at(10, 11), "Test de chimie")
+    lecture(session, "quiz-2", at(21, 9), at(21, 11), "Test de chimie")  # beyond the horizon
+    lecture(session, "quiz-3", at(11, 14), at(11, 16), "Test de chimie", feed="examens")
+    ok(session, "set_exam", activity_id=f"activity:{one_class(session, 'quiz-3').id}", exam=True)
+    evening_at_home(session)
+    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
+    (asked,) = [q for q in version.summary["questions"] if "Test de chimie" in q]
+    (question,) = session.scalars(select(NotificationRow).where(NotificationRow.message == asked))
+    series = [one_class(session, uid) for uid in ("quiz", "quiz-3", "quiz-2")]  # by start
+    assert question.subject == {"type": "exam", "activities": [str(row.id) for row in series]}
+    for activity in question.subject["activities"]:
+        ok(session, "set_exam", activity_id=f"activity:{activity}", exam=False)
+    titled = [row for row in class_rows(session) if row.title == "Test de chimie"]
+    assert {row.late_allowed for row in titled} == {True}
 
 
 def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -> None:
