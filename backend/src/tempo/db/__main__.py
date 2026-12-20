@@ -1,6 +1,6 @@
 """One-shot database jobs: ``python -m tempo.db upgrade`` and ``python -m tempo.db downgrade
 <revision>`` (rollback to an older release, run with the NEWER image before switching back:
-README.md).
+docs/container-images.md).
 
 Reads only the database URL (env ``TEMPO_DATABASE_URL`` or Docker secret
 ``/run/secrets/tempo_database_url``), never the API token. Concurrent runs are serialised by an

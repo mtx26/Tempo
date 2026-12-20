@@ -18,8 +18,8 @@ Ne modifie aucun fichier pendant la validation.
    `git diff --stat`. Classe les zones touchées : backend, schéma (`db/models.py`,
    `db/alembic`), routage (`transport`), contrat Home Assistant (`api`, catalogue),
    intégration Home Assistant (`custom_components/tempo`, `homeassistant/`), documentation seule.
-2. **Base de test.** Si `TEMPO_TEST_DATABASE_URL` est absent, démarre la base jetable du
-   README en arrière-plan depuis `backend/`
+2. **Base de test.** Si `TEMPO_TEST_DATABASE_URL` est absent, démarre la base jetable de
+   docs/development.md en arrière-plan depuis `backend/`
    (`uv run --no-project --python 3.12 --with pgserver python scripts/dev_postgres.py .pgdata`)
    et utilise l'URL affichée. En cas d'échec, poursuis et classe les tests d'intégration
    « non validés ».

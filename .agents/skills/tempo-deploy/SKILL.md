@@ -5,8 +5,9 @@ description: Prepare reversible Swarm deployment, health checks, backups, least 
 
 # tempo-deploy
 
-Applique les [règles de Tempo](../../../AGENTS.md). Consulte les sections utiles du
-README et d'ARCHITECTURE.md pour préparer un déploiement Swarm réversible. La pile de
+Applique les [règles de Tempo](../../../AGENTS.md). Consulte docs/container-images.md,
+docs/operations.md et les sections utiles d'ARCHITECTURE.md pour préparer un
+déploiement Swarm réversible. La pile de
 production, ses secrets et sa procédure sont dans le dépôt privé mtx26/infrastructure
 (`portainer/tempo/`) ; Tempo fournit les images et leur contrat.
 

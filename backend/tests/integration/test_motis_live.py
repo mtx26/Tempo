@@ -1,6 +1,6 @@
 """Integration tests against a REAL running MOTIS instance.
 
-Requires ``TEMPO_TEST_MOTIS_URL`` (e.g. http://127.0.0.1:18080, see README.md "MOTIS local") serving
+Requires ``TEMPO_TEST_MOTIS_URL`` (e.g. http://127.0.0.1:18080, see docs/local-stack.md) serving
 the Brussels test region (STIB + SNCB GTFS, SNCB GTFS-RT, BBBike Brussels OSM). Without it every
 test here is SKIPPED with an explicit reason.
 

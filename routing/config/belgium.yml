@@ -1,4 +1,4 @@
-# MOTIS configuration — nationwide Belgium (benchmarked locally 2026-11-23, see README.md).
+# MOTIS configuration — nationwide Belgium (benchmarked locally 2026-11-23, see docs/local-stack.md).
 #
 # Realtime goes through the Tempo GTFS-RT relay (backend `tempo.transport.rt_relay`), never
 # directly to the Belgian Mobility portal:
