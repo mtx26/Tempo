@@ -41,10 +41,12 @@ from tempo.db.store import (
     digest,
     get_setting,
     notification_tag,
+    notify,
     notify_trip,
     replan_request,
     replan_state,
     request_replan,
+    resolve_absent,
     set_setting,
 )
 from tempo.planning import service
@@ -1667,6 +1669,53 @@ def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Sessio
         )
         assert (row.acknowledged_at, row.resolved_at, row.due_at) == (None, None, moved)
         assert row.message == "Pars à 10h20"
+
+
+def test_notify_reopens_a_resolved_question_and_keeps_an_open_one_handed(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Characterization (#36, C14): a question raised again while open keeps its text current
+    and stays handed over (``acknowledged_at``, its ``created_at`` kept); once resolved, raised
+    again it opens anew (new ``created_at``, no longer acknowledged): delivered again."""
+    key = f"location:cours:{digest('B12')}"
+    title = "Tempo a besoin d'une précision"
+    first, later = NOW + timedelta(hours=4), NOW + timedelta(days=1)
+
+    def question() -> NotificationRow:
+        with sessions() as s:
+            query = select(NotificationRow).where(NotificationRow.dedupe_key == key)
+            return s.scalars(query).one()
+
+    with sessions.begin() as s:
+        notify(s, "question", title, "Où a lieu « Analyse » ?", key, due_at=first)
+    with sessions.begin() as s:
+        s.get_one(NotificationRow, question().id).acknowledged_at = NOW  # handed over
+    opened = question().created_at
+    with sessions.begin() as s:
+        notify(s, "question", title, "Où a lieu « Algèbre » ?", key, due_at=later)
+    kept = question()
+    assert (kept.message, kept.due_at, kept.created_at, kept.acknowledged_at, kept.resolved_at) == (
+        "Où a lieu « Algèbre » ?",
+        later,
+        opened,
+        NOW,
+        None,
+    )
+    resolved = NOW + timedelta(hours=1)
+    with sessions.begin() as s:
+        resolve_absent(s, ("question",), set(), resolved, "location:cours:")
+    closed = question()
+    assert (closed.resolved_at, closed.acknowledged_at) == (resolved, NOW)
+    with sessions.begin() as s:
+        notify(s, "question", title, "Où a lieu « Analyse » ?", key, due_at=first)
+    again = question()
+    assert (again.message, again.due_at, again.resolved_at, again.acknowledged_at) == (
+        "Où a lieu « Analyse » ?",
+        first,
+        None,
+        None,
+    )
+    assert again.created_at > opened
 
 
 class Refusing(FakeRouting):
