@@ -416,6 +416,7 @@ def _ask_locations(
             "adresse pour que je planifie le trajet.",
             key,
             due_at=event.start,
+            subject={"type": "location", "feed": feed, "text": written},
         )
     resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
 

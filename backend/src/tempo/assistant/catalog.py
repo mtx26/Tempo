@@ -1207,7 +1207,7 @@ def _put(
     )
     if outcome in ("created", "updated") and row.status == "to_confirm":
         day = "" if body.suggested_day is None else f" ({body.suggested_day:%d/%m})"
-        ask_to_confirm(ctx.session, [f"{row.title}{day}"], origin)
+        ask_to_confirm(ctx.session, row.id, f"{row.title}{day}", origin)
     return row, {"outcome": outcome}
 
 

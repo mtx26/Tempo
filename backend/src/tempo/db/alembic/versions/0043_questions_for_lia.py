@@ -5,15 +5,15 @@ NULL for any other notification and for a question asked without it. ``proposal.
 when a pending proposal of a source (``coach_plan_change``) was handed over to Lia, NULL until
 then.
 
-The pending proposals of a source are marked handed now: Home Assistant 0.23 already pushed
-each of them to the phone, so they are not sent again (user's decision, #36). Nothing else is
+The pending proposals of a source are marked handed now: Home Assistant up to 0.24 already
+pushed each of them to the phone, so they are not sent again (user's decision, #36). Nothing else is
 written: the questions already open keep no subject.
 
 Downgrade: both columns are dropped; the notifications and proposals stay.
 
-Revision ID: 0042
-Revises: 0041
-Create Date: 2026-12-20 06:00:00
+Revision ID: 0043
+Revises: 0042
+Create Date: 2026-12-21 20:30:00
 
 """
 
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision: str = "0042"
-down_revision: str | Sequence[str] | None = "0041"
+revision: str = "0043"
+down_revision: str | Sequence[str] | None = "0042"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

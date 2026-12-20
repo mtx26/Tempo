@@ -697,9 +697,18 @@ def _follow_phone_place(session: Session, position: PhonePosition | None, now: d
 
 def _ask_attendance(session: Session, lesson: ActivityRow, message: str, tz: ZoneInfo) -> None:
     """Ask once whether the user goes to this class (user's request of 11/12): the question
-    (``attendance``) is answered on the phone, to Lia, as if told to her (Home Assistant)."""
-    title = f"{lesson.title} à {_hm(lesson.earliest_start_at, tz)}"
-    notify(session, "attendance", title, message, f"attendance:{lesson.id}")
+    (``attendance``) is answered on the phone, to Lia, as if told to her (Home Assistant). Due
+    at the start of the class: the order in which Lia reviews the questions (#36)."""
+    start = lesson.earliest_start_at
+    notify(
+        session,
+        "attendance",
+        f"{lesson.title} à {_hm(start, tz)}",
+        message,
+        f"attendance:{lesson.id}",
+        due_at=start,
+        subject={"type": "attendance", "activity": str(lesson.id)},
+    )
 
 
 def _classes(

@@ -2150,6 +2150,13 @@ stateDiagram-v2
   `question` persistantes (redémarrages compris) avec leur échéance (`due_at`) et leur
   résolution (`resolved_at`, distincte de l'affichage : Home Assistant acquitte à la remise
   sans répondre).
+  - Sujet d'une question (`notification.subject`, #36) : son type et l'élément concerné,
+    tenu à jour comme son texte quand elle est reposée. Lieu iCal inconnu :
+    `{"type": "location", "feed": <flux>, "text": <lieu indiqué>}` ; « tu vas au cours ? »
+    (§10) : `{"type": "attendance", "activity": <cours>}` ; durée d'un élément d'une source à
+    confirmer (`domain.ops.ask_to_confirm`) : `{"type": "duration", "activity": <élément>}`.
+    Les autres notifications, dont les questions du calcul, et les questions posées avant la
+    0.24 n'en ont pas.
   - Questions du planificateur et des sources (lieu iCal inconnu, lieux prévus qui se
     chevauchent, examen incertain : une seule question par série, texte stable) : affichées
     une fois dans Home Assistant (notification persistante), closes quand le dernier plan ne les
@@ -2333,7 +2340,8 @@ flowchart TD
   début officiel) : une seule notification, mise à jour ; déplacée (autre `due_at`, le début
   de l'engagement), elle est remise de nouveau avec le nouvel horaire (`store.notify_trip`).
 - Question « tu vas au cours ? » (demande de l'utilisateur du 11/12), posée une fois par
-  cours (clé `attendance:<cours>`, type `attendance`), à chaque contrôle de départ, sans LLM :
+  cours (clé `attendance:<cours>`, type `attendance`, échéance `due_at` au début du cours, qui
+  fixe son rang dans la revue de Lia, #36), à chaque contrôle de départ, sans LLM :
   le téléphone, dont le dernier lieu atteint (`phone_place`, atteint le jour même) est le lieu
   du prochain cours du jour pas encore fini (présence déclarée comprise, absent : rien ; un
   cours commencé compte : partir avant sa fin), en est à plus de

@@ -540,16 +540,17 @@ def suggested(
     return found
 
 
-def ask_to_confirm(session: Session, labels: Sequence[str], origin: str) -> None:
-    """Tell the user which elements of a source wait for their duration (and a race for its
-    start) before being planned (``confirm_activity``): one notification per ``origin``."""
+def ask_to_confirm(session: Session, activity: uuid.UUID, label: str, origin: str) -> None:
+    """Tell the user that an element of a source (``activity``, shown as ``label``) waits for
+    its duration (and a race for its start) before being planned (``confirm_activity``): one
+    notification per ``origin``, naming its activity (#36)."""
     notify(
         session,
         "coach_plan_confirm",
         "Séances à confirmer",
-        "Durée (et heure de départ pour une compétition) à préciser avant planification : "
-        + ", ".join(labels),
+        f"Durée (et heure de départ pour une compétition) à préciser avant planification : {label}",
         f"coach_plan_confirm:{origin}",
+        subject={"type": "duration", "activity": str(activity)},
     )
 
 

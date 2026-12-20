@@ -142,6 +142,21 @@ def test_an_element_the_user_changed_is_kept_and_the_change_proposed(
         assert any(n.kind == "coach_plan_conflict" for n in s.scalars(select(NotificationRow)))
 
 
+def test_a_session_to_confirm_names_its_activity(
+    api: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    """#36: the question of an element waiting for its duration names its activity."""
+    footing = send(api, "m1#2", suggested_day="2026-12-10")["activity"]
+    with sessions() as s:
+        told = s.scalars(select(NotificationRow)).one()
+    assert (told.kind, told.message) == (
+        "coach_plan_confirm",
+        "Durée (et heure de départ pour une compétition) à préciser avant planification : "
+        "Footing (10/12)",
+    )
+    assert told.subject == {"type": "duration", "activity": footing["id"]}
+
+
 def test_a_confirmed_element_sent_again_unchanged_stays_as_the_user_confirmed_it(
     api: TestClient, sessions: sessionmaker[Session]
 ) -> None:

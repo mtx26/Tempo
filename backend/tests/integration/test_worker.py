@@ -1839,6 +1839,34 @@ def test_notify_reopens_a_resolved_question_and_keeps_an_open_one_handed(
     assert again.created_at > opened
 
 
+def test_notify_keeps_the_subject_current_without_reopening(
+    sessions: sessionmaker[Session],
+) -> None:
+    """#36: what a question is about (``subject``) is written with it and kept current when it
+    is raised again, like its text: an open question handed over stays handed over."""
+    key = f"location:cours:{digest('B12')}"
+    title = "Tempo a besoin d'une précision"
+    first = {"type": "location", "feed": "cours", "text": "B12"}
+    with sessions.begin() as s:
+        notify(s, "question", title, "Où a lieu « Analyse » ?", key, subject=first)
+    with sessions.begin() as s:
+        row = s.scalars(select(NotificationRow).where(NotificationRow.dedupe_key == key)).one()
+        assert row.subject == first
+        row.acknowledged_at = NOW  # handed over
+        opened = row.created_at
+    later = {"type": "location", "feed": "cours", "text": "B12 bis"}
+    with sessions.begin() as s:
+        notify(s, "question", title, "Où a lieu « Algèbre » ?", key, subject=later)
+    with sessions() as s:
+        row = s.scalars(select(NotificationRow).where(NotificationRow.dedupe_key == key)).one()
+        assert (row.subject, row.created_at, row.acknowledged_at, row.resolved_at) == (
+            later,
+            opened,
+            NOW,
+            None,
+        )
+
+
 class Refusing(FakeRouting):
     """Every journey request refused by the routing (HTTP 4xx): not an outage."""
 
@@ -2923,6 +2951,31 @@ def test_leaving_the_place_of_a_class_still_to_come_asks_whether_the_user_goes(
     if asked:
         assert questions[0].title == "Analyse à 10h00"
         assert questions[0].message == "Tu as quitté Campus. Tu vas encore au cours ?"
+
+
+def test_the_attendance_question_names_its_class(sessions: sessionmaker[Session]) -> None:
+    """#36: « tu vas au cours ? » names the class it is about and is due at its start (the
+    order in which Lia reviews the questions, user's decision); its key and text unchanged."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    with sessions() as s:
+        set_setting(s, "phone_place", {"id": "campus", "at": NOW.isoformat()})
+        s.commit()
+    now = datetime(2026, 12, 7, 8, 0, tzinfo=TZ)  # the 10:00 class still to come
+    _phone_at(sessions, now, 50.70, 4.40)
+    departure_job(sessions, FakeRouting(), now, TZ)
+    (question,) = _questions(sessions)
+    with sessions() as s:
+        lesson = s.scalar(
+            select(ActivityRow)
+            .where(ActivityRow.kind == "class")
+            .order_by(ActivityRow.earliest_start_at)
+        )
+        assert lesson is not None
+    assert (question.dedupe_key, question.title) == (f"attendance:{lesson.id}", "Analyse à 10h00")
+    assert question.subject == {"type": "attendance", "activity": str(lesson.id)}
+    assert question.due_at == lesson.earliest_start_at == datetime(2026, 12, 7, 10, tzinfo=TZ)
 
 
 def test_leaving_after_the_last_class_of_the_day_asks_nothing(
