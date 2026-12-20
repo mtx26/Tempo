@@ -637,6 +637,12 @@ Home Assistant puts the phone in); its downgrade drops them. 0041 lets a study o
 activity without its duration be done or cancelled (a Moodle deadline handed in before any
 estimate); its downgrade turns such activities back to `to_confirm`.
 
+Tempo 0.24.0 adds **0042**: the nullable `notification.subject` (what a question is about) and
+`proposal.handed_at` (when a pending proposal of a source was handed over to Lia, issue #36)
+columns. The upgrade marks the pending `coach_plan_change` proposals handed, since Home
+Assistant 0.23 already pushed them to the phone; no other row is written. Its downgrade drops
+both columns.
+
 ## Operations
 
 - **GTFS-RT relay health**: `GET /health` reports, per feed, its state, the validation of the

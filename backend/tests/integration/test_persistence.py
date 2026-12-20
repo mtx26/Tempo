@@ -1,18 +1,22 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import select
-from sqlalchemy.engine import Engine
+from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
+from tempo.db.migrations import alembic_config, downgrade_to, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, AuditEntry, Base, SyncRun
 from tempo.sync.ics import Window, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync
-from tests.integration.conftest import class_rows, study_task
+from tests.integration.conftest import class_rows, downgrade_to_base, study_task
 
 pytestmark = pytest.mark.integration
 
@@ -110,26 +114,119 @@ def test_study_task_defaults(session: Session) -> None:
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 
 
-def test_migrations_are_reversible(database_url: str) -> None:
-    from sqlalchemy import create_engine, text
-    from sqlalchemy.engine import make_url
-
-    from tempo.db.migrations import upgrade_to_head
-    from tests.integration.conftest import downgrade_to_base
-
-    name = f"{make_url(database_url).database}_rev"
+@contextmanager
+def scratch_database(database_url: str, suffix: str) -> Iterator[str]:
+    """URL of an empty database of the test's own (to run migrations on), dropped after it."""
+    name = f"{make_url(database_url).database}_{suffix}"
     admin = create_engine(database_url, isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(database_url).set(database=name).render_as_string(hide_password=False)
     try:
-        upgrade_to_head(url)
-        downgrade_to_base(url)
-        upgrade_to_head(url)  # fails if downgrade left objects (e.g. enum types) behind
+        yield make_url(database_url).set(database=name).render_as_string(hide_password=False)
     finally:
         with admin.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         admin.dispose()
+
+
+def test_migrations_are_reversible(database_url: str) -> None:
+    with scratch_database(database_url, "rev") as url:
+        upgrade_to_head(url)
+        downgrade_to_base(url)
+        upgrade_to_head(url)  # fails if downgrade left objects (e.g. enum types) behind
+
+
+def columns(engine: Engine, table: str) -> set[str]:
+    return {column["name"] for column in inspect(engine).get_columns(table)}
+
+
+OPEN_QUESTION = text(
+    "INSERT INTO notification (id, kind, title, message, dedupe_key, created_at) "
+    "VALUES (gen_random_uuid(), 'question', 'Lieu inconnu', 'Où est « Salle Z » ?', "
+    "'location:z', now())"
+)
+"""A question open before 0042 (schema 0041)."""
+
+
+def test_0042_keeps_notifications_and_proposals_across_downgrade(database_url: str) -> None:
+    """0042 adds what a question is about (``notification.subject``) and when a proposal was
+    handed over (``proposal.handed_at``); its downgrade drops both and keeps every row."""
+    with scratch_database(database_url, "0042") as url:
+        command.upgrade(alembic_config(url), "0041")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(OPEN_QUESTION)
+                conn.execute(
+                    text(
+                        "INSERT INTO proposal (id, kind, title, details, dedupe_key, created_at) "
+                        "VALUES (gen_random_uuid(), 'coach_plan_change', 'Course modifiée', "
+                        "'{}', 'coach_plan_change:a:b', now())"
+                    )
+                )
+            upgrade_to_head(url)
+            with engine.begin() as conn:
+                conn.execute(text("""UPDATE notification SET subject = '{"type": "location"}'"""))
+                conn.execute(text("UPDATE proposal SET handed_at = now()"))
+
+            downgrade_to(url, "0041")
+            assert "subject" not in columns(engine, "notification")
+            assert "handed_at" not in columns(engine, "proposal")
+            with engine.connect() as conn:
+                assert conn.scalars(text("SELECT dedupe_key FROM notification")).all() == [
+                    "location:z"
+                ]
+                assert conn.scalars(text("SELECT dedupe_key FROM proposal")).all() == [
+                    "coach_plan_change:a:b"
+                ]
+
+            upgrade_to_head(url)
+            with engine.connect() as conn:
+                assert conn.execute(text("SELECT dedupe_key, subject FROM notification")).all() == [
+                    ("location:z", None)
+                ]
+                assert conn.scalars(text("SELECT dedupe_key FROM proposal")).all() == [
+                    "coach_plan_change:a:b"
+                ]
+        finally:
+            engine.dispose()
+
+
+def test_0042_marks_the_pending_proposals_of_sources_as_handed(database_url: str) -> None:
+    """Home Assistant 0.23 already pushed every pending proposal of a source to the phone: the
+    upgrade marks them handed, so they are not sent again (user's decision, #36). Nothing else
+    is marked: decided proposals, the conversation's own, and the open questions."""
+    with scratch_database(database_url, "0042h") as url:
+        command.upgrade(alembic_config(url), "0041")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                for kind, status, user in [
+                    ("coach_plan_change", "pending", None),
+                    ("coach_plan_change", "approved", None),
+                    ("coach_plan_change", "obsolete", None),
+                    ("plan_changes", "pending", "user"),
+                    ("conversation_draft", "pending", "user"),
+                ]:
+                    conn.execute(
+                        text(
+                            "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, "
+                            "created_at, user_id) VALUES (gen_random_uuid(), :kind, 'Changement', "
+                            "'{}', :key, :status, now(), :user)"
+                        ),
+                        {"kind": kind, "status": status, "key": f"{kind}:{status}", "user": user},
+                    )
+                conn.execute(OPEN_QUESTION)
+            upgrade_to_head(url)
+            with engine.connect() as conn:
+                handed = conn.scalars(
+                    text("SELECT dedupe_key FROM proposal WHERE handed_at IS NOT NULL")
+                ).all()
+                subjects = conn.scalars(text("SELECT subject FROM notification")).all()
+        finally:
+            engine.dispose()
+    assert handed == ["coach_plan_change:pending"]
+    assert subjects == [None]
 
 
 def test_event_moved_beyond_window_is_changed_not_removed(session: Session) -> None:
@@ -216,25 +313,15 @@ def test_concurrent_migrations_on_fresh_database_succeed(database_url: str) -> N
     import subprocess
     import sys
 
-    from sqlalchemy import create_engine, text
-    from sqlalchemy.engine import make_url
-
-    name = f"{make_url(database_url).database}_mig"
-    admin = create_engine(database_url, isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(database_url).set(database=name).render_as_string(hide_password=False)
     code = (
         "import sys; from tempo.db.migrations import upgrade_to_head; upgrade_to_head(sys.argv[1])"
     )
-    try:
+    with scratch_database(database_url, "mig") as url:
         procs = [subprocess.Popen([sys.executable, "-c", code, url]) for _ in range(3)]  # noqa: S603
-        codes = [p.wait(timeout=120) for p in procs]
-        assert codes == [0, 0, 0]
-    finally:
-        for p in procs:
-            if p.poll() is None:
-                p.kill()
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
+        try:
+            codes = [p.wait(timeout=120) for p in procs]
+            assert codes == [0, 0, 0]
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
