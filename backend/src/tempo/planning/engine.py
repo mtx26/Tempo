@@ -286,6 +286,9 @@ class PlanningOutcome:
     questions: list[str] = field(default_factory=list)
     """Missing information to ask the user; only the affected items and periods wait."""
     question_due: dict[str, datetime] = field(default_factory=dict)
+    question_subject: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """What a question about the sources is about (``notification.subject``, issue #36); the
+    planner's own questions have none."""
     measures: dict[str, Any] = field(default_factory=dict)
     """``PlanResult.measures``, kept when the solver found nothing too."""
 

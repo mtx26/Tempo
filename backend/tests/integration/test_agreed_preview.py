@@ -18,6 +18,7 @@ from tempo.application.requests import DecideIn, ProposeIn, confirm, prepare
 from tempo.assistant.catalog import OpContext, kept_activities, run_operation
 from tempo.db.models import (
     ActivityRow,
+    NotificationRow,
     PhonePositionRow,
     PlanItemRow,
     ProposalRow,
@@ -33,7 +34,8 @@ from tempo.db.store import (
 from tempo.planning.service import replan
 from tempo.planning.views import changes_by_day, schedule_items
 from tempo.timeutil import end_of_day
-from tests.integration.test_planning_service import NOW, TZ, seed, study_rows
+from tests.integration.conftest import add_class
+from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -337,6 +339,42 @@ def test_an_older_preview_is_refused_then_the_request_is_made_again(session: Ses
     status, told = agree(session, again)
     assert status == "completed", told
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
+
+
+def test_a_preview_saved_without_subject_still_publishes_its_questions(session: Session) -> None:
+    """Issue #36: the plan of a preview keeps the subject of its questions and conflicts; one
+    saved without it (before 0.24) is still published as it is, its questions and conflicts
+    then without subject."""
+    planned(session)
+    add_class(session, "quiz", at(9, 14), at(9, 16), "Test de chimie")  # maybe an exam: asked
+    add_class(session, "lab-8", at(8, 11), at(8, 13), "Labo")  # over Monday's « Analyse »
+    session.flush()
+    proposal, _, _ = preview(session, [{"name": "create_event", "arguments": STUDY}])
+    row = session.get_one(ProposalRow, proposal)
+    publication = row.details["publication"]
+    about = {
+        n["key"]: n["kind"]
+        for n in publication["notices"] + publication["conflicts"]
+        if n.get("subject")
+    }
+    assert sorted(about.values()) == ["fixed_conflict", "question"]
+    row.details = {
+        **row.details,
+        "publication": {
+            **publication,
+            **{
+                part: [{k: v for k, v in n.items() if k != "subject"} for n in publication[part]]
+                for part in ("notices", "conflicts")
+            },
+        },
+    }
+    session.flush()
+    status, told = agree(session, proposal)
+    assert status == "completed", told
+    published = session.scalars(
+        select(NotificationRow).where(NotificationRow.dedupe_key.in_(about))
+    )
+    assert {n.dedupe_key: n.subject for n in published} == dict.fromkeys(about)
 
 
 def test_a_goal_previewed_before_midnight_keeps_the_periods_of_its_preview(

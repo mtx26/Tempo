@@ -27,7 +27,7 @@ from tempo.planning.service import build_input, mark_missed_blocks, replan
 from tempo.planning.views import schedule_items
 from tempo.sync.ics import IcsImport
 from tempo.sync.ics_repository import apply_ics_sync
-from tests.integration.conftest import add_class, one_class, residences
+from tests.integration.conftest import add_class, class_rows, one_class, residences
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -765,6 +765,28 @@ def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) 
         event = one_class(session, uid)
         ok(session, "set_exam", activity_id=f"activity:{event.id}", exam=True)
     assert tolerated(session, "Test de chimie") == {False}
+
+
+def test_the_exam_question_names_every_series_of_its_title(session: Session) -> None:
+    """Issue #36: the answer to « X est-il un examen ? » covers every series of the title
+    (user's decision of 19/12). Its subject names one class of each series still unanswered,
+    the first one, in the order of these classes (``set_exam`` answers for a series)."""
+    seed(session)
+    weekly = [  # one series, two classes
+        FixedEvent("quiz", at(d, 9), at(d, 11), "Test de chimie", "Auditoire A.1", f"r{d}")
+        for d in (10, 11)
+    ]
+    other = FixedEvent("quiz-2", at(10, 14), at(10, 16), "Test de chimie", "Auditoire A.1")
+    apply_ics_sync(session, "examens", IcsImport([*weekly, other]), (NOW, at(14, 0)), now=NOW)
+    evening_at_home(session)
+    version = replan(session, FakeRouting(), NOW, TZ, reason="t")
+    (asked,) = [q for q in version.summary["questions"] if "Test de chimie" in q]
+    (question,) = session.scalars(select(NotificationRow).where(NotificationRow.message == asked))
+    first = class_rows(session, uid="quiz")[0]
+    assert question.subject == {
+        "type": "exam",
+        "activities": [str(first.id), str(one_class(session, "quiz-2").id)],
+    }
 
 
 def test_known_busy_weeks_beyond_the_horizon_are_anticipated(session: Session) -> None:
