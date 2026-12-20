@@ -38,6 +38,7 @@ from tempo.db.models import (
     ConditionRow,
     PlanItemRow,
     ScheduleVersion,
+    series_ref,
 )
 from tempo.db.store import (
     access_routing,
@@ -261,6 +262,8 @@ class LoadedInput:
     """Load to watch (``pace``): the regular distribution no longer suffices."""
     questions: dict[str, datetime] = field(default_factory=dict)
     """Questions about the sources (e.g. is this an exam?), with when the answer is needed."""
+    question_subject: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """What each of them is about (``notification.subject``, issue #36)."""
 
 
 def _spread(
@@ -398,6 +401,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
 
     commitments: list[Commitment] = []
     questions: dict[str, datetime] = {}
+    exams: dict[str, list[tuple[datetime, str, str]]] = {}  # question -> (start, id, series)
 
     requests: list[ActivityRequest] = []
     kept: list[PlannedSession] = []
@@ -428,13 +432,17 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             if times is None:
                 continue  # a class the user does not attend: no journey, its time free
             if act.kind == "class" and act.late_allowed is None:
-                # Maybe an exam: asked once per series (the answer covers all of it);
-                # meanwhile no lateness tolerated (safe side). Stable text: never re-notified.
+                # Maybe an exam: asked once per title, the answer covering every series of it
+                # (user's decision of 19/12, #36); meanwhile no lateness tolerated (safe side).
+                # Stable text: never re-notified.
                 question = (
                     f"« {act.title} » est-il un examen ? (réponse valable pour toutes ses "
                     "séances ; en attendant, je garde toute la marge d'arrivée)"
                 )
                 questions[question] = min(questions.get(question, times[0]), times[0], key=utc)
+                exams.setdefault(question, []).append(
+                    (utc(times[0]), str(act.id), series_ref(act.source_ref or ""))
+                )
             # Not at the times the user stated (attendance): they are his own.
             late = bool(act.late_allowed) and act.attendance is None
             commitments.append(_commitment(act, ref, *times, place, departure, late=late))
@@ -564,7 +572,15 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             compromised_pairs(session, tz),
         ),
     )
-    return LoadedInput(data, spread, warnings, questions)
+    subjects: dict[str, dict[str, Any]] = {}
+    for question, classes in exams.items():
+        # One class of each series (``set_exam`` answers for its series): its first, in the
+        # order of these classes.
+        first: dict[str, str] = {}
+        for _, activity, series in sorted(classes):
+            first.setdefault(series, activity)
+        subjects[question] = {"type": "exam", "activities": list(first.values())}
+    return LoadedInput(data, spread, warnings, questions, subjects)
 
 
 def _heading(
@@ -645,15 +661,30 @@ def _conflicts(conflicts: list[Conflict], tz: ZoneInfo) -> list[dict[str, Any]]:
                 "describe": conflict.describe(),
                 "told": f"« {conflict.subject_title} » chevauche « {other.title} » le "
                 f"{conflict.subject_start.astimezone(tz):%d/%m à %H:%M}",
+                # The item its text names first, and whether it is a session kept as it is
+                # (locked: ``set_lock`` frees it), issue #36.
+                "subject": {
+                    "type": "conflict",
+                    "item": conflict.subject_ref,
+                    "locked": conflict.subject_kind is None,
+                },
             }
         )
     return found
 
 
 def _publish_conflicts(session: Session, conflicts: list[dict[str, Any]]) -> set[str]:
-    """One notification per conflict (``_conflicts``). Returns their keys."""
+    """One notification per conflict (``_conflicts``; one saved before 0.24, in a preview,
+    has no subject). Returns their keys."""
     for conflict in conflicts:
-        notify(session, conflict["kind"], conflict["title"], conflict["message"], conflict["key"])
+        notify(
+            session,
+            conflict["kind"],
+            conflict["title"],
+            conflict["message"],
+            conflict["key"],
+            subject=conflict.get("subject"),
+        )
     return {conflict["key"] for conflict in conflicts}
 
 
@@ -669,6 +700,7 @@ def _notices(outcome: PlanningOutcome, pace: list[Issue], now: datetime) -> list
             "due_at": None
             if (due := outcome.question_due.get(question)) is None
             else due.isoformat(),
+            "subject": outcome.question_subject.get(question),
         }
         for question in outcome.questions
     ]
@@ -717,7 +749,8 @@ def _publish_notices(session: Session, notices: list[dict[str, Any]], now: datet
     """Questions, issues and load alerts (``_notices``) through the shared notification service;
     those no longer raised by the latest plan are resolved (acknowledged): one
     unresolved-issue tracking. A published plan also ends the routing outage notice
-    (``worker.jobs.replan_job``)."""
+    (``worker.jobs.replan_job``). A question saved before 0.24, in a preview, has no
+    subject."""
     for notice in notices:
         due = notice["due_at"]
         notify(
@@ -727,6 +760,7 @@ def _publish_notices(session: Session, notices: list[dict[str, Any]], now: datet
             notice["message"],
             notice["key"],
             due_at=None if due is None else datetime.fromisoformat(due),
+            subject=notice.get("subject"),
         )
     raised = {notice["key"] for notice in notices}
     resolve_absent(session, ("question", "plan_issue", "routing_outage"), raised, now)
@@ -1114,6 +1148,7 @@ def calculate(
     for question, due in loaded.questions.items():
         outcome.questions.append(question)
         outcome.question_due[question] = due
+    outcome.question_subject.update(loaded.question_subject)
     if loaded.questions and outcome.status is OutcomeStatus.COMPLETE:
         outcome.status = OutcomeStatus.PARTIAL  # an open question is never a complete plan
     result = outcome.result

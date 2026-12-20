@@ -2102,10 +2102,17 @@ stateDiagram-v2
     `{"type": "location", "feed": <flux>, "text": <lieu indiqué>}` ; « tu vas au cours ? »
     (§10) : `{"type": "attendance", "activity": <cours>}` ; durée d'un élément d'une source à
     confirmer (`domain.ops.ask_to_confirm`) : `{"type": "duration", "activity": <élément>}`.
-    Les autres notifications, dont les questions du calcul, et les questions posées avant la
-    0.24 n'en ont pas.
+    Examen incertain (`planning.service.build_input`) : `{"type": "exam", "activities":
+    [<cours>, …]}`, un cours de chaque série du titre encore sans réponse (le premier, dans
+    l'ordre de ces cours), la réponse valant pour toutes ces séries (décision de l'utilisateur
+    du 19/12) ; conflit (`fixed_conflict`, `race_conflict`) : `{"type": "conflict", "item":
+    <élément nommé en premier dans son texte>, "locked": <séance verrouillée gardée telle
+    quelle>}`. Le calcul les garde avec ses questions et conflits, y compris dans le plan d'un
+    aperçu (`details.publication`) ; un aperçu enregistré avant la 0.24 les publie sans sujet.
+    Les questions du planificateur lui-même (origine inconnue, lieux prévus qui se
+    chevauchent), les autres notifications et les questions posées avant la 0.24 n'en ont pas.
   - Questions du planificateur et des sources (lieu iCal inconnu, lieux prévus qui se
-    chevauchent, examen incertain : une seule question par série, texte stable) : affichées
+    chevauchent, examen incertain : une seule question par titre, texte stable) : affichées
     une fois dans Home Assistant (notification persistante), closes quand le dernier plan ne les
     soulève plus, rouvertes si elles reviennent (sans nouvelle notification).
   - À chaque message, Tempo transmet au modèle la question du planificateur la plus urgente.

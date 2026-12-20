@@ -23,7 +23,13 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.domain.ops import daylight, logged
-from tempo.planning.service import PlanningNotConfiguredError, replan
+from tempo.planning.engine import OutcomeStatus, PlanningOutcome
+from tempo.planning.service import (
+    PlanningNotConfiguredError,
+    _notices,
+    _publish_notices,
+    replan,
+)
 from tests.integration.conftest import add_class, class_rows, residences, study_hours, study_task
 from tests.test_engine import FakeRouting
 
@@ -169,6 +175,44 @@ def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> N
     assert version.state == "active"
     replan(session, FakeRouting(), NOW, TZ, reason="again")
     assert len(conflicts()) == 1  # de-duplicated
+
+
+def test_a_conflict_names_its_item_and_whether_it_is_a_locked_session(session: Session) -> None:
+    """Issue #36: the subject of a conflict is the item its text names first (a session kept
+    as it is, locked, or the earlier commitment) and whether it is that locked session."""
+    task = seed(session)
+    locked = PlanItemRow(
+        kind="session",
+        activity_id=task.id,
+        start_at=at(9, 11),
+        end_at=at(9, 12, 30),
+        state="planned",
+        locked=True,
+    )
+    session.add(locked)
+    add_class(session, "lab-8", at(8, 11), at(8, 13), "Labo")  # over Monday's « Analyse »
+    session.flush()
+    replan(session, FakeRouting(), NOW, TZ, reason="test")
+    (analyse,) = class_rows(session, uid="class-8")
+    conflicts = select(NotificationRow).where(NotificationRow.kind == "fixed_conflict")
+    assert [n.subject for n in session.scalars(conflicts.order_by(NotificationRow.dedupe_key))] == [
+        {"type": "conflict", "item": f"activity:{analyse.id}", "locked": False},
+        {"type": "conflict", "item": f"block:{locked.id}", "locked": True},
+    ]
+
+
+def test_the_planner_s_questions_have_no_subject(session: Session) -> None:
+    """Issue #36: a question of the planner itself (an origin unknown, planned locations
+    overlapping) is about no item of its own: published without subject."""
+    question = (
+        "D'où partez-vous / où rentrez-vous le 08/12 vers 10:00 ? (lieu prévu inconnu ou ambigu)"
+    )
+    outcome = PlanningOutcome(
+        OutcomeStatus.PARTIAL, None, questions=[question], question_due={question: at(8, 10)}
+    )
+    _publish_notices(session, _notices(outcome, [], NOW), NOW)
+    (asked,) = session.scalars(select(NotificationRow))
+    assert (asked.message, asked.due_at, asked.subject) == (question, at(8, 10), None)
 
 
 def test_unknown_location_is_asked_once(session: Session) -> None:
