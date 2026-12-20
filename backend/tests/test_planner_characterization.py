@@ -47,6 +47,10 @@ from tests.test_engine import (
     trips,
 )
 
+UNKNOWN_FRIDAY = tuple(DeclaredStay(p, at(11, 0), at(12, 0), ref=p.id) for p in (FRIEND, CLUB))
+"""Two planned locations at once all Friday 11/12: the base unknown that day (before issue #8 of
+19/12, a change day of the residence without known time)."""
+
 TOLERANCE = timedelta(minutes=10)
 BUFFER = timedelta(minutes=10)
 
@@ -120,9 +124,14 @@ def test_two_commitments_at_the_same_place_have_no_journey_between_them() -> Non
 
 
 def test_a_missing_origin_is_asked_and_the_event_has_no_journey() -> None:
-    """The change day without stated time: nothing is guessed, the user is asked."""
+    """The base unknown (``UNKNOWN_FRIDAY``): nothing is guessed, the user is asked."""
     outcome = plan(
-        data(commitments=[lecture(11, 8, 10)], now=at(10, 20), horizon_end=at(11, 23, 59)),
+        data(
+            commitments=[lecture(11, 8, 10)],
+            stays=list(UNKNOWN_FRIDAY),
+            now=at(10, 20),
+            horizon_end=at(11, 23, 59),
+        ),
         FakeRouting(),
     )
     assert outcome.travel == []
@@ -361,8 +370,14 @@ def _kept_issues(outcome: PlanningOutcome) -> list[tuple[str, str]]:
 
 
 def test_origin_unknown_issue() -> None:
+    """The base unknown (``UNKNOWN_FRIDAY``)."""
     outcome = plan(
-        data(commitments=[lecture(11, 8, 10)], now=at(10, 20), horizon_end=at(11, 23, 59)),
+        data(
+            commitments=[lecture(11, 8, 10)],
+            stays=list(UNKNOWN_FRIDAY),
+            now=at(10, 20),
+            horizon_end=at(11, 23, 59),
+        ),
         FakeRouting(),
     )
     (issue,) = outcome.issues
@@ -405,7 +420,7 @@ def test_no_return_issue() -> None:
 
 
 def test_unplaced_issue_names_the_session() -> None:
-    """A training at the residence on a change day without stated time (base unknown)."""
+    """A training at the residence while the base is unknown (``UNKNOWN_FRIDAY``)."""
     request = ActivityRequest(
         "t",
         "Gainage",
@@ -416,7 +431,13 @@ def test_unplaced_issue_names_the_session() -> None:
         allowed=(Interval(at(11, 6), at(11, 22)),),
     )
     outcome = plan(
-        data(activities=[request], now=at(10, 20), horizon_end=at(11, 23, 59)), FakeRouting()
+        data(
+            activities=[request],
+            stays=list(UNKNOWN_FRIDAY),
+            now=at(10, 20),
+            horizon_end=at(11, 23, 59),
+        ),
+        FakeRouting(),
     )
     (issue,) = [i for i in outcome.issues if i.code == "unplaced"]
     assert (issue.code, issue.subject) == ("unplaced", "Gainage")

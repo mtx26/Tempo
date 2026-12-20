@@ -38,7 +38,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from tempo.const import DEPARTURE_LOOKAHEAD, JOURNEY_ALTERNATIVES, MAX_TRAVEL
 from tempo.planning.engine import (
@@ -437,8 +437,7 @@ class Tables:
             None,
         )
         tz = self.data.timezone
-        local = when.astimezone(tz)
-        text = f"{what} : {origin.name} → {destination.name}, le {local:%d/%m} à {local:%H:%M}"
+        text = self.point(what, origin, destination, when)
         text += "" if refused is None else f" ({refused})"
         strict = [
             c for c in self.data.trips.of(origin.id, destination.id, serves) if c.weight is None
@@ -447,6 +446,12 @@ class Tables:
             names = [c.label for c in strict if c.missed(found, tz)]
             text += f" ; exclu par la condition de trajet stricte {', '.join(names)}"
         return Issue(code, journey_label(origin, destination, when), text, when)
+
+    def point(self, what: str, origin: Place, destination: Place, when: datetime) -> str:
+        """The text of a point about the journey of this pair at ``when``: in French, local
+        time."""
+        local = when.astimezone(self.data.timezone)
+        return f"{what} : {origin.name} → {destination.name}, le {local:%d/%m} à {local:%H:%M}"
 
     def trips(
         self,
@@ -486,6 +491,19 @@ def _left(events: Iterable[LocatedEvent]) -> datetime:
     """When the user may leave ``events``: once the attended part of each is over (its end less
     its tolerance)."""
     return max((e.end - e.tolerance for e in events), key=utc)
+
+
+def _unsought(not_before: datetime | None, deadline: datetime) -> TypeGuard[datetime]:
+    """Whether no journey is sought (``_Legs.outbound``): the user may leave no earlier than
+    the time to leave by (``not_before``), so none arrives on time."""
+    return not_before is not None and utc(not_before) >= utc(deadline)
+
+
+def _held(not_before: datetime | None, deadline: datetime, now: datetime) -> TypeGuard[datetime]:
+    """Whether no journey is sought because the user is held where they leave from until a
+    time after now: its point says until when (decision 2 of the user on issue #21, 19/12).
+    Free from now, the user is only late and the point says « Correspondance impossible »."""
+    return _unsought(not_before, deadline) and utc(not_before) > utc(now)
 
 
 def _reached(events: Iterable[LocatedEvent]) -> datetime:
@@ -551,7 +569,7 @@ class _Legs:
 
         worst = deadline - self.data.max_journey
         gap_start = worst if not_before is None else max(not_before, worst, key=utc)
-        if not_before is not None and utc(not_before) >= utc(deadline):
+        if _unsought(not_before, deadline):
             return block(not_before, target.start, TravelStatus.IMPOSSIBLE)
         journey = self.tables.latest(origin, place, deadline, not_before, serves)
         if journey is None:
@@ -675,8 +693,16 @@ class _Legs:
                     avoid=avoid,
                 )
             plan.blocks.append(block)
-            if block.status is TravelStatus.IMPOSSIBLE:
-                place, deadline = target.place, target.start - buffer
+            if block.status is not TravelStatus.IMPOSSIBLE:
+                return
+            place, deadline = target.place, target.start - buffer
+            if _held(not_before, deadline, self.data.now):  # held: none sought on time
+                free = not_before.astimezone(self.data.timezone)
+                text = self.tables.point(
+                    f"Pas libre avant le {free:%d/%m} à {free:%H:%M}", origin, place, deadline
+                )
+                plan.issues.append(Issue("impossible_connection", label, text, deadline))
+            else:
                 plan.issues.append(
                     self.tables.issue(
                         "impossible_connection",
@@ -853,6 +879,9 @@ class _Network:
         self._events: dict[tuple[int, datetime], LocatedEvent | None] = {}
         self._backs: dict[tuple[int, datetime], tuple[Place | None, datetime]] = {}
         """Where the user goes back after an activity by start (``_returns``)."""
+        self._returned: dict[tuple[int, datetime], tuple[datetime, datetime | None] | None] = {}
+        """The way back by activity and start (``returns``), read by the rule of the way back
+        and for the night (``solver._backs``, ``solver._later``): its arrival computed once."""
         self._resumed: dict[tuple[int, datetime], Passage | None] = {}
         """Ways from the base by activity and start (``resume``)."""
         self._links: dict[tuple[str, int, datetime, tuple[str, ...]], Passage | None] = {}
@@ -1054,7 +1083,8 @@ class _Network:
         stop = leaving(self.data, event, following, self.legs)
         if not stay and not chain.straddle and event.travel_back:
             # Back to a base, whatever later (``engine._back_to``): the model decides when
-            # (``Chain.home_tonight`` for the night, ``returns`` within the day).
+            # (``Chain.home_tonight`` for the night, ``returns`` within the day and for the
+            # period of that base at night).
             day = evening(event.end, self.data.timezone).isoformat()
             place, since = self._returns(activity, start)
             by = since if joins(self.data, event.end, since) else None  # as ``leaving``
@@ -1079,7 +1109,14 @@ class _Network:
         later (``engine._back_to`` with no following event, unlike the chain), and when it is in
         force. The bases before the last change preceding the next activity are those the chain
         decides; that last one the model judges itself, its period and arrival against the
-        departure of that activity (``returns``, ``departs``, ``solver._rule``)."""
+        departure of that activity (``returns``, ``departs``, ``solver._rule``).
+
+        At night the chain stops at the next event and keeps the last base before it even with
+        no transport (``engine.leaving``, issue #21); this way back is shared by every activity
+        that may follow (one ``home`` stop per activity, ``solver._stop``) and never knows
+        which one: the solver keeps it only before an activity beginning after its change
+        (``solver._later``), where both are one; never to a later base the chain would not
+        take."""
         key = (activity, start)
         if key not in self._backs:
             event = self._event(activity, start)
@@ -1088,14 +1125,17 @@ class _Network:
         return self._backs[key]
 
     def returns(self, activity: int, start: datetime) -> tuple[datetime, datetime | None] | None:
-        event = self._event(activity, start)
-        if event is None or not event.travel_back:
-            return None
-        place, since = self._returns(activity, start)
-        if place is None:
-            return None
-        arrival = _arrival_at(self.data, event, place, self.legs)
-        return _last_change(self.data, since), arrival
+        key = (activity, start)
+        if key not in self._returned:
+            event = self._event(activity, start)
+            found = None
+            if event is not None and event.travel_back:
+                place, since = self._returns(activity, start)
+                if place is not None:
+                    arrival = _arrival_at(self.data, event, place, self.legs)
+                    found = _last_change(self.data, since), arrival
+            self._returned[key] = found
+        return self._returned[key]
 
     def departs(self, activity: int, start: datetime) -> tuple[datetime, datetime | None]:
         event = self._event(activity, start)

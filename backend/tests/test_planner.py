@@ -317,6 +317,48 @@ def test_an_issue_names_only_a_refusal_of_the_days_it_read() -> None:
     ]
 
 
+def test_no_journey_sought_while_the_user_is_held_elsewhere_says_so() -> None:
+    """Decision 2 of the user on issue #21 (19/12): no journey is sought when the user is held
+    elsewhere until after the time they must leave by (at the friend's until 9:55, the class
+    at 10:00): its point says until when and from where (« Pas libre avant »), never
+    « Correspondance impossible », said of journeys sought and not found. The same between two
+    commitments in two places, the first ending at the time to leave for the second or later
+    (a class on campus until 10:00, a meeting at the club at 10:00)."""
+    stay = DeclaredStay(FRIEND, at(8, 18), at(9, 9, 55), ref="friend")
+    outcome = plan(
+        data(commitments=[lecture(9, 10, 12)], stays=[stay], now=at(8, 6)), FakeRouting()
+    )
+    texts = [i.text for i in outcome.issues if i.code == "impossible_connection"]
+    assert texts == ["Pas libre avant le 09/12 à 09:55 : Ami → Campus, le 09/12 à 09:50"]
+    meeting = Commitment(
+        "rdv", "RDV", at(9, 10), at(9, 11), CommitmentKind.OTHER, CLUB, late_allowed=False
+    )
+    outcome = plan(data(commitments=[lecture(9, 8, 10), meeting], now=at(8, 6)), FakeRouting())
+    texts = [i.text for i in outcome.issues if i.code == "impossible_connection"]
+    assert texts == ["Pas libre avant le 09/12 à 10:00 : Campus → Club, le 09/12 à 09:50"]
+
+
+def test_a_user_free_now_but_too_late_is_not_said_held_elsewhere() -> None:
+    """Review of decision 2 of the user on issue #21: « Pas libre avant » is for a user held
+    elsewhere until a later time. The phone reached home at 08:50; at 08:55, the class at
+    09:00 (to leave by 08:50) leaves from home no earlier than now: the user is only late,
+    and the point stays « Correspondance impossible ». No journey is sought, as before the
+    decision: none leaving from 08:55 arrives by 08:50 (review of the 0.23.0)."""
+    routing = Counting(FakeRouting())
+    outcome = plan(
+        data(
+            commitments=[lecture(9, 9, 12)],
+            reached=HOME,
+            reached_at=at(9, 8, 50),
+            now=at(9, 8, 55),
+        ),
+        routing,
+    )
+    texts = [i.text for i in outcome.issues if i.code == "impossible_connection"]
+    assert texts == ["Correspondance impossible : Maman → Campus, le 09/12 à 08:50"]
+    assert [r for r in routing.calls if r.destination == CAMPUS.coordinates] == []
+
+
 def test_a_server_error_or_a_refused_connection_of_motis_is_an_outage() -> None:
     """Review of R4 and R5 (M6): HTTP 5xx is an outage, as a failed probe or a refused
     connection: no plan at all."""

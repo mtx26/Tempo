@@ -26,7 +26,8 @@ def proposal_out(row: ProposalRow) -> dict[str, Any]:
         "id": str(row.id),
         "kind": row.kind,
         "title": row.title,
-        "details": {**row.details, **shown},
+        # The plan a preview publishes once agreed is not shown: its changes are.
+        "details": {key: v for key, v in row.details.items() if key != "publication"} | shown,
         "status": row.status,
         "created_at": row.created_at.isoformat(),
     }
@@ -77,9 +78,11 @@ def decide(
     user_id: str | None = None,
     conversation_id: str | None = None,
     apply_plan_changes: Callable[[dict[str, Any]], None] | None = None,
+    out_of_date: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     """Approve or reject a pending proposal. Approval re-checks the input revision: changed
-    inputs make the proposal ``obsolete`` and nothing is applied (a re-plan is requested)."""
+    inputs, or a request ``out_of_date`` by now (a preview whose plan has begun), make the
+    proposal ``obsolete`` and nothing is applied (a re-plan is requested)."""
     # Locked and read again: a decision taken meanwhile by another session is seen.
     row = session.get(ProposalRow, proposal_id, with_for_update=True, populate_existing=True)
     if row is None:
@@ -102,8 +105,13 @@ def decide(
     expired = row.expires_at is not None and now >= row.expires_at
     if expired or (
         approve
-        and row.input_revision is not None
-        and proposal_revision(session, row.kind, row.details) != row.input_revision
+        and (
+            (
+                row.input_revision is not None
+                and proposal_revision(session, row.kind, row.details) != row.input_revision
+            )
+            or (out_of_date is not None and out_of_date(row.details))
+        )
     ):
         row.status, row.decided_at = "obsolete", now
         if not conversational:

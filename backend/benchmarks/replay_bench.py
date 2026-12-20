@@ -674,16 +674,6 @@ FAMILIES = {
 # --- measure ----------------------------------------------------------------------------------
 
 
-def compromised(session: Session) -> set[Key]:
-    """Pairs and dates of the published journeys the worker found compromised."""
-    return {
-        (row.origin_id, row.destination_id, row.start_at.astimezone(TZ).date())
-        for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
-        if row.origin_id and row.destination_id
-        if (row.observed or {}).get("refresh_status") == "disrupted"
-    }
-
-
 def access_points(session: Session) -> dict[str, str]:
     """Each access point and the place it serves, a dated one over the permanent one."""
     rows = select(PlaceAccessRow).order_by(PlaceAccessRow.start_at.is_not(None))
@@ -706,7 +696,7 @@ class Bench:
         routing = ReplayRouting(self.timetable)
         needs = needed(session, routing, now)
         routing.covered = profiles.covered(needs)
-        routing.compromised = compromised(session)
+        routing.compromised = service.compromised_pairs(session, TZ)
         routing.access_points = access_points(session)
         solves: list[dict[str, Any]] = []
         captured: dict[str, Any] = {}

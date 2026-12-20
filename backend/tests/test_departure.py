@@ -8,7 +8,12 @@ import pytest
 
 from tempo.const import BUFFER
 from tempo.transport.access import Access, AccessRouting
-from tempo.transport.departure import DepartureStatus, check_departure, planned_ride
+from tempo.transport.departure import (
+    DepartureStatus,
+    check_departure,
+    checked_position,
+    planned_ride,
+)
 from tempo.transport.itinerary import journey_payload
 from tempo.transport.location import LocatedEvent, PhonePosition
 from tempo.transport.places import Coordinates, Place
@@ -315,6 +320,8 @@ PLANNED = journey_payload(
     [
         # At home, the bus leaving after the minute of the position: still to catch.
         (HERE, 0, [bus(NOW + timedelta(minutes=6))], True),
+        # Home too, 30 m behind its point: farther from the stop than it, beyond the accuracy.
+        (Coordinates(50.66773, 4.612), 0, [bus(NOW + timedelta(minutes=6))], True),
         # On the way, the bus late: it leaves in the same minute as the position.
         (Coordinates(50.6705, 4.612), 0, [bus(NOW + timedelta(seconds=30))], True),
         # The position taken before the bus left: never proof of a miss.
@@ -338,6 +345,55 @@ def test_the_planned_ride_is_missed_only_once_it_has_left(
     assert (ride is not None) is caught
     if caught:
         assert provider.calls == [((NOW - timedelta(minutes=taken)).replace(second=0), False)]
+
+
+@pytest.mark.parametrize(
+    ("where", "accuracy", "from_place"),
+    [
+        # Home, 30 m behind its point, on the side away from the stop: from the place.
+        (Coordinates(50.66773, 4.612), 15.0, True),
+        # 180 m behind, within the accuracy of the position: still at home.
+        (Coordinates(50.66638, 4.612), 190.0, True),
+        # Home but nearer the stop than its point: the walk from the phone is no longer.
+        (Coordinates(50.6683, 4.612), 15.0, False),
+        # Beyond the radius of the place: elsewhere.
+        (Coordinates(50.66638, 4.612), 15.0, False),
+    ],
+)
+def test_the_check_leaves_from_the_place_at_the_origin(
+    where: Coordinates, accuracy: float, from_place: bool
+) -> None:
+    """Issue #6 (user's decision of 19/12): at the origin of the journey (``is_at``) and no
+    nearer its boarding stop, the departure is checked from the place, as planned; the
+    position keeps its time and accuracy."""
+    position = PhonePosition(where, accuracy, NOW, "phone")
+    checked = checked_position(position, PLANNED, HERE)
+    assert checked == (replace(position, coordinates=HERE) if from_place else position)
+
+
+@pytest.mark.parametrize(
+    ("where", "from_place"),
+    [
+        # Home, 30 m behind its point: from the place.
+        (Coordinates(50.66773, 4.612), True),
+        # Home, 33 m ahead of its point: from the place too, no known stop to be nearer.
+        (Coordinates(50.6683, 4.612), True),
+        # Beyond the radius of the place: elsewhere.
+        (Coordinates(50.66638, 4.612), False),
+    ],
+)
+def test_a_journey_without_a_boarding_stop_is_checked_from_the_place_at_the_origin(
+    where: Coordinates, from_place: bool
+) -> None:
+    """Issue #6 (user's decision of 19/12): a journey on foot all the way, or one whose
+    boarding stop is not known, is checked from the place while the phone is at it (``is_at``),
+    as planned; elsewhere from the phone."""
+    position = PhonePosition(where, 15.0, NOW, "phone")
+    expected = replace(position, coordinates=HERE) if from_place else position
+    on_foot = PLANNED[:1]
+    unknown = [{**leg, "origin_point": None} for leg in PLANNED]
+    assert checked_position(position, on_foot, HERE) == expected
+    assert checked_position(position, unknown, HERE) == expected
 
 
 def test_a_planned_journey_without_a_known_boarding_stop_is_never_held() -> None:

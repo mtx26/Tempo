@@ -6,8 +6,10 @@ this package is SKIPPED with an explicit reason — never silently passed.
 
 import os
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from datetime import date, datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,25 +18,15 @@ from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES, SWITCH_AT_SETTING
+from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
-from tempo.db.store import place_directory, set_base_locations, set_setting
+from tempo.db.store import place_directory, set_base_locations
 from tempo.domain.models import FixedEvent
+from tempo.planning.service import calculate
 from tempo.sync.ics_repository import class_row
 from tempo.timeutil import end_of_day
 from tempo.transport.location import rotation
-
-# The conversation corpus runs through Lia's own loop (``lia_pilot``, issue #32), installed with
-# the tests (TEMPO_TEST_LIA_REPO, README « Tests », and in CI): left out without it.
-try:
-    import lia  # noqa: F401
-except ImportError:
-    collect_ignore = [
-        "test_assistant.py",
-        "test_assistant_characterization.py",
-        "test_turn_protocol.py",
-    ]
 
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
 """The night the schema (revision 0037) writes in an empty database (former activity hours)."""
@@ -102,16 +94,13 @@ def residences(
     *places: str,
     first_day: date = date(2026, 1, 2),
     period_days: int = 7,
-    switch_at: str | None = None,
 ) -> None:
     """The residences in rotation order, the first one from ``first_day``
-    (``set_residence_alternation``), and the time of every change (None: after the last class,
-    as the former setting stated them together)."""
+    (``set_residence_alternation``)."""
     directory = place_directory(session)
     found = [directory.get(place) for place in places]
     assert None not in found, places
     set_base_locations(session, rotation([p for p in found if p], first_day, period_days))
-    set_setting(session, SWITCH_AT_SETTING, switch_at)
 
 
 def study_hours(session: Session, start: str = "08:00", end: str = "20:00") -> None:
@@ -191,3 +180,17 @@ def one_class(session: Session, uid: str) -> ActivityRow:
     """The one class stored of this UID."""
     (row,) = class_rows(session, uid=uid)
     return row
+
+
+@pytest.fixture
+def replans(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
+    """How many re-plans the conversation computed (each one is a full computation of the
+    solver; an agreed preview publishes its plan without one)."""
+    count: Counter[str] = Counter()
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        count["replan"] += 1
+        return calculate(*args, **kwargs)
+
+    monkeypatch.setattr("tempo.assistant.catalog.calculate", counted)
+    return count

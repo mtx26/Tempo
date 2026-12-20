@@ -48,19 +48,6 @@ def context(session: Session) -> OpContext:
     )
 
 
-@pytest.fixture
-def replans(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
-    """How many re-plans ran (each one is a full computation of the solver)."""
-    count: Counter[str] = Counter()
-
-    def counted(*args: Any, **kwargs: Any) -> Any:
-        count["replan"] += 1
-        return replan(*args, **kwargs)
-
-    monkeypatch.setattr("tempo.assistant.catalog.replan", counted)
-    return count
-
-
 def test_a_simulated_call_leaves_no_trace(session: Session) -> None:
     """A call that does not end the turn is undone: no activity, request, audit or version;
     the state, through JSON, keeps the identifiers its change created."""
@@ -135,9 +122,9 @@ def test_the_re_plans_of_a_turn_are_those_of_the_process(
     assert replans["replan"] == expected
 
 
-def test_an_agreement_costs_one_re_plan(session: Session, replans: Counter[str]) -> None:
-    """« oui » applies the preview with one re-plan, as in the process: the simulated decision
-    does not re-plan (M1)."""
+def test_an_agreement_costs_no_re_plan(session: Session, replans: Counter[str]) -> None:
+    """« oui » applies the preview and publishes its plan without computing it again, as in the
+    process (user's decision of 19/12, issue #2), the simulated decision neither (M1)."""
     seed(session)
     ctx = context(session)
     script = [response(tool_use("create_event", STUDY)), response(say("Prêt."))]
@@ -147,7 +134,7 @@ def test_an_agreement_costs_one_re_plan(session: Session, replans: Counter[str])
     ctx = context(session)
     done = assistant(ScriptedModels(*decision_turn(preview.proposal_id))).reply(ctx, "oui", [])
     assert done.status == "completed", done.text
-    assert replans["replan"] == 1
+    assert replans["replan"] == 0
 
 
 def test_a_failed_control_costs_the_re_plans_of_the_turn_again(

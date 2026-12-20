@@ -79,8 +79,21 @@ class FakeRouting:
         return PlanPage(tuple(trips))
 
 
-# Monday 7 December 2026; residences change every Friday (11, 18...) after the last class.
+# Monday 7 December 2026; residences change every Friday (11, 18...) after the last class, at
+# 12:00 without one (``switches`` empty here).
 ALTERNATION = Alternation(rotation((HOME, DAD), date(2026, 12, 4), 7), TZ, switches={})
+
+
+def stated_for_each(alternation: Alternation, clock: time) -> Alternation:
+    """``alternation`` with ``clock`` stated for each of its change days from October 2026 to
+    February 2027 (``set_residence_switch``); the moments already known stay."""
+    days = (date(2026, 10, 1) + timedelta(days=i) for i in range(151))
+    stated = {
+        day: datetime.combine(day, clock, tzinfo=alternation.timezone)
+        for day in days
+        if alternation.is_change(day)
+    }
+    return replace(alternation, switches=stated | alternation.switches)
 
 
 def prefers(start: datetime, minutes: int) -> tuple[SoftCondition, ...]:
@@ -505,15 +518,16 @@ def test_an_activity_is_placed_so_that_the_planned_location_after_it_is_reached(
 
 def test_the_change_day_before_now_keeps_its_own_anchor() -> None:
     """Long fuzz of the counter review of 07/12 (variants 40223, also before the point 4): a
-    residence changing every day, Thursday's at an unknown time, Friday's at 17:30; now Friday
-    00:30, during a night out at the club until 01:30. The way back after it joins the end of
-    Thursday's change day (``switch:2026-12-10``), never Friday's anchor, which the way back
-    after the meeting across 17:30 takes: one anchor each (before, both ``switch:2026-12-11``,
-    the change day before now being missing from ``_switches``)."""
+    residence changing every day, Thursday's at 23:45 (then at an unknown time, its change
+    made at the end of the day until issue #8), Friday's at 17:30; now Friday 00:30, during a
+    night out at the club until 01:30. The way back after it joins Thursday's change
+    (``switch:2026-12-10``), never Friday's anchor, which the way back after the meeting across
+    17:30 takes: one anchor each (before, both ``switch:2026-12-11``, the change day before now
+    being missing from ``_switches``)."""
     alternation = Alternation(
         rotation((HOME, DAD), date(2026, 12, 4), 1),
         TZ,
-        switches={date(2026, 12, 11): at(11, 17, 30)},
+        switches={date(2026, 12, 10): at(10, 23, 45), date(2026, 12, 11): at(11, 17, 30)},
     )
     night = Commitment(
         "night",
@@ -1892,11 +1906,11 @@ def test_a_departure_from_the_place_itself_has_no_journey() -> None:
     assert [b.anchor for b in outcome.travel] == ["to:rdv", "home:2026-12-09", "home:2026-12-10"]
 
 
-def test_a_change_day_without_time_leaves_the_place_unknown() -> None:
-    """Friday is a change day of the residence without class nor stated time: asked, the base
-    unknown that day. A planned location at the father's that afternoon has no journey there
-    (from an unknown residence), and the meeting at the friend's is reached from it: the user's
-    place is unknown before (on campus the evening before), never an invalid plan."""
+def test_a_change_day_without_class_keeps_a_planned_location_at_the_next_residence() -> None:
+    """Friday is a change day of the residence without class nor stated time: the residence
+    changes at 12:00, nothing asked (decision of the user on issue #8, 19/12; before, asked and the
+    base unknown that day). A planned location at the father's from 11:45, his residence from
+    12:00: the meeting at the friend's is reached from it."""
     meeting = replace(MEETING, start=at(11, 13, 45), end=at(11, 14, 30), place=FRIEND)
     outcome = plan(
         data(
@@ -1910,23 +1924,24 @@ def test_a_change_day_without_time_leaves_the_place_unknown() -> None:
     check(outcome)
     there = next(b for b in outcome.travel if b.anchor == "to:rdv")
     assert (there.origin, there.status) == (DAD, TravelStatus.ROUTED)
-    assert outcome.questions
+    assert outcome.questions == []
 
 
 def test_an_unknown_base_overnight_is_never_passed_for_a_planned_location() -> None:
-    """At the club on Thursday until 21:00, two hours from home; Friday is a change day
-    without time (the base unknown from midnight) and the user is at the friend's from 15:00:
-    they go home on Thursday evening (back at 23:00), never to the friend's the day before
-    (variants 355 of the long fuzz, regression of the counter review of 07/12: home passed,
-    no hour and a half there before midnight, then the unknown base passed since a planned
-    location began next, whenever it did)."""
+    """At the club on Thursday until 21:00, two hours from home; the base unknown from
+    midnight (two planned locations at once; then a change day without time, before issue #8 of
+    19/12) and the user is at the friend's from 15:00: they go home on Thursday evening (back at
+    23:00), never to the friend's the day before (variants 355 of the long fuzz, regression of
+    the counter review of 07/12: home passed, no hour and a half there before midnight, then the
+    unknown base passed since a planned location began next, whenever it did)."""
     club = Commitment(
         "c", "Club", at(10, 20), at(10, 21), CommitmentKind.OTHER, CLUB, late_allowed=False
     )
+    at_once = [DeclaredStay(p, at(11, 0), at(11, 15), ref=p.id) for p in (DAD, CAMPUS)]
     outcome = plan(
         data(
             commitments=[club],
-            stays=[DeclaredStay(FRIEND, at(11, 15), at(11, 16), ref="s")],
+            stays=[*at_once, DeclaredStay(FRIEND, at(11, 15), at(11, 16), ref="s")],
             now=at(10, 9, 40),
             horizon_end=at(11, 23, 59),
         ),
@@ -1938,20 +1953,23 @@ def test_an_unknown_base_overnight_is_never_passed_for_a_planned_location() -> N
     assert utc(back.end) < utc(at(11, 0))
 
 
-def test_a_change_day_without_time_is_asked_by_its_start() -> None:
-    """The question of a change day without class nor stated time is needed by the start of
-    that day; one residence only never asks."""
-    outcome = plan(data(now=at(9, 6), horizon_end=at(12, 23, 59)), FakeRouting())
-    check(outcome)
-    (question,) = [q for q in outcome.questions if "jour de changement" in q]
-    assert question == (
-        "Le 11/12 est un jour de changement de résidence sans cours : à quelle heure changez-vous "
-        "de résidence ? L'heure donnée vaudra pour tous les changements."
+def test_a_change_day_without_class_changes_at_noon() -> None:
+    """Decision of the user on issue #8 (19/12): a change day of the residence without class
+    (Friday 11/12) changes at 12:00 (``const.SWITCH_WITHOUT_CLASS``), asked of no one (before:
+    « à quelle heure changez-vous de résidence ? », the base unknown all that day): its
+    meetings at the club that day are reached from the first before 12:00, from the second
+    after."""
+    morning = replace(MEETING, ref="m1", start=at(11, 9), end=at(11, 10))
+    afternoon = replace(MEETING, ref="m2", start=at(11, 15), end=at(11, 16))
+    outcome = plan(
+        data(commitments=[morning, afternoon], now=at(10, 20), horizon_end=at(12, 23, 59)),
+        FakeRouting(),
     )
-    assert outcome.question_due[question] == at(11, 0)
-    alone = Alternation(rotation((HOME,), date(2026, 12, 4), 7), TZ)
-    outcome = plan(data(alternation=alone, now=at(9, 6), horizon_end=at(12, 23, 59)), FakeRouting())
-    assert not [q for q in outcome.questions if "jour de changement" in q]
+    check(outcome)
+    assert outcome.questions == []
+    assert outcome.status is OutcomeStatus.COMPLETE, [i.text for i in outcome.issues]
+    there = [(b.anchor, b.origin.id) for b in outcome.travel if b.anchor.startswith("to:")]
+    assert there == [("to:m1", "home"), ("to:m2", "dad")]
 
 
 def test_the_end_of_a_planned_location_is_left_once() -> None:
@@ -2062,29 +2080,11 @@ def test_planned_locations_at_once_are_asked() -> None:
     assert outcome.status is OutcomeStatus.PARTIAL
 
 
-def test_planned_locations_at_once_do_not_hide_a_later_change_day() -> None:
-    """The friend's and the club at once on Thursday, then Friday a change day of the residence
-    without class nor stated time: both are asked. Before, asking about the overlap shortened
-    the period asked about to its end, and the change day was no longer asked."""
-    stays = [
-        DeclaredStay(FRIEND, at(10, 10), at(10, 18), ref="s1"),
-        DeclaredStay(CLUB, at(10, 12), at(10, 14), ref="s2"),
-    ]
-    outcome = plan(
-        data(stays=stays, now=at(9, 6), horizon_end=at(12, 23, 59)),
-        FakeRouting(),
-    )
-    check(outcome)
-    assert any("se chevauchent" in q for q in outcome.questions), outcome.questions
-    assert any("11/12 est un jour de changement" in q for q in outcome.questions), outcome.questions
-
-
-def test_the_day_after_a_change_day_without_time_starts_at_the_new_residence() -> None:
-    """Friday is a change day without class nor stated time (asked), with a meeting at home
-    that morning. On Saturday, at the father's (a planned location there, in his week), a class
-    on campus is reached from the father's, where the user is once Friday is over, by whatever
-    way (the question). Before, the user's place was unknown only from the start of Friday and
-    still at home on Saturday: plan refused."""
+def test_the_day_after_a_change_day_without_class_starts_at_the_new_residence() -> None:
+    """Friday is a change day without class nor stated time (at 12:00, issue #8), with a
+    meeting at home that morning. On Saturday, at the father's (a planned location there, in his
+    week), a class on campus is reached from the father's. Before, the user's place was unknown
+    only from the start of Friday and still at home on Saturday: plan refused."""
     outcome = plan(
         data(
             commitments=[
@@ -2100,7 +2100,7 @@ def test_the_day_after_a_change_day_without_time_starts_at_the_new_residence() -
     check(outcome)
     there = next(b for b in outcome.travel if b.anchor == "to:class-12-9")
     assert (there.origin, there.status) == (DAD, TravelStatus.ROUTED)
-    assert outcome.questions
+    assert outcome.questions == []
 
 
 def test_a_planned_location_at_the_residence_does_not_break_the_chain() -> None:
@@ -2874,25 +2874,27 @@ def test_the_residence_of_the_evening_is_where_the_user_goes_back() -> None:
     assert trips(outcome, 21) == [("home", "campus"), ("campus", "home")]
 
 
-def test_change_day_without_class_asks_and_blocks_only_that_day() -> None:
-    """C12: no class on the change day: ask when; residence trainings wait that day only."""
+def test_change_day_without_class_asks_nothing_and_blocks_nothing() -> None:
+    """C12, decision of the user on issue #8 (19/12): no class on the change day, the residence
+    changes at 12:00; nothing asked, residence trainings possible that day (before, asked and
+    they waited that day)."""
     request = ActivityRequest(
         "t",
         "Gainage",
         timedelta(minutes=60),
         at(11, 6),
-        at(12, 22),
+        at(11, 22),
         training=True,
-        allowed=(Interval(at(11, 6), at(12, 22)),),
+        allowed=(Interval(at(11, 6), at(11, 22)),),
     )
     outcome = plan(
         data(activities=[request], now=at(10, 20), horizon_end=at(12, 23, 59)), FakeRouting()
     )
     check(outcome)
-    assert any("changement de résidence" in q for q in outcome.questions)
+    assert outcome.questions == []
     (session,) = placed(outcome)
-    assert session.start.astimezone(TZ).date() == date(2026, 12, 12)
-    assert outcome.status is OutcomeStatus.PARTIAL
+    assert session.start.astimezone(TZ).date() == date(2026, 12, 11)
+    assert outcome.status is OutcomeStatus.COMPLETE
 
 
 def test_realistic_week_is_valid_and_consistent() -> None:
@@ -3135,3 +3137,130 @@ def test_a_flexible_training_with_only_the_day_of_another_is_not_placed() -> Non
     check(outcome)
     assert placed(outcome) == []
     assert outcome.unplaced_activities == ["b"]  # its id
+
+
+class LastBus(FakeRouting):
+    """``FakeRouting`` with journeys from the campus to the residence of the week (``HOME``)
+    leaving from 06:00 to 19:00 only (its last bus of the evening); every other journey as
+    ``FakeRouting``."""
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        page = super().plan(request)
+        if (PLACES.get(request.origin), PLACES.get(request.destination)) != ("campus", "home"):
+            return page
+        return PlanPage(
+            tuple(
+                j
+                for j in page.itineraries
+                if time(6) <= j.departure.astimezone(TZ).time() < time(19)
+            )
+        )
+
+
+def _evening_on_campus() -> Commitment:
+    """An event on campus until 21:00 on Tuesday 8/12, after the last bus back (``LastBus``)."""
+    return Commitment(
+        "event", "Événement", at(8, 16), at(8, 21), CommitmentKind.OTHER, CAMPUS, late_allowed=True
+    )
+
+
+def _week_with_an_evening_on_campus(now: datetime, **overrides: Any) -> PlanningOutcome:
+    """Issue #21: the residence of the week until the change after the last class of Friday
+    11/12 (16:00); an event on campus until 21:00 on Tuesday 8/12, after the last bus back
+    there (``LastBus``); a class at 9:00 on Wednesday 9/12; planned at ``now``."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
+    commitments = [_evening_on_campus(), lecture(9, 9, 12), lecture(11, 14, 16)]
+    outcome = plan(
+        data(
+            now=now,
+            horizon_end=at(11, 23, 59),
+            commitments=commitments,
+            alternation=alternation,
+            **overrides,
+        ),
+        LastBus(),
+    )
+    check(outcome)
+    return outcome
+
+
+def test_an_evening_without_a_bus_back_keeps_the_next_morning_at_the_residence() -> None:
+    """Issue #21: computed before the event of Tuesday evening, the class of Wednesday is
+    reached from the residence of the week: the evening return without transport is reported
+    (``no_return``, §7), never replaced by the next residence three days early, from where the
+    class was « impossible » without any search."""
+    outcome = _week_with_an_evening_on_campus(at(7, 23))
+    there = [(b.origin.id, b.status) for b in outcome.travel if b.anchor == "to:class-9-9"]
+    assert there == [("home", TravelStatus.ROUTED)], [i.text for i in outcome.issues]
+    assert [i.code for i in outcome.issues] == ["no_return"]
+
+
+def test_the_phone_at_another_known_place_ends_the_event_under_way() -> None:
+    """Decision 1 of the user on issue #21 (19/12): the phone reaches another known place during
+    the event under way (the residence at 18:16, the event on campus until 21:00): that event
+    is over for the planning, which leaves from that place as from any known place reached
+    (decision of 09/12, ``first_origin``): the class of Wednesday from the residence, no way
+    back from the event, no ``no_return`` (before: the return reported, the phone ignored).
+    A place within 300 m of the event's (a building of the campus, ``ACCESS_SNAP_RADIUS_M``)
+    is that place, and a place reached before the event began leaves it as it is: the user is
+    at the event by the plan, its return reported."""
+    left = _week_with_an_evening_on_campus(at(8, 19), reached=HOME, reached_at=at(8, 18, 16))
+    there = [(b.origin.id, b.status) for b in left.travel if b.anchor == "to:class-9-9"]
+    assert there == [("home", TravelStatus.ROUTED)], [i.text for i in left.issues]
+    assert [i.code for i in left.issues] == []
+    assert not [b for b in left.travel if b.origin == CAMPUS and utc(b.start) < utc(at(9, 0))]
+    annex = Place("annex", "Annexe", Coordinates(50.851, 4.351))
+    for reached, since in ((annex, at(8, 18, 16)), (HOME, at(8, 15, 59))):
+        kept = _week_with_an_evening_on_campus(at(8, 19), reached=reached, reached_at=since)
+        assert [i.code for i in kept.issues] == ["no_return"], reached
+
+
+def test_an_evening_without_a_bus_back_never_joins_a_later_planned_location_early() -> None:
+    """Issue #21, the same cause without a residence change: a planned location at a friend's
+    on Thursday 10/12 evening. After the event of Tuesday evening with no bus back, the user is
+    not taken to the friend's two days early: the return is reported (``no_return``), the class
+    of Wednesday reached from the residence, the friend's joined on Thursday."""
+    stay = DeclaredStay(FRIEND, at(10, 18), at(10, 23), ref="friend")
+    outcome = plan(
+        data(now=at(7, 23), commitments=[_evening_on_campus(), lecture(9, 9, 12)], stays=[stay]),
+        LastBus(),
+    )
+    check(outcome)
+    there = [(b.origin.id, b.status) for b in outcome.travel if b.anchor == "to:class-9-9"]
+    assert there == [("home", TravelStatus.ROUTED)], [i.text for i in outcome.issues]
+    assert [i.code for i in outcome.issues] == ["no_return"]
+    assert ("home", "friend") in trips(outcome, 10)
+
+
+def test_an_evening_activity_is_placed_where_the_way_back_reaches_the_residence() -> None:
+    """Issue #21 in the model: an hour on campus on Tuesday 8/12 evening, from 17:00 to 21:30,
+    wanted at 19:30, after the last bus back to the residence of the week (``LastBus``); the
+    next morning an hour at the club; the residence changes on Friday 11/12. At night the way
+    back never passes the residence of the week for the next one, in force only after the next
+    activity (``engine.leaving``): the model places the evening one so that its bus back runs
+    (before: placed at 19:30 with a way back to the next residence, the plan published with an
+    impossible journey: invalid, nothing published)."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
+    evening = ActivityRequest(
+        "evening",
+        "Evening",
+        timedelta(hours=1),
+        at(8, 17),
+        at(8, 21, 30),
+        place=CAMPUS,
+        allowed=(Interval(at(8, 17), at(8, 21, 30)),),
+        conditions=prefers(at(8, 19, 30), 60),
+    )
+    outcome = plan(
+        data(
+            now=at(7, 23),
+            horizon_end=at(11, 23, 59),
+            alternation=alternation,
+            activities=[evening, _exactly("morning", CLUB, at(9, 10))],
+        ),
+        LastBus(),
+    )
+    check(outcome)
+    assert {s.ref for s in placed(outcome)} == {"activity:evening", "activity:morning"}
+    assert trips(outcome, 8) == [("home", "campus"), ("campus", "home")]
+    assert outcome.status is OutcomeStatus.COMPLETE, [i.text for i in outcome.issues]

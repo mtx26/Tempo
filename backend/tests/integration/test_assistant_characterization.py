@@ -1,14 +1,14 @@
 """Guard rails of the conversation observed through Lia's own loop (``lia_pilot``: a message as
-Lia delivers it, ``converse``) with a scripted Gemini client (and once without any provider),
+Lia delivers it, ``converse``) with a scripted Claude API (and once without any provider),
 on a REAL PostgreSQL.
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: requests and
-their confirmation in natural language by the user, conversation logic independent of
-Gemini). The scripted client
-is the one of ``test_assistant.py``. Rule retained (ARCHITECTURE.md §2 « Confirmation », the
-user's decision of 07/12) : every change (creation, report, batch, cancellation, recurrence,
-lock, day-long event, setting...) is previewed and applied at confirmation, in one go. Known
-defects are written as the EXPECTED behaviour with ``xfail(strict=True)``."""
+their confirmation in natural language by the user, conversation logic independent of the
+model provider). The scripted API is the one of ``test_assistant.py``. Rule retained
+(ARCHITECTURE.md §2 « Confirmation », the user's decision of 07/12) : every change (creation,
+report, batch, cancellation, recurrence, lock, day-long event, setting...) is previewed and
+applied at confirmation, in one go. Known defects are written as the EXPECTED behaviour with
+``xfail(strict=True)``."""
 
 import json
 import re
@@ -40,7 +40,6 @@ from tempo.const import (
 )
 from tempo.db.models import (
     ActivityRow,
-    NotificationRow,
     PlanItemRow,
     ProposalRow,
     ReminderRow,
@@ -273,24 +272,9 @@ def _activity_reported(session: Session) -> tuple[str, dict[str, Any], Callable[
     return "report_activity", {"activity_id": str(row.id), "outcome": "done"}, applied
 
 
-def _notification_read(session: Session) -> tuple[str, dict[str, Any], Callable[[], bool]]:
-    row = NotificationRow(
-        kind="info", title="Info", message="Lu ?", dedupe_key="test:read", created_at=NOW
-    )
-    session.add(row)
-    session.flush()
-
-    def applied() -> bool:
-        session.refresh(row)
-        return row.acknowledged_at is not None
-
-    return "acknowledge_notification", {"id": str(row.id)}, applied
-
-
 REPORTED: dict[str, Callable[[Session], tuple[str, dict[str, Any], Callable[[], bool]]]] = {
     "work declared": _work_logged,
     "activity reported": _activity_reported,
-    "notification read": _notification_read,
 }
 
 
@@ -332,19 +316,22 @@ LABELS = {
     "clear_place_access": "Retrait du point d'accès",
     "set_residence_alternation": "Alternance de résidence",
     "set_base_locations": "Lieux de base",
-    "set_residence_switch_time": "Heure de changement de résidence",
+    "set_residence_switch": "Heure de changement de résidence",
     "clear_residence_alternation": "Retrait de l'alternance de résidence",
     "create_reminder": "Ajout du rappel",
     "cancel_reminder": "Annulation du rappel",
     "set_exam": "Statut d'examen",
-    "acknowledge_notification": "Notification lue",
     "plan_now": "Modification",  # no label of its own
 }
 
 
 def test_every_change_is_told_in_the_users_words(session: Session) -> None:
     """The words of each change in a preview or a report, never the tool name."""
-    told = {name: _effect(name, {}, TZ, session) for name, op in CATALOG.items() if op.mutates}
+    told = {
+        name: _effect(name, {}, TZ, session)
+        for name, op in CATALOG.items()
+        if op.mutates and op.tool
+    }
     assert told == {name: [label] for name, label in LABELS.items()}
 
 
@@ -781,7 +768,7 @@ def test_a_clarification_waits_in_its_thread_across_an_assistant_restart(
     with TestClient(app_with(database_url, second)) as api:
         resumed = talk(api, "vendredi")
         assert resumed["status"] == "pending_confirmation" and resumed["proposal_id"] == draft
-        sent = second.requests[0]["contents"][-1].parts[0].text
+        sent = second.requests[0]["messages"][-1]["content"]
         assert "Projet" in sent and draft in sent  # the waiting request reached the model
         with sessions() as s:
             assert s.scalar(select(ActivityRow).where(ActivityRow.title == "Projet")) is None
@@ -813,7 +800,7 @@ def test_imported_text_reaches_the_model_only_as_a_tool_result(session: Session)
     assert [o["name"] for o in reply.operations] == ["get_schedule"] and ctx.changed == []
     assert injection in json.dumps(tool_results(models.requests[1]), ensure_ascii=False)
     for request in models.requests:
-        assert request["config"].system_instruction == SERVICE and injection not in SERVICE
+        assert request["system"][0]["text"] == SERVICE and injection not in SERVICE
     assert reply.text == "Vous avez un cours vendredi."
 
 
@@ -860,7 +847,7 @@ def test_a_request_is_read_in_its_own_thread_until_it_expires_then_purged(
     with TestClient(app_with(database_url, models, late)) as api:
         dropped = talk(api, "laisse tomber", thread="tablet")
     assert not dropped["changed"] and not dropped["operations"][0]["ok"]
-    assert draft not in models.requests[0]["contents"][-1].parts[0].text  # not in its context
+    assert draft not in models.requests[0]["messages"][-1]["content"]  # not in its context
     for after, kept in ((timedelta(0), True), (timedelta(seconds=1), False)):
         conversation_retention_job(sessions, late + CONVERSATION_RETENTION + after)
         with sessions() as s:
@@ -1137,7 +1124,7 @@ class Scripted:
         self.results.append(results)
 
 
-def test_a_client_without_gemini_prepares_then_the_user_decides(
+def test_a_client_without_a_model_prepares_then_the_user_decides(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The requests need no model provider. A turn opened by hand runs two creations (once
@@ -1570,7 +1557,7 @@ def test_a_draft_records_the_users_messages(
         assert second["draft_id"] == draft
         models.script += [response(say("Je note."))]
         talk(api, "bonjour")
-        waiting = models.requests[-1]["contents"][-1].parts[0].text
+        waiting = models.requests[-1]["messages"][-1]["content"]
     with sessions() as s:
         row = s.get(ProposalRow, uuid.UUID(draft))
         assert row is not None
@@ -1705,3 +1692,49 @@ def test_a_decision_after_a_resume_request_whose_steps_fail(
             row is not None and row.status == "approved" and len(row.details["plan_changes"]) == 2
         )
         assert [r.status for r in s.scalars(select(ProposalRow))] == ["approved"]
+
+
+def test_a_new_preview_after_a_failed_resume_and_a_decision_is_agreed(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Review of issue #2: a ``resume_request`` whose steps fail reads the revision of the
+    plan's inputs (``Turn.revision``) before it is undone; the decision that follows publishes
+    the waiting preview, so the new change of the turn starts from the decision
+    (``requests.decide``: revision read again). Its preview is agreed on the next message
+    instead of being refused as obsolete."""
+    with sessions.begin() as s:
+        seed(s)
+        two = _two_creations(s)
+    models = ScriptedModels()
+    with TestClient(app_with(database_url, models)) as api:
+        preview = _waiting_preview(api, models, two)
+        ghost = str(uuid.uuid4())
+        models.script += [
+            response(
+                tool_use(
+                    "resume_request",
+                    {
+                        "draft_id": preview,
+                        "changes": [
+                            {
+                                "name": "update_event",
+                                "arguments": {"activity_id": ghost, "duration_minutes": 45},
+                            }
+                        ],
+                    },
+                )
+            ),
+            response(_yes(preview)),
+            response(tool_use("create_event", SIMPLE_EVENT)),
+            response(say("C'est fait.")),
+        ]
+        both = talk(api, "oui, allonge l'activité et ajoute le dentiste")
+        assert tool_results(models.requests[-3]) == [
+            {"ok": False, "error": "lot interrompu à l'étape 3 : activité introuvable"}
+        ]
+        assert (both["status"], both["changed"]) == ("pending_confirmation", True), both
+        assert both["proposal_id"] != preview
+        models.script += decision_turn(both["proposal_id"])
+        agreed = talk(api, "oui")
+    assert agreed["status"] == "completed", agreed
+    assert _applied(sessions) == (True, ["Coiffeur", "Dentiste"])

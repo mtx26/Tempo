@@ -218,8 +218,9 @@ def test_a_dated_condition_holds_on_its_days_then_expires(session: Session) -> N
     assert {c["id"] for c in ok(session, "get_rules", now=at(10, 8))["conditions"]} <= before
 
 
-def test_residence_changes_after_the_last_class_and_asks_without_class(session: Session) -> None:
-    """C12: after the last class of the change day; no class that day -> a question."""
+def test_residence_changes_after_the_last_class_and_at_noon_without_class(session: Session) -> None:
+    """C12: after the last class of the change day; no class that day, at 12:00 asked of no one
+    (decision of the user on issue #8, 19/12; before, a question)."""
     seed(session)
     session.add(PlaceRow(id="dad", name="Papa", latitude=50.60, longitude=4.70))
     session.flush()
@@ -238,12 +239,14 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     # back home between the classes (``HOME_STAY``, rule of 07/12); the residence changes after
     # the last class of the change day.
     assert friday == [("home", "campus"), ("campus", "home"), ("home", "campus"), ("campus", "dad")]
-    assert any("18/12" in q for q in version.summary["questions"])
-    # The answer is the time of every change (answer 11 of the user, 06/12).
-    ok(session, "set_residence_switch_time", now=now, at="17:00")
+    assert not any("18/12" in q for q in version.summary["questions"])
+    (move,) = [t for t in published_trips(session) if t["start"].startswith("2026-12-18")]
+    assert datetime.fromisoformat(move["start"]) >= at(18, 12)
+    # A time the user gives for one change day is the time of that change (decision of the
+    # user on issue #8, 19/12).
+    ok(session, "set_residence_switch", now=now, day="2026-12-18", at="17:00")
     version = replan(session, FakeRouting(), now, TZ, reason="t")
     assert version.state == "active", version.summary["violations"]
-    assert not any("18/12" in q for q in version.summary["questions"])
     # Within a day the journeys follow each other; after the race the user goes back to the
     # active residence (the evening return, decision of 06/12), the next change leaves from it.
     travel = published_trips(session)
@@ -254,12 +257,6 @@ def test_residence_changes_after_the_last_class_and_asks_without_class(session: 
     (move,) = [t for t in travel if t["start"].startswith("2026-12-18")]
     assert (move["origin"], move["destination"]) == ("dad", "home")
     assert datetime.fromisoformat(move["start"]) >= at(18, 17)
-    open_questions = [
-        n
-        for n in session.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
-        if n.resolved_at is None and "18/12" in n.message
-    ]
-    assert open_questions == []  # resolved automatically once answered
 
 
 def test_replanning_days_later_keeps_the_planned_origin(session: Session) -> None:

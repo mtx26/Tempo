@@ -6,10 +6,9 @@
   The planned location or usual residence (``base_at``) provides an initial base.
 - Base locations (residences): each place for some days of a recurring cycle, exactly one each
   day; the change happens after the last class of the change day (the user leaves from the
-  current residence, attends university and goes to the next one). Without classes that day
-  and without a time stated by the user for every change, the moment is unknown: Tempo asks,
-  never guesses. Planned locations are temporary exceptions: they never shift the
-  recurrence.
+  current residence, attends university and goes to the next one), at noon without classes
+  that day; a time the user states for that day comes first (decisions of 19/12). Planned
+  locations are temporary exceptions: they never shift the recurrence.
 - An explicit origin given in the conversation is a known place.
 Ambiguity is reported, never guessed.
 """
@@ -18,12 +17,18 @@ import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from fractions import Fraction
 from zoneinfo import ZoneInfo
 
-from tempo.const import ARRIVED_RADIUS_M, MAX_POSITION_ACCURACY_M, MAX_POSITION_AGE
+from tempo.const import (
+    ACCESS_SNAP_RADIUS_M,
+    ARRIVED_RADIUS_M,
+    MAX_POSITION_ACCURACY_M,
+    MAX_POSITION_AGE,
+    SWITCH_WITHOUT_CLASS,
+)
 from tempo.timeutil import utc
 from tempo.transport.places import Coordinates, Place
 
@@ -158,14 +163,13 @@ class Alternation:
     day is a day whose place differs from the day before's (two periods of one place in a row
     are no change).
 
-    The change moment of a change day is, in order: a moment known for that day (``switches``:
-    the end of the last class that day, resolved by the caller, or a change made later by the
-    chain), the time the user stated for every change (``switch_at``). Otherwise it is unknown
-    and the whole change day has no known residence."""
+    The change moment of a change day is a moment known for that day (``switches``: the time
+    the user stated for that day, else the end of the last class that day, resolved by the
+    caller, or a change made later by the chain), else noon (``SWITCH_WITHOUT_CLASS``,
+    decision of 19/12)."""
 
     bases: tuple[BaseLocation, ...]
     timezone: ZoneInfo
-    switch_at: time | None = None
     switches: dict[date, datetime] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -198,31 +202,25 @@ class Alternation:
             day -= timedelta(days=1)
         return day
 
-    def switch_moment(self, day: date) -> datetime | None:
-        """Instant of the change of change day ``day``; None when unknown."""
+    def switch_moment(self, day: date) -> datetime:
+        """Instant of the change of change day ``day``."""
         if day in self.switches:
             return self.switches[day]
-        if self.switch_at is not None:
-            return datetime.combine(day, self.switch_at, tzinfo=self.timezone)
-        return None
+        return datetime.combine(day, SWITCH_WITHOUT_CLASS, tzinfo=self.timezone)
 
     def change_at(self, at: datetime) -> date | None:
-        """The change day whose change is in force at ``at``; None when ``at`` falls on a
-        change day whose moment is unknown. A moment may fall after its change day (a change
-        made after an event that ends past midnight, ``engine.joined``): before it, the change
-        before is in force. With one place: None too (no change, ``residence_at``)."""
+        """The change day whose change is in force at ``at``. A moment may fall after its
+        change day (a change made after an event that ends past midnight, ``engine.joined``):
+        before it, the change before is in force. None with one place (no change,
+        ``residence_at``)."""
         local = utc(at, "at").astimezone(self.timezone).date()
         day = self.change_before(local)
         if day is None:
             return None
-        moment = self.switch_moment(day)
-        if moment is None:
-            return None if local == day else day
-        if utc(at) >= utc(moment):
+        if utc(at) >= utc(self.switch_moment(day)):
             return day
         previous = self._change_before(day - timedelta(days=1))
-        before = self.switch_moment(previous)
-        if before is not None and utc(at) < utc(before):
+        if utc(at) < utc(self.switch_moment(previous)):
             return self._change_before(previous - timedelta(days=1))
         return previous
 
@@ -233,21 +231,19 @@ class Alternation:
             return (self.place_on(day - timedelta(days=1)), self.place_on(day))
         return (self.place_on(day),)
 
-    def residence_at(self, at: datetime) -> Place | None:
-        if len(self.residences) == 1:
-            return self.residences[0]  # one place: no change ever
+    def residence_at(self, at: datetime) -> Place:
         day = self.change_at(at)
-        return None if day is None else self.place_on(day)
+        return self.residences[0] if day is None else self.place_on(day)  # one place: no change
 
-    def changes(self, start: datetime, end: datetime) -> list[tuple[date, datetime | None]]:
+    def changes(self, start: datetime, end: datetime) -> list[tuple[date, datetime]]:
         """The residence changes from the one in force at ``start`` to the day of ``end``:
-        each change day with its moment (None: unknown, asked). None with one place."""
+        each change day with its moment. None with one place."""
         first = utc(start).astimezone(self.timezone).date()
         last = utc(end).astimezone(self.timezone).date()
         day = self.change_before(first)
         if day is None:
             return []
-        found: list[tuple[date, datetime | None]] = []
+        found: list[tuple[date, datetime]] = []
         while day <= last:
             if day <= first or self.is_change(day):
                 found.append((day, self.switch_moment(day)))
@@ -266,28 +262,30 @@ def assess_position(position: PhonePosition | None, now: datetime) -> PositionSt
     return PositionStatus.FRESH
 
 
+def is_at(position: PhonePosition, point: Coordinates, radius_m: float = ARRIVED_RADIUS_M) -> bool:
+    """Whether the phone is at ``point``: within ``radius_m`` of it (``ARRIVED_RADIUS_M``
+    unless a zone gives its own), or the position's accuracy when larger."""
+    return position.coordinates.distance_m(point) <= max(radius_m, position.accuracy_m)
+
+
+def same_place(a: Coordinates, b: Coordinates) -> bool:
+    """Whether two known places count as one for the phone: within ``ACCESS_SNAP_RADIUS_M``
+    of each other, such as the buildings of a campus (decision of 09/12)."""
+    return a.distance_m(b) <= ACCESS_SNAP_RADIUS_M
+
+
 def place_at(position: PhonePosition, places: Sequence[Place]) -> Place | None:
     """The known place the phone is at. Home Assistant alone decides for the places of its
     zones (issue #34): the place of a zone the phone is in (``position.zones``), the smallest
     one when they overlap. The other places, and all of them when Home Assistant said nothing,
-    by distance: the nearest within its reach, its zone's radius or ``ARRIVED_RADIUS_M``, or
-    the position's accuracy when larger; None elsewhere."""
+    by ``is_at`` with its zone's radius or ``ARRIVED_RADIUS_M``: the nearest; None elsewhere."""
     if position.zones is not None:
         inside = [p for p in places if p.zone is not None and p.zone in position.zones]
         if inside:
             return min(inside, key=lambda p: p.radius_m or ARRIVED_RADIUS_M)
         places = [p for p in places if p.zone is None]
-    _, place = min(
-        (
-            (distance, p)
-            for p in places
-            if (distance := p.coordinates.distance_m(position.coordinates))
-            <= max(p.radius_m or ARRIVED_RADIUS_M, position.accuracy_m)
-        ),
-        key=lambda pair: pair[0],
-        default=(math.inf, None),
-    )
-    return place
+    near = [p for p in places if is_at(position, p.coordinates, p.radius_m or ARRIVED_RADIUS_M)]
+    return min(near, key=lambda p: p.coordinates.distance_m(position.coordinates), default=None)
 
 
 class AmbiguousLocationError(Exception):
@@ -310,18 +308,12 @@ def last_change(
     at: datetime, stays: list[DeclaredStay], alternation: Alternation | None
 ) -> datetime:
     """The latest declared change of base up to ``at``: a planned location that begins or ends,
-    or a residence change (a change day without known moment: its start while on it, the base
-    being unknown during it, else its end, the user at the next residence). Until then the
-    last place reached stays the origin, however long ago; ``datetime.min`` when none. Every
-    declared change counts, one that leaves the base in the same place too (the planner skips
-    those: ``engine._last_change``)."""
+    or a residence change. Until then the last place reached stays the origin, however long
+    ago; ``datetime.min`` when none. Every declared change counts, one that leaves the base in
+    the same place too (the planner skips those: ``engine._last_change``)."""
     moments = [moment for s in stays for moment in (s.start, s.end) if utc(moment) <= utc(at)]
-    if alternation is not None and len(alternation.residences) > 1:
-        change, tz = alternation.change_at(at), alternation.timezone
-        day = utc(at).astimezone(tz).date() if change is None else change
-        moment = None if change is None else alternation.switch_moment(change)
-        after = timedelta(days=0 if change is None else 1)  # its end once the day is over
-        moments.append(moment or datetime.combine(day + after, time(0), tzinfo=tz))
+    if alternation is not None and (change := alternation.change_at(at)) is not None:
+        moments.append(alternation.switch_moment(change))
     return max(moments, key=utc, default=datetime.min.replace(tzinfo=UTC))
 
 
@@ -329,8 +321,7 @@ def base_at(at: datetime, stays: list[DeclaredStay], alternation: Alternation) -
     """Where the user is based at instant ``at``: the planned location covering it (temporary
     exception), else the residence of the alternation.
 
-    None when unknown: two overlapping planned locations, or a change day without known
-    moment (Tempo asks, never guesses)."""
+    None when unknown: two overlapping planned locations (Tempo asks, never guesses)."""
     try:
         planned = planned_place(at, stays)
     except AmbiguousLocationError:

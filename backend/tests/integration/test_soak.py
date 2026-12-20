@@ -109,7 +109,7 @@ def setup(sessions: sessionmaker[Session]) -> str:
         s.flush()
         s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
         study_hours(s)
-        residences(s, "home", switch_at="12:00")
+        residences(s, "home")
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         set_setting(s, "horizon_days", 7)
         set_setting(s, ICS_URL_SETTING, FEED_URL)  # saved from Home Assistant (PUT /v1/ics)

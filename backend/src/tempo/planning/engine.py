@@ -25,13 +25,12 @@ import functools
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from tempo.const import (
-    ARRIVED_RADIUS_M,
     BUFFER,
     DEPARTURE_LOOKAHEAD,
     HOME_STAY,
@@ -66,7 +65,9 @@ from tempo.transport.location import (
     LocatedEvent,
     PhonePosition,
     base_at,
+    is_at,
     last_change,
+    same_place,
 )
 from tempo.transport.places import Place
 from tempo.transport.travel import (
@@ -200,6 +201,9 @@ class PlanningInput:
     reached: Place | None = None
     """The known place the phone last reached, unless a declared change of base came after
     (``worker.jobs._follow_phone_place``): the user is there now, before ``initial_place``."""
+    reached_at: datetime | None = None
+    """When the phone reached ``reached``: a commitment under way elsewhere then is over
+    (``_current``)."""
     position: PhonePosition | None = None
     """Fresh and accurate phone position: the origin of the next journey when away."""
     heading: Heading | None = None
@@ -349,9 +353,8 @@ class Outings:
     """Periods before a commitment whose origin is unknown: nothing is planned."""
     unknown_base: list[Interval] = field(default_factory=list)
     """When the base in force is unknown, each asked (``_unknown_bases``): uncertain periods,
-    two planned locations at once, change days of the residence without known moment outside
-    the planned locations. A training at the residence happens at the base in force (a planned
-    location included), so it is not placed then; during an outing it stays possible (the
+    two planned locations at once. A training at the residence happens at the base in force (a
+    planned location included), so it is not placed then; during an outing it stays possible (the
     journeys home and back are then planned). The user's place is unknown at the end of each
     (``_validate``)."""
     starts: list[DeclaredStay] = field(default_factory=list)
@@ -439,18 +442,11 @@ def _per_input[T](compute: Callable[[PlanningInput], T]) -> Callable[[PlanningIn
 
 @_per_input
 def _switches(data: PlanningInput) -> dict[datetime, date]:
-    """The residence changes of the calculation by UTC instant, with their change day (a
-    change day without known moment: its start and its end, the base unknown in between),
-    from the day before now: the change in force at now may be the end of yesterday's
-    (``_last_change``, its anchor ``_change_anchor``)."""
-    tz, found = data.timezone, {}
-    for day, moment in data.alternation.changes(data.now - timedelta(days=1), _until(data)):
-        days = (day, day + timedelta(days=1))
-        bounds = (
-            [datetime.combine(d, time(0), tzinfo=tz) for d in days] if moment is None else [moment]
-        )
-        found.update({utc(m): day for m in bounds})
-    return found
+    """The residence changes of the calculation by UTC instant, with their change day, from
+    the day before now: the change in force at now may be yesterday's (``_last_change``, its
+    anchor ``_change_anchor``)."""
+    changes = data.alternation.changes(data.now - timedelta(days=1), _until(data))
+    return {utc(moment): day for day, moment in changes}
 
 
 @_per_input
@@ -620,7 +616,9 @@ def leaving(
     with no journey. A change of base during ``last`` is joined after it (its anchor); a
     planned location that begins then is never passed. Otherwise the return is anchored to
     ``last`` (``home:<ref>``); after the evening's last event (``home_tonight``) to its day
-    (``home:<day>``) and always made."""
+    (``home:<day>``) and always made, to a base in force before ``following``: the last one
+    is kept even with no transport to it (``always``: a ``no_return``), never passed for one
+    in force only after ``following`` (issue #21)."""
     tz = data.timezone
     end = last.end
     if not last.travel_back or _taken_back(data, last):
@@ -631,8 +629,13 @@ def leaving(
     start = None if following is None else following.start
     night = start is None or utc(start) >= utc(end_of_day(evening(end, tz), tz))
     tonight = night and home_tonight(data, end)
-    joined = night or (changed and _change_anchor(data, moment).startswith("stay-in:"))
-    back, since = _back_to(data, last, None if joined else following, legs)
+    # The base changed during ``last`` to a planned location that begins: joined after it.
+    stay_in = changed and _change_anchor(data, moment).startswith("stay-in:")
+    joined = night or stay_in
+    # The search stops at ``following``, save for that planned location within the day:
+    # joined whatever follows.
+    until = None if stay_in and not night else following
+    back, since = _back_to(data, last, until, legs, always=night)
     if joins(data, end, since):
         if back is not None:
             return back, since, _change_anchor(data, since)
@@ -653,7 +656,12 @@ def leaving(
 
 
 def _back_to(
-    data: PlanningInput, last: LocatedEvent, following: LocatedEvent | None, legs: Legs
+    data: PlanningInput,
+    last: LocatedEvent,
+    following: LocatedEvent | None,
+    legs: Legs,
+    *,
+    always: bool = False,
 ) -> tuple[Place | None, datetime]:
     """The rule of the way back (decision of the user, 07/12), the one decision of every
     return, for the chain and the model: once ``last`` is over the user goes back to where they
@@ -661,7 +669,8 @@ def _back_to(
     else the residence) where they already are, or arrive before it changes and can stay at
     least ``HOME_STAY`` before their next departure (``_fits``): the journey of the next change
     of base (``_change_departure``) or, after the last change before ``following``, their
-    departure for it (``_departure``); with no ``following`` the base after the last change. A
+    departure for it (``_departure``); with no ``following``, or ``always`` (the night:
+    ``leaving``), the base after the last change (before ``following``) whatever the stay. A
     residence the user cannot stay at long enough is passed: directly to the next base, or to
     ``following`` when none is left (None); a planned location is never passed, the user is
     there before it ends (its end is the next stop: ``_leaves_from``, ``_made_later``) or goes
@@ -687,7 +696,7 @@ def _back_to(
             return (None, since) if _taken(data, since, last.place) else (base, since)
         arrival = _arrival_at(data, last, base, legs)
         if change is None:
-            if following is None or _fits(arrival, _departure(data, following, legs)):
+            if following is None or always or _fits(arrival, _departure(data, following, legs)):
                 return base, since
             return None, since
         if (
@@ -803,11 +812,7 @@ def first_origin(
         data.heading is None  # on the way: from where it goes (``heading_journey``)
         and data.position is not None
         and utc(first) - now <= DEPARTURE_LOOKAHEAD
-        and (
-            base is None
-            or data.position.coordinates.distance_m(base.coordinates)
-            > max(ARRIVED_RADIUS_M, data.position.accuracy_m)
-        )
+        and (base is None or not is_at(data.position, base.coordinates))
     ):
         return position_place(data.position), now
     reached = departure is None and base is not None and base == data.reached
@@ -837,6 +842,13 @@ def heading_journey(data: PlanningInput, legs: Legs) -> TravelPlan:
         ],
         warnings=found.warnings,
     )
+
+
+def under_way(origin: str | None, anchor: str | None) -> bool:
+    """A published journey (its origin and anchor) is the one the user is on
+    (``heading_journey``): from the phone position, or the next stop of the vehicle, to the
+    planned location it heads for."""
+    return origin == "gps" and (anchor or "").startswith("stay-in:")
 
 
 type _Parts = list[tuple[Interval, LocatedEvent, tuple[LocatedEvent, TravelBlock | None]]]
@@ -909,6 +921,9 @@ def route_outings(
             # Two commitments at once (a conflict, ``find_conflicts``): no stop between them,
             # whatever the way to the second (the user is at the first).
             overlap = utc(event.start) < utc(last.end)
+            # Without ``event`` the way back still never passes ``ending``: in force before
+            # it, never passed once the user can be there before its end, the only case it
+            # is one of ``starts`` (``_at_end``).
             following = None if ending else event
             night = utc(event.start) >= utc(end_of_day(evening(last.end, tz), tz))
             back_to = None if night else ending  # the evening return stays ``home:``
@@ -1082,9 +1097,8 @@ def _last(events: list[LocatedEvent]) -> LocatedEvent:
 def _unknown_bases(data: PlanningInput, out: Outings, last: datetime) -> None:
     """When the base in force is unknown (``Outings.unknown_base``): the uncertain periods
     (``route_outings``) and, from now on, those with no base (``base_at``): two planned
-    locations at once at different places, a change day of the residence without known time
-    outside the planned locations. Each is asked up to the horizon or the end of the last
-    event (``last``); after it nothing happens."""
+    locations at once at different places. Each is asked up to the horizon or the end of the
+    last event (``last``); after it nothing happens."""
     tz = data.timezone
     instants = [data.now, *_changes(data), _until(data)]
     unknown = [Interval(a, b) for a, b in itertools.pairwise(instants) if _base(data, a) is None]
@@ -1104,18 +1118,6 @@ def _unknown_bases(data: PlanningInput, out: Outings, last: datetime) -> None:
                 out,
                 f"Les lieux prévus {a.place.name} et {b.place.name} se chevauchent du "
                 f"{since:%d/%m %H:%M} au {until:%d/%m %H:%M} : où serez-vous ?",
-                start,
-            )
-    for day, moment in data.alternation.changes(data.now, _until(data)):
-        start = datetime.combine(day, time(0), tzinfo=tz)
-        if moment is None and asked(
-            start, datetime.combine(day + timedelta(days=1), time(0), tzinfo=tz)
-        ):
-            _ask(
-                out,
-                f"Le {day:%d/%m} est un jour de changement de résidence sans cours : "
-                "à quelle heure changez-vous de résidence ? L'heure donnée vaudra pour tous les "
-                "changements.",
                 start,
             )
 
@@ -1266,12 +1268,11 @@ def _stay(data: PlanningInput, moment: datetime) -> timedelta:
 
 def _declared(data: PlanningInput, moment: datetime) -> bool:
     """Whether the change at ``moment`` is declared, a planned location that begins or ends or
-    a residence change at its known time: ``joined`` makes it later. The end of a change day
-    without known time is none."""
+    a residence change: ``joined`` makes it later."""
     instant = utc(moment)
     switches = data.alternation.changes(data.now, _until(data))
     return any(instant in (utc(s.start), utc(s.end)) for s in data.stays) or any(
-        m is not None and utc(m) == instant for _, m in switches
+        utc(m) == instant for _, m in switches
     )
 
 
@@ -1298,7 +1299,7 @@ def joined(data: PlanningInput, later: dict[datetime, datetime]) -> PlanningInpu
     ]
     alternation = data.alternation
     moments = alternation.changes(data.now, _until(data))
-    switches = {**alternation.switches, **{d: moved(m) for d, m in moments if m is not None}}
+    switches = {**alternation.switches, **{d: moved(m) for d, m in moments}}
     return replace(data, stays=stays, alternation=replace(alternation, switches=switches))
 
 
@@ -1386,8 +1387,7 @@ def _taken_to(data: PlanningInput, moment: datetime) -> Place | None:
 
 def _change_anchor(data: PlanningInput, moment: datetime) -> str:
     """Anchor of the journey a change of base at ``moment`` brings: the planned location that
-    begins, else the one that ends then, else the residence change of its change day (one
-    without known moment ends the next day, ``last_change``)."""
+    begins, else the one that ends then, else the residence change of its change day."""
     starting = next((s for s in data.stays if utc(s.start) == utc(moment)), None)
     if starting is not None:
         return f"stay-in:{starting.ref}"
@@ -1403,11 +1403,32 @@ def _busy(blocks: list[TravelBlock]) -> list[Interval]:
 
 
 def _current(data: PlanningInput) -> list[Commitment]:
-    """The commitments of the horizon not yet over."""
+    """The commitments of the horizon not yet over, save those the phone left
+    (``_phone_left``)."""
     now = utc(data.now)
     return [
-        c for c in data.commitments if utc(c.end) > now and utc(c.start) < utc(data.horizon_end)
+        c
+        for c in data.commitments
+        if utc(c.end) > now and utc(c.start) < utc(data.horizon_end) and not _phone_left(data, c)
     ]
+
+
+def _phone_left(data: PlanningInput, commitment: Commitment) -> bool:
+    """Whether the phone reached another known place while ``commitment`` was under way
+    (decision 1 of the user on issue #21, 19/12): it is over for the planning, which leaves from
+    that place (``first_origin``, decision of 09/12). Places that count as one (``same_place``)
+    are the same place; a training at the residence is held at the base."""
+    reached, since = data.reached, data.reached_at
+    place = commitment.place
+    if place is None and commitment.at_home:
+        place = _base(data, commitment.start)
+    return (
+        reached is not None
+        and since is not None
+        and place is not None
+        and utc(commitment.start) <= utc(since) < utc(commitment.end)
+        and not same_place(reached.coordinates, place.coordinates)
+    )
 
 
 def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:

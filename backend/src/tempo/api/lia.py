@@ -67,7 +67,9 @@ class StartIn(ConversationIn):
 class EndIn(Strict):
     text: str = Field(min_length=1, description="The model's answer.")
     said: list[str] = Field(
-        default_factory=list, description="The messages of the conversation given to the model."
+        default_factory=list,
+        description="Ignored (#8, 19/12): Tempo no longer adds an open question to the answer. "
+        "Accepted while Lia still sends it.",
     )
 
 
@@ -171,7 +173,7 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
             ctx = context(session, kept.now, state.user_id, state.conversation_id)
             if name == "end_turn":
                 body = EndIn.model_validate(arguments)
-                reply = end_turn(ctx, state, body.text, body.said)
+                reply = end_turn(ctx, state, body.text)
             elif name == "interrupt_turn":
                 reply = interrupt_turn(ctx, state, InterruptIn.model_validate(arguments).reason)
             else:

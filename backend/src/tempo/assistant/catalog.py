@@ -42,7 +42,7 @@ from tempo.const import (
     SERVICE_SOURCES,
     SESSION_MINUTES,
     SESSION_SETTING,
-    SWITCH_AT_SETTING,
+    SWITCHES_SETTING,
     WORK_CATEGORIES,
 )
 from tempo.db.models import (
@@ -112,7 +112,15 @@ from tempo.domain.ops import (
     upsert_from_source,
 )
 from tempo.planning.proposals import proposal_out
-from tempo.planning.service import PlanningNotConfiguredError, lock_replan, replan
+from tempo.planning.service import (
+    PlanningNotConfiguredError,
+    calculate,
+    close_periods,
+    lock_replan,
+    mark_missed_blocks,
+    pending_replan,
+    publish,
+)
 from tempo.planning.views import (
     attendance_out,
     describe_changes,
@@ -170,6 +178,10 @@ class OpContext:
     """Identifiers of the entities created through ``new_id``, in order."""
     replay: list[uuid.UUID] = field(default_factory=list)
     """Identifiers to give back first: a confirmed request recreates what its preview showed."""
+    published: dict[str, Any] | None = None
+    """The plan the last re-plan published in this context, as computed
+    (``service.calculate``): a preview keeps it to publish it as it is once agreed
+    (``publish_plan``, user's decision of 19/12, issue #2)."""
 
     def new_id(self) -> uuid.UUID:
         """Identifier of an entity an operation creates (ids that later steps can name)."""
@@ -193,6 +205,9 @@ class Operation:
     """A successful run invalidates the plan: a re-plan is requested."""
     label: str = "modification"
     """The change in the user's words, in previews and reports (never the tool name)."""
+    tool: bool = True
+    """A tool of the assistants (``tool_definitions``): otherwise only API clients run it, never
+    a request (Home Assistant acknowledges what it delivers: user's decision of 19/12)."""
 
 
 CATALOG: dict[str, Operation] = {}
@@ -206,13 +221,14 @@ def operation(
     mutates: bool,
     replan: bool = False,
     label: str = "modification",
+    tool: bool = True,
 ) -> Callable[
     [Callable[[OpContext, Any], dict[str, Any]]], Callable[[OpContext, Any], dict[str, Any]]
 ]:
     def register(
         handler: Callable[[OpContext, Any], dict[str, Any]],
     ) -> Callable[[OpContext, Any], dict[str, Any]]:
-        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, label)
+        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, label, tool)
         return handler
 
     return register
@@ -290,8 +306,8 @@ def _travel(ctx: OpContext, body: "EventIn | EventUpdateIn") -> dict[str, Any]:
 @operation(
     "get_context",
     "Current date/time and timezone, residences (the places of the base locations, by start "
-    "day), base locations, time of every change, phone tracker, planning settings, planned "
-    "locations. Call first when dates or places are involved.",
+    "day), base locations, times stated for change days, phone tracker, planning settings, "
+    "planned locations. Call first when dates or places are involved.",
     NoInput,
     mutates=False,
 )
@@ -312,7 +328,7 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "deadline_calendars": get_setting(ctx.session, DEADLINE_CALENDARS_SETTING) or [],
         "planned_locations": _planned_locations(ctx),
         "base_locations": bases,
-        "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
+        "residence_change_times": _change_times(ctx),
         "temporary_access": _access_periods(ctx),
     }
 
@@ -545,7 +561,7 @@ class LocationIn(Strict):
     "journey or located activity planned then, a planned location, the last place reached "
     "since the latest change of base, else the active residence. ``position`` tells real "
     "(fresh phone GPS), planned (from the planning, never confirmed), residence or unknown; "
-    "ambiguity or an unknown residence change time is reported, never guessed. Near now, "
+    "ambiguity is reported, never guessed. Near now, "
     "``gps`` tells whether a real phone position was received, its age and whether it is "
     "reliable (its coordinates stay in Tempo).",
     LocationIn,
@@ -596,12 +612,8 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
         out.update(source="previous_stop", place_id=last.id, place_name=last.name)
     elif alternation is None:
         out.update(source="unknown", detail="aucune résidence configurée : demandez")
-    elif (residence := alternation.residence_at(at)) is None:
-        out.update(
-            source="unknown",
-            detail="jour de changement de résidence sans cours ni heure donnée : demandez l'heure",
-        )
     else:
+        residence = alternation.residence_at(at)
         out.update(source="residence_alternation", place_id=residence.id, place_name=residence.name)
     kinds = {"residence_alternation": "residence", "unknown": "unknown"}
     out["position"] = kinds.get(out["source"], "planned")
@@ -612,7 +624,7 @@ def get_location(ctx: OpContext, body: LocationIn) -> dict[str, Any]:
     "get_rules",
     "The conditions of the schedule and of the journeys (wanted or avoided, strict or with a "
     "weight, scope, ranges, criteria of a journey, source, note; the night is one), planned "
-    "locations (where the user will be), base locations and the time of every change, "
+    "locations (where the user will be), base locations and the times stated for change days, "
     "temporary access points, "
     "session preferences, reminder settings.",
     NoInput,
@@ -623,7 +635,7 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "conditions": _conditions(ctx),
         "planned_locations": _planned_locations(ctx),
         "base_locations": _bases_out(ctx),
-        "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
+        "residence_change_times": _change_times(ctx),
         "temporary_access": _access_periods(ctx),
         "session_preferences": {
             **asdict(Preferences()),
@@ -2873,14 +2885,14 @@ def _bases_out(ctx: OpContext, directory: PlaceDirectory | None = None) -> list[
 
 
 def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
-    """The base locations, the time of every change and the next ``periods`` periods from the
-    one in force today (one place: a single period without bounds), each with the planned
-    locations overlapping it."""
+    """The base locations, the times stated for change days and the next ``periods`` periods
+    from the one in force today (one place: a single period without bounds), each with the
+    planned locations overlapping it."""
     directory = place_directory(ctx.session)
     alternation = residence_alternation(ctx.session, directory, ctx.tz, ctx.now)
     out: dict[str, Any] = {
         "base_locations": _bases_out(ctx, directory),
-        "residence_switch_at": get_setting(ctx.session, SWITCH_AT_SETTING),
+        "residence_change_times": _change_times(ctx),
         "periods": [],
     }
     if alternation is None:
@@ -2901,17 +2913,14 @@ def _alternation_out(ctx: OpContext, periods: int) -> dict[str, Any]:
         days.append(day)
     for day, following in itertools.pairwise(days):
         start, end = alternation.switch_moment(day), alternation.switch_moment(following)
-        low = start or datetime.combine(day, time(0), tzinfo=ctx.tz)
-        high = end or datetime.combine(following + timedelta(days=1), time(0), tzinfo=ctx.tz)
-        # start/end None: change time unknown (no class that day): to ask the user.
         out["periods"].append(
             _period(
                 alternation.place_on(day),
-                None if start is None else max(start, ctx.now),
+                max(start, ctx.now),
                 day,
                 end,
                 following,
-                [stay for stay in stays if stay.start < high and low < stay.end],
+                [stay for stay in stays if stay.start < end and start < stay.end],
             )
         )
     return out
@@ -3011,37 +3020,54 @@ def set_base_locations_op(ctx: OpContext, body: BaseLocationsIn) -> dict[str, An
     return _write_bases(ctx, bases)
 
 
-class SwitchTimeIn(Strict):
+def _change_times(ctx: OpContext) -> dict[str, str]:
+    """The times the user stated for change days (``set_residence_switch``), by day."""
+    return dict(get_setting(ctx.session, SWITCHES_SETTING) or {})
+
+
+class ResidenceSwitchIn(Strict):
+    day: date = Field(description="A change day (get_residence_schedule)")
     at: str | None = Field(
         default=None,
         pattern=r"^\d{2}:\d{2}$",
-        description="Local time; omit: after the last class of each change day (a change day "
-        "without class is asked)",
+        description="Local time of the change that day; omit to remove a stated time",
     )
 
 
 @operation(
-    "set_residence_switch_time",
-    "Time of EVERY change of base location, as the user states it. The answer to the question "
-    "about a change day without class is such a time: it then applies to every change.",
-    SwitchTimeIn,
+    "set_residence_switch",
+    "Time of the change of base location on ONE change day, as the user states it (e.g. "
+    "'Friday I change residence at 15:00'): that change only, with or without class; it comes "
+    "before the end of the last class and noon. The other change days keep the rule.",
+    ResidenceSwitchIn,
     mutates=True,
     replan=True,
     label="heure de changement de résidence",
 )
-def set_residence_switch_time(ctx: OpContext, body: SwitchTimeIn) -> dict[str, Any]:
-    if body.at is not None:
+def set_residence_switch(ctx: OpContext, body: ResidenceSwitchIn) -> dict[str, Any]:
+    alternation = residence_alternation(ctx.session, place_directory(ctx.session), ctx.tz, ctx.now)
+    if alternation is None:
+        raise OpError("aucun lieu de base : rien à régler")
+    if not alternation.is_change(body.day):
+        raise OpError("ce jour n'est pas un jour de changement de résidence")
+    switches = _change_times(ctx)
+    if body.at is None:
+        switches.pop(body.day.isoformat(), None)
+    else:
         try:
             time.fromisoformat(body.at)
         except ValueError as exc:
             raise OpError(f"heure de changement invalide : {body.at}") from exc
-    set_setting(ctx.session, SWITCH_AT_SETTING, body.at)
-    return {"residence_switch_at": body.at}
+        switches[body.day.isoformat()] = body.at
+    today = ctx.now.astimezone(ctx.tz).date()
+    switches = {d: t for d, t in switches.items() if date.fromisoformat(d) >= today}
+    set_setting(ctx.session, SWITCHES_SETTING, switches)
+    return {"residence_change_times": switches}
 
 
 @operation(
     "clear_residence_alternation",
-    "Remove the base locations (planned locations and the time of every change are kept).",
+    "Remove the base locations (planned locations and the times stated for change days are kept).",
     NoInput,
     mutates=True,
     replan=True,
@@ -3058,9 +3084,9 @@ class ResidenceScheduleIn(Strict):
 
 @operation(
     "get_residence_schedule",
-    "The base locations, the time of every change and the next periods (residence, start, "
-    "end; one place: a single period without bounds), with the planned locations (temporary "
-    "exceptions) overlapping each period.",
+    "The base locations, the times stated for change days and the next periods (residence, "
+    "start, end; one place: a single period without bounds), with the planned locations "
+    "(temporary exceptions) overlapping each period.",
     ResidenceScheduleIn,
     mutates=False,
 )
@@ -3167,10 +3193,10 @@ def pending_question(session: Session) -> dict[str, Any] | None:
 
 @operation(
     "acknowledge_notification",
-    "Mark a notification as read.",
+    "Mark a notification as read (Home Assistant, once it delivered it).",
     IdIn,
     mutates=True,
-    label="notification lue",
+    tool=False,
 )
 def acknowledge_notification(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     row = ctx.session.get(NotificationRow, _uuid(body.id, "notification"))
@@ -3196,10 +3222,10 @@ class PlanIn(Strict):
 @operation(
     "plan_now",
     "Re-plan now and return the REAL outcome: status, completeness, unplanned minutes, "
-    "conflicts and what moved. Tempo re-plans by itself after a change (and for a preview "
-    "and at confirmation): call it only when the user asks for a re-plan, a simulation or a "
-    "reorganisation. Local mode keeps the existing plan as much as possible. dry_run "
-    "simulates an alternative without publishing it.",
+    "conflicts and what moved. Tempo re-plans by itself after a change, for its preview "
+    "(the agreement publishes that plan): call it only when the user asks for a re-plan, a "
+    "simulation or a reorganisation. Local mode keeps the existing plan as much as possible. "
+    "dry_run simulates an alternative without publishing it.",
     PlanIn,
     mutates=True,
 )
@@ -3214,35 +3240,19 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
         }
     savepoint = ctx.session.begin_nested()
     try:
-        version = replan(
+        requested = pending_replan(ctx.session)
+        computed = calculate(
             ctx.session,
             ctx.routing,
             ctx.now,
             ctx.tz,
-            reason="assistant",
             mode=body.mode,
             solver_seconds=CONVERSATION_SOLVER_SECONDS,
         )
-        plan = dict(version.summary)
-        result = {
-            "published": version.state == "active" and not body.dry_run,
-            "state": version.state,
-            "solver_status": version.solver_status,
-            "status": plan.get("status"),
-            "diff": plan.get("diff"),
-            "unplanned_minutes": plan.get("unplanned_minutes"),
-            "deadline_misses": plan.get("deadline_misses"),
-            "deadline_capacity": plan.get("deadline_capacity"),
-            "effort": plan.get("effort"),
-            "unplaced_activities": plan.get("unplaced_activities"),
-            "questions": plan.get("questions"),
-            "issues": plan.get("issues"),
-            "violations": plan.get("violations"),
-            "conflicts": plan.get("conflicts"),
-        }
-        result["changes"], result["new_problems"] = describe_changes(
-            ctx.session, plan.get("diff") or {}, ctx.tz
+        version = publish(
+            ctx.session, computed, ctx.now, ctx.tz, reason="assistant", requested=requested
         )
+        result = _plan_told(ctx, version, published=not body.dry_run)
     except PlanningNotConfiguredError as exc:
         savepoint.rollback()
         raise OpError(f"planification impossible : {exc}") from exc
@@ -3256,7 +3266,49 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
         savepoint.rollback()
     else:
         savepoint.commit()
-    explain = explain_plan(ctx, NoInput())["active_plan"] if not body.dry_run else None
+        if version.state == "active":
+            ctx.published = computed
+    return result
+
+
+def publish_plan(ctx: OpContext, computed: dict[str, Any]) -> dict[str, Any]:
+    """A plan computed earlier (``ctx.published`` of a preview) published as it is, without any
+    calculation, and told as ``plan_now`` tells its own (user's decision of 19/12, issue #2).
+    Time has gone on meanwhile as for a re-plan: past sessions of work missed, periods over
+    closed (``service.calculate``)."""
+    requested = pending_replan(ctx.session)
+    mark_missed_blocks(ctx.session, ctx.now)
+    close_periods(ctx.session, ctx.now)
+    version = publish(
+        ctx.session, computed, ctx.now, ctx.tz, reason="assistant", requested=requested
+    )
+    return _plan_told(ctx, version, published=True)
+
+
+def _plan_told(ctx: OpContext, version: ScheduleVersion, *, published: bool) -> dict[str, Any]:
+    """A plan as a re-plan tells it: its outcome, what it changes in words and, published, what
+    stays unplanned (``explain_plan``)."""
+    plan = dict(version.summary)
+    result = {
+        "published": version.state == "active" and published,
+        "state": version.state,
+        "solver_status": version.solver_status,
+        "status": plan.get("status"),
+        "diff": plan.get("diff"),
+        "unplanned_minutes": plan.get("unplanned_minutes"),
+        "deadline_misses": plan.get("deadline_misses"),
+        "deadline_capacity": plan.get("deadline_capacity"),
+        "effort": plan.get("effort"),
+        "unplaced_activities": plan.get("unplaced_activities"),
+        "questions": plan.get("questions"),
+        "issues": plan.get("issues"),
+        "violations": plan.get("violations"),
+        "conflicts": plan.get("conflicts"),
+    }
+    result["changes"], result["new_problems"] = describe_changes(
+        ctx.session, plan.get("diff") or {}, ctx.tz
+    )
+    explain = explain_plan(ctx, NoInput())["active_plan"] if published else None
     if explain is not None:
         result["explanation"] = {
             k: explain.get(k) for k in ("unplanned_minutes", "unplaced_activities")
@@ -3590,7 +3642,8 @@ def _search(
 
 
 def tool_definitions() -> list[dict[str, Any]]:
-    """Tool definitions: name, description, JSON input schema (deterministic order)."""
+    """The assistants' tools (``Operation.tool``): name, description, JSON input schema
+    (deterministic order)."""
     return [
         {
             "name": op.name,
@@ -3598,6 +3651,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "input_schema": op.model.model_json_schema(),
         }
         for op in sorted(CATALOG.values(), key=lambda o: o.name)
+        if op.tool
     ]
 
 

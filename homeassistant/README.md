@@ -2,7 +2,7 @@
 
 Home Assistant custom integration for **[Tempo](https://github.com/mtx26/Tempo)**, a self-hosted
 personal planner that you manage only through conversation, with Lia (the home's assistant,
-[maison](https://github.com/mtx26/maison)) or Claude. Since 0.11.0 it
+[Lia](https://github.com/mtx26/Lia)) or Claude. Since 0.11.0 it
 lives in the Tempo repository: the integration in
 [`custom_components/tempo`](../custom_components/tempo) at the root (where HACS looks for it), its
 development project here, in `homeassistant/`. Up to 0.10.0 it was in the
@@ -37,7 +37,7 @@ The backend, its architecture, its configuration and its deployment are document
 
 | Area | Status |
 |---|---|
-| Integration (version 0.22.1) | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
+| Integration | **Implemented and tested.** The automated tests use a simulated backend. mypy (strict) and Ruff pass. GitHub Actions also runs the hassfest and HACS checks. |
 | Contract with the backend | **Tested** by the backend tests (and their CI): a contract test runs this integration's real API client against the real backend. |
 | Real Home Assistant | **Exercised locally**: a disposable Home Assistant 2026.11.2 container was driven against the backend development stack (`backend/scripts/ha_e2e.py`). |
 | Installation through HACS | **Verified**: installed through HACS (custom repository) in the production Home Assistant (08/12). |
@@ -55,7 +55,7 @@ flowchart LR
 ```
 
 - **Conversation.** Since 0.22.0 the integration has no conversation agent of its own: the
-  conversation goes through Lia (repository maison), which drives Tempo through its `/mcp`
+  conversation goes through Lia (repository mtx26/Lia), which drives Tempo through its `/mcp`
   server, or through Claude. The integration refreshes its entities after a change or a preview
   made through Lia (event `lia_reply`, see [Using the assistant](#using-the-assistant)).
 - **Polling.** A coordinator polls the backend at the configured interval (60 s by default) and
@@ -106,11 +106,12 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 
 ## Requirements and compatibility
 
-- **Home Assistant 2026.2.0 or later** (minimum declared in [`hacs.json`](../hacs.json)).
+- **Home Assistant 2026.11.0 or later** (minimum declared in [`hacs.json`](../hacs.json)). The
+  configuration forms use `probatio`, Home Assistant's schema library since 2026.9.
 - **A running Tempo backend** reachable from Home Assistant over the internal network, and its
   own service token (`tempo_ha_token`). See the
   [backend README](https://github.com/mtx26/Tempo#local-development) for local development and
-  the [Swarm deployment guide](https://github.com/mtx26/maison#swarm-deployment-portainer) for a
+  the [container image contract](https://github.com/mtx26/Tempo#container-image-contract) for a
   server.
 - **A phone `device_tracker`** that provides `latitude`, `longitude` and `gps_accuracy`
   attributes. Without them, no position is sent.
@@ -124,7 +125,8 @@ Some displayed texts come from the backend or are in French: calendar labels (fo
 
 | Home Assistant | Python | Result |
 |---|---|---|
-| 2026.2.3 | 3.13 | Full test suite passes, with mypy strict and Ruff. |
+| 2026.12.2 | 3.14 | Full test suite passes in CI, with mypy strict and Ruff. |
+| 2026.11.0, 2026.12.0 | 3.14 | Full test suite passes (run locally). |
 | 2026.11.2 (local container) | — | Real acceptance run against the backend development stack (`backend/scripts/ha_e2e.py`). |
 
 **Upgrade order.** Since 0.11.0 the integration and the backend share one version and one
@@ -165,8 +167,8 @@ your Home Assistant configuration directory, then restart Home Assistant.
 Go to **Settings → Devices & services → Add integration → Tempo**:
 
 1. **Connection**: the backend's internal URL (for example `http://tempo-api:8000`, or
-   `http://<server IP>:18000` with the production stack of
-   [maison](https://github.com/mtx26/maison)), the service token, and whether to
+   `http://<server IP>:18000` when the API port is published on the node, `TEMPO_API_PORT`), the
+   service token, and whether to
    verify the SSL certificate. Disable verification only for a self-signed certificate on a
    trusted network.
 2. **Phone location**: the phone's `device_tracker`, used as your real position.
@@ -212,7 +214,7 @@ answers in French. Examples, with English translations:
 The full list of what the assistant can do is in the
 [backend README](https://github.com/mtx26/Tempo#using-tempo).
 
-With Lia ([maison](https://github.com/mtx26/maison)), Tempo is one of
+With Lia ([mtx26/Lia](https://github.com/mtx26/Lia)), Tempo is one of
 Lia's servers. The integration listens to Lia's event `lia_reply` and refreshes its entities
 after a change or a preview by Tempo. It also serves the element `tempo-plan-preview`
 (`/tempo_static/tempo-plan-preview.js`, loaded on every dashboard), which Lia's card uses to draw
@@ -234,9 +236,9 @@ and a highlighted one for what arrives or moves.
 
 ## Development
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.13.2 or later (below 3.14). The
-development environment pins Home Assistant through `pytest-homeassistant-custom-component`
-(currently Home Assistant 2026.2.3).
+Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.14.2 or later, below 3.15,
+if needed). The development environment pins Home Assistant through `pytest-homeassistant`, Home
+Assistant's own test plugin (currently Home Assistant 2026.12.2).
 
 ```bash
 cd homeassistant
@@ -246,9 +248,6 @@ uv run ruff format --check . ../custom_components
 uv run mypy              # strict, on ../custom_components/tempo
 uv run pytest            # Linux or WSL only: Home Assistant does not import on Windows
 ```
-
-`uv sync`, Ruff and mypy also work on Windows, thanks to an `lru-dict` override in
-[`pyproject.toml`](pyproject.toml). The tests need Linux or WSL.
 
 - [`tests/test_metadata.py`](tests/test_metadata.py) covers the hassfest and HACS rules that can
   be checked locally: manifest, translation parity, absence of business services and buttons,

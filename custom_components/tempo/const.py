@@ -27,7 +27,7 @@ CONF_ZONES: Final = "zones"
 """Zones of Home Assistant that are Tempo's known places (issue #34, ``zones.py``)."""
 
 LIA_REPLY_EVENT: Final = "lia_reply"
-"""Fired by Lia's integration (the home's generic assistant, repository maison) after each reply,
+"""Fired by Lia's integration (the home's generic assistant, repository mtx26/Lia) after each reply,
 with ``servers`` (the MCP servers of the turn) and ``reply``."""
 LIA_SERVER_NAME: Final = "tempo"
 """Tempo's name among Lia's servers (``LIA_SERVERS`` of the stack)."""

@@ -324,10 +324,10 @@ class TravelNetwork(Protocol):
         ...
 
     def returns(self, activity: int, start: datetime) -> tuple[datetime, datetime | None] | None:
-        """For the rule of the way back (``const.HOME_STAY``): the base the user goes back to
-        after the activity starting at ``start`` (``pause``), as the change of base it follows
-        (its period), and when they arrive there (None: impossible). None: no way back (by
-        their own means)."""
+        """For the rule of the way back (``const.HOME_STAY``; at night, its period only: in
+        force before the next activity): the base the user goes back to after the activity
+        starting at ``start`` (``pause``), as the change of base it follows (its period), and
+        when they arrive there (None: impossible). None: no way back (by their own means)."""
         ...
 
     def departs(self, activity: int, start: datetime) -> tuple[datetime, datetime | None]:
