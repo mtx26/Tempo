@@ -2293,7 +2293,7 @@ flowchart TD
   Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
   la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
 - Sécurité : un jeton d'API aléatoire et un jeton distinct pour les flux `/calendar/<jeton>/…`
-  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`make_swarm_secrets.py` de maison, `deploy/make_dev_secrets.py` en développement)
+  (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés par `secrets.token_urlsafe` (`portainer/tempo/make_swarm_secrets.py` de mtx26/infrastructure, `deploy/make_dev_secrets.py` en développement)
   et comparés à temps constant (`hmac.compare_digest`) ; la protection contre les essais repose
   sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
   `/health` seul public sans jeton,
@@ -2305,7 +2305,7 @@ flowchart TD
   données personnelles. L'URL iCal de l'université, saisie dans HA, n'est pas un secret
   Docker : elle est stockée en clair en base (choix de l'utilisateur), donc dans les
   sauvegardes. Elle transite de HA au backend en HTTP clair sur le réseau local (`PUT /v1/ics`
-  sur le port publié de l'API, sans TLS : pile de production du dépôt maison).
+  sur le port publié de l'API, sans TLS : pile de production de mtx26/infrastructure).
   Le jeton d'API est commun (§2, « Services connectés ») : son détenteur, coachbox compris,
   peut aussi remplacer la source des cours.
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
@@ -2334,7 +2334,7 @@ flowchart TD
   l'API et de MOTIS sans les paramètres des requêtes. Docker et Glances restent les sources pour les ressources
   de l'hôte. Une collecte OpenTelemetry exigerait une destination de télémétrie adaptée.
 - coachbox (dépôt séparé, image `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`) tourne dans la
-  pile de production (dépôt maison), une réplique, durci comme les autres services (racine en lecture seule, /tmp
+  pile de production (mtx26/infrastructure, `portainer/tempo/`), une réplique, durci comme les autres services (racine en lecture seule, /tmp
   en mémoire) : variables `COACHBOX_IMAP_HOST`, `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`,
   `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE` (obligatoire : les e-mails envoyés avant cette
   date-heure ne sont jamais lus), `COACHBOX_TEMPO_URL` (`http://api:8000`),
@@ -2343,7 +2343,7 @@ flowchart TD
   `tempo_gcp_credentials` monté comme `coachbox_gcp_credentials` (clé partagée) ; son état
   dans le volume nommé `coachbox-state` (`/state`). Tempo se déploie avant coachbox, qui
   reçoit l'heure de ce déploiement dans `COACHBOX_SINCE` : les e-mails déjà importés par Tempo
-  ne sont pas relus (README de maison, étape 12).
+  ne sont pas relus (`COACHBOX_SINCE` : `docs/tempo/settings.md` de mtx26/infrastructure).
 - Pas de dépendance à Claude Code en production.
 
 ## 12. État réel et recette
@@ -2353,7 +2353,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 
 | Besoin | État | Preuve / écart |
 |---|---|---|
-| B01 Conversation | Partiel | Depuis la 0.22.0, le corpus de conversation passe par la boucle de Lia elle-même (`tests/integration/lia_pilot.py`, modèle simulé, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`), avec Lia 0.3.0 (Claude), dépendance de développement épinglée sur son tag `lia-v0.3.0`, celui de la production (`[tool.uv.sources]` de `backend/pyproject.toml`), en local comme en CI ; l'API Claude y est simulée comme dans les tests de Lia (SDK `anthropic` sur un transport `httpx2` scripté). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Le modèle réel de Lia avec Tempo 0.22.0 n'est pas vérifié ici. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
+| B01 Conversation | Partiel | Depuis la 0.22.0, le corpus de conversation passe par la boucle de Lia elle-même (`tests/integration/lia_pilot.py`, modèle simulé, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`), avec Lia 0.3.1 (Claude), dépendance de développement épinglée sur son tag `lia-v0.3.1` (`[tool.uv.sources]` de `backend/pyproject.toml`), la version du service `lia` dans la pile de production (`portainer/tempo/stack.yml` de mtx26/infrastructure), en local comme en CI ; l'API Claude y est simulée comme dans les tests de Lia (SDK `anthropic` sur un transport `httpx2` scripté). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Le modèle réel de Lia avec Tempo 0.22.0 n'est pas vérifié ici. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas en service continu au 25/11 (worker non déployé). Worker déployé et actif en production depuis le 06/12 (0.9.0, URL lue alors dans le secret `tempo_ics_url`) ; la 0.10.0, qui prend l'URL saisie dans HA, est publiée le 07/12 mais pas encore déployée. |
@@ -2993,7 +2993,7 @@ autorisation de déploiement Swarm.
   - La mise à jour des données de routage tourne à 02:30 UTC, soit 03:30 l'hiver et 04:30
     l'été : après la replanification nocturne de 03:00 locale. La replanification lit les
     profils au tour qui suit leur construction. La chaîne nocturne « mise à jour, puis
-    profils, puis replanification » demande d'avancer la mise à jour (`deploy/stack.yml`, désormais dans maison).
+    profils, puis replanification » demande d'avancer la mise à jour (`portainer/tempo/stack.yml`, désormais dans mtx26/infrastructure).
     Décision non prise.
   - Le flux STIB s'arrête au 20/12/2026 (dernier jour servi : 21/12). Au-delà, les profils
     n'ont aucun trajet STIB. Rien n'est compensé.

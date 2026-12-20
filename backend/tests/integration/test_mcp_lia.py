@@ -1,5 +1,5 @@
 """Tempo's MCP server for Lia (``/mcp`` with Lia's token, step E3): the tools and instructions
-Gemini receives today, and the turn kept by Lia between calls (``requests.turn_call``) through
+Lia's model receives, and the turn kept by Lia between calls (``requests.turn_call``) through
 ``_meta``, with the official ``mcp`` client over real HTTP (uvicorn + PostgreSQL)."""
 
 import asyncio
@@ -106,7 +106,7 @@ def waiting(engine: Engine) -> int:
 
 
 def test_lia_receives_the_model_s_tools_and_instructions(server: str) -> None:
-    gemini = [
+    lia_tools = [
         *tool_definitions(),
         *(
             {"name": name, "description": text, "input_schema": model.model_json_schema()}
@@ -131,13 +131,13 @@ def test_lia_receives_the_model_s_tools_and_instructions(server: str) -> None:
             )
             assert "un accord, un refus ou un abandon passe par decide_proposal" in SERVICE
             tools = (await client.list_tools()).tools
-            assert [(t.name, t.description, t.input_schema) for t in tools[: len(gemini)]] == [
-                (t["name"], t["description"], t["input_schema"]) for t in gemini
+            assert [(t.name, t.description, t.input_schema) for t in tools[: len(lia_tools)]] == [
+                (t["name"], t["description"], t["input_schema"]) for t in lia_tools
             ]
-            assert [t.name for t in tools[len(gemini) :]] == PROTOCOL
+            assert [t.name for t in tools[len(lia_tools) :]] == PROTOCOL
             marked = {t.name: t.meta or {} for t in tools}
             assert all(marked[name].get("lia/protocol") for name in PROTOCOL)
-            assert not any(marked[t["name"]].get("lia/protocol") for t in gemini)
+            assert not any(marked[t["name"]].get("lia/protocol") for t in lia_tools)
             assert [n for n, meta in marked.items() if meta.get("lia/first")] == ["decide_proposal"]
         async with connect(server, CLAUDE) as client:  # Claude's surface is another server
             names = {tool.name for tool in (await client.list_tools()).tools}
@@ -228,7 +228,7 @@ def test_a_confirmed_reminder_is_notified_once_through_lia(server: str, engine: 
 
 
 def test_a_turn_without_end_leaves_nothing(server: str, engine: Engine) -> None:
-    """Lia stops between two calls (Gemini down, Lia restarted): nothing was applied."""
+    """Lia stops between two calls (its model down, Lia restarted): nothing was applied."""
 
     async def scenario() -> None:
         async with connect(server) as client:

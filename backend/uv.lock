@@ -640,8 +640,8 @@ wheels = [
 
 [[package]]
 name = "lia"
-version = "0.3.0"
-source = { git = "https://github.com/mtx26/maison?subdirectory=lia&tag=lia-v0.3.0#743892e56d016e9cac30927e851ee8817a52228f" }
+version = "0.3.1"
+source = { git = "https://github.com/mtx26/maison?subdirectory=lia&tag=lia-v0.3.1#a5122051d4b21561e6dc21594b1f130142347102" }
 dependencies = [
     { name = "anthropic" },
     { name = "fastapi" },
@@ -1458,7 +1458,7 @@ analysis = [
 ]
 dev = [
     { name = "aiohttp", specifier = ">=3.14.5" },
-    { name = "lia", git = "https://github.com/mtx26/maison?subdirectory=lia&tag=lia-v0.3.0" },
+    { name = "lia", git = "https://github.com/mtx26/maison?subdirectory=lia&tag=lia-v0.3.1" },
     { name = "mypy", specifier = ">=1.15" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-cov", specifier = ">=6.0" },

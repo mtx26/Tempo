@@ -19,6 +19,7 @@ import httpx2
 import pytest
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from fastapi.testclient import TestClient
+from lia.claude import ClaudeChat
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -36,7 +37,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, replan_request
 from tests.integration.conftest import reset
-from tests.integration.lia_pilot import LiaAssistant, LLMUnavailableError, converse
+from tests.integration.lia_pilot import MODEL, LiaAssistant, LLMUnavailableError, converse
 from tests.integration.test_planning_service import NOW, TZ, published_trips, seed
 from tests.test_engine import FakeRouting
 
@@ -65,7 +66,7 @@ def response(*content: dict[str, Any], stop: str | None = None) -> httpx2.Respon
         "id": f"msg_{uuid.uuid4().hex[:8]}",
         "type": "message",
         "role": "assistant",
-        "model": "claude-model-under-test",
+        "model": MODEL,
         "content": list(content),
         "stop_reason": stop or ("tool_use" if calls else "end_turn"),
         "stop_sequence": None,
@@ -455,7 +456,9 @@ def test_compound_request_previews_real_results_before_applying(session: Session
     assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
     # the request carries the stable cached system prompt, tools and today's date
     first = llm.requests[0]
-    assert first["system"][0]["text"] == SERVICE
+    assert first["system"] == [
+        {"type": "text", "text": SERVICE, "cache_control": {"type": "ephemeral"}}
+    ]
     assert any(tool["name"] == "create_event" for tool in first["tools"])
     # identical prefix on every call (tools, then instructions): Claude's prompt cache hits
     for later in llm.requests[1:]:
@@ -1115,9 +1118,19 @@ def test_claude_api_failure_is_reported_without_writes(
         assert replan_request(s) is None
 
 
-def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
+def test_time_budget_rolls_back_the_whole_turn(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
     seed(session)
-    ticks = iter([0.0, 0.0, 58.0, 58.0])
+    ticks = iter([0.0, 1.0, 58.0, 58.0])
+    bounds: list[float] = []
+    step = ClaudeChat.step
+
+    async def bounded(chat: ClaudeChat, conversation: Any, seconds: float) -> Any:
+        bounds.append(seconds)  # what Lia's Claude adapter gives the API call (asyncio.timeout)
+        return await step(chat, conversation, seconds)
+
+    monkeypatch.setattr(ClaudeChat, "step", bounded)
     llm = ScriptedModels(
         response(
             tool_use(
@@ -1134,6 +1147,7 @@ def test_time_budget_rolls_back_the_whole_turn(session: Session) -> None:
     assert ctx.changed == [] and replan_request(session) is None
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Bio")) is None
     assert len(llm.requests) == 1
+    assert bounds == [59.0]  # the call is bounded by what remains of the budget, not all of it
 
 
 @pytest.mark.parametrize("failure", ["repeated", "truncated"])
