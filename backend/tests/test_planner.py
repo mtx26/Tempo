@@ -556,7 +556,7 @@ def test_every_routed_journey_published_is_one_the_model_reserved() -> None:
     assert all(_key(b) in reserved for b in routed), [_key(b) for b in routed]
 
 
-def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
+def test_a_training_that_no_longer_reaches_the_class_is_placed_earlier() -> None:
     """Review m5: a training whose planned slot (16:30) no longer reaches the 18:00 class (80
     minutes away) is placed earlier at the club, after the visit at the friend's (30 minutes
     away), leaving in time for the class. The visit costs the same wherever it stands in its

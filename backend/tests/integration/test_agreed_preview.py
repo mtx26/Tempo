@@ -613,6 +613,16 @@ def test_a_session_the_request_reports_never_makes_it_obsolete(
     reported: dict[str, Any] = {"activity_id": f"{prefix}{first.activity_id}", "outcome": outcome}
     if outcome == "partial":  # all but its last 10 minutes: too short a remainder to plan now
         reported["actual_minutes"] = (asked - first.start_at) // timedelta(minutes=1)
+    # No study begins between the end of that session and the agreement: one placed there would
+    # make the preview obsolete for itself (a session it places has begun), as its rule wants.
+    gap = {
+        "from": f"{agreed.astimezone(TZ):%Y-%m-%d}",
+        "to": f"{agreed.astimezone(TZ):%Y-%m-%d}",
+        "start": f"{first.end_at.astimezone(TZ):%H:%M}",
+        "end": f"{agreed.astimezone(TZ) + timedelta(minutes=1):%H:%M}",
+    }
+    avoided = {"wanted": False, "strict": True, "category": "study", "ranges": [gap]}
+    assert run_operation(context(session, asked), "set_condition", avoided)["ok"]
     proposal, _, _ = preview(session, [{"name": "report_activity", "arguments": reported}], asked)
     row = session.get_one(ProposalRow, proposal)
     row.expires_at = agreed + timedelta(minutes=1)  # within its validity
