@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
 from homeassistant.core import (
@@ -14,6 +15,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_capture_events
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
@@ -428,3 +430,82 @@ async def test_a_phone_is_notified_under_the_name_it_registered_with(
     mock_backend(aioclient_mock)
     await setup_entry(hass, entry)
     assert {c.service for c in notify_calls} == {"mobile_app_iphone"}
+
+
+async def test_each_phone_gets_a_notification_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """A phone that fails gets the notification again at the next poll, the others never
+    twice; a chosen device without a notify service (another integration's, a phone without
+    push) is left out. Delivered to every phone, the notification is acknowledged."""
+    entry, sent = _with_phones(hass, mock_config_entry, "iPhone", "Relais")
+    silent = phone(hass, "Tablette")  # no notify service
+    entry = MockConfigEntry(
+        domain=entry.domain,
+        unique_id=entry.unique_id,
+        data=dict(entry.data),
+        options={CONF_PHONES: [*entry.options[CONF_PHONES], silent]},
+    )
+    failed: list[str] = []
+
+    async def relay(call: ServiceCall) -> None:
+        if not failed:
+            failed.append(call.service)
+            raise HomeAssistantError("temporarily unavailable")
+        sent.append(call)
+
+    hass.services.async_register("notify", "mobile_app_relais", relay)
+    mock_backend(aioclient_mock)
+    await setup_entry(hass, entry)
+    assert not calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
+    await poll(hass)
+    await poll(hass)
+    assert failed == ["mobile_app_relais"]
+    delivered = [c.service for c in sent if c.data["data"]["tag"] == "tempo_notif-1"]
+    assert sorted(delivered) == ["mobile_app_iphone", "mobile_app_relais"]
+    assert calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
+
+
+async def test_the_tracked_phone_alone_is_asked_for_its_position(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The position request goes to the phone of the tracker, whether or not it is chosen for
+    the notifications; a tracker of another integration (no phone of the app) is not asked."""
+    _, notify_calls = _with_phones(hass, mock_config_entry)  # the tracker's phone, not chosen
+    summary = deepcopy(SUMMARY)
+    summary["departure_check"]["leave_at"] = (dt_util.utcnow() + timedelta(minutes=10)).isoformat()
+    mock_backend(aioclient_mock, summary=summary, notifications=[])
+    await setup_entry(hass, mock_config_entry)
+    assert [c.data["message"] for c in notify_calls] == ["request_location_update"]
+
+
+async def test_a_tracker_of_another_integration_is_not_asked(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A tracker that is no phone of the app gets no position request, and no error."""
+    other = MockConfigEntry(domain="traccar")
+    other.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("traccar", "1")}, name="Traceur"
+    )
+    er.async_get(hass).async_get_or_create(
+        "device_tracker",
+        "traccar",
+        "1",
+        suggested_object_id=TRACKER.partition(".")[2],
+        config_entry=other,
+        device_id=device.id,
+    )
+    entry, notify_calls = _with_phones(hass, mock_config_entry, "Relais")
+    summary = deepcopy(SUMMARY)
+    summary["departure_check"]["leave_at"] = (dt_util.utcnow() + timedelta(minutes=10)).isoformat()
+    mock_backend(aioclient_mock, summary=summary, notifications=[])
+    await setup_entry(hass, entry)
+    assert "request_location_update" not in [c.data["message"] for c in notify_calls]
+    assert "location request failed" not in caplog.text

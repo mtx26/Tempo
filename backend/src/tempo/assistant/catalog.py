@@ -717,8 +717,8 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 "tag": notification_tag(n),
                 # Sent by Lia, not by Home Assistant: it asks something of the user (#36).
                 "lia": goes_to_lia(n),
-                # A departure alert's status (late, leave_earlier...): how urgent it is for the
-                # home's notification script (infrastructure#9); None for any other.
+                # A departure alert's status (late, leave_earlier...): how it interrupts on the
+                # phone (Home Assistant's integration, #46); None for any other.
                 "departure_status": n.dedupe_key.rpartition(":")[2]
                 if n.kind == "departure"
                 else None,

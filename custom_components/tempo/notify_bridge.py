@@ -60,7 +60,7 @@ CLAUDE_HINT = (
 )
 INBOX_EVENT = "lia_inbox"
 """Asks Lia to review Tempo's questions and problems (Lia's integration listens to it)."""
-SUBJECT = "tempo"
+GROUP = "tempo"
 """The group of Tempo's notifications on the phone (``data.group``)."""
 URGENT_DEPARTURES = frozenset({"leave_earlier", "at_risk", "late", "impossible"})
 """Departure alerts of an earlier departure or a compromised trip (``departure_status``)."""
@@ -81,10 +81,12 @@ def interruption_level(notification: dict[str, Any]) -> str:
 
 
 def phone_service(hass: HomeAssistant, device_id: str | None) -> str | None:
-    """The notify service of a phone of the Home Assistant app: ``mobile_app_`` and the name it
-    registered with, as the app names it (the device's own name, not a name the user gave)."""
+    """The notify service of a phone of the Home Assistant app, named as the app names it after
+    the name the phone registered with (the device's own name, not a name the user gave); none
+    for a device without one (another integration's, a phone without push)."""
     device = None if device_id is None else dr.async_get(hass).async_get(device_id)
-    return None if device is None or not device.name else f"mobile_app_{slugify(device.name)}"
+    service = None if device is None else slugify(f"mobile_app_{device.name}")
+    return service if service and hass.services.has_service("notify", service) else None
 
 
 TRIP_PREFIX = "departure:"
@@ -106,9 +108,11 @@ class TempoNotificationBridge:
         self._hass = hass
         self._entry = entry
         self._coordinator = coordinator
-        self._surfaced: dict[str, bool] = {}
+        self._surfaced: dict[str, set[str]] = {}
+        """Notifications shown, and the phones that already have each one."""
         self._in_flight: set[str] = set()
-        self._notified_proposals: set[str] = set()
+        self._notified_proposals: dict[str, set[str]] = {}
+        """Claude's requests pushed, and the phones that already have each one."""
         self._location_requested = datetime.min.replace(tzinfo=dt_util.UTC)
         self._live: dict[str, str] = {}
         """Live notifications on the phone (phone tag) and the start that ends them (ISO)."""
@@ -150,7 +154,9 @@ class TempoNotificationBridge:
         unread = {str(n["id"]) for n in data.notifications if n.get("id") is not None}
         pending = {str(p["id"]) for p in data.proposals if p.get("id") is not None}
         self._surfaced = {key: sent for key, sent in self._surfaced.items() if key in unread}
-        self._notified_proposals.intersection_update(pending)
+        self._notified_proposals = {
+            key: sent for key, sent in self._notified_proposals.items() if key in pending
+        }
         for notification in data.notifications:
             self._surface_notification(notification)
         self._end_started_trips()
@@ -174,13 +180,13 @@ class TempoNotificationBridge:
         tag = f"tempo_{notification['tag']}"
         data: dict[str, Any] = {
             "tag": phone_tag(tag),
-            "group": SUBJECT,
+            "group": GROUP,
             "push": {"interruption-level": interruption_level(notification)},
         }
         due = notification.get("due_at")
         if notification.get("kind") == "departure_end":  # on board the last ride: ended
             persistent_notification.async_dismiss(self._hass, tag)
-            self._surfaced.setdefault(notification_id, False)
+            self._surfaced.setdefault(notification_id, set())
             title, message, due, data = "", "clear_notification", None, {"tag": data["tag"]}
         elif str(notification["tag"]).startswith(TRIP_PREFIX) and due:
             data |= {"live_update": True, "notification_icon": "mdi:bus-clock"}
@@ -190,7 +196,7 @@ class TempoNotificationBridge:
             persistent_notification.async_create(
                 self._hass, message, title=title, notification_id=tag
             )
-            self._surfaced[notification_id] = False
+            self._surfaced[notification_id] = set()
         if tag not in self._in_flight:
             self._in_flight.add(tag)
             self._hass.async_create_task(
@@ -208,10 +214,9 @@ class TempoNotificationBridge:
         due: str | None,
     ) -> None:
         try:
-            phones = self.phones
-            if phones and not self._surfaced.get(notification_id):
-                await self._async_call_notify(phones, title, message, data)
-                self._surfaced[notification_id] = True
+            phones, sent = self.phones, self._surfaced.setdefault(notification_id, set())
+            if not sent.issuperset(phones):
+                await self._async_call_notify(phones, title, message, data, sent)
                 if due is not None:
                     self._live[data["tag"]] = due
                     await self._store.async_save(self._live)
@@ -280,11 +285,13 @@ class TempoNotificationBridge:
             return
         proposal_id = str(proposal["id"])
         tag = f"tempo_proposal_{proposal_id}"
-        if proposal_id in self._notified_proposals or tag in self._in_flight:
+        if self._notified_proposals.get(proposal_id, set()).issuperset(phones) or (
+            tag in self._in_flight
+        ):
             return
         title = f"Tempo : {proposal.get('title') or 'modification à approuver'}"
         self._in_flight.add(tag)
-        data = {"tag": tag, "group": SUBJECT, "push": {"interruption-level": PASSIVE}}
+        data = {"tag": tag, "group": GROUP, "push": {"interruption-level": PASSIVE}}
         self._hass.async_create_task(
             self._async_deliver_proposal(phones, proposal_id, title, CLAUDE_HINT, data),
             eager_start=True,
@@ -295,18 +302,35 @@ class TempoNotificationBridge:
     ) -> None:
         tag = data["tag"]
         try:
-            await self._async_call_notify(phones, title, hint, data)
-            self._notified_proposals.add(proposal_id)
+            sent = self._notified_proposals.setdefault(proposal_id, set())
+            await self._async_call_notify(phones, title, hint, data, sent)
         except HomeAssistantError as err:
             LOGGER.warning("Tempo proposal delivery will be retried (%s)", type(err).__name__)
         finally:
             self._in_flight.discard(tag)
 
     async def _async_call_notify(
-        self, phones: list[str], title: str, message: str, data: dict[str, Any]
+        self,
+        phones: list[str],
+        title: str,
+        message: str,
+        data: dict[str, Any],
+        sent: set[str] | None = None,
     ) -> None:
-        """Deliver to each phone, in the app's format. A phone that fails fails the delivery,
-        retried for all: the tag makes a phone that already has it replace it in place."""
+        """Deliver to each phone not in ``sent``, in the app's format, and add it there. Every
+        phone is tried; a failure is raised after, so that only the phones left get it again
+        (a technical message, without ``sent``, goes again to all: it alerts nobody)."""
+        sent = set() if sent is None else sent
         payload = {"title": title, "message": message, "data": data}
+        failure: HomeAssistantError | None = None
         for service in phones:
-            await self._hass.services.async_call("notify", service, payload, blocking=True)
+            if service in sent:
+                continue
+            try:
+                await self._hass.services.async_call("notify", service, payload, blocking=True)
+            except HomeAssistantError as err:
+                failure = err
+            else:
+                sent.add(service)
+        if failure is not None:
+            raise failure

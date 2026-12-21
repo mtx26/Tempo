@@ -2095,7 +2095,7 @@ def _union(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datet
 
 
 def test_a_departure_alert_says_its_status_for_its_urgency(session: Session) -> None:
-    """infrastructure#9: Home Assistant gives each notification its urgency; a departure alert
+    """Home Assistant gives each notification its interruption level (#46); a departure alert
     lists its status (late, leave_earlier...), a reminder or anything else none."""
     trip = "departure:2026-12-08T10:00:00+01:00"
     due = datetime(2026, 12, 8, 10, tzinfo=TZ)

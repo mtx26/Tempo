@@ -62,8 +62,9 @@ sequenceDiagram
 - **Position requests during a trip.** When the phone tracker belongs to a phone of the Home
   Assistant app, from 30 minutes before the next departure and while the departure check runs,
   the integration asks that phone for its position every 2 minutes (the message
-  `request_location_update`): an iPhone rarely sends it by itself. It stops asking once the user is on board (departure
-  status `on_board`).
+  `request_location_update`), whether or not it is chosen for the notifications: an iPhone
+  rarely sends it by itself. It stops asking once the user is on board (departure status
+  `on_board`).
 - **Known places.** The zones chosen in the [options](home-assistant.md#options) are Tempo's
   known places.
   - Their name, position and radius are sent to `PUT /v1/zones` once Home Assistant has
@@ -168,10 +169,10 @@ the last poll succeeded, counts and the last data read, redacted as described in
 - With phones chosen, the integration also sends it to each one in the Home Assistant app's
   format, through its `notify.mobile_app_<name>` service (the name the phone registered with):
   `title`, `message` and `data` with `tag`, `group` (`tempo`) and `push.interruption-level`. It
-  waits for the result, then acknowledges the notification in the backend
-  (`acknowledge_notification`). A failed delivery is retried at the next poll, for every phone:
-  one that already has it replaces it in place (same tag). Without a phone, the notification is
-  acknowledged once shown. Tempo applies none of the home's rules (quiet hours, a cap on the
+  waits for the results, then acknowledges the notification in the backend
+  (`acknowledge_notification`) once every phone has it. A phone that failed gets it again at
+  the next poll, the others never twice. A chosen device without such a service (a phone
+  without push) is left out. Without a phone, the notification is acknowledged once shown. Tempo applies none of the home's rules (quiet hours, a cap on the
   level): a phone that relays to others applies its own.
 - Both carry the backend's tag as `tempo_<tag>` (on the phone: letters, digits, `-` and `_`, at
   most 64 characters). A notification replaces the one shown with the same tag: the alerts and
