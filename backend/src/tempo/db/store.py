@@ -383,6 +383,17 @@ def resolve_absent(
             row.acknowledged_at = row.acknowledged_at or now
 
 
+_REQUESTS = ("plan_changes", CONVERSATION_DRAFT_KIND)
+"""Proposals of a conversation (a preview, a draft): decided in it, never handed to Lia."""
+
+
+def goes_to_lia(row: NotificationRow | ProposalRow) -> bool:
+    """Whether Lia hands it to the user (``for_lia``, whatever its state)."""
+    if isinstance(row, ProposalRow):
+        return row.kind not in _REQUESTS
+    return row.kind not in INFORMATION_KINDS
+
+
 def for_lia(session: Session) -> list[NotificationRow | ProposalRow]:
     """What Lia has not been handed yet, most urgent first: the open notifications that ask
     something of the user (not ``INFORMATION_KINDS``), then the pending proposals of the
@@ -396,7 +407,7 @@ def for_lia(session: Session) -> list[NotificationRow | ProposalRow]:
     proposals = select(ProposalRow).where(
         ProposalRow.status == "pending",
         ProposalRow.handed_at.is_(None),
-        ProposalRow.kind.not_in(("plan_changes", CONVERSATION_DRAFT_KIND)),
+        ProposalRow.kind.not_in(_REQUESTS),
     )
     return [
         *session.scalars(

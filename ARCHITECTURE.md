@@ -105,8 +105,8 @@ M -- T
   la nuit.
 - **Clarification** : une information manquante, ambiguë ou contradictoire fait l'objet d'une
   question ; seuls l'élément et la période concernés attendent, le reste est planifié. Rien
-  n'est supposé. Les questions du planificateur restent disponibles dans la conversation (Lia) par ordre
-  d'urgence. Une demande en cours de clarification garde ses opérations dans le même fil,
+  n'est supposé. Les questions et problèmes du planificateur passent par la boîte de Lia (§10,
+  « Questions et problèmes par Lia »). Une demande en cours de clarification garde ses opérations dans le même fil,
   y compris après un redémarrage.
 - **Accord** : seuls les éléments verrouillés demandent un déverrouillage explicite
   (`set_lock`) avant de bouger ; les événements fixes et les éléments déjà commencés ne bougent
@@ -116,7 +116,8 @@ M -- T
 - **Confirmation** : en conversation, tout changement est présenté en aperçu et appliqué
   seulement après confirmation, même une création simple et isolée, un rappel, du travail
   déclaré ou un compte rendu d'activité (décision de l'utilisateur du 07/12 : plus aucune
-  application directe) ; un ensemble cohérent de changements se confirme en une seule fois.
+  application directe ; seules exceptions, une question de Tempo réglée par la réponse prouvée de
+  Lia ou par un bouton de sa notification, décision du 21/12, §10) ; un ensemble cohérent de changements se confirme en une seule fois.
   Un lot qui ne change pas le planning (un rappel) n'est recalculé ni pour son aperçu ni à sa
   confirmation : une confirmation ne publie jamais un recalcul que l'aperçu n'a pas montré
   (décision de l'utilisateur du 19/12, issue #7). Confirmé, un aperçu publie tel quel le
@@ -133,8 +134,8 @@ M -- T
   redemandé après l'accord, et le worker remplace ces trajets à son passage suivant, en déplaçant au
   besoin des séances acceptées (comportement décidé le 19/12 : §12, « Aperçu publié tel quel »).
   L'accusé de lecture d'une notification n'est pas un outil des assistants (Lia, Claude) ni une
-  étape d'une demande : Home Assistant acquitte seul ce qu'il remet (décision de l'utilisateur du
-  19/12, qui remplace pour l'accusé celle du 07/12). Une demande confirmée ne redemande pas d'accord
+  étape d'une demande : Home Assistant acquitte seul ce qu'il remet, et Tempo ce qu'il confie à Lia
+  (décisions de l'utilisateur du 19/12, qui remplace pour l'accusé celle du 07/12, et du 21/12). Une demande confirmée ne redemande pas d'accord
   pour les éléments qu'elle couvre. Il en va de même pour Claude par `/mcp` (décisions de
   l'utilisateur du 08/12) : ses changements restent en attente avec un aperçu et se confirment là où
   la demande a été faite, Claude ne décidant que ses propres demandes après le « oui » de
@@ -2233,12 +2234,17 @@ flowchart TD
   `lia_inbox` à chaque rafraîchissement tant que `get_summary` compte des éléments à confier
   (`inbox`), et l'intégration de Lia lui demande de les examiner (§2). La notification qui reste
   pour l'utilisateur est écrite par Tempo et envoyée par Lia seule : sujet `questions`, tag
-  `lia-tempo-<id>`, urgence `important` pour la présence au cours, `info` sinon ; les choix de
-  l'élément en boutons (examen : « Examen », « Cours normal » ; présence : « J'y vais »,
-  « Je n'y vais pas » ; proposition d'une source : « Accepter », « Refuser »), puis
-  « Répondre ». Les autres éléments n'ont que « Répondre ». Une réponse appliquée (de Lia ou
-  d'un appui) garde les autres choix pour la corriger. Lia en panne : les éléments attendent
-  dans la boîte. Une demande préparée avec Claude reste poussée par l'intégration ; une demande
+  `lia-tempo-<id>`, urgence `important` pour une présence au cours encore à répondre, `info`
+  sinon ; les choix de l'élément en boutons (examen : « Examen », « Cours normal » ; présence :
+  « J'y vais », « Je n'y vais pas » ; proposition d'une source : « Accepter », « Refuser »),
+  puis « Répondre ». Les autres éléments n'ont que « Répondre ». Une réponse appliquée (de Lia
+  ou d'un appui, tant que son opération le permet, question close comprise) garde les autres
+  choix pour la corriger : « J'y vais » reprend une absence déclarée. Une proposition d'une
+  source se décide une fois, par la réponse prouvée de Lia comme par un appui, sans correction
+  possible (décision de l'utilisateur du 21/12, qui vaut accord pour l'élément protégé). Un choix
+  s'applique en entier ou pas du tout ; la revue de Lia est journalisée (`question_reviewed` :
+  choix, preuves, appliqué ou non), un appui aussi (`question_answered`). Lia en panne : les
+  éléments attendent dans la boîte. Une demande préparée avec Claude reste poussée par l'intégration ; une demande
   préparée avec Lia se confirme dans sa conversation.
 - **Livraison au téléphone des informations** (infrastructure#9) : par le seul script de
   notification de la maison (`script.xxx`, option de l'intégration ; un service `notify.xxx`
@@ -7658,10 +7664,9 @@ Revue de `eaef313`.
 
 ### Question du planning laissée au jugement de Lia (issue #8, 19/12/2026)
 
-- **Vérifié** (`test_assistant.py`, `test_open_questions_are_asked_one_at_a_time_by_urgency`) :
-  Tempo n'ajoute plus la question ouverte la plus urgente à la réponse du modèle ; elle lui
-  est donnée avec chaque message, et la consigne lui laisse juger s'il faut la poser, de
-  préférence dans un message à part (décision du 19/12).
+- Remplacé le 21/12 par la boîte de Lia (#36, §10, « Questions et problèmes par Lia ») : la
+  question ouverte n'est plus donnée avec chaque message
+  (`test_an_open_question_is_not_given_with_the_message`).
 - Non vérifié : Lia (dépôt `mtx26/Lia`) pose bien la question à part ; elle envoie encore `said`
   à `end_turn`, accepté et ignoré, à retirer des deux côtés ensemble.
 

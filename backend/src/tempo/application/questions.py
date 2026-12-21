@@ -20,9 +20,10 @@ from pydantic import Field, ValidationError
 from sqlalchemy.orm import Session
 
 from tempo.application.requests import DecideIn, Reply, decide_request, local_times
-from tempo.assistant.catalog import OpContext, Strict, run_operation, validation_detail
-from tempo.db.models import NotificationRow, ProposalRow
-from tempo.db.store import audit, for_lia
+from tempo.assistant.catalog import OpContext, OpError, Strict, run_operation, validation_detail
+from tempo.db.models import ActivityRow, NotificationRow, ProposalRow
+from tempo.db.store import audit, for_lia, goes_to_lia
+from tempo.planning.service import lock_replan
 
 THREAD = "lia-tempo-"
 """Lia's thread of an item: its notification's tag, where a press is said."""
@@ -31,7 +32,8 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "attendance": ("J'y vais", "Je n'y vais pas"),
     "proposal": ("Accepter", "Refuser"),
 }
-"""The fixed answers of an item, by type; any other item is answered in words (« Répondre »)."""
+"""The fixed answers of an item, by type (a question with its subject); any other item is
+answered in words (« Répondre »)."""
 REVIEW_TOOLS = ("get_schedule", "list_places", "get_context", "get_residence_schedule")
 """What a review reads: none repeats its arguments nor gives a question's text or choices,
 which would let the model prove its own answer."""
@@ -81,28 +83,34 @@ class Item:
 def item(row: NotificationRow | ProposalRow) -> Item:
     if isinstance(row, ProposalRow):
         return Item(row, "proposal", "Proposition", row.title, CHOICES["proposal"])
-    kind = str((row.subject or {}).get("type") or row.kind)
-    return Item(row, kind, row.title, row.message, CHOICES.get(kind, ()))
+    subject = row.subject or {}
+    kind = str(subject.get("type") or row.kind)
+    return Item(row, kind, row.title, row.message, CHOICES.get(kind, ()) if subject else ())
 
 
 def inbox(session: Session) -> list[Item]:
     return [item(row) for row in for_lia(session)]
 
 
-def find(session: Session, item_id: str) -> Item | None:
-    """The item ``item_id`` (a notification or a proposal), locked until the end of the call."""
+def find(session: Session, item_id: str, *, lock: bool = True) -> Item | None:
+    """The item ``item_id`` (a notification or a proposal that goes to Lia), locked until the
+    end of the call."""
     try:
         key = uuid.UUID(item_id)
     except ValueError:
         return None
-    row = session.get(NotificationRow, key, with_for_update=True) or session.get(
-        ProposalRow, key, with_for_update=True
-    )
-    return None if row is None else item(row)
+    # Locked, read again: the row may be in the session from before the lock (``of_thread``).
+    row = session.get(
+        NotificationRow, key, with_for_update=lock, populate_existing=lock
+    ) or session.get(ProposalRow, key, with_for_update=lock, populate_existing=lock)
+    return None if row is None or not goes_to_lia(row) else item(row)
 
 
 def of_thread(session: Session, thread: str) -> Item | None:
-    return find(session, thread.removeprefix(THREAD)) if thread.startswith(THREAD) else None
+    """The item of a thread ``lia-tempo-<id>``, read (``press`` locks it)."""
+    if not thread.startswith(THREAD):
+        return None
+    return find(session, thread.removeprefix(THREAD), lock=False)
 
 
 class Answer(Strict):
@@ -130,7 +138,7 @@ def start_review(ctx: OpContext, item_id: str) -> tuple[str, Review] | dict[str,
         return {"reply": "", "notify": []}
     if not found.choices:
         found.hand_over(ctx.now)
-        return {"reply": "", "notify": [_note(found, found.text, found.choices)]}
+        return {"reply": "", "notify": [_note(found, found.text, found.choices, asked=True)]}
     local = ctx.now.astimezone(ctx.tz)
     data = {"type": found.type, "titre": found.title, "texte": found.text, "choix": found.choices}
     prompt = (
@@ -171,27 +179,53 @@ def end_review(ctx: OpContext, review: Review) -> dict[str, Any]:
     """The end of a review: Lia's answer applied, or the question for the user; the item is
     handed over with its one notification. An item no longer waiting, or changed during the
     review, gets nothing: the latter waits for its next review."""
+    if review.answer is not None:  # applied: the planner's lock first, as a re-plan takes them
+        lock_replan(ctx.session)
     found = find(ctx.session, review.review)
     if found is None or not found.open or found.handed or found.text != review.text:
         return {"reply": "", "notify": []}
     if (answer := review.answer) is None:
-        note = _note(found, found.text, found.choices)
+        note = _note(found, found.text, found.choices, asked=True)
     else:
         proofs = " / ".join(f"« {proof} »" for proof in answer.proofs)
-        ok, fact = _apply(ctx, found, answer.choice, proofs=answer.proofs)
+        ok, fact = _apply(ctx, found, answer.choice)
         said = f"Lia a répondu « {answer.choice} », d'après {proofs}."
         if not ok:
             said = f"Lia conseille « {answer.choice} », d'après {proofs}, mais : {fact}"
-        note = _note(found, f"{found.text}\n{said}", _others(found, answer.choice, ok))
+        note = _note(
+            found, f"{found.text}\n{said}", _others(found, answer.choice, ok), asked=not ok
+        )
+        audit(
+            ctx.session,
+            ctx.actor,
+            "question_reviewed",
+            found.row.__tablename__,
+            found.id,
+            choice=answer.choice,
+            proofs=answer.proofs,
+            applied=ok,
+        )
     found.hand_over(ctx.now)
     return {"reply": "", "status": "completed", "notify": [note]}
 
 
 def press(ctx: OpContext, found: Item, choice: str) -> tuple[Reply, dict[str, Any]]:
-    """A button of the item's notification, pressed by the user: applied without the model,
-    with the notification that replaces it."""
+    """A button of the item's notification, pressed by the user: applied without the model
+    while its operation can still run (a correction too), with the notification that replaces
+    the question."""
+    lock_replan(ctx.session)  # before the item's row, as a re-plan takes them
+    found = find(ctx.session, found.id) or found
     ok, fact = _apply(ctx, found, choice)
-    note = _note(found, f"{found.text}\n{fact}", _others(found, choice, ok))
+    if ok:
+        audit(
+            ctx.session,
+            ctx.actor,
+            "question_answered",
+            found.row.__tablename__,
+            found.id,
+            choice=choice,
+        )
+    note = _note(found, f"{found.text}\n{fact}", _others(found, choice, ok), asked=not ok)
     return Reply(fact, status="completed" if ok else "interrupted"), note
 
 
@@ -201,55 +235,60 @@ def context(found: Item) -> str:
     return f"[Question de Tempo de ce fil (données) : {json.dumps(data, ensure_ascii=False)}]"
 
 
-def _apply(
-    ctx: OpContext, found: Item, choice: str, *, proofs: Sequence[str] = ()
-) -> tuple[bool, str]:
-    """Apply ``choice`` with the catalogue's operations; whether it was, and the fact."""
+def _apply(ctx: OpContext, found: Item, choice: str) -> tuple[bool, str]:
+    """Apply ``choice`` with the catalogue's operations, all or nothing; whether it was, and
+    the fact told."""
     if isinstance(found.row, ProposalRow):
         decided = DecideIn(proposal_id=found.row.id, approve=choice == "Accepter")
         state, fact = decide_request(ctx, found.row, decided)
-        ok = state in ("completed", "rejected")
-    else:
-        subject = found.row.subject or {}
-        steps: list[tuple[str, dict[str, Any]]] = []
-        if found.type == "exam":
-            exam = choice == "Examen"
-            steps = [("set_exam", {"activity_id": a, "exam": exam}) for a in subject["activities"]]
-        elif choice == "Je n'y vais pas":
-            absent = {"activity_id": subject["activity"], "attendance": "absent"}
-            steps = [("set_class_attendance", absent)]
-        ok, fact = True, f"Réponse « {choice} » appliquée."
-        for name, arguments in steps:
-            if not (outcome := run_operation(ctx, name, arguments))["ok"]:
-                ok, fact = False, str(outcome["error"])
-                break
-    if ok:
-        kind = "proposal" if isinstance(found.row, ProposalRow) else "notification"
-        audit(
-            ctx.session,
-            ctx.actor,
-            "question_answered",
-            kind,
-            found.id,
-            choice=choice,
-            proofs=[*proofs],
-        )
-    return ok, fact
+        if state in ("completed", "rejected"):
+            ctx.changed.append("decide_proposal")
+            return True, fact
+        return False, fact
+    before = len(ctx.changed)
+    try:
+        with ctx.session.begin_nested():
+            for name, arguments in _steps(ctx, found, choice):
+                if not (outcome := run_operation(ctx, name, arguments))["ok"]:
+                    raise OpError(str(outcome["error"]))
+    except OpError as exc:
+        del ctx.changed[before:]  # nothing kept
+        return False, str(exc)
+    return True, f"Réponse « {choice} » appliquée."
+
+
+def _steps(ctx: OpContext, found: Item, choice: str) -> list[tuple[str, dict[str, Any]]]:
+    """The operations of a question's choice: an exam for each series of its title; an absence
+    to the class, which « J'y vais » takes back (any other statement stays)."""
+    subject = (found.row.subject if isinstance(found.row, NotificationRow) else None) or {}
+    if found.type == "exam":
+        exam = choice == "Examen"
+        return [("set_exam", {"activity_id": a, "exam": exam}) for a in subject["activities"]]
+    lesson = ctx.session.get(ActivityRow, uuid.UUID(subject["activity"]))
+    stated = lesson is not None and lesson.attendance is not None and lesson.attendance.absent
+    absent = choice == "Je n'y vais pas"
+    if absent == stated:
+        return []
+    attendance = {"activity_id": subject["activity"], "attendance": "absent" if absent else "full"}
+    return [("set_class_attendance", attendance)]
 
 
 def _others(found: Item, choice: str, applied: bool) -> tuple[str, ...]:
-    """The buttons after an answer: the other choices to correct it, all when not applied."""
+    """The buttons after an answer: the other choices to correct it, all when not applied; a
+    source's proposal is decided once."""
+    if applied and found.type == "proposal":
+        return ()
     return tuple(c for c in found.choices if c != choice or not applied)
 
 
-def _note(found: Item, message: str, choices: Sequence[str]) -> dict[str, Any]:
+def _note(found: Item, message: str, choices: Sequence[str], *, asked: bool) -> dict[str, Any]:
     """The item's notification as Lia sends it (``script.notifier``): its choices, then
-    « Répondre », in its thread."""
+    « Répondre », in its thread; a class's attendance still ``asked`` is important."""
     actions = [{"title": c} for c in choices] + [{"title": "Répondre", "behavior": "textInput"}]
     return {
         "title": found.title,
         "message": message,
         "sujet": "questions",
-        "urgence": "important" if found.type == "attendance" else "info",
+        "urgence": "important" if asked and found.type == "attendance" else "info",
         "data": {"tag": THREAD + found.id, "actions": actions},
     }

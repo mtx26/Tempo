@@ -242,5 +242,5 @@ configuration (see [Options](home-assistant.md#options)).
 
 Some displayed texts are in French whatever the instance's language, because they come from the
 backend or from the integration's own wording: calendar and to-do descriptions, notification
-texts, button labels and the reminder sent with a change to confirm. Entity names are translated
+texts and the reminder sent with a change to confirm. Entity names are translated
 into English and French.

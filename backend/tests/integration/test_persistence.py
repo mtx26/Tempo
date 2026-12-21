@@ -196,7 +196,7 @@ def test_the_pending_proposals_of_a_source_are_marked_handed_over(database_url: 
             upgrade_to_head(url)
             with engine.connect() as conn:
                 rows = conn.execute(text("SELECT title, handed_at IS NOT NULL FROM proposal"))
-                handed = dict(rows.tuples().all())
+                handed: dict[str, bool] = dict(rows.tuples().all())
         finally:
             engine.dispose()
         assert handed == {"c": True, "d": False, "p": False}

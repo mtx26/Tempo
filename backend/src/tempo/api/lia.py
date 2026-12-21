@@ -226,9 +226,9 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
                 return start(session, arguments)
             if name == "inbox":
                 return {"items": [found.served() for found in questions.inbox(session)]}, {}
-            kept = meta.get(TURN)
-            if name == "start_review" or (isinstance(kept, dict) and "review" in kept):
-                return review(session, name, arguments, kept)
+            held = meta.get(TURN)
+            if name == "start_review" or (isinstance(held, dict) and "review" in held):
+                return review(session, name, arguments, held)
             given = KeptCall.model_validate(meta)
             kept, state = given.turn, given.turn.state
             if kept.key is not None and (

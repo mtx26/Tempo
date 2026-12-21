@@ -39,10 +39,10 @@ TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 # The keys the integration reads in the answers of the backend (``.get`` on a missing key gives
 # a silent empty entity: a renamed key must fail here). Source: custom_components/tempo/.
 SUMMARY_KEYS = {  # get_summary: sensor.py (_int, _plan_attrs, _issues_attrs, _to_confirm),
-    # coordinator.py (TempoData.summary), notify_bridge.py (none)
+    # coordinator.py (TempoData.summary), notify_bridge.py (inbox)
     "plan_status", "planned_at", "unplanned_minutes", "missed_blocks", "warnings", "questions",
     "issues", "to_confirm", "remaining_study_minutes", "today_study_minutes",
-    "pending_proposals", "next_event", "next_departure",
+    "pending_proposals", "next_event", "next_departure", "inbox",
     "departure_check",  # null here (no departure to check): its own keys are not covered
 }  # fmt: skip
 NEXT_EVENT_KEYS = {  # sensor.py _next_event_value, _next_event_attrs
@@ -76,7 +76,7 @@ TO_CONFIRM_KEYS = {"id", "title", "kind"}  # summary.to_confirm: sensor.py _to_c
 NOTIFICATION_KEYS = {  # list_notifications: notify_bridge.py _surface_notification
     # (``acknowledged`` is also read, but ``unread_only`` answers do not carry it: the integration
     # defaults it to false)
-    "id", "tag", "title", "message",
+    "id", "tag", "title", "message", "lia",
 }  # fmt: skip
 CONTEXT_KEYS = {  # get_context: sensor.py _residences_value, _settings_attrs
     "residences", "horizon_days", "buffer_minutes", "planned_locations", "session_preferences",
@@ -254,7 +254,8 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             for notification in unread:
                 has_keys(notification, NOTIFICATION_KEYS)
                 assert not notification.get("acknowledged")
-            # The bridge acknowledges once the notification is delivered: it leaves the unread.
+            # Acknowledged (by the bridge once delivered, by Tempo once handed to Lia), a
+            # notification leaves the unread.
             plan_issue = next(n for n in unread if n["title"] == "Point du plan")
             assert await client.ack_notification(plan_issue["id"]) is None
             assert [n["title"] for n in await client.notifications()] == ["Partez pour Concert"]

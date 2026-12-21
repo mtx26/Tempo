@@ -4,12 +4,16 @@ writes for Lia, and a button pressed in the item's thread, through Tempo's MCP s
 over real HTTP (uvicorn + PostgreSQL)."""
 
 import asyncio
+import pathlib
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi.testclient import TestClient
+from lia.app import create_app as create_lia
+from lia.config import Settings as LiaSettings
 from mcp import Client
 from mcp.types import RequestParamsMeta
 from sqlalchemy import select
@@ -26,7 +30,8 @@ from tempo.db.models import (
 )
 from tempo.db.store import notify, propose
 from tests.integration.conftest import add_class
-from tests.integration.test_mcp_lia import connect, server
+from tests.integration.test_assistant import ScriptedModels, response, say, tool_use
+from tests.integration.test_mcp_lia import LIA, connect, server
 
 pytestmark = pytest.mark.integration
 __all__ = ["server"]  # the fixture, shared with test_mcp_lia
@@ -83,16 +88,18 @@ def test_the_questions_and_problems_wait_in_lia_s_inbox(server: str, engine: Eng
     issue = question(engine, "plan_issue", "Aucun trajet de retour", None)
     question(engine, "departure", "Pars à 8h10", None)  # information: Home Assistant's
     handed = question(engine, "question", "Déjà confiée", None)
+    old = question(engine, "attendance", "Tu vas au cours ?", None)  # asked before its subject
     with Session(engine) as session, session.begin():
         session.get_one(NotificationRow, uuid.UUID(handed)).acknowledged_at = SOON
         coach = propose(session, "coach_plan_change", "Le coach a modifié « Fractionné »", {}, "c")
         propose(session, "plan_changes", "Aperçu", {}, "p", user_id="u", conversation_id="lia-1")
         ctx = OpContext(session=session, now=SOON, tz=ZoneInfo("Europe/Brussels"), actor="ha")
-        assert run_operation(ctx, "get_summary", {})["result"]["inbox"] == 3
+        assert run_operation(ctx, "get_summary", {})["result"]["inbox"] == 4
         listed = run_operation(ctx, "list_notifications", {})["result"]["notifications"]
         assert {n["kind"]: n["lia"] for n in listed} == {
             "question": True,
             "plan_issue": True,
+            "attendance": True,
             "departure": False,
         }
 
@@ -108,6 +115,7 @@ def test_the_questions_and_problems_wait_in_lia_s_inbox(server: str, engine: Eng
             "choices": ["Examen", "Cours normal"],
         },
         {"id": issue, "type": "plan_issue", "text": "Aucun trajet de retour", "choices": []},
+        {"id": old, "type": "attendance", "text": "Tu vas au cours ?", "choices": []},
         {
             "id": str(coach),
             "type": "proposal",
@@ -163,12 +171,12 @@ def test_lia_s_answer_with_proof_is_applied_and_told(server: str, engine: Engine
     assert row(engine, NotificationRow, exam).acknowledged_at is not None
     with Session(engine) as session:
         audit = session.scalars(
-            select(AuditEntry).where(AuditEntry.action == "question_answered")
+            select(AuditEntry).where(AuditEntry.action == "question_reviewed")
         ).one()
         assert (audit.actor, audit.entity_id, audit.details) == (
             "lia",
             exam,
-            {"choice": "Examen", "proofs": ["Analyse"]},
+            {"choice": "Examen", "proofs": ["Analyse"], "applied": True},
         )
 
 
@@ -225,9 +233,11 @@ def test_an_item_without_choices_is_relayed_at_once(server: str, engine: Engine)
 def test_a_question_changed_during_its_review_waits_for_the_next(
     server: str, engine: Engine
 ) -> None:
-    exam = question(
-        engine, "question", "« Analyse » est-il un examen ?", {"type": "exam", "activities": []}
-    )
+    lesson(engine)
+    with Session(engine) as session:
+        (class_id,) = session.scalars(select(ActivityRow.id))
+    subject = {"type": "exam", "activities": [str(class_id)]}
+    exam = question(engine, "question", "« Analyse » est-il un examen ?", subject)
 
     async def scenario() -> list[Any]:
         async with connect(server) as client:
@@ -242,6 +252,7 @@ def test_a_question_changed_during_its_review_waits_for_the_next(
             return [ended, [i["id"] for i in await lia.items()]]
 
     assert asyncio.run(scenario()) == [{"reply": "", "notify": []}, [exam]]
+    assert row(engine, ActivityRow, str(class_id)).late_allowed is True  # nothing applied
 
 
 def test_a_press_is_applied_without_the_model(server: str, engine: Engine) -> None:
@@ -258,11 +269,15 @@ def test_a_press_is_applied_without_the_model(server: str, engine: Engine) -> No
     async def scenario() -> list[Any]:
         async with connect(server) as client:
             pressed = await client.call_tool("start_turn", {"text": "Je n'y vais pas", **thread})
+            with Session(engine) as session:
+                assert session.scalars(select(ClassAttendanceRow.activity_id)).all() == [class_id]
+            corrected = await client.call_tool("start_turn", {"text": "J'y vais", **thread})
             typed = await client.call_tool("start_turn", {"text": "J'arrive à 10 h", **thread})
             refused = await client.call_tool(
                 "start_turn",
                 {"text": "Refuser", "conversation_id": f"lia-tempo-{coach}", "user_id": "u"},
             )
+            assert (corrected.meta or {})["lia/reply"]["reply"] == "Réponse « J'y vais » appliquée."
             return [
                 (pressed.meta or {})["lia/reply"],
                 typed.structured_content,
@@ -277,12 +292,89 @@ def test_a_press_is_applied_without_the_model(server: str, engine: Engine) -> No
     (note,) = pressed["notify"]
     assert note["data"]["tag"] == f"lia-tempo-{going}"
     assert [a["title"] for a in note["data"]["actions"]] == ["J'y vais", "Répondre"]
-    with Session(engine) as session:
-        assert session.scalars(select(ClassAttendanceRow.activity_id)).all() == [class_id]
+    with Session(engine) as session:  # « J'y vais » took the absence back
+        assert session.scalars(select(ClassAttendanceRow.activity_id)).all() == []
     # Any other text is a turn of the model, which reads the thread's question as data.
     assert (
         "Question de Tempo de ce fil (données)" in typed["prompt"]
         and "Tu vas au cours ?" in typed["prompt"]
     )
-    assert refused["reply"] == "Refusé : « Le coach a modifié « Fractionné » »."
+    assert (refused["reply"], refused["changed"]) == (
+        "Refusé : « Le coach a modifié « Fractionné » ».",
+        True,
+    )
+    # A source's proposal is decided once: no button left to correct it.
+    assert refused["notify"][0]["data"]["actions"] == [
+        {"title": "Répondre", "behavior": "textInput"}
+    ]
     assert row(engine, ProposalRow, str(coach)).status == "rejected"
+
+
+def test_lia_s_answer_on_a_source_s_proposal_is_final(server: str, engine: Engine) -> None:
+    """A source's proposal is decided by Lia's proven answer too, once: no button left to
+    correct it (decision of the user, 21/12)."""
+    with Session(engine) as session, session.begin():
+        coach = str(
+            propose(session, "coach_plan_change", "Le coach a modifié « Fractionné »", {}, "c")
+        )
+    departure = question(engine, "departure", "Pars à 8h10", None)
+
+    async def scenario() -> list[Any]:
+        async with connect(server) as client:
+            lia = Review(client)
+            await lia.start(coach)
+            await lia.call("answer_question", {"choice": "Refuser", "proofs": ["Fractionné"]})
+            decided = await lia.call("end_turn", {"text": "fini", "said": []})
+            return [decided, await lia.start(departure)]
+
+    decided, information = asyncio.run(scenario())
+    (note,) = decided["notify"]
+    assert note["message"].endswith("Lia a répondu « Refuser », d'après « Fractionné ».")
+    assert note["data"]["actions"] == [{"title": "Répondre", "behavior": "textInput"}]
+    assert row(engine, ProposalRow, coach).status == "rejected"
+    # Information is Home Assistant's: never an item, never handed over by a review.
+    assert information == {"reply": "", "notify": []}
+    assert row(engine, NotificationRow, departure).acknowledged_at is None
+
+
+def test_lia_s_own_review_through_her_app(
+    server: str, engine: Engine, tmp_path: pathlib.Path
+) -> None:
+    """End to end with Lia's app (her pinned release) and a scripted Claude: ``POST /v1/inbox``
+    reads Tempo's inbox; a problem goes as it is, without the model; an exam question is
+    reviewed, Lia's proof is checked by Lia, the choice applied by Tempo."""
+    lesson(engine)
+    with Session(engine) as session:
+        (class_id,) = session.scalars(select(ActivityRow.id))
+    exam = question(
+        engine,
+        "question",
+        "« Analyse » est-il un examen ?",
+        {"type": "exam", "activities": [str(class_id)]},
+    )
+    issue = question(engine, "plan_issue", "Aucun trajet de retour", None)
+    span = {"start": SOON.isoformat(), "end": (SOON + timedelta(days=1)).isoformat()}
+    models = ScriptedModels(
+        response(tool_use("get_schedule", span)),
+        response(tool_use("answer_question", {"choice": "Examen", "proofs": ["Analyse"]})),
+        response(say("Répondu.")),
+    )
+    settings = LiaSettings(
+        ha_token="H" * 32,
+        servers={"tempo": f"{server}/mcp"},
+        server_tokens={"tempo": LIA},
+        data_dir=tmp_path,
+    )
+    lia = TestClient(
+        create_lia(settings, claude=models.client),
+        headers={"Authorization": f"Bearer {'H' * 32}"},
+    )
+    answer = lia.post("/v1/inbox")
+    assert answer.status_code == 200, answer.text
+    notes = {note["data"]["tag"]: note for note in answer.json()["notify"]}
+    assert set(notes) == {f"lia-tempo-{exam}", f"lia-tempo-{issue}"}
+    assert notes[f"lia-tempo-{issue}"]["message"] == "Aucun trajet de retour"
+    assert "Lia a répondu « Examen », d'après « Analyse »." in notes[f"lia-tempo-{exam}"]["message"]
+    assert models.script == []  # one review only: the problem needed no model
+    assert row(engine, ActivityRow, str(class_id)).late_allowed is False
+    assert lia.post("/v1/inbox").json() == {"notify": []}  # handed over once

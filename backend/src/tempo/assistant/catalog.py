@@ -32,7 +32,6 @@ from tempo.const import (
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
-    INFORMATION_KINDS,
     JOURNEY_ALTERNATIVES,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
@@ -75,6 +74,7 @@ from tempo.db.store import (
     digest,
     for_lia,
     get_setting,
+    goes_to_lia,
     job_statuses,
     notification_tag,
     notify,
@@ -716,7 +716,7 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 "due_at": _iso(n.due_at),
                 "tag": notification_tag(n),
                 # Sent by Lia, not by Home Assistant: it asks something of the user (#36).
-                "lia": n.kind not in INFORMATION_KINDS,
+                "lia": goes_to_lia(n),
                 # A departure alert's status (late, leave_earlier...): how urgent it is for the
                 # home's notification script (infrastructure#9); None for any other.
                 "departure_status": n.dedupe_key.rpartition(":")[2]
