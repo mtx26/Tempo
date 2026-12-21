@@ -8267,7 +8267,8 @@ l'ont rejetée ou corrigée : jeton administrateur dans le conteneur `api`, expo
    - Commande de renommage des clés (à blanc, puis réelle).
    - Choix de l'agenda dans les options de HA.
    - `ics_sync` arrêté.
-   - Côté infrastructure, une automatisation relit les agendas distants toutes les 15 min.
+   - Côté infrastructure, une automatisation relit les agendas distants toutes les 5 min (révisé
+     le 21/12, voir plus bas).
    - Retour arrière : la commande inverse et la version précédente.
 4. Retrait de l'import iCal et de la sortie Internet du worker, une version après la bascule
    vérifiée. Le §13 « iCal » est mis à jour à cette étape.
@@ -8287,5 +8288,7 @@ l'ont rejetée ou corrigée : jeton administrateur dans le conteneur `api`, expo
   qu'avec aucun écart inexpliqué sur les cours à venir.
 - L'agenda de l'université est choisi dans les options de l'intégration, à la place de
   `ics_url`.
-- Relecture uniforme : tous les agendas distants de HA sont relus toutes les 15 min
-  (automatisation côté infrastructure, par la session Home-Assistant).
+- Relecture uniforme : tous les agendas distants de HA (iCloud et tous les flux Remote
+  Calendar : université, remises Moodle, agendas lus par Tempo) sont relus toutes les 5 min
+  (décision de l'utilisateur du 21/12, automatisation côté infrastructure : infrastructure#39) ;
+  un cours déplacé arrive dans HA en 5 min au plus.
