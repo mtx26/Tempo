@@ -293,7 +293,8 @@ def create_app(settings: Settings) -> FastAPI:
     ) -> None:
         """The client the token names (``request.state.client``), within its own use: the
         shared token and Home Assistant's open the API, a service of ``SERVICE_SOURCES`` only
-        writes its elements (its source checked with the body), Claude's nothing here."""
+        writes and reads its elements (its source checked with the body), Claude's nothing
+        here."""
         found = None if credentials is None else token_client(tokens, credentials.credentials)
         if found is None:
             raise HTTPException(

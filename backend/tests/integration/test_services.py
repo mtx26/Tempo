@@ -16,14 +16,17 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import ActivityRow, ConditionRow, NotificationRow, ProposalRow
+from tempo.db.models import ActivityRow, ConditionRow, NotificationRow, PlaceRow, ProposalRow
 from tempo.planning.proposals import decide
-from tests.integration.conftest import reset
+from tempo.planning.service import replan
+from tests.integration.conftest import reset, residences
+from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
 NOW = datetime(2026, 12, 7, 8, tzinfo=TZ)  # Monday
 TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
+COACHBOX = "C" + TOKEN[1:]
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 WEEK = {"window_start": "2026-12-07T00:00", "window_end": "2026-12-14T00:00"}
 
@@ -36,7 +39,7 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
 
 @pytest.fixture
 def api(database_url: str, sessions: sessionmaker[Session]) -> Iterator[TestClient]:
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    app = create_app(Settings(api_token=TOKEN, coachbox_token=COACHBOX, database_url=database_url))
     app.state.clock = lambda: NOW
     with TestClient(app) as client:
         yield client
@@ -304,3 +307,50 @@ def test_the_fields_of_a_service_go_together(
 ) -> None:
     footing = {"title": "Footing", "kind": "training", "scheduling": "flexible"}
     assert refused in call(api, "create_event", duration_minutes=30, **footing | WEEK | fields)
+
+
+def test_a_service_reads_its_own_elements_where_they_are_planned(
+    api: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    """#42: coachbox's token lists the elements of its source only, with their identifier
+    and their start once the plan is computed (the day to send to the watch)."""
+    send(api, "m1#1", duration_minutes=60)
+    call(
+        api,
+        "create_event",
+        source="other",
+        external_id="x",
+        title="Autre",
+        kind="training",
+        scheduling="flexible",
+        duration_minutes=30,
+        **WEEK,
+    )
+    call(
+        api,
+        "create_event",
+        title="Lecture",
+        kind="personal",
+        scheduling="flexible",
+        duration_minutes=30,
+        **WEEK,
+    )
+    with sessions() as s:
+        s.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
+        s.flush()
+        residences(s, "home")
+        replan(s, FakeRouting(), NOW, TZ, reason="test")
+        s.commit()
+    own = {"Authorization": f"Bearer {COACHBOX}"}
+    response = api.post("/v1/operations/list_activities", json={"source": "coach"}, headers=own)
+    assert response.status_code == 200, response.text
+    (mine,) = response.json()["result"]["activities"]
+    assert (mine["source"], mine["external_id"], mine["title"]) == ("coach", "m1#1", "Footing")
+    assert mine["planned_start"] is not None
+    assert mine["planned_start"] == mine["sessions"][0]["start"]
+    for body in ({}, {"source": "other"}):
+        other = api.post("/v1/operations/list_activities", json=body, headers=own)
+        assert other.status_code == 403
+    # The filter is the same for every client: the shared token reads another source alike.
+    (alien,) = call(api, "list_activities", source="other")["activities"]
+    assert alien["external_id"] == "x"

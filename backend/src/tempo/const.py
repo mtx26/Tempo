@@ -248,11 +248,11 @@ CONVERSATION_DRAFT_KIND = "conversation_draft"
 API_CLIENTS = ("api", "ha")
 """Tokens that open the whole REST API: Home Assistant's, and the former shared one if still set."""
 SERVICE_SOURCES = {"coachbox": "coach"}
-"""A service with its own token writes only the elements of its source (``source`` +
-``external_id``), by ``SOURCE_OPERATIONS`` (user's decision of 07/12, ARCHITECTURE.md §2):
-coachbox the coach's sessions; moodlebox no longer writes (Moodle out of Tempo, user's
-decision of 21/12)."""
-SOURCE_OPERATIONS = ("create_event", "delete_event")
+"""A service with its own token writes and reads only the elements of its source (``source``
++ ``external_id``), by ``SOURCE_OPERATIONS`` (user's decisions of 07/12 and 21/12, #42,
+ARCHITECTURE.md §2): coachbox the coach's sessions; moodlebox no longer writes (Moodle out of
+Tempo, user's decision of 21/12)."""
+SOURCE_OPERATIONS = ("create_event", "delete_event", "list_activities")
 CLAUDE = "claude"
 """Claude's client through ``/mcp``: its actor and the owner of its requests, confirmed with
 Claude (user's decisions of 08/12); a client reads it as ``requested_by``."""

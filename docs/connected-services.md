@@ -1,6 +1,6 @@
 # Connected services API
 
-A trusted service writes its own items into the plan through the API, with its own token and
+A trusted service writes its own items into the plan, and reads them back, through the API, with its own token and
 the same operations as the conversation. An item belongs to its service through two fields:
 `source` (the service name) and `external_id` (the service's stable identifier for the item).
 
@@ -8,14 +8,15 @@ the same operations as the conversation. An item belongs to its service through 
 
 - Send the service's token as `Authorization: Bearer <token>`. Each service has its own token
   (see [server settings](configuration.md#server-settings)).
-- A service's token only calls `POST /v1/operations/create_event` and
-  `POST /v1/operations/delete_event`, and only for its own source:
+- A service's token only calls `POST /v1/operations/create_event`,
+  `POST /v1/operations/delete_event` and `POST /v1/operations/list_activities`, and only for
+  its own source:
 
   | Service | Token | `source` |
   |---|---|---|
   | coachbox | `tempo_coachbox_token` | `coach` |
 
-- A missing or unknown token returns 401. Another route, or another source, returns 403.
+- A missing or unknown token returns 401. Another route, or another or missing source, returns 403.
 - The OpenAPI schema, with every operation and its fields, is served at `GET /v1/openapi.json`
   to the tokens that open the whole API (Home Assistant's), not to a service's token.
 
@@ -50,6 +51,14 @@ Takes `source` and `external_id`. Deletes the item and its sessions; the `after`
 service's other items no longer refers to it. An unknown or already deleted item returns
 `outcome: "absent"`, without an error.
 
+## list_activities
+
+With `source`, lists only that service's items; a service's token must send its own. The other
+fields are those of the conversation's `list_activities` (`start`, `end`, `kind`, `text`,
+`include_inactive`); without `start`, the upcoming items. Each item carries its `external_id`
+and its `planned_start`: for a fixed item, its start; for a flexible one, the start of its
+first planned session, `null` until Tempo places it (for example just after `create_event`).
+
 ## Protected items
 
 An item that the user locked, modified, completed or cancelled is never overwritten by its
@@ -83,5 +92,6 @@ The user is notified (« Séances à confirmer »).
 
 The independent coachbox service (repository `coachbox`, image `ghcr.io/mtx26/coachbox`) reads
 the coach's mailbox, extracts the sessions from each e-mail and sends them with `source: coach`
-and the external identifier `<Message-ID>#<n>`. Tempo itself reads no e-mail. The coachbox
+and the external identifier `<Message-ID>#<n>`. It reads them back with `list_activities` to
+learn the day Tempo chose for a flexible session. Tempo itself reads no e-mail. The coachbox
 configuration, secrets and operation are described in its own README.

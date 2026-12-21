@@ -76,8 +76,9 @@ def service_client() -> TestClient:
 
 def test_each_service_token_opens_only_its_own_use() -> None:
     """One token per service (user's decision of 07/12): Home Assistant and the shared token
-    open the API; coachbox only writes its elements (create_event, delete_event); Claude's
-    token opens nothing of the REST API (only /mcp, tests/integration/test_mcp.py)."""
+    open the API; coachbox only writes and reads its elements (create_event, delete_event,
+    list_activities with its source, #42); Claude's token opens nothing of the REST API (only
+    /mcp, tests/integration/test_mcp.py)."""
     client = service_client()
     for token in (TOKEN, HA):
         assert client.get("/v1/status", headers={"Authorization": f"Bearer {token}"}).is_success
@@ -85,10 +86,12 @@ def test_each_service_token_opens_only_its_own_use() -> None:
         denied = client.get("/v1/status", headers={"Authorization": f"Bearer {token}"})
         assert denied.status_code == 403
         assert token not in denied.text
-    read = client.post(
-        "/v1/operations/list_activities", json={}, headers={"Authorization": f"Bearer {COACHBOX}"}
+    other = client.post(
+        "/v1/operations/get_schedule",
+        json={"source": "coach"},
+        headers={"Authorization": f"Bearer {COACHBOX}"},
     )
-    assert read.status_code == 403
+    assert other.status_code == 403  # its reads: tests/integration/test_services.py
 
 
 def test_without_the_shared_token_only_dedicated_tokens_open_the_api() -> None:

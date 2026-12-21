@@ -422,6 +422,9 @@ class ActivitiesIn(Strict):
     end: datetime | None = None
     kind: KINDS | None = None
     text: str | None = Field(default=None, description="Title contains")
+    source: str | None = Field(
+        default=None, description="Only the elements sent by this service (e.g. coach)"
+    )
     include_inactive: bool = Field(
         default=False,
         description="Also cancelled, done or missed activities (to consult, restore or reuse one)",
@@ -467,6 +470,7 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
         "series_id": None if row.series_id is None else str(row.series_id),
         "occurrence_key": row.occurrence_key,
         "source": row.source,
+        "external_id": row.source_ref,
     }
 
 
@@ -499,6 +503,8 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         query = query.where(ActivityRow.earliest_start_at < _local(body.end, ctx.tz))
     if body.text:
         query = query.where(ActivityRow.title.ilike(f"%{body.text}%"))
+    if body.source is not None:
+        query = query.where(ActivityRow.source == body.source)
     rows = list(ctx.session.scalars(query))
     done = logged(ctx.session, [r.id for r in rows if r.kind in WORK_CATEGORIES])
     return {"activities": [activity_out(r, done) for r in rows]}
