@@ -2036,6 +2036,60 @@ def test_an_activity_at_the_arrival_of_a_change_of_base_keeps_its_journey() -> N
         assert moves == [(HOME, DAD)]
 
 
+def test_the_model_holds_the_user_at_a_base_reached_before_it_is_in_force() -> None:
+    """The residence changes Friday at 13:00 (the mother's until then, the father's after): an
+    activity at the father's ending at 11:20 leaves the user there, already at their next
+    base, until 13:00 (``engine._back_to``, ``_late``, §7), whatever the time before the next
+    activity, an hour away at the friend's: it is reached from 13:00, or not placed when it
+    can only begin at 13:45. Before, the model allowed the direct journey at 12:35, the chain
+    published it from 13:00 (impossible) and the plan was refused as invalid, with 8 search
+    workers too (fuzz ``variants`` seed 79 at 1 worker)."""
+    visit = ActivityRequest(
+        "b",
+        "Visite",
+        timedelta(minutes=20),
+        at(11, 11),
+        at(11, 11, 20),
+        place=DAD,
+        travel_to=False,
+        allowed=(Interval(at(11, 11), at(11, 11, 20)),),
+    )
+    for end in (at(11, 18), at(11, 14, 30)):  # later starts, a single one
+        friend = ActivityRequest(
+            "a",
+            "Ami",
+            timedelta(minutes=45),
+            at(11, 13, 45),
+            end,
+            place=FRIEND,
+            travel_back=False,
+            allowed=(Interval(at(11, 13, 45), end),),
+            conditions=prefers(at(11, 13, 45), 45),
+        )
+        outcome = plan(
+            data(
+                alternation=replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 13)}),
+                commitments=[],
+                activities=[visit, friend],
+                now=at(11, 6),
+                horizon_end=at(11, 23, 59),
+                solver_seconds=10.0,
+            ),
+            FakeRouting(
+                {
+                    frozenset({DAD.id, FRIEND.id}): 60,
+                    frozenset({DAD.id, HOME.id}): 45,
+                    frozenset({HOME.id, FRIEND.id}): 60,
+                }
+            ),
+        )
+        check(outcome)
+        there = [b for b in outcome.travel if b.anchor == "to:activity:a"]
+        assert [(b.origin, b.start >= at(11, 13)) for b in there] == (
+            [(DAD, True)] if end == at(11, 18) else []
+        )
+
+
 def test_a_commitment_inside_another_at_the_same_place_keeps_the_chain() -> None:
     """A meeting at the club from 9:00 to 14:00 and, inside it, a short one there the user goes
     to and comes back from by their own means: the user stays at the club until 14:00 and goes

@@ -1084,8 +1084,9 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   à chaque début la base choisie et l'arrivée après la première (`TravelNetwork.returns`) et
   le départ vers la seconde (`departs`), en secondes, calculés seulement aux débuts où une
   autre activité peut suivre ou précéder le même jour : l'arrêt `home` (pause vers la base,
-  reprise depuis la base) exige au moins `HOME_STAY` entre les deux, le lien direct l'inverse,
-  un trajet impossible ne tenant pas ; de nuit, `Chain.home_tonight` interdit le lien direct,
+  reprise depuis la base) exige au moins `HOME_STAY` entre les deux, ou l'utilisateur déjà à
+  cette base avant qu'elle soit en vigueur (`solver._held`, comme `_back_to` et `_late`), le
+  lien direct l'inverse, un trajet impossible ne tenant pas ; de nuit, `Chain.home_tonight` interdit le lien direct,
   comme un changement de base pendant la première quand la règle renvoie à la nouvelle base.
   La pause vers la base, partagée par toutes les activités qui peuvent suivre, suit la règle
   sans événement suivant ; de nuit, le solveur ne la garde que si l'activité suivante commence
@@ -7976,6 +7977,20 @@ Revue de `eaef313`.
 
 ### Après la 0.23.0 (21/12/2026)
 
+- Plan refusé comme invalide quand une activité finit à la base suivante avant qu'elle soit
+  en vigueur (fuzz `variants`, graine 79, à 1 ou 2 workers ; un cas construit à la main
+  l'est aussi à 8, la configuration de production) : la chaîne y retient l'utilisateur
+  jusqu'au changement (`_back_to` : déjà là, il reste ; `_late`, §7), le modèle permettait
+  le lien direct vers l'activité suivante avant ce changement s'il n'y avait pas
+  `HOME_STAY` entre les deux ; la publication ne trouvait pas ce trajet. Le plan invalide
+  n'était pas publié (l'ancien restait). **Corrigé après la 0.23.0** : le modèle lit le même
+  cas (`solver._held`, dans `_rule` et l'arrivée de l'arrêt `home`) ; test
+  `test_the_model_holds_the_user_at_a_base_reached_before_it_is_in_force`, graine 79
+  partielle et valide à 1, 2 et 8 workers. Le cas où aucun début de l'activité suivante ne
+  laisse `HOME_STAY` (moitié `_rule`) n'a pas de test qui lui soit propre : le seul cas
+  construit avait le lien direct déjà exclu par une autre contrainte. Reste à part : la
+  reprise depuis la base (`resume`) part de la fin de l'activité, plus tard que la chaîne
+  quand le changement tombe pendant la partie suivante ; perte de qualité seulement.
 - Tâche ou activité flexible d'un seul bloc à laquelle on donne une heure (audit des tests du
   21/12) : le code refusait `start` pour l'étude et les tâches et `create_event` ignorait `start`
   et `locked` pour elles, contre le §2 (« pour toute catégorie, tâches comprises »), depuis

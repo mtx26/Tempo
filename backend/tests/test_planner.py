@@ -558,8 +558,9 @@ def test_every_routed_journey_published_is_one_the_model_reserved() -> None:
 
 def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
     """Review m5: a training whose planned slot (16:30) no longer reaches the 18:00 class (80
-    minutes away) is placed earlier at the club, reached from the visit at the friend's
-    (11:00-12:00, 30 minutes away) and leaving in time for the class."""
+    minutes away) is placed earlier at the club, after the visit at the friend's (30 minutes
+    away), leaving in time for the class. The visit costs the same wherever it stands in its
+    window: its time is a tie between optima, not checked."""
     routing = FakeRouting({frozenset({"campus", "club"}): 80})
     training = ActivityRequest(
         "t",
@@ -593,9 +594,9 @@ def test_an_activity_is_reached_from_an_activity_placed_before_it() -> None:
     taken = [Interval(b.start, b.end) for b in outcome.travel]
     assert not [b for b in blocks(outcome) if any(b.interval.overlaps(t) for t in taken)]
     found = {p.demand: p.interval for p in placed(outcome)}
-    assert found["u"].start == at(8, 11)
     slot = found["t"]
     assert at(8, 12, 30) <= slot.start and slot.end + timedelta(minutes=80) <= at(8, 18)
+    assert found["u"].end <= slot.start
 
 
 def test_one_score_of_the_trip_conditions_per_route_for_the_model_and_the_publication(

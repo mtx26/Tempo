@@ -180,6 +180,17 @@ _NEVER = 2 * 24 * 3600
 departure of the same day is ``HOME_STAY`` after it (``_linked``)."""
 
 
+def _held(back: tuple[int, int | None] | None, start: int, act: _Activity) -> bool:
+    """Whether the way back of ``act`` starting at ``start`` (``TravelNetwork.returns`` in
+    seconds) is the user already at a base that comes in force only after its end: the chain
+    keeps them there until then (``engine._back_to``: already there, the user stays;
+    ``engine._late``), whatever the time before the next activity, as the model must."""
+    if back is None or back[1] is None:
+        return False
+    period, arrival = back
+    return arrival == 60 * (start + act.item.minutes) < period
+
+
 @dataclass(slots=True)
 class _Stop:
     """The way out of an activity to its stop, or into it from its base, shared by its links
@@ -986,9 +997,15 @@ class _Builder:
         """Whether the rule of the way back may send the user back to a base between
         ``before`` and ``after`` the same day (``engine._back_to``): a base passed before the
         one ``after`` is reached from (a change of base in between), or that one when they can
-        stay there at least ``HOME_STAY`` before leaving for ``after``. None: never."""
+        stay there at least ``HOME_STAY`` before leaving for ``after``, or are already there
+        before it is in force (``_held``). None: never."""
         (i, before), (j, after) = first, second
-        backs = [b for b, c in zip(self._backs(net, i, before), mine, strict=True) if c]
+        own = [
+            (b, s)
+            for b, c, s in zip(self._backs(net, i, before), mine, before.starts, strict=True)
+            if c
+        ]
+        backs = [b for b, _ in own]
         departs = [d for d, ok in zip(self._departs(net, j, after), allowed, strict=True) if ok]
         periods = [b[0] for b in backs if b is not None]
         arrivals = [b[1] for b in backs if b is not None and b[1] is not None]
@@ -997,7 +1014,9 @@ class _Builder:
         if not periods or not bases:
             return None
         before_base = min(periods) < max(bases)
-        fit = bool(arrivals and leaves) and max(leaves) - min(arrivals) >= HOME_STAY.total_seconds()
+        fit = any(_held(b, s, before) for b, s in own) or (
+            bool(arrivals and leaves) and max(leaves) - min(arrivals) >= HOME_STAY.total_seconds()
+        )
         return (before_base, fit) if before_base or fit else None
 
     def _backs(
@@ -1205,7 +1224,11 @@ class _Builder:
                 before,
                 "home_arrival",
                 lambda: [
-                    60 * s + _NEVER if b is None or b[1] is None else b[1]
+                    60 * s + _NEVER
+                    if b is None or b[1] is None
+                    else 60 * s - _NEVER  # held there: they stay, whatever the time (``_held``)
+                    if _held(b, s, before)
+                    else b[1]
                     for b, s in zip(self.backs[i], before.starts, strict=True)
                 ],
                 scale=60,
