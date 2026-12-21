@@ -16,7 +16,7 @@ nothing else.
   tagged `sha-<short>` (the commit's first 7 characters).
 - A `vX.Y.Z` tag adds the tag `X.Y.Z` to these same images, without rebuilding them (see
   [releasing](releasing.md)).
-- Stacks pin `X.Y.Z`. No `latest` tag is published. The images are public.
+- Stacks pin `X.Y.Z`. `latest` follows the last release; no stack uses it. The images are public.
 
 ## tempo-backend
 

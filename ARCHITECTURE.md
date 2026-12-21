@@ -8005,6 +8005,9 @@ Revue de `eaef313`.
 - `.github/workflows/claude.yml` (Claude Code à la demande, `@claude`) retiré par erreur avec
   Claude Code Review dans la 0.23.0 : rétabli à l'identique (consigne de l'utilisateur). L'action
   ne s'exécute que pour un compte qui a l'accès en écriture au dépôt.
+- Étiquette `latest` des images (décision de l'utilisateur du 21/12) : laissée sur 0.22.1 par
+  la 0.23.0, elle est déplacée sur 0.23.0 (images 0.22.1 gardées), puis l'étape `promote` de la
+  CI la pose sur les images de chaque version, avec `X.Y.Z`. Aucune pile ne l'utilise.
 
 ### À trancher par l'utilisateur (0.23.0)
 

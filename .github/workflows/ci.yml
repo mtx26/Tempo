@@ -157,11 +157,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag the images of main X.Y.Z, without rebuilding
+      - name: Tag the images of main X.Y.Z and latest, without rebuilding
         run: |
           for name in tempo-backend tempo-routing; do
             image="ghcr.io/$GITHUB_REPOSITORY_OWNER/$name"
-            docker buildx imagetools create -t "$image:${GITHUB_REF_NAME#v}" "$image:sha-${GITHUB_SHA::7}"
+            docker buildx imagetools create -t "$image:${GITHUB_REF_NAME#v}" -t "$image:latest" \
+              "$image:sha-${GITHUB_SHA::7}"
           done
 
   release:
