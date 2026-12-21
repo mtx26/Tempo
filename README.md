@@ -1,16 +1,20 @@
 # Tempo
 
+[![Marketplace | HACS: custom repository](https://img.shields.io/badge/Marketplace%20%7C%20HACS-custom%20repository-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mtx26&repository=Tempo&category=integration)
+[![Release](https://img.shields.io/github/v/release/mtx26/Tempo)](https://github.com/mtx26/Tempo/releases/latest)
+[![CI](https://github.com/mtx26/Tempo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mtx26/Tempo/actions/workflows/ci.yml?query=branch%3Amain)
+[![Validate](https://github.com/mtx26/Tempo/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/mtx26/Tempo/actions/workflows/validate.yml?query=branch%3Amain)
+[![Home Assistant 2026.11+](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5.svg)](https://www.home-assistant.io/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Tempo is a self-hosted personal planner that you manage only through conversation, by text or
-voice, with [Lia](https://github.com/mtx26/Lia), the home's assistant in
+voice, with [Lia](https://github.com/mtx26/Lia), a conversational assistant for
 [Home Assistant](https://www.home-assistant.io/), or with Claude. It combines your university
 timetable, study workload, tasks, sports training and competitions, personal events, places and
 public transport into a single plan. It recomputes the plan when something changes and tells you
 when to leave.
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mtx26&repository=Tempo&category=integration)
-[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=tempo)
-
-## What it does
+## Features
 
 - **Conversation only.** You create, move, cancel or lock items and ask about the plan in natural language; each change is previewed and applied once you agree.
 - **Fixed and flexible.** Classes and commitments from your Home Assistant calendars, and competitions, are fixed; study, tasks and training are placed around them.
@@ -21,13 +25,23 @@ when to leave.
 - **Questions through Lia.** Tempo's questions and planning problems go to Lia first: she answers alone when her tools prove it, and otherwise asks you with one notification.
 - **Connected services.** coachbox adds the coach's sessions through the same operations as the conversation.
 
+## Requirements
+
+- A Docker host for the server images, with PostgreSQL 16.
+- Home Assistant 2026.11 or newer, for the integration.
+- [Lia](https://github.com/mtx26/Lia) or Claude (MCP client), for the conversation.
+- Public transport routing covers Belgium (self-hosted MOTIS).
+
 ## Install
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mtx26&repository=Tempo&category=integration)
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=tempo)
 
 1. **Server.** Run the container images that each release publishes, with PostgreSQL 16: see the
    [container image contract](docs/container-images.md) and the
    [server settings](docs/configuration.md#server-settings). To try Tempo on your machine, start
    the [development stack](docs/local-stack.md#development-stack).
-2. **Home Assistant integration.** Use the HACS button above, or follow
+2. **Home Assistant integration.** Use the first button, or follow
    [Install](docs/home-assistant.md#install). Check the
    [requirements](docs/home-assistant.md#requirements) first: the integration needs a running
    backend.
@@ -76,6 +90,10 @@ Tempo shows each change as a preview and applies it only when you
 | Understand | Routing: MOTIS, real-time relay, itinerary search | [docs/routing.md](docs/routing.md) |
 | Understand | Reference specification, in French, with the detailed status (§12) | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Understand | Licenses of third-party data and files | [docs/licenses.md](docs/licenses.md) |
+
+## Support
+
+Report bugs and ask questions in [GitHub issues](https://github.com/mtx26/Tempo/issues).
 
 ## License
 
