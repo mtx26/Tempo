@@ -973,8 +973,7 @@ class EventIn(Strict):
     locked: bool = Field(
         default=False,
         description="Only when the user explicitly asks to lock it. Flexible: needs start "
-        "(the locked time; recurring: each occurrence at that time). A fixed event never moves "
-        "anyway.",
+        "(the locked time). A fixed event never moves anyway.",
     )
     indoor: bool = Field(default=False, description="Training indoors (darkness then irrelevant)")
     late_allowed: bool | None = Field(default=None, description=LATE_ALLOWED)
@@ -1290,11 +1289,6 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         **tolerated,
     }
     if body.rrule:
-        if locked:  # each occurrence at that time, its window widened to it (as ``_lock_at``)
-            assert body.start is not None and duration is not None  # noqa: S101 - checked above
-            at = _local(body.start, ctx.tz)
-            begin, finish = min(begin, at), max(finish, at + timedelta(minutes=duration))
-            values["lock_minutes"] = int((at - begin).total_seconds() // 60)
         template = {**values, "window_minutes": int((finish - begin).total_seconds() // 60)}
         series, rows = _series(ctx, body.rrule, begin, template, now=ctx.now)
         return {
@@ -1683,8 +1677,6 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     # Time change of the series, or "this and following": split the series.
     key = row.occurrence_key or ""
     template = {**series.template, **changes}
-    if "lock_minutes" in template and body.start is not None:  # the new time is theirs
-        template["lock_minutes"] = 0
     first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
     if body.scope == "series":
         key = min(
