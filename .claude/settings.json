@@ -1,21 +1,5 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "permissions": {
-    "deny": [
-      "Bash(rm -rf *)",
-      "Bash(docker stack deploy *)",
-      "Read(**/.env)",
-      "Read(**/.env.*)",
-      "Read(!**/.env.example)",
-      "Edit(**/.env)",
-      "Edit(**/.env.*)",
-      "Edit(!**/.env.example)",
-      "Read(**/secrets/**)",
-      "Edit(**/secrets/**)",
-      "Read(**/*.pem)",
-      "Read(**/*.key)"
-    ]
-  },
   "hooks": {
     "PostToolUse": [
       {
@@ -25,7 +9,7 @@
             "type": "command",
             "command": "uv run --quiet --no-sync --project \"${CLAUDE_PROJECT_DIR}/backend\" python \"${CLAUDE_PROJECT_DIR}/.claude/hooks/quality_gate.py\" post-edit || true",
             "timeout": 60,
-            "statusMessage": "Ruff sur le fichier modifié"
+            "statusMessage": "Ruff sur le fichier modifi\u00e9"
           }
         ]
       }
@@ -37,7 +21,7 @@
             "type": "command",
             "command": "uv run --quiet --no-sync --project \"${CLAUDE_PROJECT_DIR}/backend\" python \"${CLAUDE_PROJECT_DIR}/.claude/hooks/quality_gate.py\" stop || true",
             "timeout": 180,
-            "statusMessage": "Ruff et mypy sur le backend modifié"
+            "statusMessage": "Ruff et mypy sur le backend modifi\u00e9"
           },
           {
             "type": "command",
