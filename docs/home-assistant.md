@@ -77,7 +77,6 @@ Open the integration and choose **Configure** to change these at any time:
 | Phone tracker | The `device_tracker` used as your real position. |
 | Polling interval | How often the integration reads the backend. Default 60 s, minimum 30 s, maximum 3600 s. |
 | Notification script | The home's notification script (see [Requirements](#requirements)). |
-| Page opened by a notification to confirm | The page a tap on a change-to-confirm notification opens: a path starting with `/`, for example `/lovelace/lia` (the dashboard of Lia's card). See [Notifications](home-assistant-reference.md#notifications). |
 | Public calendar address | The `https` address of the host that publishes `/calendar/`, without a path. |
 | Known places (zones) | The Home Assistant zones that are Tempo's known places (see the [reference](home-assistant-reference.md)). |
 | Course calendars | Home Assistant calendars whose events are your classes, for example the university timetable added with Remote Calendar. |

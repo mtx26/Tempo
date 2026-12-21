@@ -12,7 +12,7 @@ Tempo est un gestionnaire personnel global auto-hébergé. **La conversation en 
 (texte ou voix) est l'unique interface de gestion quotidienne.** Home Assistant fournit la
 conversation, le GPS du téléphone, les notifications et l'affichage passif du calendrier et du
 travail restant. Aucun formulaire métier, menu, bouton de validation, site ou compte
-supplémentaire (les boutons d'une notification ne font que répondre à Lia, comme un message, §10) ; seule la configuration technique initiale de l'intégration passe par les
+supplémentaire (les boutons d'une question de Tempo, envoyée par Lia, ne font que lui répondre, comme un message, §10) ; seule la configuration technique initiale de l'intégration passe par les
 écrans de Home Assistant. L'IA comprend les demandes libres, les références contextuelles et
 les demandes composées, consulte et modifie le domaine via des opérations typées et
 authentifiées, et explique les résultats réels. Les automatismes essentiels sont déterministes
@@ -193,7 +193,27 @@ M -- T
   `notify` une note « Rappel programmé » (`api/lia.py` `confirmed_reminders` : `sujet` `rappel`,
   `urgence` `info`), que Lia envoie une seule fois par la porte de notification de la maison
   (`script.notifier`, Lia#1) ; le rappel lui-même part toujours à son heure par le worker et
-  l'intégration de Tempo. Lia tient l'historique de la
+  l'intégration de Tempo. Boîte de Lia (décisions de l'utilisateur du 21/12, #36 : « toutes les questions
+  et problèmes passent par Lia avant de me déranger ») : deux autres outils du tour,
+  `inbox` (les éléments pas encore confiés : `{"items": [{"id", "type", "text", "choices"}]}`)
+  et `start_review` (la revue d'un élément, sans l'utilisateur, ou tout de suite la réponse :
+  rien pour un élément qui n'attend plus, la question telle quelle s'il n'a pas de choix).
+  Une revue (`application.questions`, état `Review` dans `lia/turn`, acteur `lia`) ne lit que
+  les outils marqués `lia/review` (`get_schedule`, `list_places`, `get_context`,
+  `get_residence_schedule` : aucun ne répète ses arguments ni ne rend le texte ou les choix
+  d'une question) et répond par `answer_question` (`choice`, `proofs` ; marqué `lia/first`
+  et `lia/proofs`, absent des conversations et de `/mcp` de Claude), une seule fois. Lia
+  vérifie les preuves mot pour mot dans les résultats lus (son contrat) ; Tempo applique tout
+  choix prouvé à la fin de la revue, sans liste d'autonomie (l'utilisateur corrige d'un
+  appui), journalisé `question_answered` (choix, preuves). Sans réponse, interrompue ou si le
+  choix échoue, la question part telle quelle, avec l'avis de Lia s'il y en a un. Un élément
+  changé pendant sa revue n'est ni appliqué ni confié : il attend la revue suivante. Un
+  élément est confié une seule fois, dans la transaction qui rend sa notification (une
+  notification est acquittée, une proposition reçoit `handed_at`). Dans le fil
+  `lia-tempo-<id>`, un message qui est exactement un choix de l'élément est un appui :
+  appliqué sans le modèle (`questions.press`), réponse immédiate `lia/reply` avec la
+  notification qui remplace la question ; tout autre texte est un tour ordinaire, qui reçoit
+  la question du fil comme donnée. Lia tient l'historique de la
   conversation, le modèle, le budget de temps du tour et ses interruptions, et la réponse
   « modèle indisponible » (rien n'est alors gardé par Tempo, ni pour la clé). Mémoire de Lia (choix de
   l'utilisateur du 08/12, option A, « comme un chatbot ») : une mémoire par personne, quelle que
@@ -2166,19 +2186,12 @@ stateDiagram-v2
     Les questions du planificateur lui-même (origine inconnue, lieux prévus qui se
     chevauchent), les autres notifications et les questions posées avant la 0.24 n'en ont pas.
   - Questions du planificateur et des sources (lieu iCal inconnu, lieux prévus qui se
-    chevauchent, examen incertain : une seule question par titre, texte stable) : affichées
-    une fois dans Home Assistant (notification persistante), closes quand le dernier plan ne les
-    soulève plus, rouvertes si elles reviennent (sans nouvelle notification).
-  - À chaque message, Tempo transmet au modèle la question du planificateur la plus urgente.
-    Tempo peut l'ajouter à sa réponse informative ou à une confirmation, dont le recalcul
-    clôt une question résolue. Une clarification
+    chevauchent, examen incertain : une seule question par titre, texte stable) : confiées une
+    fois à Lia (§2, §10), closes quand le dernier plan ne les soulève plus, rouvertes si elles
+    reviennent (de nouveau dans la boîte de Lia).
+  - Un message ne reçoit plus la question la plus urgente (#8, option a) : seul le fil
+    `lia-tempo-<id>` d'une question la reçoit, comme donnée. Une clarification
     active est présentée dans la réponse de son fil et conservée dans sa proposition (§4).
-  - Ouverture d'Assist : vérifié dans Home Assistant 2026.11.2, l'interface n'envoie à l'agent
-    que `conversation/prepare` (préchargement, aucune réponse affichable) : un agent ne peut
-    pas parler le premier. La première interaction possible est le premier message de toute
-    conversation (« bonjour » suffit) ; la question reste aussi en notification. Seuls les
-    satellites vocaux déclarant `START_CONVERSATION` acceptent
-    `assist_satellite.start_conversation` / `ask_question` (non utilisé : aucun satellite).
   - Une information manquante ne bloque que l'élément et la période concernés (§8).
 - Invariant de verrouillage de `replan_state` (une ligne : demande de recalcul et dernière
   tentative) : une transaction qui l'écrit prend d'abord le verrou du planificateur
@@ -2211,15 +2224,30 @@ flowchart TD
  N --> HA[Home Assistant : persistantes + script de notification de la maison]
 ```
 
-- **Livraison au téléphone** (infrastructure#9) : par le seul script de notification de la
-  maison (`script.xxx`, option de l'intégration ; un service `notify.xxx` n'est plus utilisé),
-  qui ne fait que délivrer. Tempo garde toutes ses décisions et donne à chaque notification son
+- **Questions et problèmes par Lia** (décisions de l'utilisateur du 21/12, #36) : toute
+  notification qui demande quelque chose à l'utilisateur (question, conflit, problème du
+  planning, point à vérifier) et toute proposition d'une source en attente vont d'abord à Lia
+  (`store.for_lia` ; seules les informations de `INFORMATION_KINDS` restent à l'intégration :
+  départs, rappels, cours modifiés, nouvelles d'un trajet, panne du calcul des trajets,
+  élément du coach gardé). L'intégration ne les affiche, n'envoie ni n'acquitte ; elle émet
+  `lia_inbox` à chaque rafraîchissement tant que `get_summary` compte des éléments à confier
+  (`inbox`), et l'intégration de Lia lui demande de les examiner (§2). La notification qui reste
+  pour l'utilisateur est écrite par Tempo et envoyée par Lia seule : sujet `questions`, tag
+  `lia-tempo-<id>`, urgence `important` pour la présence au cours, `info` sinon ; les choix de
+  l'élément en boutons (examen : « Examen », « Cours normal » ; présence : « J'y vais »,
+  « Je n'y vais pas » ; proposition d'une source : « Accepter », « Refuser »), puis
+  « Répondre ». Les autres éléments n'ont que « Répondre ». Une réponse appliquée (de Lia ou
+  d'un appui) garde les autres choix pour la corriger. Lia en panne : les éléments attendent
+  dans la boîte. Une demande préparée avec Claude reste poussée par l'intégration ; une demande
+  préparée avec Lia se confirme dans sa conversation.
+- **Livraison au téléphone des informations** (infrastructure#9) : par le seul script de
+  notification de la maison (`script.xxx`, option de l'intégration ; un service `notify.xxx`
+  n'est plus utilisé), qui ne fait que délivrer. Tempo garde toutes ses décisions et donne à chaque notification son
   sujet (`tempo`) et son urgence (`notify_bridge.urgency`) : `urgent` pour un trajet compromis
   ou un départ avancé (alerte `departure` de statut `leave_earlier`, `at_risk`, `late` ou
   `impossible`, lu dans `departure_status` de `list_notifications`), `important` pour un départ,
-  une présence au cours, un rappel, un cours modifié ou une nouvelle d'un trajet, `info` pour le
-  reste (point à vérifier du planning, avertissement iCal, question, proposition, fin d'une
-  notification en direct). Une mise à jour en place porte l'urgence de sa propre notification.
+  un rappel, un cours modifié ou une nouvelle d'un trajet, `info` pour le reste (demande de
+  Claude, fin d'une notification en direct). Une mise à jour en place porte l'urgence de sa propre notification.
 
 - Rappels utilisateur (`reminder`) : à heure fixe (éventuellement RRULE) ou N minutes avant une
   activité ou un cours ; l'échéance est recalculée depuis la cible à chaque contrôle (un
@@ -2359,17 +2387,12 @@ flowchart TD
   règle « au départ » du bus prévu ; le cours au début où
   l'utilisateur le rejoint, arrivée déclarée comprise ; jamais tant que le bus prévu part
   encore, même en retard, issue #5) : « Tu n'es pas parti.
-  Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Sur le téléphone,
-  elle a « J'y vais », « Je n'y vais pas » et « Répondre » (texte) : Home Assistant dit la
-  réponse à Lia, avec la question, dans une conversation à elle (`lia-tempo-<notification>`),
-  comme un message de l'utilisateur ; Lia applique ses règles et sa réponse remplace la
-  question : « J'y vais » seul est une simple réponse, sans lieu prévu, trajet en cours,
-  recalcul ni aperçu (décision de l'utilisateur du 19/12, issue #7 : la consigne le dit) ;
-  « Je n'y vais pas » est une absence, en aperçu à confirmer ; un départ déjà commencé, le
-  trajet en cours (§7). Un changement qui attend l'accord de
-  l'utilisateur dans une conversation avec Lia (`lia-…`) a « Accepter », « Refuser » et
-  « Répondre », dits à Lia dans cette conversation : une notification par conversation. Les
-  boutons ne changent rien eux-mêmes (§2 : la conversation reste la seule interface).
+  Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Elle passe par
+  Lia (ci-dessus) : « J'y vais » ne change rien (décision de l'utilisateur du 19/12, issue #7),
+  « Je n'y vais pas » déclare l'absence (`set_class_attendance`), appliqués sans le modèle ;
+  « Répondre » parle à Lia dans le fil de la question (un départ déjà commencé : le trajet en
+  cours, §7, en aperçu à confirmer). Une réponse ne la clôt pas : reposée par le contrôle de
+  départ, elle reste confiée.
 - Notification en direct (demande du 10/12) : sur le téléphone, Home Assistant envoie les
   notifications d'un trajet comme une seule notification en direct (`live_update` de
   l'application compagnon : Live Activity sur iOS 17.2+, Live Update sur Android ; Home
@@ -2602,7 +2625,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). Une décision se prend en premier (#44, décision du 21/12) : après une lecture du tour ou après la première réponse du modèle (`lia/answer`), elle est refusée et la demande attend toujours (`test_a_decision_comes_before_anything_the_model_reads`) ; tout outil de Claude autre que `propose_changes` après son aperçu le périme (`test_a_read_after_claude_s_preview_makes_it_lapse`). Sans `lia/answer`, Lia ne peut plus décider ; Lia l'envoie depuis sa 0.3.2 (en production le 21/12, Lia#1). Écarts : ce que le modèle lit avant de décider échappe à la garde, c'est-à-dire les données de la demande en attente données avec le message (titre d'une proposition du coach) et, chez Claude, ce qu'il lit avant son aperçu ou par un autre service de la passerelle MCP de la maison ; tous les fils de Claude n'en font qu'un, donc une lecture dans une autre conversation Claude périme aussi l'aperçu. |
-| B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan, dit dans le rappel) ; textes courts, prochain véhicule en cas de retard, une notification par engagement (10/12) ; une seule source de notifications (HA ne les duplique plus). |
+| B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan, dit dans le rappel) ; textes courts, prochain véhicule en cas de retard, une notification par engagement (10/12) ; une seule source de notifications (HA ne les duplique plus). Questions et problèmes par Lia (#36, 0.25.0) : boîte, revue sans l'utilisateur, choix prouvé appliqué, question relayée, élément changé pendant sa revue, appui sans le modèle, par le vrai serveur MCP sur PostgreSQL (`test_lia_inbox.py`) ; l'intégration ne les envoie plus et émet `lia_inbox` (`homeassistant/tests/test_notify_bridge.py`). **Non vérifié** : avec la vraie boucle de Lia et son modèle, et sur le téléphone. |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
 | B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm `assistant` de production (ex-`tempo`, renommée le 21/12) dans le dépôt `mtx26/infrastructure` (`portainer/assistant/`), suivie par Git via Portainer : un commit poussé sur `main` de ce dépôt la redéploie, chaque image y est fixée sur une version publiée ; images GHCR `tempo-backend` et `tempo-routing` construites et testées par la CI sur `main`, puis promues `X.Y.Z` sans reconstruction par l'étiquette `vX.Y.Z`, qui crée la release (docs/releasing.md) ; image officielle `postgres:16.16-alpine3.24` épinglée ; aucun fichier du dépôt monté (décisions 12-13 ci-dessous). Déploiement : la production porte la 0.22.1 (schéma 0041 ; `tempo-backend` et `tempo-routing` 0.22.1 dans la pile, lue le 20/12) jusqu'au déploiement de la 0.23.0 ; worker actif, coachbox, Lia seule couche de conversation (§11) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |

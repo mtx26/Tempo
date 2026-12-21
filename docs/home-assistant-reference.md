@@ -23,10 +23,13 @@ sequenceDiagram
         Int->>Int: update calendars, to-do list, sensors and persistent notifications
         Int->>API: PUT /v1/calendars (ticked calendars, when their events changed)
         opt Notification script configured
-            Int->>Script: new notification (title, message, sujet, urgence, data)
+            Int->>Script: new information (title, message, sujet, urgence, data)
             Script-->>Int: delivered
         end
         Int->>API: acknowledge_notification
+        opt Questions or problems not yet handed to Lia
+            Int-)Lia: event lia_inbox
+        end
     end
     Lia-)Int: event lia_reply (Tempo changed the plan or prepared a preview)
     Int->>API: read operations (refresh at once)
@@ -159,8 +162,9 @@ the last poll succeeded, counts and the last data read, redacted as described in
 
 ### Delivery
 
-- Every unread backend notification, departure alerts and reminders included, becomes a Home
-  Assistant persistent notification.
+- **Information** (departure alerts and reminders, reminders, changed classes, news of a
+  journey, a routing outage, a coach's element kept): every unread one becomes a Home Assistant
+  persistent notification.
 - With the notification script configured, the integration also sends it to the script with
   the fields `title`, `message`, `sujet` (`tempo`), `urgence` and `data`. It waits for the
   result, then acknowledges the notification in the backend (`acknowledge_notification`). A
@@ -170,14 +174,18 @@ the last poll succeeded, counts and the last data read, redacted as described in
   most 64 characters). A notification replaces the one shown with the same tag: the alerts and
   reminders of the same journey share their tag, so the latest replaces the previous one in
   Home Assistant and on the phone.
+- **Questions and problems** (a notification `lia: true` in `list_notifications`: a question,
+  a conflict, a problem of the plan) and the proposals of a source go to Lia first (see
+  [Questions through Lia](#questions-through-lia)). The integration neither shows, sends nor
+  acknowledges them.
 
 ### Urgency
 
 | `urgence` | Notifications |
 |---|---|
 | `urgent` | A departure alert (`departure`) for an earlier departure or a compromised trip: status `leave_earlier`, `at_risk`, `late` or `impossible`. |
-| `important` | The other departure alerts, departure reminders, class attendance questions, reminders, changed classes and news of a journey (kinds `departure`, `departure_reminder`, `attendance`, `reminder`, `ics_changed`, `transport`). |
-| `info` | Every other notification, the changes to confirm and Lia's replies. |
+| `important` | The other departure alerts, departure reminders, reminders, changed classes and news of a journey (kinds `departure`, `departure_reminder`, `reminder`, `ics_changed`, `transport`). |
+| `info` | Every other notification and Claude's requests. |
 
 ### Live trip notification
 
@@ -190,41 +198,26 @@ the last poll succeeded, counts and the last data read, redacted as described in
 
 ### Changes to confirm
 
-Each pending change is sent once to the notification script (`info`), titled « Tempo : »
-followed by its title, with a reminder to answer the assistant.
+A request prepared with Claude is sent once to the notification script (`info`), titled
+« Tempo : » followed by its title: the text asks you to confirm or refuse it in your
+conversation with Claude. A request prepared with Lia is confirmed in her conversation, and a
+source's proposal goes to Lia (below): the integration sends neither.
 
-- **Asked in a conversation with Lia** (a conversation ID starting with `lia-`): one notification
-  per conversation, with the buttons *Accepter*, *Refuser* and *Répondre* (see
-  [Answers on the phone](#answers-on-the-phone)).
-- **Prepared with Claude**: the text asks you to confirm or refuse it in your conversation with
-  Claude. No button, no page.
-- **Page opened by a tap**: with the option *Page opened by a notification to confirm*
-  ([options](home-assistant.md#options)), a tap opens that page with
-  `?conversation=<id>`, the conversation where the request is answered, which Lia's card opens.
-  The integration sets the companion app keys `clickAction` (Android) and `url` (iOS). It reads
-  the conversation ID in `list_proposals`, which gives it to REST clients such as this
-  integration, never to a model.
+### Questions through Lia
 
-### Answers on the phone
+While the backend has questions or problems not yet handed to Lia (`inbox` of `get_summary`),
+the integration fires the event `lia_inbox` at each refresh. Lia's integration then asks Lia to
+review them, and sends what is left for the user under the subject `questions`. Lia's docs
+describe the flow ([inbox](https://github.com/mtx26/Lia/blob/main/docs/inbox.md),
+[questions](https://github.com/mtx26/Lia/blob/main/docs/questions.md)):
 
-A notification's buttons say the answer to Lia, as a message of the user would.
-
-| Notification | Buttons | Said to Lia | Conversation |
-|---|---|---|---|
-| Question « tu vas au cours ? » (kind `attendance`) | *J'y vais*, *Je n'y vais pas*, *Répondre* | The question, then the answer | `lia-tempo-<notification>`, its own |
-| Change to confirm asked in a conversation with Lia | *Accepter*, *Refuser*, *Répondre* | The answer | That conversation |
-| Lia's reply to an answer given on the phone | *Accepter* and *Refuser* while a change waits in that conversation, then *Répondre* | The answer | That conversation |
-
-- *Répondre* takes a text (iOS `textInput`).
-- The integration calls `conversation.process` with Lia's agent (the conversation entity of the
-  `lia` integration), in French, with the user who pressed the button as context.
-- Lia's reply replaces the notification answered on the phone (same tag), under the question's
-  title, or « Lia » in a conversation.
-- Lia's agent missing or failing: the phone shows « Lia ne peut pas répondre pour le moment.
-  Réponds-lui dans sa carte. »
-- Button events: `mobile_app_notification_action`, action `TEMPO_<answer>_<key>`. The answer is
-  `GO`, `SKIP` or `ASK` for a question, whose key is the notification; `YES`, `NO` or `SAY` in
-  a conversation, whose key is the conversation.
+- Lia answers alone with one of the question's choices when what she reads proves it; Tempo
+  applies it, and the notification shows her proof with the other choice to correct it.
+- Otherwise the notification asks the question, with its choices as buttons, then *Répondre*.
+  A question without fixed choices (an unknown place, a conflict, a problem of the plan) comes
+  with *Répondre* only.
+- A button is applied by Tempo without the model; *Répondre* talks to Lia in the question's
+  thread (`lia-tempo-<id>`), where she reads the question.
 
 ## Lia
 
@@ -243,8 +236,8 @@ With Lia, Tempo is one of Lia's servers, named `tempo`.
 ## No business controls
 
 The integration provides no business service, button, form or dashboard that changes the plan:
-every change goes through the conversation. A notification's buttons only answer Lia (see
-[Answers on the phone](#answers-on-the-phone)). The integration's screens hold only technical
+every change goes through the conversation. The buttons of a question are Lia's, and only
+answer it (see [Questions through Lia](#questions-through-lia)). The integration's screens hold only technical
 configuration (see [Options](home-assistant.md#options)).
 
 Some displayed texts are in French whatever the instance's language, because they come from the

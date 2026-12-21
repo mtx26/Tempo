@@ -128,8 +128,7 @@ approval.
    de sport et le déplacement de ma séance de physique » (*simulate cancelling my sports
    appointment and moving my physics session*). Tempo records the batch after the simulation.
 2. Answer simply (« oui, vas-y », « non merci ») within 15 minutes, in the same conversation.
-   You can also answer from the notification of the change
-   ([notifications](home-assistant-reference.md#notifications)).
+   When you talk to Lia from a notification, her reply has « oui » and « non » buttons.
 3. Your yes publishes the plan of the preview as it is, without computing it again.
 
 One request waits per conversation:
@@ -160,6 +159,15 @@ reading anything: a text read after your message (an agenda title, a coach's e-m
 decides for you. What the assistant already has with your message, such as the title of a
 coach's proposal waiting for your answer, is not covered. If Claude reads something after
 showing a preview, the preview lapses and Claude shows it again before you answer.
+
+## Tempo's questions and problems
+
+Tempo hands its questions (« Analyse est-il un examen ? », « Tu vas au cours ? », an unknown
+place, a conflict) and the problems of the plan (« Aucun trajet de retour ») to Lia first.
+Lia answers alone when what she reads proves the answer, and her notification shows the proof
+with a button to correct it. Otherwise she sends you the question, with its answers as
+buttons and « Répondre » to tell her more. A button is applied at once
+([details](home-assistant-reference.md#questions-through-lia)).
 
 ## Answer a clarification
 
