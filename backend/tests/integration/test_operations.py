@@ -560,7 +560,7 @@ def test_a_time_given_to_work_is_where_it_goes_before_its_deadline(
         (block,) = planned_sessions(session, task["id"])
         assert block.start_at == datetime.fromisoformat(start).replace(tzinfo=TZ)
     else:
-        assert "heure après l'échéance (12/12 à 00:00)" in err(
+        assert "heure après l'échéance (le 11/12)" in err(
             session, "update_event", activity_id=task["id"], start=start
         )
         assert planned_sessions(session, task["id"]) == []
@@ -607,9 +607,16 @@ def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(
         .order_by(ActivityRow.earliest_start_at)
     ).all()
     first, *others = occurrences
+
+    def weeks() -> list[tuple[Any, ...]]:
+        return [(o.locked, o.start_at, o.earliest_start_at, o.latest_end_at) for o in others]
+
+    before = weeks()
     moved = ok(session, "update_event", activity_id=str(first.id), start="2026-12-09T15:00")
     assert moved["activity"]["locked"] is True
-    assert [o.start_at for o in others] == [None] * len(others)
+    session.refresh(first)
+    assert [(b.start_at, b.end_at) for b in first.shown] == [(at(9, 15), at(9, 16))]
+    assert weeks() == before and before
 
 
 def test_a_time_outside_the_window_of_a_flexible_event_widens_it(session: Session) -> None:
@@ -640,6 +647,36 @@ def test_a_time_outside_the_window_of_a_flexible_event_widens_it(session: Sessio
         at(7, 12),
         at(7, 20, 30),
     )
+
+
+def test_the_daylight_of_a_training_follows_its_window_widened_by_a_time(
+    session: Session,
+) -> None:
+    """An outdoor training of Monday given a time Wednesday: its window widens to it, its
+    daylight conditions with it (one per local day, §8), kept once unlocked."""
+    seed(session)
+    run = ok(
+        session,
+        "create_event",
+        title="Footing",
+        kind="training",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-07T14:00",
+        window_end="2026-12-07T20:00",
+    )["activity"]
+
+    def days() -> list[str]:
+        return [
+            c["ranges"][0]["from"]
+            for c in ok(session, "get_rules")["conditions"]
+            if c["activity_id"] == run["id"] and c["source"] == "daylight"
+        ]
+
+    assert sorted(days()) == ["2026-12-07"]
+    ok(session, "update_event", activity_id=run["id"], start="2026-12-09T15:00")
+    ok(session, "set_lock", target_id=run["id"], locked=False)
+    assert sorted(days()) == ["2026-12-07", "2026-12-08", "2026-12-09"]
 
 
 def test_a_time_after_the_deadline_pushed_back_in_the_same_request_names_it_exceeded(

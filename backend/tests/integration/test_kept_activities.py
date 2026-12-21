@@ -124,7 +124,8 @@ def test_a_request_resumed_compares_each_kept_activity_by_its_id(
     """Resumed with another activity to keep, behind a kept class (left out of what is kept):
     the activities it kept are compared by their id, bare or as the plan lists it
     (``activity:<id>``), the request is previewed. Once the training moved, resuming it is
-    refused, which the model reads; the request keeps waiting as it was."""
+    refused, which the model reads; the request keeps waiting as it was. Released (bare or
+    prefixed too), it is previewed without it."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="test")
     lesson = session.scalars(select(ActivityRow).where(ActivityRow.kind == "class")).first()
@@ -156,3 +157,8 @@ def test_a_request_resumed_compares_each_kept_activity_by_its_id(
     assert isinstance(outcome, dict) and not outcome["ok"], outcome
     assert "une activité à conserver a changé depuis la clarification" in str(outcome)
     assert session.get_one(ProposalRow, uuid.UUID(draft.draft_id)).status == "pending"
+    released = {"draft_id": draft.draft_id, "release_activities": [f"{prefix}{kept.id}"]}
+    preview = call(session, "tant pis pour le fractionné", "resume_request", released)
+    assert preview.status == "pending_confirmation" and preview.proposal_id, preview.text
+    details = session.get_one(ProposalRow, uuid.UUID(preview.proposal_id)).details
+    assert [a["id"] for a in details["kept_activities"]] == [str(race.id)]

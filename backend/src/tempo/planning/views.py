@@ -107,6 +107,14 @@ def span_words(begin: datetime, end: datetime, tz: ZoneInfo) -> str:
     return words if end.date() == begin.date() else f"{words} le {end:%d/%m}"
 
 
+def deadline_words(end: datetime, tz: ZoneInfo) -> str:
+    """A deadline in the user's words, the day they gave (its end is the next midnight):
+    « le 11/12 », or « le 11/12 à 13:59 » when it has its own time."""
+    before = end.astimezone(tz) - timedelta(minutes=1)
+    hour = "" if (before.hour, before.minute) == (23, 59) else f" à {before:%H:%M}"
+    return f"le {before:%d/%m}{hour}"
+
+
 def travel_out(act: ActivityRow) -> dict[str, Any]:
     """The journeys of an activity as shown, when they are not the default ones (there and
     back): ``travel_to`` or ``travel_back`` false, ``depart_from`` (a place id)."""

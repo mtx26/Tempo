@@ -123,6 +123,7 @@ from tempo.planning.service import (
 )
 from tempo.planning.views import (
     attendance_out,
+    deadline_words,
     describe_changes,
     last_planned_place,
     no_journey,
@@ -1453,17 +1454,21 @@ def _lock_at(ctx: OpContext, row: ActivityRow, begin: datetime, minutes: int | N
     outside (the user's word wins, user's decision of 21/12); only the deadline of study or a
     task is never exceeded without the user's agreement (refused: pushed back in the same
     request, it applies first). Its conditions are kept but never applied while it is locked
-    (user's decision of 03/12, §2: every category, tasks included)."""
+    (user's decision of 03/12, §2: every category, tasks included); its daylight follows the
+    widened window (§8)."""
     end = begin + timedelta(minutes=minutes or 0)
+    window = row.earliest_start_at, row.latest_end_at
     if row.latest_end_at is not None and end > row.latest_end_at:
         if row.kind in WORK_CATEGORIES:
             raise OpError(
-                f"heure après l'échéance ({row.latest_end_at.astimezone(ctx.tz):%d/%m à %H:%M}) : "
+                f"heure après l'échéance ({deadline_words(row.latest_end_at, ctx.tz)}) : "
                 "reportez l'échéance dans la même demande"
             )
         row.latest_end_at = end
     row.earliest_start_at = min(row.earliest_start_at, begin)
     row.place(begin, locked=True, minutes=minutes)
+    if (row.earliest_start_at, row.latest_end_at) != window:
+        daylight(ctx.session, row, ctx.tz)
 
 
 def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:

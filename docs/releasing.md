@@ -22,7 +22,7 @@ The tag's CI ([`ci.yml`](../.github/workflows/ci.yml)) then:
 1. checks that the tag matches both versions;
 2. checks that the CI of `main` passed on the same commit: it waits while that CI runs, and
    fails if it is cancelled, failed or missing;
-3. tags the images of that commit, `sha-<short>`, as `X.Y.Z`
+3. tags the images of that commit, `sha-<short>`, as `X.Y.Z` and `latest`
    ([container image contract](container-images.md));
 4. creates the GitHub release "Tempo X.Y.Z", marked latest, with the tag's message as notes.
    An existing release is left as is.

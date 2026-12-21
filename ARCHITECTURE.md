@@ -8001,7 +8001,9 @@ Revue de `eaef313`.
   Règle simple pour toute catégorie, à la création comme à la modification (décision de
   l'utilisateur du 21/12 : des règles larges plutôt que des refus stricts) : l'heure donnée, même passée ou « maintenant »,
   place l'activité ; sa fenêtre s'élargit jusqu'à elle au lieu d'un refus (« heure hors de la
-  fenêtre » avant, pour les événements aussi) ; seule l'échéance du travail reste protégée.
+  fenêtre » avant, pour les événements aussi), la lumière du jour d'un entraînement dehors
+  avec elle (§8) ; seule l'échéance du travail reste protégée, son refus la nomme comme
+  l'utilisateur l'a donnée (« le 11/12 », `views.deadline_words`, partagé avec l'aperçu).
   Une seule implémentation (`catalog._lock_at`, création des événements comprise).
   **Vérifié** (`test_operations.py`, `test_conditions.py`, `test_agreed_preview.py`, en échec
   avant).
@@ -8019,7 +8021,10 @@ Revue de `eaef313`.
     déjà l'aperçu par sa révision) ;
   - garder un cours était refusé (`CLASS_CHANGES`). **Corrigé** : accepté sans rien faire, le
     cours est laissé hors de ce que la demande conserve ; une reprise compare chaque activité
-    gardée par son identifiant.
+    gardée par son identifiant ;
+  - une activité gardée ou libérée sous la forme que le plan liste (`activity:<id>`) faisait
+    refuser toute reprise. **Corrigé** : les identifiants sont ramenés à leur forme nue
+    (`requests._activity_ids`), à la demande, à la reprise et à la libération.
   **Vérifié** (`test_kept_activities.py`, en échec avant ; chaque ancien contrôle remis fait
   échouer son test).
 - Réglage `residence_switch_at` (issue #8) : écrit en production le 20/12, avant le déploiement

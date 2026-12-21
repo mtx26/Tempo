@@ -72,7 +72,7 @@ from tempo.domain.ops import DomainError
 from tempo.planning.engine import under_way
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
-from tempo.planning.views import changes_by_day, schedule_items, span_words
+from tempo.planning.views import changes_by_day, deadline_words, schedule_items, span_words
 from tempo.timeutil import end_of_day
 from tempo.transport.itinerary import describe_travel
 
@@ -1408,9 +1408,9 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         last = datetime.fromisoformat(end).astimezone(tz) - timedelta(minutes=1)
         action += f", échéance le {last:%d/%m}"
     if exceeded := result.get("deadline_exceeded"):
-        before = datetime.fromisoformat(exceeded).astimezone(tz) - timedelta(minutes=1)
-        hour = "" if (before.hour, before.minute) == (23, 59) else f" à {before:%H:%M}"
-        action += f", échéance dépassée (prévue le {before:%d/%m}{hour})"
+        action += (
+            f", échéance dépassée (prévue {deadline_words(datetime.fromisoformat(exceeded), tz)})"
+        )
     action += _occurrences(result)
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"

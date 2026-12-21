@@ -14,8 +14,8 @@ nothing else.
 - When the checks pass on a push to `main`, CI
   ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) publishes both images to GHCR,
   tagged `sha-<short>` (the commit's first 7 characters).
-- A `vX.Y.Z` tag adds the tag `X.Y.Z` to these same images, without rebuilding them (see
-  [releasing](releasing.md)).
+- A `vX.Y.Z` tag adds the tags `X.Y.Z` and `latest` to these same images, without
+  rebuilding them (see [releasing](releasing.md)).
 - Stacks pin `X.Y.Z`. `latest` follows the last release; no stack uses it. The images are public.
 
 ## tempo-backend

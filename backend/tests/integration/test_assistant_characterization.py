@@ -530,6 +530,14 @@ def test_a_cancelled_activity_is_restored_in_words(session: Session) -> None:
     assert restored.text.startswith(  # not placed yet: no time (never its window's start)
         "Aperçu à confirmer. Restauration de l'activité « Endurance fondamentale » (60 min). "
     ), restored.text
+    early = {**change, "restore": True, "start": "2026-12-07T06:10"}
+    placed = assistant(
+        ScriptedModels(response(tool_use("update_event", early)), response(say("C'est fait.")))
+    ).reply(lia_context(session, thread="other"), "à 6 h 10, celui que j'ai supprimé", [])
+    assert placed.text.startswith(  # outside its window: it widens (21/12)
+        "Aperçu à confirmer. Restauration de l'activité « Endurance fondamentale » (60 min) "
+        "le 07/12 à 06:10. "
+    ), placed.text
 
 
 def test_a_recurring_goal_is_previewed_per_period(session: Session) -> None:
