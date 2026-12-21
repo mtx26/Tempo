@@ -155,6 +155,11 @@ not matter: journeys follow real time as usual.
 With Claude, the same applies: Claude shows the preview and confirms it only after your answer.
 Claude decides only the requests prepared with Claude, never Lia's.
 
+A yes or a no counts only as the first thing Lia or Claude does with your message, before
+reading anything: a text read meanwhile (an agenda title, a coach's e-mail) never decides for
+you. If Claude reads something after showing a preview, the preview lapses and Claude shows it
+again before you answer.
+
 ## Answer a clarification
 
 If Tempo asks a question, answer it in the same conversation.

@@ -177,6 +177,7 @@ def test_a_read_after_claude_s_preview_makes_it_lapse(server: str, engine: Engin
                 "confirm_changes", {"proposal_id": proposal, "approve": True}
             )
             assert trapped.is_error
+            assert "prépare-la et montre-la de nouveau" in trapped.content[0].text  # type: ignore[union-attr]
             again = await client.call_tool("propose_changes", change)
             done = await client.call_tool(
                 "confirm_changes",

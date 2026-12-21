@@ -75,10 +75,13 @@ class Lia:
         return (result.structured_content or {}).get("prompt", ""), meta.get("lia/reply")
 
     async def call(
-        self, name: str, arguments: dict[str, Any], calls: int = 1, answer: int = 1
+        self, name: str, arguments: dict[str, Any], calls: int = 1, answer: int | None = 1
     ) -> Any:
-        """The outcome the model reads, or the reply that ends the turn (``lia/reply``)."""
-        meta = {"lia/turn": self.turn, "lia/calls": calls, "lia/answer": answer}
+        """The outcome the model reads, or the reply that ends the turn (``lia/reply``);
+        ``answer`` None: a Lia that does not say which answer of the model it is."""
+        meta = {"lia/turn": self.turn, "lia/calls": calls}
+        if answer is not None:
+            meta["lia/answer"] = answer
         result = await self.client.call_tool(name, arguments, meta=cast(RequestParamsMeta, meta))
         assert not result.is_error, result.content
         meta = result.meta or {}
@@ -206,8 +209,9 @@ def test_a_turn_kept_by_lia_previews_then_applies(server: str, engine: Engine) -
 def test_a_decision_comes_before_anything_the_model_reads(server: str, engine: Engine) -> None:
     """Lia#1, user's decision of 21/12 (#44): a text read in the turn (an agenda title, a coach's
     e-mail, a Moodle page) never decides for the person. A decision after a read of Tempo, or
-    after the model's first answer (it may have read another server: ``lia/answer``), is
-    refused and the request keeps waiting; taken first, then a read, it is applied."""
+    after the model's first answer (it may have read another server: ``lia/answer``), or
+    without knowing which answer it is, is refused and the request keeps waiting; taken first,
+    then a read, it is applied."""
 
     async def scenario() -> None:
         async with connect(server) as client:
@@ -216,7 +220,7 @@ def test_a_decision_comes_before_anything_the_model_reads(server: str, engine: E
             await lia.call("upsert_place", PLACE)
             preview = await lia.end("J'ajoute Campus, d'accord ?")
             decide = {"proposal_id": preview["proposal_id"], "approve": True}
-            for read, answer in ((True, 1), (False, 2)):
+            for read, answer in ((True, 1), (False, 2), (False, None)):
                 await lia.start("Qu'est-ce que j'ai demain ?")
                 if read:
                     assert (await lia.call("list_places", {}))["ok"]

@@ -237,9 +237,10 @@ class Turn:
     begin (``_prepare``), after its decisions: that of its preview. Read once they are undone,
     it could hold a re-plan asked while the preview was computed (by the departure check, which
     waits for the row the steps hold), that the agreement would then acknowledge (#2)."""
-    answer: int = 1
+    answer: int | None = 1
     """The model's answer the call belongs to (``lia/answer``): after the first, it may have
-    read another server, so a decision is refused (``decide``)."""
+    read another server, so a decision is refused (``decide``), as when it is unknown (None:
+    the client did not say)."""
     waiting: str | None = None
     """The re-plan request waiting then (its revision, read with ``revision``): the plan of the
     preview answers it, the agreement does not ask it again (``store.real_time_since``)."""
@@ -397,7 +398,7 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
         row = turn.decidable.get(str(body.proposal_id))
         if row is None:
             raise OpError("cette demande n'attend pas de décision")
-        if turn.answer > 1 or any(op["name"] != "decide_proposal" for op in turn.operations):
+        if turn.answer != 1 or any(op["name"] != "decide_proposal" for op in turn.operations):
             raise OpError(
                 "une demande en attente se décide en premier, avant toute lecture ou tout "
                 "changement du tour"
@@ -627,8 +628,10 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
     """The user's decision on the request waiting in ``ctx``'s own thread (``prepare``), told
     where the request was made (user's decision of 08/12): never another owner's request."""
     row = next((r for r in active_requests(ctx) if r.id == body.proposal_id), None)
-    if row is None:
-        raise OpError("cette demande n'attend pas de décision")
+    if row is None:  # decided, another owner's, or lapsed (15 min, another call: ``api.mcp``)
+        raise OpError(
+            "cette demande n'attend pas ou plus de décision : prépare-la et montre-la de nouveau"
+        )
     return decide_request(ctx, row, body)
 
 
@@ -1191,7 +1194,7 @@ class TurnCall(Strict):
     name: str
     arguments: dict[str, Any]
     calls: int = Field(default=1, ge=1, description="Calls in the model's answer.")
-    answer: int = Field(default=1, ge=1, description="The model's answer, from 1.")
+    answer: int | None = Field(default=1, ge=1, description="The model's answer, from 1.")
     ids: list[str] = Field(default_factory=list)
     """Identifiers its changes created: the same ones when it runs again."""
     facts: list[dict[str, Any]] = Field(default_factory=list)
@@ -1231,7 +1234,7 @@ def turn_call(
     name: str,
     arguments: dict[str, Any],
     calls: int,
-    answer: int = 1,
+    answer: int | None = 1,
 ) -> tuple[dict[str, Any] | Reply, TurnState]:
     """One tool the model calls, in a turn its client keeps: the turn runs again from its
     state, then the call; everything is undone and the outcome is given back with the new

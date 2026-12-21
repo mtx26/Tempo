@@ -54,8 +54,9 @@ INSTRUCTIONS = (
     "Tempo plans the user's week. Read with the read tools. Changes are never applied "
     "directly: propose_changes previews them, show that preview to the user, then call "
     "confirm_changes only when the user's last message clearly agrees (approve) or refuses "
-    "(not approve), first, before any other Tempo tool: any other call makes the preview lapse "
-    "(prepare it and show it again). Never confirm on your own initiative. A preview stays valid "
+    "(not approve), first, before any other Tempo tool: any tool but propose_changes makes "
+    "the waiting preview lapse (prepare all its changes again and show it). Never confirm on "
+    "your own initiative. A preview stays valid "
     f"{PLAN_PROPOSAL_VALIDITY.seconds // 60} minutes."
 )
 REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
@@ -67,14 +68,15 @@ REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
         "previewed and rolled back: nothing is applied. "
         "A re-plan the user asks for goes in plan (previewed too, even alone). "
         "Returns the preview and the proposal_id that waits for the user's decision. A new "
-        "request joins the one already waiting. A failing change stops the batch: nothing "
+        "request joins the one still waiting (another tool makes it lapse). A failing change "
+        "stops the batch: nothing "
         "waits.",
     ),
     "confirm_changes": (
         DecideIn,
         "Record the user's decision on the request prepared with propose_changes, only after "
-        "the user's explicit answer, before any other Tempo call (one makes the preview "
-        "lapse): approve applies the previewed changes (obsolete if the "
+        "the user's explicit answer, before any other Tempo tool (any but propose_changes "
+        "makes the preview lapse): approve applies the previewed changes (obsolete if the "
         "plan changed since, a session of the preview began or one under way ended, or one of "
         "its journeys left: prepare it again), refusing discards them. Only your own requests.",
     ),
