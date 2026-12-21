@@ -36,7 +36,7 @@ when to leave.
 
 - **Server**: secrets and `TEMPO_*` variables, one token per client:
   [server settings](docs/configuration.md#server-settings).
-- **Home Assistant**: the connection, the phone tracker and the notification script
+- **Home Assistant**: the connection, the phone tracker and the phones to notify
   ([Configure](docs/home-assistant.md#configure)), then the known places, the calendars of
   deadlines and the university timetable ([Options](docs/home-assistant.md#options)).
 - **Everything else** (places, residences, scheduling conditions, preferences, reminders) is

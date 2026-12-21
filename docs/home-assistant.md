@@ -14,13 +14,9 @@ the [reference](home-assistant-reference.md).
   [development stack](local-stack.md#development-stack).
 - **A phone `device_tracker`** with the attributes `latitude`, `longitude` and `gps_accuracy`.
   Without them, no position is sent.
-- **Optionally, the home's notification script** (`script.xxx`) that delivers every
-  notification of the home to the phone. A `notify.xxx` service is not accepted. The script:
-  - takes the fields `title`, `message`, `sujet` (Tempo sends `tempo`), `urgence` (`info`,
-    `important` or `urgent`, chosen by Tempo for each notification) and `data`;
-  - passes `data` to the phone unchanged (tags, buttons, `live_update`);
-  - may add its own delivery rules (quiet hours, interruption level, group), but must not drop
-    or merge notifications: Tempo never sends the same one twice.
+- **Optionally, one or more phones of the Home Assistant app** (devices of the Mobile App
+  integration) to receive the notifications. Anything that registers as such a phone works too,
+  for example a relay that applies the home's own rules (quiet hours) before passing them on.
 
 ### Compatibility
 
@@ -59,8 +55,7 @@ Go to **Settings → Devices & services → Add integration → Tempo**:
      stack publishes the API port on the node (its `TEMPO_API_PORT`, default 18000).
    - Disable verification only for a self-signed certificate on a trusted network.
 2. **Phone location**: the phone's `device_tracker`, used as your real position.
-3. **Settings**: the home's notification script (optional), for departure alerts,
-   notifications and the questions answered on the phone.
+3. **Settings**: the phones to notify (optional), for departure alerts and notifications.
 
 If the backend rejects the token, Home Assistant asks for a new one (reauthentication).
 
@@ -76,7 +71,7 @@ Open the integration and choose **Configure** to change these at any time:
 |---|---|
 | Phone tracker | The `device_tracker` used as your real position. |
 | Polling interval | How often the integration reads the backend. Default 60 s, minimum 30 s, maximum 3600 s. |
-| Notification script | The home's notification script (see [Requirements](#requirements)). |
+| Phones to notify | The phones of the Home Assistant app that receive the notifications (see [Requirements](#requirements)). |
 | Public calendar address | The `https` address of the host that publishes `/calendar/`, without a path. |
 | Known places (zones) | The Home Assistant zones that are Tempo's known places (see the [reference](home-assistant-reference.md)). |
 | Course calendars | Home Assistant calendars whose events are your classes, for example the university timetable added with Remote Calendar. |

@@ -16,14 +16,13 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    DeviceSelector,
+    DeviceSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
-    SelectSelector,
-    SelectSelectorConfig,
-    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -40,14 +39,13 @@ from .const import (
     CONF_BUSY_CALENDARS,
     CONF_CALENDAR_BASE_URL,
     CONF_COURSE_CALENDARS,
-    CONF_NOTIFY_SERVICE,
+    CONF_PHONES,
     CONF_TRACKER_ENTITY_ID,
     CONF_ZONES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOGGER,
     MIN_SCAN_INTERVAL,
-    NOTIFY_DOMAINS,
 )
 from .coordinator import TempoConfigEntry
 
@@ -104,13 +102,10 @@ async def _patch_settings(client: TempoApiClient, payload: dict[str, Any]) -> di
     return {}
 
 
-def _notify_selector(hass: HomeAssistant) -> SelectSelector:
-    """Scripts known to Home Assistant: the home's notification script (another name can still
-    be typed)."""
-    names = sorted(hass.states.async_entity_ids("script"))
-    return SelectSelector(
-        SelectSelectorConfig(options=names, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
-    )
+PHONES_SELECTOR = DeviceSelector(
+    DeviceSelectorConfig(filter={"integration": "mobile_app"}, multiple=True)
+)
+"""Phones of the Home Assistant app that receive Tempo's notifications (``notify_bridge``)."""
 
 
 CALENDAR_LISTS = (CONF_COURSE_CALENDARS, CONF_BUSY_CALENDARS)
@@ -131,15 +126,6 @@ def _calendar_selector(hass: HomeAssistant, entry_id: str) -> EntitySelector:
 
 ZONES_SELECTOR = EntitySelector(EntitySelectorConfig(domain="zone", multiple=True))
 """Zones that are Tempo's known places (pushed by ``zones.py``)."""
-
-
-def _check_notify(hass: HomeAssistant, notify: str) -> dict[str, str]:
-    domain, _, name = notify.partition(".")
-    if notify and (
-        not notify.startswith(NOTIFY_DOMAINS) or not hass.services.has_service(domain, name)
-    ):
-        return {CONF_NOTIFY_SERVICE: "invalid_notify_service"}
-    return {}
 
 
 class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -215,20 +201,13 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """First technical setting: the notify service."""
-        errors: dict[str, str] = {}
+        """First technical setting: the phones to notify."""
         if user_input is not None:
-            notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
-            errors = _check_notify(self.hass, notify)
-            if not errors:
-                options = {CONF_NOTIFY_SERVICE: notify} if notify else {}
-                return self.async_create_entry(title="Tempo", data=self._data, options=options)
-        fields = {probatio.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass)}
-        return self.async_show_form(
-            step_id="settings",
-            data_schema=self.add_suggested_values_to_schema(probatio.Schema(fields), user_input),
-            errors=errors,
-        )
+            phones = user_input.get(CONF_PHONES) or []
+            options = {CONF_PHONES: phones} if phones else {}
+            return self.async_create_entry(title="Tempo", data=self._data, options=options)
+        fields = {probatio.Optional(CONF_PHONES): PHONES_SELECTOR}
+        return self.async_show_form(step_id="settings", data_schema=probatio.Schema(fields))
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Start reauthentication after the token was rejected."""
@@ -287,8 +266,8 @@ def _calendar_url(base: str, paths: dict[str, str] | None) -> str:
 
 
 class TempoOptionsFlow(OptionsFlowWithReload):
-    """Technical options: phone tracker, polling interval, notify service, page opened by a
-    notification to confirm, public calendar address, zones and calendars read by Tempo.
+    """Technical options: phone tracker, polling interval, phones to notify, public calendar
+    address, zones and calendars read by Tempo.
     Everything else (places, residences, rules, tasks, events) is managed by conversation with
     Lia (the home's assistant) or Claude.
     """
@@ -315,12 +294,10 @@ class TempoOptionsFlow(OptionsFlowWithReload):
         )
         calendar_paths = await _calendar_paths(client)
         if user_input is not None:
-            notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
-            errors = _check_notify(self.hass, notify)
             tracker = user_input[CONF_TRACKER_ENTITY_ID]
             calendars = {key: sorted(user_input.get(key) or []) for key in CALENDAR_LISTS}
             ticked = [entity_id for chosen in calendars.values() for entity_id in chosen]
-            if not errors and len(ticked) != len(set(ticked)):
+            if len(ticked) != len(set(ticked)):
                 errors = {"base": "calendar_in_two_lists"}
             if not errors and tracker != current_tracker:
                 errors = await _push_tracker(client, tracker)
@@ -329,8 +306,8 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     CONF_TRACKER_ENTITY_ID: tracker,
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
                 }
-                if notify:
-                    options[CONF_NOTIFY_SERVICE] = notify
+                if phones := user_input.get(CONF_PHONES) or []:
+                    options[CONF_PHONES] = phones
                 options.update({key: chosen for key, chosen in calendars.items() if chosen})
                 if zones := sorted(user_input.get(CONF_ZONES) or []):
                     options[CONF_ZONES] = zones
@@ -351,7 +328,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     mode=NumberSelectorMode.BOX,
                 )
             ),
-            probatio.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
+            probatio.Optional(CONF_PHONES): PHONES_SELECTOR,
             probatio.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
@@ -363,7 +340,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
         suggested = {
             CONF_TRACKER_ENTITY_ID: current_tracker,
             CONF_SCAN_INTERVAL: entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
-            CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
+            CONF_PHONES: entry.options.get(CONF_PHONES, []),
             CONF_CALENDAR_BASE_URL: base,
             CONF_ZONES: entry.options.get(CONF_ZONES, []),
             **{key: entry.options.get(key, []) for key in CALENDAR_LISTS},

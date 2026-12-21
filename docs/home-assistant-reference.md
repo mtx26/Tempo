@@ -10,7 +10,7 @@ sequenceDiagram
     participant Phone as Phone device_tracker
     participant Int as Tempo integration
     participant API as Tempo backend
-    participant Script as Notification script
+    participant Phones as Phones to notify
     participant Lia
 
     Note over Int,API: Home Assistant has started
@@ -22,9 +22,9 @@ sequenceDiagram
         API-->>Int: plan, remaining work, proposals, notifications, context, places, problems
         Int->>Int: update calendars, to-do list, sensors and persistent notifications
         Int->>API: PUT /v1/calendars (ticked calendars, when their events changed)
-        opt Notification script configured
-            Int->>Script: new information (title, message, sujet, urgence, data)
-            Script-->>Int: delivered
+        opt Phones chosen
+            Int->>Phones: new information (notify.mobile_app_<name>: title, message, data)
+            Phones-->>Int: delivered
         end
         Int->>API: acknowledge_notification
         opt Questions or problems not yet handed to Lia
@@ -59,10 +59,10 @@ sequenceDiagram
     phone has moved more than 100 m, or when it entered or left one of those zones. A failed
     send is retried at the next state change.
   - A state without `latitude`, `longitude` or `gps_accuracy` is not sent. Nothing is inferred.
-- **Position requests during a trip.** With the notification script configured, from 30 minutes
-  before the next departure and while the departure check runs, the integration asks the phone
-  for its position every 2 minutes (the message `request_location_update` through the script):
-  an iPhone rarely sends it by itself. It stops asking once the user is on board (departure
+- **Position requests during a trip.** When the phone tracker belongs to a phone of the Home
+  Assistant app, from 30 minutes before the next departure and while the departure check runs,
+  the integration asks that phone for its position every 2 minutes (the message
+  `request_location_update`): an iPhone rarely sends it by itself. It stops asking once the user is on board (departure
   status `on_board`).
 - **Known places.** The zones chosen in the [options](home-assistant.md#options) are Tempo's
   known places.
@@ -165,11 +165,14 @@ the last poll succeeded, counts and the last data read, redacted as described in
 - **Information** (departure alerts and reminders, reminders, changed classes, news of a
   journey, a routing outage, a coach's element kept): every unread one becomes a Home Assistant
   persistent notification.
-- With the notification script configured, the integration also sends it to the script with
-  the fields `title`, `message`, `sujet` (`tempo`), `urgence` and `data`. It waits for the
-  result, then acknowledges the notification in the backend (`acknowledge_notification`). A
-  failed delivery is retried at the next poll. Without the script, the notification is
-  acknowledged once shown.
+- With phones chosen, the integration also sends it to each one in the Home Assistant app's
+  format, through its `notify.mobile_app_<name>` service (the name the phone registered with):
+  `title`, `message` and `data` with `tag`, `group` (`tempo`) and `push.interruption-level`. It
+  waits for the result, then acknowledges the notification in the backend
+  (`acknowledge_notification`). A failed delivery is retried at the next poll, for every phone:
+  one that already has it replaces it in place (same tag). Without a phone, the notification is
+  acknowledged once shown. Tempo applies none of the home's rules (quiet hours, a cap on the
+  level): a phone that relays to others applies its own.
 - Both carry the backend's tag as `tempo_<tag>` (on the phone: letters, digits, `-` and `_`, at
   most 64 characters). A notification replaces the one shown with the same tag: the alerts and
   reminders of the same journey share their tag, so the latest replaces the previous one in
@@ -179,13 +182,13 @@ the last poll succeeded, counts and the last data read, redacted as described in
   [Questions through Lia](#questions-through-lia)). The integration neither shows, sends nor
   acknowledges them.
 
-### Urgency
+### Interruption level
 
-| `urgence` | Notifications |
+| `push.interruption-level` | Notifications |
 |---|---|
-| `urgent` | A departure alert (`departure`) for an earlier departure or a compromised trip: status `leave_earlier`, `at_risk`, `late` or `impossible`. |
-| `important` | The other departure alerts, departure reminders, reminders, changed classes and news of a journey (kinds `departure`, `departure_reminder`, `reminder`, `ics_changed`, `transport`). |
-| `info` | Every other notification and Claude's requests. |
+| `time-sensitive` | A departure alert (`departure`) for an earlier departure or a compromised trip: status `leave_earlier`, `at_risk`, `late` or `impossible`. |
+| `active` | The other departure alerts, departure reminders, reminders, changed classes and news of a journey (kinds `departure`, `departure_reminder`, `reminder`, `ics_changed`, `transport`). |
+| `passive` | Every other notification and Claude's requests. |
 
 ### Live trip notification
 
@@ -198,7 +201,7 @@ the last poll succeeded, counts and the last data read, redacted as described in
 
 ### Changes to confirm
 
-A request prepared with Claude is sent once to the notification script (`info`), titled
+A request prepared with Claude is sent once to the phones (`passive`), titled
 « Tempo : » followed by its title: the text asks you to confirm or refuse it in your
 conversation with Claude. A request prepared with Lia is confirmed in her conversation, and a
 source's proposal goes to Lia (below): the integration sends neither.

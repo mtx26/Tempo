@@ -36,10 +36,10 @@
         "title": "Settings",
         "description": "Technical settings, all editable later in the integration options. Places, rules, tasks and events are managed in conversation with Lia (the home's assistant) or Claude.",
         "data": {
-          "notify_service": "Notification script (optional)"
+          "phones": "Phones to notify (optional)"
         },
         "data_description": {
-          "notify_service": "The home's notification script (fields title, message, sujet, urgence, data), the only way to the phone: departure alerts and notifications, each with its urgency."
+          "phones": "Phones of the Home Assistant app that receive Tempo's notifications and departure alerts, each with its own interruption level."
         }
       }
     },
@@ -47,8 +47,7 @@
       "cannot_connect": "Failed to connect to the Tempo backend.",
       "invalid_auth": "Invalid token.",
       "invalid_url": "Invalid URL (http or https required).",
-      "unknown": "Unexpected error.",
-      "invalid_notify_service": "Unknown notification script (expected script.xxx)."
+      "unknown": "Unexpected error."
     },
     "abort": {
       "already_configured": "This Tempo backend is already configured.",
@@ -62,7 +61,7 @@
         "data": {
           "tracker_entity_id": "Phone device tracker",
           "scan_interval": "Polling interval",
-          "notify_service": "Notification script (optional)",
+          "phones": "Phones to notify (optional)",
           "calendar_base_url": "Public calendar address (optional)",
           "zones": "Known places (zones)",
           "course_calendars": "Calendars of classes",
@@ -70,7 +69,7 @@
         },
         "data_description": {
           "scan_interval": "Seconds between two polls of the backend (minimum 30).",
-          "notify_service": "The home's notification script (fields title, message, sujet, urgence, data) that delivers to the phone; used for departure alerts and notifications, each with its urgency. A notify service is no longer used.",
+          "phones": "Phones of the Home Assistant app that receive Tempo's notifications and departure alerts, each with its own interruption level.",
           "calendar_base_url": "The https address of the Cloudflare host that publishes /calendar/, without a path.",
           "zones": "Zones of Home Assistant that are Tempo's places: their name, position and radius come from Home Assistant (Tempo keeps the public transport stop). A zone left out stays a place in Tempo, no longer updated.",
           "course_calendars": "Calendars whose events are classes (for example the university timetable): Tempo plans around them, asks « are you going to class? » and shows class changes on the tablet. An unticked calendar has its events removed from Tempo. Tempo's own calendars are not offered.",
@@ -82,7 +81,6 @@
     "error": {
       "cannot_connect": "Failed to connect to the Tempo backend.",
       "invalid_auth": "Invalid token.",
-      "invalid_notify_service": "Unknown notification script (expected script.xxx).",
       "unknown": "Unexpected error.",
       "calendar_in_two_lists": "A calendar can be in one list only: classes or other calendars."
     }

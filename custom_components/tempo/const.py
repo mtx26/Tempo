@@ -10,10 +10,8 @@ DOMAIN: Final = "tempo"
 LOGGER = logging.getLogger(__package__)
 
 CONF_TRACKER_ENTITY_ID: Final = "tracker_entity_id"
-CONF_NOTIFY_SERVICE: Final = "notify_service"
-NOTIFY_DOMAINS: Final = ("script.",)
-"""The home's notification script, the only door to the phone (``notify_bridge``,
-infrastructure#9); a ``notify.xxx`` service is no longer used."""
+CONF_PHONES: Final = "phones"
+"""Phones of the Home Assistant app (devices) that receive Tempo's notifications (#46)."""
 CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
 CONF_COURSE_CALENDARS: Final = "course_calendars"
 """Calendars whose events Tempo reads as classes (issue #25, pushed by ``calendars.py``)."""

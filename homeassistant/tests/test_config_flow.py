@@ -10,7 +10,7 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_API_TOKEN, CONF_SCAN_INTERVAL, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant.common import MockConfigEntry, async_mock_service
+from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.tempo.config_flow import _calendar_url
@@ -18,12 +18,12 @@ from custom_components.tempo.const import (
     CONF_BUSY_CALENDARS,
     CONF_CALENDAR_BASE_URL,
     CONF_COURSE_CALENDARS,
-    CONF_NOTIFY_SERVICE,
+    CONF_PHONES,
     CONF_TRACKER_ENTITY_ID,
     DOMAIN,
 )
 
-from .conftest import BASE, TOKEN, TRACKER, calls, mock_backend
+from .conftest import BASE, TOKEN, TRACKER, calls, mock_backend, phone
 
 USER_INPUT = {CONF_URL: "HTTP://Tempo-API:8000/", CONF_API_TOKEN: TOKEN, CONF_VERIFY_SSL: True}
 
@@ -157,25 +157,14 @@ async def test_reauth(
 async def test_options_flow(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
-    """Options change the tracker (pushed to the backend), interval and notify service."""
-    async_mock_service(hass, "script", "notifier")
+    """Options change the tracker (pushed to the backend), interval and phones to notify."""
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
     assert result["type"] is FlowResultType.FORM
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {
-            CONF_TRACKER_ENTITY_ID: "device_tracker.other",
-            CONF_SCAN_INTERVAL: 120,
-            CONF_NOTIFY_SERVICE: "notify.unknown",
-        },
-    )
-    assert result["errors"] == {CONF_NOTIFY_SERVICE: "invalid_notify_service"}
 
     chosen = {
         CONF_TRACKER_ENTITY_ID: "device_tracker.other",
         CONF_SCAN_INTERVAL: 120,
-        CONF_NOTIFY_SERVICE: "script.notifier",
+        CONF_PHONES: [phone(hass, "iPhone"), phone(hass, "Relais")],
     }
     result = await hass.config_entries.options.async_configure(result["flow_id"], chosen)
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -255,20 +244,17 @@ async def _to_settings(hass: HomeAssistant) -> str:
     return flow_id
 
 
-async def test_first_setup_chooses_notify_and_home(
+async def test_first_setup_chooses_phones_and_home(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    """The first configuration sets the notify service."""
+    """The first configuration chooses the phones to notify."""
     mock_backend(aioclient_mock)
     aioclient_mock.post(f"{BASE}/v1/operations/upsert_place", json={"ok": True, "result": {}})
-    async_mock_service(hass, "script", "notifier")
+    device = phone(hass)
     flow_id = await _to_settings(hass)
-    result = await hass.config_entries.flow.async_configure(
-        flow_id,
-        {CONF_NOTIFY_SERVICE: "script.notifier"},
-    )
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_PHONES: [device]})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["options"] == {CONF_NOTIFY_SERVICE: "script.notifier"}
+    assert result["options"] == {CONF_PHONES: [device]}
 
 
 async def test_options_show_the_phone_calendar_url(

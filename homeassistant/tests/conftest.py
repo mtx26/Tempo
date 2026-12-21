@@ -13,6 +13,8 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, UrlManager
 from homeassistant.const import CONF_API_TOKEN, CONF_URL, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -322,6 +324,26 @@ def mock_config_entry() -> MockConfigEntry:
             CONF_TRACKER_ENTITY_ID: TRACKER,
         },
     )
+
+
+def phone(hass: HomeAssistant, name: str = "iPhone", tracker: str | None = None) -> str:
+    """A phone of the Home Assistant app (a device of ``mobile_app``, registered as ``name``),
+    with its ``tracker`` entity if given; its device id."""
+    app = MockConfigEntry(domain="mobile_app", title=name)
+    app.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=app.entry_id, identifiers={("mobile_app", name)}, name=name
+    )
+    if tracker is not None:
+        er.async_get(hass).async_get_or_create(
+            "device_tracker",
+            "mobile_app",
+            name,
+            suggested_object_id=tracker.partition(".")[2],
+            config_entry=app,
+            device_id=device.id,
+        )
+    return device.id
 
 
 async def poll(hass: HomeAssistant) -> None:
