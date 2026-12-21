@@ -156,9 +156,10 @@ With Claude, the same applies: Claude shows the preview and confirms it only aft
 Claude decides only the requests prepared with Claude, never Lia's.
 
 A yes or a no counts only as the first thing Lia or Claude does with your message, before
-reading anything: a text read meanwhile (an agenda title, a coach's e-mail) never decides for
-you. If Claude reads something after showing a preview, the preview lapses and Claude shows it
-again before you answer.
+reading anything: a text read after your message (an agenda title, a coach's e-mail) never
+decides for you. What the assistant already has with your message, such as the title of a
+coach's proposal waiting for your answer, is not covered. If Claude reads something after
+showing a preview, the preview lapses and Claude shows it again before you answer.
 
 ## Answer a clarification
 
