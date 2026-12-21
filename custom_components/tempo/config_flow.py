@@ -41,7 +41,6 @@ from .const import (
     CONF_CALENDAR_BASE_URL,
     CONF_COURSE_CALENDARS,
     CONF_NOTIFY_SERVICE,
-    CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
     CONF_ZONES,
     DEFAULT_SCAN_INTERVAL,
@@ -319,9 +318,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
             errors = _check_notify(self.hass, notify)
             tracker = user_input[CONF_TRACKER_ENTITY_ID]
-            page = (user_input.get(CONF_PROPOSAL_PAGE) or "").strip()
-            if not errors and page and not page.startswith("/"):
-                errors = {CONF_PROPOSAL_PAGE: "invalid_page"}
             calendars = {key: sorted(user_input.get(key) or []) for key in CALENDAR_LISTS}
             ticked = [entity_id for chosen in calendars.values() for entity_id in chosen]
             if not errors and len(ticked) != len(set(ticked)):
@@ -338,8 +334,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 options.update({key: chosen for key, chosen in calendars.items() if chosen})
                 if zones := sorted(user_input.get(CONF_ZONES) or []):
                     options[CONF_ZONES] = zones
-                if page:
-                    options[CONF_PROPOSAL_PAGE] = page
                 base = (user_input.get(CONF_CALENDAR_BASE_URL) or "").strip().rstrip("/")
                 if base:
                     options[CONF_CALENDAR_BASE_URL] = base
@@ -358,7 +352,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 )
             ),
             probatio.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
-            probatio.Optional(CONF_PROPOSAL_PAGE): TextSelector(),
             probatio.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
@@ -371,7 +364,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_TRACKER_ENTITY_ID: current_tracker,
             CONF_SCAN_INTERVAL: entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
             CONF_NOTIFY_SERVICE: entry.options.get(CONF_NOTIFY_SERVICE, ""),
-            CONF_PROPOSAL_PAGE: entry.options.get(CONF_PROPOSAL_PAGE, ""),
             CONF_CALENDAR_BASE_URL: base,
             CONF_ZONES: entry.options.get(CONF_ZONES, []),
             **{key: entry.options.get(key, []) for key in CALENDAR_LISTS},

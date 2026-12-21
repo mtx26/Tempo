@@ -19,7 +19,6 @@ from custom_components.tempo.const import (
     CONF_CALENDAR_BASE_URL,
     CONF_COURSE_CALENDARS,
     CONF_NOTIFY_SERVICE,
-    CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
     DOMAIN,
 )
@@ -178,17 +177,10 @@ async def test_options_flow(
         CONF_SCAN_INTERVAL: 120,
         CONF_NOTIFY_SERVICE: "script.notifier",
     }
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**chosen, CONF_PROPOSAL_PAGE: "lovelace/lia"}
-    )
-    assert result["errors"] == {CONF_PROPOSAL_PAGE: "invalid_page"}
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**chosen, CONF_PROPOSAL_PAGE: " /lovelace/lia "}
-    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], chosen)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert init_integration.options == {**chosen, CONF_PROPOSAL_PAGE: "/lovelace/lia"}
+    assert init_integration.options == chosen
     assert calls(aioclient_mock, "POST", "/v1/operations/update_settings")[-1][2] == {
         "tracker_entity_id": "device_tracker.other"
     }

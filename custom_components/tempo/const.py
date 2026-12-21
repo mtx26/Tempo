@@ -15,7 +15,6 @@ NOTIFY_DOMAINS: Final = ("script.",)
 """The home's notification script, the only door to the phone (``notify_bridge``,
 infrastructure#9); a ``notify.xxx`` service is no longer used."""
 CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
-CONF_PROPOSAL_PAGE: Final = "proposal_page"
 """Home Assistant page a tap on a change-to-confirm notification opens (``/lovelace/lia``: the
 dashboard of Lia's card, with the conversation); empty: the app opens as before."""
 CONF_COURSE_CALENDARS: Final = "course_calendars"

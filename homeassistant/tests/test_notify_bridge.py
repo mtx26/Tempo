@@ -10,22 +10,19 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
 from homeassistant.core import (
-    Context,
     HomeAssistant,
     ServiceCall,
-    ServiceResponse,
-    SupportsResponse,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
     MockConfigEntry,
+    async_capture_events,
     async_mock_service,
 )
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.tempo.const import CONF_NOTIFY_SERVICE, CONF_PROPOSAL_PAGE
+from custom_components.tempo.const import CONF_NOTIFY_SERVICE
 
 from .conftest import PROPOSALS, SUMMARY, calls, mock_backend, poll, setup_entry
 
@@ -116,13 +113,13 @@ async def test_a_trip_alert_replaces_the_previous_one(
     assert [a[2] for a in acks] == [{"id": "reminder-2"}]
 
 
-async def test_proposal_pushed_once_without_actions(
+async def test_only_a_request_of_claude_is_pushed(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
     mock_config_entry: MockConfigEntry,
 ) -> None:
-    """A pending proposal outside a conversation with Lia is pushed once, without button, and
-    an action event that is not one of Tempo's buttons says nothing to anyone."""
+    """A source's proposal goes to Lia's inbox and a request prepared with Lia is confirmed in
+    her conversation (#36): neither is pushed; Claude's is, once."""
     notify_calls = async_mock_service(hass, "script", "notifier")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
@@ -130,63 +127,13 @@ async def test_proposal_pushed_once_without_actions(
         data=dict(mock_config_entry.data),
         options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
-    mock_backend(aioclient_mock)
+    lia = {**PROPOSALS[0], "id": "prop-2", "conversation_id": "lia-0a"}
+    claude = {**PROPOSALS[0], "id": "prop-3", "requested_by": "claude"}
+    mock_backend(aioclient_mock, proposals=[PROPOSALS[0], lia, claude])
     await setup_entry(hass, entry)
-
-    assert all("actions" not in c.data["data"] for c in notify_calls)
-    proposal_calls = [c for c in notify_calls if "proposal" in c.data["data"].get("tag", "")]
-    assert len(proposal_calls) == 1
-    assert "Répondez à Tempo" in proposal_calls[0].data["message"]
-
     await poll(hass)
-    assert len([c for c in notify_calls if "proposal" in c.data["data"].get("tag", "")]) == 1
-
-    hass.bus.async_fire("mobile_app_notification_action", {"action": "TEMPO_APPROVE_prop-1"})
-    await hass.async_block_till_done()
-    assert calls(aioclient_mock, "POST", "/v1/proposals/prop-1/approve") == []
-
-
-async def test_a_tap_on_a_proposal_opens_the_chosen_page(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
-) -> None:
-    """With the option, a tap on the notification of a change to confirm opens that page (the
-    dashboard of Lia's card); the other notifications open the app as before."""
-    notify_calls = async_mock_service(hass, "script", "notifier")
-    entry = MockConfigEntry(
-        domain=mock_config_entry.domain,
-        unique_id=mock_config_entry.unique_id,
-        data=dict(mock_config_entry.data),
-        options={
-            CONF_NOTIFY_SERVICE: "script.notifier",
-            CONF_PROPOSAL_PAGE: "/lovelace/lia",
-        },
-    )
-    mock_backend(aioclient_mock)
-    await setup_entry(hass, entry)
-    data = {c.data["data"]["tag"]: c.data["data"] for c in notify_calls}
-    assert data["tempo_proposal_prop-1"] == {
-        "tag": "tempo_proposal_prop-1",
-        "clickAction": "/lovelace/lia",
-        "url": "/lovelace/lia",
-    }
-    assert data["tempo_notif-1"] == {"tag": "tempo_notif-1"}
-
-    claude = [*PROPOSALS, {**PROPOSALS[0], "id": "prop-2", "requested_by": "claude"}]
-    aioclient_mock.clear_requests()
-    mock_backend(aioclient_mock, proposals=claude)
-    await poll(hass)
-    pushed = [
-        c.data["data"] for c in notify_calls if c.data["data"]["tag"] == "tempo_proposal_prop-2"
-    ]
-    assert pushed == [{"tag": "tempo_proposal_prop-2"}]  # decided with Claude: the app opens
-
-    # Opened on the conversation where it is answered (the user's choice of 08/12).
-    asked = [*PROPOSALS, {**PROPOSALS[0], "id": "prop-3", "conversation_id": "lia-0a"}]
-    aioclient_mock.clear_requests()
-    mock_backend(aioclient_mock, proposals=asked)
-    await poll(hass)
-    [pushed_3] = [c.data["data"] for c in notify_calls if c.data["data"]["tag"] == "lia-0a"]
-    assert pushed_3["clickAction"] == pushed_3["url"] == "/lovelace/lia?conversation=lia-0a"
+    pushed = [c.data["data"] for c in notify_calls if "proposal" in c.data["data"]["tag"]]
+    assert pushed == [{"tag": "tempo_proposal_prop-3"}]
 
 
 async def test_no_notify_service_no_push(
@@ -223,7 +170,7 @@ async def test_failed_mobile_delivery_is_retried_before_ack(
 
     await poll(hass)
     await poll(hass)
-    assert attempts == {"tempo_notif-1": 2, "tempo_proposal_prop-1": 2}
+    assert attempts == {"tempo_notif-1": 2}
     assert calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification")
 
 
@@ -424,148 +371,36 @@ QUESTION = {
     "message": "Tu as quitté Campus. Tu vas encore au cours ?",
     "created_at": "2026-11-23T07:50:00+01:00",
     "tag": "q-1",
+    "lia": True,
 }
-TAG = "lia-tempo-q-1"
 
 
-async def _with_lia(
-    hass: HomeAssistant,
-    aioclient_mock: AiohttpClientMocker,
-    mock_config_entry: MockConfigEntry,
-    *,
-    proposals_after: list[dict[str, Any]] | None = None,
-) -> tuple[list[ServiceCall], list[ServiceCall]]:
-    """Tempo with a phone and a question, Lia's agent answering « Lia répond. »; after her
-    reply, the backend lists ``proposals_after``."""
+async def test_questions_and_problems_go_to_lia(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """User's decision of 21/12 (#36): what asks something of the user goes to Lia first. The
+    bridge neither shows nor sends nor acknowledges it, and asks Lia to review while the
+    backend has some to hand over; information still goes to the phone."""
     notify_calls = async_mock_service(hass, "script", "notifier")
-    er.async_get(hass).async_get_or_create("conversation", "lia", "lia_assistant")
-    said: list[ServiceCall] = []
-
-    async def process(call: ServiceCall) -> ServiceResponse:
-        said.append(call)
-        if proposals_after is not None:
-            aioclient_mock.clear_requests()
-            mock_backend(aioclient_mock, notifications=[QUESTION], proposals=proposals_after)
-        return {"response": {"speech": {"plain": {"speech": "Lia répond."}}}}
-
+    fired = async_capture_events(hass, "lia_inbox")
     entry = MockConfigEntry(
         domain=mock_config_entry.domain,
         unique_id=mock_config_entry.unique_id,
         data=dict(mock_config_entry.data),
         options={CONF_NOTIFY_SERVICE: "script.notifier"},
     )
-    mock_backend(aioclient_mock, notifications=[QUESTION], proposals=[])
+    mock_backend(aioclient_mock, summary={**SUMMARY, "inbox": 1}, notifications=[QUESTION])
     await setup_entry(hass, entry)
-    hass.services.async_register(
-        "conversation", "process", process, supports_response=SupportsResponse.ONLY
-    )
-    return notify_calls, said
-
-
-async def test_a_question_is_answered_on_the_phone_to_lia(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
-) -> None:
-    """User's request of 11/12: « tu vas au cours ? » has « J'y vais », « Je n'y vais pas » and
-    « Répondre »; the answer is said to Lia with the question, in a conversation of its own, and
-    her reply replaces the question."""
-    notify_calls, said = await _with_lia(hass, aioclient_mock, mock_config_entry)
-    [asked] = [c.data for c in notify_calls if c.data["data"]["tag"] == "lia-tempo-q-1"]
-    assert asked["title"] == "Analyse à 14h00"
-    assert [a["action"] for a in asked["data"]["actions"]] == [
-        "TEMPO_GO_q-1",
-        "TEMPO_SKIP_q-1",
-        "TEMPO_ASK_q-1",
-    ]
-    assert asked["data"]["actions"][2]["behavior"] == "textInput"
-
-    hass.bus.async_fire(
-        "mobile_app_notification_action",
-        {"action": "TEMPO_ASK_q-1", "reply_text": "seulement à 15h"},
-        context=Context(user_id="user-1"),
-    )
-    await hass.async_block_till_done(wait_background_tasks=True)
-    [call] = said
-    # Delivered, the question was acknowledged: it is searched among the read ones too.
-    lookups = calls(aioclient_mock, "POST", "/v1/operations/list_notifications")
-    assert {"unread_only": False, "limit": 50} in [c[2] for c in lookups]
-    assert call.data["conversation_id"] == TAG
-    assert call.data["text"] == (
-        "Tempo me demande : « Analyse à 14h00 : Tu as quitté Campus. Tu vas encore au cours ? »"
-        " Ma réponse : seulement à 15h"
-    )
-    assert call.context.user_id == "user-1"
-    reply = notify_calls[-1].data
-    assert reply["message"] == "Lia répond." and reply["data"]["tag"] == TAG
-    # Nothing to confirm: the conversation goes on with « Répondre ».
-    assert [a["action"] for a in reply["data"]["actions"]] == [f"TEMPO_SAY_{TAG}"]
-
-
-async def test_a_change_lia_leaves_to_confirm_is_confirmed_on_the_phone(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
-) -> None:
-    """« Je n'y vais pas »: Lia shows the change to confirm; her reply carries « Accepter » and
-    « Refuser » (no second notification for the change), said to her in the same
-    conversation."""
-    absence = {**PROPOSALS[0], "id": "prop-9", "conversation_id": TAG}
-    notify_calls, said = await _with_lia(
-        hass, aioclient_mock, mock_config_entry, proposals_after=[absence]
-    )
-    hass.bus.async_fire("mobile_app_notification_action", {"action": "TEMPO_SKIP_q-1"})
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert said[0].data["text"].endswith("Ma réponse : Je n'y vais pas")
-    reply = notify_calls[-1].data
-    assert [a["action"] for a in reply["data"]["actions"]] == [
-        f"TEMPO_YES_{TAG}",
-        f"TEMPO_NO_{TAG}",
-        f"TEMPO_SAY_{TAG}",
-    ]
+    shown = persistent_notification._async_get_or_create_notifications(hass)
+    assert "tempo_q-1" not in shown and notify_calls == []
+    assert calls(aioclient_mock, "POST", "/v1/operations/acknowledge_notification") == []
+    assert len(fired) == 1
     await poll(hass)
-    assert [c for c in notify_calls if c.data["data"]["tag"] == TAG][-1] is notify_calls[-1]
-
-    hass.bus.async_fire("mobile_app_notification_action", {"action": f"TEMPO_YES_{TAG}"})
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert said[1].data["text"] == "Accepter"
-    assert said[1].data["conversation_id"] == TAG
-
-
-async def test_a_change_asked_to_lia_has_its_buttons(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
-) -> None:
-    """A change to confirm asked in a conversation with Lia: one notification for that
-    conversation, with « Accepter », « Refuser » and « Répondre »."""
-    notify_calls = async_mock_service(hass, "script", "notifier")
-    entry = MockConfigEntry(
-        domain=mock_config_entry.domain,
-        unique_id=mock_config_entry.unique_id,
-        data=dict(mock_config_entry.data),
-        options={CONF_NOTIFY_SERVICE: "script.notifier"},
-    )
-    mock_backend(aioclient_mock, proposals=[{**PROPOSALS[0], "conversation_id": "lia-0a"}])
-    await setup_entry(hass, entry)
-    [pushed] = [c.data["data"] for c in notify_calls if c.data["data"]["tag"] == "lia-0a"]
-    assert [a["action"] for a in pushed["actions"]] == [
-        "TEMPO_YES_lia-0a",
-        "TEMPO_NO_lia-0a",
-        "TEMPO_SAY_lia-0a",
-    ]
-
-
-async def test_lia_failing_is_said_on_the_phone(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
-) -> None:
-    """Lia fails to answer: the phone says so in place of the question."""
-    notify_calls, _ = await _with_lia(hass, aioclient_mock, mock_config_entry)
-
-    async def broken(call: ServiceCall) -> ServiceResponse:
-        raise HomeAssistantError("down")
-
-    hass.services.async_register(
-        "conversation", "process", broken, supports_response=SupportsResponse.ONLY
-    )
-    hass.bus.async_fire("mobile_app_notification_action", {"action": "TEMPO_GO_q-1"})
-    await hass.async_block_till_done(wait_background_tasks=True)
-    last = notify_calls[-1].data
-    assert last["data"]["tag"] == TAG and last["message"].startswith("Lia ne peut pas répondre")
+    assert len(fired) == 2  # again while it waits: Lia reviews it once (her integration)
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, summary={**SUMMARY, "inbox": 0}, notifications=[])
+    await poll(hass)
+    assert len(fired) == 2
 
 
 async def test_a_notification_script_delivers_tempo_data_unchanged(
