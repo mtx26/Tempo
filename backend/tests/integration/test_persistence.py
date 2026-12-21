@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -110,26 +112,59 @@ def test_study_task_defaults(session: Session) -> None:
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 
 
-def test_migrations_are_reversible(database_url: str) -> None:
+@contextmanager
+def scratch_database(database_url: str, suffix: str) -> Iterator[str]:
+    """An empty database of its own, dropped afterwards; yields its URL."""
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tempo.db.migrations import upgrade_to_head
-    from tests.integration.conftest import downgrade_to_base
-
-    name = f"{make_url(database_url).database}_rev"
+    name = f"{make_url(database_url).database}_{suffix}"
     admin = create_engine(database_url, isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(database_url).set(database=name).render_as_string(hide_password=False)
     try:
-        upgrade_to_head(url)
-        downgrade_to_base(url)
-        upgrade_to_head(url)  # fails if downgrade left objects (e.g. enum types) behind
+        yield make_url(database_url).set(database=name).render_as_string(hide_password=False)
     finally:
         with admin.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         admin.dispose()
+
+
+def test_migrations_are_reversible(database_url: str) -> None:
+    from tempo.db.migrations import upgrade_to_head
+    from tests.integration.conftest import downgrade_to_base
+
+    with scratch_database(database_url, "rev") as url:
+        upgrade_to_head(url)
+        downgrade_to_base(url)
+        upgrade_to_head(url)  # fails if downgrade left objects (e.g. enum types) behind
+
+
+def test_the_time_of_every_residence_change_is_dropped(database_url: str) -> None:
+    """Written before 0.23.0, which no longer reads it (issue #8): the upgrade drops it, the
+    other settings stay (user's decision of 21/12)."""
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    from tempo.db.migrations import alembic_config, upgrade_to_head
+
+    with scratch_database(database_url, "switch") as url:
+        command.upgrade(alembic_config(url), "0041")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES "
+                        "('residence_switch_at', '\"12:00\"'), ('kept', '1')"
+                    )
+                )
+            upgrade_to_head(url)
+            with engine.connect() as conn:
+                keys = conn.scalars(text("SELECT key FROM app_setting")).all()
+        finally:
+            engine.dispose()
+        assert "kept" in keys and "residence_switch_at" not in keys
 
 
 def test_event_moved_beyond_window_is_changed_not_removed(session: Session) -> None:

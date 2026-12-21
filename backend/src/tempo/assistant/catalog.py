@@ -3356,17 +3356,23 @@ def _plan_told(ctx: OpContext, version: ScheduleVersion, *, published: bool) -> 
 
 
 def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
+    """The activities a request keeps, as they are now; a class, which never moves for a request
+    (iCal is its authority), asks nothing and is left out (user's decision of 21/12)."""
     kept = []
     for activity_id in ids:
-        row = _activity(ctx, activity_id)
+        row = ctx.session.get(ActivityRow, parse_id(activity_id, "activity"), with_for_update=True)
+        if row is None:
+            raise OpError("activité introuvable")
+        if row.kind == "class":
+            continue
         if row.status != "active" or row.start_at is None:
             raise OpError(f"activité à conserver indisponible : « {row.title} »")
         activity = activity_out(row)
         kept.append(
-            {
-                key: activity[key]
-                for key in ("id", "title", "planned_start", "duration_minutes", "place_id")
-            }
+            {key: activity[key] for key in ("id", "title", "duration_minutes", "place_id")}
+            # In one time zone: read from the database or just placed, the same instant is
+            # written alike.
+            | {"planned_start": row.start_at.astimezone(ctx.tz).isoformat()}
         )
     return kept
 

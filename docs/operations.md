@@ -55,6 +55,7 @@ The schema starts at revision 0037, a single step that creates the whole schema
 | 0039 | Drops the `conversation_turn` table and the `llm_model` setting: Lia holds the conversation. | Recreates the table, empty. The `llm_model` setting is not restored. | 0.22.0 |
 | 0040 | Adds the nullable `place.zone` (unique) and `place.radius_m` (positive): the Home Assistant zone of a known place. Adds `phone_position.in_zones`: the zones Home Assistant puts the phone in. | Drops these columns. The places stay. | 0.22.0 |
 | 0041 | Lets a study or task activity without its duration be done or cancelled (a Moodle deadline handed in before any estimate). | Turns such activities back to `to_confirm`. | 0.22.0 |
+| 0042 | Drops the `residence_switch_at` setting, no longer read since 0.23.0 (a time is given for one change day, in `residence_switches`). | Nothing is restored. | 0.23.1 |
 
 **Databases older than 0037.** Nothing runs for a database already at 0037, and an empty
 database gets the same schema and rows as the 37 former migrations in one step. A database

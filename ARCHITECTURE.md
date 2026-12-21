@@ -424,7 +424,8 @@ Contrat (implémenté) :
   Le serveur conserve les autres étapes et leurs contraintes. Les étapes s'exécutent de
   nouveau dans le tour avec les identifiants qu'elles ont créés, comme à l'accord : une étape
   qui en nomme une autre reste valable. Le serveur vérifie la présence, l'heure, la durée et
-  le lieu des activités à conserver. Un lot devient une seule proposition `plan_changes`
+  le lieu des activités à conserver, chacune par son identifiant ; un cours, qui ne bouge
+  jamais pour une demande, n'a rien à conserver. Un lot devient une seule proposition `plan_changes`
   après simulation.
   La même ligne et le même identifiant sont utilisés quand le lot vient d'un brouillon.
 - `clarify_request` et `resume_request` s'appellent seuls dans une réponse du modèle, et
@@ -7780,8 +7781,9 @@ Revue de `eaef313`.
   lignes de `base_location`. `get_context`, `get_rules` et `get_residence_schedule` donnent
   `residence_change_times` (jour → heure) au lieu de `residence_switch_at`.
   `Alternation.switch_at` disparaît : le moment d'un jour est dans `switches` (heure donnée,
-  sinon fin du dernier cours), sinon 12 h. Sans migration : le réglage retiré n'existe pas en
-  production (issue #8) ; une ligne restée ailleurs n'est plus lue. Une demande en attente qui
+  sinon fin du dernier cours), sinon 12 h. Le réglage retiré, écrit en production le 20/12 avant
+  le déploiement de la 0.23.0, n'est plus lu ; la migration 0042 le supprime (décision de
+  l'utilisateur du 21/12). Une demande en attente qui
   utilise l'opération retirée est refusée à sa confirmation (opération inconnue). Test :
   `test_a_time_stated_for_one_change_day_is_the_time_of_that_change_only`
   (`integration/test_residences.py`), rouge avant ; les tests qui donnaient une heure à tous
@@ -7980,6 +7982,29 @@ Revue de `eaef313`.
   fenêtre est acceptée, comme pour un événement) ; sans durée, elle est refusée ; découpée ou objectif récurrent, refusée à la création comme à la modification.
   **Vérifié** (`test_operations.py`, `test_conditions.py`, `test_agreed_preview.py`, en échec
   avant).
+- Activités à conserver (`keep_activities`, audit des tests du 21/12, décisions de l'utilisateur
+  du 21/12) :
+  - une activité flexible gardée faisait toujours échouer l'aperçu (« le lot déplacerait ou
+    modifierait une activité à conserver ») dès que son recalcul la replaçait, même au même
+    endroit : l'heure lue en base (UTC) et l'heure posée par le plan (fuseau local) étaient
+    comparées comme textes. **Corrigé** : `catalog.kept_activities` écrit l'heure dans le fuseau
+    de l'utilisateur ;
+  - un plan temps réel du worker qui déplace une activité gardée entre l'aperçu et l'accord
+    interrompait l'accord (« une activité à conserver a changé depuis l'aperçu »), contre la
+    règle du temps réel. **Corrigé** : l'aperçu est publié tel quel, l'activité là où il la
+    montrait ; seul le contrôle après publication reste (un changement de l'utilisateur périme
+    déjà l'aperçu par sa révision) ;
+  - garder un cours était refusé (`CLASS_CHANGES`). **Corrigé** : accepté sans rien faire, le
+    cours est laissé hors de ce que la demande conserve ; une reprise compare chaque activité
+    gardée par son identifiant.
+  **Vérifié** (`test_kept_activities.py`, en échec avant ; chaque ancien contrôle remis fait
+  échouer son test).
+- Réglage `residence_switch_at` (issue #8) : écrit en production le 20/12, avant le déploiement
+  de la 0.23.0 qui ne le lit plus ; la migration 0042 le supprime (décision de l'utilisateur du
+  21/12). **Vérifié** (`test_persistence.py`, en échec avant).
+- `.github/workflows/claude.yml` (Claude Code à la demande, `@claude`) retiré par erreur avec
+  Claude Code Review dans la 0.23.0 : rétabli à l'identique (consigne de l'utilisateur). L'action
+  ne s'exécute que pour un compte qui a l'accès en écriture au dépôt.
 
 ### À trancher par l'utilisateur (0.23.0)
 

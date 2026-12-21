@@ -511,7 +511,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
     retained = [activity for activity in details["keep_activities"] if activity not in released]
     keep = list(dict.fromkeys([*retained, *body.keep_activities]))
     kept = kept_activities(ctx, keep)
-    if kept[: len(retained)] != [
+    if [activity for activity in kept if activity["id"] in retained] != [
         activity for activity in details["kept_activities"] if activity["id"] not in released
     ]:
         raise OpError("une activité à conserver a changé depuis la clarification")
@@ -621,7 +621,8 @@ def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> s
     preview created and, with a re-plan, at the time its plan was computed (the same
     occurrences of a series or of a goal: ``planned_at``), then the plan of its preview is
     published as it is, now (``publish_plan``, user's decision of 19/12, issue #2); the
-    activities it keeps must be as they were. Returns
+    activities it keeps must then be as it showed them, a real-time re-plan that moved one
+    meanwhile included (§2, user's decision of 21/12). Returns
     what it did in words (``_told``): its changes and the new problems of its re-plan, the
     plan's diff only for a reorganisation (the re-plan is then what was asked). Without
     ``replan`` (a simulated call, ``Turn.deferred``) or a re-plan of its own (``_replan``), only
@@ -633,8 +634,6 @@ def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> s
     (``store.request_replan``), not the one its plan answered, and the worker follows it as
     usual."""
     kept = details["kept_activities"]
-    if kept != kept_activities(ctx, details["keep_activities"]):
-        raise OpError("une activité à conserver a changé depuis l'aperçu")
     execution = replace(ctx, changed=[])
     plan = _replan(_asked(details), details["plan_changes"])
     published = replan and plan is not None  # else the plan stays as it is
