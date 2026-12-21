@@ -649,6 +649,56 @@ def test_a_time_outside_the_window_of_a_flexible_event_widens_it(session: Sessio
     )
 
 
+@pytest.mark.parametrize(("start", "hour"), [("15:00", 15), ("06:00", 6)])  # inside, outside
+def test_a_time_given_to_a_recurring_event_locks_each_occurrence_there(
+    session: Session, start: str, hour: int
+) -> None:
+    """« Une marche chaque mardi, verrouillée à 15 h » : each occurrence is placed and locked at
+    that time, its window widened to it when outside (user's decision of 21/12; before: the time
+    and the lock ignored without a word). Later occurrences follow (the series' template), a
+    change to the whole series reaches them, kept at that time, and a new time for the series
+    is theirs."""
+    seed(session)
+    made = ok(
+        session,
+        "create_event",
+        title="Marche",
+        kind="personal",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-08T14:00",
+        window_end="2026-12-08T20:00",
+        rrule="FREQ=WEEKLY;COUNT=2",
+        locked=True,
+        start=f"2026-12-08T{start}",
+    )
+    rows = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.series_id == uuid.UUID(made["series_id"]))
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()
+    assert [(r.locked, [b.start_at for b in r.shown]) for r in rows] == [
+        (True, [at(8, hour)]),
+        (True, [at(15, hour)]),
+    ]
+    assert [r.earliest_start_at for r in rows] == [at(8, min(hour, 14)), at(15, min(hour, 14))]
+
+    def series() -> list[tuple[Any, ...]]:
+        found = session.scalars(
+            select(ActivityRow)
+            .where(ActivityRow.title == "Balade", ActivityRow.status == "active")
+            .order_by(ActivityRow.earliest_start_at)
+        ).all()
+        return [(r.locked, [b.start_at for b in r.shown]) for r in found]
+
+    renamed: dict[str, Any] = {"activity_id": str(rows[0].id), "scope": "series"}
+    renamed["title"] = "Balade"
+    ok(session, "update_event", **renamed)
+    assert series() == [(True, [at(8, hour)]), (True, [at(15, hour)])]
+    ok(session, "update_event", **renamed, start="2026-12-08T17:00")
+    assert series() == [(True, [at(8, 17)]), (True, [at(15, 17)])]
+
+
 def test_the_daylight_of_a_training_follows_its_window_widened_by_a_time(
     session: Session,
 ) -> None:

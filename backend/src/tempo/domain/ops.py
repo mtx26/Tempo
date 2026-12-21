@@ -167,6 +167,7 @@ TEMPLATE_FIELDS = frozenset(
         "session_min",
         "session_max",
         "window_minutes",
+        "lock_minutes",
         "per",
         "place_id",
         "notes",
@@ -299,6 +300,9 @@ def _apply_template(row: ActivityRow, template: dict[str, Any], start: datetime)
     row.indoor = bool(template.get("indoor", row.indoor))
     if "late_allowed" in template:  # else the row's value, or the default of its kind
         row.late_allowed = bool(template["late_allowed"])
+    offset = template.get("lock_minutes")
+    if offset is not None and row.scheduling == "flexible":  # the user's time for each one
+        row.place(start + timedelta(minutes=offset), locked=True)
 
 
 def expand_series(
@@ -434,14 +438,15 @@ def update_series(
     session: Session, series: RecurrenceSeriesRow, changes: dict[str, Any], now: datetime
 ) -> int:
     """Change the whole series: future occurrences not changed alone (``user_modified``) nor
-    locked are rebuilt."""
+    locked alone (not by the series, ``lock_minutes``) are rebuilt."""
     unknown = set(changes) - TEMPLATE_FIELDS
     if unknown:
         raise DomainError(f"champs inconnus : {', '.join(sorted(unknown))}")
     series.template = {**series.template, **changes}
     updated = 0
     for row in _future_rows(session, series, None):
-        if row.earliest_start_at < now or row.locked or row.user_modified:
+        alone = row.locked and "lock_minutes" not in series.template
+        if row.earliest_start_at < now or alone or row.user_modified:
             continue
         _apply_template(row, series.template, row.earliest_start_at)
         if DAYLIGHT_FIELDS & set(changes):

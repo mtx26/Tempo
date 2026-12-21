@@ -757,8 +757,11 @@ Règles du modèle :
   l'échéance de l'étude ou d'une tâche n'est jamais dépassée sans son accord ; pour l'étude et
   les tâches, un bloc du reste dû ; découpées, ou à la création d'un objectif récurrent, l'heure
   est refusée et une de leurs séances se verrouille ; une occurrence d'objectif d'un seul bloc se
-  verrouille comme une autre activité ; décisions de l'utilisateur du 21/12) et les comptes
-  rendus.
+  verrouille comme une autre activité ; un événement récurrent créé verrouillé l'est à cette
+  heure à chaque occurrence, celles créées plus tard comprises : le modèle de la série garde
+  son décalage, `lock_minutes`, ramené à zéro quand une nouvelle heure est donnée à la série,
+  et une modification de toute la série atteint ces occurrences ; décisions de l'utilisateur
+  du 21/12) et les comptes rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
@@ -8004,7 +8007,10 @@ Revue de `eaef313`.
   fenêtre » avant, pour les événements aussi), la lumière du jour d'un entraînement dehors
   avec elle (§8) ; seule l'échéance du travail reste protégée, son refus la nomme comme
   l'utilisateur l'a donnée (« le 11/12 », `views.deadline_words`, partagé avec l'aperçu).
-  Une seule implémentation (`catalog._lock_at`, création des événements comprise).
+  Une seule implémentation (`catalog._lock_at`, création des événements comprise). Un
+  événement récurrent créé verrouillé l'était sans un mot ni heure ni verrou (contre-revue) :
+  chaque occurrence est placée et verrouillée à cette heure (décision de l'utilisateur du
+  21/12, `lock_minutes` du modèle de la série, `ops._apply_template`).
   **Vérifié** (`test_operations.py`, `test_conditions.py`, `test_agreed_preview.py`, en échec
   avant).
 - Activités à conserver (`keep_activities`, audit des tests du 21/12, décisions de l'utilisateur
