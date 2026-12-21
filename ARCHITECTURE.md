@@ -936,9 +936,11 @@ flowchart TD
   service connecté (§4). Tempo ne lit plus les e-mails du coach (demande de l'utilisateur du
   01/12) : le service indépendant coachbox (dépôt séparé) lit la boîte (expéditeur exact,
   verdict DMARC/DKIM du serveur de réception de l'utilisateur, lecture seule), fait lire chaque
-  e-mail et ses `.docx` par Gemini (sortie structurée stricte, un champ incertain reste vide,
-  jamais deviné) et envoie chaque séance par `create_event` (source `coach`, identifiant
-  externe `<Message-ID>#<n>`, durée, jour et heure conseillés, ordre `after`) ; une correction
+  e-mail et ses `.docx` par Claude (depuis coachbox 0.7.0 ; avant, Gemini ; sortie
+  structurée stricte, un champ incertain reste vide, jamais deviné) et envoie chaque séance
+  par `create_event` (source `coach`, identifiant externe `<Message-ID>#<n>`, durée calculée
+  d'après les étapes, dont le texte va dans les notes ; une séance avec jour, heure et durée
+  arrive en entraînement fixe, une autre flexible avec son jour conseillé, ordre `after`) ; une correction
   renvoie le même identifiant, une annulation passe par `delete_event`. Dans Tempo, chaque
   séance est l'élément d'un service (`domain.ops.upsert_from_source`) : jour et heure
   conseillés = conditions voulues souples du coach ; ordre de la semaine = condition évitée
@@ -2463,7 +2465,7 @@ flowchart TD
  LIA <--> CL[Claude : API d'Anthropic]
  I[iCal université] --> W
  MB[Boîte e-mail du coach, IMAP] --> CB
- CB <--> L[Gemini : Google Cloud Vertex AI]
+ CB <--> CL
  G[GTFS et OSM] --> UP
  R[GTFS-RT Belgian Mobility] --> RT
 ```
@@ -2533,8 +2535,9 @@ flowchart TD
 - Lia (dépôt mtx26/Lia, image `ghcr.io/mtx26/lia`, 0.3.x) tourne dans la même pile de
   production : elle parle à l'API Claude d'Anthropic (secret `lia_anthropic_api_key` de sa pile)
   et à Tempo par `/mcp` (`http://api:8000/mcp`, jeton `tempo_lia_token`) ; Home Assistant
-  l'appelle sur son port publié. Tempo n'appelle aucun modèle (issue #32) ; coachbox garde Gemini
-  (Vertex AI, ci-dessus).
+  l'appelle sur son port publié. Tempo n'appelle aucun modèle (issue #32) ; coachbox fait lire
+  les e-mails du coach par Claude, avec la clé d'API de Lia montée sous le nom
+  `coachbox_anthropic_api_key` (coachbox#6).
 - Pas de dépendance à Claude Code en production.
 
 ## 12. État réel et recette
