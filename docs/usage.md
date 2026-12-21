@@ -34,7 +34,9 @@ examples, with English translations. The rules they rely on are in
 - « Verrouille mon entraînement » (*lock my training*) keeps it in place. Unlock it to release
   it.
 - « Mets la marche jeudi à 15 h » (*put the walk on Thursday at 3 pm*) fixes the activity at
-  that time: it is locked, and its conditions have no effect until it is unlocked.
+  that time: it is locked, and its conditions have no effect until it is unlocked. The same goes
+  for study or a task in one block, for the work it still needs, before its deadline; work split
+  in sessions keeps its time open: lock one of its sessions instead.
 - A conflict with a locked item is notified, and nothing moves.
 - « Réorganise toute ma semaine » (*reorganise my whole week*) asks for a global
   reorganisation.

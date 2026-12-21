@@ -125,6 +125,34 @@ def test_an_avoided_strict_condition_never_moves_a_fixed_time_a_lock_or_a_journe
     )
 
 
+def test_work_locked_at_a_time_keeps_its_conditions_for_when_it_is_freed(
+    session: Session,
+) -> None:
+    """§2 (decision of 03/12, for every category, tasks included): a task of one block given a
+    time inside the range its strict condition avoids stays there, locked, its condition kept;
+    freed (``set_lock``), the next plan applies the condition again."""
+    seed(session)
+    task = ok(
+        session,
+        "create_event",
+        title="Rapport",
+        kind="task",
+        duration_minutes=60,
+        splittable=False,
+        deadline="2026-12-11",
+    )["activity"]["id"]
+    wednesday = {"from": "2026-12-09", "to": "2026-12-09", "start": "14:00", "end": "18:00"}
+    kept = condition(session, wanted=False, strict=True, activity_id=task, ranges=[wednesday])
+    ok(session, "update_event", activity_id=task, start=at(9, 15).isoformat())
+    plan(session)
+    assert start_of(session, task) == at(9, 15)
+    assert [c["id"] for c in ok(session, "get_rules")["conditions"]].count(kept["id"]) == 1
+    ok(session, "set_lock", target_id=f"activity:{task}", locked=False)
+    plan(session)
+    start = start_of(session, task)
+    assert start is not None and not at(9, 14) - timedelta(hours=1) < start < at(9, 18)
+
+
 @pytest.mark.parametrize(
     ("ranges", "scope", "expected"),
     [

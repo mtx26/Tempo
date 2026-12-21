@@ -550,15 +550,19 @@ class ActivityRow(Base):
         """A session of it is locked (the user's request: it never moves)."""
         return any(s.locked and s.state == "planned" for s in self.sessions)
 
-    def place(self, start: datetime | None, *, locked: bool = False) -> None:
+    def place(
+        self, start: datetime | None, *, locked: bool = False, minutes: int | None = None
+    ) -> None:
         """Place this one-block activity at ``start`` (None: out of the plan): its planned
-        session is moved, created or removed (``locked``: the user's own time)."""
+        session is moved, created or removed (``locked``: the user's own time; ``minutes``: its
+        length, by default its duration)."""
         planned = [s for s in self.sessions if s.state == "planned"]
         for extra in planned[1:] if start is not None else planned:
             self.sessions.remove(extra)
-        if start is None or self.duration_minutes is None:
+        length = self.duration_minutes if minutes is None else minutes
+        if start is None or length is None:
             return
-        end = start + timedelta(minutes=self.duration_minutes)
+        end = start + timedelta(minutes=length)
         if planned:
             planned[0].start_at, planned[0].end_at = start, end
             planned[0].locked = locked

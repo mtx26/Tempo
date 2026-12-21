@@ -1125,6 +1125,15 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         raise OpError("échéance déjà passée")
     if body.per is not None and (body.deadline or body.window_end):
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
+    if body.locked:  # user's decision of 21/12: never ignored without a word
+        if body.per is not None:
+            raise OpError("objectif récurrent : verrouillez une de ses séances une fois placée")
+        if body.splittable:
+            raise OpError("activité en plusieurs séances : verrouillez une de ses séances")
+        if body.start is None:
+            raise OpError("heure de verrouillage non précisée")
+        if body.duration_minutes is None:
+            raise OpError("durée non précisée")
     bounds = _bounds(body)
     values = {
         "title": body.title,
@@ -1166,6 +1175,8 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             "status": "active" if body.duration_minutes is not None else "to_confirm",
         },
     )
+    if body.locked and body.start is not None:
+        _lock_at(ctx, row, _local(body.start, ctx.tz), body.duration_minutes)
     ctx.session.flush()
     return {"activity": activity_out(row), **written}
 
@@ -1403,11 +1414,8 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     """Study or a task: its estimate, deadline, splitting, window start; a duration given to
     work kept without one makes it plannable."""
     changed: list[str] = []
-    if body.scheduling == "fixed" or body.start is not None:
-        raise OpError(
-            "l'étude et les tâches sont flexibles : pour fixer une heure, verrouillez une de "
-            "leurs séances"
-        )
+    if body.scheduling == "fixed":
+        raise OpError(FLEXIBLE_WORK)
     if body.clear_deadline:
         row.latest_end_at = None
         changed.append("deadline")
@@ -1427,7 +1435,39 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
         changed.append("sessions")
     if body.duration_minutes is not None and row.status == "to_confirm":
         row.status = "active"
+    if body.start is not None:
+        if row.split:
+            raise OpError(FLEXIBLE_WORK)
+        rest = remaining(row, logged(ctx.session, [row.id]))
+        if rest is None:
+            raise OpError("durée non précisée")
+        _lock_at(ctx, row, _local(body.start, ctx.tz), rest)  # what remains (21/12)
+        changed.append("start")
     return changed
+
+
+FLEXIBLE_WORK = (
+    "l'étude et les tâches sont flexibles : pour fixer une heure, verrouillez une de leurs séances"
+)
+"""Study and tasks never get a fixed time; split, one of their sessions is locked."""
+
+
+def _lock_at(ctx: OpContext, row: ActivityRow, begin: datetime, minutes: int | None) -> None:
+    """A time given to a flexible activity of one block fixes it there: placed and locked for
+    ``minutes`` (None: unknown, kept unplaced), within its window, its conditions kept but never
+    applied while it is locked (user's decision of 03/12, §2: every category, tasks
+    included)."""
+    end = row.latest_end_at
+    if begin < row.earliest_start_at or (
+        end is not None and begin + timedelta(minutes=minutes or 0) > end
+    ):
+        span = (
+            span_words(row.earliest_start_at, end, ctx.tz)
+            if end is not None
+            else f"à partir du {row.earliest_start_at.astimezone(ctx.tz):%d/%m à %H:%M}"
+        )
+        raise OpError(f"heure hors de la fenêtre de l'activité ({span})")
+    row.place(begin, locked=True, minutes=minutes)
 
 
 def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
@@ -1477,12 +1517,7 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
         if row.scheduling == "fixed":
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
         else:
-            # A requested time fixes it there: placed and locked (as ``create_event`` locked);
-            # its conditions stay, never applied to a locked activity, again once unlocked.
-            if not row.earliest_start_at <= begin <= row.latest_end_at - duration:
-                span = span_words(row.earliest_start_at, row.latest_end_at, ctx.tz)
-                raise OpError(f"heure hors de la fenêtre de l'activité ({span})")
-            row.place(begin, locked=True)
+            _lock_at(ctx, row, begin, row.duration_minutes)
         changed.append("start")
     if body.duration_minutes is not None and row.scheduling == "fixed":
         row.latest_end_at = row.earliest_start_at + duration
@@ -1792,7 +1827,9 @@ class LockIn(Strict):
 @operation(
     "set_lock",
     "Lock (protect from automatic moves) or unlock a session, or the session of a flexible "
-    "activity of one block. Only on the user's explicit request: changing a time never locks.",
+    "activity of one block. Only on the user's explicit request; a time given to a flexible "
+    "activity of one block (update_event start) already locks it, and moving a fixed one never "
+    "does.",
     LockIn,
     mutates=True,
     replan=True,

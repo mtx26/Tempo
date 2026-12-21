@@ -500,6 +500,157 @@ def test_lock_and_unlock_activity(session: Session) -> None:
     )
 
 
+def one_block_task(session: Session, **extra: Any) -> dict[str, Any]:
+    """A task of an hour in one block, due Friday 11/12, without journey."""
+    values: dict[str, Any] = {
+        "title": "Rapport",
+        "kind": "task",
+        "duration_minutes": 60,
+        "splittable": False,
+        "deadline": "2026-12-11",
+        **extra,
+    }
+    created: dict[str, Any] = ok(session, "create_event", **values)["activity"]
+    return created
+
+
+def planned_sessions(session: Session, activity_id: str) -> list[PlanItemRow]:
+    query = select(PlanItemRow).where(
+        PlanItemRow.activity_id == uuid.UUID(activity_id), PlanItemRow.state == "planned"
+    )
+    return list(session.scalars(query))
+
+
+def test_a_time_given_to_work_of_one_block_places_and_locks_it_for_what_remains(
+    session: Session,
+) -> None:
+    """§2 (user's decisions of 03/12 and 21/12): a time given to study or a task of one block
+    fixes it there, placed and locked, for every category; work is placed for what remains of
+    it (20 min logged of 60: a block of 40)."""
+    seed(session)
+    task = one_block_task(session)
+    ok(session, "log_work", activity_id=task["id"], minutes=20)
+    moved = ok(session, "update_event", activity_id=task["id"], start="2026-12-09T15:00")
+    assert moved["activity"]["locked"] is True and "start" in moved["changed"]
+    (block,) = planned_sessions(session, task["id"])
+    assert (block.start_at, block.end_at, block.locked) == (at(9, 15), at(9, 15, 40), True)
+
+
+@pytest.mark.parametrize(
+    ("start", "accepted"),
+    [
+        ("2026-12-11T23:00", True),  # its hour ends at the deadline (midnight)
+        ("2026-12-11T23:01", False),
+        ("2026-12-07T05:00", True),  # the window's start, an hour before now (21/12: accepted)
+        ("2026-12-07T04:59", False),
+    ],
+)
+def test_a_time_given_to_work_stays_within_its_window(
+    session: Session, start: str, accepted: bool
+) -> None:
+    """Boundary values (user's decision of 21/12): a time whose block would end after the
+    deadline, or before the window, is refused as for an event; a time already past within it
+    is accepted, as for an event."""
+    seed(session)
+    task = one_block_task(session, window_start="2026-12-07T05:00")
+    if accepted:
+        moved = ok(session, "update_event", activity_id=task["id"], start=start)
+        assert moved["activity"]["locked"] is True
+    else:
+        assert "heure hors de la fenêtre de l'activité" in err(
+            session, "update_event", activity_id=task["id"], start=start
+        )
+        assert planned_sessions(session, task["id"]) == []
+
+
+def test_a_time_after_the_deadline_pushed_back_in_the_same_request_names_it_exceeded(
+    session: Session,
+) -> None:
+    """The deadline given in the same request applies first: the time fits the new one, and the
+    deadline pushed back is named exceeded (a preview shows it, the agreement allows it)."""
+    seed(session)
+    task = one_block_task(session)
+    moved = ok(
+        session,
+        "update_event",
+        activity_id=task["id"],
+        start="2026-12-12T10:00",
+        deadline="2026-12-12",
+    )
+    assert moved["activity"]["locked"] is True
+    assert datetime.fromisoformat(moved["deadline_exceeded"]) == at(12, 0)  # end of 11/12
+
+
+def test_a_time_given_to_work_without_deadline_or_duration(session: Session) -> None:
+    """Without a deadline, any time from its window's start; without a duration (to confirm),
+    the time is refused unless the same request gives the duration."""
+    seed(session)
+    free = one_block_task(session, deadline=None)
+    assert ok(session, "update_event", activity_id=free["id"], start="2026-12-20T10:00")[
+        "activity"
+    ]["locked"]
+    unknown = one_block_task(session, title="Lettre", duration_minutes=None)
+    assert err(session, "update_event", activity_id=unknown["id"], start="2026-12-09T15:00") == (
+        "durée non précisée"
+    )
+    ok(
+        session,
+        "update_event",
+        activity_id=unknown["id"],
+        start="2026-12-09T15:00",
+        duration_minutes=30,
+    )
+    (block,) = planned_sessions(session, unknown["id"])
+    assert (block.start_at, block.end_at, block.locked) == (at(9, 15), at(9, 15, 30), True)
+
+
+def test_a_time_given_to_split_work_is_refused(session: Session) -> None:
+    """Split in sessions: one of its sessions is locked instead (``set_lock``), as before."""
+    seed(session)
+    split = one_block_task(session, title="Révisions", splittable=True, duration_minutes=180)
+    assert "verrouillez une de leurs séances" in err(
+        session, "update_event", activity_id=split["id"], start="2026-12-09T15:00"
+    )
+
+
+def test_work_created_locked_at_a_time(session: Session) -> None:
+    """``create_event`` locked with its time: work of one block is placed and locked there (it
+    was ignored without a word); split work or a recurring goal is refused, one of its sessions
+    being locked once planned (user's decision of 21/12); without a time, refused as an event."""
+    seed(session)
+    task = one_block_task(session, locked=True, start="2026-12-09T15:00")
+    assert task["locked"] is True
+    (block,) = planned_sessions(session, task["id"])
+    assert (block.start_at, block.end_at) == (at(9, 15), at(9, 16))
+    assert (
+        err(
+            session,
+            "create_event",
+            title="Lettre",
+            kind="task",
+            duration_minutes=60,
+            splittable=False,
+            locked=True,
+        )
+        == "heure de verrouillage non précisée"
+    )
+    split = {"splittable": True, "duration_minutes": 180, "start": "2026-12-09T15:00"}
+    assert "verrouillez une de ses séances" in err(
+        session, "create_event", title="Révisions", kind="study", locked=True, **split
+    )
+    per = {"per": "week", "splittable": False, "start": "2026-12-09T15:00"}
+    assert "verrouillez une de ses séances" in err(
+        session,
+        "create_event",
+        title="Lecture",
+        kind="study",
+        duration_minutes=60,
+        locked=True,
+        **per,
+    )
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Révisions")) is None
+
+
 def test_task_without_duration_then_estimated_then_partial_progress(session: Session) -> None:
     """B03: kept unplanned without duration; planned once estimated; partial progress."""
     seed(session)

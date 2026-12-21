@@ -570,7 +570,7 @@ Contrat (implémenté) :
 | Domaine | Opérations |
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
-| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
+| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et verrouillée ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch` (heure d'un seul jour de changement), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (Home Assistant seulement, à la remise : pas un outil des assistants, décision du 19/12 ; la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
@@ -750,8 +750,11 @@ Règles du modèle :
   `session_max` minutes (étude et tâches fractionnables : 60 à 120 par défaut) pour sa durée
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
   sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure demandée
-  par `update_event` ou création verrouillée d'une activité d'un seul bloc : la séance est
-  verrouillée, les conditions restent sans effet jusqu'au déverrouillage) et les comptes rendus.
+  par `update_event` ou création verrouillée d'une activité d'un seul bloc, de toute catégorie :
+  la séance est verrouillée, les conditions restent sans effet jusqu'au déverrouillage ; dans sa
+  fenêtre, échéance comprise, une heure déjà passée de la fenêtre acceptée ; pour l'étude et les
+  tâches, un bloc du reste dû, décision de l'utilisateur du 21/12 ; découpées ou objectif
+  récurrent, l'heure est refusée, une de leurs séances se verrouille) et les comptes rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
@@ -7965,6 +7968,19 @@ Revue de `eaef313`.
   `test_motis_live.py`, écrits pour la région de test de Bruxelles, identiques avec la 0.22.1.
 - Non vérifié en production : rien de la 0.23.0 n'y est encore déployé (production en 0.22.1).
 
+### Après la 0.23.0 (21/12/2026)
+
+- Tâche ou activité flexible d'un seul bloc à laquelle on donne une heure (audit des tests du
+  21/12) : le code refusait `start` pour l'étude et les tâches et `create_event` ignorait `start`
+  et `locked` pour elles, contre le §2 (« pour toute catégorie, tâches comprises »), depuis
+  l'étape D2. **Corrigé après la 0.23.0** (décisions de l'utilisateur du 21/12) : une heure
+  donnée à l'étude ou à une tâche d'un seul bloc la place et la verrouille, par la règle des
+  événements flexibles (`catalog._lock_at`, une seule implémentation), pour son reste dû, dans sa
+  fenêtre (une heure dont le bloc finit après l'échéance est refusée ; une heure déjà passée de la
+  fenêtre est acceptée, comme pour un événement) ; sans durée, elle est refusée ; découpée ou objectif récurrent, refusée à la création comme à la modification.
+  **Vérifié** (`test_operations.py`, `test_conditions.py`, `test_agreed_preview.py`, en échec
+  avant).
+
 ### À trancher par l'utilisateur (0.23.0)
 
 Points ouverts à la 0.23.0, que le code ne tranche pas ; le comportement livré est celui décrit
@@ -7997,13 +8013,6 @@ dans la section renvoyée.
   partait jusqu'au recalcul (même section).
 - Règle de l'arrêt MOTIS d'un lieu déplacé : à trancher à l'étape 5 (zones lues) du plan des
   agendas et lieux connus dans Home Assistant (§13, décision du 19/12, issues #25 et #39).
-- Tâche ou activité flexible d'un seul bloc à laquelle on donne une heure (audit des tests du
-  21/12) : le §2 et la description d'`update_event` disent qu'elle est alors placée et
-  verrouillée à cette heure, « pour toute catégorie, tâches comprises » ; le code refuse
-  `start` pour l'étude et les tâches, découpées ou non (`catalog._apply_work_changes`), et
-  `create_event` ignore `start` et `locked` pour elles sans erreur (`catalog._create_work`).
-  Écart déjà présent dans la 0.22.1, sans test. **Décision de l'utilisateur du 21/12** : le §2
-  vaut, le code sera corrigé après la 0.23.0.
 - Issue #8, heures auxquelles une question du planning peut être notifiée et manière d'y
   répondre (décisions demandées dans l'issue, non prises) : une question est notifiée dès le
   calcul qui la soulève, à toute heure (une question est partie à 3 h avec le recalcul de nuit),

@@ -15,7 +15,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from tempo.application.requests import DecideIn, ProposeIn, confirm, prepare
-from tempo.assistant.catalog import OpContext, kept_activities
+from tempo.assistant.catalog import OpContext, kept_activities, run_operation
 from tempo.db.models import (
     ActivityRow,
     PhonePositionRow,
@@ -542,6 +542,23 @@ def test_a_session_under_way_at_the_preview_is_kept_at_the_agreement(session: Se
     assert status == "completed", told
     session.refresh(first)
     assert (first.start_at, first.end_at, first.state) == (start, end, "planned")
+
+
+def test_a_time_given_to_a_task_of_one_block_is_published_as_previewed(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§2 (user's decision of 21/12): « mets le rapport mercredi à 15 h », previewed then agreed,
+    publishes the task placed and locked there as the preview showed it."""
+    seed(session)
+    report = {**STUDY, "title": "Rapport", "kind": "task", "splittable": False}
+    created = run_operation(context(session), "create_event", {**report, "duration_minutes": 60})
+    assert created["ok"], created
+    replan(session, FakeRouting(), NOW, TZ, reason="test")
+    (task,) = activities(session, "Rapport")
+    start = {"activity_id": task, "start": "2026-12-09T15:00"}
+    agreed_as_previewed(session, monkeypatch, [{"name": "update_event", "arguments": start}])
+    row = session.get_one(ActivityRow, uuid.UUID(task))
+    assert row.locked and row.start_at == datetime(2026, 12, 9, 15, tzinfo=TZ)
 
 
 @pytest.mark.parametrize("worker", [False, True])
