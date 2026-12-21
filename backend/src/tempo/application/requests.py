@@ -46,7 +46,6 @@ from tempo.assistant.catalog import (
     Strict,
     kept_activities,
     parse_id,
-    pending_question,
     plan_now,
     publish_plan,
     run_operation,
@@ -1144,18 +1143,11 @@ def local_times(value: Any, tz: ZoneInfo) -> Any:
 
 
 def prompt(turn: Turn) -> str:
-    """The user's message as the model receives it: local time, the open question, and what
-    waits for the user (as data)."""
+    """The user's message as the model receives it: local time and what waits for the user
+    (as data)."""
     ctx = turn.ctx
     local = ctx.now.astimezone(ctx.tz)
-    waiting = pending_question(ctx.session)
-    note = (
-        ""
-        if waiting is None
-        else f" [Question en attente (la plus urgente, {waiting['others']} autre(s) "
-        f"ensuite) : « {waiting['question']} » ; réponse utile avant : "
-        f"{waiting['needed_by'] or 'non précisé'}]"
-    )
+    note = ""
     if (row := turn.request) is not None:
         data: dict[str, Any] = {
             "id": str(row.id),

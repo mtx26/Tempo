@@ -167,6 +167,41 @@ def test_the_time_of_every_residence_change_is_dropped(database_url: str) -> Non
         assert "kept" in keys and "residence_switch_at" not in keys
 
 
+def test_the_pending_proposals_of_a_source_are_marked_handed_over(database_url: str) -> None:
+    """Home Assistant already pushed them to the phone: Lia does not get them again (#36);
+    a conversation's preview is not a source's."""
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    from tempo.db.migrations import alembic_config, upgrade_to_head
+
+    with scratch_database(database_url, "handed") as url:
+        command.upgrade(alembic_config(url), "0042")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                for kind, title, status in (
+                    ("coach_plan_change", "c", "pending"),
+                    ("coach_plan_change", "d", "rejected"),
+                    ("plan_changes", "p", "pending"),
+                ):
+                    conn.execute(
+                        text(
+                            "INSERT INTO proposal (id, kind, title, details, dedupe_key, status, "
+                            "created_at) VALUES (gen_random_uuid(), :kind, :title, '{}', :title, "
+                            ":status, now())"
+                        ),
+                        {"kind": kind, "title": title, "status": status},
+                    )
+            upgrade_to_head(url)
+            with engine.connect() as conn:
+                rows = conn.execute(text("SELECT title, handed_at IS NOT NULL FROM proposal"))
+                handed = dict(rows.tuples().all())
+        finally:
+            engine.dispose()
+        assert handed == {"c": True, "d": False, "p": False}
+
+
 def test_event_moved_beyond_window_is_changed_not_removed(session: Session) -> None:
     sync(session)
     moved = FIXTURE.replace(b"DTSTART:20261022T130000", b"DTSTART:20270105T130000").replace(

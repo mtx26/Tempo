@@ -30,7 +30,7 @@ pytestmark = pytest.mark.integration
 LIA = "L" + TOKEN[1:]
 PLACE = {"place_id": "campus", "name": "Campus", "latitude": 50.85, "longitude": 4.35}
 GARE = {"place_id": "gare", "name": "Gare", "latitude": 50.45, "longitude": 3.94}
-PROTOCOL = ["start_turn", "end_turn", "interrupt_turn"]
+PROTOCOL = ["start_turn", "end_turn", "interrupt_turn", "inbox", "start_review"]
 
 
 @pytest.fixture
@@ -143,14 +143,26 @@ def test_lia_receives_the_model_s_tools_and_instructions(server: str) -> None:
             assert [(t.name, t.description, t.input_schema) for t in tools[: len(lia_tools)]] == [
                 (t["name"], t["description"], t["input_schema"]) for t in lia_tools
             ]
-            assert [t.name for t in tools[len(lia_tools) :]] == PROTOCOL
+            assert [t.name for t in tools[len(lia_tools) :]] == ["answer_question", *PROTOCOL]
             marked = {t.name: t.meta or {} for t in tools}
             assert all(marked[name].get("lia/protocol") for name in PROTOCOL)
             assert not any(marked[t["name"]].get("lia/protocol") for t in lia_tools)
-            assert [n for n, meta in marked.items() if meta.get("lia/first")] == ["decide_proposal"]
+            first = [n for n, meta in marked.items() if meta.get("lia/first")]
+            assert first == ["decide_proposal", "answer_question"]
+            # A review reads these and answers with the one tool marked lia/proofs (#36).
+            assert [n for n, meta in marked.items() if meta.get("lia/proofs")] == [
+                "answer_question"
+            ]
+            assert {n for n, meta in marked.items() if meta.get("lia/review")} == {
+                "get_schedule",
+                "list_places",
+                "get_context",
+                "get_residence_schedule",
+            }
         async with connect(server, CLAUDE) as client:  # Claude's surface is another server
             names = {tool.name for tool in (await client.list_tools()).tools}
-            assert "confirm_changes" in names and not names & {*PROTOCOL, "decide_proposal"}
+            assert "confirm_changes" in names
+            assert not names & {*PROTOCOL, "decide_proposal", "answer_question"}
 
     asyncio.run(scenario())
 

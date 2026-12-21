@@ -41,6 +41,7 @@ from tempo.api.assistant import (
     remembered,
     thread_scope,
 )
+from tempo.application import questions
 from tempo.application.conversation import SERVICE
 from tempo.application.requests import (
     Reply,
@@ -52,10 +53,11 @@ from tempo.application.requests import (
     turn_call,
 )
 from tempo.assistant.catalog import OpContext, OpError, Strict, validation_detail
+from tempo.const import LIA
 from tempo.db.models import ActivityRow, ReminderRow
 
 ACTOR = "assistant"
-"""The actor of the conversation's changes."""
+"""The actor of the conversation's changes; Lia's own answer in a review is ``LIA``'s."""
 TURN, CALLS, ANSWER, REPLY = "lia/turn", "lia/calls", "lia/answer", "lia/reply"
 logger = logging.getLogger(__name__)
 
@@ -79,10 +81,20 @@ class InterruptIn(Strict):
     reason: str = Field(min_length=1, description="Why the turn stops, as the user hears it.")
 
 
+class InboxIn(Strict):
+    pass
+
+
+class ReviewIn(Strict):
+    item: dict[str, Any] = Field(description="An item of the inbox, as served (its id read).")
+
+
 PROTOCOL: dict[str, tuple[type[Strict] | type[ConversationIn], str]] = {
     "start_turn": (StartIn, "Start a turn: the user's message as the model receives it."),
     "end_turn": (EndIn, "End the turn with the model's answer: Tempo's reply."),
     "interrupt_turn": (InterruptIn, "Stop the turn (out of time, an answer cut or empty)."),
+    "inbox": (InboxIn, "The questions and problems not yet handed over to Lia."),
+    "start_review": (ReviewIn, "Start the review of an item, without the user."),
 }
 
 
@@ -109,17 +121,29 @@ class KeptCall(BaseModel):
     given, a decision is refused."""
 
 
+def _marks(name: str) -> dict[str, Any] | None:
+    if name == "decide_proposal":
+        return {"lia/first": True}
+    return {"lia/review": True} if name in questions.REVIEW_TOOLS else None
+
+
 def _tools() -> list[types.Tool]:
     served = [
         types.Tool(
             name=tool["name"],
             description=tool["description"],
             inputSchema=tool["input_schema"],
-            meta={"lia/first": True} if tool["name"] == "decide_proposal" else None,
+            meta=_marks(tool["name"]),
         )
         for tool in model_tools()
     ]
-    return served + [
+    answer = types.Tool(  # a review's answer, never given in a conversation (Lia)
+        name=questions.ANSWER_TOOL,
+        description=questions.ANSWER,
+        inputSchema=questions.Answer.model_json_schema(),
+        meta={"lia/first": True, "lia/proofs": True},
+    )
+    return [*served, answer] + [
         types.Tool(
             name=name,
             description=text,
@@ -133,12 +157,14 @@ def _tools() -> list[types.Tool]:
 def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
     """The MCP server of ``app`` for Lia, actor ``assistant``."""
 
-    def context(session: Session, now: datetime, user_id: str, thread: str) -> OpContext:
+    def context(
+        session: Session, now: datetime, user_id: str | None, thread: str, actor: str = ACTOR
+    ) -> OpContext:
         return OpContext(
             session=session,
             now=now,
             tz=app.state.timezone,
-            actor=ACTOR,
+            actor=actor,
             routing=getattr(app.state, "routing", None),
             user_id=user_id,
             conversation_id=thread,
@@ -157,9 +183,39 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
                 return previous, {REPLY: previous}
         thread_scope(session, asked.user_id, asked.conversation_id)
         ctx = context(session, app.state.clock(), asked.user_id, asked.conversation_id)
+        found = questions.of_thread(session, asked.conversation_id)
+        if found is not None and asked.text.strip() in found.choices:  # a button, no model
+            reply, note = questions.press(ctx, found, asked.text.strip())
+            response = conversation_response(reply, ctx) | {"used_llm": False, "notify": [note]}
+            if key is not None:
+                remember_response(session, key, fingerprint, response)
+            return response, {REPLY: response}
         prompt, state = start_turn(ctx, asked.text)
+        if found is not None:
+            prompt = f"{questions.context(found)}\n{prompt}"
         kept = KeptTurn(state=state.model_dump(), now=ctx.now, key=key, fingerprint=fingerprint)
         return {"prompt": prompt}, {TURN: kept.model_dump(mode="json")}
+
+    def review(
+        session: Session, name: str, arguments: dict[str, Any], kept: Any
+    ) -> tuple[Any, dict[str, Any]]:
+        """A call of a review, without the user (``questions``)."""
+        if name == "start_review":
+            item_id = str(ReviewIn.model_validate(arguments).item.get("id", ""))
+            started = questions.start_review(context(session, app.state.clock(), None, ""), item_id)
+            if isinstance(started, dict):
+                return started, {REPLY: started}
+            prompt, state = started
+            return {"prompt": prompt}, {TURN: state.model_dump(mode="json")}
+        state = questions.Review.model_validate(kept)
+        ctx = context(session, state.now, None, "", LIA)
+        if name in ("end_turn", "interrupt_turn"):
+            if name == "interrupt_turn":
+                state = state.model_copy(update={"answer": None})
+            reply = questions.end_review(ctx, state)
+            return reply, {REPLY: reply}
+        outcome, after = questions.review_call(ctx, state, name, arguments)
+        return outcome, {TURN: after.model_dump(mode="json")}
 
     def call(
         name: str, arguments: dict[str, Any], meta: dict[str, Any]
@@ -168,6 +224,11 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
         with factory() as session, session.begin():
             if name == "start_turn":
                 return start(session, arguments)
+            if name == "inbox":
+                return {"items": [found.served() for found in questions.inbox(session)]}, {}
+            kept = meta.get(TURN)
+            if name == "start_review" or (isinstance(kept, dict) and "review" in kept):
+                return review(session, name, arguments, kept)
             given = KeptCall.model_validate(meta)
             kept, state = given.turn, given.turn.state
             if kept.key is not None and (

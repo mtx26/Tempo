@@ -32,6 +32,7 @@ from tempo.const import (
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
+    INFORMATION_KINDS,
     JOURNEY_ALTERNATIVES,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
@@ -72,11 +73,11 @@ from tempo.db.store import (
     base_place,
     declared_stays,
     digest,
+    for_lia,
     get_setting,
     job_statuses,
     notification_tag,
     notify,
-    open_questions,
     pending_proposals,
     phone_position,
     place_directory,
@@ -404,7 +405,9 @@ def free_time(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
     mutates=False,
 )
 def get_summary(ctx: OpContext, _: NoInput) -> dict[str, Any]:
-    return summary(ctx.session, ctx.now, ctx.tz)
+    # ``inbox``: questions and problems not yet handed to Lia; Home Assistant then asks her to
+    # review them (event ``lia_inbox``, #36).
+    return summary(ctx.session, ctx.now, ctx.tz) | {"inbox": len(for_lia(ctx.session))}
 
 
 KINDS = Literal["study", "task", "personal", "training", "race"]
@@ -712,6 +715,8 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 "created_at": _iso(n.created_at),
                 "due_at": _iso(n.due_at),
                 "tag": notification_tag(n),
+                # Sent by Lia, not by Home Assistant: it asks something of the user (#36).
+                "lia": n.kind not in INFORMATION_KINDS,
                 # A departure alert's status (late, leave_earlier...): how urgent it is for the
                 # home's notification script (infrastructure#9); None for any other.
                 "departure_status": n.dedupe_key.rpartition(":")[2]
@@ -3192,20 +3197,6 @@ def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
     ):
         row.late_allowed, row.user_modified = not body.exam, True
     return {"title": lesson.title, "exam": body.exam}
-
-
-def pending_question(session: Session) -> dict[str, Any] | None:
-    """The most urgent unresolved question, with how many others wait (one at a time)."""
-    rows = open_questions(session)
-    if not rows:
-        return None
-    first = rows[0]
-    return {
-        "id": str(first.id),
-        "question": first.message,
-        "needed_by": _iso(first.due_at),
-        "others": len(rows) - 1,
-    }
 
 
 @operation(

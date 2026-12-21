@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from tempo.const import (
     CONVERSATION_DRAFT_KIND,
+    INFORMATION_KINDS,
     MAX_SCHEDULE_SPAN,
     REALTIME_CAUSES,
     SETTING_DEFAULTS,
@@ -382,19 +383,27 @@ def resolve_absent(
             row.acknowledged_at = row.acknowledged_at or now
 
 
-def open_questions(session: Session) -> list[NotificationRow]:
-    """Unresolved planner and source questions, most urgent first."""
-    return list(
-        session.scalars(
-            select(NotificationRow)
-            .where(
-                NotificationRow.kind == "question",
-                NotificationRow.resolved_at.is_(None),
-                ~NotificationRow.dedupe_key.startswith("ask:"),
-            )
-            .order_by(NotificationRow.due_at.asc().nulls_last(), NotificationRow.created_at)
-        )
+def for_lia(session: Session) -> list[NotificationRow | ProposalRow]:
+    """What Lia has not been handed yet, most urgent first: the open notifications that ask
+    something of the user (not ``INFORMATION_KINDS``), then the pending proposals of the
+    sources (not a conversation's request). Handed over: a notification is acknowledged, a
+    proposal has its ``handed_at``."""
+    notes = select(NotificationRow).where(
+        NotificationRow.resolved_at.is_(None),
+        NotificationRow.acknowledged_at.is_(None),
+        NotificationRow.kind.not_in(INFORMATION_KINDS),
     )
+    proposals = select(ProposalRow).where(
+        ProposalRow.status == "pending",
+        ProposalRow.handed_at.is_(None),
+        ProposalRow.kind.not_in(("plan_changes", CONVERSATION_DRAFT_KIND)),
+    )
+    return [
+        *session.scalars(
+            notes.order_by(NotificationRow.due_at.asc().nulls_last(), NotificationRow.created_at)
+        ),
+        *session.scalars(proposals.order_by(ProposalRow.created_at)),
+    ]
 
 
 def _real_time(causes: Sequence[str] | None) -> bool:

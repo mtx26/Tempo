@@ -258,6 +258,22 @@ CLAUDE = "claude"
 Claude (user's decisions of 08/12); a client reads it as ``requested_by``."""
 LIA = "lia"
 """Lia's client through ``/mcp`` (``api/lia.py``): the conversation agent outside Tempo."""
+INFORMATION_KINDS = frozenset(
+    {
+        "departure",
+        "departure_reminder",
+        "departure_end",
+        "reminder",
+        "ics_changed",
+        "transport",
+        "coach_plan_conflict",
+        "routing_outage",
+    }
+)
+"""Notifications that only inform (a departure, a reminder, a change already made, an outage):
+Tempo's integration sends them to the phone. Every other one asks something of the user (a
+question, a conflict, a problem of the plan) and goes to Lia first, as do the pending
+proposals of the sources (``application.questions``, user's decision of 21/12, #36)."""
 
 MAX_NOTES_CHARS = 10_000
 """Notes of an activity or a task (a column without length): longer is refused by the

@@ -1564,37 +1564,16 @@ def test_approval_rolls_back_the_prefix_on_a_business_failure(
     assert ctx.changed == [] and replan_request(session) is None
 
 
-def test_open_questions_are_asked_one_at_a_time_by_urgency(session: Session) -> None:
-    """Questions persist in the database (not per conversation), the most urgent is given to
-    the model with the message, one at a time; reading one in Home Assistant does not answer
-    it; once resolved, the next one is given. Tempo never adds it to the answer: the model
-    judges whether to ask it (user's decision of 19/12, #8)."""
-    from datetime import timedelta
-
-    from tempo.db.store import notify
-
+def test_an_open_question_is_not_given_with_the_message(session: Session) -> None:
+    """Tempo's questions go to Lia's inbox (#36): a conversation outside their thread gets
+    none with the message (user's decision of 21/12)."""
     seed(session)
-    for text_, key, days in (
-        ("Où a lieu le TP ?", "question:tp", 1),
-        ("Est-ce un examen ?", "question:exam", 3),
-    ):
-        notify(session, "question", "Q", text_, key, due_at=NOW + timedelta(days=days))
-    for row in session.scalars(select(NotificationRow)):
-        row.acknowledged_at = NOW  # Home Assistant delivered them
+    notify(session, "question", "Q", "Où a lieu le TP ?", "question:tp", due_at=NOW)
     session.flush()
     ctx = OpContext(session=session, now=NOW, tz=TZ, actor="assistant", routing=FakeRouting())
     fresh = ScriptedModels(response(say("Bonjour !")))
-    first = assistant(fresh).reply(ctx, "bonjour", [])  # a NEW conversation, no history
-    sent = fresh.requests[0]["messages"][-1]["content"]
-    assert "Où a lieu le TP ?" in sent and "1 autre(s)" in sent and "examen" not in sent
-    assert first.text == "Bonjour !"
-    tp = next(n for n in session.scalars(select(NotificationRow)) if "TP" in n.message)
-    tp.resolved_at = NOW  # answered: the planner no longer raises it
-    session.flush()
-    then = ScriptedModels(response(say("C'est noté.")))
-    following = assistant(then).reply(ctx, "salle B", [])
-    assert following.text == "C'est noté."
-    assert "Est-ce un examen ?" in then.requests[0]["messages"][-1]["content"]
+    assert assistant(fresh).reply(ctx, "bonjour", []).text == "Bonjour !"
+    assert "TP" not in fresh.requests[0]["messages"][-1]["content"]
 
 
 @pytest.mark.parametrize("approve", [True, False])
