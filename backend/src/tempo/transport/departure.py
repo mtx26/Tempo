@@ -19,10 +19,12 @@ Rules (ARCHITECTURE.md "Departure re-check"):
 - The planned ride is missed only once it has left (issue #4): ``planned_ride`` gives the
   journey by it while it may still be caught; when it still gets there in time, the worker
   tells the user to leave now for it, never lateness.
+- At the origin of the journey and no nearer its boarding stop (when one is known), the check
+  leaves from the place, as the plan does (``checked_position``, issue #6).
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -36,6 +38,7 @@ from tempo.transport.location import (
     PhonePosition,
     PositionStatus,
     assess_position,
+    is_at,
 )
 from tempo.transport.places import Coordinates
 from tempo.transport.routing import (
@@ -175,6 +178,35 @@ def check_departure(
     )
 
 
+def checked_position(
+    position: PhonePosition, legs: Sequence[Mapping[str, Any]], origin: Coordinates
+) -> PhonePosition:
+    """Where the departure is checked from: the place the journey leaves from (``origin``)
+    while the phone is at it (``is_at``, as for the planned ride) and no nearer the boarding
+    stop of the planned journey (``journey_payload`` legs) than it, as the plan leaves from it
+    (user's decision of 19/12, issue #6: a few metres behind the point of the place never make
+    the walk to the same bus longer, nor « Pars plus tôt »); without a known boarding stop (a
+    journey on foot all the way, legs stored before the stops were), the place too while the
+    phone is at it (same decision); else the phone position."""
+    boarding = _boarding(legs)
+    if not is_at(position, origin) or (
+        boarding is not None
+        and position.coordinates.distance_m(boarding[1]) < origin.distance_m(boarding[1])
+    ):
+        return position
+    return replace(position, coordinates=origin)
+
+
+def _boarding(legs: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], Coordinates] | None:
+    """The first ride of the planned journey and its boarding stop, from MOTIS
+    (``Leg.origin_point``); None when not known."""
+    ride = next((leg for leg in legs if leg["mode"] not in STREET_MODES), None)
+    point = None if ride is None else ride.get("origin_point")
+    if ride is None or point is None:
+        return None
+    return ride, Coordinates(point["lat"], point["lon"], ride.get("origin_stop_id"))
+
+
 def planned_ride(
     routing: Routing,
     legs: Sequence[Mapping[str, Any]],
@@ -187,17 +219,20 @@ def planned_ride(
     None once it is missed or when not known. Whether it still gets there in time is the
     caller's.
 
-    The phone is where the journey leaves from (``origin``), or no farther from the boarding
-    stop than ``origin`` is; and MOTIS, live, still has that ride leaving the stop at or after
-    the minute the position was taken (its times are whole minutes). A position taken before
-    the ride left never proves it missed; a ride cancelled or unknown to MOTIS is. The journey
-    goes to the door as every departure check does (``find_trips``, saved access included)."""
-    ride = next((leg for leg in legs if leg["mode"] not in STREET_MODES), None)
-    point = None if ride is None else ride.get("origin_point")
-    if ride is None or point is None or not ride.get("trip_id"):
+    The phone is where the journey leaves from (``is_at`` ``origin``, as for « Tu n'es pas
+    parti », issue #5), or no farther from the boarding stop than ``origin`` is; and MOTIS,
+    live, still has that ride leaving the stop at or after the minute the position was taken
+    (its times are whole minutes). A position taken before the ride left never proves it
+    missed; a ride cancelled or unknown to MOTIS is. The journey goes to the door as every
+    departure check does (``find_trips``, saved access included)."""
+    boarding = _boarding(legs)
+    if boarding is None or not boarding[0].get("trip_id"):
         return None
-    stop = Coordinates(point["lat"], point["lon"], ride.get("origin_stop_id"))
-    if position.coordinates.distance_m(stop) > origin.distance_m(stop) + position.accuracy_m:
+    ride, stop = boarding
+    if (
+        not is_at(position, origin)
+        and position.coordinates.distance_m(stop) > origin.distance_m(stop) + position.accuracy_m
+    ):
         return None
     taken = utc(position.observed_at).replace(second=0, microsecond=0)
     try:

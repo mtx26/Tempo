@@ -2,7 +2,7 @@
 (what the AI uses in conversation), on a real PostgreSQL. Generic test data only."""
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -10,12 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.db.models import ConditionRow
-from tempo.db.store import access_routing
+from tempo.db.models import ConditionRow, NotificationRow
+from tempo.db.store import access_routing, digest, notify, set_setting
 from tempo.planning.service import build_input, replan
 from tempo.transport.itinerary import TripQuery, find_trips
 from tempo.transport.routing import PlanPage, PlanRequest
-from tests.integration.test_planning_service import NOW, TZ, seed
+from tests.integration.conftest import add_class
+from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -152,7 +153,6 @@ def test_access_routing_reads_places_and_the_journey_limit(session: Session) -> 
 def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> None:
     seed(session)  # NOW = Monday 07/12/2026 06:00 local
     place(session, "house_b", 50.30, 4.20)
-    assert op(session, "set_residence_switch_time", {"at": "12:00"})["ok"]
     result = op(
         session,
         "set_residence_alternation",
@@ -161,7 +161,7 @@ def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> No
     assert result["ok"], result
     periods = result["result"]["periods"]
     assert [p["place_id"] for p in periods] == ["house_b", "home", "house_b", "home"]
-    assert periods[0]["end"].startswith("2026-12-11T12:00")  # next Friday noon
+    assert periods[0]["end"].startswith("2026-12-11T12:00")  # next Friday noon, no class
     where = op(session, "get_location", {"at": "2026-12-07T06:30"})["result"]
     assert (where["source"], where["place_id"]) == ("residence_alternation", "house_b")
     assert where["position"] == "residence"
@@ -198,23 +198,48 @@ def test_one_dated_statement_sets_the_weekly_alternation(session: Session) -> No
     assert op(session, "clear_residence_alternation")["ok"]
     assert op(session, "get_residence_schedule")["result"] == {
         "base_locations": [],
-        "residence_switch_at": "12:00",
+        "residence_change_times": {},
         "periods": [],
     }
+
+
+def test_a_change_day_without_class_changes_at_noon(session: Session) -> None:
+    """Decision of the user on issue #8 (19/12): with no time stated for that day, a change
+    day without class (Friday 11/12) changes at 12:00 and Tempo asks nothing; the question an
+    earlier version left open about it is resolved by the next plan (the questions it no longer
+    raises, ``_publish_issues``)."""
+    seed(session)  # classes from Monday to Wednesday only; NOW = Monday 07/12/2026 06:00
+    place(session, "house_b", 50.30, 4.20)
+    alternation = {"residences": ["house_b", "home"], "from_date": "2026-12-04"}
+    assert op(session, "set_residence_alternation", alternation)["ok"]
+    before = op(session, "get_location", {"at": "2026-12-11T11:59"})["result"]
+    after = op(session, "get_location", {"at": "2026-12-11T12:00"})["result"]
+    assert (before.get("place_id"), after.get("place_id")) == ("house_b", "home")
+    asked = (
+        "Le 11/12 est un jour de changement de résidence sans cours : à quelle heure "
+        "changez-vous de résidence ? L'heure donnée vaudra pour tous les changements."
+    )
+    notify(
+        session, "question", "Tempo a besoin d'une précision", asked, f"question:{digest(asked)}"
+    )
+    assert replan(session, FakeRouting(), NOW, TZ, reason="test").state == "active"
+    questions = session.scalars(select(NotificationRow).where(NotificationRow.kind == "question"))
+    assert [(q.message, q.resolved_at is not None) for q in questions] == [(asked, True)]
 
 
 def test_residences_in_order_and_their_next_periods(session: Session) -> None:
     """``get_context.residences`` (Home Assistant) lists the residences in rotation order; the
     schedule gives each period from the one in force now, its exceptions, the change moments
-    (here the time stated for every change, the period in force starting now)."""
+    (here the time stated for each change day, the period in force starting now)."""
     seed(session)  # NOW = Monday 07/12/2026 06:00 local
     place(session, "house_b", 50.30, 4.20)
-    assert op(session, "set_residence_switch_time", {"at": "18:00"})["ok"]
     assert op(
         session,
         "set_residence_alternation",
         {"residences": ["house_b", "home"], "from_date": "2026-12-11"},
     )["ok"]
+    for day in ("2026-12-11", "2026-12-18"):
+        assert op(session, "set_residence_switch", {"day": day, "at": "18:00"})["ok"]
     assert op(session, "get_context")["result"]["residences"] == ["house_b", "home"]
     stay = {"place_id": "campus", "start": "2026-12-12T09:00", "end": "2026-12-12T12:00"}
     assert op(session, "set_planned_location", stay)["ok"]
@@ -251,6 +276,44 @@ def test_residences_in_order_and_their_next_periods(session: Session) -> None:
         "home",
         "residence",
     )
+
+
+def test_a_time_stated_for_one_change_day_is_the_time_of_that_change_only(
+    session: Session,
+) -> None:
+    """Decision of the user on issue #8 (19/12): a time the user states for one change day is
+    the time of that change, with or without class, before the end of the last class and noon;
+    the other change days keep the rule (after the last class, noon without class). Omitted,
+    the stated time is removed. A day that is no change day is refused; the times of days gone
+    are forgotten when one is stated."""
+    seed(session)  # NOW = Monday 07/12/2026 06:00 local
+    place(session, "house_b", 50.30, 4.20)
+    add_class(session, "friday-18", at(18, 14), at(18, 16))
+    alternation = {"residences": ["house_b", "home"], "from_date": "2026-12-11"}
+    assert op(session, "set_residence_alternation", alternation)["ok"]
+
+    def ends() -> list[datetime]:
+        periods = op(session, "get_residence_schedule", {"periods": 2})["result"]["periods"]
+        return [datetime.fromisoformat(p["end"]) for p in periods]
+
+    assert ends() == [at(11, 12), at(18, 16)]
+    set_setting(session, "residence_switches", {"2026-12-04": "10:00"})  # a day gone
+    stated = op(session, "set_residence_switch", {"day": "2026-12-11", "at": "15:00"})
+    assert stated["ok"], stated
+    assert stated["result"] == {"residence_change_times": {"2026-12-11": "15:00"}}
+    assert op(session, "set_residence_switch", {"day": "2026-12-18", "at": "09:00"})["ok"]
+    assert ends() == [at(11, 15), at(18, 9)]
+    before = op(session, "get_location", {"at": "2026-12-11T14:59"})["result"]["place_id"]
+    after = op(session, "get_location", {"at": "2026-12-11T15:00"})["result"]["place_id"]
+    assert (before, after) == ("home", "house_b")
+    times = {"2026-12-11": "15:00", "2026-12-18": "09:00"}
+    assert op(session, "get_context")["result"]["residence_change_times"] == times
+    assert op(session, "get_rules")["result"]["residence_change_times"] == times
+    assert op(session, "set_residence_switch", {"day": "2026-12-18"})["ok"]  # removed
+    assert ends() == [at(11, 15), at(18, 16)]
+    refused = op(session, "set_residence_switch", {"day": "2026-12-12", "at": "15:00"})
+    assert not refused["ok"] and "pas un jour de changement" in refused["error"], refused
+    assert "residence_switch_at" not in op(session, "get_context")["result"]
 
 
 def test_alternation_refuses_unknown_or_repeated_residences(session: Session) -> None:

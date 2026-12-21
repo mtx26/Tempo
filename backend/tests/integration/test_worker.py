@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from multiprocessing.synchronize import Event as ProcessEvent
 from threading import Event
 from time import monotonic
@@ -22,7 +22,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import MAX_ICS_BYTES, REPLAN_RETRY_AFTER
+from tempo.const import BUFFER_MINUTES, MAX_ICS_BYTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
@@ -52,18 +52,26 @@ from tempo.planning.engine import OutcomeStatus, PlanningInput, PlanningOutcome
 from tempo.planning.planner import plan
 from tempo.planning.service import replan
 from tempo.planning.views import summary
-from tempo.transport.access import AccessRouting
+from tempo.transport.access import Access, AccessRouting
 from tempo.transport.departure import DepartureAdvice, DepartureStatus
 from tempo.transport.itinerary import journey_payload
-from tempo.transport.motis import Vehicle
+from tempo.transport.motis import ServedTimetable, Vehicle
 from tempo.transport.places import Coordinates, Place
-from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingProvider
+from tempo.transport.routing import (
+    Journey,
+    Leg,
+    PlanPage,
+    PlanRequest,
+    RoutingProvider,
+    RoutingUnavailableError,
+)
 from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
 from tests.integration.conftest import class_rows, one_class, reset, residences, study_task
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
+from tests.test_travel_profile import Network
 
 pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
@@ -96,11 +104,12 @@ def ics(*events: tuple[str, str, str, str]) -> bytes:
     return "\r\n".join(body).encode()
 
 
-FEED = ics(
+FEED_EVENTS = (
     ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
     ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
     ("c@u", "20261209T140000", "20261209T160000", "Auditoire A.1"),
 )
+FEED = ics(*FEED_EVENTS)
 
 
 @pytest.fixture
@@ -119,7 +128,7 @@ def configure(sessions: sessionmaker[Session]) -> None:
         )
         s.flush()
         s.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
-        residences(s, "home", switch_at="12:00")
+        residences(s, "home")
         set_setting(s, "horizon_days", 4)
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         s.commit()
@@ -148,6 +157,82 @@ def test_ics_sync_reconciles_notifies_and_requests_a_replan(
         moved_class = "« Analyse » : 08/12 10:00-12:00, Campus → 08/12 13:00-15:00, Campus"
         assert any(message.startswith(moved_class) for message in changes), changes
         assert not any(" 0 " in message for message in changes)
+
+
+def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #9 (O1): the plan reads the classes up to the end of the day of its horizon, or of
+    the latest deadline of flexible work beyond it. A change whose old and new times both start
+    later (a class entering the rolling import window, one moved or removed far ahead) asks for
+    no new plan: the nightly plan reads it when it matters. One moved into what is read does,
+    and so does a change of a class already over (the residence change of its day)."""
+    configure(sessions)  # horizon: 4 days
+    far = ("f@u", "20270115T100000", "20270115T120000", "Auditoire A.1")
+    ics_sync(sessions, FEED, NOW, TZ)
+
+    def requested(feed: bytes, hours: int) -> bool:
+        with sessions.begin() as s:
+            if (waiting := replan_request(s)) is not None:
+                acknowledge_replan(s, waiting)
+        assert sum(ics_sync(sessions, feed, NOW + timedelta(hours=hours), TZ).values()) == 1
+        with sessions() as s:
+            return replan_request(s) is not None
+
+    assert not requested(ics(*FEED_EVENTS, far), 1)  # entering the window, far ahead
+    later = ("f@u", "20270116T100000", "20270116T120000", "Auditoire A.1")
+    assert not requested(ics(*FEED_EVENTS, later), 2)  # moved, still far
+    assert requested(ics(*FEED_EVENTS, ("f@u", "20261209T080000", "20261209T090000", "x")), 3)
+    assert requested(ics(*FEED_EVENTS, later), 4)  # moved back out: its old time was read
+    assert not requested(ics(*FEED_EVENTS), 5)  # removed far ahead
+    assert not requested(ics(*FEED_EVENTS, later), 6)  # back in the feed (restored), far
+    with sessions.begin() as s:  # work not read yet (it starts after the horizon)
+        s.add(
+            ActivityRow(
+                kind="study",
+                title="Plus tard",
+                duration_minutes=600,
+                earliest_start_at=datetime(2027, 1, 10, tzinfo=TZ),
+                latest_end_at=datetime(2027, 1, 30, tzinfo=TZ),
+            )
+        )
+    elsewhere = (*later[:3], "Auditoire B.2")
+    assert not requested(ics(*FEED_EVENTS, elsewhere), 6)  # its place only, far
+    assert not requested(ics(*FEED_EVENTS), 6)
+    # A class over (today's residence change is the end of its last class) still counts.
+    assert requested(ics(*FEED_EVENTS[1:]), 7)
+    with sessions.begin() as s:  # work due that day: the plan reads up to the end of it
+        s.add(
+            ActivityRow(
+                kind="study",
+                title="Mémoire",
+                duration_minutes=600,
+                earliest_start_at=NOW,
+                latest_end_at=datetime(2027, 1, 15, 12, tzinfo=TZ),
+            )
+        )
+    evening = ("g@u", "20270115T160000", "20270115T180000", "Auditoire A.1")
+    assert requested(ics(*FEED_EVENTS[1:], evening), 8)
+    next_day = ("h@u", "20270116T080000", "20270116T100000", "Auditoire A.1")
+    assert not requested(ics(*FEED_EVENTS[1:], evening, next_day), 9)
+
+
+def test_an_ics_change_told_to_the_user_is_always_replanned(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #9 (O1): « Horaire universitaire modifié » covers the coming 7 days and says the
+    plan is recalculated, even past a shorter horizon (here 4 days)."""
+    configure(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    with sessions.begin() as s:
+        waiting = replan_request(s)
+        assert waiting is not None
+        acknowledge_replan(s, waiting)
+    sixth = ("n@u", "20261212T100000", "20261212T120000", "Auditoire A.1")
+    ics_sync(sessions, ics(*FEED_EVENTS, sixth), NOW + timedelta(hours=1), TZ)
+    with sessions() as s:
+        assert any(n.kind == "ics_changed" for n in s.scalars(select(NotificationRow)))
+        assert replan_request(s) is not None
 
 
 def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Session]) -> None:
@@ -908,7 +993,8 @@ def test_a_journey_under_way_is_planned_from_the_phone_and_the_bus(
                 Coordinates(point.lat - 0.001, point.lon),
                 Coordinates(point.lat + 0.001, point.lon),
             )
-            return (Vehicle("b", "BUS", None, path, stop, arrival),)
+            left = arrival - timedelta(minutes=30)
+            return (Vehicle("b", "BUS", None, path, left, stop, arrival),)
 
         def phone(where: Coordinates, seen: datetime) -> None:
             with sessions() as s:
@@ -948,6 +1034,36 @@ def test_a_journey_under_way_is_planned_from_the_phone_and_the_bus(
     assert [t["origin"] for t in reached("campus")][:1] != ["gps"]
     # Home: the phone reached it after the planned location began.
     assert reached("home")[0]["origin"] == "home"
+
+
+def test_the_phone_at_another_known_place_ends_the_class_under_way(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Decision 1 of the user on issue #21 (19/12), as the worker records the place
+    (``phone_place``): the phone reaches home during the class under way (10:00-12:00): the
+    class is over for the planning, no way back from it. Reached before the class began, the
+    class stays, the user there by the plan, its way back home at its end."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    now = datetime(2026, 12, 7, 10, 45, tzinfo=TZ)
+
+    def back_from_class(reached: datetime) -> list[dict[str, Any]]:
+        with sessions() as s:
+            set_setting(s, "phone_place", {"id": "home", "at": reached.isoformat()})
+            request_replan(s, now, "test")
+            s.commit()
+        replan_job(sessions, FakeRouting(), now, TZ)
+        with sessions() as s:
+            day = datetime(2026, 12, 8, tzinfo=TZ)
+            return [
+                t
+                for t in published_trips(s)
+                if t["returning"] and datetime.fromisoformat(t["start"]) < day
+            ]
+
+    assert back_from_class(datetime(2026, 12, 7, 9, 59, tzinfo=TZ))
+    assert back_from_class(datetime(2026, 12, 7, 10, 30, tzinfo=TZ)) == []
 
 
 def test_the_away_replan_waits_until_the_planner_uses_the_position(
@@ -1031,6 +1147,121 @@ def test_the_planned_ride_is_judged_like_the_check_from_the_phone(
     departure_job(sessions, FakeRouting(), now, TZ)
     assert isinstance(given["ride"], AccessRouting)
     assert given["ride"] is given["check"]
+
+
+BEHIND_HOME = Coordinates(50.66764, 4.612)
+"""40 m south of the point of « home » (``configure``)."""
+
+
+class OnFoot(FakeRouting):
+    """Every journey on foot all the way (no ride, so no boarding stop): 30 min, a minute more
+    from ``BEHIND_HOME`` than from the point of home."""
+
+    def __init__(self) -> None:
+        super().__init__({frozenset({str(BEHIND_HOME), "campus"}): 31})
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        return PlanPage(
+            tuple(
+                replace(journey, legs=tuple(replace(leg, mode="WALK") for leg in journey.legs))
+                for journey in super().plan(request).journeys
+            )
+        )
+
+
+def test_a_journey_on_foot_is_checked_from_the_place_at_the_origin(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #6 (user's decision of 19/12): the phone at ``BEHIND_HOME``, behind the point of
+    the place, before a journey on foot all the way: the check leaves from the place, as the plan
+    does; never « Pars plus tôt » of a minute."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = OnFoot()
+    replan_job(sessions, routing, NOW, TZ)
+    now = datetime(2026, 12, 7, 9, 10, tzinfo=TZ)  # on foot, planned 09:20 -> 09:50
+    with sessions() as s:
+        planned = next(t for t in published_trips(s) if not t["returning"])
+        assert planned["origin"] == "home"
+        assert [leg["mode"] for leg in planned["legs"]] == ["WALK"]
+        s.add(
+            PhonePositionRow(
+                entity_id="device_tracker.phone",
+                latitude=BEHIND_HOME.lat,
+                longitude=BEHIND_HOME.lon,
+                accuracy_m=15,
+                observed_at=now - timedelta(minutes=1),
+                received_at=now,
+            )
+        )
+        s.commit()
+    assert departure_job(sessions, routing, now, TZ) == "on_time"
+    with sessions() as s:
+        state = get_setting(s, "departure_check")
+        assert datetime.fromisoformat(state["leave_at"]) == datetime(2026, 12, 7, 9, 20, tzinfo=TZ)
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "departure"]
+
+
+def test_a_deleted_origin_place_leaves_the_check_from_the_phone(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Review of issue #6: the place the published journey leaves from is deleted before the
+    plan is computed again. The departure check still answers, from the phone position as for
+    an origin ``gps``: the vehicles are looked for, no « Tu n'es pas parti » question."""
+    configure(sessions)
+    exact_class_times(sessions)
+    with sessions() as s:
+        s.add(PlaceRow(id="friend", name="Ami", latitude=50.50, longitude=4.50))
+        s.commit()
+    ics_sync(sessions, FEED, NOW, TZ)
+    with sessions() as s:
+        stay = {
+            "place_id": "friend",
+            "start": NOW.isoformat(),
+            "end": NOW.replace(hour=9).isoformat(),
+        }
+        assert run_operation(OpContext(s, NOW, TZ, "test"), "set_planned_location", stay)["ok"]
+        s.commit()
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    with sessions() as s:
+        planned = next(t for t in published_trips(s) if not t["returning"])
+        assert planned["origin"] == "friend"
+        # Once the planned location is over (09:00), the place is no longer in use.
+        later = NOW.replace(hour=9, minute=10)
+        deleted = run_operation(
+            OpContext(s, later, TZ, "test"), "delete_place", {"place_id": "friend"}
+        )
+        assert deleted["ok"], deleted
+        s.commit()
+    asked: list[Coordinates] = []
+
+    def vehicles(
+        near: Coordinates, moment: datetime, radius: float, slack: timedelta
+    ) -> tuple[Vehicle, ...]:
+        asked.append(near)
+        return ()
+
+    statuses = []
+    for minute in (21, 45):
+        now = datetime(2026, 12, 7, 9, minute, tzinfo=TZ)
+        with sessions() as s:
+            s.merge(
+                PhonePositionRow(
+                    entity_id="device_tracker.phone",
+                    latitude=50.50,
+                    longitude=4.50,
+                    accuracy_m=15,
+                    observed_at=now - timedelta(minutes=1),
+                    received_at=now,
+                )
+            )
+            s.commit()
+        statuses.append(departure_job(sessions, FakeRouting(), now, TZ, vehicles))
+    assert statuses == ["at_risk", "late"]
+    assert len(asked) == 2
+    with sessions() as s:
+        assert not [n for n in s.scalars(select(NotificationRow)) if n.kind == "attendance"]
 
 
 def test_departure_reminder_follows_the_plan_without_gps(
@@ -1204,14 +1435,22 @@ def on_board_check(
 
 
 def vehicle(trip_id: str, at: Coordinates, mode: str = "BUS", line: str | None = None) -> Vehicle:
-    """A vehicle MOTIS may have at ``at`` then (its stretch of line around it): a bus runs to
-    the change stop (09:35), a tram to the campus stop (09:50)."""
-    path = (Coordinates(at.lat - 0.001, at.lon), Coordinates(at.lat + 0.001, at.lon))
+    """A vehicle MOTIS may have at ``at`` then (its stretch of line around it): a bus left the
+    home stop (09:20) and runs to the change stop (09:35), a tram leaves the change stop (09:35)
+    for the campus stop (09:50)."""
+    path = around(at)
     if mode == "TRAM":
-        return Vehicle(
-            trip_id, mode, line, path, CAMPUS_STOP, datetime(2026, 12, 7, 9, 50, tzinfo=TZ)
-        )
-    return Vehicle(trip_id, mode, line, path, CHANGE, datetime(2026, 12, 7, 9, 35, tzinfo=TZ))
+        return Vehicle(trip_id, mode, line, path, minute(35), CAMPUS_STOP, minute(50))
+    return Vehicle(trip_id, mode, line, path, minute(20), CHANGE, minute(35))
+
+
+def around(at: Coordinates) -> tuple[Coordinates, Coordinates]:
+    """A stretch of line about 220 m long through ``at``."""
+    return (Coordinates(at.lat - 0.001, at.lon), Coordinates(at.lat + 0.001, at.lon))
+
+
+def minute(m: int) -> datetime:
+    return datetime(2026, 12, 7, 9, m, tzinfo=TZ)
 
 
 ON_THE_WAY = (Coordinates(50.70, 4.57), Coordinates(50.714, 4.546), Coordinates(50.805, 4.415))
@@ -1223,8 +1462,9 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
     """User's requests of 10/12 and 11/12: the phone seen in two places with a vehicle of the
     planned journey where MOTIS may have it is on board; no departure check then (once only, or
     twice in the same place: passing by, waiting at a stop). Before a change the notification
-    tells the next ride, taken at once once it has left; on the last ride it ends
-    (``departure_end``), and so does the check of the trip."""
+    tells the next ride; after a wait at the change stop, that ride takes two positions in it
+    too (issue #10, option b); on the last ride it ends (``departure_end``), and so does the
+    check of the trip."""
     configure(sessions)
     exact_class_times(sessions)
     ics_sync(sessions, FEED, NOW, TZ)
@@ -1303,10 +1543,14 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
             if n.dedupe_key.startswith("departure:") and n.resolved_at is None
         ] == [f"{message}, arrivée 10h10"]
     routing.tram, routing.tram_at = "tram-1", datetime(2026, 12, 7, 9, 35, tzinfo=TZ)
-    # At the change stop before the tram leaves, the tram is not taken yet.
+    # At the change stop before the tram leaves, the tram is not taken yet, and that position
+    # is not one of the two in it (issue #10, option b).
     status, shown = at(34, CHANGE, vehicle("tram-1", CHANGE, "TRAM"))
     assert status != "on_board" and all(kind != "departure_end" for kind, _ in shown)
     status, shown = at(42, tram, vehicle("tram-1", tram, "TRAM"))
+    assert status != "on_board" and all(kind != "departure_end" for kind, _ in shown)
+    farther = Coordinates(50.83, 4.38)
+    status, shown = at(46, farther, vehicle("tram-1", farther, "TRAM"))
     assert status == "on_board"
     assert shown == [("departure_end", "Dans le Tram")]
     # Off the last ride (the walk to the class): the trip is over, nothing more is said.
@@ -1337,6 +1581,84 @@ def test_on_board_another_vehicle_than_planned(sessions: sessionmaker[Session]) 
     assert shown == [("departure", "Dans le Bus E110 · puis Tram de 9h35")]
 
 
+def test_waiting_at_the_stop_a_bus_runs_to_is_not_in_it(sessions: sessionmaker[Session]) -> None:
+    """User's decision of 20/12 (issue #10, option b): a position taken before the bus leaves
+    the stop the phone is at never counts for « Dans le bus », which takes two positions in the
+    vehicle itself (decision of 19/12). The phone waits at the stop another bus than planned
+    runs to (09:23, the bus there at 09:24): not a place seen with it. Seen in it farther on
+    (09:27), then once more (09:30): on board only then."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+    at = on_board_check(sessions, routing)
+    first, second, _ = ON_THE_WAY
+    coming = Vehicle("E110-7h14", "BUS", "E110", around(first), minute(21), first, minute(24))
+    status, _ = at(23, first, coming)
+    assert status != "on_board"
+    status, _ = at(27, second, vehicle("E110-7h14", second, line="E110"))
+    assert status != "on_board"
+    farther = Coordinates(50.74, 4.51)
+    status, shown = at(30, farther, vehicle("E110-7h14", farther, line="E110"))
+    assert status == "on_board"
+    assert shown == [("departure", "Dans le Bus E110 · puis Tram de 9h35")]
+
+
+@pytest.mark.parametrize(("trip", "line"), [("bus-1", None), ("E110-7h14", "E110")])
+def test_on_board_a_position_near_the_next_stop_keeps_it(
+    sessions: sessionmaker[Session], trip: str, line: str | None
+) -> None:
+    """Issue #10, option b, review of 21/12: once on board, the bus of the planned journey or
+    another one, a position near the stop it runs to (55 m) is still taken in it: « Dans le
+    bus » stays, with no alert and no re-plan. Only the positions before the user is on board
+    are left out (``_inside``)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+    at = on_board_check(sessions, routing)
+    first, second, _ = ON_THE_WAY
+    status, _ = at(23, first, vehicle(trip, first, line=line))
+    assert status != "on_board"
+    status, shown = at(27, second, vehicle(trip, second, line=line))
+    assert status == "on_board"
+    near = Coordinates(CHANGE.lat - 0.0005, CHANGE.lon)
+    assert 50 < near.distance_m(CHANGE) < 60
+    with sessions() as s:  # the re-plan asked before, answered
+        s.execute(text("UPDATE replan_state SET revision = NULL, requested_at = NULL"))
+        s.commit()
+    assert at(30, near, vehicle(trip, near, line=line)) == (status, shown)
+    with sessions() as s:
+        assert replan_request(s) is None
+
+
+def test_the_ride_of_the_vehicle_at_the_time_of_the_position_is_taken(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #10, option b, review of 21/12: with the slack, MOTIS gives two rides of the same
+    bus, the one to the stop it has just left and the one from it. The ride running at the time
+    of the position is taken, whatever their order, the one leaving when both meet: a position
+    at the very instant the bus arrives at the stop and leaves it (09:27), near that stop, is
+    the second place in it."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+    at = on_board_check(sessions, routing)
+    first, second, _ = ON_THE_WAY
+    status, _ = at(23, first, vehicle("E110-7h14", first, line="E110"))
+    assert status != "on_board"
+    left = Coordinates(second.lat + 0.0005, second.lon)  # 55 m past the stop ``second``
+    to_stop = Vehicle("E110-7h14", "BUS", "E110", around(left), minute(20), second, minute(27))
+    from_stop = Vehicle("E110-7h14", "BUS", "E110", around(left), minute(27), CHANGE, minute(35))
+    status, shown = at(27, left, to_stop, from_stop)
+    assert status == "on_board"
+    assert shown == [("departure", "Dans le Bus E110 · puis Tram de 9h35")]
+
+
 def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
     sessions: sessionmaker[Session],
 ) -> None:
@@ -1361,7 +1683,7 @@ def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
     ]
     outcome = PlanningOutcome(OutcomeStatus.NO_SOLUTION, None, travel=[outbound], issues=issues)
     with sessions.begin() as s:
-        service._publish_issues(s, outcome, [], NOW)
+        service._publish_notices(s, service._notices(outcome, [], NOW), NOW)
     with sessions() as s:
         keys = {n.dedupe_key for n in s.scalars(select(NotificationRow))}
     assert {k for k in keys if k.startswith("issue:")} == {
@@ -1439,11 +1761,106 @@ def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Sessio
         assert row.message == "Pars à 10h20"
 
 
+def test_an_alert_and_a_reminder_new_at_the_same_check_deliver_only_the_alert(
+    sessions: sessionmaker[Session],
+) -> None:
+    """``notify_trip`` (audit of 21/12): an alert and a reminder both new at one check, the
+    alert alone is delivered (a reminder new with an alert never is); raised the same again,
+    nothing new; the reminder raised alone after, the alert is closed and the reminder is not
+    delivered (it was, with the alert)."""
+    configure(sessions)
+    due = NOW + timedelta(hours=1)
+    alert = ("departure", "Séance à 9h00", "Pars plus tôt, à 8h10", "leave_earlier")
+    reminder = ("departure_reminder", "Séance à 9h00", "Pars à 8h10", "15")
+
+    def unread(s: Session) -> list[str]:
+        rows = s.scalars(select(NotificationRow).where(NotificationRow.acknowledged_at.is_(None)))
+        return sorted(n.kind for n in rows)
+
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", [alert, reminder], NOW, due)
+        assert unread(s) == ["departure"]
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", [alert, reminder], NOW, due)
+        assert unread(s) == ["departure"]
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", [reminder], NOW, due)
+        assert unread(s) == []
+        opened = s.scalars(select(NotificationRow).where(NotificationRow.resolved_at.is_(None)))
+        assert [n.kind for n in opened] == ["departure_reminder"]
+
+
 class Refusing(FakeRouting):
     """Every journey request refused by the routing (HTTP 4xx): not an outage."""
 
     def plan(self, request: PlanRequest) -> PlanPage:
         return PlanPage(refused="MOTIS returned HTTP 429: too many requests")
+
+
+@pytest.mark.parametrize(
+    ("routing", "position", "status"),
+    [
+        (FakeRouting(), None, "unknown_position"),
+        (Refusing(), Coordinates(50.5, 4.5), "unknown_routing"),
+    ],
+    ids=["no-position", "refused"],
+)
+def test_a_trip_planned_impossible_without_a_live_check_is_told(
+    sessions: sessionmaker[Session],
+    routing: FakeRouting,
+    position: Coordinates | None,
+    status: str,
+) -> None:
+    """Audit of 21/12: a published outbound trip with no journey in time (``impossible``, no
+    departure) and no live answer (no position, or the request refused) is said once, never
+    left silent: « Aucun trajet trouvé à temps », and no reminder (nothing planned to leave
+    at)."""
+    configure(sessions)
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)
+    start = datetime(2026, 12, 7, 10, 0, tzinfo=TZ)
+    with sessions.begin() as s:
+        version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+        s.add(version)
+        s.flush()
+        s.add(
+            PlanItemRow(
+                kind="travel",
+                anchor="to:event:x",
+                start_at=now + timedelta(minutes=10),
+                end_at=start,
+                state="impossible",
+                origin_id="home",
+                destination_id="campus",
+                version_id=version.id,
+                journey={
+                    **journey_payload(None, operator_key="agency"),
+                    "origin_name": "Kot",
+                    "destination_name": "Campus",
+                    "returning": False,
+                    "serves": [],
+                    "event_title": "Analyse",
+                    "event_start": start.isoformat(),
+                },
+            )
+        )
+        if position is not None:
+            s.add(
+                PhonePositionRow(
+                    entity_id="device_tracker.phone",
+                    latitude=position.lat,
+                    longitude=position.lon,
+                    accuracy_m=15,
+                    observed_at=now - timedelta(minutes=1),
+                    received_at=now,
+                )
+            )
+    assert departure_job(sessions, routing, now, TZ) == status
+    assert departure_job(sessions, routing, now + timedelta(minutes=2), TZ) == status
+    with sessions() as s:
+        notes = list(s.scalars(select(NotificationRow)))
+        assert [(n.kind, n.title, n.message) for n in notes] == [
+            ("departure", "Analyse à 10h00", "Aucun trajet trouvé à temps")
+        ]
 
 
 def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
@@ -1485,6 +1902,327 @@ def test_no_trip_clears_the_departure_state(sessions: sessionmaker[Session]) -> 
     assert departure_job(sessions, FakeRouting(), NOW, TZ) is None
     with sessions() as s:
         assert get_setting(s, "departure_check") is None
+
+
+def train(departure: datetime) -> Journey:
+    """A train of 30 min, MOTIS's itinerary ``native``."""
+    arrival = departure + timedelta(minutes=30)
+    leg = Leg("REGIONAL_RAIL", "Départ", "Arrivée", departure, arrival, departure, arrival, False,
+              trip_id="train")  # fmt: skip
+    return Journey((leg,), departure, arrival, 0, "motis", "native")
+
+
+def live(journey: Journey, minutes: int = 0, **changes: Any) -> Journey:
+    """The ride of ``journey`` (one leg) as MOTIS refreshes it: ``minutes`` late (ahead when
+    negative), with ``changes`` (``cancelled``...)."""
+    (leg,) = journey.legs
+    shift = timedelta(minutes=minutes)
+    ride = replace(leg, start=leg.start + shift, end=leg.end + shift, realtime=True, **changes)
+    return replace(journey, legs=(ride,), departure=ride.start, arrival=ride.end)
+
+
+def publish(
+    sessions: sessionmaker[Session], journey: Journey, *, returning: bool = False, event: str = "x"
+) -> None:
+    """``journey`` published (from ``depart`` to ``arrivee``), refreshable: to the event
+    ``event`` ``BUFFER_MINUTES`` after its arrival, where its block ends, or a way back
+    (``returning``) ending at its arrival."""
+    end = journey.arrival + timedelta(minutes=0 if returning else BUFFER_MINUTES)
+    with sessions.begin() as session:
+        version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+        session.add(version)
+        session.flush()
+        session.add(
+            PlanItemRow(
+                kind="travel",
+                anchor=f"back:event:{event}" if returning else f"to:event:{event}",
+                start_at=journey.departure,
+                end_at=end,
+                state="routed",
+                origin_id="depart",
+                destination_id="arrivee",
+                version_id=version.id,
+                journey={
+                    **journey_payload(journey, operator_key="agency"),
+                    "itinerary_id": journey.itinerary_id,
+                    "returning": returning,
+                    "event_start": None if returning else end.isoformat(),
+                    "destination_name": "Arrivée",
+                },
+            )
+        )
+
+
+@pytest.mark.parametrize("hours", [0, 3], ids=["followed", "later"])
+def test_a_first_ride_ahead_is_never_compromised(
+    sessions: sessionmaker[Session], hours: int
+) -> None:
+    """User's decision of 19/12 (issue #18): MOTIS announces the first ride 3 min before the
+    published departure, for the journey the departure check follows (in 15 min) as for a
+    later one (in 3 h 15). The refresh records it; the journey is not compromised: no
+    notification, no new plan."""
+    journey = train(NOW + timedelta(hours=hours, minutes=15))
+    publish(sessions, journey)
+    assert jobs.refresh_travel(sessions, lambda _: live(journey, -3), NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "checked"
+        ahead = datetime.fromisoformat(trip["observed"]["departure"])
+        assert ahead == journey.departure - timedelta(minutes=3)
+        assert replan_request(session) is None
+        assert session.scalars(select(NotificationRow)).all() == []
+
+
+def test_the_followed_journey_is_compromised_only_by_a_cancellation(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18): the journey the departure check follows (the next
+    outbound one, in 15 min) is refreshed, its times updated; 15 min late, past its arrival
+    margin, it is not compromised: its lateness is the departure check's alone (rule of 15/12),
+    no second notification and no new plan. Cancelled, it is compromised: told once, and a new
+    plan is requested."""
+    journey = train(NOW + timedelta(minutes=15))
+    publish(sessions, journey)
+    assert jobs.refresh_travel(sessions, lambda _: live(journey, 15), NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "checked"
+        late = datetime.fromisoformat(trip["observed"]["departure"])
+        assert late == journey.departure + timedelta(minutes=15)
+        assert replan_request(session) is None
+        assert session.scalars(select(NotificationRow)).all() == []
+
+    cancelled = live(journey, 15, cancelled=True)
+    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        assert replan_request(session) is not None
+        assert [n.message for n in session.scalars(select(NotificationRow))] == [
+            "Trajet compromis. Tempo vérifie les alternatives."
+        ]
+
+
+@pytest.mark.parametrize(
+    ("hours", "returning", "changes"),
+    [
+        pytest.param(3, False, {"minutes": 15}, id="late-past-the-margin-in-3h"),
+        pytest.param(3, False, {"cancelled": True}, id="cancelled-in-3h"),
+        pytest.param(0, True, {"cancelled": True}, id="cancelled-way-back"),
+    ],
+)
+def test_another_journey_is_compromised_by_lateness_or_a_cancellation(
+    sessions: sessionmaker[Session], hours: int, returning: bool, changes: dict[str, Any]
+) -> None:
+    """Characterisation, user's decision of 19/12 (issue #18): a journey the departure check
+    does not follow (leaving in more than 2 h, or a way back) is compromised by a cancellation,
+    an outbound one also by a lateness past its arrival margin (a way back's lateness:
+    ``test_a_late_way_back_is_not_compromised``): told once, a new plan requested."""
+    journey = train(NOW + timedelta(hours=hours, minutes=15))
+    publish(sessions, journey, returning=returning)
+    assert jobs.refresh_travel(sessions, lambda _: live(journey, **changes), NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        assert replan_request(session) is not None
+        assert [n.message for n in session.scalars(select(NotificationRow))] == [
+            "Trajet compromis. Tempo vérifie les alternatives."
+        ]
+
+
+def test_a_second_outbound_journey_within_two_hours_follows_the_whole_rule(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18): two outbound journeys leave within
+    ``DEPARTURE_LOOKAHEAD``, both 15 min late, past their arrival margin. The departure check
+    follows the first only (``jobs._followed``): its lateness stays the check's. The second,
+    not followed yet, is compromised: told once, a new plan requested."""
+    first = train(NOW + timedelta(minutes=15))
+    second = replace(train(NOW + timedelta(hours=1, minutes=15)), itinerary_id="second")
+    publish(sessions, first)
+    publish(sessions, second, event="y")
+    late = {journey.itinerary_id: live(journey, 15) for journey in (first, second)}
+    assert jobs.refresh_travel(sessions, lambda itinerary: late[itinerary], NOW) == 2
+    with sessions() as session:
+        assert [t["refresh_status"] for t in published_trips(session)] == ["checked", "disrupted"]
+        assert replan_request(session) is not None
+        assert [n.message for n in session.scalars(select(NotificationRow))] == [
+            "Trajet compromis. Tempo vérifie les alternatives."
+        ]
+
+
+def test_a_late_way_back_is_not_compromised(sessions: sessionmaker[Session]) -> None:
+    """User's decision of 19/12 after the review (issue #18): a way back is compromised by a
+    cancellation alone. It has no arrival margin (no commitment to reach, its block ends at its
+    arrival: ``planner._Legs.back``); 15 min late, it is not compromised: no notification, no
+    new plan. Its cancellation is (``cancelled-way-back``)."""
+    journey = train(NOW + timedelta(minutes=15))
+    publish(sessions, journey, returning=True)
+    assert jobs.refresh_travel(sessions, lambda _: live(journey, 15), NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "checked"
+        assert replan_request(session) is None
+        assert session.scalars(select(NotificationRow)).all() == []
+
+
+class Native:
+    """``Network`` as MOTIS answers it: each itinerary has its id (its departure), those of
+    ``cancelled`` are gone in real time; ``refresh`` answers for any id it gave."""
+
+    def __init__(self, cancelled: frozenset[str] = frozenset()) -> None:
+        self.network = Network()
+        self.cancelled = cancelled
+        self.given: dict[str, Journey] = {}
+
+    def plan(self, request: PlanRequest) -> PlanPage:
+        page = self.network.plan(request)
+        found = tuple(
+            replace(j, itinerary_id=f"it-{j.departure.isoformat()}") for j in page.itineraries
+        )
+        self.given |= {str(j.itinerary_id): j for j in found}
+        return replace(
+            page, itineraries=tuple(j for j in found if j.itinerary_id not in self.cancelled)
+        )
+
+    def refresh(self, itinerary: str) -> Journey:
+        journey = self.given[itinerary]
+        if itinerary not in self.cancelled:
+            return journey
+        return replace(journey, legs=tuple(replace(leg, cancelled=True) for leg in journey.legs))
+
+
+def test_a_compromised_journey_is_told_once_while_it_stays_published(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18): the journey to the class of 14h00 is read in the
+    static travel profiles; MOTIS cancels its train. Compromised: told once, a new plan routes
+    the pair directly in real time and publishes another journey. The memory stays on the
+    journey while it stays published (same anchor, same places): a later re-plan from elsewhere
+    routes the pair directly again, so the static journey cancelled is not published again,
+    and nothing is told or planned again. The memory is the itinerary found compromised: the
+    journey found instead, cancelled in turn, is another gap, told and planned again."""
+    now = datetime(2026, 12, 9, 11, tzinfo=TZ)  # the train of 13h10 is not followed yet
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, now, TZ)  # asks for a plan
+    timetable = Native()
+    served = ServedTimetable("v1", date(2027, 1, 31))
+    built = jobs.travel_profile_job(sessions, timetable, lambda: served, now, TZ, budget=600)
+    assert built["missing"] == 0
+
+    def outbound(session: Session) -> dict[str, Any]:
+        (trip,) = [t for t in published_trips(session) if t["destination"] == "campus"]
+        return trip
+
+    replan_job(sessions, timetable, now, TZ)
+    with sessions() as s:
+        static = outbound(s)["itinerary_id"]
+    live = Native(frozenset({static}))
+    live.given = timetable.given
+    assert jobs.refresh_travel(sessions, live.refresh, now) >= 1
+    with sessions() as s:
+        assert replan_request(s) is not None
+    replan_job(sessions, live, now + timedelta(minutes=1), TZ)
+    with sessions() as s:
+        assert replan_request(s) is None
+        assert outbound(s)["itinerary_id"] != static
+
+    # The journey found instead is checked; a re-plan from elsewhere follows.
+    assert jobs.refresh_travel(sessions, live.refresh, now + timedelta(minutes=6)) >= 1
+    with sessions.begin() as s:
+        request_replan(s, now + timedelta(minutes=7), "operation")
+    replan_job(sessions, live, now + timedelta(minutes=7), TZ)
+    with sessions() as s:
+        assert outbound(s)["itinerary_id"] != static
+    jobs.refresh_travel(sessions, live.refresh, now + timedelta(minutes=13))
+
+    def told(session: Session) -> list[str]:
+        transport = select(NotificationRow).where(NotificationRow.kind == "transport")
+        return [n.message for n in session.scalars(transport)]
+
+    with sessions() as s:
+        assert replan_request(s) is None
+        assert told(s) == ["Trajet compromis. Tempo vérifie les alternatives."]
+        instead = outbound(s)["itinerary_id"]
+
+    # The journey found instead is cancelled in turn: another gap, told and planned again.
+    live.cancelled = frozenset({static, instead})
+    assert jobs.refresh_travel(sessions, live.refresh, now + timedelta(minutes=19)) >= 1
+    with sessions() as s:
+        assert replan_request(s) is not None
+        assert told(s) == ["Trajet compromis. Tempo vérifie les alternatives."] * 2
+    replan_job(sessions, live, now + timedelta(minutes=20), TZ)
+    with sessions() as s:
+        assert outbound(s)["itinerary_id"] not in {static, instead}
+
+
+def test_a_cancellation_is_told_once_across_a_failed_refresh(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18): a journey cancelled is told compromised once; MOTIS
+    then fails to answer a refresh, and the next one still has it cancelled: the same gap is
+    neither told nor planned again."""
+    journey = train(NOW + timedelta(hours=3))
+    publish(sessions, journey)
+    cancelled = live(journey, cancelled=True)
+    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW) == 1
+    with sessions.begin() as session:  # the plan computed again: the request is served
+        request = replan_request(session)
+        assert request is not None
+        acknowledge_replan(session, request)
+
+    def down(_: str) -> Journey:
+        raise RoutingUnavailableError("MOTIS est indisponible")
+
+    assert jobs.refresh_travel(sessions, down, NOW + timedelta(minutes=5)) == 1
+    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=10)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        assert replan_request(session) is None
+        assert [n.message for n in session.scalars(select(NotificationRow))] == [
+            "Trajet compromis. Tempo vérifie les alternatives."
+        ]
+
+
+def test_the_compromise_memory_stays_while_the_journey_joins_the_same_places(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18): a journey found cancelled keeps the memory of its
+    compromised itinerary while it is published again (same anchor) between the same places,
+    its pair routed directly (``service.compromised_pairs``). Published again from another
+    place, it is another journey: the memory is gone (``service._write_journey``)."""
+    journey = train(NOW + timedelta(hours=3))
+    publish(sessions, journey)
+    assert jobs.refresh_travel(sessions, lambda _: live(journey, cancelled=True), NOW) == 1
+    arrivee = Place("arrivee", "Arrivée", Coordinates(50.2, 4.2))
+
+    def published_again(origin: Place) -> tuple[Any, set[Any]]:
+        end = journey.arrival + timedelta(minutes=BUFFER_MINUTES)
+        block = TravelBlock(
+            journey.departure,
+            end,
+            origin,
+            arrivee,
+            TravelStatus.ROUTED,
+            journey,
+            anchor="to:event:x",
+        )
+        with sessions.begin() as session:
+            version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+            session.add(version)
+            session.flush()
+            service._publish_journeys(session, [service._journey_row(block)], version)
+        with sessions() as session:
+            (trip,) = published_trips(session)
+            return trip.get("compromised"), service.compromised_pairs(session, TZ)
+
+    day = journey.departure.astimezone(TZ).date()
+    depart = Place("depart", "Départ", Coordinates(50.0, 4.0))
+    assert published_again(depart) == ("native", {("depart", "arrivee", day)})
+    elsewhere = Place("ailleurs", "Ailleurs", Coordinates(50.1, 4.1))
+    assert published_again(elsewhere) == (None, set())
 
 
 def test_refresh_platform_then_cancellation_preserves_plan_blocks(
@@ -1576,6 +2314,92 @@ def test_every_replan_records_its_causes_and_what_it_cost(
     assert plan["objective"] is not None and plan["bound"] is not None
     assert plan["bound"] <= plan["objective"]
     assert plan["prepared_seconds"] >= 0 and plan["solver_seconds"] >= 0
+
+
+def test_refresh_keeps_the_access_legs_of_the_published_journey(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #18: a journey through saved access points (driven to the station, then a walk to
+    the campus) keeps its MOTIS itinerary id and is refreshed; MOTIS answers for the ride only,
+    and the published access legs surround it again: the departure, the arrival and the margins
+    are door to door. It leaves in 3 h: the departure check does not follow it yet, its
+    lateness past the margin compromises it (user's decision of 19/12), refreshed every 5 min."""
+    home, station = (
+        Place("home", "Maison", Coordinates(50.5, 4.5)),
+        Place("station", "Gare", Coordinates(50.6, 4.4)),
+    )
+    platform, campus = (
+        Place("quai", "Quai", Coordinates(50.8, 4.3)),
+        Place("campus", "Campus", Coordinates(50.85, 4.35)),
+    )
+    departure = NOW + timedelta(hours=3, minutes=15)
+    arrival = departure + timedelta(minutes=30)
+    leg = Leg("REGIONAL_RAIL", "Gare", "Quai", departure, arrival, departure, arrival, False,
+              trip_id="train")  # fmt: skip
+    ride = Journey((leg,), departure, arrival, 0, "motis", "native")
+    published = AccessRouting.door_to_door(
+        ride,
+        Access(home, station, timedelta(minutes=10)),
+        Access(campus, platform, timedelta(minutes=15)),
+    )
+    assert published.itinerary_id == "native"
+    event = published.arrival + timedelta(minutes=BUFFER_MINUTES)
+    with sessions.begin() as session:
+        version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+        session.add(version)
+        session.flush()
+        session.add(
+            PlanItemRow(
+                kind="travel",
+                anchor="to:event:x",
+                start_at=published.departure,
+                end_at=event,
+                state="routed",
+                origin_id="home",
+                destination_id="campus",
+                version_id=version.id,
+                journey={
+                    **journey_payload(published, operator_key="agency", complete=True),
+                    "event_start": event.isoformat(),
+                    "destination_name": "Campus",
+                },
+            )
+        )
+
+    assert jobs.refresh_travel(sessions, lambda _: ride, NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        observed = trip["observed"]
+        assert [step["mode"] for step in observed["legs"]] == ["ACCESS", "REGIONAL_RAIL", "ACCESS"]
+        assert datetime.fromisoformat(observed["departure"]) == published.departure
+        assert datetime.fromisoformat(observed["arrival"]) == published.arrival
+        assert trip["refresh_status"] == "checked" and replan_request(session) is None
+
+    # 5 min late: on time without the final access, compromised with it.
+    late = replace(leg, start=departure + timedelta(minutes=5), end=arrival + timedelta(minutes=5))
+    delayed = replace(ride, legs=(late,), departure=late.start, arrival=late.end)
+    assert jobs.refresh_travel(sessions, lambda _: delayed, NOW + timedelta(minutes=5)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        assert replan_request(session) is not None
+        assert session.scalars(select(NotificationRow)).one().message == (
+            "Trajet compromis. Tempo vérifie les alternatives."
+        )
+
+    # A first ride ahead: the departure door to door is earlier by as much (the access before
+    # it included), never compromised (user's decision of 19/12).
+    early = replace(leg, start=departure - timedelta(minutes=1))
+    ahead = replace(ride, legs=(early,), departure=early.start)
+    with sessions.begin() as session:
+        (row,) = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
+        row.observed = None
+    assert jobs.refresh_travel(sessions, lambda _: ahead, NOW + timedelta(minutes=10)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "checked"
+        first = datetime.fromisoformat(trip["observed"]["departure"])
+        assert first == published.departure - timedelta(minutes=1)
 
 
 def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> None:

@@ -62,7 +62,8 @@ REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
         ProposeIn,
         "Prepare changes as one request: each change is a catalogue operation that changes "
         "something (not plan_now), with its exact arguments (use identifiers from the read "
-        "tools). They are run, re-planned, previewed and rolled back: nothing is applied. "
+        "tools). They are run, re-planned when one changes the plan (not a reminder), "
+        "previewed and rolled back: nothing is applied. "
         "A re-plan the user asks for goes in plan (previewed too, even alone). "
         "Returns the preview and the proposal_id that waits for the user's decision. A new "
         "request joins the one already waiting. A failing change stops the batch: nothing "
@@ -72,7 +73,8 @@ REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
         DecideIn,
         "Record the user's decision on the request prepared with propose_changes, only after "
         "the user's explicit answer: approve applies the previewed changes (obsolete if the "
-        "plan changed since), refusing discards them. Only your own requests.",
+        "plan changed since, a session of the preview began or one under way ended, or one of "
+        "its journeys left: prepare it again), refusing discards them. Only your own requests.",
     ),
 }
 

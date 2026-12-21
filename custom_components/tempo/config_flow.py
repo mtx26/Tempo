@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-import voluptuous as vol
+import probatio
 from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
@@ -54,17 +54,21 @@ from .const import (
 )
 from .coordinator import TempoConfigEntry
 
-USER_SCHEMA = vol.Schema(
+USER_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
-        vol.Required(CONF_API_TOKEN): TextSelector(
+        probatio.Required(CONF_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+        probatio.Required(CONF_API_TOKEN): TextSelector(
             TextSelectorConfig(type=TextSelectorType.PASSWORD)
         ),
-        vol.Required(CONF_VERIFY_SSL, default=True): bool,
+        probatio.Required(CONF_VERIFY_SSL, default=True): bool,
     }
 )
-REAUTH_SCHEMA = vol.Schema(
-    {vol.Required(CONF_API_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))}
+REAUTH_SCHEMA = probatio.Schema(
+    {
+        probatio.Required(CONF_API_TOKEN): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        )
+    }
 )
 TRACKER_SELECTOR = EntitySelector(EntitySelectorConfig(domain="device_tracker"))
 
@@ -201,7 +205,9 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_settings()
         return self.async_show_form(
             step_id="tracker",
-            data_schema=vol.Schema({vol.Required(CONF_TRACKER_ENTITY_ID): TRACKER_SELECTOR}),
+            data_schema=probatio.Schema(
+                {probatio.Required(CONF_TRACKER_ENTITY_ID): TRACKER_SELECTOR}
+            ),
             errors=errors,
         )
 
@@ -216,10 +222,10 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 options = {CONF_NOTIFY_SERVICE: notify} if notify else {}
                 return self.async_create_entry(title="Tempo", data=self._data, options=options)
-        fields = {vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass)}
+        fields = {probatio.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass)}
         return self.async_show_form(
             step_id="settings",
-            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), user_input),
+            data_schema=self.add_suggested_values_to_schema(probatio.Schema(fields), user_input),
             errors=errors,
         )
 
@@ -280,11 +286,13 @@ async def _ics_state(client: TempoApiClient) -> dict[str, Any]:
         return {}
 
 
-def _ics_fields(state: dict[str, Any]) -> dict[vol.Marker, Any]:
+def _ics_fields(state: dict[str, Any]) -> dict[probatio.Marker, Any]:
     """The URL field, pre-filled with the saved URL (the backend unavailable: no field)."""
     if not state:
         return {}
-    return {vol.Optional(CONF_ICS_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))}
+    return {
+        probatio.Optional(CONF_ICS_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
+    }
 
 
 def _ics_sync(state: dict[str, Any]) -> str:
@@ -385,9 +393,9 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     options[CONF_CALENDAR_BASE_URL] = base
                 return self.async_create_entry(data=options)
 
-        fields: dict[vol.Marker, Any] = {
-            vol.Required(CONF_TRACKER_ENTITY_ID): TRACKER_SELECTOR,
-            vol.Required(CONF_SCAN_INTERVAL): NumberSelector(
+        fields: dict[probatio.Marker, Any] = {
+            probatio.Required(CONF_TRACKER_ENTITY_ID): TRACKER_SELECTOR,
+            probatio.Required(CONF_SCAN_INTERVAL): NumberSelector(
                 NumberSelectorConfig(
                     min=MIN_SCAN_INTERVAL,
                     max=3600,
@@ -396,13 +404,15 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     mode=NumberSelectorMode.BOX,
                 )
             ),
-            vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
-            vol.Optional(CONF_PROPOSAL_PAGE): TextSelector(),
-            vol.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
+            probatio.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
+            probatio.Optional(CONF_PROPOSAL_PAGE): TextSelector(),
+            probatio.Optional(CONF_CALENDAR_BASE_URL): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
-            vol.Optional(CONF_ZONES): ZONES_SELECTOR,
-            vol.Optional(CONF_DEADLINE_CALENDARS): _deadline_selector(self.hass, entry.entry_id),
+            probatio.Optional(CONF_ZONES): ZONES_SELECTOR,
+            probatio.Optional(CONF_DEADLINE_CALENDARS): _deadline_selector(
+                self.hass, entry.entry_id
+            ),
             **_ics_fields(ics),
         }
         base = entry.options.get(CONF_CALENDAR_BASE_URL, "")
@@ -424,7 +434,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 "ics_sync": _ics_sync(ics),
             },
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(fields), user_input or suggested
+                probatio.Schema(fields), user_input or suggested
             ),
             errors=errors,
         )

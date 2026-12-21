@@ -27,8 +27,9 @@ from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     DEADLINE_CALENDARS_SETTING,
     MAX_SCHEDULE_SPAN,
+    REALTIME_CAUSES,
     SETTING_DEFAULTS,
-    SWITCH_AT_SETTING,
+    SWITCHES_SETTING,
 )
 from tempo.db.models import (
     ActivityRow,
@@ -192,7 +193,8 @@ def request_replan(session: Session, now: datetime, reason: str) -> None:
     changes planner inputs does, or never waits for that lock afterwards (departure check). The
     worker records its attempt in a separate short transaction while its re-plan transaction
     holds the lock: a writer holding this row while waiting for the lock would deadlock with
-    it."""
+    it. The departure check may wait for this row, held by a transaction that holds the
+    planner lock (``hold_replan_request``, or once it has written a request itself)."""
     table = ReplanStateRow.__table__
     stmt = insert(ReplanStateRow).values(revision=uuid.uuid4(), requested_at=now, reasons=[reason])
     added = cast([reason], JSONB)
@@ -223,6 +225,14 @@ def replan_state(session: Session) -> ReplanStateRow:
         select(ReplanStateRow).execution_options(populate_existing=True)
     ).first()
     return stored or ReplanStateRow()
+
+
+def hold_replan_request(session: Session) -> None:
+    """Hold the re-plan request as it is now until the transaction ends, under the planner lock
+    (``request_replan``): a plan computed earlier and published in this transaction (an agreed
+    preview, issue #2) answers this request only; one written meanwhile (the departure check)
+    waits, then stays asked."""
+    session.execute(select(ReplanStateRow.singleton).with_for_update())
 
 
 def replan_request(session: Session) -> uuid.UUID | None:
@@ -390,13 +400,61 @@ def open_questions(session: Session) -> list[NotificationRow]:
     )
 
 
+def _real_time(causes: Sequence[str] | None) -> bool:
+    """Causes of a re-plan that only follow real time (``REALTIME_CAUSES``)."""
+    return bool(causes) and set(causes or ()) <= REALTIME_CAUSES
+
+
+def real_time_plans(session: Session) -> tuple[ScheduleVersion | None, list[ScheduleVersion]]:
+    """The plan published last for a change of its inputs, and those the worker published after
+    it for real time only (``REALTIME_CAUSES``), newest first, each found through the one it
+    replaced (``summary["previous"]``): they never make a preview obsolete (user's decision of
+    19/12, issue #2)."""
+    after: list[ScheduleVersion] = []
+    version = active_version(session)
+    while (
+        version is not None
+        and version.summary.get("reason") == "requested"
+        and _real_time(version.summary.get("causes"))
+    ):
+        after.append(version)
+        before = version.summary.get("previous")
+        version = None if before is None else session.get(ScheduleVersion, uuid.UUID(before))
+    return version, after
+
+
+def real_time_since(session: Session, since: datetime, answered: str | None) -> list[str]:
+    """The real-time causes a plan computed at ``since`` did not see: those of the plans the
+    worker published since for real time only and of the re-plan still requested for it, but
+    the request that plan answered (``answered``: its revision, None for none)."""
+
+    def later(request: str | None) -> bool:
+        return answered is None or request != answered
+
+    _, after = real_time_plans(session)
+    causes = {
+        cause
+        for version in after
+        if datetime.fromisoformat(version.summary["planned_at"]) >= since
+        and later(version.summary.get("request"))
+        for cause in version.summary["causes"]
+    }
+    state = replan_state(session)
+    if state.revision is not None and _real_time(state.reasons) and later(str(state.revision)):
+        causes.update(state.reasons or ())
+    return sorted(causes)
+
+
 def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> str | None:
     """Digest of the state a proposal was computed on (the plan for a conversation's preview, its
     target activity otherwise). Approval recomputes it: a different value means the inputs
-    changed and the proposal is obsolete. A draft has none (it is never approved)."""
+    changed and the proposal is obsolete. A draft has none (it is never approved). A preview's
+    leaves out real time: the plans published and the re-plan requested for it alone
+    (``real_time_plans``, user's decision of 19/12, issue #2)."""
     if kind == "plan_changes":
-        version = active_version(session)
-        request = replan_request(session)
+        version, _ = real_time_plans(session)
+        state = replan_state(session)
+        request = None if _real_time(state.reasons) else state.revision
         return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
     if "activity_id" not in details:
         return None
@@ -428,7 +486,11 @@ def propose(
     user_id: str | None = None,
     conversation_id: str | None = None,
     expires_at: datetime | None = None,
+    revision: str | None = None,
 ) -> uuid.UUID | None:
+    """Record a proposal once per ``dedupe_key``, with the revision of the state it was
+    computed on: ``revision`` when read earlier (a preview: when its changes began), else
+    now."""
     stmt = insert(ProposalRow).values(
         id=uuid.uuid4(),
         kind=kind,
@@ -436,7 +498,7 @@ def propose(
         details=details,
         dedupe_key=dedupe_key[: column_length(ProposalRow.dedupe_key)],
         created_at=datetime.now(UTC),
-        input_revision=proposal_revision(session, kind, details),
+        input_revision=proposal_revision(session, kind, details) if revision is None else revision,
         user_id=user_id,
         conversation_id=conversation_id,
         expires_at=expires_at,
@@ -528,16 +590,16 @@ def residence_alternation(
     session: Session, directory: PlaceDirectory, tz: ZoneInfo, now: datetime | None = None
 ) -> Alternation | None:
     """The base locations stated in the conversation, with the change moment of each change
-    day resolved: the time stated for every change, else the end of the last attended class
-    that day (unknown otherwise). None without base location."""
+    day resolved: the time the user stated for that day (``SWITCHES_SETTING``), else the end
+    of the last attended class that day (noon without class: ``Alternation.switch_moment``).
+    None without base location."""
     bases = base_locations(session, directory)
     if not bases:
         return None
-    clock = get_setting(session, SWITCH_AT_SETTING)
-    alternation = Alternation(tuple(bases), tz, None if not clock else time.fromisoformat(clock))
+    alternation = Alternation(tuple(bases), tz)
     moment = now or datetime.now(UTC)
     current = alternation.change_before(moment.astimezone(tz).date())
-    if alternation.switch_at is not None or current is None:
+    if current is None:
         return alternation
     # From the change before the one in force on (``Alternation.change_at`` may look back).
     since = alternation.change_before(current - timedelta(days=1)) or current
@@ -546,6 +608,9 @@ def residence_alternation(
         day = end.astimezone(tz).date()
         if lesson.kind == "class" and alternation.is_change(day):
             switches[day] = max(switches.get(day, end), end, key=lambda x: x.timestamp())
+    for day_text, clock in (get_setting(session, SWITCHES_SETTING) or {}).items():
+        day = date.fromisoformat(day_text)
+        switches[day] = datetime.combine(day, time.fromisoformat(clock), tzinfo=tz)
     return replace(alternation, switches=switches)
 
 

@@ -4,9 +4,11 @@ the live delays of the buses and what the phone receives, on a REAL PostgreSQL.
 A scenario is a timeline of ``Phone`` positions and ``Delay`` changes, played by ``replay``
 with the jobs of ``worker.__main__.tick`` (re-plan and reminders every round of
 ``TICK_SECONDS``, departure check every ``DEPARTURE_INTERVAL_MINUTES``) and Home Assistant
-taking the notifications to deliver after each round. As in production (issue #18), the
-published journeys have no MOTIS itinerary id: nothing is refreshed. Geometry and times are
-synthetic: the distances, walks and delays of the real day, never its places or timetable.
+taking the notifications to deliver after each round. By default, as in production before
+issue #18, the published journeys have no MOTIS itinerary id: nothing is refreshed; a line
+given ``itineraries`` names its journeys as MOTIS does and each round refreshes them first, as
+the worker does (``refresh_travel``). Geometry and times are synthetic, never the places or
+timetable of a real day.
 """
 
 import math
@@ -37,7 +39,14 @@ from tempo.transport.routing import (
     RoutingRefusedError,
     RoutingUnavailableError,
 )
-from tempo.worker.jobs import Vehicles, departure_job, ics_sync, reminders_job, replan_job
+from tempo.worker.jobs import (
+    Vehicles,
+    departure_job,
+    ics_sync,
+    refresh_travel,
+    reminders_job,
+    replan_job,
+)
 from tests.integration.conftest import reset
 from tests.integration.test_worker import configure, ics
 
@@ -105,6 +114,8 @@ class BusLine:
     ride: timedelta
     delay: timedelta = timedelta(0)
     name: str = "7"
+    itineraries: dict[str, tuple[Coordinates, Coordinates, Run]] | None = None
+    """The journeys it gave, by MOTIS itinerary id (``refresh_itinerary``); None: no id."""
 
     def runs(self) -> Iterator[Run]:
         for board, alight in (self.ends, self.ends[::-1]):
@@ -126,7 +137,16 @@ class BusLine:
                 trip_id=run.trip_id, origin_point=run.board),
             Leg("WALK", "stop", "there", end, end + from_stop, end, end + from_stop, False),
         )  # fmt: skip
-        return Journey(legs, legs[0].start, legs[-1].end, 0, "fake")
+        itinerary = None
+        if self.itineraries is not None:
+            itinerary = f"{run.trip_id} {origin.as_motis()} {destination.as_motis()}"
+            self.itineraries[itinerary] = (origin, destination, run)
+        return Journey(legs, legs[0].start, legs[-1].end, 0, "fake", itinerary)
+
+    def refresh_itinerary(self, itinerary_id: str) -> Journey:
+        """MOTIS's current view of a journey it gave (``MotisClient.refresh_itinerary``)."""
+        assert self.itineraries is not None
+        return self.journey(*self.itineraries[itinerary_id])
 
     def plan(self, request: PlanRequest) -> PlanPage:
         origin, destination = request.origin, request.destination
@@ -160,7 +180,9 @@ class BusLine:
             path = (self.position(run, moment - slack), self.position(run, moment + slack))
             if near.distance_to_path_m(path) <= radius_m:
                 found.append(
-                    Vehicle(run.trip_id, "BUS", self.name, path, run.alight, start + self.ride)
+                    Vehicle(
+                        run.trip_id, "BUS", self.name, path, start, run.alight, start + self.ride
+                    )
                 )
         return tuple(found)
 
@@ -314,6 +336,11 @@ def replay(
     day, pending = Day(), sorted(events, key=lambda e: e.at)
     now = next_check = start
     requested = None
+    refresh = (
+        line.refresh_itinerary
+        if isinstance(line, BusLine) and line.itineraries is not None
+        else None
+    )
     while now <= end:
         while pending and pending[0].at <= now:
             event = pending.pop(0)
@@ -332,6 +359,8 @@ def replay(
                     )
                 )
                 s.commit()
+        if refresh is not None:
+            refresh_travel(sessions, refresh, now)
         replan_job(sessions, line, now, TZ)
         reminders_job(sessions, now, TZ)
         if now >= next_check:
@@ -377,17 +406,15 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     reset(engine)
 
 
-@pytest.fixture
-def line(sessions: sessionmaker[Session]) -> BusLine:
-    """The day planned at 06:00 with the class at 09:00: leave home at 7h40 for the bus of
-    7h46 (the next one, 9h15, arrives 57 min late); no margin before a class, as in production
-    (``buffer_minutes`` 0)."""
+def planned(sessions: sessionmaker[Session], bus: BusLine, buffer: int = 0) -> BusLine:
+    """The day planned at 06:00 with ``bus`` and the class at 09:00: leave home at 7h40 for
+    the bus of 7h46 (the next one, 9h15, arrives 57 min late); no margin before a class, as in
+    production (``buffer_minutes`` 0), unless ``buffer``."""
     configure(sessions)
     with sessions() as s:
-        set_setting(s, "buffer_minutes", 0)
+        set_setting(s, "buffer_minutes", buffer)
         s.commit()
     ics_sync(sessions, ics(CLASS), at(6, 0), TZ)
-    bus = BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32))
     replan_job(sessions, bus, at(6, 0), TZ)
     with sessions() as s:
         outbound = s.scalars(
@@ -395,6 +422,12 @@ def line(sessions: sessionmaker[Session]) -> BusLine:
         ).first()
         assert outbound is not None and outbound.trip["departure"] == at(7, 40).isoformat()
     return bus
+
+
+@pytest.fixture
+def line(sessions: sessionmaker[Session]) -> BusLine:
+    """The day planned at 06:00 (``planned``) with the bus line from the stop near home."""
+    return planned(sessions, BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32)))
 
 
 @pytest.fixture
@@ -452,9 +485,25 @@ def test_the_bus_caught_a_few_minutes_after_the_planned_departure(
     ], day.timeline
 
 
-def test_the_bus_really_missed(sessions: sessionmaker[Session], line: BusLine) -> None:
-    """The phone stays home: once the planned bus has left the stop, the delay and the next
-    bus that gets there are said, and Tempo asks whether the user goes; never before."""
+@pytest.mark.parametrize(
+    "home",
+    [
+        HOME,
+        # Behind the point of the place, farther from the stop than it by more than the
+        # accuracy (issue #5): still where the journey leaves from, and checked from the place
+        # (19/12, issue #6).
+        moved(HOME, -30),
+    ],
+    ids=["at-the-point", "behind-the-point"],
+)
+def test_the_bus_really_missed(
+    sessions: sessionmaker[Session], line: BusLine, home: Coordinates
+) -> None:
+    """The phone stays home: until the planned bus has left the stop, Tempo tells to leave now
+    for it; once it has, the delay and the next bus that gets there are said, and Tempo asks
+    whether the user goes; never before, and nothing is planned again (the phone at home).
+    Behind the point of the place, the walk to the stop is the place's: no « Pars plus tôt »
+    for the same bus, the same leave time for the next one."""
     leaves = at(7, 46)
     day = replay(
         sessions,
@@ -462,17 +511,20 @@ def test_the_bus_really_missed(sessions: sessionmaker[Session], line: BusLine) -
         at(7, 30, 7),
         at(7, 52),
         [
-            Phone(at(7, 30), HOME),
-            Phone(at(7, 36), HOME),
-            Phone(at(7, 40), HOME),
-            Phone(at(7, 47), HOME),
+            Phone(at(7, 30), home),
+            Phone(at(7, 36), home),
+            Phone(at(7, 40), home),
+            Phone(at(7, 47), home),
         ],
     )
+    assert [s for when, s in day.statuses if when < leaves][-1] == "leave_now", day.timeline
+    assert not [m for m in day.said() if m.startswith("Pars plus tôt")], day.timeline
     late = [(when, m) for when, _, m in day.received if m.startswith("Retard")]
     assert late and all(when >= leaves for when, _ in late), day.timeline
     assert late[-1][1] == "Retard de 57 min : pars à 9h09 · Bus 7 de 9h15, arrivée 9h57"
     asked = [when for when, kind, _ in day.received if kind == "attendance"]
     assert asked and all(when >= leaves for when in asked), day.timeline
+    assert not day.replans, day.timeline
     with sessions() as s:
         assert get_setting(s, "departure_check")["status"] == "late"
 
@@ -498,6 +550,22 @@ def test_the_planned_bus_itself_too_late(sessions: sessionmaker[Session], line: 
     asked = [when for when, kind, _ in day.received if kind == "attendance"]
     assert asked and all(when > leaves for when in asked), day.timeline
     assert all(when > leaves for when in day.replans), day.timeline
+
+
+@pytest.mark.parametrize(("late", "status"), [(20, "on_time"), (25, "at_risk")])
+def test_with_a_margin_the_planned_bus_is_held_only_if_it_keeps_it(
+    sessions: sessionmaker[Session], late: int, status: str
+) -> None:
+    """Issue #4 with a margin of 10 min (audit of 21/12): the planned bus, late, arriving
+    8h48 keeps the margin (on time); arriving 8h53 it loses it: said as such, never « Pars
+    maintenant » for it, and still no question nor new plan before it has left."""
+    bus = planned(sessions, BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32)), 10)
+    leaves = at(7, 46) + timedelta(minutes=late)
+    home = [Phone(at(7, 30) + timedelta(minutes=m), HOME) for m in range(0, 15, 2)]
+    day = replay(sessions, bus, at(7, 30, 7), at(7, 45), [Delay(at(7, 0), late), *home])
+    assert {s for when, s in day.statuses if when < leaves} == {status}, day.timeline
+    assert "attendance" not in day.kinds(), day.timeline
+    assert not day.replans, day.timeline
 
 
 TRIP_TAG = "departure:2026-12-07T09:00:00+01:00"
@@ -599,8 +667,15 @@ def test_on_board_without_a_new_position_after_the_first_sighting(
     On board needs a second place: it is never said. From the sighting the check no longer
     changes (the summary keeps leave_now, its ``checked_at`` stays at 07:48:07) and the job
     returns that status; once the position is too old (from 10 min, 08:00) the status becomes
-    unknown_position. No question, no re-plan, no reminder."""
-    events = [*home_until(at(7, 40)), *leaving_home(), on_board(line, at(7, 49, 57), late=0)]
+    unknown_position. No question, no re-plan, no reminder. The walk is last seen at its second
+    position (``leaving_home()[:2]``), within ``ARRIVED_RADIUS_M`` of ``HOME``: still at the
+    origin, no vehicle is looked for before the bus (issue #10; nearer the stop,
+    ``test_seen_near_the_stop_then_once_in_the_bus_is_not_on_board``)."""
+    events = [
+        *home_until(at(7, 40)),
+        *leaving_home()[:2],
+        on_board(line, at(7, 49, 57), late=0),
+    ]
     day = replay(sessions, line, at(6, 30, 7), at(9, 10), events)
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
@@ -678,6 +753,127 @@ def test_leave_earlier_when_the_planned_bus_leaves_earlier(
     assert day.shown() == ["on_time", "leave_earlier", "leave_now", "late"]
     earlier = check_at(day, at(6, 50, 7))
     assert earlier is not None and datetime.fromisoformat(earlier["leave_at"]) == at(7, 35)
+    assert not day.replans, day.timeline
+
+
+def test_home_behind_the_point_of_the_place_is_checked_from_the_place(
+    sessions: sessionmaker[Session], line: BusLine
+) -> None:
+    """Issue #6: the phone is behind the point of the place, on the side away from the stop
+    (``behind``), where MOTIS walks a minute more to the same bus. Still at the origin of the
+    journey and no nearer its stop, the live check leaves from the place, as the plan does
+    (user's decision of 19/12): never « Pars plus tôt » for the same bus, never lateness before
+    it leaves, and « Pars maintenant » when it is time. On the way, nearer the stop, the phone
+    position is used again (07:44: the same bus, still to come)."""
+    behind = moved(HOME, -40)
+    events = [*phones(at(6, 30), [behind] * 18, 4), *leaving_home()[1:]]
+    day = replay(sessions, line, at(6, 30, 7), at(7, 46), events)
+    assert not [m for m in day.said() if m.startswith(("Pars plus tôt", "Retard"))], day.timeline
+    assert log(day, "departure", "departure_reminder") == [
+        ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
+        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
+        ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
+    ], day.timeline
+    assert day.shown() == ["on_time", "leave_now"]
+    assert "attendance" not in day.kinds() and not day.replans, day.timeline
+
+
+def test_the_vehicle_is_looked_for_once_the_phone_has_left_the_origin(
+    sessions: sessionmaker[Session], line: BusLine
+) -> None:
+    """Issue #10 (user's decision of 19/12): one radius « left the origin of the journey »,
+    ``location.is_at``'s (150 m): the vehicles MOTIS has near the phone are asked for from
+    there, as for the question and the re-plan, no longer from 300 m; never at the origin."""
+    asked: list[Coordinates] = []
+
+    def vehicles(
+        near: Coordinates, moment: datetime, radius_m: float, slack: timedelta
+    ) -> tuple[Vehicle, ...]:
+        asked.append(near)
+        return line.vehicles(near, moment, radius_m, slack)
+
+    events = [Phone(at(7, 38), moved(HOME, 140)), Phone(at(7, 41), moved(HOME, 200))]
+    replay(sessions, line, at(7, 38, 7), at(7, 43), events, vehicles)
+    assert [round(HOME.distance_m(near)) for near in asked] == [200]
+
+
+def test_seen_near_the_stop_then_once_in_the_bus_is_not_on_board(
+    sessions: sessionmaker[Session], line: BusLine
+) -> None:
+    """User's decision of 20/12 (issue #10, option b): a position taken before the bus leaves
+    its stop never counts for « Dans le bus », which takes two positions in the vehicle itself
+    (decision of 19/12). The walk is last seen at ``moved(STOP, -129)`` (``leaving_home``,
+    07:44:40), beyond ``ARRIVED_RADIUS_M`` from ``HOME`` (left the origin), as the planned bus
+    comes (it leaves at 07:46): not a place seen with it. One position in the bus is then the
+    first one: nothing more is said, as in
+    ``test_on_board_without_a_new_position_after_the_first_sighting``."""
+    events = [*home_until(at(7, 40)), *leaving_home(), on_board(line, at(7, 49, 57), late=0)]
+    day = replay(sessions, line, at(6, 30, 7), at(7, 52), events)
+    assert log(day, "departure", "departure_reminder", "departure_end") == [
+        ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
+        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
+        ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
+    ], day.timeline
+    assert "attendance" not in day.kinds() and not day.replans, day.timeline
+
+
+def test_in_the_bus_just_after_it_leaves_its_stop_counts(
+    sessions: sessionmaker[Session], line: BusLine
+) -> None:
+    """Issue #10, option b (user's decision of 20/12): only positions taken before the bus
+    leaves its stop are left out, not those near the stop. The phone is in the planned bus 10 s
+    after it left (07:46:10), still within ``ARRIVED_RADIUS_M`` of the stop: the first place
+    seen with it; the second one, farther on, says « Dans le Bus 7 », with no « Retard » and no
+    new plan before."""
+    events = [
+        *home_until(at(7, 40)),
+        Phone(at(7, 40), HOME),
+        on_board(line, at(7, 46, 10), late=0),
+        on_board(line, at(7, 49, 57), late=0),
+    ]
+    day = replay(sessions, line, at(6, 30, 7), at(7, 52), events)
+    assert on_board(line, at(7, 46, 10), late=0).where.distance_m(STOP) < 150
+    assert log(day, "departure", "departure_reminder", "departure_end") == [
+        ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
+        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
+        ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
+        ("07:50:07", "departure_end", "Dans le Bus 7"),
+    ], day.timeline
+    assert "attendance" not in day.kinds() and not day.replans, day.timeline
+
+
+def test_without_a_position_the_reminder_follows_the_refreshed_departure(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18): the published journeys are MOTIS's, refreshed as
+    the worker does; from 06:50 the buses run 5 min early (the planned one leaves at 7h41).
+    Without a phone position, the reminder 15 follows the departure of the refreshed journey
+    (7h35, from 07:20), no longer the published one (7h40); the advance compromises nothing:
+    no « Trajet compromis », no new plan."""
+    bus = BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32), itineraries={})
+    day = replay(sessions, planned(sessions, bus), at(6, 30, 7), at(7, 40), [Delay(at(6, 50), -5)])
+    unchecked = "(horaire prévu, sans suivi en direct)"
+    assert log(day, "departure", "departure_reminder", "transport", "attendance") == [
+        ("06:40:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 7h46 {unchecked}"),
+        ("07:20:07", "departure_reminder", f"Pars à 7h35 · Bus 7 de 7h41 {unchecked}"),
+    ], day.timeline
+    assert not day.replans, day.timeline
+
+
+def test_without_a_position_a_late_bus_leaves_the_published_departure(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18), the other side (audit of 21/12): from 06:50 the
+    buses run 15 min late. Without a phone position, a delay leaves the published departure:
+    the reminders still say 7h40, naming the bus as MOTIS last saw it (user's decision of
+    21/12); nothing compromised, no new plan."""
+    bus = BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32), itineraries={})
+    day = replay(sessions, planned(sessions, bus), at(6, 30, 7), at(7, 40), [Delay(at(6, 50), 15)])
+    unchecked = "(horaire prévu, sans suivi en direct)"
+    assert log(day, "departure", "departure_reminder", "transport", "attendance") == [
+        ("06:40:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 7h46 {unchecked}"),
+        ("07:26:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 8h01 {unchecked}"),
+    ], day.timeline
     assert not day.replans, day.timeline
 
 
@@ -790,9 +986,11 @@ def test_a_change_missed_because_the_first_bus_is_late(
     (08:11) after bus 8 has left (08:07). At the stop the lateness of the whole journey is said
     (07:44, the next bus 8 being 09:37), as in the on-board notification of the ride
     (« Retard de 64 min : Dans le Bus 7 · puis Bus 8 de 9h37 (correspondance ratée), arrivée
-    10h04 »). At the change stop, off the bus, the ordinary check tells the next ride again and
-    the re-plan is requested (08:16), once, by the status late away from the origin. No
-    question: the phone is not where the journey leaves from."""
+    10h04 »), once seen twice in it (07:58, 08:01): the position at the stop just before it
+    leaves (07:55:30) does not count (issue #10, option b). At the change stop, off the bus,
+    the ordinary check tells the next ride again and the re-plan is requested (08:16), once, by
+    the status late away from the origin. No question: the phone is not where the journey
+    leaves from."""
     first = "bus-0746-out"
     events: list[Phone | Delay] = [
         *home_until(at(7, 40)),
@@ -810,7 +1008,7 @@ def test_a_change_missed_because_the_first_bus_is_late(
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
         ("07:44:07", "departure", "Retard de 64 min : pars à 7h52 · Bus 7 de 7h56, arrivée 10h04"),
         (
-            "07:58:07",
+            "08:02:07",
             "departure",
             "Retard de 64 min : Dans le Bus 7 · puis Bus 8 de 9h37 (correspondance ratée), "
             "arrivée 10h04",

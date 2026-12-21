@@ -52,6 +52,7 @@ from tests.test_engine import (
     FakeRouting,
     at,
     data,
+    stated_for_each,
 )
 
 PLACES = [HOME, DAD, CAMPUS, CLUB, FRIEND]
@@ -130,10 +131,10 @@ def instance(seed: int, activities: bool) -> Draw:
 
 def extended(seed: int) -> Draw:
     """Thursday 10 to Saturday 12 December: up to three planned locations (nested, in a row or
-    apart), a residence change stated on Friday, at one time for every change or asked, one to
-    seven commitments (some through the night), up to three activities (a training at the
-    residence among them), a phone position or a last stop, the tolerance, journeys of 10 to 90
-    minutes by pair of places."""
+    apart), a residence change stated on Friday, at one time stated for each change day or by
+    the rule, one to seven commitments (some through the night), up to three activities (a
+    training at the residence among them), a phone position or a last stop, the tolerance,
+    journeys of 10 to 90 minutes by pair of places."""
     r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
 
     def moment(day: int, low: int = 7, high: int = 21) -> datetime:
@@ -156,8 +157,7 @@ def extended(seed: int) -> Draw:
     if stated < 0.4:
         alternation = replace(ALTERNATION, switches={date(2026, 12, 11): moment(11, 6, 23)})
     elif stated < 0.6:
-        switch_at = time(r.randint(8, 22), r.choice((0, 30)))
-        alternation = replace(ALTERNATION, switch_at=switch_at)
+        alternation = stated_for_each(ALTERNATION, time(r.randint(8, 22), r.choice((0, 30))))
     commitments = []
     for i in range(r.randint(1, 7)):
         if r.random() < 0.1:  # through the night
@@ -255,12 +255,13 @@ def uneven(first: date, r: random.Random) -> tuple[BaseLocation, ...]:
 def variants(seed: int) -> Draw:
     """Thursday 10 to Sunday 13 December (review of 3f649b6): a residence changing every 1, 2
     or 7 days among 2 or 3 residences, or in unequal rhythms (``uneven``, drawn apart so that
-    the other draws stay those of the reviewers), at a time stated for most days, for every
-    change or asked; up to four planned locations (nested, in a row, around the changes); one
-    to eight commitments, some around a change or through the night; up to four activities,
-    some with a window across a change; « aller », « retour » and « départ depuis » combined,
-    also « aller » and « retour » of the planned locations (decision of 07/12, drawn apart); a
-    fresh phone position; journeys of 5 to 150 minutes by pair of places."""
+    the other draws stay those of the reviewers), at a time stated for most days, the same time
+    stated for each change day or by the rule; up to four planned locations (nested, in a row,
+    around the changes); one to eight commitments, some around a change or through the night;
+    up to four activities, some with a window across a change; « aller », « retour » and
+    « départ depuis » combined, also « aller » and « retour » of the planned locations (decision
+    of 07/12, drawn apart); a fresh phone position; journeys of 5 to 150 minutes by pair of
+    places."""
     r = random.Random(seed)  # noqa: S311 - reproducible cases, not security
     days = (10, 11, 12, 13)
 
@@ -275,12 +276,12 @@ def variants(seed: int) -> Draw:
         if r.random() < 0.8:
             switches[date(2026, 12, day)] = moment(day, 7, 22)
     switch_at = time(r.randint(8, 21), r.choice((0, 30))) if r.random() < 0.3 else None
-    alternation = Alternation(
-        rotation(residences, first, period), TZ, switch_at=switch_at, switches=switches
-    )
+    alternation = Alternation(rotation(residences, first, period), TZ, switches=switches)
     shape = random.Random(f"bases-{seed}")  # noqa: S311 - reproducible cases, not security
     if shape.random() < 0.3:
         alternation = replace(alternation, bases=uneven(first, shape))
+    if switch_at is not None:  # the days without a moment drawn
+        alternation = stated_for_each(alternation, switch_at)
     stays: list[DeclaredStay] = []
     switched = list(switches.values())
     for i in range(r.randint(0, 4)):

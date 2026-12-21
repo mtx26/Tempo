@@ -297,6 +297,8 @@ class _Builder:
         self.earliest: dict[int, int] = {}
         self.backs: dict[int, list[tuple[int, int | None] | None]] = {}
         self.departs: dict[int, list[tuple[int, int | None] | None]] = {}
+        self.later_bases: dict[int, list[int] | None] = {}
+        """By activity, the change after which its way back reaches a later base (``_later``)."""
         self.own_intervals: list[cp_model.IntervalVar] = []
         """Study blocks and activities: what every journey avoids."""
         self.inserted_travel: list[cp_model.IntervalVar] = []
@@ -912,13 +914,14 @@ class _Builder:
     ) -> "functools.partial[None] | None":
         """Activity ``before`` directly followed by ``after`` in one gap, as
         ``engine.leaving`` chains them: directly (D), or through a stop: back to the base when
-        the base changes during ``before``, for the night (``Chain.home_tonight``) or, the same
-        day, by the rule of the way back (``_rule``) (H), to a planned location beginning after
-        it that day (S), or nothing when the base changes overnight (B), then from the base of
-        ``after``. Only the starts of ``after`` in a gap where ``before`` can end are read; the
-        direct way at each of them (after ``before`` ends: ``finish``), so that its tables are
-        shared by the activities at the same place ending in the same gaps. Returns how the
-        link is taken, given its literal and the stops it shares (None: impossible)."""
+        the base changes during ``before``, for the night (``Chain.home_tonight``: to a base in
+        force before ``after`` begins, ``_later``) or, the same day, by the rule of the way back
+        (``_rule``) (H), to a planned location beginning after it that day (S), or nothing when
+        the base changes overnight (B), then from the base of ``after``. Only the starts of
+        ``after`` in a gap where ``before`` can end are read; the direct way at each of them
+        (after ``before`` ends: ``finish``), so that its tables are shared by the activities at
+        the same place ending in the same gaps. Returns how the link is taken, given its literal
+        and the stops it shares (None: impossible)."""
         (i, before), (j, after) = first, second
         duration = before.item.minutes
 
@@ -957,8 +960,19 @@ class _Builder:
         reachable = any(d for d, ok in zip(direct, allowed, strict=True) if ok)
         if not reachable and not any(possible.values()):
             return None
+        later_base = self._later(net, i, before, mine) if night and possible["home"] else None
         return functools.partial(
-            self._linked, net, first, second, chains, direct, possible, rule, reachable, known
+            self._linked,
+            net,
+            first,
+            second,
+            chains,
+            direct,
+            possible,
+            rule,
+            reachable,
+            known,
+            later_base,
         )
 
     def _rule(
@@ -1032,6 +1046,26 @@ class _Builder:
             self.departs[index] = values
         return self.departs[index]
 
+    def _later(
+        self, net: TravelNetwork, index: int, act: _Activity, chains: list[Chain | None]
+    ) -> list[int] | None:
+        """For the night: at each start of the activity, in minutes, the change of base from
+        which the base the user goes back to after it is in force (``TravelNetwork.returns``),
+        when the way back passed the base at its end for a later one; else that start (no
+        bound). The way back of ``pause`` is the rule's with no following event, shared by
+        every activity that may follow; the chain's stops at the next event and keeps the last
+        base before it (``engine.leaving``, issue #21): both are one when the next activity
+        begins after that change (``_linked``). None: at no start."""
+        if index not in self.later_bases:
+            values: list[int] = []
+            duration = timedelta(minutes=act.item.minutes)
+            for start, moment, c in zip(act.starts, self.moments[index], chains, strict=True):
+                found = None if c is None else net.returns(index, moment)
+                late = found is not None and utc(found[0]) > utc(moment + duration)
+                values.append(self.clock.floor(found[0]) if found is not None and late else start)
+            self.later_bases[index] = None if values == act.starts else values
+        return self.later_bases[index]
+
     def _linked(
         self,
         net: TravelNetwork,
@@ -1043,10 +1077,12 @@ class _Builder:
         rule: tuple[bool, bool] | None,
         reachable: bool,
         known: list[Chain],
+        later_base: list[int] | None,
         lit: cp_model.IntVar,
         stops: _Stops,
     ) -> None:
-        """The link of ``_link`` taken when ``lit`` holds (``rule``: ``_rule``)."""
+        """The link of ``_link`` taken when ``lit`` holds (``rule``: ``_rule``; ``later_base``:
+        ``_later``)."""
         model = self.model
         (i, before), (j, after) = first, second
         duration = before.item.minutes
@@ -1108,6 +1144,7 @@ class _Builder:
                 start = table("starts_in", lambda: [c.start for c in ours])
                 self._when(kinds[0], start == arrived)
         resume = self._stop(net, (j, after), "resume", chains[j], stops)
+        since = None if later_base is None else table("later_base", lambda: later_base)
         for name in ("home", "stay", "break"):
             pause = None if name == "break" else self._stop(net, first, name, chains[i], stops)
             if not possible[name] or resume is None or (name != "break" and pause is None):
@@ -1123,6 +1160,8 @@ class _Builder:
             self.ways.append(_Way(aid, bid, kind, parts))
             if name == "home":  # the base changes during it, back for the night or with time
                 self._when(kind, 2 * moved + overnight + tonight + 2 * same >= 2)
+                if since is not None:  # at night, a base in force before ``after`` begins
+                    model.add(after.start > since).only_enforce_if([kind, overnight])
             elif name == "stay":
                 self._when(kind, straddle == 0, tonight + overnight <= 1)
                 self._when(kind, stay <= after.start - 1)

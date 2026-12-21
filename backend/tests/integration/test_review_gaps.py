@@ -62,7 +62,6 @@ def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[S
 def test_coach_change_on_protected_session_becomes_a_proposal(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
-    pytest.importorskip("lia", reason="conversation through Lia (TEMPO_TEST_LIA_REPO)")
     from tests.integration.lia_pilot import converse
     from tests.integration.test_assistant import ScriptedModels, assistant, decision_turn
 

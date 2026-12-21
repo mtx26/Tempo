@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.const import WORK_CATEGORIES
-from tempo.db.models import ActivityRow, AuditEntry, JobRunRow, PhonePositionRow
+from tempo.db.models import AuditEntry, JobRunRow, PhonePositionRow
+from tests.integration.conftest import reset
 
 pytestmark = pytest.mark.integration
 
@@ -26,16 +27,17 @@ TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
+NOW = datetime(2026, 12, 1, 9, tzinfo=UTC)
+"""Before the tasks' deadline (2027-01-15), whatever the real day."""
+
+
 @pytest.fixture
 def api(database_url: str, engine: Engine) -> Iterator[TestClient]:
-    settings = Settings(api_token=TOKEN, database_url=database_url)
-    with TestClient(create_app(settings)) as client:
+    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
+    app.state.clock = lambda: NOW
+    with TestClient(app) as client:
         yield client
-    with Session(engine) as s:
-        s.execute(delete(ActivityRow).where(ActivityRow.kind.in_(WORK_CATEGORIES)))
-        s.execute(delete(PhonePositionRow))
-        s.execute(delete(AuditEntry).where(AuditEntry.actor.in_(("home_assistant", "api"))))
-        s.commit()
+    reset(engine)  # a created task also leaves its re-plan request
 
 
 def create_task(api: TestClient, **overrides: object) -> dict[str, object]:
@@ -186,22 +188,19 @@ def test_progress_update_changes_remaining_effort(api: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "field"),
     [
-        {"title": "", "duration_minutes": 60, "splittable": True, "deadline": "2027-01-15"},
-        {"title": "A", "duration_minutes": 0, "splittable": True, "deadline": "2027-01-15"},
-        {"title": "A", "duration_minutes": 60, "splittable": True, "deadline": "not-a-date"},
-        {
-            "title": "A" * 301,
-            "duration_minutes": 60,
-            "splittable": True,
-            "deadline": "2027-01-15",
-        },
+        ({"title": "", "duration_minutes": 60, "deadline": "2027-01-15"}, "title"),
+        ({"title": "A", "duration_minutes": 0, "deadline": "2027-01-15"}, "duration_minutes"),
+        ({"title": "A", "duration_minutes": 60, "deadline": "not-a-date"}, "deadline"),
+        ({"title": "A" * 301, "duration_minutes": 60, "deadline": "2027-01-15"}, "title"),
     ],
 )
-def test_invalid_tasks_are_rejected(api: TestClient, body: dict[str, object]) -> None:
-    body = {"kind": "study", **body}
-    assert api.post("/v1/operations/create_event", json=body, headers=AUTH).status_code == 422
+def test_invalid_tasks_are_rejected(api: TestClient, body: dict[str, object], field: str) -> None:
+    body = {"kind": "study", "splittable": True, **body}
+    response = api.post("/v1/operations/create_event", json=body, headers=AUTH)
+    assert response.status_code == 422
+    assert field in response.text, response.text  # refused for its own field, not another
 
 
 def test_unknown_task_is_rejected(api: TestClient) -> None:

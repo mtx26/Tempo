@@ -65,7 +65,7 @@ def seed(session: Session) -> ActivityRow:
     )
     session.flush()
     session.add(PlaceAliasRow(alias="auditoire a", place_id="campus"))
-    residences(session, "home", switch_at="12:00")
+    residences(session, "home")
     set_setting(session, "horizon_days", 6)
     study_hours(session)
     for d in (7, 8, 9):
@@ -239,6 +239,43 @@ def test_superseded_versions_never_produce_false_missed_sessions(session: Sessio
     assert notes == []
 
 
+def test_the_phone_at_another_known_place_ends_a_flexible_session_under_way(
+    session: Session,
+) -> None:
+    """User's decision of 19/12 after the review (issue #21): decision 1 (the phone at another
+    known place ends the event under way) applies to a flexible session under way with a place
+    too (``build_input`` holds it as a commitment, ``engine._phone_left``). The phone reaches
+    home during the training at the club: the training is over for the planning, no way back
+    from the club after it; its row stays published as it is (under way:
+    ``_publish_sessions``), an accepted consequence. Reached before the training began, it
+    stays, with its way back."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="first")
+    training = session.scalars(
+        select(PlanItemRow)
+        .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
+        .where(PlanItemRow.kind == "session", ActivityRow.kind == "training")
+    ).one()
+    start, end = training.start_at, training.end_at
+    day = start.astimezone(TZ).date()
+    during = start + timedelta(minutes=20)
+
+    def back_from_the_club(reached: datetime) -> list[dict[str, Any]]:
+        set_setting(session, "phone_place", {"id": "home", "at": reached.isoformat()})
+        replan(session, FakeRouting(), during, TZ, reason="phone")
+        assert (training.start_at, training.end_at) == (start, end)
+        return [
+            t
+            for t in published_trips(session)
+            if t["origin"] == "club"
+            and t["returning"]
+            and datetime.fromisoformat(t["start"]).astimezone(TZ).date() == day
+        ]
+
+    assert back_from_the_club(start - timedelta(minutes=1))
+    assert back_from_the_club(start + timedelta(minutes=10)) == []
+
+
 def test_session_under_way_is_kept_as_is(session: Session) -> None:
     seed(session)
     first = replan(session, FakeRouting(), NOW, TZ, reason="first")
@@ -269,6 +306,26 @@ def test_far_deadline_is_spread_not_declared_impossible(session: Session) -> Non
         if b.activity_id == far.id
     )
     assert planned == share  # beyond the work only by its rounding to the grid (none here)
+
+
+@pytest.mark.parametrize(
+    ("deadline", "far"),
+    [(date(2026, 12, 13), False), (date(2026, 12, 14), True)],
+    ids=["last-day-of-the-horizon", "the-day-after"],
+)
+def test_a_deadline_on_the_last_day_of_the_horizon_is_within_it(
+    session: Session, deadline: date, far: bool
+) -> None:
+    """Audit of 21/12, boundary values: work due the horizon's last day (ending as it does) is
+    due within it, so what does not fit is a deadline miss, never spread; due the day after, it
+    is a far deadline: spread, never declared missed."""
+    seed(session)  # horizon_days = 6 from 2026-12-07
+    work = study_task("mémoire", 9000, deadline)  # more than the free time of the horizon
+    session.add(work)
+    session.flush()
+    version = replan(session, FakeRouting(), NOW, TZ, reason="boundary")
+    assert (str(work.id) in version.summary["spread"]) is far
+    assert (str(work.id) in version.summary["deadline_misses"]) is not far
 
 
 def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Session) -> None:

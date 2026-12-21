@@ -2,9 +2,11 @@
 
 A turn runs the changes the model asks for, for real, inside one savepoint: the model reads their
 real results, and later steps use the identifiers earlier ones created. At the end of the turn,
-every change is previewed with the re-plan (none is applied directly: ARCHITECTURE.md §2), rolled
-back and saved as a request (``plan_changes``) with the identifiers its steps created, so that
-the user's own decision replays the same changes. A clarification rolls the
+every change is previewed with the re-plan it needs (none is applied directly: ARCHITECTURE.md
+§2; none for a reminder, ``_replan``), rolled back and saved as a request (``plan_changes``)
+with the identifiers its steps created and the plan computed, so that the user's own decision
+replays the same changes and publishes that plan as it is, never computed again (user's
+decision of 19/12, issue #2). A clarification rolls the
 changes back and keeps them in a draft (``conversation_draft``) until the user answers. One
 request waits in a thread: a new one joins it, after its steps, and is decided with it; a draft
 keeps its question, a preview that the new one cannot join stays as it was.
@@ -31,7 +33,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, SessionTransaction
 
 from tempo.assistant.catalog import (
@@ -41,8 +43,10 @@ from tempo.assistant.catalog import (
     PlanIn,
     Strict,
     kept_activities,
+    parse_id,
     pending_question,
     plan_now,
+    publish_plan,
     run_operation,
     tool_definitions,
     validation_detail,
@@ -53,9 +57,19 @@ from tempo.const import (
     PLAN_PROPOSAL_VALIDITY,
     WORK_CATEGORIES,
 )
-from tempo.db.models import PlaceRow, ProposalRow
-from tempo.db.store import audit, get_setting, proposal_revision, propose
+from tempo.db.models import PlaceRow, PlanItemRow, ProposalRow
+from tempo.db.store import (
+    audit,
+    get_setting,
+    hold_replan_request,
+    proposal_revision,
+    propose,
+    real_time_since,
+    replan_state,
+    request_replan,
+)
 from tempo.domain.ops import DomainError
+from tempo.planning.engine import under_way
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
 from tempo.planning.views import changes_by_day, schedule_items, span_words
@@ -198,8 +212,9 @@ class Turn:
     steps: list[dict[str, Any]] = field(default_factory=list)
     """Changes run in the turn, in order: name, arguments, the identifiers they created and
     their result (not stored)."""
-    plan: PlanIn = field(default_factory=PlanIn)
-    """Options of the re-plan that closes the changes: the most demanding asked in the turn."""
+    plan: PlanIn | None = None
+    """The re-plan asked in the turn, with its most demanding options (none: only the one its
+    changes need, ``_replan``)."""
     planned: dict[str, Any] | None = None
     """Result of the last re-plan of the turn with these options, while no step follows it."""
     working: SessionTransaction | None = None
@@ -214,6 +229,14 @@ class Turn:
     once, by the call that ends the turn (user's decision of 08/12: one computation)."""
     quiet: bool = False
     """The calls of the turn run again (``_rebuild``): not logged twice."""
+    revision: str | None = None
+    """The revision of the plan's inputs (``store.proposal_revision``) when the turn's changes
+    begin (``_prepare``), after its decisions: that of its preview. Read once they are undone,
+    it could hold a re-plan asked while the preview was computed (by the departure check, which
+    waits for the row the steps hold), that the agreement would then acknowledge (#2)."""
+    waiting: str | None = None
+    """The re-plan request waiting then (its revision, read with ``revision``): the plan of the
+    preview answers it, the agreement does not ask it again (``store.real_time_since``)."""
 
 
 def open_turn(ctx: OpContext, message: str) -> Turn:
@@ -262,8 +285,15 @@ def stage(
     the turn's savepoint and becomes a step; a failure records nothing and the model reads the
     error. A failed change corrected later in the turn (the same operation succeeds) is not told;
     otherwise the batch is not applied. The same change twice interrupts the turn. After a
-    refusal, nothing that changes or computes runs (``refused``)."""
+    refusal, nothing that changes or computes runs (``refused``). An operation that is not one
+    of the model's tools (``Operation.tool``) is unknown to it."""
     op = CATALOG.get(name)
+    if op is not None and not op.tool:
+        outcome = {"ok": False, "error": f"opération inconnue : {name}"}
+        turn.operations.append({"name": name, **outcome})
+        if not turn.quiet:  # logged like any operation unknown to the model (``_run``)
+            logger.info("assistant tool=unknown fields=[] ok=False")
+        return outcome
     if op is not None and op.mutates:
         try:
             refused(turn, name)
@@ -325,7 +355,7 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
         options = PlanIn.model_validate(arguments)
         if options.dry_run:
             return outcome
-        if options != PlanIn():  # never back to the default once more was asked
+        if turn.plan is None or options != PlanIn():  # never back to less than asked
             turn.plan = options
         turn.planned = outcome["result"] if options == turn.plan and not turn.deferred else None
         return outcome
@@ -367,6 +397,7 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
         told = f"Impossible : {outcome['error'].rstrip('.')}."
     else:
         status, told = decide_request(turn.ctx, row, body, replan=not turn.deferred)
+        turn.revision = None  # the changes that follow start from the decision
         if status in {"completed", "rejected"} and row.kind != CONVERSATION_DRAFT_KIND:
             turn.ctx.changed.append("decide_proposal")
         turn.decided.append(status)
@@ -386,22 +417,23 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
     return outcome
 
 
-def finish(turn: Turn, text: str, said: Sequence[str] = (), *, preview: bool = False) -> Reply:
+def finish(turn: Turn, text: str, *, preview: bool = False) -> Reply:
     """The model's answer ends the turn. Its changes, and a re-plan with options, are previewed
     (ARCHITECTURE.md §2: none is applied directly), with the request waiting in the thread when
     there is one: after the steps of a waiting preview, which run again first; in a waiting
     draft, which keeps its question (nothing incomplete is previewed). A failed change not
     corrected in the turn stops the batch. Without them, the answer, told by its facts, keeps a
-    re-plan the user asked for. The most urgent open question is added once per conversation
-    (``said``). With ``preview`` (Claude's requests), a local re-plan alone is previewed as
-    well, joining the request waiting in the thread."""
+    re-plan the user asked for. An open question of the plan is never added: the model reads it
+    with the message (``prompt``) and judges whether to ask it (user's decision of 19/12, #8).
+    With ``preview`` (Claude's requests), a local re-plan alone is previewed as well, joining
+    the request waiting in the thread."""
     ctx = turn.ctx
     failed = [
         op for op in turn.operations if not op["ok"] and op["name"] in CATALOG and "summary" in op
     ]
     if turn.steps and failed:
         return abort(turn, f"lot interrompu : {failed[0]['error']}")
-    if turn.steps or turn.plan != PlanIn() or preview:
+    if turn.steps or turn.plan not in (None, PlanIn()) or preview:
         try:
             steps, keep, previous = _join(turn, turn.steps, [])
             if previous is None:
@@ -428,11 +460,6 @@ def finish(turn: Turn, text: str, said: Sequence[str] = (), *, preview: bool = F
         reply.status = "completed"
     elif turn.decided:
         reply.status = turn.decided[-1]
-    waiting = pending_question(ctx.session)
-    if waiting is not None and not any(
-        waiting["question"].split("?")[0] in s for s in (reply.text, *said)
-    ):
-        reply.text = f"{reply.text}\n{waiting['question']}".strip()
     return reply
 
 
@@ -488,8 +515,8 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
         activity for activity in details["kept_activities"] if activity["id"] not in released
     ]:
         raise OpError("une activité à conserver a changé depuis la clarification")
-    plan = PlanIn.model_validate(details["plan"])
-    if body.question is None and not steps and plan == PlanIn():
+    plan = _asked(details)
+    if body.question is None and not steps and plan in (None, PlanIn()):
         raise OpError("aucune modification à prévisualiser")
     asked = turn.plan
     turn.plan, turn.planned = plan, None
@@ -576,7 +603,7 @@ def prepare(ctx: OpContext, body: ProposeIn) -> Reply:
     failed = [op for op in turn.operations if not op["ok"]]
     if failed:
         return abort(turn, f"lot interrompu : {failed[0]['error']}")
-    turn.plan = body.plan or PlanIn()
+    turn.plan = body.plan
     return finish(turn, "", preview=True)
 
 
@@ -591,15 +618,34 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
 
 def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
-    preview created, then its re-plan; the activities it keeps must be as they were. Returns
+    preview created and, with a re-plan, at the time its plan was computed (the same
+    occurrences of a series or of a goal: ``planned_at``), then the plan of its preview is
+    published as it is, now (``publish_plan``, user's decision of 19/12, issue #2); the
+    activities it keeps must be as they were. Returns
     what it did in words (``_told``): its changes and the new problems of its re-plan, the
     plan's diff only for a reorganisation (the re-plan is then what was asked). Without
-    ``replan`` (a simulated call, ``Turn.deferred``), only its changes."""
+    ``replan`` (a simulated call, ``Turn.deferred``) or a re-plan of its own (``_replan``), only
+    its changes.
+
+    Real time followed meanwhile (``store.real_time_since``) never made the preview obsolete:
+    its journeys are not part of the agreement. Those the plan publishes are the preview's, so
+    the re-plan real time asked since the preview was computed is asked again
+    (``store.request_replan``), not the one its plan answered, and the worker follows it as
+    usual."""
     kept = details["kept_activities"]
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("une activité à conserver a changé depuis l'aperçu")
     execution = replace(ctx, changed=[])
-    plan = PlanIn.model_validate(details["plan"])
+    plan = _replan(_asked(details), details["plan_changes"])
+    published = replan and plan is not None  # else the plan stays as it is
+    # Read before the steps ask for a re-plan of their own.
+    followed = (
+        real_time_since(ctx.session, _planned_at(details), details.get("answers"))
+        if published
+        else []
+    )
+    if plan is not None:  # a preview without its plan is out of date (``_out_of_date``)
+        execution.now = _planned_at(details)
     effects = _replanned(plan)
     for index, step in enumerate(details["plan_changes"], start=1):
         execution.replay = [uuid.UUID(value) for value in step["ids"]]
@@ -607,17 +653,97 @@ def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> s
         if not outcome["ok"]:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         effects += _effect(step["name"], outcome["result"], ctx.tz, ctx.session)
-    execution.replay = []
-    if not replan:
+    execution.replay, execution.now = [], ctx.now
+    if not published:
         ctx.changed.extend(execution.changed)
         return _told(effects, {}, False)
-    result = plan_now(execution, plan)
+    result = publish_plan(execution, details["publication"])
     if result.get("state") != "active":
         raise OpError("le recalcul n'a pas abouti, le lot est annulé")
     if kept != kept_activities(ctx, details["keep_activities"]):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
+    for cause in followed:
+        request_replan(ctx.session, ctx.now, cause)
     ctx.changed.extend(execution.changed)
     return _told(effects, result, plan != PlanIn())
+
+
+def _planned_at(details: dict[str, Any]) -> datetime:
+    """When the plan of a preview was computed."""
+    return datetime.fromisoformat(details["publication"]["summary"]["planned_at"])
+
+
+def _sessions_under_way(ctx: OpContext) -> list[str]:
+    """The sessions under way now, none of them reported (``planned``). Read for a preview once
+    the changes of its turn are rolled back: those under way when its plan was computed, as
+    they were before its changes (``_out_of_date``)."""
+    return [
+        str(identifier)
+        for identifier in ctx.session.scalars(
+            select(PlanItemRow.id).where(
+                PlanItemRow.kind == "session",
+                PlanItemRow.state == "planned",
+                PlanItemRow.start_at <= ctx.now,
+                PlanItemRow.end_at > ctx.now,
+            )
+        )
+    ]
+
+
+def _out_of_date(ctx: OpContext, details: dict[str, Any]) -> bool:
+    """A preview whose plan can no longer be published as it is (user's decisions of 19/12,
+    issue #2): a session it places has begun, or a session that was still to come when it was
+    computed and that it could move has begun since (one under way then is kept by both); a
+    session under way then (``_sessions_under_way``) is over without being reported, even
+    marked missed meanwhile by a re-plan (published as it is, the plan would let it be marked
+    missed, its work never planned again: ``catalog.publish_plan``), unless the request itself
+    reports its activity (« j'ai fini »: its plan was computed with it reported, user's
+    decision of 21/12) and it is still planned (marked missed meanwhile, the report no longer
+    applies: ``catalog.report_activity`` reads only planned sessions); a journey of its plan
+    has left since it was computed (one under way then, or the one the user is on,
+    ``engine.under_way``, does not count); or a preview saved without its plan (before 19/12).
+    Its agreement is refused as obsolete."""
+    if _replan(_asked(details), details["plan_changes"]) is None:
+        return False  # nothing to publish: the plan stays as it is
+    publication = details.get("publication")
+    if publication is None:
+        return True
+    if any(datetime.fromisoformat(s["start"]) <= ctx.now for s in publication["sessions"]):
+        return True
+    planned_at = _planned_at(details)
+    if any(
+        planned_at < datetime.fromisoformat(trip["start_at"]) <= ctx.now
+        and not under_way(trip["origin_id"], trip["anchor"])
+        for trip in publication["journeys"]
+    ):
+        return True
+    reported = {
+        parse_id(step["arguments"]["activity_id"], "activity")
+        for step in details["plan_changes"]
+        if step["name"] == "report_activity"
+    }
+    begun_or_over = ctx.session.scalar(
+        select(PlanItemRow.id)
+        .where(
+            PlanItemRow.kind == "session",
+            or_(
+                and_(
+                    PlanItemRow.state == "planned",
+                    PlanItemRow.locked.is_(False),
+                    PlanItemRow.start_at > planned_at,
+                    PlanItemRow.start_at <= ctx.now,
+                ),
+                and_(
+                    PlanItemRow.id.in_([uuid.UUID(i) for i in details["sessions_under_way"]]),
+                    PlanItemRow.state.in_(("planned", "missed")),
+                    or_(PlanItemRow.state == "missed", PlanItemRow.activity_id.not_in(reported)),
+                    PlanItemRow.end_at <= ctx.now,
+                ),
+            ),
+        )
+        .limit(1)
+    )
+    return begun_or_over is not None
 
 
 def decide_request(
@@ -628,6 +754,8 @@ def decide_request(
     nothing. Returns the outcome (``completed``, ``rejected``, ``obsolete`` or
     ``interrupted``) and its fact, in Tempo's words."""
     lock_replan(ctx.session)
+    # The plan of a preview, published as it is, answers only the re-plan request read now.
+    hold_replan_request(ctx.session)
     done: list[str] = []
     try:
         with ctx.session.begin_nested():
@@ -642,6 +770,11 @@ def decide_request(
                 conversation_id=ctx.conversation_id,
                 apply_plan_changes=(
                     (lambda details: done.append(replay(ctx, details, replan=replan)))
+                    if row.kind == "plan_changes"
+                    else None
+                ),
+                out_of_date=(
+                    (lambda details: _out_of_date(ctx, details))
                     if row.kind == "plan_changes"
                     else None
                 ),
@@ -664,9 +797,9 @@ def decide_request(
 
 
 def _step(name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any]:
-    """A step of a request, checked against the catalogue (a re-plan is not a step)."""
+    """A step of a request, checked against the model's tools (a re-plan is not a step)."""
     op = CATALOG.get(name)
-    if op is None or not op.mutates or name == "plan_now":
+    if op is None or not op.mutates or not op.tool or name == "plan_now":
         raise OpError(
             "étape impossible dans une demande : une consultation ou un recalcul n'en est pas une"
         )
@@ -700,8 +833,8 @@ def _join(
     if previous is None or previous.status != "pending":
         return list(steps), keep, None
     details = previous.details
-    if turn.plan == PlanIn():
-        turn.plan = PlanIn.model_validate(details["plan"])
+    if (held := _asked(details)) is not None and turn.plan in (None, PlanIn()):
+        turn.plan = held
     keep = list(dict.fromkeys([*details["keep_activities"], *keep]))
     return _added(list(details["plan_changes"]), steps), keep, previous
 
@@ -710,23 +843,45 @@ def _stored(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{key: step[key] for key in ("name", "arguments", "ids")} for step in steps]
 
 
+def _asked(details: dict[str, Any]) -> PlanIn | None:
+    """The re-plan asked in a request (``Turn.plan``), as it was saved."""
+    return None if details["plan"] is None else PlanIn.model_validate(details["plan"])
+
+
+def _saved(plan: PlanIn | None) -> dict[str, Any] | None:
+    return None if plan is None else plan.model_dump(mode="json", exclude_defaults=True)
+
+
+def _replan(plan: PlanIn | None, steps: Sequence[dict[str, Any]]) -> PlanIn | None:
+    """The re-plan of a request: the one asked, else the default one when a change needs it
+    (``Operation.replan``); none for changes that leave the plan as it is, a reminder (user's
+    decision of 19/12: neither for the preview nor at the confirmation)."""
+    if plan is None and any(CATALOG[step["name"]].replan for step in steps):
+        return PlanIn()
+    return plan
+
+
 def _propose(
     turn: Turn, kept: list[dict[str, Any]], keep: list[str], previous: ProposalRow | None
 ) -> Reply:
-    """Preview the changes of the turn: re-plan them (the last re-plan of the turn when nothing
-    followed it), check the activities to keep, tell the changes, everything the re-plan
-    changes and its new problems, roll everything back and save the request to confirm."""
+    """Preview the changes of the turn: re-plan them when they need it (``_replan``; the last
+    re-plan of the turn when nothing followed it), check the activities to keep, tell the
+    changes, everything the re-plan changes and its new problems, roll everything back and save
+    the request to confirm."""
     ctx = turn.ctx
+    plan = _replan(turn.plan, turn.steps)
     result = turn.planned
-    if result is None:
-        _prepare(turn)
+    _prepare(turn)  # its revision read, even without a change (``Turn.revision``)
+    if result is None and plan is not None:
         lock_replan(ctx.session)
-        result = plan_now(ctx, turn.plan)
-    if result.get("state") != "active":
+        result = plan_now(ctx, plan)
+    if result is None:
+        result = {}  # the plan stays as it is
+    elif result.get("state") != "active":
         raise OpError("le calcul n'a pas produit de planning valide à confirmer")
     if kept != kept_activities(ctx, keep):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
-    effects = _replanned(turn.plan) + [
+    effects = _replanned(plan) + [
         line
         for step in turn.steps
         for line in _effect(step["name"], step["result"], ctx.tz, ctx.session)
@@ -743,10 +898,14 @@ def _propose(
     before = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     details = {
         "plan_changes": _stored(turn.steps),
-        "plan": turn.plan.model_dump(mode="json", exclude_defaults=True),
+        "plan": _saved(turn.plan),
         "keep_activities": keep,
         "kept_activities": kept,
         "diff": result.get("diff"),
+        # The plan published once agreed, as it is (user's decision of 19/12, issue #2).
+        "publication": None if plan is None else ctx.published,
+        "sessions_under_way": _sessions_under_way(ctx),
+        "answers": turn.waiting,  # the re-plan request that plan answers (``Turn.waiting``)
     }
     reply = Reply(
         f"Aperçu à confirmer. {told} Êtes-vous d'accord ?",
@@ -772,9 +931,9 @@ def _plan_preview(reply: Reply, days: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _replanned(plan: PlanIn) -> list[str]:
+def _replanned(plan: PlanIn | None) -> list[str]:
     """A re-plan of the whole plan, named first in a preview and its report (08/12)."""
-    return ["Recalcul de tout le planning"] if plan.mode == "global" else []
+    return ["Recalcul de tout le planning"] if plan is not None and plan.mode == "global" else []
 
 
 def _told(effects: list[str], result: dict[str, Any], diff: bool) -> str:
@@ -799,7 +958,7 @@ def _suspend(
     _rollback(turn)
     details = {
         "plan_changes": _stored(steps),
-        "plan": turn.plan.model_dump(mode="json", exclude_defaults=True),
+        "plan": _saved(turn.plan),
         "keep_activities": keep,
         "kept_activities": kept_activities(turn.ctx, keep),
         "question": question,
@@ -824,9 +983,10 @@ def _save(turn: Turn, kind: str, details: dict[str, Any], previous: ProposalRow 
     validity = (
         CONVERSATION_DRAFT_VALIDITY if kind == CONVERSATION_DRAFT_KIND else PLAN_PROPOSAL_VALIDITY
     )
+    revision = turn.revision if kind == "plan_changes" else None  # a draft has none
     if previous is not None and previous.kind == CONVERSATION_DRAFT_KIND:  # same owner, thread
         previous.kind, previous.title, previous.details = kind, title, details
-        previous.input_revision = proposal_revision(ctx.session, kind, details)
+        previous.input_revision = revision
         previous.expires_at = ctx.now + validity
         return str(previous.id)
     if ctx.user_id is None and kind == CONVERSATION_DRAFT_KIND:
@@ -840,6 +1000,7 @@ def _save(turn: Turn, kind: str, details: dict[str, Any], previous: ProposalRow 
         user_id=ctx.user_id,
         conversation_id=ctx.conversation_id,
         expires_at=ctx.now + validity,
+        revision=revision,
     )
     if identifier is None:
         raise OpError("la demande n'a pas pu être enregistrée")
@@ -847,8 +1008,14 @@ def _save(turn: Turn, kind: str, details: dict[str, Any], previous: ProposalRow 
 
 
 def _prepare(turn: Turn) -> None:
-    """Open the savepoint of the turn's changes, at the first one."""
+    """Open the savepoint of the turn's changes, at the first one; the revision of the plan's
+    inputs is read before the first, under the planner lock (``Turn.revision``)."""
     if turn.working is None:
+        if turn.revision is None:
+            lock_replan(turn.ctx.session)
+            turn.revision = proposal_revision(turn.ctx.session, "plan_changes", {})
+            waiting = replan_state(turn.ctx.session).revision
+            turn.waiting = None if waiting is None else str(waiting)
         turn.start = len(turn.ctx.changed)
         turn.working = turn.ctx.session.begin_nested()
 
@@ -1081,11 +1248,11 @@ def turn_call(
     return outcome, _logged(state, call, turn, start, opened=closed)
 
 
-def end_turn(ctx: OpContext, state: TurnState, text: str, said: Sequence[str] = ()) -> Reply:
+def end_turn(ctx: OpContext, state: TurnState, text: str) -> Reply:
     """The model's answer ends the turn its client kept (``finish``), for real."""
     turn = Turn(ctx, state.message, None, {})
     _rebuild(turn, state, deferred=False)
-    return finish(turn, text, said)
+    return finish(turn, text)
 
 
 def interrupt_turn(ctx: OpContext, state: TurnState, reason: str) -> Reply:

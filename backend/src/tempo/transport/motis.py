@@ -85,6 +85,8 @@ class Vehicle:
     path: tuple[Coordinates, ...]
     """Where it may be then along its line's shape, by its times at both stops (as MOTIS's
     map) give or take the slack asked: buses run late or early."""
+    departure: datetime
+    """When it leaves the stop it runs from (real time when MOTIS has it)."""
     next_stop: Coordinates
     """The stop it runs to (with its MOTIS stop id)."""
     arrival: datetime
@@ -150,6 +152,7 @@ def _vehicles(
                 str(segment["mode"]),
                 trip.get("displayName"),
                 path,
+                departure,
                 next_stop,
                 arrival,
             )

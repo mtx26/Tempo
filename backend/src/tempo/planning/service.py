@@ -1,5 +1,9 @@
 """Database side of planning: load inputs, run the engine, persist the outcome.
 
+A re-plan is a calculation (``calculate``: plain data) then its publication (``publish``),
+the only one: a preview keeps the plan it computed and its agreement publishes it as it is,
+without computing again (user's decision of 19/12, issue #2).
+
 Persistence rules:
 - A valid outcome (``complete``, ``partial``) is published: the computation
   becomes the ``active`` version (the previous one is ``superseded``, the journal of the
@@ -22,13 +26,13 @@ import math
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import ARRIVED_RADIUS_M, DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
+from tempo.const import DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -68,11 +72,10 @@ from tempo.planning.engine import (
     position_place,
 )
 from tempo.planning.planner import plan
-from tempo.planning.profiles import reader
+from tempo.planning.profiles import Key, reader
 from tempo.planning.views import last_planned_place, schedule_items
 from tempo.scheduler.model import (
     SESSION_PREFERENCE_KEYS,
-    PlanResult,
     Preferences,
     SoftCondition,
 )
@@ -86,6 +89,7 @@ from tempo.transport.location import (
     PhonePosition,
     PositionStatus,
     assess_position,
+    is_at,
     last_change,
 )
 from tempo.transport.places import Coordinates, Place
@@ -358,6 +362,29 @@ def _commitment(
     )
 
 
+def _horizon_end(session: Session, now: datetime, tz: ZoneInfo) -> datetime:
+    horizon_days = int(get_setting(session, "horizon_days"))
+    return end_of_day((now + timedelta(days=horizon_days)).astimezone(tz).date(), tz)
+
+
+def read_until(session: Session, now: datetime, tz: ZoneInfo) -> datetime:
+    """How far a calculation reads the fixed activities: the end of the local day of its
+    horizon, or of the latest deadline of flexible work beyond it (``_spread`` reads the classes
+    up to there, the residence alternation the whole day of a change). A class change entirely
+    later asks for no new plan (issue #9)."""
+    horizon_end = _horizon_end(session, now, tz)
+    deadline = session.scalar(  # of the flexible work a calculation reads (``build_input``)
+        select(func.max(ActivityRow.latest_end_at)).where(
+            ActivityRow.status == "active",
+            ActivityRow.scheduling == "flexible",
+            ActivityRow.earliest_start_at < horizon_end,
+        )
+    )
+    if deadline is None or deadline <= horizon_end:
+        return horizon_end
+    return end_of_day(deadline.astimezone(tz).date(), tz)
+
+
 def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     """The input of a calculation: the commitments (classes, fixed activities, sessions kept
     as they are with journeys), and the rest of every flexible activity to place
@@ -366,8 +393,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     alternation = residence_alternation(session, directory, tz, now)
     if alternation is None:
         raise PlanningNotConfiguredError("aucune résidence configurée")
-    horizon_days = int(get_setting(session, "horizon_days"))
-    horizon_end = end_of_day((now + timedelta(days=horizon_days)).astimezone(tz).date(), tz)
+    horizon_end = _horizon_end(session, now, tz)
     rules = load_rules(session, now, horizon_end, tz)
 
     commitments: list[Commitment] = []
@@ -488,11 +514,10 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         position = None
     since = last_change(now, stays, alternation)
     reached = get_setting(session, "phone_place")
-    compromised = {  # journeys found compromised in real time: their pairs routed directly
-        (row.origin_id, row.destination_id, row.start_at.astimezone(tz).date())
-        for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
-        if (row.observed or {}).get("refresh_status") == "disrupted"
-    }
+    # The known place the phone reached after the last declared change of base, and when.
+    arrived = None if not reached else datetime.fromisoformat(reached["at"])
+    if arrived is not None and utc(arrived) <= utc(since):
+        arrived = None
 
     data = PlanningInput(
         now=now,
@@ -520,11 +545,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 now,
             )
         ),
-        reached=(
-            directory.get(reached["id"])
-            if reached and utc(datetime.fromisoformat(reached["at"])) > utc(since)
-            else None
-        ),
+        reached=None if arrived is None else directory.get(reached["id"]),
+        reached_at=arrived,
         position=position,
         heading=_heading(session, stays, position, reached, now),
         trips=trip_conditions(session, tz),
@@ -539,7 +561,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             now.astimezone(tz).date() - timedelta(days=1),
             horizon_end.astimezone(tz).date(),
             tz,
-            compromised,
+            compromised_pairs(session, tz),
         ),
     )
     return LoadedInput(data, spread, warnings, questions)
@@ -570,8 +592,7 @@ def _heading(
             stay.travel_to
             and not known
             and utc(stay.start) <= utc(now) < utc(stay.end)
-            and position.coordinates.distance_m(stay.place.coordinates)
-            > max(ARRIVED_RADIUS_M, position.accuracy_m)
+            and not is_at(position, stay.place.coordinates)
         ):
             ride = (get_setting(session, "vehicle_sighting") or {}).get("ride")
             if (
@@ -596,10 +617,11 @@ LABELS = {
 }
 
 
-def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo) -> set[str]:
-    """One notification per conflict: nothing moves, the user arbitrates (``set_lock`` frees a
-    locked item). Returns their keys."""
-    keys: set[str] = set()
+def _conflicts(conflicts: list[Conflict], tz: ZoneInfo) -> list[dict[str, Any]]:
+    """The conflicts of a calculation as it publishes them (``_publish_conflicts``): the
+    notification of each (nothing moves, the user arbitrates: ``set_lock`` frees a locked item),
+    its description in the summary and how a new one is told."""
+    found = []
     for conflict in conflicts:
         other = conflict.other
         race = CommitmentKind.RACE in (conflict.subject_kind, other.kind)
@@ -609,42 +631,47 @@ def _publish_conflicts(session: Session, conflicts: list[Conflict], tz: ZoneInfo
             else LABELS[conflict.subject_kind]
         )
         when = other.start.astimezone(tz).isoformat(timespec="minutes")
-        key = (
-            f"conflict:{conflict.subject_ref}:{other.ref}:{utc(conflict.subject_start).isoformat()}:"
-            f"{utc(other.start).isoformat()}"
+        found.append(
+            {
+                "kind": "race_conflict" if race else "fixed_conflict",
+                "title": "Conflit avec une compétition"
+                if race
+                else "Conflit entre engagements fixes",
+                "message": f"{subject.capitalize()} '{conflict.subject_title}' chevauche "
+                f"{LABELS[other.kind]} '{other.title}' ({when}). Rien n'est déplacé "
+                "automatiquement : à arbitrer.",
+                "key": f"conflict:{conflict.subject_ref}:{other.ref}:"
+                f"{utc(conflict.subject_start).isoformat()}:{utc(other.start).isoformat()}",
+                "describe": conflict.describe(),
+                "told": f"« {conflict.subject_title} » chevauche « {other.title} » le "
+                f"{conflict.subject_start.astimezone(tz):%d/%m à %H:%M}",
+            }
         )
-        keys.add(key)
-        notify(
-            session,
-            "race_conflict" if race else "fixed_conflict",
-            "Conflit avec une compétition" if race else "Conflit entre engagements fixes",
-            f"{subject.capitalize()} '{conflict.subject_title}' chevauche "
-            f"{LABELS[other.kind]} '{other.title}' ({when}). Rien n'est déplacé "
-            "automatiquement : à arbitrer.",
-            key,
-        )
-    return keys
+    return found
 
 
-def _publish_issues(
-    session: Session, outcome: PlanningOutcome, pace: list[Issue], now: datetime
-) -> None:
-    """Questions, issues and load alerts through the shared notification service, keyed by
-    their identity; those no longer raised by the latest plan are resolved (acknowledged): one
-    unresolved-issue tracking. A published plan also ends the routing outage notice
-    (``worker.jobs.replan_job``)."""
-    raised: set[str] = set()
-    for question in outcome.questions:
-        key = f"question:{digest(question)}"
-        raised.add(key)
-        notify(
-            session,
-            "question",
-            "Tempo a besoin d'une précision",
-            question,
-            key,
-            due_at=outcome.question_due.get(question),
-        )
+def _publish_conflicts(session: Session, conflicts: list[dict[str, Any]]) -> set[str]:
+    """One notification per conflict (``_conflicts``). Returns their keys."""
+    for conflict in conflicts:
+        notify(session, conflict["kind"], conflict["title"], conflict["message"], conflict["key"])
+    return {conflict["key"] for conflict in conflicts}
+
+
+def _notices(outcome: PlanningOutcome, pace: list[Issue], now: datetime) -> list[dict[str, Any]]:
+    """The questions, issues and load alerts of a calculation as it publishes them
+    (``_publish_notices``), keyed by their identity."""
+    notices = [
+        {
+            "kind": "question",
+            "title": "Tempo a besoin d'une précision",
+            "message": question,
+            "key": f"question:{digest(question)}",
+            "due_at": None
+            if (due := outcome.question_due.get(question)) is None
+            else due.isoformat(),
+        }
+        for question in outcome.questions
+    ]
     # The next commitment reached by a journey: the departure check follows that one.
     followed = min(
         (
@@ -664,12 +691,44 @@ def _publish_issues(
         ):
             continue  # the departure check tells the next ride that gets there (10/12)
         key = f"issue:{issue.code}:{digest(issue.subject)}"
-        raised.add(key)
-        notify(session, "plan_issue", "Tempo : point à vérifier", issue.text, key)
+        notices.append(
+            {
+                "kind": "plan_issue",
+                "title": "Tempo : point à vérifier",
+                "message": issue.text,
+                "key": key,
+                "due_at": None,
+            }
+        )
     for alert in pace:
-        key = f"pace:{digest(alert.subject)}"
-        raised.add(key)
-        notify(session, "plan_issue", "Tempo : charge à surveiller", alert.text, key)
+        notices.append(
+            {
+                "kind": "plan_issue",
+                "title": "Tempo : charge à surveiller",
+                "message": alert.text,
+                "key": f"pace:{digest(alert.subject)}",
+                "due_at": None,
+            }
+        )
+    return notices
+
+
+def _publish_notices(session: Session, notices: list[dict[str, Any]], now: datetime) -> None:
+    """Questions, issues and load alerts (``_notices``) through the shared notification service;
+    those no longer raised by the latest plan are resolved (acknowledged): one
+    unresolved-issue tracking. A published plan also ends the routing outage notice
+    (``worker.jobs.replan_job``)."""
+    for notice in notices:
+        due = notice["due_at"]
+        notify(
+            session,
+            notice["kind"],
+            notice["title"],
+            notice["message"],
+            notice["key"],
+            due_at=None if due is None else datetime.fromisoformat(due),
+        )
+    raised = {notice["key"] for notice in notices}
     resolve_absent(session, ("question", "plan_issue", "routing_outage"), raised, now)
 
 
@@ -716,44 +775,79 @@ REPLAN_LOCK = 0x7E4D0
 """PostgreSQL advisory lock shared by planning and its input writers."""
 
 
+def compromised_pairs(session: Session, tz: ZoneInfo) -> set[Key]:
+    """Places and local date of the published journeys found compromised in real time
+    (``observed.compromised``, ``worker.jobs._observe``): routed directly, never read in the
+    travel profiles, while they stay published (``_write_journey``)."""
+    return {
+        (row.origin_id, row.destination_id, row.start_at.astimezone(tz).date())
+        for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
+        if row.origin_id and row.destination_id and (row.observed or {}).get("compromised")
+    }
+
+
 def lock_replan(session: Session) -> None:
     """Take the planner lock before locking or changing any of its input rows."""
     session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": REPLAN_LOCK})
 
 
-def _write_journey(row: PlanItemRow, block: TravelBlock, version: ScheduleVersion) -> None:
-    """A journey of the computed plan written into its row: places, times, status and the
-    itinerary published; the worker's observation starts over."""
+def _journey_row(block: TravelBlock) -> dict[str, Any]:
+    """A journey of the computed plan as its row publishes it (``_write_journey``): its
+    anchor, places, times, status and the itinerary published."""
     journey = block.journey
-    row.start_at, row.end_at, row.state = block.start, block.end, block.status.value
-    row.origin_id, row.destination_id = block.origin.id, block.destination.id
-    row.journey = {
-        "origin_name": block.origin.name,
-        "destination_name": block.destination.name,
-        "returning": block.returning,
-        "serves": list(block.serves),
-        "event_title": block.event_title,
-        "event_start": None if block.event_start is None else block.event_start.isoformat(),
-        "event_end": None if block.event_end is None else block.event_end.isoformat(),
-        **journey_payload(journey, operator_key="agency"),
-        # MOTIS refreshes its own itineraries; a GPS origin is not a native one.
-        "itinerary_id": None
-        if journey is None or block.origin.id == "gps"
-        else journey.itinerary_id,
-        "arrival_margin_seconds": None
-        if journey is None or block.returning or block.event_start is None
-        else int((utc(block.event_start) - utc(journey.arrival)).total_seconds()),
-        "alternatives": [
-            {
-                "departure": alt.departure.isoformat(),
-                "arrival": alt.arrival.isoformat(),
-                "transfers": alt.transfers,
-                "realtime_reported": alt.uses_realtime,
-            }
-            for alt in block.alternatives
-        ],
+    return {
+        "anchor": block.anchor,
+        "start_at": block.start.isoformat(),
+        "end_at": block.end.isoformat(),
+        "state": block.status.value,
+        "origin_id": block.origin.id,
+        "destination_id": block.destination.id,
+        "journey": {
+            "origin_name": block.origin.name,
+            "destination_name": block.destination.name,
+            "returning": block.returning,
+            "serves": list(block.serves),
+            "event_title": block.event_title,
+            "event_start": None if block.event_start is None else block.event_start.isoformat(),
+            "event_end": None if block.event_end is None else block.event_end.isoformat(),
+            **journey_payload(journey, operator_key="agency"),
+            # MOTIS refreshes its own itineraries; a GPS origin is not a native one.
+            "itinerary_id": None
+            if journey is None or block.origin.id == "gps"
+            else journey.itinerary_id,
+            "arrival_margin_seconds": None
+            if journey is None or block.returning or block.event_start is None
+            else int((utc(block.event_start) - utc(journey.arrival)).total_seconds()),
+            "alternatives": [
+                {
+                    "departure": alt.departure.isoformat(),
+                    "arrival": alt.arrival.isoformat(),
+                    "transfers": alt.transfers,
+                    "realtime_reported": alt.uses_realtime,
+                }
+                for alt in block.alternatives
+            ],
+        },
     }
-    row.observed, row.version_id = None, version.id
+
+
+def _write_journey(row: PlanItemRow, trip: dict[str, Any], version: ScheduleVersion) -> None:
+    """A journey of the computed plan (``_journey_row``) written into its row; the worker's
+    observation starts over, but for the memory of a compromised journey (its itinerary), kept
+    while the row (its anchor) joins the same places: neither told nor planned again, its pair
+    routed directly (``compromised_pairs``; user's decision of 19/12, issue #18)."""
+    same_places = (row.origin_id, row.destination_id) == (trip["origin_id"], trip["destination_id"])
+    compromised = same_places and (row.observed or {}).get("compromised")
+    row.start_at = datetime.fromisoformat(trip["start_at"])
+    row.end_at = datetime.fromisoformat(trip["end_at"])
+    row.state, row.origin_id, row.destination_id = (
+        trip["state"],
+        trip["origin_id"],
+        trip["destination_id"],
+    )
+    row.journey = trip["journey"]
+    row.observed = {"compromised": compromised} if compromised else None
+    row.version_id = version.id
 
 
 LEG_KEYS = (
@@ -785,6 +879,15 @@ def _journey_shape(row: PlanItemRow) -> tuple[Any, ...]:
     times = (utc(row.start_at), utc(row.end_at))
     places = (row.state, row.origin_id, row.destination_id)
     return (*places, *times, legs, tuple(journey.get("warnings", [])))
+
+
+class _Placed(NamedTuple):
+    """A session placed by a calculation (``calculate``: ``sessions``), as it is published."""
+
+    demand: str
+    start: datetime
+    end: datetime
+    ref: str | None
 
 
 def _match_sessions(
@@ -819,19 +922,16 @@ def _match_sessions(
 
 
 def _publish_sessions(
-    session: Session,
-    loaded: LoadedInput,
-    result: PlanResult,
-    version: ScheduleVersion,
-    now: datetime,
+    session: Session, computed: dict[str, Any], version: ScheduleVersion, now: datetime
 ) -> dict[str, Any]:
-    """The sessions of the plan: locked and under-way ones keep their row, and so do past ones
-    of activities this calculation did not place. Every other planned session is matched,
-    activity by activity, to a new one (``_match_sessions``): a matched row is moved (start
-    changed) or resized, the others are removed or added. The computation stamps every planned
+    """The sessions of the plan, at the time it was computed (``now``): locked and under-way
+    ones keep their row, and so do past ones of activities this calculation did not place.
+    Every other planned session is matched, activity by activity, to a new one
+    (``_match_sessions``): a matched row is moved (start changed) or resized, the others are
+    removed or added. The computation stamps every planned
     session of its plan, which gives the next one what it published; why a session has no
     journey is keyed by its row (``block:<id>``, as the schedule shows it)."""
-    placed = {r.activity_id for r in loaded.data.activities}
+    placed = set(computed["placed"])
     mobile = [
         row
         for row in session.scalars(
@@ -844,7 +944,15 @@ def _publish_sessions(
         if not row.start_at <= now < row.end_at
         and (row.start_at > now or str(row.activity_id) in placed)
     ]
-    fresh = [s for s in result.sessions if not s.locked]
+    fresh = [
+        _Placed(
+            s["activity"],
+            datetime.fromisoformat(s["start"]),
+            datetime.fromisoformat(s["end"]),
+            s["ref"],
+        )
+        for s in computed["sessions"]
+    ]
     matched = _match_sessions(
         [(row.activity_id, row.start_at, row.end_at) for row in mobile],
         [(uuid.UUID(s.demand), s.start, s.end) for s in fresh],
@@ -918,7 +1026,7 @@ def _publish_sessions(
 
 
 def _publish_journeys(
-    session: Session, outcome: PlanningOutcome, version: ScheduleVersion
+    session: Session, trips: list[dict[str, Any]], version: ScheduleVersion
 ) -> dict[str, Any]:
     """Journeys by anchor: rewritten, added or removed. Returns whether the user sees a change
     (times, status, places, legs, notices; never the realtime flags nor the observation)."""
@@ -930,10 +1038,10 @@ def _publish_journeys(
             changed = True
         else:
             journeys[row.anchor] = row
-    for trip in outcome.travel:
-        found = journeys.pop(trip.anchor, None)
+    for trip in trips:
+        found = journeys.pop(trip["anchor"], None)
         if found is None:
-            found = PlanItemRow(kind="travel", anchor=trip.anchor)
+            found = PlanItemRow(kind="travel", anchor=trip["anchor"])
             session.add(found)
         before = None if found.start_at is None else _journey_shape(found)
         _write_journey(found, trip, version)
@@ -944,46 +1052,51 @@ def _publish_journeys(
     return {"journeys_changed": changed}
 
 
-def _troubles(outcome: PlanningOutcome, version: ScheduleVersion) -> list[dict[str, Any]]:
+def _troubles(trips: list[dict[str, Any]], version: ScheduleVersion) -> list[dict[str, Any]]:
     """The journeys of a rejected attempt that are not routed, as published journeys read
     (``explain_plan``): the attempt is never published, only these are kept."""
     troubles = []
-    for trip in outcome.travel:
-        if trip.status is not TravelStatus.ROUTED:
+    for trip in trips:
+        if trip["state"] != TravelStatus.ROUTED.value:
             row = PlanItemRow(kind="travel")
             _write_journey(row, trip, version)
             troubles.append(row.trip)
     return troubles
 
 
-def replan(
+Requested = tuple[uuid.UUID | None, list[str] | None]
+"""The re-plan request a plan answers: its revision and causes (``pending_replan``)."""
+
+
+def pending_replan(session: Session) -> Requested:
+    """The re-plan request the next plan published answers, read under the planner lock before
+    it is computed. Counted per plan (issue #9): a plan rejected, or a request arriving
+    meanwhile, keeps these causes for the next attempt too."""
+    lock_replan(session)
+    state = replan_state(session)
+    return state.revision, (state.reasons if state.revision is not None else None)
+
+
+def calculate(
     session: Session,
     routing: RoutingProvider,
     now: datetime,
     tz: ZoneInfo,
     *,
-    reason: str,
     mode: str = "local",
     solver_seconds: float | None = None,
-) -> ScheduleVersion:
-    """Compute and publish a new plan within ``solver_seconds`` (else
-    ``PlanningInput.solver_seconds``, the worker's budget).
+) -> dict[str, Any]:
+    """A new plan computed within ``solver_seconds`` (else ``PlanningInput.solver_seconds``,
+    the worker's budget), as ``publish`` publishes it: plain data, which a preview keeps to
+    publish it as it is once agreed (user's decision of 19/12, issue #2).
 
     ``mode = "global"`` (explicit request only) drops stability. Locked and under-way items stay
     protected in every mode. MOTIS unavailable: ``RoutingUnavailableError``, nothing computed
-    nor published (the published plan stays until MOTIS answers again)."""
-    lock_replan(session)
-    state = replan_state(session)
-    requested = state.revision
-    # Counted per plan: a plan rejected, or a request arriving meanwhile, keeps these causes for
-    # the next attempt too.
-    causes = state.reasons if requested is not None else None
+    (the published plan stays until MOTIS answers again)."""
     routing_with_access = access_routing(session, routing)
     missed = mark_missed_blocks(session, now)
     close_periods(session, now)
     loaded = build_input(session, now, tz)
-    previous = active_version(session)
-    previous_summary = {} if previous is None else previous.summary
     if mode == "global":
         loaded = replace(
             loaded,
@@ -1012,7 +1125,6 @@ def replan(
     summary: dict[str, Any] = {
         "missed_blocks": missed,
         "spread": spread,
-        "reason": reason,
         "mode": mode,
         "planned_at": now.isoformat(),
         "horizon_end": loaded.data.horizon_end.isoformat(),
@@ -1037,10 +1149,57 @@ def replan(
         "conflicts": [c.describe() for c in outcome.conflicts],
         "questions": outcome.questions,
     }
-    usable = outcome.status in (OutcomeStatus.COMPLETE, OutcomeStatus.PARTIAL)
+    return {
+        "summary": summary,
+        "solver_status": (result.solver_status if result else "")[:20],
+        "placed": sorted(r.activity_id for r in loaded.data.activities),
+        "sessions": []
+        if result is None
+        else [
+            {
+                "activity": s.demand,
+                "start": s.start.isoformat(),
+                "end": s.end.isoformat(),
+                "ref": s.ref,
+            }
+            for s in result.sessions
+            if not s.locked
+        ],
+        "journeys": [_journey_row(trip) for trip in outcome.travel],
+        "conflicts": _conflicts(outcome.conflicts, tz),
+        "notices": _notices(outcome, loaded.warnings, now),
+        "measures": outcome.measures,
+    }
+
+
+def publish(
+    session: Session,
+    computed: dict[str, Any],
+    now: datetime,
+    tz: ZoneInfo,
+    *,
+    reason: str,
+    requested: Requested,
+) -> ScheduleVersion:
+    """Publish a plan computed (``calculate``), now or earlier (a preview agreed: user's
+    decision of 19/12, issue #2), under the rules of this module; ``requested``
+    (``pending_replan``) is acknowledged once a valid plan is published. The summary keeps why
+    it was published (``reason``, ``causes``, the ``request`` it answers) and the plan it
+    replaces (``previous``)."""
+    revision, causes = requested
+    previous = active_version(session)
+    previous_summary = {} if previous is None else previous.summary
+    summary: dict[str, Any] = {
+        **computed["summary"],
+        "reason": reason,
+        "causes": causes,
+        "request": None if revision is None else str(revision),
+        "previous": None if previous is None else str(previous.id),
+    }
+    usable = summary["status"] in (OutcomeStatus.COMPLETE.value, OutcomeStatus.PARTIAL.value)
     version = ScheduleVersion(
         state="active" if usable else "rejected",
-        solver_status=(result.solver_status if result else "")[:20],
+        solver_status=computed["solver_status"],
         summary=summary,
     )
     if usable:
@@ -1053,15 +1212,18 @@ def replan(
     session.flush()
 
     if usable:
-        assert result is not None  # noqa: S101 - a usable outcome carries its solver result
         # The plan becomes the rows of ``plan_item``, each keeping its identifier; the diff
         # says what changed, by identifier.
         diff = {
-            **_publish_sessions(session, loaded, result, version, now),
-            **_publish_journeys(session, outcome, version),
+            # Sessions as the calculation saw them (a preview agreed later: the same rows kept).
+            **_publish_sessions(
+                session, computed, version, datetime.fromisoformat(summary["planned_at"])
+            ),
+            **_publish_journeys(session, computed["journeys"], version),
         }
         # What this re-plan makes worse (earlier problems are not repeated), and the deadlines
         # it no longer misses.
+        misses = summary["deadline_misses"]
         missed_before = set(previous_summary.get("deadline_misses", []))
         unplanned_before = previous_summary.get("unplanned_minutes", {})
         diff.update(
@@ -1077,20 +1239,21 @@ def replan(
                 - set(previous_summary.get("unplaced_activities", []))
             ),
             new_conflicts=[
-                f"« {c.subject_title} » chevauche « {c.other.title} » le "
-                f"{c.subject_start.astimezone(tz):%d/%m à %H:%M}"
-                for c in outcome.conflicts
-                if c.describe() not in previous_summary.get("conflicts", [])
+                c["told"]
+                for c in computed["conflicts"]
+                if c["describe"] not in previous_summary.get("conflicts", [])
             ],
         )
         version.summary = {**summary, "diff": diff}
-        conflicts = _publish_conflicts(session, outcome.conflicts, tz)
+        conflicts = _publish_conflicts(session, computed["conflicts"])
         resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
-        _publish_issues(session, outcome, loaded.warnings, now)
+        _publish_notices(session, computed["notices"], now)
         titles = activity_titles(session, misses)
         for activity in misses:
-            minutes = outcome.deadline_capacity.get(activity, {}).get(
-                "uncovered_at_deadline_minutes", outcome.unplanned_minutes.get(activity, 0)
+            minutes = (
+                summary["deadline_capacity"]
+                .get(activity, {})
+                .get("uncovered_at_deadline_minutes", summary["unplanned_minutes"].get(activity, 0))
             )
             notify(
                 session,
@@ -1103,7 +1266,7 @@ def replan(
             )
         resolve_absent(session, ("deadline",), {f"deadline:{a}" for a in misses}, now)
     else:
-        reason_text = "; ".join(outcome.violations) or (
+        reason_text = "; ".join(summary["violations"]) or (
             "calcul inconclusif dans le temps imparti (ce n'est pas une impossibilité)"
         )
         notify(
@@ -1113,8 +1276,11 @@ def replan(
             f"Le nouveau planning n'a pas été appliqué (l'ancien reste actif) : {reason_text}",
             f"rejected:{digest(reason_text)}:{now.date()}",
         )
-        _publish_conflicts(session, outcome.conflicts, tz)
-        version.summary = {**summary, "journeys_with_problems": _troubles(outcome, version)}
+        _publish_conflicts(session, computed["conflicts"])
+        version.summary = {
+            **summary,
+            "journeys_with_problems": _troubles(computed["journeys"], version),
+        }
     audit(
         session,
         ACTOR,
@@ -1122,14 +1288,31 @@ def replan(
         "schedule_version",
         str(version.id),
         reason=reason,
-        status=outcome.status.value,
+        status=summary["status"],
         # What asked for it and what it cost (issue #9).
         causes=causes,
-        **outcome.measures,
+        **computed["measures"],
     )
-    if usable and requested is not None:
-        acknowledge_replan(session, requested)
+    if usable and revision is not None:
+        acknowledge_replan(session, revision)
     return version
+
+
+def replan(
+    session: Session,
+    routing: RoutingProvider,
+    now: datetime,
+    tz: ZoneInfo,
+    *,
+    reason: str,
+    mode: str = "local",
+    solver_seconds: float | None = None,
+) -> ScheduleVersion:
+    """Compute (``calculate``) and publish (``publish``) a new plan, answering the re-plan
+    request waiting before it (``pending_replan``)."""
+    requested = pending_replan(session)
+    computed = calculate(session, routing, now, tz, mode=mode, solver_seconds=solver_seconds)
+    return publish(session, computed, now, tz, reason=reason, requested=requested)
 
 
 def activity_titles(session: Session, ids: Any) -> dict[str, str]:
@@ -1147,7 +1330,10 @@ __all__ = [
     "LoadedInput",
     "PlanningNotConfiguredError",
     "build_input",
+    "calculate",
     "load_rules",
     "mark_missed_blocks",
+    "pending_replan",
+    "publish",
     "replan",
 ]

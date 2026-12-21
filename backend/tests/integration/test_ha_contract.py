@@ -26,7 +26,9 @@ from sqlalchemy.orm import Session
 from tempo.api.app import create_app
 from tempo.config import Settings
 from tempo.db.store import notify
+from tempo.planning.engine import OutcomeStatus
 from tempo.planning.service import replan
+from tempo.transport.departure import DepartureStatus
 from tests.integration.conftest import reset
 from tests.test_engine import Timetable
 
@@ -99,6 +101,15 @@ def load_client_module() -> Any:
         sys.modules[f"tempo_ha.{name}"] = module
         spec.loader.exec_module(module)
     return sys.modules["tempo_ha.api"]
+
+
+def test_every_status_the_backend_gives_is_a_state_of_the_integration() -> None:
+    """An enum sensor shows a value missing from its options as « unknown »: every departure and
+    plan status the backend publishes must be one of the integration's states."""
+    load_client_module()
+    const = sys.modules["tempo_ha.const"]
+    assert {s.value for s in DepartureStatus} | {"none"} <= set(const.DEPARTURE_STATUSES)
+    assert {s.value for s in OutcomeStatus} | {"none"} <= set(const.PLAN_STATUSES)
 
 
 @pytest.fixture

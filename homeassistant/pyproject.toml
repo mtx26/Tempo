@@ -1,18 +1,16 @@
 [project]
 name = "tempo-homeassistant"
-version = "0.22.1"
+version = "0"  # test project, never published: the integration's version is manifest.json
 description = "Development environment for the Tempo Home Assistant integration (not a package)"
-requires-python = ">=3.13.2,<3.14"
+requires-python = ">=3.14.2,<3.15"
 
 [dependency-groups]
 dev = [
-    "pytest-homeassistant-custom-component",
+    # Home Assistant's own test plugin, released with each Home Assistant version: the one in
+    # production.
+    "pytest-homeassistant==2026.12.2",
     "ruff>=0.9",
     "mypy>=1.15",
-    # Requirements of the core conversation component (not installed by the test plugin),
-    # pinned to the versions of the locked Home Assistant 2026.2.3.
-    "hassil==3.5.0",
-    "home-assistant-intents==2026.1.28",
 ]
 
 [tool.pytest.ini_options]
@@ -20,14 +18,19 @@ testpaths = ["tests"]
 # custom_components/ is at the root of the repository (where HACS looks for it).
 pythonpath = [".."]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Let Home Assistant alias httpx to httpx2 before respx imports httpx (pytest-homeassistant README).
+addopts = "-p no:respx"
 
 [tool.mypy]
-python_version = "3.13"
+python_version = "3.14"
 strict = true
 files = ["../custom_components/tempo"]
 
 [tool.ruff]
 line-length = 100
+# Python 3.13 syntax: the backend's contract test loads custom_components/tempo/api.py and const.py
+# with the backend's Python 3.13.
 target-version = "py313"
 
 [tool.ruff.lint]
@@ -38,8 +41,3 @@ known-first-party = ["custom_components"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
-
-[tool.uv]
-# lru-dict 1.3.0 (pinned by HA) has no cp313 Windows wheel; 1.4.1 lets `uv sync` work on
-# Windows for ruff/mypy. Tests still need Linux/WSL (Home Assistant imports fcntl).
-override-dependencies = ["lru-dict>=1.4.1"]

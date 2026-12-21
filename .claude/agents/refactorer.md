@@ -28,7 +28,8 @@ rapport.
    constantes et dépendances remplacés ; garde un seul mécanisme par responsabilité.
 3. Exécute Ruff, mypy et les tests ciblés, puis la suite complète selon AGENTS.md
    §Validation. Le hook de fin contrôle Ruff et mypy ; il ne remplace pas pytest.
-4. Mets à jour ARCHITECTURE.md et le README lorsque la structure documentée change.
+4. Mets à jour ARCHITECTURE.md et la documentation (README, docs/)
+   lorsque la structure documentée change.
 
 ## Limites
 

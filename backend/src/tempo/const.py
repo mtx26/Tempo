@@ -38,9 +38,14 @@ SETTING_DEFAULTS: dict[str, object] = {
 }
 
 # Setting keys (stored in ``app_setting``).
-SWITCH_AT_SETTING = "residence_switch_at"
-"""Time of every change of base location the user stated (``"HH:MM"``); absent: after the last
-class of each change day, asked on a change day without class."""
+SWITCHES_SETTING = "residence_switches"
+"""Times the user stated for given change days of the base location (``{"YYYY-MM-DD":
+"HH:MM"}``, ``set_residence_switch``): each is the time of that change only, with or without
+class (decision of the user on issue #8, 19/12)."""
+SWITCH_WITHOUT_CLASS = time(12)
+"""Rule decided by the user on 19/12 (issue #8), not a setting: with no time stated for that
+day, a change day of the residence without class changes at noon, asked of no one
+(``transport.location.Alternation.switch_moment``); one with a class, after the last one."""
 ICS_URL_SETTING = "ics_url"
 """University iCal URL saved from Home Assistant (``PUT /v1/ics``), stored in clear; never
 returned, logged, nor read by the operation catalogue."""
@@ -234,6 +239,11 @@ VERSION_RETENTION = timedelta(days=30)
 CONVERSATION_RETENTION = timedelta(days=7)
 IDEMPOTENCY_RETENTION = timedelta(days=2)
 PLAN_PROPOSAL_VALIDITY = timedelta(minutes=15)
+REALTIME_CAUSES = frozenset({"transport", "departure"})
+"""Causes of a re-plan request (``store.request_replan``) that only follow real time: a journey
+compromised, a departure missed. Neither they nor the plan the worker publishes for them make a
+waiting preview obsolete: the journey is not part of the agreement (user's decision of 19/12,
+issue #2)."""
 CONVERSATION_DRAFT_VALIDITY = timedelta(hours=24)
 CONVERSATION_DRAFT_KIND = "conversation_draft"
 

@@ -26,6 +26,7 @@ from tempo.transport.location import (
 )
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
+from tests.test_engine import stated_for_each
 
 TZ = ZoneInfo("Europe/Brussels")
 HOUSE = Place("house_a", "Maison A", Coordinates(50.20, 4.30))
@@ -249,16 +250,17 @@ def test_residence_changes_after_the_last_class_of_the_change_day() -> None:
     assert alt.residence_at(local(19, 10)) == OTHER  # before the statement: same rhythm back
 
 
-def test_change_day_without_known_moment_is_unknown_and_asked() -> None:
-    """C12: no class and no stated time: never an arbitrary fixed time."""
+def test_change_day_without_known_moment_changes_at_noon() -> None:
+    """C12, decision of the user on issue #8 (19/12): no class and no stated time, the change is
+    at 12:00 (``SWITCH_WITHOUT_CLASS``), asked of no one (before, unknown that day and asked)."""
     alt = friday_alternation()
-    assert alt.residence_at(local(27, 9)) is None
-    assert alt.residence_at(local(28, 9)) == OTHER and alt.residence_at(local(26, 9)) == HOUSE
-    # From the change in force (20/11) to the last day: their moments unknown.
+    assert alt.residence_at(datetime(2026, 11, 27, 11, 59, tzinfo=TZ)) == HOUSE
+    assert alt.residence_at(local(27, 12)) == OTHER
+    # From the change in force (20/11) to the last day.
     assert alt.changes(local(26, 0), local(5, 0, 12)) == [
-        (date(2026, 11, 20), None),
-        (date(2026, 11, 27), None),
-        (date(2026, 12, 4), None),
+        (date(2026, 11, 20), local(20, 12)),
+        (date(2026, 11, 27), local(27, 12)),
+        (date(2026, 12, 4), local(4, 12, 12)),
     ]
     single = Alternation(rotation((HOUSE,), date(2026, 11, 27), 7), TZ)
     assert (
@@ -288,16 +290,16 @@ def test_a_change_made_after_midnight_is_never_after_the_instant_asked() -> None
     assert daily.residence_at(at + timedelta(minutes=1)) != daily.residence_at(at)
 
 
-def test_a_stated_time_for_every_change_keeps_local_time_across_daylight_saving() -> None:
-    alt = Alternation(rotation((OTHER, HOUSE), date(2026, 3, 20), 7), TZ, switch_at=time(18, 0))
-    moment = alt.switch_moment(date(2026, 3, 27))
-    assert moment is not None and moment.astimezone(TZ).hour == 18
-    assert alt.residence_at(datetime(2026, 3, 27, 17, 59, tzinfo=TZ)) == OTHER
-    assert alt.residence_at(datetime(2026, 3, 27, 18, 0, tzinfo=TZ)) == HOUSE
+def test_the_change_at_noon_keeps_local_time_across_daylight_saving() -> None:
+    """Summer time begins on 29/03/2026; the change of Friday 03/04 is at 12:00 local time."""
+    alt = Alternation(rotation((OTHER, HOUSE), date(2026, 3, 20), 7), TZ)
+    assert alt.switch_moment(date(2026, 4, 3)).astimezone(TZ).hour == 12
+    assert alt.residence_at(datetime(2026, 4, 3, 11, 59, tzinfo=TZ)) == HOUSE
+    assert alt.residence_at(datetime(2026, 4, 3, 12, 0, tzinfo=TZ)) == OTHER
 
 
 def test_exceptions_win_without_shifting_the_recurrence() -> None:
-    alt = friday_alternation(switch_at=time(18, 0))
+    alt = friday_alternation()
     stay = DeclaredStay(CAMPUS, local(1, 0, 12), local(2, 0, 12))  # one-off night elsewhere
     assert base_at(local(1, 20, 12), [stay], alt) == CAMPUS
     assert base_at(local(2, 20, 12), [stay], alt) == OTHER  # recurrence unchanged
@@ -316,8 +318,8 @@ def test_a_rotation_runs_before_and_after_its_stated_day(
 ) -> None:
     """The rhythm is already running before the stated change (a phase anchor both ways): the
     same residences whether the stated Friday is past (27/11) or ahead (11/12), a change every
-    Friday at 18:00."""
-    alt = Alternation(rotation(order, first, 7), TZ, switch_at=time(18, 0))
+    Friday at 18:00 (a time stated for each)."""
+    alt = stated_for_each(Alternation(rotation(order, first, 7), TZ), time(18, 0))
     expected = {
         local(27, 17): THIRD,
         local(27, 19): HOUSE,
@@ -338,15 +340,6 @@ def test_a_rotation_runs_before_and_after_its_stated_day(
     assert last_change(local(12, 9, 12), [], alt) == datetime(2026, 12, 11, 18, 0, tzinfo=TZ)
 
 
-def test_a_moment_found_for_a_day_wins_over_the_time_for_every_change() -> None:
-    """A moment known for one change day (the last class, or a change made later by the chain)
-    comes before the time stated for every change; the other days keep that time."""
-    alt = friday_alternation(switch_at=time(18, 0), switches={date(2026, 12, 4): local(4, 9, 12)})
-    assert alt.residence_at(local(4, 10, 12)) == HOUSE
-    assert alt.residence_at(local(11, 10, 12)) == HOUSE
-    assert alt.residence_at(local(11, 19, 12)) == OTHER
-
-
 def test_unequal_rhythms_change_only_where_the_place_changes() -> None:
     """The father's one weekend in two (Friday 11/12, 2 days every 14), home the 12 other
     days as two rows in a row (no change between them): changes only on Friday 11 and Sunday
@@ -354,7 +347,7 @@ def test_unequal_rhythms_change_only_where_the_place_changes() -> None:
     weekend = BaseLocation(OTHER, date(2026, 12, 11), 2, 14)
     week = BaseLocation(HOUSE, date(2026, 12, 13), 5, 14)
     rest = BaseLocation(HOUSE, date(2026, 12, 18), 7, 14)
-    alt = Alternation((weekend, week, rest), TZ, switch_at=time(18, 0))
+    alt = stated_for_each(Alternation((weekend, week, rest), TZ), time(18, 0))
     assert alt.residences == (OTHER, HOUSE)
     assert [d for d, _ in alt.changes(local(9, 0, 12), local(31, 0, 12))] == [
         date(2026, 11, 29),  # the change in force on 9/12

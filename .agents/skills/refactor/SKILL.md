@@ -39,5 +39,6 @@ demande une décision.
 ## Clôture
 
 Mesure finale avec `metrics --compare avant-<sujet>`, mise à jour d'ARCHITECTURE.md (§12 et
-sections de structure) et du README, puis compte rendu final selon AGENTS.md : étapes,
+sections de structure) et de la documentation (README, docs/), puis compte rendu final
+selon AGENTS.md : étapes,
 mécanismes supprimés ou remplacés, bilan mesuré avant/après, contrôles, décisions et limites.

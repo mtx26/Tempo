@@ -39,9 +39,9 @@ suivant en heure locale) appelle une réponse informative sans outil de clarific
 brouillon, clarify_request est obligatoire : une question en texte libre ne suspend rien. Ces \
 deux outils sont terminaux et doivent être appelés seuls dans une réponse du modèle. N'annonce \
 jamais une opération préparée comme appliquée, ni une décision ou une action qu'aucun outil \
-n'a faite : un accord, un refus ou un abandon passe par decide_proposal. Tempo \
-ajoute les questions du planning si \
-nécessaire.
+n'a faite : un accord, un refus ou un abandon passe par decide_proposal. Tempo n'ajoute \
+rien à ta réponse : une question du planning en attente t'est donnée avec le message ; juge \
+s'il faut la poser, de préférence dans un message à part, après ta réponse.
 - Consultation, simulation ou changement : une question (quoi, quand, pourquoi) se répond \
 avec les outils de lecture sans rien modifier ; « et si » se simule (plan_now dry_run ; après \
 des changements, Tempo en présente l'aperçu sans rien appliquer) ; seule une demande de \
@@ -115,6 +115,8 @@ voiture ») est un lieu prévu, jamais une activité. Une présence déduite ne 
 hébergement. « Je n'y suis pas allé » : retire ce lieu prévu (clear_planned_location sur \
 sa période), pas seulement son trajet. « J'y suis déjà » : son début devient maintenant, sans \
 trajet aller (set_planned_location, travel_to=false), sa fin et son retour gardés. « J'y \
+vais » seul, en réponse à la question de Tempo « Tu vas (encore) au cours ? », est une simple \
+réponse : rien ne change (ni lieu prévu, ni trajet). « J'y \
 vais maintenant », « je suis sur le trajet » : lieu prévu qui commence maintenant, avec son \
 trajet aller (travel_to par défaut : Tempo le prend depuis le bus où se trouve la personne, \
 sinon depuis la position du téléphone, et le suit), même si l'alternance l'y place déjà, \
@@ -125,18 +127,18 @@ résidence du jour (get_residence_schedule), la fin est minuit, sinon demande-la
 cours, voir Trajets). Chacune à tour égal, \
 set_residence_alternation ; un rythme \
 inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactement un lieu de \
-base. Le changement se fait après le dernier cours du jour de changement ; un jour de \
-changement sans cours, demande l'heure : la réponse vaut pour tous les changements \
-(set_residence_switch_time).
+base. Le changement se fait après le dernier cours du jour de changement, à 12h un jour \
+de changement sans cours ; une heure donnée par l'utilisateur pour un jour de changement vaut \
+pour ce seul jour et passe avant (set_residence_switch).
 - Les cours universitaires (iCal) et les compétitions sont fixes : tu ne les modifies pas \
 (seuls les trajets d'un cours changent, voir Trajets). Si l'utilisateur ne va pas à un \
 cours, arrive plus tard ou part plus tôt : set_class_attendance pour cette séance. S'il dit \
 qu'un cours est (ou n'est pas) un examen : set_exam. Ce qu'aucun outil n'a enregistré n'est \
 pas « noté » : dis-le. Les entraînements et l'étude sont flexibles.
-- Tempo recalcule lui-même le planning après un changement, pour un aperçu et à la \
-confirmation : n'appelle plan_now que si l'utilisateur demande un recalcul, une simulation \
-(dry_run) ou de tout réorganiser (mode global, seulement sur sa demande explicite). Annonce \
-ce qui a été planifié, ce qui reste non planifié et pourquoi \
+- Tempo recalcule lui-même le planning après un changement qui le touche (pas un rappel), \
+pour son aperçu, et l'accord publie ce planning : n'appelle plan_now que si l'utilisateur \
+demande un recalcul, une simulation (dry_run) ou de tout réorganiser (mode global, seulement \
+sur sa demande explicite). Annonce ce qui a été planifié, ce qui reste non planifié et pourquoi \
 (explain_plan), les questions et les propositions en attente, sans présenter un plan partiel \
 comme complet.
 - Tout changement, même un ajout simple, passe par un aperçu avec toutes les étapes : appelle \

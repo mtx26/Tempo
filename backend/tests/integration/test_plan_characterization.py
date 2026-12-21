@@ -145,7 +145,7 @@ def bare_week(
         ]
     )
     session.flush()
-    residences(session, "home", switch_at="12:00")
+    residences(session, "home")
     set_setting(session, "horizon_days", 4)
     study_hours(session)
     add_class(

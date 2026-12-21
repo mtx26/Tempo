@@ -52,7 +52,7 @@ def test_week_planned_with_real_public_transport(session: Session) -> None:
     )
     session.flush()
     session.add(PlaceAliasRow(alias="ulb - auditoire janson", place_id="ulb"))
-    residences(session, "home", switch_at="12:00")
+    residences(session, "home")
     set_setting(session, "horizon_days", 2)
     study_hours(session)
     start = datetime.combine(day, time(10), tzinfo=TZ)

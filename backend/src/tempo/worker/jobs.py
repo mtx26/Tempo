@@ -37,8 +37,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.const import (
-    ACCESS_SNAP_RADIUS_M,
-    ARRIVED_RADIUS_M,
     CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_RETENTION,
@@ -98,14 +96,23 @@ from tempo.db.store import (
 from tempo.domain.models import FixedEvent
 from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
-from tempo.planning.service import REPLAN_LOCK, PlanningNotConfiguredError, lock_replan, replan
+from tempo.planning.engine import under_way
+from tempo.planning.service import (
+    REPLAN_LOCK,
+    PlanningNotConfiguredError,
+    lock_replan,
+    read_until,
+    replan,
+)
 from tempo.sync.ics import IcsParseError, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync, buildings
 from tempo.timeutil import utc
+from tempo.transport.access import around, published_access
 from tempo.transport.departure import (
     DepartureAdvice,
     DepartureStatus,
     check_departure,
+    checked_position,
     planned_ride,
 )
 from tempo.transport.itinerary import (
@@ -123,7 +130,9 @@ from tempo.transport.location import (
     PhonePosition,
     PositionStatus,
     assess_position,
+    is_at,
     place_at,
+    same_place,
 )
 from tempo.transport.motis import ServedTimetable, Vehicle
 from tempo.transport.places import Coordinates, Place
@@ -313,7 +322,10 @@ def ics_sync(
                     "les éléments verrouillés ou commencés restent en place.",
                     f"ics_changed:{run.id}",
                 )
-            request_replan(session, now, "ics")
+            # Past changes count too: the day's residence change is the end of its last class.
+            until = read_until(session, now, tz)
+            if soon or any(_starts_before(c, until) for c in changes):
+                request_replan(session, now, "ics")
         for warning in [*imported.warnings, *imported.skipped]:
             # Skipped items (all-day or invalid events) are never dropped silently.
             notify(
@@ -353,6 +365,15 @@ def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: d
             due_at=event.start,
         )
     resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
+
+
+def _starts_before(change: dict[str, Any], until: datetime) -> bool:
+    """Its old or new time starts before ``until`` (``planning.service.read_until``)."""
+    return any(
+        datetime.fromisoformat(v["start_at"]) < until
+        for v in (change.get("before"), change.get("after"))
+        if v
+    )
 
 
 def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
@@ -560,9 +581,11 @@ def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: dat
             for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
         }
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
+        next_trip = _followed(session, now)
+        followed = None if next_trip is None else next_trip.id
     # MOTIS is queried outside any transaction; a journey is updated only if not republished.
     updates = {
-        key: _observe(trip, fetch, now, buffer)
+        key: _observe(trip, fetch, now, buffer, followed=key[0] == followed)
         for key, trip in trips.items()
         if _refresh_due(trip, now)
     }
@@ -611,24 +634,41 @@ def _refresh_due(trip: dict[str, Any], now: datetime) -> bool:
 
 
 def _observe(
-    trip: dict[str, Any], fetch: Callable[[str], Journey], now: datetime, buffer: timedelta
+    trip: dict[str, Any],
+    fetch: Callable[[str], Journey],
+    now: datetime,
+    buffer: timedelta,
+    *,
+    followed: bool,
 ) -> tuple[dict[str, Any], list[str], bool]:
     """MOTIS's current view of a planned itinerary: the patch of the trip, the news for the
-    user, and whether the trip is newly compromised (a re-plan is then requested)."""
+    user, and whether the trip is newly compromised (told and a re-plan requested once per
+    itinerary while the journey stays published: ``observed.compromised``, the itinerary found
+    compromised, ``service._write_journey``). Compromised (user's decision of 19/12, issue
+    #18): a cancelled ride, and a lateness past the arrival margin or a broken change, except
+    for the journey the departure check follows (``followed``, ``_followed``), whose lateness
+    and missed change are the check's alone (rule of 15/12), never told twice. A ride ahead of
+    the published departure never is. Only an outbound journey has an arrival margin: a way
+    back is compromised by a cancellation alone, never by its lateness (user's decision of
+    19/12 after the review). A broken change never shows here: ``Journey`` refuses overlapping
+    legs, such an answer is a malformed one (ARCHITECTURE.md §12, the user's to decide)."""
     patch: dict[str, Any] = {"refresh_attempt_at": now.isoformat(), "refresh_status": "unavailable"}
     try:
-        journey = fetch(trip["itinerary_id"])
+        # MOTIS answers between transport points: the published access legs surround it again,
+        # door to door as published (never the access points saved since).
+        journey = around(fetch(trip["itinerary_id"]), *published_access(trip.get("legs", [])))
     except (RoutingUnavailableError, RoutingRefusedError):
         return patch, [], False
     observed = journey_payload(journey, operator_key="agency")
     outbound = not trip.get("returning")
-    disrupted = (
-        any(leg.cancelled for leg in journey.legs)
-        or journey.departure < datetime.fromisoformat(trip["start"])
-        or (outbound and journey.arrival + buffer > datetime.fromisoformat(trip["end"]))
-        or any(c["margin_seconds"] < 0 for c in observed["connections"])
+    disrupted = any(leg.cancelled for leg in journey.legs) or (
+        not followed
+        and (
+            (outbound and journey.arrival + buffer > datetime.fromisoformat(trip["end"]))
+            or any(c["margin_seconds"] < 0 for c in observed["connections"])
+        )
     )
-    newly = disrupted and trip.get("refresh_status") != "disrupted"
+    newly = disrupted and trip.get("compromised") != trip["itinerary_id"]
     previous = trip.get("observed") or trip
     # As for the departure alerts (0.16.6), the notices and line delays stay in the journey's
     # description, never in a notification: the user never asked for them (11/12); only a new
@@ -655,6 +695,8 @@ def _observe(
         refresh_status="disrupted" if disrupted else "checked",
         observed={"checked_at": now.isoformat(), **observed, "arrival_margin_seconds": margin},
     )
+    if disrupted:
+        patch["compromised"] = trip["itinerary_id"]
     return patch, messages, newly
 
 
@@ -673,13 +715,18 @@ class _Trip:
     """The events it leaves and reaches (a direct journey between two activities: both)."""
     legs: list[dict[str, Any]]
     """The planned journey (``journey_payload``), as MOTIS last observed it when it did."""
+    refreshed: datetime | None = None
+    """The departure of the journey as MOTIS last observed it (``observed``), when it did."""
     under_way: bool = False
     """The journey of a planned location the user is already on the way to
     (``engine.heading_journey``): followed on board, never a departure alert."""
 
 
-def _next_outbound(session: Session, now: datetime) -> _Trip | None:
-    for row in session.scalars(
+def _followed(session: Session, now: datetime) -> PlanItemRow | None:
+    """The journey the departure check follows: the first outbound one leaving within
+    ``DEPARTURE_LOOKAHEAD`` and not over (ways back to the base, whichever it is, have no
+    commitment to reach in time)."""
+    rows = session.scalars(
         select(PlanItemRow)
         .where(
             PlanItemRow.kind == "travel",
@@ -687,30 +734,34 @@ def _next_outbound(session: Session, now: datetime) -> _Trip | None:
             PlanItemRow.start_at <= now + DEPARTURE_LOOKAHEAD,
         )
         .order_by(PlanItemRow.start_at, PlanItemRow.end_at)
-    ):
-        trip = row.trip
-        start, end = row.start_at, row.end_at
-        # Ways back to the base (whichever it is) have no commitment to reach in time.
-        if trip.get("returning"):
-            continue
-        departure = trip.get("departure")
-        return _Trip(
-            start,
-            end,
-            None if departure is None else datetime.fromisoformat(departure),
-            Place(
-                trip["destination"],
-                trip["destination_name"],
-                _coordinates(session, trip["destination"]),
-            ),
-            trip.get("event_title") or trip["destination_name"],
-            datetime.fromisoformat(trip.get("event_start") or trip["end"]),
-            trip["origin"],
-            tuple(trip.get("serves", ())),
-            list((trip.get("observed") or trip).get("legs") or ()),
-            under_way=trip["origin"] == "gps" and (row.anchor or "").startswith("stay-in:"),
-        )
-    return None
+    )
+    return next((row for row in rows if not row.trip.get("returning")), None)
+
+
+def _next_outbound(session: Session, now: datetime) -> _Trip | None:
+    row = _followed(session, now)
+    if row is None:
+        return None
+    trip = row.trip
+    departure = trip.get("departure")
+    refreshed = (trip.get("observed") or {}).get("departure")
+    return _Trip(
+        row.start_at,
+        row.end_at,
+        None if departure is None else datetime.fromisoformat(departure),
+        Place(
+            trip["destination"],
+            trip["destination_name"],
+            _coordinates(session, trip["destination"]),
+        ),
+        trip.get("event_title") or trip["destination_name"],
+        datetime.fromisoformat(trip.get("event_start") or trip["end"]),
+        trip["origin"],
+        tuple(trip.get("serves", ())),
+        list((trip.get("observed") or trip).get("legs") or ()),
+        None if refreshed is None else datetime.fromisoformat(refreshed),
+        under_way=under_way(trip["origin"], row.anchor),
+    )
 
 
 def _coordinates(session: Session, place_id: str) -> Coordinates:
@@ -720,22 +771,26 @@ def _coordinates(session: Session, place_id: str) -> Coordinates:
     return row.coordinates
 
 
+def _origin(session: Session, trip: _Trip) -> Coordinates | None:
+    """Where the journey leaves from; None from the phone position (``gps``) or from a place
+    deleted since the plan, then checked as from ``gps`` (review of issue #6)."""
+    row = None if trip.origin == "gps" else session.get(PlaceRow, trip.origin)
+    return None if row is None else row.coordinates
+
+
 def _follow_phone_place(session: Session, position: PhonePosition | None, now: datetime) -> None:
     """The plan is computed again as soon as the fresh phone position reaches a known place
     away from the last one reached (decision of 09/12; the first one ever seen is only
     recorded), whatever the time of the next commitment: the planner leaves from that place,
-    not before now (``PlanningInput.reached``). Places within ``ACCESS_SNAP_RADIUS_M`` of each
-    other, such as the buildings of a campus, count as one (decision of 09/12)."""
+    not before now (``PlanningInput.reached``). Places that count as one (``same_place``, such
+    as the buildings of a campus) are no change."""
     if position is None or assess_position(position, now) is not PositionStatus.FRESH:
         return
     directory = place_directory(session)
     place = place_at(position, directory.places)
     last = get_setting(session, "phone_place")
     before = None if last is None else directory.get(last["id"])
-    if place is None or (
-        before is not None
-        and place.coordinates.distance_m(before.coordinates) <= ACCESS_SNAP_RADIUS_M
-    ):
+    if place is None or (before is not None and same_place(place.coordinates, before.coordinates)):
         return
     set_setting(session, "phone_place", {"id": place.id, "at": now.isoformat()})
     if last is not None:  # the first place seen is no change
@@ -787,7 +842,7 @@ def _ask_if_leaving(
         lesson is not None
         and place is not None
         and before is not None
-        and place.coordinates.distance_m(before.coordinates) <= ACCESS_SNAP_RADIUS_M
+        and same_place(place.coordinates, before.coordinates)
         and position.coordinates.distance_m(place.coordinates) > LEFT_PLACE_RADIUS_M
     ):
         message = f"Tu as quitté {place.name}. Tu vas encore au cours ?"
@@ -795,15 +850,19 @@ def _ask_if_leaving(
 
 
 def _ask_if_not_leaving(
-    session: Session, trip: _Trip, position: PhonePosition, now: datetime, tz: ZoneInfo
+    session: Session,
+    trip: _Trip,
+    origin: Coordinates | None,
+    position: PhonePosition,
+    now: datetime,
+    tz: ZoneInfo,
 ) -> None:
-    """Too late for a class and the fresh phone position still where its journey leaves from:
-    « tu vas au cours ? »."""
+    """Too late for a class and the fresh phone position still where its journey leaves from
+    (``origin``, ``_origin``): « tu vas au cours ? »."""
     if (
-        trip.origin == "gps"
+        origin is None
         or assess_position(position, now) is not PositionStatus.FRESH
-        or position.coordinates.distance_m(_coordinates(session, trip.origin))
-        > max(ARRIVED_RADIUS_M, position.accuracy_m)
+        or not is_at(position, origin)
     ):
         return
     lesson = next(
@@ -857,8 +916,8 @@ def departure_job(
             set_setting(session, "departure_check", None)
             session.commit()
             return DepartureStatus.ON_BOARD.value
-        # On board once seen with the same vehicle in two places (user's request of 11/12):
-        # never for one passing by, nor while waiting at a stop.
+        # On board once seen in the same vehicle in two places (user's request of 11/12):
+        # never for one passing by, nor while waiting at a stop (``_inside``).
         # The first place seen with a vehicle stays with the worker: never shown (``_gps``).
         previous = get_setting(session, "departure_check") or {}
         # On board, the phone is no longer asked for its position (user's request of 11/12):
@@ -870,8 +929,24 @@ def departure_job(
         ):
             return DepartureStatus.ON_BOARD.value
         seen = get_setting(session, "vehicle_sighting")
-        vehicle = _vehicle(session, vehicles, trip, position, now, seen)
-        sighting = _sighting(seen, vehicle, None if position is None else position.coordinates)
+        origin = _origin(session, trip)
+        vehicle = _vehicle(vehicles, trip, origin, position, now, seen)
+        # Taken in the vehicle: once on board in it, every position with it; before, only one
+        # taken once it has left the stop the phone is at (``_inside``).
+        aboard = None
+        if (
+            vehicle is not None
+            and position is not None
+            and (
+                _inside(vehicle, position)
+                or (
+                    previous.get("status") == DepartureStatus.ON_BOARD
+                    and (seen or {}).get("trip_id") == vehicle.trip_id
+                )
+            )
+        ):
+            aboard = position.coordinates
+        sighting = _sighting(seen, vehicle, aboard)
         set_setting(session, "vehicle_sighting", sighting)
         planned_left = (
             vehicle is not None
@@ -881,11 +956,12 @@ def departure_job(
         # Already on board, the next ride of the planned journey (left: ``_vehicle``) needs no
         # second place.
         if (
-            vehicle is not None
+            aboard is not None
+            and vehicle is not None
             and position is not None
             and sighting is not None
             and (
-                position.coordinates.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
+                aboard.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
                 > max(ON_BOARD_RADIUS_M, position.accuracy_m)
                 or (previous.get("status") == DepartureStatus.ON_BOARD and planned_left)
             )
@@ -916,9 +992,16 @@ def departure_job(
         buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
         target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
         door_to_door = access_routing(session, routing)
+        # At the origin of the journey and no nearer its stop (when known): from the place, as
+        # the plan (user's decision of 19/12, issue #6); the phone position elsewhere.
+        here = (
+            position
+            if position is None or origin is None
+            else checked_position(position, trip.legs, origin)
+        )
         advice = check_departure(
             target,
-            position,
+            here,
             door_to_door,
             now=now,
             buffer=buffer,
@@ -933,14 +1016,8 @@ def departure_job(
         # caught and gets there in time, no lateness, no question and no new plan; the user is
         # told to leave now for it. Too late itself, its lateness is said at once.
         held = (
-            planned_ride(
-                door_to_door,
-                trip.legs,
-                position,
-                _coordinates(session, trip.origin),
-                trip.destination.coordinates,
-            )
-            if advice.status in HELD_STATUSES and position is not None and trip.origin != "gps"
+            planned_ride(door_to_door, trip.legs, here, origin, trip.destination.coordinates)
+            if advice.status in HELD_STATUSES and here is not None and origin is not None
             else None
         )
         if held is not None and held.arrival <= trip.end - buffer:
@@ -952,9 +1029,8 @@ def departure_job(
             advice.status in REPLAN_STATUSES
             and held is None  # nothing planned again before the planned bus has left (#5)
             and position is not None
-            and trip.origin != "gps"
-            and position.coordinates.distance_m(_coordinates(session, trip.origin))
-            > max(ARRIVED_RADIUS_M, position.accuracy_m)
+            and origin is not None
+            and not is_at(position, origin)
             and _uses_position(state)
             and (
                 not _uses_position(previous)
@@ -972,7 +1048,7 @@ def departure_job(
             and position
             and held is None
         ):
-            _ask_if_not_leaving(session, trip, position, now, tz)
+            _ask_if_not_leaving(session, trip, origin, position, now, tz)
         raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
@@ -996,9 +1072,12 @@ def departure_job(
         ):
             title, message = _departure_alert(alert, live, trip, tz)
             raised.append(("departure", title, message, alert.status.value))
-        # Without a usable live answer, reminders still follow the PLANNED departure.
+        # Without a usable live answer, reminders still follow the PLANNED departure, or the
+        # refreshed one when MOTIS has the journey leaving earlier (user's decision of 19/12,
+        # issue #18).
         if unknown:
-            reminder = _reminder(session, trip.departure, trip.legs, trip, now, tz, planned=True)
+            leave = min(filter(None, (trip.departure, trip.refreshed)), default=None)
+            reminder = _reminder(session, leave, trip.legs, trip, now, tz, planned=True)
         elif advice.status in REMINDER_STATUSES:
             reminder = _reminder(session, advice.leave_at, live, trip, now, tz)
         else:
@@ -1011,9 +1090,9 @@ def departure_job(
 
 
 def _vehicle(
-    session: Session,
     vehicles: Vehicles | None,
     trip: _Trip,
+    origin: Coordinates | None,
     position: PhonePosition | None,
     now: datetime,
     seen: dict[str, Any] | None,
@@ -1022,23 +1101,30 @@ def _vehicle(
     11/12): within ``ON_BOARD_RADIUS_M`` (or the position's accuracy when larger) of where it
     may be then (``VEHICLE_SLACK``): the one already seen, else a ride of the planned journey
     that has left, else the only one there (several: unknown). Asked only once the phone has
-    left the trip's origin."""
+    left the trip's origin when known (``_origin``; ``is_at``, as for the question and the
+    re-plan: user's decision of 19/12, issue #10)."""
     if (
         vehicles is None
         or position is None
         or assess_position(position, now) is not PositionStatus.FRESH
+        or (origin is not None and is_at(position, origin))
     ):
         return None
     here = position.coordinates
     radius = max(ON_BOARD_RADIUS_M, position.accuracy_m)
-    if trip.origin != "gps" and here.distance_m(_coordinates(session, trip.origin)) <= radius:
-        return None
     try:
         observed = utc(position.observed_at)
         found = vehicles(here, observed, radius, VEHICLE_SLACK)
     except (RoutingUnavailableError, RoutingRefusedError):
         return None
-    found = tuple(v for v in found if here.distance_to_path_m(v.path) <= radius)
+    # Of the rides of one vehicle the slack gives, the one running then first (the one leaving
+    # when one arrives as the other leaves).
+    found = tuple(
+        sorted(
+            (v for v in found if here.distance_to_path_m(v.path) <= radius),
+            key=lambda v: not v.departure <= observed < v.arrival,
+        )
+    )
     for chosen in ({(seen or {}).get("trip_id")}, _rides_left(trip, observed)):
         if taken := next((v for v in found if v.trip_id in chosen), None):
             return taken
@@ -1054,15 +1140,26 @@ def _rides_left(trip: _Trip, at: datetime) -> set[str]:
     }
 
 
+def _inside(vehicle: Vehicle, position: PhonePosition) -> bool:
+    """Whether a position may be one taken in the vehicle before the user is on board in it:
+    once it has left the stop it runs from, and not at the stop it runs to. A position taken
+    before the bus leaves the stop the phone is at never counts for « Dans le bus » (user's
+    decision of 20/12, issue #10, option b), which takes two positions in the vehicle itself
+    (decision of 19/12)."""
+    return utc(position.observed_at) >= vehicle.departure and not is_at(position, vehicle.next_stop)
+
+
 def _sighting(
     previous: dict[str, Any] | None, vehicle: Vehicle | None, here: Coordinates | None
 ) -> dict[str, Any] | None:
-    """Where the phone was first seen with this vehicle (``vehicle_sighting``, kept by the
-    worker alone)."""
-    if vehicle is None or here is None:
+    """Where the phone was first seen in this vehicle (``vehicle_sighting``, kept by the worker
+    alone); ``here`` None: the position does not count (``_inside``)."""
+    if vehicle is None:
         return None
     if previous is not None and previous["trip_id"] == vehicle.trip_id:
         return previous
+    if here is None:
+        return None
     return {"trip_id": vehicle.trip_id, "lat": here.lat, "lon": here.lon}
 
 
@@ -1194,7 +1291,8 @@ def _reminder(
     """Configurable departure reminders (setting ``reminder_minutes``, default 60 and 15): the
     smallest threshold already reached, as ``notify_trip`` takes it (its alert: the
     threshold). Without a live check (unknown position or routing), the reminder gives the
-    departure of the published plan and says so."""
+    departure of the published plan, or of its refreshed journey when it leaves earlier, and
+    says so."""
     if leave_at is None:
         return None
     left = (leave_at - now).total_seconds() / 60

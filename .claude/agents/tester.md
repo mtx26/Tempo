@@ -27,7 +27,7 @@ qu'on le touche et les résultats tels qu'observés.
   modification. Réutilise les fixtures existantes (`backend/tests/fixtures`,
   `backend/tests/integration`).
 - Contrôles : ceux d'AGENTS.md §Validation. Sans `TEMPO_TEST_DATABASE_URL`, les tests
-  d'intégration sont ignorés : dis-le et indique la commande du README qui démarre
+  d'intégration sont ignorés : dis-le et indique la commande de docs/development.md qui démarre
   PostgreSQL.
 - Scénarios adverses : données manquantes, fuseaux et changements d'heure, conflits, pannes
   de Gemini ou de MOTIS, propositions concurrentes.

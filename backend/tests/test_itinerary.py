@@ -2,13 +2,13 @@
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from tempo.const import JOURNEY_ALTERNATIVES, PREFERRED_WEIGHT
-from tempo.transport.access import Access, AccessRouting
+from tempo.transport.access import Access, AccessRouting, AccessStep, around, published_access
 from tempo.transport.itinerary import (
     Criteria,
     Objective,
@@ -17,6 +17,7 @@ from tempo.transport.itinerary import (
     TripQuery,
     connection_margins,
     find_trips,
+    journey_payload,
 )
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest, RoutingUnavailableError
@@ -607,3 +608,40 @@ def test_criteria_need_content_and_boarding_windows_do_not_cross_midnight() -> N
         Criteria.model_validate({"from_place": "kot"})
     with pytest.raises(ValueError, match="minuit"):
         Criteria.model_validate({"boarding": [{"start": "23:50", "end": "00:20"}]})
+
+
+def test_published_access_legs_surround_a_refreshed_ride_on_either_side() -> None:
+    """Issue #18: the access legs of a published journey (first, last, or both) are read back
+    and put around MOTIS's ride again; without any, the ride is returned as is."""
+    t0 = datetime(2026, 12, 7, 8, tzinfo=UTC)
+    ride = Journey(
+        (
+            Leg(
+                "BUS",
+                "a",
+                "b",
+                t0,
+                t0 + timedelta(minutes=20),
+                t0,
+                t0 + timedelta(minutes=20),
+                False,
+            ),
+        ),
+        t0,
+        t0 + timedelta(minutes=20),
+        0,
+        "motis",
+        "native",
+    )
+    before = AccessStep("Maison", "Arrêt", timedelta(minutes=10))
+    after = AccessStep("Gare", "Campus", timedelta(minutes=15))
+    for start, end in ((before, None), (None, after), (before, after)):
+        published = around(ride, start, end)
+        legs = journey_payload(published, operator_key="agency")["legs"]
+        assert published_access(legs) == (start, end)
+        assert published.itinerary_id == "native"
+        assert published.departure == t0 - (start.duration if start else timedelta())
+        assert published.arrival == ride.arrival + (end.duration if end else timedelta())
+    assert around(ride, None, None) is ride
+    assert published_access([]) == (None, None)
+    assert published_access(journey_payload(ride, operator_key="agency")["legs"]) == (None, None)

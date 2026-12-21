@@ -288,3 +288,50 @@ def test_two_flexible_trainings_the_same_day_are_detected() -> None:
         trainings[0],
     ]
     assert validate_plan(make_problem(*trainings), plan(*other_day)) == []
+
+
+def starting(found: list[str], prefix: str) -> list[str]:
+    return [v for v in found if v.startswith(prefix)]
+
+
+def test_a_session_touching_a_fixed_commitment_or_a_journey_does_not_overlap_it() -> None:
+    """Coverage audit of 21/12, boundary values of the half-open intervals: a session ending
+    when a commitment or a journey starts is fine; one minute more is an overlap."""
+    session = block(at(10), at(11))
+    for start, overlaps in ((at(11), False), (at(10, 59), True)):
+        busy = [Occupied("Cours", Interval(start, at(12)))]
+        found = validate_plan(
+            make_problem(), plan(session, status=PlanStatus.PARTIAL), occupied=busy
+        )
+        assert bool(starting(found, "session overlaps Cours")) is overlaps, found
+        trip = [Trip("Kot -> Campus", Interval(start, at(11, 30)), True)]
+        found = validate_plan(make_problem(), plan(session, status=PlanStatus.PARTIAL), trips=trip)
+        assert bool(starting(found, "session overlaps journey Kot -> Campus")) is overlaps, found
+
+
+def test_a_journey_serving_a_session_must_not_overlap_a_fixed_commitment() -> None:
+    """Only a journey of a placed session is the planner's (``serves``); one linking fixed
+    commitments is a source conflict, not a plan violation."""
+    busy = [Occupied("Cours", Interval(at(9, 30), at(11)))]
+    result = plan(block(at(14), at(15)), status=PlanStatus.PARTIAL)
+    for serves, flagged in (("activity:t", True), (None, False)):
+        trip = [Trip("Kot -> Club", Interval(at(9), at(10)), True, serves)]
+        found = validate_plan(make_problem(), result, occupied=busy, trips=trip)
+        assert bool(starting(found, "journey Kot -> Club overlaps Cours")) is flagged, found
+
+
+def test_a_session_after_another_starts_once_it_ends() -> None:
+    first = Demand("a", "a", 60, 60, 60, at(0), at(16), allowed=(Interval(at(8), at(18)),))
+    then = replace(first, id="b", title="b", after=("a",))
+    for start, broken in ((at(9), False), (at(8, 45), True)):
+        sessions = [block(at(8), at(9)), Session("b", "b", start, start + (at(9) - at(8)))]
+        found = validate_plan(make_problem(first, then), plan(*sessions))
+        assert bool(starting(found, "order broken")) is broken, found
+
+
+def test_a_session_before_its_window_is_detected() -> None:
+    late = replace(study(), start=at(9))
+    for start, early in ((at(9), False), (at(8, 45), True)):
+        result = plan(block(start, start + (at(10) - at(9))), status=PlanStatus.PARTIAL)
+        found = validate_plan(make_problem(late), result)
+        assert bool(starting(found, "session before its window")) is early, found

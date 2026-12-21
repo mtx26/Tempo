@@ -463,7 +463,8 @@ def test_vehicles_near_a_point_at_a_time() -> None:
     """``map/trips`` around the point, within the slack of that instant (user's request of
     11/12; recorded answer of the production MOTIS, 11/12 07:33 local): the vehicles between
     two stops then, each with the stretch of its line's shape it may be on, by its times at
-    both stops give or take the slack, and the stop it runs to. The phone in that bus (1 min
+    both stops give or take the slack, when it leaves the stop it runs from and the stop it runs
+    to. The phone in that bus (1 min
     behind its timetable) is on that stretch with 2 min of slack, 650 m away without."""
     at = datetime(2026, 12, 11, 6, 33, 55, tzinfo=UTC)
     phone = Coordinates(50.3287, 4.1064)
@@ -490,6 +491,7 @@ def test_vehicles_near_a_point_at_a_time() -> None:
     (bus,) = client(handler).vehicles(phone, at, 300.0, slack)
     assert (bus.mode, bus.line) == ("BUS", "E110")
     assert bus.trip_id.startswith("20261211_07:14_tec")
+    assert bus.departure == datetime(2026, 12, 11, 6, 31, tzinfo=UTC)
     assert bus.next_stop == Coordinates(50.333169, 4.098633, "tec_gs:tec:Ceqrave2")
     assert bus.arrival == datetime(2026, 12, 11, 6, 34, tzinfo=UTC)
     assert phone.distance_to_path_m(bus.path) < 50

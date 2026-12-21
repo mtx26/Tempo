@@ -1,6 +1,6 @@
 """Integration tests against a REAL nationwide MOTIS (STIB, SNCB, TEC, De Lijn + OSM Belgium).
 
-Requires ``TEMPO_TEST_MOTIS_BE_URL`` (see README.md "MOTIS local"). Without it every test
+Requires ``TEMPO_TEST_MOTIS_BE_URL`` (see docs/local-stack.md). Without it every test
 is SKIPPED. Invariants only (operator coverage, deadlines, parsing), never exact times.
 """
 
@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tempo.const import ON_BOARD_RADIUS_M, VEHICLE_SLACK
 from tempo.transport.itinerary import TripQuery, find_trips
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates
@@ -107,3 +108,34 @@ def test_native_refresh_keeps_the_transit_legs(motis: MotisClient) -> None:
     assert [leg.trip_id for leg in refreshed.legs if leg.is_transit] == [
         leg.trip_id for leg in planned.legs if leg.is_transit
     ]
+
+
+@pytest.mark.parametrize(
+    ("origin", "destination", "mode"), [(LIEGE, GENT, "RAIL"), (LLN, WAVRE, "BUS")]
+)
+def test_the_vehicle_of_a_planned_ride_is_found_on_the_map(
+    motis: MotisClient, origin: Coordinates, destination: Coordinates, mode: str
+) -> None:
+    """The departure check finds the bus or train the phone is in by ``map/trips``
+    (``MotisClient.vehicles``) and compares it with the planned journey's ride by ``trip_id``
+    (issues #4 and #10): the same identifier on both sides, and the departure from the
+    boarding stop read on the map (``Vehicle.departure``, 0.23.0) is the ride's."""
+    start = tomorrow_at(8)
+    if start.weekday() >= 5:  # the local TEC line has no Sunday service
+        start += timedelta(days=7 - start.weekday())
+    journeys = motis.plan(PlanRequest(origin, destination, start, arrive_by=False)).journeys
+    ride = next(
+        (
+            leg
+            for journey in journeys
+            for leg in journey.legs
+            if leg.is_transit and leg.trip_id and leg.origin_point is not None and mode in leg.mode
+        ),
+        None,
+    )
+    assert ride is not None and ride.origin_point is not None, (start, mode, journeys)
+    left = ride.start + timedelta(minutes=1)
+    found = motis.vehicles(ride.origin_point, left, ON_BOARD_RADIUS_M, VEHICLE_SLACK)
+    mine = [v for v in found if v.trip_id == ride.trip_id]
+    assert mine, (ride.trip_id, sorted({v.trip_id for v in found}))
+    assert ride.start in {v.departure for v in mine}, [(v.departure, v.arrival) for v in mine]

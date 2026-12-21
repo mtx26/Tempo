@@ -92,6 +92,26 @@ def test_imprecise_position_is_inaccurate() -> None:
     assert assess_position(position(accuracy=800), NOW) is PositionStatus.INACCURATE
 
 
+@pytest.mark.parametrize(
+    ("age", "accuracy", "status"),
+    [
+        (timedelta(minutes=10), 25.0, PositionStatus.FRESH),
+        (timedelta(minutes=10, seconds=1), 25.0, PositionStatus.STALE),
+        (-timedelta(minutes=10), 25.0, PositionStatus.FRESH),  # a clock ahead, as much
+        (-timedelta(minutes=10, seconds=1), 25.0, PositionStatus.STALE),
+        (timedelta(minutes=2), 200.0, PositionStatus.FRESH),
+        (timedelta(minutes=2), 200.01, PositionStatus.INACCURATE),
+    ],
+)
+def test_freshness_and_accuracy_limits(
+    age: timedelta, accuracy: float, status: PositionStatus
+) -> None:
+    """Boundary values (audit of 21/12): 10 min old either way and 200 m accurate still
+    count."""
+    found = PhonePosition(Coordinates(50.7, 4.6), accuracy, NOW - age, "device_tracker.phone")
+    assert assess_position(found, NOW) is status
+
+
 def test_missing_position_is_unavailable() -> None:
     assert assess_position(None, NOW) is PositionStatus.UNAVAILABLE
 
