@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Receive, Scope, Send
 
 from tempo import __version__
-from tempo.application.requests import DecideIn, ProposeIn, confirm, prepare
+from tempo.application.requests import DecideIn, ProposeIn, active_requests, confirm, prepare
 from tempo.assistant.catalog import (
     CATALOG,
     OpContext,
@@ -54,7 +54,8 @@ INSTRUCTIONS = (
     "Tempo plans the user's week. Read with the read tools. Changes are never applied "
     "directly: propose_changes previews them, show that preview to the user, then call "
     "confirm_changes only when the user's last message clearly agrees (approve) or refuses "
-    "(not approve). Never confirm on your own initiative. A preview stays valid "
+    "(not approve), first, before any other Tempo tool: any other call makes the preview lapse "
+    "(prepare it and show it again). Never confirm on your own initiative. A preview stays valid "
     f"{PLAN_PROPOSAL_VALIDITY.seconds // 60} minutes."
 )
 REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
@@ -72,7 +73,8 @@ REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
     "confirm_changes": (
         DecideIn,
         "Record the user's decision on the request prepared with propose_changes, only after "
-        "the user's explicit answer: approve applies the previewed changes (obsolete if the "
+        "the user's explicit answer, before any other Tempo call (one makes the preview "
+        "lapse): approve applies the previewed changes (obsolete if the "
         "plan changed since, a session of the preview began or one under way ended, or one of "
         "its journeys left: prepare it again), refusing discards them. Only your own requests.",
     ),
@@ -119,6 +121,10 @@ def mcp_manager(app: FastAPI) -> StreamableHTTPSessionManager:
                 user_id=ACTOR,  # Claude's requests wait in its own thread
             )
             if name not in REQUEST_TOOLS:
+                # Tempo does not see Claude's messages: what Claude reads after its preview
+                # (an agenda title) must not confirm it, so the preview lapses (#44).
+                for request in active_requests(ctx):
+                    request.expires_at = ctx.now
                 return run_operation(ctx, name, arguments)
             # One request at a time in Claude's thread, as the turns of a thread of Lia.
             session.execute(

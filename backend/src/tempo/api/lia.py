@@ -4,7 +4,8 @@ conversation with its model, Tempo keeps every rule of the turn and calls no mod
 Lia receives the instructions (``SERVICE``: no identity, Lia keeps its own) and the model's tools
 (``model_tools``), plus the turn's own tools (``_meta`` ``lia/protocol``, never given to the
 model): ``start_turn``, ``end_turn`` and ``interrupt_turn``. ``decide_proposal`` carries
-``lia/first``: Lia runs it before the other calls of an answer.
+``lia/first``: Lia runs it before the other calls of an answer, and Tempo refuses it after the
+model's first answer (``lia/answer``, from 1: the model may have read another server since).
 
 The turn is kept by Lia between calls (``requests.turn_call``): ``start_turn`` gives the
 model's prompt and ``lia/turn``; each call gives ``lia/turn`` back with ``lia/calls`` (calls in
@@ -54,7 +55,7 @@ from tempo.db.models import ActivityRow, ReminderRow
 
 ACTOR = "assistant"
 """The actor of the conversation's changes."""
-TURN, CALLS, REPLY = "lia/turn", "lia/calls", "lia/reply"
+TURN, CALLS, ANSWER, REPLY = "lia/turn", "lia/calls", "lia/answer", "lia/reply"
 logger = logging.getLogger(__name__)
 
 
@@ -102,6 +103,8 @@ class KeptCall(BaseModel):
 
     turn: KeptTurn = Field(alias=TURN)
     calls: int = Field(default=1, ge=1, alias=CALLS)
+    answer: int = Field(default=1, ge=1, alias=ANSWER)
+    """The model's answer in the turn, from 1: a decision is taken in the first (#44)."""
 
 
 def _tools() -> list[types.Tool]:
@@ -177,7 +180,7 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
             elif name == "interrupt_turn":
                 reply = interrupt_turn(ctx, state, InterruptIn.model_validate(arguments).reason)
             else:
-                outcome, after = turn_call(ctx, state, name, arguments, given.calls)
+                outcome, after = turn_call(ctx, state, name, arguments, given.calls, given.answer)
                 if not isinstance(outcome, Reply):
                     turn = kept.model_copy(update={"state": after})
                     return outcome, {TURN: turn.model_dump(mode="json")}

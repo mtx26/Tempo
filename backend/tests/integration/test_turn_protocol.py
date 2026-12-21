@@ -163,7 +163,9 @@ def test_the_model_is_told_how_a_waiting_request_is_decided(session: Session) ->
     assert preview.proposal_id is not None
     text, _ = start_turn(context(session), "oui")
     assert str(preview.proposal_id) in text
-    assert "decide_proposal avec l'id, jamais par un recalcul" in text
+    assert (
+        "decide_proposal avec l'id, en premier, avant toute lecture, jamais par un recalcul" in text
+    )
 
 
 def test_update_event_says_how_a_place_is_removed() -> None:

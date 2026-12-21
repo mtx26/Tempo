@@ -156,6 +156,39 @@ def test_an_empty_claude_token_opens_nothing() -> None:
             assert answer.status_code == 401, (authorization, answer.text)
 
 
+def test_a_read_after_claude_s_preview_makes_it_lapse(server: str, engine: Engine) -> None:
+    """#44 (user's decision of 21/12): Tempo does not see Claude's messages, so a text Claude
+    reads after its preview (an agenda title) cannot confirm it: any other call of Claude's
+    makes the preview lapse. Prepared and shown again, it is confirmed."""
+    with Session(engine) as session:  # a residence, for a plan to preview
+        session.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
+        session.flush()
+        residences(session, "home")
+        session.commit()
+    place = {"place_id": "campus", "name": "Campus", "latitude": 50.85, "longitude": 4.35}
+    change = {"changes": [{"name": "upsert_place", "arguments": place}]}
+
+    async def scenario() -> None:
+        async with connect(server, CLAUDE) as client:
+            first = await client.call_tool("propose_changes", change)
+            proposal = (first.structured_content or {})["proposal_id"]
+            assert not (await client.call_tool("list_places", {})).is_error
+            trapped = await client.call_tool(
+                "confirm_changes", {"proposal_id": proposal, "approve": True}
+            )
+            assert trapped.is_error
+            again = await client.call_tool("propose_changes", change)
+            done = await client.call_tool(
+                "confirm_changes",
+                {"proposal_id": (again.structured_content or {})["proposal_id"], "approve": True},
+            )
+            assert (done.structured_content or {})["status"] == "completed", done.content
+
+    asyncio.run(scenario())
+    with Session(engine) as session:
+        assert sorted(session.scalars(select(PlaceRow.id))) == ["campus", "home"]
+
+
 def test_claude_changes_wait_for_the_user_s_yes_given_to_claude(
     server: str, engine: Engine
 ) -> None:

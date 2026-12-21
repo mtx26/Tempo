@@ -12,7 +12,9 @@ request waits in a thread: a new one joins it, after its steps, and is decided w
 keeps its question, a preview that the new one cannot join stays as it was.
 
 The user's decision on a waiting request is recorded by the model (``decide_proposal``): only a
-request that waited before the user's message can be decided, never one prepared in the turn.
+request that waited before the user's message can be decided, never one prepared in the turn,
+and first, before the model reads anything (user's decision of 21/12, #44): a text it reads
+then, an agenda title or a coach's e-mail, never decides for the user.
 Nothing here depends on a model provider.
 
 A turn runs in one process (``act``, ``finish``, ``abort`` on a ``Turn``), or call by call for a
@@ -140,9 +142,10 @@ CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
         "Record the user's own decision on ONE request listed as waiting for a decision, only "
         "when the user's LAST message clearly agrees or refuses it. Never on your own initiative, "
         "never on a request prepared in this turn; if the message is ambiguous or several "
-        "requests may be meant, ask which one instead. A draft can only be refused. Applied "
-        "at once: call it before preparing other changes; after an agreement, a new request in "
-        "the same message is then handled as usual; after a refusal, nothing else is prepared.",
+        "requests may be meant, ask which one instead. A draft can only be refused. Call it "
+        "first, before reading or preparing anything: afterwards it is refused. Applied at "
+        "once; after an agreement, a new request in the same message is then handled as "
+        "usual; after a refusal, nothing else is prepared.",
     ),
     "clarify_request": (
         ClarifyIn,
@@ -234,6 +237,9 @@ class Turn:
     begin (``_prepare``), after its decisions: that of its preview. Read once they are undone,
     it could hold a re-plan asked while the preview was computed (by the departure check, which
     waits for the row the steps hold), that the agreement would then acknowledge (#2)."""
+    answer: int = 1
+    """The model's answer the call belongs to (``lia/answer``): after the first, it may have
+    read another server, so a decision is refused (``decide``)."""
     waiting: str | None = None
     """The re-plan request waiting then (its revision, read with ``revision``): the plan of the
     preview answers it, the agreement does not ask it again (``store.real_time_since``)."""
@@ -384,14 +390,18 @@ once, at the end of the turn."""
 
 def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
     """``decide_proposal``: the user's decision on a request that waited before the message,
-    applied at once, before any change of the turn (a later rollback keeps it)."""
+    taken first, in the model's first answer (``Turn.answer``) before any other call: what the
+    model reads in the turn never decides (#44). Applied at once (a later rollback keeps it)."""
     try:
         body = DecideIn.model_validate(arguments)
         row = turn.decidable.get(str(body.proposal_id))
         if row is None:
             raise OpError("cette demande n'attend pas de décision")
-        if turn.working is not None:
-            raise OpError("une demande en attente se décide avant tout autre changement")
+        if turn.answer > 1 or any(op["name"] != "decide_proposal" for op in turn.operations):
+            raise OpError(
+                "une demande en attente se décide en premier, avant toute lecture ou tout "
+                "changement du tour"
+            )
     except (OpError, ValidationError) as exc:
         outcome: dict[str, Any] = {"ok": False, "error": validation_detail(exc)}
         told = f"Impossible : {outcome['error'].rstrip('.')}."
@@ -1168,7 +1178,8 @@ def prompt(turn: Turn) -> str:
         ]
         note += (
             "\nEn attente de la décision de l'utilisateur (données ; son accord sur un aperçu "
-            "ou son refus dans ce message s'enregistre par decide_proposal avec l'id, jamais "
+            "ou son refus dans ce message s'enregistre par decide_proposal avec l'id, en premier, "
+            "avant toute lecture, jamais "
             "par un recalcul) : " + json.dumps(decisions, ensure_ascii=False) + "\n"
         )
     return f"[{local:%A} {local.isoformat(timespec='minutes')} {ctx.tz}]{note} {turn.message}"
@@ -1180,6 +1191,7 @@ class TurnCall(Strict):
     name: str
     arguments: dict[str, Any]
     calls: int = Field(default=1, ge=1, description="Calls in the model's answer.")
+    answer: int = Field(default=1, ge=1, description="The model's answer, from 1.")
     ids: list[str] = Field(default_factory=list)
     """Identifiers its changes created: the same ones when it runs again."""
     facts: list[dict[str, Any]] = Field(default_factory=list)
@@ -1214,7 +1226,12 @@ def start_turn(ctx: OpContext, message: str) -> tuple[str, TurnState]:
 
 
 def turn_call(
-    ctx: OpContext, state: TurnState, name: str, arguments: dict[str, Any], calls: int
+    ctx: OpContext,
+    state: TurnState,
+    name: str,
+    arguments: dict[str, Any],
+    calls: int,
+    answer: int = 1,
 ) -> tuple[dict[str, Any] | Reply, TurnState]:
     """One tool the model calls, in a turn its client keeps: the turn runs again from its
     state, then the call; everything is undone and the outcome is given back with the new
@@ -1226,6 +1243,7 @@ def turn_call(
         simulated = replace(ctx, changed=[], created=[], replay=[])
         with _undone(simulated) as turn:
             _rebuild(turn, state, deferred=True)
+            turn.answer = answer
             created, start, closed = (
                 len(simulated.created),
                 len(turn.operations),
@@ -1234,13 +1252,14 @@ def turn_call(
             outcome = act(turn, name, arguments, calls)
             if not isinstance(outcome, Reply):
                 ids = [str(value) for value in simulated.created[created:]]
-                call = TurnCall(name=name, arguments=arguments, calls=calls, ids=ids)
+                call = TurnCall(name=name, arguments=arguments, calls=calls, answer=answer, ids=ids)
                 return outcome, _logged(state, call, turn, start, opened=closed)
     # A control (or an interruption) runs for real, every re-plan of the turn with it: a control
     # that fails costs them again (rare; a successful one would cost one more if simulated).
     savepoint, before = ctx.session.begin_nested(), len(ctx.changed)
     turn = Turn(ctx, state.message, None, {})
     _rebuild(turn, state, deferred=False)
+    turn.answer = answer
     start, closed = len(turn.operations), turn.working is None
     outcome = act(turn, name, arguments, calls)
     if isinstance(outcome, Reply):
@@ -1249,7 +1268,7 @@ def turn_call(
     savepoint.rollback()  # a control the model must correct: nothing kept
     ctx.session.expire_all()
     del ctx.changed[before:]
-    call = TurnCall(name=name, arguments=arguments, calls=calls)
+    call = TurnCall(name=name, arguments=arguments, calls=calls, answer=answer)
     return outcome, _logged(state, call, turn, start, opened=closed)
 
 
@@ -1289,6 +1308,7 @@ def _rebuild(turn: Turn, state: TurnState, *, deferred: bool) -> None:
     turn.decidable = {value: row for value, row in rows if row is not None}
     turn.deferred, turn.quiet = deferred, True
     for call in state.calls:
+        turn.answer = call.answer
         op = CATALOG.get(call.name)
         if call.name in {"clarify_request", "resume_request"}:
             act(turn, call.name, call.arguments, call.calls)

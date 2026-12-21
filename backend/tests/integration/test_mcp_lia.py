@@ -74,13 +74,12 @@ class Lia:
         self.turn = meta.get("lia/turn")
         return (result.structured_content or {}).get("prompt", ""), meta.get("lia/reply")
 
-    async def call(self, name: str, arguments: dict[str, Any], calls: int = 1) -> Any:
+    async def call(
+        self, name: str, arguments: dict[str, Any], calls: int = 1, answer: int = 1
+    ) -> Any:
         """The outcome the model reads, or the reply that ends the turn (``lia/reply``)."""
-        result = await self.client.call_tool(
-            name,
-            arguments,
-            meta=cast(RequestParamsMeta, {"lia/turn": self.turn, "lia/calls": calls}),
-        )
+        meta = {"lia/turn": self.turn, "lia/calls": calls, "lia/answer": answer}
+        result = await self.client.call_tool(name, arguments, meta=cast(RequestParamsMeta, meta))
         assert not result.is_error, result.content
         meta = result.meta or {}
         if "lia/reply" in meta:
@@ -200,6 +199,36 @@ def test_a_turn_kept_by_lia_previews_then_applies(server: str, engine: Engine) -
             closed = await lia.end("C'est abandonné.")
             assert closed["status"] == "rejected", closed
             assert places(engine) == ["campus", "home"]
+
+    asyncio.run(scenario())
+
+
+def test_a_decision_comes_before_anything_the_model_reads(server: str, engine: Engine) -> None:
+    """Lia#1, user's decision of 21/12 (#44): a text read in the turn (an agenda title, a coach's
+    e-mail, a Moodle page) never decides for the person. A decision after a read of Tempo, or
+    after the model's first answer (it may have read another server: ``lia/answer``), is
+    refused and the request keeps waiting; taken first, then a read, it is applied."""
+
+    async def scenario() -> None:
+        async with connect(server) as client:
+            lia = Lia(client)
+            await lia.start("Ajoute le lieu Campus")
+            await lia.call("upsert_place", PLACE)
+            preview = await lia.end("J'ajoute Campus, d'accord ?")
+            decide = {"proposal_id": preview["proposal_id"], "approve": True}
+            for read, answer in ((True, 1), (False, 2)):
+                await lia.start("Qu'est-ce que j'ai demain ?")
+                if read:
+                    assert (await lia.call("list_places", {}))["ok"]
+                trapped = await lia.call("decide_proposal", decide, answer=answer)
+                assert not trapped["ok"] and "avant toute lecture" in trapped["error"], trapped
+                kept = await lia.end("Rien demain.")
+                assert not kept["changed"] and places(engine) == ["home"], kept
+            await lia.start("oui")
+            assert (await lia.call("decide_proposal", decide))["ok"]
+            assert (await lia.call("list_places", {}, answer=2))["ok"]  # read once decided
+            done = await lia.end("C'est fait.")
+            assert done["status"] == "completed" and places(engine) == ["campus", "home"], done
 
     asyncio.run(scenario())
 

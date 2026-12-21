@@ -74,6 +74,11 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     reset(engine)
 
 
+FIRST = (
+    "une demande en attente se décide en premier, avant toute lecture ou tout changement du tour"
+)
+
+
 def lia_context(session: Session, user: str = "student", thread: str = "phone") -> OpContext:
     return OpContext(
         session=session,
@@ -1076,7 +1081,7 @@ def test_a_decision_after_a_change_prepared_in_the_turn_is_refused(
     (told,) = tool_results(models.requests[-1])
     assert told == {
         "ok": False,
-        "error": "une demande en attente se décide avant tout autre changement",
+        "error": FIRST,
     }
     assert _applied(sessions) == (False, [])
     with sessions() as s:
@@ -1332,7 +1337,7 @@ def test_a_decision_after_a_failed_change_of_the_turn_is_refused(
     """Counter-review, missing tests (E0): a change that fails (an unknown activity) opens the
     savepoint of the turn's changes all the same (``_prepare`` runs before the operation), so
     the decision asked next, on a request waiting before the message, is refused (« se décide
-    avant tout autre changement ») and nothing is decided: the request keeps waiting, nothing
+    en premier ») and nothing is decided: the request keeps waiting, nothing
     is applied. The model's answer then ends a turn without a change."""
     with sessions.begin() as s:
         seed(s)
@@ -1349,13 +1354,13 @@ def test_a_decision_after_a_failed_change_of_the_turn_is_refused(
         late = talk(api, "allonge l'activité, et oui pour l'aperçu")
     assert tool_results(models.requests[-2]) == [{"ok": False, "error": "activité introuvable"}]
     assert tool_results(models.requests[-1]) == [
-        {"ok": False, "error": "une demande en attente se décide avant tout autre changement"}
+        {
+            "ok": False,
+            "error": FIRST,
+        }
     ]
     # the model's « C'est fait. » is replaced by the facts: both refusals, in the user's words
-    assert late["reply"] == (
-        "Impossible : activité introuvable.\n"
-        "Impossible : une demande en attente se décide avant tout autre changement."
-    )
+    assert late["reply"] == (f"Impossible : activité introuvable.\nImpossible : {FIRST}.")
     assert (late["status"], late["changed"], late.get("proposal_id")) == (
         "informative",
         False,
