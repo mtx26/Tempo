@@ -493,6 +493,9 @@ def test_worker_reconnects_after_a_postgres_restart(
     docker = shutil.which("docker")
     if not container.startswith("tempo-audit-") or docker is None:
         pytest.skip("restart requires a dedicated tempo-audit-* PostgreSQL container")
+    if os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1") != "1":
+        # The restart drops the connections of every other test using the same database.
+        pytest.skip("restart breaks the other xdist workers: run this test alone, without -n")
     configure(sessions)
     worker_engine = create_engine(database_url, pool_pre_ping=True)
     worker_sessions = sessionmaker(worker_engine)
