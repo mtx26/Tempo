@@ -68,7 +68,7 @@ from tempo.domain.ops import daylight, set_conditions
 from tempo.planning import engine, planner, service
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
-from tempo.sync.ics_repository import class_row
+from tempo.sync.ics_repository import occurrence_row
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import AccessRouting
 from tempo.transport.itinerary import TravelProfile, answer_from_payload, answer_payload, search
@@ -435,7 +435,7 @@ def seed(session: Session, number: int, tolerance: int) -> None:
 def add_class(session: Session, title: str, start: datetime, end: datetime, where: str) -> None:
     """A class of the university calendar (one iCal occurrence, as the sync writes it)."""
     event = FixedEvent(f"class-{uuid.uuid4().hex}", start, end, title, where)
-    session.add(class_row("université", event, NOW, place_directory(session)))
+    session.add(occurrence_row("université", event, NOW, place_directory(session)))
 
 
 def planned_locations(session: Session, now: datetime) -> datetime:

@@ -18,11 +18,10 @@ CONF_CALENDAR_BASE_URL: Final = "calendar_base_url"
 CONF_PROPOSAL_PAGE: Final = "proposal_page"
 """Home Assistant page a tap on a change-to-confirm notification opens (``/lovelace/lia``: the
 dashboard of Lia's card, with the conversation); empty: the app opens as before."""
-CONF_ICS_URL: Final = "ics_url"
-"""Kept by the backend (PUT /v1/ics), shown in the options (GET /v1/ics), never stored in the
-entry nor logged."""
-CONF_DEADLINE_CALENDARS: Final = "deadline_calendars"
-"""Calendars of deadlines: their events are never busy time in Tempo (issue #25)."""
+CONF_COURSE_CALENDARS: Final = "course_calendars"
+"""Calendars whose events Tempo reads as classes (issue #25, pushed by ``calendars.py``)."""
+CONF_BUSY_CALENDARS: Final = "busy_calendars"
+"""Calendars whose events Tempo reads as fixed commitments that take time (``calendars.py``)."""
 CONF_ZONES: Final = "zones"
 """Zones of Home Assistant that are Tempo's known places (issue #34, ``zones.py``)."""
 
@@ -42,6 +41,13 @@ WORK_KINDS: Final = ("study", "task")
 # Coordinator schedule window around "now".
 SCHEDULE_PAST: Final = timedelta(days=1)
 SCHEDULE_FUTURE: Final = timedelta(days=14)
+
+# Window of the calendars pushed to Tempo around "now" (``calendars.py``).
+READ_PAST: Final = timedelta(days=1)
+READ_FUTURE: Final = timedelta(days=67)
+READ_EVERY: Final = timedelta(minutes=5)
+"""The calendars are read at most this often: a calendar of another integration (CalDAV)
+queries its server at each read; Home Assistant rereads the remote calendars as often."""
 
 # Position push throttling.
 LOCATION_MIN_INTERVAL: Final = timedelta(seconds=60)

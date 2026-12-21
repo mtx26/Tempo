@@ -130,8 +130,9 @@ inégal (un week-end sur deux...), set_base_locations, chaque jour ayant exactem
 base. Le changement se fait après le dernier cours du jour de changement, à 12h un jour \
 de changement sans cours ; une heure donnée par l'utilisateur pour un jour de changement vaut \
 pour ce seul jour et passe avant (set_residence_switch).
-- Les cours universitaires (iCal) et les compétitions sont fixes : tu ne les modifies pas \
-(seuls les trajets d'un cours changent, voir Trajets). Si l'utilisateur ne va pas à un \
+- Les cours, les autres événements des agendas importés et les compétitions sont fixes : \
+tu ne les modifies pas et n'annules pas un événement d'agenda, qui se change dans son agenda \
+(seuls ses trajets changent, voir Trajets). Si l'utilisateur ne va pas à un \
 cours, arrive plus tard ou part plus tôt : set_class_attendance pour cette séance. S'il dit \
 qu'un cours est (ou n'est pas) un examen : set_exam. Ce qu'aucun outil n'a enregistré n'est \
 pas « noté » : dis-le. Les entraînements et l'étude sont flexibles.

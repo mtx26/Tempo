@@ -284,20 +284,19 @@ def test_all_day_events_informative_or_busy(session: Session) -> None:
         assert block.start_at.astimezone(TZ).day not in (9, 10)
 
 
-def test_a_calendar_of_deadlines_is_never_busy_time(session: Session) -> None:
-    """Issue #25: the events of a calendar of deadlines are shown, never busy: no commitment,
-    no journey, the time stays free; the other calendars stay busy."""
+def test_an_all_day_event_of_a_calendar_is_never_busy_time(session: Session) -> None:
+    """Issue #25: an all-day event of a calendar is shown, never busy: no commitment, no
+    journey, the time stays free; the timed events stay busy."""
     seed(session)
     due, other = at(8, 21), at(9, 21)
-    add_class(
-        session, "r", due, due + timedelta(minutes=30), "Rapport", None, feed="calendar.remises"
+    day_off = add_class(
+        session, "r", due, due + timedelta(minutes=30), "Rapport", None, feed="calendar.cours"
     )
+    day_off.kind, day_off.all_day, day_off.busy = "personal", True, False
     add_class(
         session, "c", other, other + timedelta(hours=1), "Algèbre", None, feed="calendar.cours"
     )
     session.flush()
-    ok(session, "update_settings", deadline_calendars=["calendar.remises"])
-    assert ok(session, "get_context")["deadline_calendars"] == ["calendar.remises"]
     titles = [c.title for c in build_input(session, NOW, TZ).data.commitments]
     assert "Rapport" not in titles and "Algèbre" in titles
     day: dict[str, Any] = {

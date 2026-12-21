@@ -66,8 +66,8 @@
           "proposal_page": "Page ouverte par une notification à confirmer (facultatif)",
           "calendar_base_url": "Adresse publique de l'agenda (facultatif)",
           "zones": "Lieux connus (zones)",
-          "deadline_calendars": "Agendas d'échéances (jamais occupés)",
-          "ics_url": "URL iCal de l'horaire de l'université"
+          "course_calendars": "Agendas de cours",
+          "busy_calendars": "Autres agendas (occupés)"
         },
         "data_description": {
           "scan_interval": "Secondes entre deux interrogations du backend (minimum 30).",
@@ -75,10 +75,10 @@
           "proposal_page": "Pour l'application compagnon : le chemin du tableau de bord de la carte de Lia, par exemple /lovelace/lia. Un appui sur la notification d'un changement à confirmer l'ouvre, avec la conversation (pas pour une demande de Claude). Vide : l'application s'ouvre comme avant.",
           "calendar_base_url": "L'adresse https de l'hôte Cloudflare qui publie /calendar/, sans chemin.",
           "zones": "Zones de Home Assistant qui sont les lieux de Tempo : leur nom, leur position et leur rayon viennent de Home Assistant (Tempo garde l'arrêt de transport en commun). Une zone retirée reste un lieu de Tempo, qui n'est plus mis à jour.",
-          "deadline_calendars": "Agendas dont les événements sont des échéances (un agenda de remises, par exemple) : Tempo ne les compte jamais comme du temps occupé. Les agendas de Tempo ne sont pas proposés.",
-          "ics_url": "L'adresse https du flux de l'horaire, enregistrée par Tempo et affichée ici : videz le champ pour l'effacer. Tempo synchronise une nouvelle URL au tour suivant de son worker, en général dans la minute ou les deux minutes."
+          "course_calendars": "Agendas dont les événements sont des cours (l'horaire de l'université, par exemple) : Tempo planifie autour d'eux, demande « tu vas au cours ? » et signale les changements de cours sur la tablette. Un agenda décoché voit ses événements retirés de Tempo. Les agendas de Tempo ne sont pas proposés.",
+          "busy_calendars": "Agendas dont les événements sont des engagements fixes qui prennent du temps (un agenda de travail, par exemple) : Tempo planifie autour d'eux. Un agenda décoché voit ses événements retirés de Tempo. Les agendas de Tempo ne sont pas proposés."
         },
-        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nURL d'abonnement des agendas du téléphone, planning et trajets de Tempo (à garder secrètes) : {calendar_url}\n\nHoraire de l'université (iCal), dernière synchronisation : {ics_sync}"
+        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nAgendas du téléphone, planning et trajets de Tempo : sur l'iPhone, un appui sur « Ajouter au téléphone » propose « S'abonner » ; sinon, copiez l'adresse. Ces adresses sont à garder secrètes.\n\n{calendar_url}"
       }
     },
     "error": {
@@ -86,8 +86,8 @@
       "invalid_auth": "Jeton invalide.",
       "invalid_notify_service": "Script de notification inconnu (format attendu : script.xxx).",
       "unknown": "Erreur inattendue.",
-      "invalid_ics_url": "URL iCal invalide : une adresse https est attendue.",
-      "invalid_page": "Saisissez un chemin qui commence par /, par exemple /lovelace/lia."
+      "invalid_page": "Saisissez un chemin qui commence par /, par exemple /lovelace/lia.",
+      "calendar_in_two_lists": "Un agenda ne peut être que dans une seule liste : cours ou autres agendas."
     }
   },
   "entity": {

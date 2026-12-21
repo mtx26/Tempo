@@ -28,20 +28,18 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-from homeassistant.util import dt as dt_util
 
 from .api import (
     TempoApiClient,
-    TempoApiError,
     TempoAuthError,
     TempoConnectionError,
     TempoError,
     normalize_url,
 )
 from .const import (
+    CONF_BUSY_CALENDARS,
     CONF_CALENDAR_BASE_URL,
-    CONF_DEADLINE_CALENDARS,
-    CONF_ICS_URL,
+    CONF_COURSE_CALENDARS,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
@@ -116,7 +114,11 @@ def _notify_selector(hass: HomeAssistant) -> SelectSelector:
     )
 
 
-def _deadline_selector(hass: HomeAssistant, entry_id: str) -> EntitySelector:
+CALENDAR_LISTS = (CONF_COURSE_CALENDARS, CONF_BUSY_CALENDARS)
+"""The options that tick calendars: a calendar is in one of them at most."""
+
+
+def _calendar_selector(hass: HomeAssistant, entry_id: str) -> EntitySelector:
     """Calendars of Home Assistant, Tempo's own left out (it publishes them)."""
     own = [
         e.entity_id
@@ -270,71 +272,24 @@ async def _calendar_paths(client: TempoApiClient) -> dict[str, str] | None:
 
 
 def _calendar_url(base: str, paths: dict[str, str] | None) -> str:
-    """Subscription URLs shown in the options (never stored as entities: they are secret)."""
+    """Subscription lines of the phone calendars shown in the options (never stored as
+    entities: they are secret). The link opens the backend's ``.webcal`` redirection, which the
+    iPhone offers to subscribe to (Home Assistant's markdown drops ``webcal:`` links); the https
+    address is in a code span, to copy. Without the public address, no link."""
     if not paths:
-        return "-"
-    host = base or "<public address>"
-    return " ; ".join(f"{name} : {host}{path}" for name, path in sorted(paths.items()))
-
-
-async def _ics_state(client: TempoApiClient) -> dict[str, Any]:
-    """Backend iCal state; empty when unavailable (the iCal fields are then not shown)."""
-    try:
-        return await client.ics()
-    except TempoError as err:
-        LOGGER.warning("Could not read the Tempo iCal setting: %s", err)
-        return {}
-
-
-def _ics_fields(state: dict[str, Any]) -> dict[probatio.Marker, Any]:
-    """The URL field, pre-filled with the saved URL (the backend unavailable: no field)."""
-    if not state:
-        return {}
-    return {
-        probatio.Optional(CONF_ICS_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
-    }
-
-
-def _ics_sync(state: dict[str, Any]) -> str:
-    """Last synchronisation of the saved iCal URL, in local time ("-": none)."""
-    sync = state.get("sync")
-    if not state.get("configured") or not sync:
-        return "-"
-    error = f" ({sync['last_error']})" if sync.get("last_error") else ""
-    finished = dt_util.parse_datetime(sync.get("last_finished") or "")
-    when = "" if finished is None else f", {dt_util.as_local(finished):%Y-%m-%d %H:%M}"
-    return f"{sync.get('status')}{error}{when}"
-
-
-async def _save_ics_url(
-    client: TempoApiClient, state: dict[str, Any], user_input: dict[str, Any]
-) -> dict[str, str]:
-    """Send a changed iCal URL; an emptied field erases the saved one. ``state`` is the one the
-    form was built from (no field shown: nothing sent). Never logged."""
-    if not state:
-        return {}
-    url = (user_input.get(CONF_ICS_URL) or "").strip()
-    if url == (state.get("url") or ""):
-        return {}
-    try:
-        await client.set_ics_url(url or None)
-    except TempoAuthError:
-        return {"base": "invalid_auth"}
-    except TempoApiError as err:
-        if err.status == 422:  # the backend refuses the URL itself
-            return {CONF_ICS_URL: "invalid_ics_url"}
-        LOGGER.error("Tempo did not save the iCal URL (HTTP %s)", err.status)
-        return {"base": "unknown"}
-    except TempoError:
-        return {"base": "cannot_connect"}
-    return {}
+        return "—"
+    lines = []
+    for name, path in sorted(paths.items()):
+        url = f"{base or '<public address>'}{path}"
+        webcal = f"{base}{path.removesuffix('.ics')}.webcal"
+        link = f"[Ajouter au téléphone]({webcal}) — " if base else ""
+        lines.append(f"- {name.capitalize()} : {link}`{url}`")
+    return "\n".join(lines)
 
 
 class TempoOptionsFlow(OptionsFlowWithReload):
-    _ics_shown: dict[str, Any] = {}  # noqa: RUF012  (replaced per flow, never mutated)
-
     """Technical options: phone tracker, polling interval, notify service, page opened by a
-    notification to confirm, public calendar address, university iCal URL (shown in clear).
+    notification to confirm, public calendar address, zones and calendars read by Tempo.
     Everything else (places, residences, rules, tasks, events) is managed by conversation with
     Lia (the home's assistant) or Claude.
     """
@@ -359,7 +314,6 @@ class TempoOptionsFlow(OptionsFlowWithReload):
         current_tracker = entry.options.get(
             CONF_TRACKER_ENTITY_ID, entry.data.get(CONF_TRACKER_ENTITY_ID)
         )
-        ics = await _ics_state(client)
         calendar_paths = await _calendar_paths(client)
         if user_input is not None:
             notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
@@ -368,13 +322,12 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             page = (user_input.get(CONF_PROPOSAL_PAGE) or "").strip()
             if not errors and page and not page.startswith("/"):
                 errors = {CONF_PROPOSAL_PAGE: "invalid_page"}
+            calendars = {key: sorted(user_input.get(key) or []) for key in CALENDAR_LISTS}
+            ticked = [entity_id for chosen in calendars.values() for entity_id in chosen]
+            if not errors and len(ticked) != len(set(ticked)):
+                errors = {"base": "calendar_in_two_lists"}
             if not errors and tracker != current_tracker:
                 errors = await _push_tracker(client, tracker)
-            deadlines = sorted(user_input.get(CONF_DEADLINE_CALENDARS) or [])
-            if not errors and deadlines != entry.options.get(CONF_DEADLINE_CALENDARS, []):
-                errors = await _patch_settings(client, {CONF_DEADLINE_CALENDARS: deadlines})
-            if not errors:
-                errors = await _save_ics_url(client, self._ics_shown, user_input)
             if not errors:
                 options: dict[str, Any] = {
                     CONF_TRACKER_ENTITY_ID: tracker,
@@ -382,8 +335,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 }
                 if notify:
                     options[CONF_NOTIFY_SERVICE] = notify
-                if deadlines:
-                    options[CONF_DEADLINE_CALENDARS] = deadlines
+                options.update({key: chosen for key, chosen in calendars.items() if chosen})
                 if zones := sorted(user_input.get(CONF_ZONES) or []):
                     options[CONF_ZONES] = zones
                 if page:
@@ -393,6 +345,7 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                     options[CONF_CALENDAR_BASE_URL] = base
                 return self.async_create_entry(data=options)
 
+        calendar_selector = _calendar_selector(self.hass, entry.entry_id)
         fields: dict[probatio.Marker, Any] = {
             probatio.Required(CONF_TRACKER_ENTITY_ID): TRACKER_SELECTOR,
             probatio.Required(CONF_SCAN_INTERVAL): NumberSelector(
@@ -410,10 +363,8 @@ class TempoOptionsFlow(OptionsFlowWithReload):
                 TextSelectorConfig(type=TextSelectorType.URL)
             ),
             probatio.Optional(CONF_ZONES): ZONES_SELECTOR,
-            probatio.Optional(CONF_DEADLINE_CALENDARS): _deadline_selector(
-                self.hass, entry.entry_id
-            ),
-            **_ics_fields(ics),
+            probatio.Optional(CONF_COURSE_CALENDARS): calendar_selector,
+            probatio.Optional(CONF_BUSY_CALENDARS): calendar_selector,
         }
         base = entry.options.get(CONF_CALENDAR_BASE_URL, "")
         suggested = {
@@ -423,15 +374,12 @@ class TempoOptionsFlow(OptionsFlowWithReload):
             CONF_PROPOSAL_PAGE: entry.options.get(CONF_PROPOSAL_PAGE, ""),
             CONF_CALENDAR_BASE_URL: base,
             CONF_ZONES: entry.options.get(CONF_ZONES, []),
-            CONF_DEADLINE_CALENDARS: entry.options.get(CONF_DEADLINE_CALENDARS, []),
-            CONF_ICS_URL: ics.get("url") or "",
+            **{key: entry.options.get(key, []) for key in CALENDAR_LISTS},
         }
-        self._ics_shown = ics  # what the submitted field is compared with
         return self.async_show_form(
             step_id="init",
             description_placeholders={
                 "calendar_url": _calendar_url(base, calendar_paths),
-                "ics_sync": _ics_sync(ics),
             },
             data_schema=self.add_suggested_values_to_schema(
                 probatio.Schema(fields), user_input or suggested

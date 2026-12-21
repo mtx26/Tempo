@@ -2,11 +2,11 @@
 
 Tempo is a self-hosted personal planner managed by natural-language conversation with Lia, the
 home's assistant, or Claude. This integration provides a read-only calendar, sensors and the
-remaining-work list, pushes the phone GPS position and surfaces notifications, whose buttons
-answer Lia; it refreshes at once after a change made through Lia (event ``lia_reply``). It
-exposes no business form, button or service: every change goes through the conversation. It
-talks to the
-private Tempo backend over the internal network with a bearer token.
+remaining-work list, pushes the phone GPS position, the chosen zones and the ticked calendars, and
+surfaces notifications, whose buttons answer Lia; it refreshes at once after a change made through
+Lia (event ``lia_reply``). It exposes no business form, button or service: every change goes
+through the conversation. It talks to the private Tempo backend over the internal network with a
+bearer token.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import TempoApiClient, TempoAuthError, TempoError
+from .calendars import TempoCalendarPusher
 from .const import (
     CONF_TRACKER_ENTITY_ID,
     CONF_ZONES,
@@ -91,6 +92,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> boo
     entry.runtime_data.zones = zones
     zones.async_start()
     entry.async_on_unload(zones.async_stop)
+
+    calendars = TempoCalendarPusher(hass, entry)
+    calendars.async_start()
+    entry.async_on_unload(calendars.async_stop)
 
     @callback
     def _lia_reply(event: Event) -> None:

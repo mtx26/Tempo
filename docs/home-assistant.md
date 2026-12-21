@@ -80,24 +80,40 @@ Open the integration and choose **Configure** to change these at any time:
 | Page opened by a notification to confirm | The page a tap on a change-to-confirm notification opens: a path starting with `/`, for example `/lovelace/lia` (the dashboard of Lia's card). See [Notifications](home-assistant-reference.md#notifications). |
 | Public calendar address | The `https` address of the host that publishes `/calendar/`, without a path. |
 | Known places (zones) | The Home Assistant zones that are Tempo's known places (see the [reference](home-assistant-reference.md)). |
-| Calendars of deadlines | Home Assistant calendars whose events are deadlines, never busy time, for example a calendar of submissions. The integration sends their entity IDs to Tempo; Tempo does not import Home Assistant calendars yet ([status](../ARCHITECTURE.md#12-état-réel-et-recette)). Tempo's own calendars are not offered. |
-| University timetable iCal URL | An `https` address. Kept by the backend, not by the integration. |
+| Course calendars | Home Assistant calendars whose events are your classes, for example the university timetable added with Remote Calendar. |
+| Other calendars (busy) | Home Assistant calendars whose events are fixed commitments that take time, for example an iCloud calendar. |
+
+A calendar goes in one list only. Tempo's own calendars are not offered.
+
+**Course and busy calendars.**
+
+- The integration reads the ticked calendars inside Home Assistant, from the day before to 67
+  days ahead, at most every 5 minutes, and sends their events to Tempo (`PUT /v1/calendars`)
+  when they change, and at least once a day. It sends the title, times, place and identity of
+  each event, never its description.
+- An all-day event is shown in Tempo, never busy time.
+- A calendar Home Assistant cannot read is sent as unavailable: Tempo keeps its events. Untick
+  a calendar to remove its events from Tempo.
+- The course calendars replace the university iCal URL that older versions used, once they
+  contain one of the classes Tempo imported from it over the period read (same identity and
+  start). Tempo keeps the classes they name, so they keep your answers and journeys. The other
+  classes of the old timetable are removed, and the backend erases the URL. Course calendars
+  that contain none of them replace nothing: Tempo tells you « horaire non reconnu ». With no
+  class of the old timetable over the period read (holidays), they replace it at once.
+- The place of a class is read from its buildings, the place of another commitment as
+  written.
+- An imported event changes or is cancelled in its calendar. In conversation, only its
+  journeys change (for a class, also its attendance and whether it is an exam), and you can
+  still say a commitment was done or missed.
+- Home Assistant reads a remote calendar on its own schedule, so a change reaches Tempo
+  after Home Assistant has read it.
 
 **Phone calendar subscriptions.** When the backend publishes the phone calendar feeds, the
-options form shows their subscription URLs (« planning » and « trajets »), built on the public
-calendar address (`<public address>` until it is set). Keep them secret.
-
-**University timetable iCal URL.**
-
-- The integration saves it in the backend (`PUT /v1/ics`) and reads it back (`GET /v1/ics`):
-  the options show the saved URL in clear.
-- Change the field to replace the URL. Empty it to erase the URL. The public calendar address
-  works the same way.
-- The options form shows the last synchronisation of the timetable: status, error kind and
-  local time.
-- The backend's worker reads the URL at each round, so a new URL is synchronised within a
-  minute or two.
-- The iCal fields appear only when the backend serves `/v1/ics`.
+options form shows them (« Planning » and « Trajets »), built on the public calendar address.
+Each one has an **Ajouter au téléphone** (add to phone) link: on an iPhone, one tap offers to subscribe (the link goes
+through the backend's `/calendar/<token>/<feed>.webcal`, which answers with the feed's
+`webcal://` address). The `https` address is shown beside it, to copy. Until the public calendar
+address is set, only a placeholder address is shown. Keep these addresses secret.
 
 ## Privacy
 
@@ -108,9 +124,8 @@ calendar address (`<public address>` until it is set). Keep them secret.
 - The phone position is sent only to the configured Tempo backend.
 - The calendar subscription URLs contain a secret token. The options form shows them; no entity
   exposes them.
-- The university iCal URL often contains a personal token:
-  - Home Assistant sends it only to the backend and never stores it in its configuration entry
-    or logs.
-  - The backend stores it in clear in the `app_setting` table, hence in database backups.
-  - The backend never logs it, audits its change without the value, never lets the operation
-    catalogue read it, and returns it only to the options form (`GET /v1/ics`).
+- The integration sends Tempo the title, times, place and identity of the events of the course
+  and busy calendars, never their description.
+- Until a course calendar replaces it, the backend keeps the university iCal URL of older
+  versions in clear in its `app_setting` table, hence in database backups; it never logs it
+  and audits its change without the value.

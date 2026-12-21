@@ -30,7 +30,6 @@ from tempo.db.store import (
     active_version,
     base_locations,
     base_place,
-    deadline_calendars,
     get_setting,
     job_statuses,
     pending_proposals,
@@ -175,7 +174,6 @@ def schedule_items(
     partly done or missed; a cancelled one is not shown), and the journeys."""
     items: list[dict[str, Any]] = []
     directory = place_directory(session)
-    deadlines = deadline_calendars(session)
 
     def item(act: ActivityRow, begins: datetime, ends: datetime, row: PlanItemRow | None) -> None:
         if utc(ends) <= utc(start) or utc(begins) >= utc(end):
@@ -199,7 +197,7 @@ def schedule_items(
                 "state": act.status if row is None else row.state,
                 "fixed": act.scheduling == "fixed" or (row is not None and row.locked),
                 "all_day": act.all_day,
-                "busy": act.blocks_time(deadlines),
+                "busy": act.blocks_time(),
                 **travel_out(act),
                 "late_allowed": act.late_allowed,
                 "series_id": None if act.series_id is None else str(act.series_id),
@@ -537,7 +535,11 @@ def class_changes(session: Session, now: datetime) -> list[dict[str, Any]]:
     if not latest:
         return []
     rows = session.scalars(
-        select(ActivityRow).where(ActivityRow.source == ICAL, ActivityRow.source_ref.in_(latest))
+        select(ActivityRow).where(
+            ActivityRow.source == ICAL,
+            ActivityRow.kind == "class",  # a calendar of other commitments is not one of classes
+            ActivityRow.source_ref.in_(latest),
+        )
     )
     out = []
     for row in rows:

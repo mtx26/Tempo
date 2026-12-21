@@ -136,6 +136,21 @@ class TempoApiClient:
         """PUT /v1/zones: the zones chosen in the options, Tempo's known places (issue #34)."""
         await self._send("PUT", "/v1/zones", {"zones": zones})
 
+    async def put_calendars(
+        self, read_from: datetime, read_to: datetime, calendars: list[dict[str, Any]]
+    ) -> None:
+        """PUT /v1/calendars: the events of the calendars ticked in the options, read over
+        [read_from, read_to] (issue #25)."""
+        await self._send(
+            "PUT",
+            "/v1/calendars",
+            {
+                "read_from": read_from.isoformat(),
+                "read_to": read_to.isoformat(),
+                "calendars": calendars,
+            },
+        )
+
     # --- reads and technical settings: the same operation catalogue as the conversation --
 
     async def summary(self) -> dict[str, Any]:
@@ -178,15 +193,6 @@ class TempoApiClient:
     async def update_settings(self, values: dict[str, Any]) -> None:
         """Operation update_settings (technical setup: tracker, home place)."""
         await self.result("update_settings", values)
-
-    async def ics(self) -> dict[str, Any]:
-        """GET /v1/ics: the saved university iCal URL (``url``, None: none) and its last
-        synchronisation."""
-        return cast(dict[str, Any], await self._get("/v1/ics"))
-
-    async def set_ics_url(self, url: str | None) -> dict[str, Any]:
-        """PUT /v1/ics: save the university iCal URL (None erases it)."""
-        return cast(dict[str, Any], await self._send("PUT", "/v1/ics", {"url": url}))
 
     async def operation(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """POST /v1/operations/{name}: ``{"ok": true, "result": ...}`` (422 when refused)."""

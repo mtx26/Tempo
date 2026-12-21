@@ -1,12 +1,16 @@
-"""Persist iCal imports idempotently and safely: each occurrence is a class, a fixed personal
-activity of the source ``ical`` (ARCHITECTURE.md §5, §6).
+"""Persist calendar imports idempotently and safely: each occurrence is a fixed activity of the
+source ``ical`` (ARCHITECTURE.md §5, §6), a class or a commitment of another calendar as its
+caller says (``kind``), an all-day event shown, never time taken. The calendars are the iCal
+feed of the worker and those Home Assistant pushes (issue #25, ``api.calendars``); both are
+told to the user the same way (``sync_feed``).
 
 - Occurrences are matched by (feed, UID, RECURRENCE-ID), their ``source_ref``
   (``db.models.occurrence_ref``); changes update rows in place.
 - The location (iCal LOCATION) is translated by the place aliases when written, never stored
-  as text: ``place_id``, NULL when nothing translates it (``worker.jobs.ics_sync`` asks where
-  it is); an alias added or changed updates the classes at the next sync. A room is known by
-  its building, the text before its first dot (``buildings``): the aliases are building codes.
+  as text: ``place_id``, NULL when nothing translates it (``sync_feed`` asks where it is); an
+  alias added or changed updates the events at the next sync. A class's room is known by its
+  building, the text before its first dot (``buildings``): the aliases are building codes;
+  another commitment's place by its text as written (``written_place``).
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
@@ -24,25 +28,39 @@ The caller owns the transaction. Callers should parse the feed over the sync win
 margin, so that an occurrence moved just beyond the window is seen as changed, not removed.
 """
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from math import ceil
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from tempo.const import ICS_URL_SETTING, NEAR_TERM_CHANGE
 from tempo.db.models import (
     ICAL,
     ActivityRow,
     AuditEntry,
     SyncRun,
     column_length,
+    feed_of,
     occurrence_ref,
     series_ref,
 )
-from tempo.db.store import place_directory
+from tempo.db.store import (
+    audit,
+    digest,
+    get_setting,
+    notify,
+    place_directory,
+    request_replan,
+    resolve_absent,
+    set_setting,
+)
 from tempo.domain.models import FixedEvent, class_late_allowed
 from tempo.sync.ics import IcsImport, Window
+from tempo.timeutil import utc
 from tempo.transport.places import ROOMS, PlaceDirectory
 
 type OccurrenceKey = tuple[str, str | None]
@@ -55,7 +73,7 @@ def _key(ref: str | None) -> OccurrenceKey:
 
 def _view(row: ActivityRow) -> dict[str, Any]:
     """An occurrence as the user knows it: what the sync compares before and after applying
-    its event (the audit names the fields changed) and tells (``worker.jobs._ics_change``)."""
+    its event (the audit names the fields changed) and tells (``_told``)."""
     return {
         "start_at": row.earliest_start_at,
         "end_at": row.latest_end_at,
@@ -73,6 +91,14 @@ def buildings(location: str | None) -> str | None:
     return ", ".join(dict.fromkeys(room for room in rooms if room))
 
 
+def written_place(location: str | None, kind: str) -> str | None:
+    """The text a place is known by: the buildings of a class's rooms (``buildings``), else the
+    location as written, as in conversation."""
+    if kind == "class":
+        return buildings(location)
+    return (location or "").strip() or None
+
+
 def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[str]:
     """Write ``event`` on its row, its location translated by ``places``; the fields of the
     occurrence it changes."""
@@ -80,17 +106,22 @@ def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[
     row.earliest_start_at, row.latest_end_at = event.start, event.end
     row.duration_minutes = ceil(event.duration / timedelta(minutes=1))
     row.title = event.summary[: column_length(ActivityRow.title)]
-    place = places.resolve(buildings(event.location))
+    place = places.resolve(written_place(event.location, row.kind))
     row.place_id = None if place is None else place.id
-    if not row.user_modified:  # else the user's answer about an exam
+    row.all_day, row.busy = event.all_day, not event.all_day
+    if row.kind != "class":  # the default of a fixed activity
+        row.late_allowed = True
+    elif not row.user_modified:  # else the user's answer about an exam
         row.late_allowed = class_late_allowed(row.title)
     return [name for name, value in _view(row).items() if before[name] != value]
 
 
-def class_row(feed: str, event: FixedEvent, now: datetime, places: PlaceDirectory) -> ActivityRow:
-    """A new occurrence of ``feed`` as the sync writes it: a class."""
+def occurrence_row(
+    feed: str, event: FixedEvent, now: datetime, places: PlaceDirectory, kind: str = "class"
+) -> ActivityRow:
+    """A new occurrence of ``feed`` as the sync writes it, of category ``kind``."""
     row = ActivityRow(
-        kind="class",
+        kind=kind,
         scheduling="fixed",
         source=ICAL,
         source_ref=occurrence_ref(feed, *event.key),
@@ -135,7 +166,7 @@ class _ChangeLog:
         if fields is not None:
             entry["fields"] = fields
         for name, view in (("before", before), ("after", after)):
-            if view:  # as told to the user (``worker.jobs._ics_change``): its place by name
+            if view:  # as told to the user (``_told``): its place by name
                 place = self.places.get(view["place_id"])
                 entry[name] = {
                     "start_at": view["start_at"].isoformat(),
@@ -153,6 +184,7 @@ def _upsert(
     incoming: dict[OccurrenceKey, FixedEvent],
     log: _ChangeLog,
     now: datetime,
+    kind: str,
 ) -> None:
     """Add, restore or change every occurrence of the import (``known``: those stored). A new
     occurrence takes from the stored occurrence of its series that starts last the user's
@@ -161,9 +193,12 @@ def _upsert(
     new = [occurrence_ref(feed, *key) for key in incoming if key not in known]
     latest = _latest(session, new)
     for key, event in incoming.items():
+        category = "personal" if event.all_day else kind  # its calendar's, which may change
         row = known.get(key)
+        if row is not None:
+            row.kind = category
         if row is None:
-            row = class_row(feed, event, now, log.places)
+            row = occurrence_row(feed, event, now, log.places, category)
             if (last := latest.get(series_ref(row.source_ref or ""))) is not None:
                 if last.user_modified:
                     row.user_modified, row.late_allowed = True, last.late_allowed
@@ -224,10 +259,13 @@ def apply_ics_sync(
     window: Window,
     *,
     now: datetime,
+    kind: str = "class",
+    emptied: bool = False,
 ) -> tuple[SyncRun, list[dict[str, Any]]]:
-    """Reconcile the classes of ``feed`` overlapping ``window`` with ``imported``. Returns the
-    run and its changes with the old and new values (to tell the user; the audit keeps no
-    event text)."""
+    """Reconcile the occurrences of ``feed`` overlapping ``window`` with ``imported`` (``kind``:
+    their category; ``emptied``: the calendar is left, an empty import is not then suspect).
+    Returns the run and its changes with the old and new values (to tell the user; the audit
+    keeps no event text)."""
     session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"ics:{feed}"))))
     w_start, w_end = window
     rows = session.scalars(
@@ -258,14 +296,14 @@ def apply_ics_sync(
         fields = ["recurrence_id", *_apply(row, event, log.places)]
         stored[event.key] = known[event.key] = row
         log.record("changed", event.key, sorted(fields), before=before, after=_view(row))
-    _upsert(session, feed, known, incoming, log, now)
+    _upsert(session, feed, known, incoming, log, now, kind)
 
     to_remove = [
         (key, row)
         for key, row in stored.items()
         if key not in incoming and row.status != "cancelled" and key[0] not in imported.invalid_uids
     ]
-    suspect = bool(to_remove) and not incoming  # an empty feed, never applied
+    suspect = bool(to_remove) and not incoming and not emptied  # a truncated read: kept
     if not suspect:
         for key, row in to_remove:
             row.status = "cancelled"
@@ -299,3 +337,209 @@ def apply_ics_sync(
     )
     session.flush()
     return run, log.changes
+
+
+def sync_feed(
+    session: Session,
+    feed: str,
+    label: str,
+    imported: IcsImport,
+    window: Window,
+    *,
+    now: datetime,
+    tz: ZoneInfo,
+    until: datetime,
+    kind: str = "class",
+    emptied: bool = False,
+) -> SyncRun:
+    """Reconcile ``feed`` (``apply_ics_sync``) and tell the user, under the name ``label``: a
+    suspect import, the changes of the coming days, the skipped items (never dropped
+    silently) and the unknown places. A new plan is asked for a change told or starting before
+    ``until`` (``planning.service.read_until``: past changes count too, the day's residence
+    change is the end of its last class)."""
+    run, changes = apply_ics_sync(
+        session, feed, imported, window, now=now, kind=kind, emptied=emptied
+    )
+    if run.status == "suspect":
+        notify(
+            session,
+            "ics_suspect",
+            f"{label} : lecture suspecte",
+            "La lecture semble vide ou a perdu beaucoup d'événements : aucune suppression n'a "
+            "été appliquée. Vérifiez la source.",
+            f"ics_suspect:{feed}:{now.date()}",
+        )
+    elif changes:
+        soon = [line for c in changes if (line := _told(c, now, tz))]
+        if soon:
+            notify(
+                session,
+                "ics_changed",
+                f"{label} modifié",
+                " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
+                "les éléments verrouillés ou commencés restent en place.",
+                f"ics_changed:{run.id}",
+            )
+        if soon or any(_starts_before(c, until) for c in changes):
+            request_replan(session, now, "ics")
+    for warning in [*imported.warnings, *imported.skipped]:
+        notify(session, "ics_warning", f"{label} : élément à vérifier", warning, f"icsw:{warning}")
+    _ask_locations(session, feed, imported.events, now, kind)
+    session.flush()
+    return run
+
+
+def _ask_locations(
+    session: Session, feed: str, events: list[FixedEvent], now: datetime, kind: str
+) -> None:
+    """Where a location no alias translates is (``written_place``): asked once per text, the
+    first event to come named, due at its start, until an alias translates it and the next sync
+    places the events; the question goes once no event of the feed names it. An all-day event
+    has no journey, so no question."""
+    places = place_directory(session)
+    unknown: dict[str, FixedEvent] = {}
+    for event in sorted(events, key=lambda e: utc(e.start)):
+        written = written_place(event.location, kind)
+        if event.all_day or not written or utc(event.end) <= utc(now):
+            continue
+        if places.resolve(written) is None:
+            unknown.setdefault(written, event)
+    asked: set[str] = set()
+    for written, event in unknown.items():
+        key = f"location:{feed}:{digest(written)}"
+        asked.add(key)
+        notify(
+            session,
+            "question",
+            "Tempo a besoin d'une précision",
+            f"Où a lieu « {event.summary} » (lieu indiqué : « {written} ») ? Donnez le lieu ou son "
+            "adresse pour que je planifie le trajet.",
+            key,
+            due_at=event.start,
+        )
+    resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
+
+
+def _starts_before(change: dict[str, Any], until: datetime) -> bool:
+    """Its old or new time starts before ``until``."""
+    return any(
+        datetime.fromisoformat(v["start_at"]) < until
+        for v in (change.get("before"), change.get("after"))
+        if v
+    )
+
+
+def _told(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
+    """A class change of times or of place in the coming days, with its old and new values
+    (None: later, or its times kept and no known place left: a place found by an alias answers
+    the question of its place only). A change of place alone is told too (issue #22)."""
+    before, after = change.get("before"), change.get("after")
+    starts = [datetime.fromisoformat(s["start_at"]) for s in (before, after) if s]
+    if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
+        return None
+    if before and after:
+        times = [
+            [datetime.fromisoformat(v[k]) for k in ("start_at", "end_at")] for v in (before, after)
+        ]
+        if times[0] == times[1]:
+            was, now_at = before.get("location"), after.get("location")
+            if was is None or was == now_at:
+                return None
+            start = datetime.fromisoformat(after["start_at"]).astimezone(tz)
+            where = now_at or "lieu inconnu"
+            return f"« {after['summary']} » du {start:%d/%m %H:%M} : {was} → {where}"
+
+    def slot(value: dict[str, Any]) -> str:
+        start = datetime.fromisoformat(value["start_at"]).astimezone(tz)
+        end = datetime.fromisoformat(value["end_at"]).astimezone(tz)
+        where = f", {value['location']}" if value.get("location") else ""
+        return f"{start:%d/%m %H:%M}-{end:%H:%M}{where}"
+
+    if before is None:
+        return None if after is None else f"« {after['summary']} » ajouté : {slot(after)}"
+    if after is None:
+        return f"« {before['summary']} » du {slot(before)} supprimé"
+    return f"« {after['summary']} » : {slot(before)} → {slot(after)}"
+
+
+HA_FEED = "calendar."
+"""The beginning of a feed that is a calendar of Home Assistant (its entity, issue #25); the
+other one is the worker's iCal feed."""
+
+
+def _over(window: Window) -> ColumnElement[bool]:
+    """The active imported events over ``window``."""
+    return and_(
+        ActivityRow.source == ICAL,
+        ActivityRow.status == "active",
+        ActivityRow.earliest_start_at < window[1],
+        ActivityRow.latest_end_at > window[0],
+    )
+
+
+def active_feeds(session: Session, window: Window) -> set[str]:
+    """The feeds with an active event over ``window``."""
+    feeds = func.distinct(func.split_part(ActivityRow.source_ref, "|", 1))
+    return set(session.scalars(select(feeds).where(_over(window))))
+
+
+def take_over(
+    session: Session,
+    courses: Mapping[str, IcsImport],
+    read: Window,
+    *,
+    now: datetime,
+    tz: ZoneInfo,
+    until: datetime,
+) -> bool:
+    """The calendars of courses of Home Assistant (feed: its events) replace the worker's iCal
+    feed (issue #25, the switch), judged once for all of them. While that feed has classes
+    over ``read``, they apply only if one of them names one of those classes (same UID, same
+    start): they replace the feed then, else it is reported and nothing changes (an empty read,
+    a wrong calendar). Each class named becomes the calendar's own, so keeps the user's answers
+    and its journeys; the rest of the feed over ``read`` is cancelled and the iCal URL erased,
+    so the worker stops. Returns whether the calendars apply."""
+    of_ha = ActivityRow.source_ref.startswith(HA_FEED, autoescape=True)
+    old = session.scalars(
+        select(ActivityRow).where(_over(read), ActivityRow.kind == "class", ~of_ha)
+    ).all()
+    named = {
+        (event.uid, utc(event.start)): occurrence_ref(feed, *event.key)
+        for feed, imported in courses.items()
+        for event in imported.events
+    }
+    matched = [
+        (row, named[found])
+        for row in old
+        if (found := (_key(row.source_ref)[0], utc(row.earliest_start_at))) in named
+    ]
+    if old and not matched:
+        notify(
+            session,
+            "ics_suspect",
+            "Agendas de cours : horaire non reconnu",
+            "Aucun agenda de cours choisi ne contient un cours de l'horaire actuel : rien n'a "
+            "été remplacé ni importé. Vérifiez les agendas choisis.",
+            f"ics_unrecognised:{now.date()}",
+        )
+        return False
+    left = sorted({feed_of(row.source_ref) for row in old})  # before a class taken is renamed
+    refs = [ref for _, ref in matched]
+    taken = set(
+        session.scalars(select(ActivityRow.source_ref).where(ActivityRow.source_ref.in_(refs)))
+    )
+    for row, ref in matched:
+        if ref not in taken:
+            row.source_ref = ref
+            taken.add(ref)
+    session.flush()
+    for feed in left:
+        label, empty = f"Horaire « {feed} »", IcsImport([])
+        sync_feed(session, feed, label, empty, read, now=now, tz=tz, until=until, emptied=True)
+    if get_setting(session, ICS_URL_SETTING) is not None:
+        set_setting(session, ICS_URL_SETTING, None)
+        replaced_by = sorted(courses)
+        audit(
+            session, "home_assistant", "update", "setting", ICS_URL_SETTING, replaced_by=replaced_by
+        )
+    return True

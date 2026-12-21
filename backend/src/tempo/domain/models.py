@@ -42,6 +42,8 @@ class FixedEvent:
     summary: str
     location: str | None = None
     recurrence_id: str | None = None
+    all_day: bool = False
+    """From midnight to midnight, local time: shown, never time taken (issue #25)."""
 
     def __post_init__(self) -> None:
         utc(self.start, "start")

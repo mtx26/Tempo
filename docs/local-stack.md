@@ -71,8 +71,8 @@ docker compose -f deploy/compose.dev.yml up -d
 - The stack also needs the `tempo-routing-belgium` volume (see [Local MOTIS](#local-motis)).
 - The national MOTIS on `http://127.0.0.1:18081` serves the tests that read
   `TEMPO_TEST_MOTIS_BE_URL`.
-- For the university timetable, enter its iCal URL in the integration
-  [options](home-assistant.md#options).
+- For the university timetable, add it to Home Assistant as a calendar and tick it in the
+  integration [options](home-assistant.md#options).
 - Lia is not part of the development stack.
 - The `front` network, needed for the local ports, gives `api` and `routing` outbound Internet
   access.

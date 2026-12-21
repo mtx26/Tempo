@@ -32,7 +32,6 @@ from tempo.const import (
     CONDITION_PER_MINUTE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_SOLVER_SECONDS,
-    DEADLINE_CALENDARS_SETTING,
     JOURNEY_ALTERNATIVES,
     MAX_NOTES_CHARS,
     MAX_POSITION_AGE,
@@ -327,7 +326,6 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "class_tolerance_minutes": get_setting(ctx.session, "class_tolerance_minutes"),
         "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
         "session_preferences": get_setting(ctx.session, SESSION_SETTING) or {},
-        "deadline_calendars": get_setting(ctx.session, DEADLINE_CALENDARS_SETTING) or [],
         "planned_locations": _planned_locations(ctx),
         "base_locations": bases,
         "residence_change_times": _change_times(ctx),
@@ -1383,9 +1381,9 @@ _STATUS_WORDS = {
 }
 """An activity's status or a session's state in the words of an error the user reads."""
 
-CLASS_CHANGES = (
-    "cours universitaire : l'iCal fait autorité ; seuls la présence, l'examen et les trajets "
-    "(aller, retour, lieu de départ) se modifient"
+IMPORTED_CHANGES = (
+    "événement d'un agenda importé (cours compris) : l'agenda fait autorité ; seuls les trajets "
+    "(aller, retour, lieu de départ), et pour un cours la présence et l'examen, se modifient"
 )
 
 
@@ -1395,7 +1393,7 @@ def _activity(ctx: OpContext, activity_id: str) -> ActivityRow:
     if row is None:
         raise OpError("activité introuvable")
     if row.kind == "class":
-        raise OpError(CLASS_CHANGES)
+        raise OpError(IMPORTED_CHANGES)
     return row
 
 
@@ -1571,8 +1569,8 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
     "(log_work for progress). A cancelled activity is restored (restore) rather than "
     "recreated, so its content is kept. A time (start) given to a flexible activity of one "
     "block places and locks it there (its conditions stay, not applied while it is locked; "
-    "set_lock frees it). A university class: only its journeys (travel_to, travel_back, "
-    "depart_from), for this occurrence or its series.",
+    "set_lock frees it). A class or another event of an imported calendar: only its journeys "
+    "(travel_to, travel_back, depart_from), for this occurrence or its series.",
     EventUpdateIn,
     mutates=True,
     replan=True,
@@ -1582,8 +1580,8 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     row = ctx.session.get(ActivityRow, parse_id(body.activity_id, "activity"), with_for_update=True)
     if row is None:
         raise OpError("activité introuvable")
-    if row.kind == "class":
-        return _update_class(ctx, row, body)
+    if row.source == ICAL:
+        return _update_imported(ctx, row, body)
     if body.place_id:
         body = body.model_copy(update={"place_id": _place(ctx, body.place_id)})
     split = {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}
@@ -1631,15 +1629,15 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         raise OpError(str(exc)) from exc
 
 
-def _update_class(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
-    """A class: only its journeys change, on this occurrence, or on the following ones or all
-    of its series (its feed and UID); an occurrence the sync adds later takes those of the
-    latest one (``sync.ics_repository``)."""
+def _update_imported(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
+    """An event of an imported calendar, a class included: only its journeys change, on this
+    occurrence, or on the following ones or all of its series (its feed and UID); an occurrence
+    the sync adds later takes those of the latest one (``sync.ics_repository``)."""
     given = set(body.model_dump(exclude_defaults=True)) - {"activity_id", "scope"}
     if lesson.status == "cancelled":
-        raise OpError("cours introuvable")
+        raise OpError("événement introuvable")
     if not given or given - {"travel_to", "travel_back", "depart_from"}:
-        raise OpError(CLASS_CHANGES)
+        raise OpError(IMPORTED_CHANGES)
     values = _travel(ctx, body)
     rows = [lesson]
     if body.scope != "occurrence":
@@ -1738,8 +1736,8 @@ class CancelEventIn(Strict):
 @operation(
     "cancel_event",
     "Cancel an activity (kept in history; study or a task abandoned: its remaining sessions "
-    "go), or a recurring event's occurrence / following / whole series. University classes "
-    "cannot be cancelled here (iCal is the authority).",
+    "go), or a recurring event's occurrence / following / whole series. A class or another "
+    "event of an imported calendar cannot be cancelled here (its calendar is the authority).",
     CancelEventIn,
     mutates=True,
     replan=True,
@@ -1747,6 +1745,8 @@ class CancelEventIn(Strict):
 )
 def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
+    if row.source == ICAL:  # its calendar would bring it back at the next read
+        raise OpError(IMPORTED_CHANGES)
     if row.status not in ("active", "to_confirm"):
         raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     if row.series_id is None or body.scope == "occurrence":
@@ -2355,11 +2355,6 @@ class SettingsChangeIn(Strict):
     )
     departure_reminder_minutes: list[Annotated[int, Field(ge=0)]] | None = Field(
         default=None, description="Minutes before the advised leave time"
-    )
-    deadline_calendars: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
-        default=None,
-        description="Calendars of deadlines (Home Assistant calendar entity ids or feed names): "
-        "their events are shown, never busy time (replaces the list)",
     )
     session_preferences: dict[str, int] | None = Field(
         default=None,
@@ -3358,13 +3353,14 @@ def _plan_told(ctx: OpContext, version: ScheduleVersion, *, published: bool) -> 
 
 def kept_activities(ctx: OpContext, ids: list[str]) -> list[dict[str, Any]]:
     """The activities a request keeps, as they are now; a class, which never moves for a request
-    (iCal is its authority), asks nothing and is left out (user's decision of 21/12)."""
+    (iCal is its authority), asks nothing and is left out (user's decision of 21/12), as any
+    event of an imported calendar."""
     kept = []
     for activity_id in ids:
         row = ctx.session.get(ActivityRow, parse_id(activity_id, "activity"), with_for_update=True)
         if row is None:
             raise OpError("activité introuvable")
-        if row.kind == "class":
+        if row.source == ICAL:
             continue
         if row.status != "active" or row.start_at is None:
             raise OpError(f"activité à conserver indisponible : « {row.title} »")

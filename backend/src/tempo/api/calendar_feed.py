@@ -13,6 +13,10 @@ From 14 days ago to 60 days ahead, times in UTC (right after midnight and across
 time); identifiers stable when the plan is computed again (an activity, a session and a
 journey keep their row). A day without journey gives a valid feed without event. Nothing can
 be changed through them (the conversation stays the only business interface).
+- ``GET /calendar/<token>/<feed>.webcal``: a redirection to the feed in ``webcal:``, where a
+  phone offers to subscribe in one tap (the options of Home Assistant link to it: its markdown
+  keeps only https links).
+
 Calendar apps cannot send an Authorization header, so the URL carries a dedicated secret
 (``calendar_token``), compared in constant time; a wrong token gets 404 (the feed's existence
 is not revealed).
@@ -25,6 +29,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 from icalendar import Calendar, Event
 
 from tempo.api.location import SessionDep
@@ -50,10 +55,23 @@ def journeys(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/calendar/{presented}/{name}.ics", include_in_schema=False)
-    def feed(presented: str, name: str, request: Request, session: SessionDep) -> Response:
+    def check(presented: str, name: str) -> None:
         if not hmac.compare_digest(presented.encode(), token) or name not in CALENDARS:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+
+    @router.get("/calendar/{presented}/{name}.webcal", include_in_schema=False)
+    def subscribe(presented: str, name: str, request: Request) -> RedirectResponse:
+        """One tap on the phone (user's request of 21/12): Home Assistant links only in https,
+        this sends to the feed in ``webcal:``, where the phone offers to subscribe."""
+        check(presented, name)
+        feed_url = request.url.replace(
+            scheme="webcal", path=request.url.path[: -len("webcal")] + "ics"
+        )
+        return RedirectResponse(str(feed_url), status.HTTP_302_FOUND)
+
+    @router.get("/calendar/{presented}/{name}.ics", include_in_schema=False)
+    def feed(presented: str, name: str, request: Request, session: SessionDep) -> Response:
+        check(presented, name)
         clock: Callable[[], datetime] = request.app.state.clock
         now = clock()
         items = schedule_items(

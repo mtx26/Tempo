@@ -24,7 +24,7 @@ written for Linux bash. On Windows, use WSL.
 - Docker Engine with the Compose plugin, for MOTIS and the development stack.
 - For routing data: a Belgian Mobility Standard key
   ([server settings](configuration.md#server-settings)).
-- Optional: the university timetable iCal URL, entered in the integration
+- Optional: a calendar of courses in Home Assistant, ticked in the integration
   [options](home-assistant.md#options).
 
 ## Tests and quality checks

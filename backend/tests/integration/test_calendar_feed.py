@@ -125,6 +125,26 @@ def test_wrong_or_missing_token_reveals_nothing(
         assert api.get(f"/calendar/{FEED_TOKEN}/planning.ics").status_code == 404
 
 
+def test_a_tap_on_the_phone_subscribes_to_a_feed(
+    sessions: sessionmaker[Session], database_url: str
+) -> None:
+    """Home Assistant keeps only https links (its markdown drops ``webcal:``): its options link
+    to ``<feed>.webcal``, which sends the phone to the feed in ``webcal:``, where iOS offers to
+    subscribe (user's request of 21/12). The same token guards it."""
+    with client(database_url, calendar_token=FEED_TOKEN) as api:
+        for name in ("planning", "trajets"):
+            response = api.get(
+                f"https://tempo.example/calendar/{FEED_TOKEN}/{name}.webcal",
+                follow_redirects=False,
+            )
+            assert response.status_code == 302, response.text
+            assert response.headers["location"] == (
+                f"webcal://tempo.example/calendar/{FEED_TOKEN}/{name}.ics"
+            )
+        for path in (f"{API_TOKEN}/planning", f"{FEED_TOKEN}/other"):
+            assert api.get(f"/calendar/{path}.webcal", follow_redirects=False).status_code == 404
+
+
 def test_home_assistant_gets_the_feed_paths_with_its_service_token(database_url: str) -> None:
     auth = {"Authorization": f"Bearer {API_TOKEN}"}
     with client(database_url, calendar_token=FEED_TOKEN) as api:

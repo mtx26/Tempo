@@ -653,8 +653,9 @@ def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
         error("search_journey", origin="place:home", destination=f"activity:{nowhere}"),
     ]
     assert told == [
-        "cours universitaire : l'iCal fait autorité ; seuls la présence, l'examen et les "
-        "trajets (aller, retour, lieu de départ) se modifient",
+        "événement d'un agenda importé (cours compris) : l'agenda fait autorité ; seuls les "
+        "trajets (aller, retour, lieu de départ), et pour un cours la présence et l'examen, se "
+        "modifient",
         "travail en minutes : seulement pour l'étude et les tâches (une autre activité se "
         "déclare faite, faite en partie ou manquée)",
         "échéance : pour l'étude et les tâches seulement",

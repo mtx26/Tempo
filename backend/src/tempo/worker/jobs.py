@@ -1,9 +1,9 @@
 """Background jobs. Each job is a plain function over a session factory so it can
 be tested against a real PostgreSQL without the scheduling loop.
 
-- ``ics_sync``: download the university feed (URL saved from Home Assistant, ``PUT /v1/ics``;
-  it often embeds a personal token: never logged), parse window + margin, reconcile, notify
-  near-term changes and request a re-plan when anything changed.
+- ``ics_sync``: download the university feed (the URL saved from Home Assistant before 0.24,
+  ``PUT /v1/ics``, until a calendar of courses replaces it; it often embeds a personal token:
+  never logged), parse window + margin, reconcile and tell the user (``sync_feed``).
   Protected commitments are never moved here: the re-plan turns conflicts into proposals.
 - ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
   round, ``planning.profiles``).
@@ -43,11 +43,11 @@ from tempo.const import (
     DEPARTURE_LOOKAHEAD,
     ICS_MARGIN,
     ICS_PAST,
+    ICS_URL_SETTING,
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
     LEFT_PLACE_RADIUS_M,
     MAX_ICS_BYTES,
-    NEAR_TERM_CHANGE,
     NIGHTLY_REPLAN,
     NOTIFICATION_RETENTION,
     ON_BOARD_RADIUS_M,
@@ -89,11 +89,9 @@ from tempo.db.store import (
     replan_request,
     replan_state,
     request_replan,
-    resolve_absent,
     set_setting,
     trip_conditions,
 )
-from tempo.domain.models import FixedEvent
 from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
 from tempo.planning import profiles
 from tempo.planning.engine import under_way
@@ -105,7 +103,7 @@ from tempo.planning.service import (
     replan,
 )
 from tempo.sync.ics import IcsParseError, parse_ics
-from tempo.sync.ics_repository import apply_ics_sync, buildings
+from tempo.sync.ics_repository import sync_feed
 from tempo.timeutil import utc
 from tempo.transport.access import around, published_access
 from tempo.transport.departure import (
@@ -286,7 +284,11 @@ def ics_sync(
     tz: ZoneInfo,
     *,
     source_name: str = "université",
+    url: str | None = None,
 ) -> dict[str, int]:
+    """Import the iCal feed ``data`` (downloaded from ``url``, when given: dropped if that URL is
+    no longer the saved one, as when a calendar of courses of Home Assistant has replaced it
+    meanwhile, issue #25)."""
     window = (now - ICS_PAST, now + CALENDAR_FUTURE)
     try:
         imported = parse_ics(data, window[0], window[1] + ICS_MARGIN, default_tz=tz)
@@ -294,122 +296,18 @@ def ics_sync(
         raise JobError(str(exc)) from None
     with sessions() as session:
         lock_replan(session)
-        run, changes = apply_ics_sync(session, source_name, imported, window, now=now)
-        counts = {
+        if url is not None and get_setting(session, ICS_URL_SETTING) != url:
+            return {}
+        until = read_until(session, now, tz)
+        label = "Horaire universitaire"
+        run = sync_feed(session, source_name, label, imported, window, now=now, tz=tz, until=until)
+        session.commit()
+        return {
             "added": run.added,
             "removed": run.removed,
             "changed": run.changed,
             "restored": run.restored,
         }
-        changed = sum(counts.values())
-        if run.status == "suspect":
-            notify(
-                session,
-                "ics_suspect",
-                "Horaire universitaire suspect",
-                "Le flux iCal semble vide ou a perdu beaucoup d'événements : aucune suppression "
-                "n'a été appliquée. Vérifiez le calendrier de l'université.",
-                f"ics_suspect:{now.date()}",
-            )
-        elif changed:
-            soon = [line for c in changes if (line := _ics_change(c, now, tz))]
-            if soon:
-                notify(
-                    session,
-                    "ics_changed",
-                    "Horaire universitaire modifié",
-                    " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
-                    "les éléments verrouillés ou commencés restent en place.",
-                    f"ics_changed:{run.id}",
-                )
-            # Past changes count too: the day's residence change is the end of its last class.
-            until = read_until(session, now, tz)
-            if soon or any(_starts_before(c, until) for c in changes):
-                request_replan(session, now, "ics")
-        for warning in [*imported.warnings, *imported.skipped]:
-            # Skipped items (all-day or invalid events) are never dropped silently.
-            notify(
-                session,
-                "ics_warning",
-                "Horaire : élément à vérifier",
-                warning,
-                f"icsw:{warning}",
-            )
-        _ask_locations(session, source_name, imported.events, now)
-        session.commit()
-        return counts
-
-
-def _ask_locations(session: Session, feed: str, events: list[FixedEvent], now: datetime) -> None:
-    """Where a location no alias translates is: asked once per text of its buildings
-    (``buildings``: the first class to come named, due at its start), until an alias translates
-    it and the next sync places the classes; the question goes once no class of the feed names
-    it."""
-    places = place_directory(session)
-    unknown: dict[str, FixedEvent] = {}
-    for event in sorted(events, key=lambda e: utc(e.start)):
-        written = buildings(event.location)
-        if written and utc(event.end) > utc(now) and places.resolve(written) is None:
-            unknown.setdefault(written, event)
-    asked: set[str] = set()
-    for written, event in unknown.items():
-        key = f"location:{feed}:{digest(written)}"
-        asked.add(key)
-        notify(
-            session,
-            "question",
-            "Tempo a besoin d'une précision",
-            f"Où a lieu « {event.summary} » (lieu indiqué : « {written} ») ? Donnez le lieu ou son "
-            "adresse pour que je planifie le trajet.",
-            key,
-            due_at=event.start,
-        )
-    resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
-
-
-def _starts_before(change: dict[str, Any], until: datetime) -> bool:
-    """Its old or new time starts before ``until`` (``planning.service.read_until``)."""
-    return any(
-        datetime.fromisoformat(v["start_at"]) < until
-        for v in (change.get("before"), change.get("after"))
-        if v
-    )
-
-
-def _ics_change(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
-    """A class change of times or of place in the coming days, with its old and new values
-    (None: later, or its times kept and no known place left: a place found by an alias answers
-    the question of its place only). A change of place alone is told too (issue #22)."""
-    before, after = change.get("before"), change.get("after")
-    starts = [datetime.fromisoformat(s["start_at"]) for s in (before, after) if s]
-    if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
-        return None
-    if before and after:
-        times = [
-            [datetime.fromisoformat(v[k]) for k in ("start_at", "end_at")] for v in (before, after)
-        ]
-        if times[0] == times[1]:
-            was, now_at = before.get("location"), after.get("location")
-            if was is None or was == now_at:
-                return None
-            start = datetime.fromisoformat(after["start_at"]).astimezone(tz)
-            where = now_at or "lieu inconnu"
-            return f"« {after['summary']} » du {start:%d/%m %H:%M} : {was} → {where}"
-
-    def slot(value: dict[str, Any]) -> str:
-        start = datetime.fromisoformat(value["start_at"]).astimezone(tz)
-        end = datetime.fromisoformat(value["end_at"]).astimezone(tz)
-        where = f", {value['location']}" if value.get("location") else ""
-        return f"{start:%d/%m %H:%M}-{end:%H:%M}{where}"
-
-    if before is None:
-        return None if after is None else f"« {after['summary']} » ajouté : {slot(after)}"
-    if after is None:
-        return f"« {before['summary']} » du {slot(before)} supprimé"
-    return f"« {after['summary']} » : {slot(before)} → {slot(after)}"
-
-
-# --- re-planning ---
 
 
 def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:

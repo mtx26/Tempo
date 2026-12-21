@@ -41,7 +41,7 @@ flowchart LR
 
 | Component | Role |
 |---|---|
-| **API** (FastAPI, `python -m tempo.api`) | Authenticated HTTP API. Every business read and change goes through one typed operation catalog (`tempo.assistant.catalog`), shared by the conversation, Home Assistant and connected services; Home Assistant's technical paths (`/v1/location`, `/v1/zones`, `/v1/ics`, `/v1/status`, `/v1/diagnostics`) are separate. `/health` is public. The `/v1/` paths and `/mcp` need the client's own token ([which token opens what](configuration.md#server-settings)). `/mcp` serves Lia and Claude. Two optional read-only iCalendar feeds under `/calendar/` serve a phone calendar: « Planning Tempo » (what Tempo creates, never an imported class) and « Trajets Tempo » (one event per trip, with its lines and stops, linked to its activity). |
+| **API** (FastAPI, `python -m tempo.api`) | Authenticated HTTP API. Every business read and change goes through one typed operation catalog (`tempo.assistant.catalog`), shared by the conversation, Home Assistant and connected services; Home Assistant's technical paths (`/v1/location`, `/v1/zones`, `/v1/calendars`, `/v1/ics` (until the switch to calendars), `/v1/status`, `/v1/diagnostics`) are separate. `/health` is public. The `/v1/` paths and `/mcp` need the client's own token ([which token opens what](configuration.md#server-settings)). `/mcp` serves Lia and Claude. Two optional read-only iCalendar feeds under `/calendar/` serve a phone calendar: « Planning Tempo » (what Tempo creates, never an imported class) and « Trajets Tempo » (one event per trip, with its lines and stops, linked to its activity). |
 | **PostgreSQL 16** | Single source of truth: activities, places, scheduling conditions, published plans, proposals and the drafts of pending requests, notifications and job state. Home Assistant stores no planning data. Alembic migrations manage the schema ([database migrations](operations.md#database-migrations)). |
 | **OR-Tools CP-SAT** | Runs inside the API and the worker. **One** constraint model places study and every flexible activity around fixed events and mandatory travel, using MOTIS travel times, over a rolling horizon of 14 days by default. An independent validator checks the plan before it is published. Time limit: 30 s in the worker, 20 s for a request from the conversation. |
 | **MOTIS** ([image](container-images.md)) | Self-hosted door-to-door routing on Belgian GTFS timetables and OpenStreetMap, plus local geocoding for address search. Real-time data for SNCB, TEC and De Lijn arrive through the GTFS-RT relay; STIB is routed on its static GTFS only. GPS coordinates never go to an external routing service. Details: [routing](routing.md). |
@@ -86,8 +86,8 @@ sequenceDiagram
 
 Outside a conversation, the worker replans and publishes the plan itself. Home Assistant polls
 the backend for the plan, the remaining work, proposals and notifications. It pushes the GPS
-position of the phone's configured `device_tracker` to `/v1/location` and the zones chosen as
-known places to `/v1/zones`.
+position of the phone's configured `device_tracker` to `/v1/location`, the zones chosen as
+known places to `/v1/zones` and the events of the ticked calendars to `/v1/calendars`.
 
 ## Activities and the plan
 

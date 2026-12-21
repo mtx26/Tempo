@@ -89,7 +89,10 @@ def tick(
     with suppress(SQLAlchemyError), sessions() as session:  # outage: recorded by the jobs below
         ics_url = get_setting(session, ICS_URL_SETTING)
     if ics_url is not None and (due_ics or ics_url != previous_ics_url):
-        run_job(sessions, "ics_sync", lambda: ics_sync(sessions, fetch_ics(http, ics_url), now, tz))
+        url = ics_url
+        run_job(
+            sessions, "ics_sync", lambda: ics_sync(sessions, fetch_ics(http, url), now, tz, url=url)
+        )
     if due_ics:
         run_job(sessions, "series", lambda: series_job(sessions, now))
     if isinstance(routing, MotisClient):

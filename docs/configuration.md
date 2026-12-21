@@ -4,8 +4,9 @@ The server reads its settings from Docker secrets or `TEMPO_*` environment varia
 `tempo_<setting>` mounted at `/run/secrets/tempo_<setting>` is read from its file. No secret is
 stored in Git or written to the logs.
 
-The settings chosen in Home Assistant (university timetable iCal URL, calendars of deadlines,
-zones) are stored in the database: see the integration's [options](home-assistant.md#options).
+The zones chosen in Home Assistant are stored in the database; the course and busy calendars
+are read by the integration and their events sent to Tempo: see the integration's
+[options](home-assistant.md#options).
 Everything else (places, residences, scheduling conditions, preferences, reminders) is said to
 Lia: see [usage](usage.md).
 

@@ -167,14 +167,14 @@ M -- T
   sa source (`coach`, `const.SERVICE_SOURCES`), sinon 403 ; celui de Claude
   (`tempo_claude_token`) rien de l'API REST, seulement `/mcp` ; celui de Lia
   (`tempo_lia_token`) non plus.
-- **Échéances Moodle = tâches de moodlebox** (décision de l'utilisateur du 19/12, remplace
-  « Moodle hors de Tempo ») : moodlebox est un service comme coachbox, jeton
-  `tempo_moodlebox_token`, source `moodle` ; une échéance est une tâche (`create_event`,
-  `kind` `task`, `deadline`), gardée sans être planifiée tant qu'elle n'a pas d'estimation
-  (`to_confirm`), et renvoyée en place avec `completed` une fois rendue : elle est alors
-  terminée, même sans estimation (migration `0041`). Sans estimation, elle n'est pas annoncée
-  « Séances à confirmer » : seulement listée avec son échéance, l'utilisateur donne sa durée à
-  Lia s'il veut du temps réservé (décision du 19/12, #35).
+- **Échéances Moodle hors de Tempo** (décision de l'utilisateur du 21/12, remplace celle du
+  19/12, « tâches de moodlebox ») : une remise est une tâche que moodlebox montre dans HA
+  (moodlebox#1) ; Tempo n'en reçoit plus. Pour du temps sur un devoir, l'utilisateur le demande
+  à Lia, qui a le contexte par ses serveurs MCP et crée la tâche dans Tempo avec son échéance.
+  Tant que moodlebox écrit encore ses tâches (source `moodle`, jeton `tempo_moodlebox_token`),
+  elles sont traitées comme celles de tout service : gardées sans être planifiées tant qu'elles
+  n'ont pas d'estimation (`to_confirm`), terminées en place avec `completed` (migration
+  `0041`), jamais annoncées « Séances à confirmer » (#35).
 - **Serveur MCP de Lia** (`/mcp` avec le jeton de Lia, `api/lia.py`, étape E3 du plan A) :
   Lia, l'unique agent de conversation (hors de Tempo), reçoit la consigne du service
   (`SERVICE`), les outils `model_tools` dans un ordre stable (`decide_proposal` marqué `lia/first`) et
@@ -296,7 +296,7 @@ supplémentaire.
 |---|---|
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `tool` : outil des assistants, sinon réservée aux clients de l'API, `acknowledge_notification` pour Home Assistant) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Ce que Tempo donne à la conversation de Lia ; Tempo n'appelle aucun modèle (issue #32). `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré avec le plan calculé (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants puis publie ce plan tel quel (issue #2) ; brouillons, reprise, `decide_proposal`. `conversation.py` : consigne du service (`SERVICE`, règles `RULES`) servie à Lia ; la boucle d'appels d'outils, son budget de temps et le modèle sont ceux de Lia (`lia.loop`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/zones` (`api/zones.py`, issue #34 : les zones choisies dans HA, poussées comme la position, jamais une opération ; §7), `/v1/ics` (`api/ics.py`, réglage technique : URL iCal de l'université saisie dans les options de HA et affichée en clair (08/12) ; `GET` rend l'URL enregistrée et la dernière synchronisation (`job_statuses`) ; `PUT` l'enregistre (https seulement) ou l'efface (`null`), un refus 422 ne cite pas la valeur ; stockée en clair dans `app_setting`, donc dans les sauvegardes ; jamais journalisée, auditée sans sa valeur, jamais lue par le catalogue ni exposée au LLM), et deux flux iCalendar **en lecture seule** (`api/calendar_feed.py`, issue #28) : `/calendar/<jeton>/planning.ics` (« Planning Tempo » : ce que Tempo crée, activités et séances, sans les trajets ; un cours importé n'est jamais republié, filtré par sa provenance `source` `ical`, jamais par son titre ; Tempo s'en sert toujours pour planifier) et `/calendar/<jeton>/trajets.ics` (« Trajets Tempo » : un événement par trajet, du départ à l'arrivée, titré par ses seules lignes, p. ex. « E110 → 18 », décrit par `transport.itinerary.describe_travel` comme dans Home Assistant (étapes, arrêts, quais, « À savoir : »), lié par `RELATED-TO` à l'activité qu'il sert (`schedule_items` `activity_ref`, l'ancre du trajet)) ; aucun événement dans les deux ; de J−14 à J+60 ; heures en UTC (justes après minuit et au changement d'heure) ; identifiants stables d'un recalcul à l'autre (activité, séance et trajet gardent leur ligne) ; un jour sans trajet donne un flux valide vide ; pour l'abonnement d'un agenda de téléphone ; l'ancien `/calendar/<jeton>.ics` est retiré ; `/v1/status` donne `calendar_paths` à Home Assistant, qui affiche les deux URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton ou flux inconnu = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/zones` (`api/zones.py`, issue #34 : les zones choisies dans HA, poussées comme la position, jamais une opération ; §7), `/v1/calendars` (`api/calendars.py`, issue #25 : les agendas cochés dans HA, poussés comme les zones, jamais une opération ; §6), `/calendar/<jeton>/<flux>.webcal` (redirection vers le flux en `webcal:`, pour s'abonner d'un geste depuis les options de HA), `/v1/ics` (`api/ics.py`, réglage technique : URL iCal de l'université, saisie dans les options de HA jusqu'à la 0.23.2 et effacée par la bascule vers un agenda de cours (#25) ; route retirée une version après ; `GET` rend l'URL enregistrée et la dernière synchronisation (`job_statuses`) ; `PUT` l'enregistre (https seulement) ou l'efface (`null`), un refus 422 ne cite pas la valeur ; stockée en clair dans `app_setting`, donc dans les sauvegardes ; jamais journalisée, auditée sans sa valeur, jamais lue par le catalogue ni exposée au LLM), et deux flux iCalendar **en lecture seule** (`api/calendar_feed.py`, issue #28) : `/calendar/<jeton>/planning.ics` (« Planning Tempo » : ce que Tempo crée, activités et séances, sans les trajets ; un cours importé n'est jamais republié, filtré par sa provenance `source` `ical`, jamais par son titre ; Tempo s'en sert toujours pour planifier) et `/calendar/<jeton>/trajets.ics` (« Trajets Tempo » : un événement par trajet, du départ à l'arrivée, titré par ses seules lignes, p. ex. « E110 → 18 », décrit par `transport.itinerary.describe_travel` comme dans Home Assistant (étapes, arrêts, quais, « À savoir : »), lié par `RELATED-TO` à l'activité qu'il sert (`schedule_items` `activity_ref`, l'ancre du trajet)) ; aucun événement dans les deux ; de J−14 à J+60 ; heures en UTC (justes après minuit et au changement d'heure) ; identifiants stables d'un recalcul à l'autre (activité, séance et trajet gardent leur ligne) ; un jour sans trajet donne un flux valide vide ; pour l'abonnement d'un agenda de téléphone ; l'ancien `/calendar/<jeton>.ics` est retiré ; `/v1/status` donne `calendar_paths` à Home Assistant, qui affiche les deux URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton ou flux inconnu = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -799,12 +799,6 @@ Règles du modèle :
   publié, `observed` la dernière observation du worker. `work_log.block_id` référence la séance
   (`ON DELETE SET NULL`).
 - Événement journée entière : `busy` le fait bloquer ses jours, sinon il est seulement affiché.
-- Agendas d'échéances (issue #25) : le réglage `deadline_calendars` (noms de flux, identifiants
-  `calendar.*` de Home Assistant, choisis dans les options de l'intégration ou par
-  `update_settings`) classe un agenda : ses événements sont affichés, jamais du temps occupé
-  (`ActivityRow.blocks_time`, appliqué là où les événements deviennent des contraintes :
-  `planning.service.build_input`, `views.schedule_items` (`busy`) et `free_time`). La
-  synchronisation iCal (`worker.jobs.ics_sync`, `sync.ics_repository`) est inchangée.
 - Trajets d'une activité, cours compris (étape T2, décision de l'utilisateur du 03/12 : un
   trajet appartient toujours à son activité) : `travel_to` (aller ; faux : l'utilisateur s'y
   rend par ses propres moyens), `travel_back` (retour ; faux : il rentre par ses propres
@@ -928,12 +922,44 @@ flowchart TD
   source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
   première occurrence, avec avertissement ; une série déplacée est appariée par UID et mise à
   jour en place. Une panne ou un import partiel n'est jamais une suppression générale. L'URL
-  du flux est saisie dans les options de l'intégration HA (`PUT /v1/ics`, §3) ; le worker la lit
+  du flux était saisie dans les options de l'intégration HA jusqu'à la 0.23.2 (`PUT /v1/ics`,
+  §3) ; un agenda de cours de HA la remplace (« Agendas de Home Assistant » ci-dessous) ; le
+  worker la lit
   en base à chaque tour et synchronise une URL nouvelle dès ce tour, sans attendre
   `ICS_INTERVAL_MINUTES`. Sans URL, rien n'est synchronisé ; effacer l'URL laisse les cours
   déjà importés.
+- **Agendas de Home Assistant** (issue #25, `api.calendars`) : l'utilisateur coche ses agendas
+  une fois dans les options de l'intégration, en « Agendas de cours » (des cours) ou « Autres
+  agendas (occupés) » (des engagements fixes, catégorie `personal`). L'intégration les lit dans
+  HA (`async_get_events` de l'entité : uid et recurrence_id, que `calendar.get_events` ne rend
+  pas) de la veille à 67 jours, et les pousse par `PUT /v1/calendars` quand leur contenu change,
+  au moins une fois par jour. Chaque agenda est rapproché comme le flux iCal
+  (`sync.ics_repository.sync_feed`, flux = son entité, mêmes avis, même recalcul, mêmes
+  questions de lieu) ; les sept derniers jours lus servent seulement à apparier un événement
+  déplacé. Un événement journée entière est affiché, jamais du temps occupé (catégorie
+  `personal`, `all_day`) ; sans UID ou de durée nulle, il est signalé, jamais gardé. Un agenda
+  que HA n'a pas pu lire arrive « indisponible » et garde ses événements ; un agenda vide alors
+  qu'il en avait est `suspect` ; un agenda décoché perd ses événements sur la période lue. La
+  catégorie suit la liste de l'agenda. Le lieu d'un cours se lit par ses bâtiments, celui d'un
+  autre engagement tel qu'il est écrit ; un événement journée entière n'a ni trajet ni question
+  de lieu ; « Changements de cours » ne publie que des cours. L'agenda fait autorité sur chacun
+  de ses événements, comme l'iCal sur un cours : en conversation, on ne les modifie ni ne les
+  annule, la lecture suivante déferait le changement (`catalog.IMPORTED_CHANGES`) ; seuls leurs
+  trajets changent, et un autre engagement se déclare fait ou manqué comme toute activité. Bascule
+  (`sync.ics_repository.take_over`, jugée une fois pour tous les agendas de cours d'une
+  poussée) : tant que le flux iCal du worker a des cours sur la période lue, les agendas de
+  cours ne s'appliquent que si l'un d'eux en nomme un (même UID, même début) ; sinon c'est
+  signalé « horaire non reconnu » et rien ne change (lecture vide, agenda mal choisi). Quand
+  ils s'appliquent, chaque cours nommé devient celui de son agenda, avec la réponse de
+  l'utilisateur sur un examen et ses trajets ; les autres cours du flux sont retirés sur la
+  période lue et l'URL iCal est effacée, donc le worker s'arrête ; un téléchargement en cours
+  dont l'URL n'est plus celle enregistrée n'importe rien. L'intégration lit les agendas au
+  plus toutes les 5 min (un agenda CalDAV interroge son serveur à chaque lecture).
 - **Sport** : entraînements et compétitions se disent dans la conversation ou arrivent d'un
-  service connecté (§4). Tempo ne lit plus les e-mails du coach (demande de l'utilisateur du
+  service connecté (§4). Décision de l'utilisateur du 21/12 (« par Tempo, dès le mail ») :
+  coachbox envoie les séances à Tempo à chaque e-mail du coach, Tempo les place et HA les
+  affiche par Tempo ; Lia et claude.ai lisent leur détail par le MCP de coachbox ; ni liste
+  coachbox dans HA, ni MQTT (HA n'en tire ni agenda ni liste). Tempo ne lit plus les e-mails du coach (demande de l'utilisateur du
   01/12) : le service indépendant coachbox (dépôt séparé) lit la boîte (expéditeur exact,
   verdict DMARC/DKIM du serveur de réception de l'utilisateur, lecture seule), fait lire chaque
   e-mail et ses `.docx` par Claude (depuis coachbox 0.7.0 ; avant, Gemini ; sortie
@@ -2479,7 +2505,7 @@ flowchart TD
   la même adresse cliente. PostgreSQL et le relais ne sont jamais publiés.
 - Sécurité : un jeton d'API aléatoire et un jeton distinct pour les flux `/calendar/<jeton>/…`
   (mauvais jeton : 404 ; deux jetons identiques sont refusés au démarrage), tous deux générés
-  par `secrets.token_urlsafe` (`portainer/tempo/make_swarm_secrets.py` de mtx26/infrastructure,
+  par `secrets.token_urlsafe` (`portainer/assistant/make_swarm_secrets.py` de mtx26/infrastructure,
   `deploy/make_dev_secrets.py` en développement)
   et comparés à temps constant (`hmac.compare_digest`) ; la protection contre les essais repose
   sur le réseau : port de l'API non exposé à Internet, tunnel Cloudflare limité à `/calendar/` ;
@@ -2521,7 +2547,7 @@ flowchart TD
   l'API et de MOTIS sans les paramètres des requêtes. Docker et Glances restent les sources pour les ressources
   de l'hôte. Une collecte OpenTelemetry exigerait une destination de télémétrie adaptée.
 - coachbox (dépôt séparé, image `ghcr.io/mtx26/coachbox:${COACHBOX_VERSION}`) tourne dans la
-  pile de production (mtx26/infrastructure, `portainer/tempo/`), une réplique, durci comme les
+  pile de production (mtx26/infrastructure, `portainer/assistant/`), une réplique, durci comme les
   autres services (racine en lecture seule, /tmp en mémoire) : variables `COACHBOX_IMAP_HOST`,
   `COACHBOX_IMAP_USER`, `COACHBOX_SENDER`,
   `COACHBOX_AUTHSERV_ID`, `COACHBOX_SINCE` (obligatoire : les e-mails envoyés avant cette
@@ -2547,7 +2573,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 
 | Besoin | État | Preuve / écart |
 |---|---|---|
-| B01 Conversation | Partiel | Depuis la 0.22.0, le corpus de conversation passe par la boucle de Lia elle-même (`tests/integration/lia_pilot.py`, modèle simulé, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`), avec Lia 0.3.1 (Claude), dépendance de développement épinglée sur son tag `lia-v0.3.1` (`[tool.uv.sources]` de `backend/pyproject.toml`), la version du service `lia` dans la pile de production (`portainer/tempo/stack.yml` de mtx26/infrastructure), en local comme en CI ; l'API Claude y est simulée comme dans les tests de Lia (SDK `anthropic` sur un transport `httpx2` scripté). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Le modèle réel de Lia (Claude) n'est pas vérifié ici. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
+| B01 Conversation | Partiel | Depuis la 0.22.0, le corpus de conversation passe par la boucle de Lia elle-même (`tests/integration/lia_pilot.py`, modèle simulé, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`), avec Lia 0.3.1 (Claude), dépendance de développement épinglée sur son tag `lia-v0.3.1` (`[tool.uv.sources]` de `backend/pyproject.toml`), la version du service `lia` dans la pile de production (`portainer/assistant/stack.yml` de mtx26/infrastructure), en local comme en CI ; l'API Claude y est simulée comme dans les tests de Lia (SDK `anthropic` sur un transport `httpx2` scripté). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Le modèle réel de Lia (Claude) n'est pas vérifié ici. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas en service continu au 25/11 (worker non déployé). Worker déployé et actif en production depuis le 06/12 (0.9.0, URL lue alors dans le secret `tempo_ics_url`) ; la 0.10.0, qui prend l'URL saisie dans HA, est publiée le 07/12 mais pas encore déployée. |
@@ -2563,7 +2589,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B14 Notifications | Vérifié | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan, dit dans le rappel) ; textes courts, prochain véhicule en cas de retard, une notification par engagement (10/12) ; une seule source de notifications (HA ne les duplique plus). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm `tempo` de production dans le dépôt `mtx26/infrastructure` (`portainer/tempo/`), suivie par Git via Portainer : un commit poussé sur `main` de ce dépôt la redéploie, chaque image y est fixée sur une version publiée ; images GHCR `tempo-backend` et `tempo-routing` construites et testées par la CI sur `main`, puis promues `X.Y.Z` sans reconstruction par l'étiquette `vX.Y.Z`, qui crée la release (docs/releasing.md) ; image officielle `postgres:16.16-alpine3.24` épinglée ; aucun fichier du dépôt monté (décisions 12-13 ci-dessous). Déploiement : la production porte la 0.22.1 (schéma 0041 ; `tempo-backend` et `tempo-routing` 0.22.1 dans la pile, lue le 20/12) jusqu'au déploiement de la 0.23.0 ; worker actif, coachbox, Lia seule couche de conversation (§11) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm `assistant` de production (ex-`tempo`, renommée le 21/12) dans le dépôt `mtx26/infrastructure` (`portainer/assistant/`), suivie par Git via Portainer : un commit poussé sur `main` de ce dépôt la redéploie, chaque image y est fixée sur une version publiée ; images GHCR `tempo-backend` et `tempo-routing` construites et testées par la CI sur `main`, puis promues `X.Y.Z` sans reconstruction par l'étiquette `vX.Y.Z`, qui crée la release (docs/releasing.md) ; image officielle `postgres:16.16-alpine3.24` épinglée ; aucun fichier du dépôt monté (décisions 12-13 ci-dessous). Déploiement : la production porte la 0.22.1 (schéma 0041 ; `tempo-backend` et `tempo-routing` 0.22.1 dans la pile, lue le 20/12) jusqu'au déploiement de la 0.23.0 ; worker actif, coachbox, Lia seule couche de conversation (§11) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |
 
 Recette sur la pile complète du 24/11/2026, rejouée le 26/11 en 0.8.2
 (`scripts/live_scenario.py`, PostgreSQL et MOTIS national réels, worker actif ; ancien
@@ -5250,7 +5276,7 @@ Comportement observable inchangé (calendrier, alertes, tolérance, présence, t
   `activity:<id>`. Une exception d'occurrence de série est l'état de la ligne de
   l'occurrence (`cancelled`, ses champs, `user_modified`) ; une exception d'une occurrence non
   matérialisée crée sa ligne.
-- Code : la synchronisation (`sync/ics_repository.py`, `class_row`, `occurrence_ref`,
+- Code : la synchronisation (`sync/ics_repository.py`, `occurrence_row`, `occurrence_ref`,
   `series_ref`) garde sa sémantique (ajout, modification, déplacement apparié, disparition
   gardée, rétablissement, compteurs) sur `activity` ; la planification n'a plus qu'un chemin
   pour les engagements fixes (`build_input`, `store.attended` pour l'anticipation des
@@ -7554,12 +7580,15 @@ Revue de `eaef313`.
   comme tâches de source `moodle`, terminées en place une fois rendues, migration `0041`
   (décision du 19/12) ; en 0.22.1, une échéance Moodle sans estimation n'est plus annoncée
   « Séances à confirmer » (#35).
-- **Partiel** (#25) : un agenda marqué d'échéances n'est jamais du temps occupé, là où les
-  événements deviennent des contraintes (`ActivityRow.blocks_time`) ; mais aucun agenda de HA
-  n'est encore importé (l'import reste l'URL iCal du worker, `ics_sync`, qui demande toujours
-  son recalcul par `request_replan(session, now, "ics")`). Un cours supprimé est publié
-  « disparu » à vérifier (#22) : l'import ne distingue pas encore un cours annulé d'un cours
-  retiré.
+- **À vérifier** (#25) : les agendas de HA cochés dans les options de l'intégration arrivent
+  par `PUT /v1/calendars` (§6, « Agendas de Home Assistant ») : cours, engagements fixes,
+  événements journée entière affichés ; le premier agenda de cours remplace l'URL iCal du
+  worker en gardant l'identité des cours qu'il nomme. Vérifié par les tests du backend
+  (`test_calendars.py`) et de l'intégration ; reste la bascule réelle et la relecture des
+  agendas distants par HA toutes les 5 min (infrastructure#39). Les agendas d'échéances
+  (`deadline_calendars`) sont retirés : une remise Moodle est une tâche, hors de Tempo
+  (décision du 21/12). Un cours supprimé est publié « disparu » à
+  vérifier (#22) : l'import ne distingue pas encore un cours annulé d'un cours retiré.
 - En production : la pile de mtx26/infrastructure porte l'image `tempo-backend:0.22.1` (lue le
   20/12) ; le comportement réel de la 0.22.x n'est pas vérifié ici.
 
@@ -8362,3 +8391,20 @@ l'ont rejetée ou corrigée : jeton administrateur dans le conteneur `api`, expo
   Calendar : université, remises Moodle, agendas lus par Tempo) sont relus toutes les 5 min
   (décision de l'utilisateur du 21/12, automatisation côté infrastructure : infrastructure#39) ;
   un cours déplacé arrive dans HA en 5 min au plus.
+
+**Réalisé le 21/12/2026 (0.24.0, à vérifier en réel).**
+- Deux listes dans les options : agendas de cours, autres agendas (occupés) ; un agenda n'est
+  que dans une liste. Le cas réel d'un agenda iCloud non lu (« rien de prévu ») a élargi la
+  première version à tout agenda.
+- Bascule sans commande ni essai à blanc (`take_over`) : un agenda de cours reprend les cours
+  du flux iCal qu'il nomme (même UID, même début : les identifiants d'occurrence de HA ne
+  suivent pas ceux de l'import iCal), retire les autres sur la période lue et efface `ics_url`.
+  La vérification « aucun écart inexpliqué » devient une règle : un agenda qui ne nomme aucun
+  cours de l'horaire ne remplace rien (« horaire non reconnu ») ; s'y ajoutent l'avis des cours
+  retirés de la semaine et la sauvegarde de la base avant le déploiement.
+- Échéances Moodle (21/12, remplace le choix du 19/12) : une remise est une tâche, hors de
+  Tempo ; moodlebox la montre dans HA (moodlebox#1) ; l'utilisateur demande à Lia du temps pour
+  un devoir, et Lia crée la tâche dans Tempo. `deadline_calendars` est retiré dès la 0.24.0.
+- Un événement journée entière d'un agenda est affiché, jamais du temps occupé.
+- Restent pour la version suivante : le retrait de l'import iCal du worker, de `/v1/ics` et de
+  la sortie Internet du worker (étape 4).

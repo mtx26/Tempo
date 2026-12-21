@@ -4,7 +4,6 @@ Migrations live in ``tempo/db/alembic``; ``tests/integration`` asserts they matc
 """
 
 import uuid
-from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
@@ -526,12 +525,9 @@ class ActivityRow(Base):
         planned = [s.start_at for s in self.sessions if s.state == "planned"]
         return min(planned) if planned else None
 
-    def blocks_time(self, deadlines: Collection[str]) -> bool:
-        """It takes time: not an informative all-day event, nor an event of a calendar of
-        deadlines (``deadlines``: their feeds, ``store.deadline_calendars``; issue #25)."""
-        if self.all_day and not self.busy:
-            return False
-        return not (self.source == ICAL and feed_of(self.source_ref) in deadlines)
+    def blocks_time(self) -> bool:
+        """It takes time: not an informative all-day event."""
+        return not (self.all_day and not self.busy)
 
     def attended(self) -> tuple[datetime, datetime] | None:
         """The time of a fixed activity as the user attends it: None when absent, else the

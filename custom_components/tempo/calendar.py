@@ -20,6 +20,8 @@ from .entity import TempoEntity, parse_dt
 
 PARALLEL_UPDATES = 0
 
+# The first line of a description, « Type : <label> », is read by the tablet (infrastructure#59:
+# « Type : Tâche » hides the sessions of tasks, already in its list): keep the labels stable.
 TYPE_LABELS = {
     "class": "Cours",
     "study": "Étude",

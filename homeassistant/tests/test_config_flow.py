@@ -13,10 +13,11 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry, async_mock_service
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
+from custom_components.tempo.config_flow import _calendar_url
 from custom_components.tempo.const import (
+    CONF_BUSY_CALENDARS,
     CONF_CALENDAR_BASE_URL,
-    CONF_DEADLINE_CALENDARS,
-    CONF_ICS_URL,
+    CONF_COURSE_CALENDARS,
     CONF_NOTIFY_SERVICE,
     CONF_PROPOSAL_PAGE,
     CONF_TRACKER_ENTITY_ID,
@@ -197,23 +198,59 @@ async def test_options_flow(
     assert coordinator.update_interval.total_seconds() == 120
 
 
-async def test_options_mark_calendars_of_deadlines(
+OPTIONS = {CONF_TRACKER_ENTITY_ID: TRACKER, CONF_SCAN_INTERVAL: 60}
+
+
+def _suggested(result: Any, key: str) -> Any:
+    """Value pre-filled in a form field (None: empty field)."""
+    (marker,) = [m for m in result["data_schema"].schema if m == key]
+    return (marker.description or {}).get("suggested_value")
+
+
+async def test_options_tick_the_calendars_tempo_reads(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
-    """Issue #25: the calendars of deadlines chosen are sent to Tempo (never busy time)."""
+    """Issue #25: the calendars of classes and of other commitments are stored in the options
+    (the integration pushes them, ``calendars.py``), never sent as a setting. Neither the
+    university iCal URL nor calendars of deadlines are asked any more."""
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    assert "ics_url" not in result["data_schema"].schema
+    assert "deadline_calendars" not in result["data_schema"].schema
+    assert list(result["description_placeholders"]) == ["calendar_url"]
     chosen = {
-        CONF_TRACKER_ENTITY_ID: init_integration.data[CONF_TRACKER_ENTITY_ID],
-        CONF_SCAN_INTERVAL: 120,
-        CONF_DEADLINE_CALENDARS: ["calendar.remises"],
+        **OPTIONS,
+        CONF_COURSE_CALENDARS: ["calendar.horaire"],
+        CONF_BUSY_CALENDARS: ["calendar.travail", "calendar.famille"],
     }
     result = await hass.config_entries.options.async_configure(result["flow_id"], chosen)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert init_integration.options[CONF_DEADLINE_CALENDARS] == ["calendar.remises"]
-    assert calls(aioclient_mock, "POST", "/v1/operations/update_settings")[-1][2] == {
-        "deadline_calendars": ["calendar.remises"]
+    assert init_integration.options == {
+        **chosen,
+        CONF_BUSY_CALENDARS: ["calendar.famille", "calendar.travail"],
     }
+    assert not calls(aioclient_mock, "POST", "/v1/operations/update_settings")
+    assert not calls(aioclient_mock, "PUT", "/v1/ics")
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    assert _suggested(result, CONF_COURSE_CALENDARS) == ["calendar.horaire"]
+    assert _suggested(result, CONF_BUSY_CALENDARS) == ["calendar.famille", "calendar.travail"]
+
+
+async def test_a_calendar_in_two_lists_is_refused(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """A calendar is read one way only: the form says so and nothing is saved nor sent."""
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    both = ["calendar.horaire"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {**OPTIONS, CONF_COURSE_CALENDARS: both, CONF_BUSY_CALENDARS: [*both, "calendar.autre"]},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "calendar_in_two_lists"}
+    assert _suggested(result, CONF_BUSY_CALENDARS) == [*both, "calendar.autre"]  # kept, to fix it
+    assert not calls(aioclient_mock, "POST", "/v1/operations/update_settings")
+    assert init_integration.options == {}
 
 
 async def _to_settings(hass: HomeAssistant) -> str:
@@ -247,9 +284,10 @@ async def test_options_show_the_phone_calendar_url(
 ) -> None:
     """The subscription URL is shown in the options form, never as an entity."""
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    # Without the public address, nothing to tap: the path to complete.
     assert result["description_placeholders"]["calendar_url"] == (
-        "planning : <public address>/calendar/feed-secret/planning.ics ; "
-        "trajets : <public address>/calendar/feed-secret/trajets.ics"
+        "- Planning : `<public address>/calendar/feed-secret/planning.ics`\n"
+        "- Trajets : `<public address>/calendar/feed-secret/trajets.ics`"
     )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
@@ -263,179 +301,12 @@ async def test_options_show_the_phone_calendar_url(
     await hass.async_block_till_done()
     assert init_integration.options[CONF_CALENDAR_BASE_URL] == "https://tempo.example.com"
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    # One tap opens the backend's webcal redirection (the iPhone offers to subscribe); the https
+    # address is there to copy.
+    host = "https://tempo.example.com/calendar/feed-secret"
     assert result["description_placeholders"]["calendar_url"] == (
-        "planning : https://tempo.example.com/calendar/feed-secret/planning.ics ; "
-        "trajets : https://tempo.example.com/calendar/feed-secret/trajets.ics"
+        f"- Planning : [Ajouter au téléphone]({host}/planning.webcal) — `{host}/planning.ics`\n"
+        f"- Trajets : [Ajouter au téléphone]({host}/trajets.webcal) — `{host}/trajets.ics`"
     )
-
-
-ICS_URL = "https://uni.example/ical/k3y-of-the-feed.ics"
-OPTIONS = {CONF_TRACKER_ENTITY_ID: TRACKER, CONF_SCAN_INTERVAL: 60}
-
-
-def _suggested(result: Any, key: str) -> Any:
-    """Value pre-filled in a form field (None: empty field)."""
-    (marker,) = [m for m in result["data_schema"].schema if m == key]
-    return (marker.description or {}).get("suggested_value")
-
-
-async def test_options_send_the_ics_url_to_the_backend_only(
-    hass: HomeAssistant,
-    aioclient_mock: AiohttpClientMocker,
-    init_integration: MockConfigEntry,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The iCal URL goes to the backend only: never stored in the entry nor logged."""
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    assert list(result["data_schema"].schema)[-1] == CONF_ICS_URL  # no box to erase it
-    assert not _suggested(result, CONF_ICS_URL)  # nothing saved yet
-    assert result["description_placeholders"]["ics_sync"] == "-"
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL: f" {ICS_URL} "}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done()
-    assert calls(aioclient_mock, "PUT", "/v1/ics")[-1][2] == {"url": ICS_URL}
-    assert "k3y" not in f"{init_integration.options} {init_integration.data}"
-    assert "k3y" not in caplog.text
-
-
-async def test_options_without_a_saved_ics_url_and_an_empty_field_change_nothing(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
-) -> None:
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL: " "}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert not calls(aioclient_mock, "PUT", "/v1/ics")
-    await hass.async_block_till_done()
-
-
-SAVED = {"configured": True, "url": ICS_URL}
-
-
-async def test_options_show_the_saved_ics_url_and_emptying_it_erases_it(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
-) -> None:
-    """The saved URL is pre-filled in clear with its last synchronisation (user's request of
-    08/12); an emptied field erases it."""
-    aioclient_mock.clear_requests()
-    sync = {
-        "name": "ics_sync",
-        "last_started": "2026-11-23T06:29:58+00:00",
-        "last_finished": "2026-11-23T06:30:00+00:00",
-        "last_success": "2026-11-22T06:30:00+00:00",
-        "status": "error",
-        "last_error": "JobError",
-    }
-    aioclient_mock.get(f"{BASE}/v1/ics", json={**SAVED, "sync": sync})
-    mock_backend(aioclient_mock)  # the first registered answer for a URL wins
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    assert _suggested(result, CONF_ICS_URL) == ICS_URL
-    assert result["description_placeholders"]["ics_sync"] == "error (JobError), 2026-11-23 07:30"
-    result = await hass.config_entries.options.async_configure(result["flow_id"], OPTIONS)
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert calls(aioclient_mock, "PUT", "/v1/ics")[-1][2] == {"url": None}
-    await hass.async_block_till_done()
-
-
-async def test_options_keeping_the_saved_ics_url_change_nothing(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
-) -> None:
-    aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{BASE}/v1/ics", json={**SAVED, "sync": None})
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL: ICS_URL}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert not calls(aioclient_mock, "PUT", "/v1/ics")
-    await hass.async_block_till_done()
-
-
-async def test_refused_ics_url_is_reported_and_kept_in_the_form(
-    hass: HomeAssistant,
-    aioclient_mock: AiohttpClientMocker,
-    init_integration: MockConfigEntry,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    aioclient_mock.clear_requests()
-    refused = [{"type": "value_error", "loc": ["url"], "msg": "adresse https attendue"}]
-    aioclient_mock.put(f"{BASE}/v1/ics", status=422, json={"detail": refused})
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL: "webcal://uni.example/ical/k3y.ics"}
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {CONF_ICS_URL: "invalid_ics_url"}
-    assert _suggested(result, CONF_ICS_URL) == "webcal://uni.example/ical/k3y.ics"  # to fix it
-    assert "k3y" not in caplog.text
-
-
-async def test_another_ics_url_failure_is_the_generic_error(
-    hass: HomeAssistant,
-    aioclient_mock: AiohttpClientMocker,
-    init_integration: MockConfigEntry,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Only a URL the backend refuses (422) is an invalid iCal URL; any other answer is the
-    generic error of the options, logged without the URL nor the backend's words."""
-    aioclient_mock.clear_requests()
-    aioclient_mock.put(f"{BASE}/v1/ics", status=400, json={"detail": "k3y"})
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL: "https://uni.example/ical/k3y.ics"}
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "unknown"}
-    assert "k3y" not in caplog.text
-
-
-async def test_backend_without_ics_hides_the_ics_fields(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
-) -> None:
-    aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{BASE}/v1/ics", status=404)
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    assert CONF_ICS_URL not in result["data_schema"].schema
-    assert result["description_placeholders"]["ics_sync"] == "-"
-
-
-async def test_a_hidden_ics_field_never_erases_the_url_saved_meanwhile(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
-) -> None:
-    """The form shown without the iCal field (backend unavailable then): submitting it sends
-    nothing, even when the backend answers again with a saved URL (review of 08/12)."""
-    aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{BASE}/v1/ics", status=503)
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    assert CONF_ICS_URL not in result["data_schema"].schema
-    aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{BASE}/v1/ics", json={**SAVED, "sync": None})
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_configure(result["flow_id"], OPTIONS)
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert not calls(aioclient_mock, "PUT", "/v1/ics")
-    await hass.async_block_till_done()
-
-
-async def test_a_changed_ics_url_is_sent_even_if_the_backend_state_is_unreadable_then(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
-) -> None:
-    """The field shown, a new URL typed: it is sent although GET /v1/ics fails at submission."""
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{BASE}/v1/ics", status=503)
-    mock_backend(aioclient_mock)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, CONF_ICS_URL: ICS_URL}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert calls(aioclient_mock, "PUT", "/v1/ics")[-1][2] == {"url": ICS_URL}
-    await hass.async_block_till_done()
+    # Feeds not configured, or the backend unreachable: a dash, not an empty list item.
+    assert _calendar_url("https://tempo.example.com", None) == "—"

@@ -21,6 +21,7 @@ sequenceDiagram
         Int->>API: read operations and GET /v1/diagnostics
         API-->>Int: plan, remaining work, proposals, notifications, context, places, problems
         Int->>Int: update calendars, to-do list, sensors and persistent notifications
+        Int->>API: PUT /v1/calendars (ticked calendars, when their events changed)
         opt Notification script configured
             Int->>Script: new notification (title, message, sujet, urgence, data)
             Script-->>Int: delivered
@@ -69,6 +70,11 @@ sequenceDiagram
     zone is renamed or moved in Home Assistant only; its former name stays an alias.
   - A zone removed from the options stays a place in Tempo, unlinked.
   - The phone inside a zone is at that place: the morning's first journey leaves from it.
+- **Calendars read.** The course and busy calendars ticked in the
+  [options](home-assistant.md#options) are read inside Home Assistant (each entity's events,
+  with their identity) at a poll at most every 5 minutes, and sent to `PUT /v1/calendars` when
+  their events changed or the day changed. An unreadable calendar is sent as unavailable, never
+  empty.
 - **Authentication.** Every call except `/health` carries the integration's service token as a
   bearer token. A rejected token (HTTP 401 or 403) starts Home Assistant's reauthentication
   flow.

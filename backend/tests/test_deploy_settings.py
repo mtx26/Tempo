@@ -5,8 +5,8 @@ secret declared by the file and one that the service reads (pydantic-settings re
 ``/run/secrets/<prefix><field>``). No YAML library is locked, so the few shapes these files use
 (block mappings, inline ``[a, b]`` lists, ``- name`` and ``- {source: a, target: b}`` items) are
 read by a small parser. The production stack lives in the infrastructure repository
-(``portainer/tempo/``), whose CI makes the same checks against the published images
-(``portainer/tempo/check_stack.py`` there)."""
+(``portainer/assistant/``), whose CI makes the same checks against the published images
+(``portainer/assistant/check_stack.py`` there)."""
 
 import re
 from pathlib import Path

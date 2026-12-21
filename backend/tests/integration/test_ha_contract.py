@@ -179,15 +179,22 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             settings = await client.context()
             assert settings["residences"] == ["home"]
             assert settings["tracker_entity_id"] == "device_tracker.phone"
-            # iCal URL of the options: shown in clear, a refusal never quotes it.
-            assert await client.ics() == {"configured": False, "url": None, "sync": None}
-            assert (await client.set_ics_url("https://uni.example/k3y.ics"))["configured"]
-            assert (await client.ics())["url"] == "https://uni.example/k3y.ics"
-            with pytest.raises(api_module.TempoApiError) as refused:
-                await client.set_ics_url("webcal://uni.example/k3y.ics")
-            assert "k3y" not in str(refused.value)
-            empty = {"configured": False, "url": None, "sync": None}
-            assert (await client.set_ics_url(None)) == empty
+            # the calendars ticked in the options, as the integration reads them (issue #25; a
+            # class in 10 days: not a change told)
+            now = datetime.now(UTC)
+            lesson = {
+                "uid": "c1@uni",
+                "recurrence_id": None,
+                "summary": "Algèbre",
+                "start": (now + timedelta(days=10)).isoformat(),
+                "end": (now + timedelta(days=10, hours=2)).isoformat(),
+                "location": None,
+            }
+            courses = {"entity_id": "calendar.horaire", "name": "Horaire", "role": "class",
+                       "available": True, "events": [lesson]}  # fmt: skip
+            await client.put_calendars(now - timedelta(days=1), now + timedelta(days=67), [courses])
+            with pytest.raises(api_module.TempoApiError):  # read over less than the margin
+                await client.put_calendars(now, now + timedelta(days=1), [courses])
             soon = (datetime.now(UTC) + timedelta(days=3)).date().isoformat()
             task = (
                 await op(

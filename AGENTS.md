@@ -153,7 +153,7 @@ Ne cherche pas à réduire artificiellement le nombre de lignes. Préserve la li
 
 - Les commits locaux sont autorisés dans le respect de la demande, y compris les commits par tâche des workflows Superpowers une fois les tests de la tâche au vert. Exécute la validation complète (skill `validate`) avant une fusion, un push ou une déclaration de fin. Un push requiert l'accord de l'utilisateur et un dépôt distant existant. Garde les secrets et les données personnelles réelles hors des commits et des journaux partagés.
 - Demande un accord explicite avant de déployer, lancer une commande destructive, accéder à la production ou modifier la production ou sa sécurité. Accède aux secrets uniquement avec une autorisation.
-- La pile de production (Swarm) est dans le dépôt privé mtx26/infrastructure (`portainer/tempo/`), dont la CI la vérifie contre les images publiées. Tempo publie ses images et décrit ce qu'elles lisent ([contrat des images](docs/container-images.md)). Un réglage ajouté, renommé ou retiré dans une image se reporte dans cette pile avant le déploiement de cette version.
+- La pile de production (Swarm) est dans le dépôt privé mtx26/infrastructure (`portainer/assistant/`), dont la CI la vérifie contre les images publiées. Tempo publie ses images et décrit ce qu'elles lisent ([contrat des images](docs/container-images.md)). Un réglage ajouté, renommé ou retiré dans une image se reporte dans cette pile avant le déploiement de cette version.
 
 ## Chargement des instructions et des skills
 

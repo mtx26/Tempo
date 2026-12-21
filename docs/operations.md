@@ -98,7 +98,8 @@ results are not reused between two data snapshots.
 
 - The production stack keeps a daily backup of the database for 14 days in its `backups`
   volume. Copy the backups off the node.
-- A backup contains the university timetable iCal URL in clear, like the rest of the database
+- A backup contains the events of the calendars Home Assistant sends and, until a course
+  calendar replaces it, the university iCal URL, in clear like the rest of the database
   ([privacy](home-assistant.md#privacy)): keep copies private.
 - Run a restore drill regularly.
 

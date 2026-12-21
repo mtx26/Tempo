@@ -464,7 +464,7 @@ def test_the_journeys_of_a_class_change_alone_or_for_its_series(
             context, "update_event", {"activity_id": str(rows[0].id), "title": "Autre"}
         )
         assert (
-            not refused["ok"] and "seuls la présence, l'examen et les trajets" in refused["error"]
+            not refused["ok"] and "l'agenda fait autorité ; seuls les trajets" in refused["error"]
         )
         op(s, "update_event", activity_id=str(rows[0].id), travel_to=False)
         op(s, "update_event", activity_id=str(rows[1].id), scope="following", depart_from="home")

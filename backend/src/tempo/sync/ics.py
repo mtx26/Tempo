@@ -1,11 +1,14 @@
-"""University iCal import: expands a feed into FIXED occurrences (``ics_repository`` applies
-successive syncs).
+"""Calendar imports as FIXED occurrences (``ics_repository`` applies successive syncs): the
+university iCal feed the worker reads (``parse_ics``) and the calendars Home Assistant reads and
+pushes (``from_events``, issue #25: Home Assistant expands their recurrences, and an all-day
+event is kept, shown, never time taken).
 
 - Recurrences (RRULE/RDATE/EXDATE) and overridden occurrences (RECURRENCE-ID) are expanded.
 - Cancelled events are dropped, so a later sync reports them as ``removed``; a TENTATIVE one is
   imported like a confirmed one.
-- All-day events and zero-duration markers (holidays, deadlines) are reported in ``skipped``
-  when they fall in the window: they are not timed commitments and must not block time.
+- In the iCal feed, all-day events and zero-duration markers (holidays, deadlines) are reported
+  in ``skipped`` when they fall in the window: they are not timed commitments and must not block
+  time. From Home Assistant, an all-day event is kept, shown, never time taken.
 - Floating (naive) times are interpreted in the configured default timezone; a TZID that cannot
   be resolved is rejected rather than reinterpreted (no fabricated times).
 
@@ -15,8 +18,9 @@ gap/overlap are not flagged.
 """
 
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -266,6 +270,69 @@ def parse_ics(
     events.sort(key=lambda e: (e.start, e.uid))
     return IcsImport(
         events=events,
+        skipped=list(dict.fromkeys(skipped)),
+        warnings=list(dict.fromkeys([*warnings, *skipped.dst])),
+        invalid_uids=skipped.invalid_uids,
+    )
+
+
+def from_events(events: Iterable[Mapping[str, Any]], default_tz: ZoneInfo) -> IcsImport:
+    """The events of a calendar Home Assistant read (issue #25: ``uid``, ``recurrence_id``,
+    ``start`` and ``end`` as dates or datetimes, ``summary``, ``location``) as an import, by the
+    rules of ``parse_ics``: an event without UID, with a UID over ``MAX_UID``, of no duration or
+    whose start and end are not of one kind is reported, never kept; an all-day event is kept as
+    such (shown, never time taken); several events of one identity are all kept, each known by
+    its start; a time a change of time shifts is kept with a warning."""
+    skipped = _Skipped()
+    found: dict[tuple[str, str | None], list[Mapping[str, Any]]] = {}
+    for raw in events:
+        if not raw.get("uid"):
+            skipped.append("event without UID")
+            continue
+        if len(raw["uid"]) > MAX_UID:
+            skipped.invalid(raw["uid"][:80], f"UID longer than {MAX_UID} characters")
+            continue
+        found.setdefault((raw["uid"], raw.get("recurrence_id")), []).append(raw)
+    kept: list[FixedEvent] = []
+    warnings: list[str] = []
+    for (uid, recurrence_id), group in found.items():
+        if len(group) > 1:
+            warnings.append(f"{uid}: duplicate UID in source ({len(group)} events); all kept")
+        for raw in group:
+            start, end = raw["start"], raw["end"]
+            all_day = not isinstance(start, datetime)
+            if all_day == isinstance(end, datetime):
+                skipped.invalid(uid, "start and end are not both dates or both times")
+                continue
+            if all_day:  # dates: from midnight to the midnight of the end, local time
+                start, end = (datetime.combine(d, time(), default_tz) for d in (start, end))
+            elif end == start:
+                summary = str(raw.get("summary") or "")[:80]
+                marker = f"zero-duration marker '{summary}' not treated as a timed commitment"
+                skipped.append(f"{uid}: {marker}")
+                continue
+            key = recurrence_id if len(group) == 1 else _utc_iso(start, default_tz)
+            (start, start_issue), (end, end_issue) = (
+                dst_normalise(_as_aware(moment, default_tz)) for moment in (start, end)
+            )
+            skipped.dst.extend(f"{uid}: {issue}" for issue in (start_issue, end_issue) if issue)
+            try:
+                kept.append(
+                    FixedEvent(
+                        uid=uid,
+                        recurrence_id=key,
+                        start=start,
+                        end=end,
+                        summary=str(raw.get("summary") or ""),
+                        location=raw.get("location") or None,
+                        all_day=all_day,
+                    )
+                )
+            except ValueError as exc:
+                skipped.invalid(uid, exc)
+    kept.sort(key=lambda e: (e.start, e.uid))
+    return IcsImport(
+        events=kept,
         skipped=list(dict.fromkeys(skipped)),
         warnings=list(dict.fromkeys([*warnings, *skipped.dst])),
         invalid_uids=skipped.invalid_uids,

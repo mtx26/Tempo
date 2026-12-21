@@ -24,7 +24,7 @@ from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
 from tempo.db.store import place_directory, set_base_locations
 from tempo.domain.models import FixedEvent
 from tempo.planning.service import calculate
-from tempo.sync.ics_repository import class_row
+from tempo.sync.ics_repository import occurrence_row
 from tempo.timeutil import end_of_day
 from tempo.transport.location import rotation
 
@@ -153,7 +153,7 @@ def add_class(
 ) -> ActivityRow:
     """A class of the university calendar as the sync writes it (one iCal occurrence)."""
     event = FixedEvent(uid, start, end, title, location)
-    row = class_row(feed, event, start, place_directory(session))
+    row = occurrence_row(feed, event, start, place_directory(session))
     session.add(row)
     return row
 
