@@ -14,7 +14,6 @@ the same operations as the conversation. An item belongs to its service through 
   | Service | Token | `source` |
   |---|---|---|
   | coachbox | `tempo_coachbox_token` | `coach` |
-  | moodlebox | `tempo_moodlebox_token` | `moodle` |
 
 - A missing or unknown token returns 401. Another route, or another source, returns 403.
 - The OpenAPI schema, with every operation and its fields, is served at `GET /v1/openapi.json`
@@ -33,7 +32,6 @@ again: an item is never duplicated. The other fields are those of the conversati
 | `suggested_day` | A date: the day the service advises. A preference: Tempo may move the item. |
 | `suggested_time` | `HH:MM`: the advised time on `suggested_day` (required with it). |
 | `after` | The external identifiers of items already sent by the same service that this item never starts before the end of. An unknown identifier is an error. |
-| `completed` | Study and tasks only: `true` when the work is handed in. The item becomes done and its remaining sessions are removed. |
 
 A service's item is a single activity: `rrule`, `per` and `locked` are refused.
 
@@ -45,7 +43,6 @@ The result's `outcome` is one of:
 | `updated` | The item existed and changed. |
 | `unchanged` | The item existed with the same values. |
 | `proposed` | The item is protected (see below): the new version waits as a proposal. |
-| `completed` | `completed: true` marked the item done. |
 
 ## delete_event
 
@@ -71,7 +68,7 @@ Some items are kept but not planned until the user completes them (status `to_co
 - A competition (`kind: race`) sent without `start`. It is fixed and needs the window of its
   day: `window_start` `<day>T00:00`, `window_end` the next day at `T00:00`.
 
-The user is notified (« Séances à confirmer »), except for Moodle deadlines.
+The user is notified (« Séances à confirmer »).
 
 ## Errors and retries
 
@@ -81,16 +78,6 @@ The user is notified (« Séances à confirmer »), except for Moodle deadlines.
   different body returns 409.
 
 ## Services
-
-### moodlebox
-
-The independent moodlebox service sends the Moodle deadlines:
-
-- Each deadline is a task: `kind: task`, `deadline`, `source: moodle`.
-- Without an estimate, the task is kept but not planned. It is listed with its deadline and
-  never announced as « Séances à confirmer »: the user gives its duration to Lia.
-- Once handed in, the task is sent again in place with `completed: true`. It is then done, even
-  without an estimate.
 
 ### coachbox
 

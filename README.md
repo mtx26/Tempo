@@ -18,7 +18,7 @@ when to leave.
 - **Transport.** Trips between commitments are mandatory and routed door to door on Belgian public transport by a self-hosted MOTIS.
 - **Stability.** Replanning keeps the existing schedule; fixed, locked and started items never move.
 - **Home Assistant.** Read-only calendars, a to-do list, sensors and notifications, including departure alerts checked against the phone's real position.
-- **Connected services.** coachbox and moodlebox add the coach's sessions and Moodle deadlines through the same operations as the conversation.
+- **Connected services.** coachbox adds the coach's sessions through the same operations as the conversation.
 
 ## Install
 

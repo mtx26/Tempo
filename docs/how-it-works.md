@@ -12,7 +12,7 @@ flowchart LR
   user -->|reads| ha["Home Assistant<br/>Tempo integration"]
   lia <-->|"/mcp: instructions, tools, turn"| api
   claude <-->|"/mcp: reads, previews"| api
-  services["coachbox, moodlebox<br/>separate services"] -->|"/v1/operations"| api
+  services["coachbox<br/>separate service"] -->|"/v1/operations"| api
   ha <-->|"plan, GPS, zones"| api
   subgraph backend["Tempo backend (Docker)"]
     api["FastAPI API<br/>operation catalog"]
@@ -51,7 +51,7 @@ flowchart LR
 | **Lia** (separate project, [mtx26/Lia](https://github.com/mtx26/Lia)) | The home's assistant in Home Assistant, and the conversation layer. Lia calls its model, keeps the history and drives Tempo through `/mcp`, where Tempo serves the instructions, the tools and the state of the turn ([interactions](#how-the-components-interact)). Tempo itself calls no model. |
 | **Claude** (MCP client) | Reads the plan through `/mcp` and prepares changes, which wait as a preview until you confirm them to Claude ([Confirm a change](usage.md#confirm-a-change)). |
 | **Home Assistant integration** ([`custom_components/tempo`](../custom_components/tempo)) | Read-only calendars « Planning » and « Trajets », a read-only task list, sensors and notifications. Details: [reference](home-assistant-reference.md). |
-| **coachbox** and **moodlebox** (separate services) | coachbox reads the coach's e-mails and writes the training sessions; moodlebox sends the Moodle deadlines as tasks. Both write through the API like any [connected service](connected-services.md). Tempo itself reads no mailbox. |
+| **coachbox** (separate service) | Reads the coach's e-mails and writes the training sessions through the API like any [connected service](connected-services.md). Tempo itself reads no mailbox. Moodle deadlines stay out of Tempo: moodlebox shows them in Home Assistant, and Lia creates a task when you ask for time. |
 
 ## How the components interact
 

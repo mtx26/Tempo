@@ -171,10 +171,10 @@ M -- T
   19/12, « tâches de moodlebox ») : une remise est une tâche que moodlebox montre dans HA
   (moodlebox#1) ; Tempo n'en reçoit plus. Pour du temps sur un devoir, l'utilisateur le demande
   à Lia, qui a le contexte par ses serveurs MCP et crée la tâche dans Tempo avec son échéance.
-  Tant que moodlebox écrit encore ses tâches (source `moodle`, jeton `tempo_moodlebox_token`),
-  elles sont traitées comme celles de tout service : gardées sans être planifiées tant qu'elles
-  n'ont pas d'estimation (`to_confirm`), terminées en place avec `completed` (migration
-  `0041`), jamais annoncées « Séances à confirmer » (#35).
+  moodlebox 0.5.0 n'écrit plus dans Tempo : la source `moodle`, le jeton
+  `tempo_moodlebox_token` et le champ `completed` de `create_event` (une remise rendue) sont
+  retirés en 0.24.1 ; la migration `0041` reste (une tâche sans estimation se termine ou
+  s'annule en conversation).
 - **Serveur MCP de Lia** (`/mcp` avec le jeton de Lia, `api/lia.py`, étape E3 du plan A) :
   Lia, l'unique agent de conversation (hors de Tempo), reçoit la consigne du service
   (`SERVICE`), les outils `model_tools` dans un ordre stable (`decide_proposal` marqué `lia/first`) et

@@ -16,10 +16,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.models import ActivityRow, ConditionRow, NotificationRow, PlaceRow, ProposalRow
+from tempo.db.models import ActivityRow, ConditionRow, NotificationRow, ProposalRow
 from tempo.planning.proposals import decide
-from tempo.planning.service import build_input
-from tests.integration.conftest import reset, residences
+from tests.integration.conftest import reset
 
 pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
@@ -290,75 +289,3 @@ def test_the_fields_of_a_service_go_together(
 ) -> None:
     footing = {"title": "Footing", "kind": "training", "scheduling": "flexible"}
     assert refused in call(api, "create_event", duration_minutes=30, **footing | WEEK | fields)
-
-
-MOODLEBOX = "Mb4Qz8Lr2Wx6Tn0Kc5Vh9Jd3Fs7Pg1YeRa"
-
-
-def test_moodlebox_writes_its_deadlines_as_tasks_and_marks_them_handed_in(
-    database_url: str, sessions: sessionmaker[Session]
-) -> None:
-    """moodlebox, a service like coachbox with its own token (user's decision of 19/12): a
-    deadline is a task of source ``moodle``; without an estimate it is kept but not planned,
-    nor told as a session to confirm (#35); sent again with ``completed`` once handed in, the
-    same task is done."""
-    settings = Settings(api_token=TOKEN, moodlebox_token=MOODLEBOX, database_url=database_url)
-    app = create_app(settings)
-    app.state.clock = lambda: NOW
-    with sessions() as s:
-        s.add(PlaceRow(id="home", name="Maison", latitude=50.668, longitude=4.612))
-        s.flush()
-        residences(s, "home")
-        s.commit()
-    auth = {"Authorization": f"Bearer {MOODLEBOX}"}
-    task = {"source": "moodle", "kind": "task", "title": "Rapport de TP", "splittable": True}
-    task |= {"external_id": "assign-42", "deadline": "2026-12-11"}
-    with TestClient(app) as client:
-        created = client.post("/v1/operations/create_event", json=task, headers=auth)
-        assert created.status_code == 200, created.text
-        result = created.json()["result"]
-        assert result["outcome"] == "created"
-        activity = result["activity"]
-        assert (activity["status"], activity["duration_minutes"]) == ("to_confirm", None)
-        with sessions() as s:  # kept, never planned until estimated, nor told
-            planned = build_input(s, NOW, TZ).data.activities
-            assert activity["id"] not in {request.activity_id for request in planned}
-            assert s.scalars(select(NotificationRow)).all() == []
-        moved = client.post(
-            "/v1/operations/create_event", json={**task, "deadline": "2026-12-12"}, headers=auth
-        )
-        assert moved.json()["result"]["outcome"] == "updated"
-        with sessions() as s:  # a new version still to confirm, still not told
-            assert s.scalars(select(NotificationRow)).all() == []
-        coach = client.post(
-            "/v1/operations/create_event", json={**task, "source": "coach"}, headers=auth
-        )
-        assert coach.status_code == 403  # only its own source
-        done = client.post(
-            "/v1/operations/create_event", json={**task, "completed": True}, headers=auth
-        )
-        assert done.status_code == 200, done.text
-        assert done.json()["result"]["outcome"] == "completed"
-        assert done.json()["result"]["activity"]["id"] == activity["id"]  # in place
-        with sessions() as s:
-            row = s.get_one(ActivityRow, uuid.UUID(activity["id"]))
-            assert (row.source, row.source_ref, row.status) == ("moodle", "assign-42", "done")
-        again = client.post(
-            "/v1/operations/create_event", json={**task, "completed": True}, headers=auth
-        )
-        assert again.json()["result"]["outcome"] == "unchanged"
-        listed = client.post("/v1/operations/list_activities", json={}, headers=auth)
-        assert listed.status_code == 403  # nothing else
-    assert "service" in call_without_source_completed(database_url)
-
-
-def call_without_source_completed(database_url: str) -> str:
-    """``completed`` belongs to a service's element: the conversation uses update_event."""
-    app = create_app(Settings(api_token=TOKEN, database_url=database_url))
-    app.state.clock = lambda: NOW
-    body = {"kind": "task", "title": "Rapport", "splittable": False, "completed": True}
-    with TestClient(app) as client:
-        refused = client.post("/v1/operations/create_event", json=body, headers=AUTH)
-    assert refused.status_code == 422
-    detail: str = refused.json()["detail"]
-    return detail

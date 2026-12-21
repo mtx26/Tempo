@@ -26,7 +26,6 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 |---|---|---|
 | `tempo_ha_token` | api | The REST API, for the Home Assistant integration (entered in the integration). |
 | `tempo_coachbox_token` | api | coachbox's own items, source `coach` ([connected services](connected-services.md)). |
-| `tempo_moodlebox_token` | api | moodlebox's own items, source `moodle` ([connected services](connected-services.md)). |
 | `tempo_claude_token` | api | Only the MCP server `/mcp` (Streamable HTTP), for Claude: the read operations of the catalogue, and changes that wait as a preview until the user agrees with Claude. |
 | `tempo_lia_token` | api | Only `/mcp`, for Lia: the conversation's turn (instructions, tools, the turn Lia keeps between calls). See [ARCHITECTURE.md §2](../ARCHITECTURE.md). |
 | `tempo_api_token` (deprecated) | api | The whole API: the former token shared by every client. No client needs it; remove it once each client uses its own. |

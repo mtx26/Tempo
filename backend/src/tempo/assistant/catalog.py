@@ -38,7 +38,6 @@ from tempo.const import (
     MIN_SESSION_MINUTES,
     PREFERRED_WEIGHT,
     SEARCH_SPAN,
-    SERVICE_SOURCES,
     SESSION_MINUTES,
     SESSION_SETTING,
     SWITCHES_SETTING,
@@ -988,8 +987,7 @@ class EventIn(Strict):
         "updated in place, never duplicated; one the user locked, edited, completed or "
         "cancelled is kept and a new version becomes a proposal. A flexible one without "
         "duration, or a race without start (with the window of its day: window_start, "
-        "window_end), waits to be confirmed (to_confirm) and the user is told (a Moodle "
-        "deadline is only listed with its deadline)",
+        "window_end), waits to be confirmed (to_confirm) and the user is told",
     )
     suggested_day: date | None = Field(
         default=None,
@@ -1006,23 +1004,14 @@ class EventIn(Strict):
         description="With source: the external ids of its elements this one never starts before "
         "the end of (the service's order; sent before this one)",
     )
-    completed: bool = Field(
-        default=False,
-        description="With source, study and tasks: the work is handed in; the element, sent "
-        "again in place, is done (its remaining sessions removed)",
-    )
 
 
 def _check_source(body: EventIn) -> None:
     """The fields of a service's element come together, on one activity it does not lock."""
     if (body.source is None) != (body.external_id is None):
         raise OpError("source et external_id vont ensemble")
-    if body.source is None and (body.suggested_day or body.after or body.completed):
-        raise OpError(
-            "suggested_day, after, completed : pour l'élément d'un service (source, external_id)"
-        )
-    if body.completed and body.kind not in WORK_CATEGORIES:
-        raise OpError("completed : pour l'étude et les tâches seulement")
+    if body.source is None and (body.suggested_day or body.after):
+        raise OpError("suggested_day, after : pour l'élément d'un service (source, external_id)")
     if body.suggested_time and body.suggested_day is None:
         raise OpError("suggested_time : avec suggested_day")
     if body.source is not None and (body.rrule or body.per or body.locked):
@@ -1184,10 +1173,9 @@ def _put(
 ) -> tuple[ActivityRow, dict[str, Any]]:
     """Write the activity ``values`` describe: a new one, or the element of a service
     (``source`` + ``external_id``) created or updated in place (``upsert_from_source``, with
-    its suggested day and time and its order ``after``; one to confirm is told to the user,
-    except a Moodle deadline).
-    Returns it and, for a service, what happened (``outcome``: created, updated, unchanged,
-    proposed, or completed: its work handed in, ``completed``)."""
+    its suggested day and time and its order ``after``; one to confirm is told to the user).
+    Returns it and, for a service, what happened (``outcome``: created, updated, unchanged or
+    proposed)."""
     if body.source is None or body.external_id is None:
         row = ActivityRow(id=ctx.new_id(), source="assistant", **values)
         ctx.session.add(row)
@@ -1217,13 +1205,7 @@ def _put(
         after=[earlier[ref] for ref in body.after],
         new_id=ctx.new_id,
     )
-    if body.completed and row.status not in ("done", "cancelled"):
-        close(ctx.session, row, "done")  # handed in: done, whatever the user changed
-        outcome = "completed"
-    # A Moodle deadline without its estimate is only listed: the user gives its duration to
-    # Lia when they want time reserved (user's decision of 19/12, #35).
-    told = body.source != SERVICE_SOURCES["moodlebox"]
-    if told and outcome in ("created", "updated") and row.status == "to_confirm":
+    if outcome in ("created", "updated") and row.status == "to_confirm":
         day = "" if body.suggested_day is None else f" ({body.suggested_day:%d/%m})"
         ask_to_confirm(ctx.session, [f"{row.title}{day}"], origin)
     return row, {"outcome": outcome}

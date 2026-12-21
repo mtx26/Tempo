@@ -4,7 +4,6 @@ import pytest
 from pydantic import ValidationError
 
 from tempo.config import Settings
-from tempo.const import SERVICE_SOURCES
 
 VALID_TOKEN = "Zq3vK8pL2mN7xR4tY9wB6cF1hJ5sD0gA"
 
@@ -59,19 +58,6 @@ def test_token_can_be_read_from_docker_secret_file(
     settings = Settings(_secrets_dir=str(tmp_path))
     assert settings.api_token is not None
     assert settings.api_token.get_secret_value() == VALID_TOKEN
-
-
-def test_moodlebox_token_is_read_from_its_docker_secret_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """moodlebox, a service like coachbox (user's decision of 19/12): its token is the secret
-    ``tempo_moodlebox_token`` and names the client of source ``moodle``."""
-    monkeypatch.delenv("TEMPO_MOODLEBOX_TOKEN", raising=False)
-    (tmp_path / "tempo_moodlebox_token").write_text(VALID_TOKEN + "\n")
-    settings = Settings(_secrets_dir=str(tmp_path))
-    assert settings.moodlebox_token is not None
-    assert settings.service_tokens()["moodlebox"].get_secret_value() == VALID_TOKEN
-    assert SERVICE_SOURCES["moodlebox"] == "moodle"
 
 
 def test_secret_not_in_json_dump() -> None:
