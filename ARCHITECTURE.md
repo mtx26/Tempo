@@ -752,10 +752,13 @@ Règles du modèle :
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
   sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure demandée
   par `update_event` ou création verrouillée d'une activité d'un seul bloc, de toute catégorie :
-  la séance est verrouillée, les conditions restent sans effet jusqu'au déverrouillage ; dans sa
-  fenêtre, échéance comprise, une heure déjà passée de la fenêtre acceptée ; pour l'étude et les
-  tâches, un bloc du reste dû, décision de l'utilisateur du 21/12 ; découpées ou objectif
-  récurrent, l'heure est refusée, une de leurs séances se verrouille) et les comptes rendus.
+  la séance est verrouillée, les conditions restent sans effet jusqu'au déverrouillage ; l'heure
+  donnée est celle de l'utilisateur, même passée : la fenêtre s'élargit jusqu'à elle, seule
+  l'échéance de l'étude ou d'une tâche n'est jamais dépassée sans son accord ; pour l'étude et
+  les tâches, un bloc du reste dû ; découpées, ou à la création d'un objectif récurrent, l'heure
+  est refusée et une de leurs séances se verrouille ; une occurrence d'objectif d'un seul bloc se
+  verrouille comme une autre activité ; décisions de l'utilisateur du 21/12) et les comptes
+  rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
@@ -6145,7 +6148,8 @@ Défauts relevés au point 1 (lot du 04/12, point 1b) :
   l'activité « Lecture » (480 min par semaine) ») ; le résultat de `create_event` porte `per`.
   L'échéance d'un travail est un jour comme les autres dates (« échéance le 12/12 »), plus une
   date ISO ; un objectif récurrent n'en affiche pas (il n'en a pas).
-- **Heure hors de la fenêtre** (activité flexible, restauration comprise) : l'erreur donne la
+- **Heure hors de la fenêtre** (activité flexible, restauration comprise ; remplacé le 21/12 : la
+  fenêtre s'élargit, voir « Après la 0.23.0 ») : l'erreur donne la
   fenêtre (« heure hors de la fenêtre de l'activité (le 07/12 de 14:00 à 20:00) ») au lieu de
   « élargissez la fenêtre ». La fenêtre s'écrit comme dans un aperçu (`views.span_words`,
   partagé avec `requests._effect`).
@@ -7976,10 +7980,14 @@ Revue de `eaef313`.
   21/12) : le code refusait `start` pour l'étude et les tâches et `create_event` ignorait `start`
   et `locked` pour elles, contre le §2 (« pour toute catégorie, tâches comprises »), depuis
   l'étape D2. **Corrigé après la 0.23.0** (décisions de l'utilisateur du 21/12) : une heure
-  donnée à l'étude ou à une tâche d'un seul bloc la place et la verrouille, par la règle des
-  événements flexibles (`catalog._lock_at`, une seule implémentation), pour son reste dû, dans sa
-  fenêtre (une heure dont le bloc finit après l'échéance est refusée ; une heure déjà passée de la
-  fenêtre est acceptée, comme pour un événement) ; sans durée, elle est refusée ; découpée ou objectif récurrent, refusée à la création comme à la modification.
+  donnée à l'étude ou à une tâche d'un seul bloc la place et la verrouille, pour son reste dû ;
+  sans durée, elle est refusée ; découpée, ou à la création d'un objectif récurrent, elle est
+  refusée (une occurrence d'objectif d'un seul bloc se verrouille comme une autre activité).
+  Règle simple pour toute catégorie, à la création comme à la modification (décision de
+  l'utilisateur du 21/12 : des règles larges plutôt que des refus stricts) : l'heure donnée, même passée ou « maintenant »,
+  place l'activité ; sa fenêtre s'élargit jusqu'à elle au lieu d'un refus (« heure hors de la
+  fenêtre » avant, pour les événements aussi) ; seule l'échéance du travail reste protégée.
+  Une seule implémentation (`catalog._lock_at`, création des événements comprise).
   **Vérifié** (`test_operations.py`, `test_conditions.py`, `test_agreed_preview.py`, en échec
   avant).
 - Activités à conserver (`keep_activities`, audit des tests du 21/12, décisions de l'utilisateur

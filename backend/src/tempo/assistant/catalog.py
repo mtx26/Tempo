@@ -127,7 +127,6 @@ from tempo.planning.views import (
     last_planned_place,
     no_journey,
     schedule_items,
-    span_words,
     summary,
     travel_out,
 )
@@ -1271,13 +1270,8 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         raise OpError("l'événement est déjà passé")
     scheduling = "fixed" if body.all_day else body.scheduling
     locked = body.locked and scheduling == "flexible"
-    at: datetime | None = None
-    if locked:
-        if body.start is None:
-            raise OpError("heure de verrouillage non précisée")
-        at = _local(body.start, ctx.tz)
-        if not begin <= at <= finish - timedelta(minutes=duration or 0):
-            raise OpError("heure de verrouillage hors de la fenêtre")
+    if locked and body.start is None:
+        raise OpError("heure de verrouillage non précisée")
     # Not given: the default of its kind (``ActivityRow.late_allowed``).
     tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
     values = {
@@ -1314,8 +1308,9 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             else "active",
         },
     )
-    if at is not None:
-        row.place(at, locked=True)  # locked at the asked time: placed there right away
+    if locked:
+        assert body.start is not None  # noqa: S101 - checked above
+        _lock_at(ctx, row, _local(body.start, ctx.tz), duration)
     ctx.session.flush()
     return {"activity": activity_out(row), **written}
 
@@ -1454,19 +1449,20 @@ FLEXIBLE_WORK = (
 
 def _lock_at(ctx: OpContext, row: ActivityRow, begin: datetime, minutes: int | None) -> None:
     """A time given to a flexible activity of one block fixes it there: placed and locked for
-    ``minutes`` (None: unknown, kept unplaced), within its window, its conditions kept but never
-    applied while it is locked (user's decision of 03/12, §2: every category, tasks
-    included)."""
-    end = row.latest_end_at
-    if begin < row.earliest_start_at or (
-        end is not None and begin + timedelta(minutes=minutes or 0) > end
-    ):
-        span = (
-            span_words(row.earliest_start_at, end, ctx.tz)
-            if end is not None
-            else f"à partir du {row.earliest_start_at.astimezone(ctx.tz):%d/%m à %H:%M}"
-        )
-        raise OpError(f"heure hors de la fenêtre de l'activité ({span})")
+    ``minutes`` (None: unknown, kept unplaced), its window widened to it when the time falls
+    outside (the user's word wins, user's decision of 21/12); only the deadline of study or a
+    task is never exceeded without the user's agreement (refused: pushed back in the same
+    request, it applies first). Its conditions are kept but never applied while it is locked
+    (user's decision of 03/12, §2: every category, tasks included)."""
+    end = begin + timedelta(minutes=minutes or 0)
+    if row.latest_end_at is not None and end > row.latest_end_at:
+        if row.kind in WORK_CATEGORIES:
+            raise OpError(
+                f"heure après l'échéance ({row.latest_end_at.astimezone(ctx.tz):%d/%m à %H:%M}) : "
+                "reportez l'échéance dans la même demande"
+            )
+        row.latest_end_at = end
+    row.earliest_start_at = min(row.earliest_start_at, begin)
     row.place(begin, locked=True, minutes=minutes)
 
 

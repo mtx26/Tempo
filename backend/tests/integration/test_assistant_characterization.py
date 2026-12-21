@@ -520,13 +520,6 @@ def test_a_cancelled_activity_is_restored_in_words(session: Session) -> None:
     assert refused.text == (
         "Impossible : activité annulée : non modifiable (seule une activité annulée se restaure)."
     )
-    outside = {**change, "restore": True, "start": "2026-12-07T06:10"}
-    early = assistant(
-        ScriptedModels(response(tool_use("update_event", outside)), response(say("C'est fait.")))
-    ).reply(ctx, "je pars courir 1 heure, celui que j'ai supprimé", [])
-    assert early.text == (  # the window, not a direction to Lia (review of 04/12, point 1b)
-        "Impossible : heure hors de la fenêtre de l'activité (le 07/12 de 14:00 à 20:00)."
-    )
     restored = assistant(
         ScriptedModels(
             response(tool_use("update_event", {**change, "restore": True})),

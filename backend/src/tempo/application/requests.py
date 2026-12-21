@@ -470,7 +470,7 @@ def ask(turn: Turn, arguments: dict[str, Any]) -> Reply:
     correct (``OpError``, ``ValidationError``)."""
     body = ClarifyIn.model_validate(arguments)
     steps = _declared(list(turn.steps), body.changes)
-    steps, keep, previous = _join(turn, steps, body.keep_activities)
+    steps, keep, previous = _join(turn, steps, _activity_ids(body.keep_activities))
     question = body.question
     if previous is not None and previous.kind == CONVERSATION_DRAFT_KIND:
         question = " ".join(dict.fromkeys([previous.details["question"], question]))
@@ -498,7 +498,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
         if edit.step > len(details["plan_changes"]) or edit.step in edits:
             raise OpError(f"étape de brouillon introuvable ou répétée : {edit.step}")
         edits[edit.step] = edit
-    released = set(body.release_activities)
+    released = set(_activity_ids(body.release_activities))
     if released.difference(details["keep_activities"]):
         raise OpError("activité à retirer des contraintes introuvable")
     steps = []
@@ -509,7 +509,7 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
             steps.append(_step(step["name"], values, step["ids"]))
     steps = _declared(steps, body.changes)
     retained = [activity for activity in details["keep_activities"] if activity not in released]
-    keep = list(dict.fromkeys([*retained, *body.keep_activities]))
+    keep = list(dict.fromkeys([*retained, *_activity_ids(body.keep_activities)]))
     kept = kept_activities(ctx, keep)
     if [activity for activity in kept if activity["id"] in retained] != [
         activity for activity in details["kept_activities"] if activity["id"] not in released
@@ -528,6 +528,12 @@ def resume(turn: Turn, arguments: dict[str, Any]) -> Reply:
     except (OpError, ValidationError):
         turn.plan = asked
         raise
+
+
+def _activity_ids(values: list[str]) -> list[str]:
+    """Activities to keep or release, by their bare id: the model may name them as the plan
+    lists them (``activity:<id>``, ``parse_id``)."""
+    return [str(parse_id(value, "activity")) for value in values]
 
 
 def _rerun(

@@ -117,11 +117,14 @@ def test_a_class_kept_by_a_request_asks_nothing(session: Session) -> None:
     assert status == "completed", told
 
 
-def test_a_request_resumed_compares_each_kept_activity_by_its_id(session: Session) -> None:
+@pytest.mark.parametrize("prefix", ["", "activity:"])
+def test_a_request_resumed_compares_each_kept_activity_by_its_id(
+    session: Session, prefix: str
+) -> None:
     """Resumed with another activity to keep, behind a kept class (left out of what is kept):
-    the activities it kept are compared by their id, the request is previewed. Once the
-    training moved, resuming it is refused, which the model reads; the request keeps waiting
-    as it was."""
+    the activities it kept are compared by their id, bare or as the plan lists it
+    (``activity:<id>``), the request is previewed. Once the training moved, resuming it is
+    refused, which the model reads; the request keeps waiting as it was."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="test")
     lesson = session.scalars(select(ActivityRow).where(ActivityRow.kind == "class")).first()
@@ -134,12 +137,12 @@ def test_a_request_resumed_compares_each_kept_activity_by_its_id(session: Sessio
         "clarify_request",
         {
             "question": "Avant jeudi ?",
-            "keep_activities": [str(lesson.id), str(kept.id)],
+            "keep_activities": [f"{prefix}{lesson.id}", f"{prefix}{kept.id}"],
             "changes": [_create()],
         },
     )
     assert draft.draft_id
-    more = {"draft_id": draft.draft_id, "keep_activities": [str(race.id)]}
+    more = {"draft_id": draft.draft_id, "keep_activities": [f"{prefix}{race.id}"]}
     preview = call(session, "oui, et garde le 10 km", "resume_request", more)
     assert preview.status == "pending_confirmation", preview.text
     details = session.get_one(ProposalRow, uuid.UUID(draft.draft_id)).details

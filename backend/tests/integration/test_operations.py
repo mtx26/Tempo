@@ -481,9 +481,10 @@ def test_lock_and_unlock_activity(session: Session) -> None:
     assert not [
         c for c in ok(session, "get_rules")["conditions"] if c["activity_id"] == outing["id"]
     ]
-    assert "fenêtre" in err(
-        session, "update_event", activity_id=outing["id"], start="2026-12-10T15:00"
-    )
+    # The next day, outside its window: the user's word, the window widens (21/12).
+    ok(session, "update_event", activity_id=outing["id"], start="2026-12-10T15:00")
+    session.refresh(row)
+    assert (row.start_at, row.latest_end_at) == (at(10, 15), at(10, 16))
     assert ok(session, "set_lock", target_id=outing["id"], locked=True)["activity"]["locked"]
     assert not ok(session, "set_lock", target_id=outing["id"], locked=False)["activity"]["locked"]
     assert "heure" in err(
@@ -541,26 +542,104 @@ def test_a_time_given_to_work_of_one_block_places_and_locks_it_for_what_remains(
     [
         ("2026-12-11T23:00", True),  # its hour ends at the deadline (midnight)
         ("2026-12-11T23:01", False),
-        ("2026-12-07T05:00", True),  # the window's start, an hour before now (21/12: accepted)
-        ("2026-12-07T04:59", False),
+        ("2026-12-07T05:00", True),  # the window's start, an hour before now
+        ("2026-12-07T04:59", True),  # before it: the window opens there
     ],
 )
-def test_a_time_given_to_work_stays_within_its_window(
+def test_a_time_given_to_work_is_where_it_goes_before_its_deadline(
     session: Session, start: str, accepted: bool
 ) -> None:
-    """Boundary values (user's decision of 21/12): a time whose block would end after the
-    deadline, or before the window, is refused as for an event; a time already past within it
-    is accepted, as for an event."""
+    """Boundary values (user's decisions of 21/12): the time given places the task there, its
+    window widened if it opened later, a time already past included; only a block that would
+    end after the deadline is refused."""
     seed(session)
     task = one_block_task(session, window_start="2026-12-07T05:00")
     if accepted:
         moved = ok(session, "update_event", activity_id=task["id"], start=start)
         assert moved["activity"]["locked"] is True
+        (block,) = planned_sessions(session, task["id"])
+        assert block.start_at == datetime.fromisoformat(start).replace(tzinfo=TZ)
     else:
-        assert "heure hors de la fenêtre de l'activité" in err(
+        assert "heure après l'échéance (12/12 à 00:00)" in err(
             session, "update_event", activity_id=task["id"], start=start
         )
         assert planned_sessions(session, task["id"]) == []
+
+
+def test_a_task_created_locked_now_is_placed_now(session: Session) -> None:
+    """« je le commence maintenant »: without a window start, the window opens at the time
+    given, even a minute already begun (``ctx.now`` has its seconds)."""
+    seed(session)
+    now = NOW + timedelta(seconds=17)
+    created = ok(
+        session,
+        "create_event",
+        now=now,
+        title="Rapport",
+        kind="task",
+        duration_minutes=60,
+        splittable=False,
+        locked=True,
+        start="2026-12-07T06:00",
+    )["activity"]
+    (block,) = planned_sessions(session, created["id"])
+    assert (block.start_at, block.locked) == (NOW, True)
+
+
+def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(
+    session: Session,
+) -> None:
+    """A weekly goal of one block: a time given to this week's occurrence places and locks it
+    there, as any activity of one block; the goal and its other weeks are unchanged."""
+    seed(session)
+    goal = ok(
+        session,
+        "create_event",
+        title="Maths",
+        kind="study",
+        duration_minutes=60,
+        splittable=False,
+        per="week",
+    )
+    occurrences = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.series_id == uuid.UUID(goal["series_id"]))
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()
+    first, *others = occurrences
+    moved = ok(session, "update_event", activity_id=str(first.id), start="2026-12-09T15:00")
+    assert moved["activity"]["locked"] is True
+    assert [o.start_at for o in others] == [None] * len(others)
+
+
+def test_a_time_outside_the_window_of_a_flexible_event_widens_it(session: Session) -> None:
+    """The same rule for an event, at its creation and later: its window widens to the time
+    given (before: refused, « heure hors de la fenêtre »)."""
+    seed(session)
+    event: dict[str, Any] = {
+        "kind": "training",
+        "title": "Footing",
+        "scheduling": "flexible",
+        "window_start": "2026-12-07T14:00",
+        "window_end": "2026-12-07T20:00",
+        "duration_minutes": 60,
+    }
+    created = ok(session, "create_event", **event, locked=True, start="2026-12-07T19:30")[
+        "activity"
+    ]
+    row = session.get_one(ActivityRow, uuid.UUID(created["id"]))
+    assert (row.start_at, row.earliest_start_at, row.latest_end_at) == (
+        at(7, 19, 30),
+        at(7, 14),
+        at(7, 20, 30),
+    )
+    ok(session, "update_event", activity_id=created["id"], start="2026-12-07T12:00")
+    session.refresh(row)
+    assert (row.start_at, row.earliest_start_at, row.latest_end_at) == (
+        at(7, 12),
+        at(7, 12),
+        at(7, 20, 30),
+    )
 
 
 def test_a_time_after_the_deadline_pushed_back_in_the_same_request_names_it_exceeded(
@@ -1994,3 +2073,41 @@ def test_a_departure_alert_says_its_status_for_its_urgency(session: Session) -> 
         ("plan_issue", None),
     }
     assert {n["tag"] for n in listed if n["kind"].startswith("departure")} == {trip}
+
+
+def test_a_race_stays_fixed_when_changed(session: Session) -> None:
+    """§2: a race never becomes flexible, at its creation (B06 above) or later."""
+    seed(session)
+    race = session.scalars(select(ActivityRow).where(ActivityRow.kind == "race")).one()
+    assert err(session, "update_event", activity_id=str(race.id), scheduling="flexible") == (
+        "une compétition est toujours fixe"
+    )
+
+
+@pytest.mark.parametrize(
+    ("deadline", "accepted"),
+    [("2026-12-06", False), ("2026-12-07", True)],  # yesterday, today (NOW: Monday 07/12)
+)
+def test_a_deadline_already_past_is_refused(
+    session: Session, deadline: str, accepted: bool
+) -> None:
+    seed(session)
+    work: dict[str, Any] = {"kind": "task", "title": "Rapport", "duration_minutes": 30}
+    work |= {"splittable": False, "deadline": deadline}
+    if accepted:
+        ok(session, "create_event", **work)
+    else:
+        assert err(session, "create_event", **work) == "échéance déjà passée"
+
+
+def test_a_deadline_before_the_start_of_the_work_is_refused(session: Session) -> None:
+    """At its creation and later: the work would have no time at all."""
+    seed(session)
+    late = {"window_start": "2026-12-10T08:00", "deadline": "2026-12-09"}
+    work: dict[str, Any] = {"kind": "task", "title": "Rapport", "duration_minutes": 30}
+    work["splittable"] = False
+    assert err(session, "create_event", **work, **late) == "échéance avant le début du travail"
+    task = ok(session, "create_event", **work, window_start="2026-12-10T08:00")["activity"]
+    assert err(session, "update_event", activity_id=task["id"], deadline="2026-12-09") == (
+        "échéance avant le début du travail"
+    )
