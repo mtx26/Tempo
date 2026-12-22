@@ -846,9 +846,14 @@ def test_the_departure_check_applies_the_conditions_of_the_planned_journey(
     assert (status == "impossible") is (scope != "other"), status
 
 
+@pytest.mark.parametrize("known", [True, False])
 def test_phone_away_from_the_planned_origin_requests_a_replan(
-    sessions: sessionmaker[Session],
+    sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, known: bool
 ) -> None:
+    """An origin the check cannot tell (``_origin``: the phone position, a place deleted since
+    the plan) is never left: nothing is planned again for it."""
+    if not known:
+        monkeypatch.setattr(trip_tracking, "_origin", lambda session, trip: None)
     configure(sessions)
     exact_class_times(sessions)
     ics_sync(sessions, FEED, NOW, TZ)
@@ -869,7 +874,7 @@ def test_phone_away_from_the_planned_origin_requests_a_replan(
         s.commit()
     assert departure_job(sessions, FakeRouting(), now, TZ) == "at_risk"
     with sessions() as s:
-        assert replan_request(s) is not None
+        assert (replan_request(s) is not None) is known
 
 
 def test_reaching_another_known_place_replans_from_there(

@@ -333,16 +333,16 @@ def _origin(session: Session, trip: _Trip) -> Coordinates | None:
     return None if row is None else row.coordinates
 
 
-def _follow_phone_place(session: Session, position: PhonePosition | None, now: datetime) -> None:
-    """The plan is computed again as soon as the fresh phone position reaches a known place
-    away from the last one reached (decision of 09/12; the first one ever seen is only
-    recorded), whatever the time of the next commitment: the planner leaves from that place,
-    not before now (``PlanningInput.reached``). Places that count as one (``same_place``, such
-    as the buildings of a campus) are no change."""
-    if position is None or assess_position(position, now) is not PositionStatus.FRESH:
+def _follow_phone_place(session: Session, fresh: PhonePosition | None, now: datetime) -> None:
+    """The plan is computed again as soon as the fresh phone position (``fresh``) reaches a
+    known place away from the last one reached (decision of 09/12; the first one ever seen is
+    only recorded), whatever the time of the next commitment: the planner leaves from that
+    place, not before now (``PlanningInput.reached``). Places that count as one
+    (``same_place``, such as the buildings of a campus) are no change."""
+    if fresh is None:
         return
     directory = place_directory(session)
-    place = place_at(position, directory.places)
+    place = place_at(fresh, directory.places)
     last = get_setting(session, "phone_place")
     before = None if last is None else directory.get(last["id"])
     if place is None or (before is not None and same_place(place.coordinates, before.coordinates)):
@@ -420,17 +420,14 @@ def _classes(
 
 
 def _ask_if_leaving(
-    session: Session, position: PhonePosition | None, now: datetime, tz: ZoneInfo
+    session: Session, fresh: PhonePosition | None, now: datetime, tz: ZoneInfo
 ) -> None:
-    """The phone, at the place of a class of the day still to come since today (the last
-    known place it reached), is now ``LEFT_PLACE_RADIUS_M`` away from it: « tu vas encore au
-    cours ? ». A class under way counts: the user leaves it before its end."""
+    """The phone (``fresh``: its fresh position), at the place of a class of the day still to
+    come since today (the last known place it reached), is now ``LEFT_PLACE_RADIUS_M`` away
+    from it: « tu vas encore au cours ? ». A class under way counts: the user leaves it before
+    its end."""
     last = get_setting(session, "phone_place")
-    if (
-        last is None
-        or position is None
-        or assess_position(position, now) is not PositionStatus.FRESH
-    ):
+    if last is None or fresh is None:
         return
     today = now.astimezone(tz).date()
     if datetime.fromisoformat(last["at"]).astimezone(tz).date() != today:
@@ -444,30 +441,17 @@ def _ask_if_leaving(
         and place is not None
         and before is not None
         and same_place(place.coordinates, before.coordinates)
-        and position.coordinates.distance_m(place.coordinates) > LEFT_PLACE_RADIUS_M
+        and fresh.coordinates.distance_m(place.coordinates) > LEFT_PLACE_RADIUS_M
     ):
         message = f"Tu as quitté {place.name}. Tu vas encore au cours ?"
         _ask_attendance(session, lesson, message, now, tz)
 
 
 def _ask_if_not_leaving(
-    session: Session,
-    trip: _Trip,
-    identity: str,
-    origin: Coordinates | None,
-    position: PhonePosition,
-    now: datetime,
-    tz: ZoneInfo,
+    session: Session, trip: _Trip, identity: str, now: datetime, tz: ZoneInfo
 ) -> None:
     """Too late for a class and the fresh phone position still where its journey leaves from
-    (``origin``, ``_origin``): « tu vas au cours ? », asked by the trip's notification (issue
-    #6)."""
-    if (
-        origin is None
-        or assess_position(position, now) is not PositionStatus.FRESH
-        or not is_at(position, origin)
-    ):
-        return
+    (``departure_job``): « tu vas au cours ? », asked by the trip's notification (issue #6)."""
     lesson = next(
         (
             row
@@ -504,8 +488,11 @@ def departure_job(
 ) -> str | None:
     with sessions() as session:
         position = phone_position(session)
-        _follow_phone_place(session, position, now)
-        _ask_if_leaving(session, position, now, tz)
+        # Places, questions and the vehicle search need a recent and precise position; the
+        # departure check judges the position itself (``check_departure``).
+        fresh = position if assess_position(position, now) is PositionStatus.FRESH else None
+        _follow_phone_place(session, fresh, now)
+        _ask_if_leaving(session, fresh, now, tz)
         session.commit()  # never holds ``replan_state`` during the routing below
         trip = _next_outbound(session, now)
         if trip is None:
@@ -524,17 +511,17 @@ def departure_job(
         # never for one passing by, nor while waiting at a stop (``_inside``).
         # The first place seen with a vehicle stays with the worker: never shown (``_gps``).
         previous = get_setting(session, "departure_check") or {}
+        was_aboard = previous.get("status") == DepartureStatus.ON_BOARD
+        same_trip = previous.get("event_start") == trip.event_start.isoformat()
         # On board, the phone is no longer asked for its position (user's request of 11/12):
         # the ride stays followed until a fresh position updates it.
-        if (
-            previous.get("status") == DepartureStatus.ON_BOARD
-            and previous.get("event_start") == trip.event_start.isoformat()
-            and (position is None or assess_position(position, now) is not PositionStatus.FRESH)
-        ):
+        if was_aboard and same_trip and fresh is None:
             return DepartureStatus.ON_BOARD.value
         seen = get_setting(session, "vehicle_sighting")
         origin = _origin(session, trip)
-        vehicle = _vehicle(vehicles, trip, origin, position, now, seen)
+        # Whether the phone is where the journey leaves from; None when either is unknown.
+        at_origin = None if position is None or origin is None else is_at(position, origin)
+        vehicle = _vehicle(vehicles, trip, fresh, at_origin, seen)
         # Taken in the vehicle: once on board in it, every position with it; before, only one
         # taken once it has left the stop the phone is at (``_inside``).
         aboard = None
@@ -543,10 +530,7 @@ def departure_job(
             and position is not None
             and (
                 _inside(vehicle, position)
-                or (
-                    previous.get("status") == DepartureStatus.ON_BOARD
-                    and (seen or {}).get("trip_id") == vehicle.trip_id
-                )
+                or (was_aboard and (seen or {}).get("trip_id") == vehicle.trip_id)
             )
         ):
             aboard = position.coordinates
@@ -567,7 +551,7 @@ def departure_job(
             and (
                 aboard.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
                 > max(ON_BOARD_RADIUS_M, position.accuracy_m)
-                or (previous.get("status") == DepartureStatus.ON_BOARD and planned_left)
+                or (was_aboard and planned_left)
             )
             and (onward := _journey_on(session, routing, trip, vehicle, tz)) is not None
         ):
@@ -589,7 +573,7 @@ def departure_job(
             return None
         # Seen once with a ride of the planned journey that has left: on board but for the
         # second place, nothing new is said meanwhile (issue #4).
-        if planned_left and previous.get("event_start") == trip.event_start.isoformat():
+        if planned_left and same_trip:
             session.commit()
             return str(previous["status"])
         # The outbound block ends at the commitment start (the margin is inside the block).
@@ -632,9 +616,7 @@ def departure_job(
         if (
             advice.status in REPLAN_STATUSES
             and held is None  # nothing planned again before the planned bus has left (#5)
-            and position is not None
-            and origin is not None
-            and not is_at(position, origin)
+            and at_origin is False
             and _uses_position(state)
             and (
                 not _uses_position(previous)
@@ -649,10 +631,11 @@ def departure_job(
         # (user's decision of 15/12, issue #5).
         if (
             advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE)
-            and position
+            and fresh is not None
+            and at_origin
             and held is None
         ):
-            _ask_if_not_leaving(session, trip, identity, origin, position, now, tz)
+            _ask_if_not_leaving(session, trip, identity, now, tz)
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
             DepartureStatus.UNKNOWN_ROUTING,
@@ -699,28 +682,22 @@ def departure_job(
 def _vehicle(
     vehicles: Vehicles | None,
     trip: _Trip,
-    origin: Coordinates | None,
-    position: PhonePosition | None,
-    now: datetime,
+    fresh: PhonePosition | None,
+    at_origin: bool | None,
     seen: dict[str, Any] | None,
 ) -> Vehicle | None:
-    """The vehicle MOTIS has where and when a fresh position was taken (user's request of
-    11/12): within ``ON_BOARD_RADIUS_M`` (or the position's accuracy when larger) of where it
-    may be then (``VEHICLE_SLACK``): the one already seen, else a ride of the planned journey
-    that has left, else the only one there (several: unknown). Asked only once the phone has
-    left the trip's origin when known (``_origin``; ``is_at``, as for the question and the
-    re-plan: user's decision of 19/12, issue #10)."""
-    if (
-        vehicles is None
-        or position is None
-        or assess_position(position, now) is not PositionStatus.FRESH
-        or (origin is not None and is_at(position, origin))
-    ):
+    """The vehicle MOTIS has where and when the fresh position (``fresh``) was taken
+    (user's request of 11/12): within ``ON_BOARD_RADIUS_M`` (or the position's accuracy when
+    larger) of where it may be then (``VEHICLE_SLACK``): the one already seen, else a ride of
+    the planned journey that has left, else the only one there (several: unknown). Asked only
+    once the phone has left the trip's origin when known (``at_origin``; ``is_at``, as for the
+    question and the re-plan: user's decision of 19/12, issue #10)."""
+    if vehicles is None or fresh is None or at_origin:
         return None
-    here = position.coordinates
-    radius = max(ON_BOARD_RADIUS_M, position.accuracy_m)
+    here = fresh.coordinates
+    radius = max(ON_BOARD_RADIUS_M, fresh.accuracy_m)
     try:
-        observed = utc(position.observed_at)
+        observed = utc(fresh.observed_at)
         found = vehicles(here, observed, radius, VEHICLE_SLACK)
     except (RoutingUnavailableError, RoutingRefusedError):
         return None
