@@ -873,11 +873,12 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   il retourne toujours à la base d'après le dernier changement avant l'événement suivant :
   seules les bases qui changent avant lui peuvent être passées, la dernière est gardée même
   sans transport pour l'atteindre (`no_return`) et jamais remplacée par une base en vigueur
-  seulement après cet événement (issue #21). Quand rien ne suit, la résidence en vigueur ce
-  soir-là n'est jamais passée pour la résidence suivante, en vigueur seulement après ce soir :
-  sans transport, son retour est signalé (`no_return`), et le modèle ne place une activité que
-  là où son retour existe (décision de l'utilisateur du 22/12, issue #21) ; un lieu prévu qui
-  commence ensuite, ce soir ou après minuit, est rejoint comme avant. Le lieu suivant est le prochain engagement situé
+  seulement après cet événement (issue #21). Quand rien ne suit, la base en vigueur ce
+  soir-là (la résidence, ou le lieu prévu en vigueur) n'est jamais passée pour une base en
+  vigueur seulement après minuit : sans transport, son retour est signalé (`no_return`), et le
+  modèle ne place une activité que là où son retour existe (décision de l'utilisateur du
+  22/12, issue #21). Un lieu prévu qui commence plus tard garde sa règle : il est rejoint
+  directement, ce soir, après minuit ou un autre jour. Le lieu suivant est le prochain engagement situé
   du même jour (activité, cours), ou un lieu prévu qui commence plus tard ce jour-là ; une
   séance d'étude sans lieu n'en est pas un. Exemples : cours jusqu'à 10 h puis événement à
   19 h rejoint par ses propres moyens : retour à la maison ; deux lieux prévus de suite (ami
@@ -7524,19 +7525,24 @@ Revue de `eaef313`.
   plan invalide, tout placé).
 - Corrigé le 22/12 (décision de l'utilisateur, issue #21) : la même recherche sans borne quand
   rien ne suit dans l'horizon (fin de chaîne, ou retour d'une activité dans le modèle,
-  `planner._Network._returns`). La résidence en vigueur ce soir-là, sans transport pour
-  l'atteindre, n'y est plus passée pour la résidence suivante, en vigueur seulement après ce
-  soir (`engine._back_to`) : son retour est signalé (`no_return`), et une activité flexible
-  n'est placée que là où son retour existe, sinon elle reste sans créneau. Les autres
-  passages restent comme avant : un lieu prévu qui commence ensuite (ce soir ou après minuit)
-  est rejoint directement (règles du 06/12 et du 07/12), un changement de résidence le jour
-  même aussi. Tests : `test_an_evening_without_a_bus_back_followed_by_nothing_is_reported`,
-  `test_an_evening_activity_followed_by_nothing_is_placed_where_the_way_back_runs` (rouges
-  avant : retour vers la résidence suivante) et
-  `test_after_an_evening_without_a_bus_back_a_planned_location_is_still_joined` (vert avant ;
-  rouge avec une première version, refusée en relecture, qui gardait toute base sans
-  transport). Les sondes de la relecture (lieu prévu le soir, après minuit, chemin `ending`,
-  lieu prévu en journée) donnent le même plan qu'avant.
+  `planner._Network._returns`). La base en vigueur ce soir-là (la résidence, ou le lieu prévu
+  en vigueur), sans transport pour l'atteindre, n'y est plus passée pour une base en vigueur
+  seulement après minuit (`engine._back_to`) : son retour est signalé (`no_return`), et une
+  activité flexible n'est placée que là où son retour existe, sinon elle reste sans créneau.
+  Inchangés : un lieu prévu qui commence plus tard est rejoint directement (règles du 06/12 et
+  du 07/12, ce soir, après minuit ou un autre jour), un changement de base avant minuit aussi,
+  et quand un événement suit, la règle du 21/12. Tests :
+  `test_an_evening_without_a_bus_back_followed_by_nothing_is_reported`,
+  `test_an_evening_activity_followed_by_nothing_is_placed_where_the_way_back_runs`,
+  `test_an_evening_at_a_planned_location_without_a_bus_back_is_reported` (rouges avant : base
+  suivante des jours plus tôt) et
+  `test_after_an_evening_without_a_bus_back_a_planned_location_is_still_joined` (vert avant).
+  Deux versions ont été refusées ou corrigées en relecture : garder toute base sans transport
+  cassait les lieux prévus qui commencent ; ne garder que la résidence laissait passer un lieu
+  prévu en vigueur ce soir-là. Limites, non décidées : un lieu prévu qui commence un autre jour
+  reste rejoint dès le soir quand la maison est injoignable et que rien ne suit ; un
+  changement de résidence exactement à minuit, après un retour signalé, n'a pas de trajet de
+  bascule (l'utilisateur n'a pas atteint la base de ce soir-là).
 - Décision 1 de l'utilisateur (19/12) : le téléphone qui atteint un autre lieu connu pendant un
   événement en cours termine cet événement pour le planning, qui repart de ce lieu
   (`engine._phone_left`, même logique que la décision du 09/12 : `first_origin`). Le lieu atteint

@@ -1106,11 +1106,11 @@ class _Network:
 
     def _returns(self, activity: int, start: datetime) -> tuple[Place | None, datetime]:
         """The base the user goes back to after the activity starting at ``start`` whatever
-        later (``engine._back_to`` with no following event, unlike the chain: never the next
-        residence, in force only after that evening, issue #21), and when it is in force. The
-        bases before the last change preceding the next activity are those the chain decides;
-        that last one the model judges itself, its period and arrival against the departure of
-        that activity (``returns``, ``departs``, ``solver._rule``).
+        later (``engine._back_to`` with no following event, unlike the chain: never a later
+        base for want of transport to that of the evening, issue #21), and when it is in
+        force. The bases before the last change preceding the next activity are those the chain
+        decides; that last one the model judges itself, its period and arrival against the
+        departure of that activity (``returns``, ``departs``, ``solver._rule``).
 
         At night the chain stops at the next event and keeps the last base before it even with
         no transport (``engine.leaving``, issue #21); this way back is shared by every activity
