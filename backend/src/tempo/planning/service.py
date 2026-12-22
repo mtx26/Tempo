@@ -78,6 +78,7 @@ from tempo.scheduler.model import (
     SESSION_PREFERENCE_KEYS,
     Preferences,
     SoftCondition,
+    enough,
 )
 from tempo.scheduler.model import (
     Session as PlannedSession,
@@ -276,12 +277,14 @@ def _spread(
     now: datetime,
     horizon_end: datetime,
     tz: ZoneInfo,
+    grid: int,
 ) -> tuple[dict[str, int], list[Issue]]:
-    """The share of the work due after the horizon to plan now (split activities): proportional
-    to its allowed time of the horizon, and at least what the known allowed time after it
-    cannot absorb, taken in order (earliest first, with the classes and fixed events known),
-    never less than one session, and all of it when the rest would be shorter than one
-    session. An occurrence of a recurring goal starting later with no allowed time left in the
+    """The share of the work due after the horizon to plan now (split activities), on the
+    ``grid``: proportional to its allowed time of the horizon, and at least what the known
+    allowed time after it cannot absorb, taken in order (earliest first, with the classes and
+    fixed events known), never less than one session that is not brief (``model.enough``), and
+    all of it when the rest would be shorter than that. An occurrence of a recurring goal
+    starting later with no allowed time left in the
     horizon waits for the next one. Work shorter than one session counts for no share and no
     pace warning (``pace``: the regular distribution no longer suffices)."""
     spread: dict[str, int] = {}
@@ -331,9 +334,9 @@ def _spread(
             )
         proportional = work if total <= 0 else work * within / total
         unabsorbed = needed - free_minutes(allowed, known, deadline, horizon_end) - planned_now
-        low = item.sessions[0]
-        share = math.ceil(max(proportional, unabsorbed, low) / 15) * 15
-        if work - share < low:  # never leave a rest too short to plan
+        floor = enough(*item.sessions, grid)
+        share = math.ceil(max(proportional, unabsorbed, floor) / grid) * grid
+        if work - share < floor:  # never leave a rest too short to plan, or brief
             share = work
         later = utc(item.earliest_start) > utc(now) and within <= 0
         spread[item.activity_id] = 0 if later else min(work, share)
@@ -500,14 +503,6 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 depart_from=departure,
             )
         )
-    spread, warnings = _spread(session, requests, kinds, now, horizon_end, tz)
-    requests = [
-        r
-        if r.activity_id not in spread
-        else replace(r, duration=timedelta(minutes=spread[r.activity_id]), latest_end=horizon_end)
-        for r in requests
-        if spread.get(r.activity_id) != 0
-    ]
     preferences = Preferences(
         **{
             k: v
@@ -515,6 +510,15 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             if k in SESSION_PREFERENCE_KEYS
         }
     )
+    grid = preferences.granularity_minutes
+    spread, warnings = _spread(session, requests, kinds, now, horizon_end, tz, grid)
+    requests = [
+        r
+        if r.activity_id not in spread
+        else replace(r, duration=timedelta(minutes=spread[r.activity_id]), latest_end=horizon_end)
+        for r in requests
+        if spread.get(r.activity_id) != 0
+    ]
 
     stays = declared_stays(session, directory, tz)
     position = phone_position(session)

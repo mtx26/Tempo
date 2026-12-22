@@ -807,7 +807,8 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   libre, le volume planifié et la moyenne hebdomadaire (`study_capacity`). Volume par tâche,
   échéance jamais dépassée sans accord ; une échéance au-delà de
   l'horizon ne planifie que sa part proportionnelle à la capacité d'étude (tout le reste quand
-  il serait plus court qu'une séance) ; journal de travail
+  il serait plus court qu'une séance qui n'est pas brève, la moitié de la séance préférée :
+  issue #47) ; journal de travail
   idempotent, corrections négatives. **Examens** reconnus au titre iCal (« examen »,
   « partiel », « interrogation »… : `const.EXAM_WORDS`) : retard non toléré. Titre
   ambigu (« test », « évaluation », « contrôle », « épreuve », « QCM », « oral »… :
@@ -1649,7 +1650,7 @@ minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 | Lumière du jour, entraînement dehors | 30 000 + 10 par minute d'écart (condition voulue du jour) | `DAYLIGHT_WEIGHT` ; plus forte que l'heure souhaitée |
 | Condition évitée souple touchée | poids + 10 par minute de chevauchement | « plutôt pas » |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
-| Au-delà de la part quotidienne régulière | 1 par minute | répartition jusqu'à l'échéance ; plus faible que la longueur des séances : une séance de la durée préférée n'est jamais coupée en plus courtes pour égaliser les jours (issue #47) |
+| Au-delà de la part quotidienne régulière | 1 par minute | répartition jusqu'à l'échéance ; plus faible que la longueur des séances : une séance de la durée préférée n'est pas coupée en plus courtes pour égaliser les jours, tant qu'elle fait moins de 200 min (issue #47) |
 | Même activité rapprochée / pause manquée / séance plus courte que le maximum | 400 / 150 / 100 | par séance d'une activité découpée (`SAME_ACTIVITY_COST`) |
 | Séance plus courte que la moitié du maximum | 200 de plus | `BRIEF_SESSION_COST` : plus qu'une séance courte, donc un reste court est partagé plutôt que laissé seul |
 
@@ -1675,13 +1676,16 @@ défaut, une compétition ; au choix du trajet publié), notification du trajet 
 avant le départ (`departure_notice_minutes`),
 trajet maximal 180 min ; valeurs générales des séances (`session_preferences`) : grille
 15 min, pause 15 min, écart de 60 min entre deux séances d'une même activité
-(`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (60 à
-120 min, la plus longue préférée, pour l'étude et les tâches fractionnables).
+(`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (jusqu'à
+120 min, la plus longue préférée, sans séance minimale par défaut, pour l'étude et les tâches
+fractionnables).
 
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Une
 activité découpée dont l'échéance est plus lointaine planifie maintenant la plus grande de deux
 parts : sa part proportionnelle à son temps autorisé de l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber, jamais moins
-d'une séance minimale (un travail plus court n'est pas planifié). Les échéances
+d'une séance qui n'est pas brève (la moitié de la séance préférée, ou la séance minimale
+demandée si elle est plus longue : `model.enough` ; un travail plus court qu'une séance
+minimale demandée n'est pas planifié). Les échéances
 sont prises dans l'ordre (la plus proche d'abord, avec le travail des précédentes) et la
 capacité tient compte du temps que les conditions strictes de l'activité permettent (la nuit
 comprise ; les conditions souples n'en retirent rien), des cours et des événements fixes
@@ -8005,9 +8009,18 @@ interdite.
   séance préférée de 200 min ou plus, donnée à la main, la coupe peut encore l'emporter.
 - Une séance plus courte que la moitié de la séance préférée coûte 200 de plus
   (`BRIEF_SESSION_COST`). Un reste court est donc partagé avec la séance qui le précède ; le
-  travail court en entier, ou qui ne tient que dans de petits trous, reste planifié. Le
-  découpage d'une demande située suit la même règle (`model.split`), ce qui évite un trajet
-  pour un quart d'heure.
+  travail court en entier, ou qui ne tient que dans de petits trous, reste planifié. Un seul
+  seuil (`model.enough`) sert au solveur, au découpage d'une demande située (`model.split`,
+  ce qui évite un trajet pour un quart d'heure) et à la part d'un travail à échéance lointaine
+  (`service._spread` : jamais un quart d'heure maintenant et le reste plus tard).
+- La préférence vaut pour toute activité découpée, y compris celles dont les bornes sont
+  données à la main (30 à 90 : 210 min donnent 45 + 75 + 90, et non plus 30 + 90 + 90).
+  Décision prise à la relecture, la règle approuvée ne prévoyant pas d'exception.
+- Une journée faite de petits trous reçoit une séance par trou (`_add_family`) : avant, le
+  nombre de séances d'un jour était compté en séances longues, ce que le minimum de 60 min
+  masquait.
+- `_spread` lit la grille du réglage (`session_preferences.granularity_minutes`) au lieu d'un
+  15 écrit en dur.
 - Mesure (sonde jetable, semaine de 4 jours, grille de 15 min, séances en minutes) :
 
   | Cas | Avant | Après |
@@ -8024,11 +8037,16 @@ interdite.
   Étapes intermédiaires écartées : sans minimum seul, 10 h donnaient 4 × 120 + 4 × 30 ; avec
   la répartition à 1 mais sans le coût des séances brèves, 2 h 10 donnaient 120 + 15, avec un
   trajet pour ce quart d'heure quand le travail est dans un lieu.
-- Conséquence : la répartition entre les jours pèse moins face aux autres préférences
-  (12 h donnent 240, 120, 240, 120 au lieu de 180 par jour).
+- Conséquences : la répartition entre les jours pèse moins face aux autres préférences
+  (12 h donnent 240, 120, 240, 120 au lieu de 180 par jour). Tout reste est planifié : après
+  1 h 50 travaillées sur 2 h, les 10 min restantes donnent une séance d'un quart d'heure, et
+  un manque d'une minute avant une échéance est signalé (avant, moins d'une heure ne l'était
+  pas). Le catalogue montre `session_minutes: [1, 120]` pour une activité sans minimum.
 - Tests : `test_engine.py` (`test_work_shorter_than_an_hour…`,
   `test_long_work_keeps_whole_sessions…`, `test_a_short_rest_never_becomes_a_session_of_its_own`),
-  `test_scheduler.py` (`test_a_short_rest_is_shared…`, `test_lower_bound`), `test_review_d2.py`,
+  `test_scheduler.py` (`test_a_short_rest_is_shared…`, `test_lower_bound`,
+  `test_blocks_are_90_minutes_with_a_shared_remainder`,
+  `test_work_that_only_fits_small_gaps…`), `test_review_d2.py`,
   `test_persistence.py`, `test_planning_service.py` (reste plus court qu'une séance minimale
   demandée).
 

@@ -6,7 +6,6 @@ All datetimes are timezone-aware; time primitives (``utc``, ``Interval``) live i
 ``tempo.timeutil``.
 """
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -152,12 +151,19 @@ SESSION_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
 """Stored ``session_preferences`` keys still meaningful (removed keys are ignored on load)."""
 
 
-def split(minutes: int, low: int, high: int) -> list[int]:
-    """Sessions of ``low`` to ``high`` minutes for ``minutes`` of work: the longest first, as few
-    as possible; a rest shorter than ``low`` that no session can absorb is left out (never
-    planned). A rest shorter than half of ``high`` takes from the sessions before it, as far as
-    they stay that long (``const.BRIEF_SESSION_COST``: a brief session is avoided). The one rule
-    of splitting (pre-split located demands, greedy start)."""
+def enough(low: int, high: int, step: int) -> int:
+    """The shortest session of ``low`` to ``high`` minutes that is not brief, on the grid
+    ``step``: half the longest, at least the shortest. A brief session is avoided, never
+    forbidden (``const.BRIEF_SESSION_COST``, issue #47)."""
+    return max(low, -(-high // (2 * step)) * step)
+
+
+def split(minutes: int, low: int, high: int, step: int) -> list[int]:
+    """Sessions of ``low`` to ``high`` minutes for ``minutes`` of work, on the grid ``step``: the
+    longest first, as few as possible; a rest shorter than ``low`` that no session can absorb
+    is left out (never planned). A brief rest (``enough``) takes from the sessions before it,
+    as far as they stay long enough. The one rule of splitting (pre-split located demands,
+    greedy start)."""
     if minutes < low:
         return []
     count = -(-minutes // high)
@@ -165,13 +171,12 @@ def split(minutes: int, low: int, high: int) -> list[int]:
         count -= 1  # the last one would be too short: left out
         return [high] * count
     lengths = [high] * (count - 1) + [minutes - high * (count - 1)]
-    step = math.gcd(minutes, low, high)  # the grid its lengths are on
-    enough = max(low, -(-high // (2 * step)) * step)
-    missing = enough - lengths[-1]
+    floor = enough(low, high, step)
+    missing = floor - lengths[-1]
     for index in range(count - 2, -1, -1):
         if missing <= 0:
             break
-        taken = min(missing, lengths[index] - enough)
+        taken = min(missing, lengths[index] - floor)
         lengths[index] -= taken
         lengths[-1] += taken
         missing -= taken
@@ -212,7 +217,8 @@ def pieces(demands: Sequence[Demand], prefs: Preferences) -> list[Piece]:
         elif demand.located:
             low, high = prefs.lengths(demand)
             published = sorted(demand.previous, key=lambda i: utc(i.start))
-            for index, length in enumerate(split(prefs.to_plan(demand), low, high)):
+            cut = split(prefs.to_plan(demand), low, high, prefs.granularity_minutes)
+            for index, length in enumerate(cut):
                 same = next(
                     (
                         p

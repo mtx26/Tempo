@@ -172,11 +172,23 @@ def test_study_splits_across_disjoint_windows_without_crossing_gap() -> None:
     assert minutes(result, "a") == 90
 
 
-def test_blocks_are_90_minutes_with_one_shorter_remainder() -> None:
-    """C21: sessions of the maximum length (90) preferred, 30-90 minutes when necessary."""
+def test_blocks_are_90_minutes_with_a_shared_remainder() -> None:
+    """C21: sessions of the maximum length (90) preferred, 30-90 minutes when necessary. The
+    rest of 30 is not left as a session shorter than half the longest: it is shared with the
+    session before it (issue #47; 30 + 90 + 90 before)."""
     result = run(problem(demands=[study("a", "maths", 210, at(13, 23, 59))]))
     lengths = sorted(int(b.duration.total_seconds() // 60) for b in blocks(result))
-    assert lengths == [30, 90, 90]
+    assert lengths == [45, 75, 90]
+
+
+def test_work_that_only_fits_small_gaps_takes_one_session_a_gap() -> None:
+    """Issue #47: with no shortest session, three hours that only fit six gaps of half an hour
+    in one day are all placed, one session a gap."""
+    gaps = tuple(Interval(at(8, hour), at(8, hour, 30)) for hour in range(9, 15))
+    work = replace(study("a", "maths", 180, at(8, 23, 59)), low=1, high=120, allowed=gaps)
+    result = run(problem(demands=[work]))
+    assert sorted(int(b.duration.total_seconds() // 60) for b in blocks(result)) == [30] * 6
+    assert not result.unplanned_minutes
 
 
 def test_overshoot_is_only_the_rounding_to_the_grid() -> None:
@@ -659,13 +671,14 @@ def test_a_short_rest_is_shared_between_the_last_two_sessions() -> None:
     """Issue #47 (decision of the user, 22/12): a session shorter than half the longest is
     avoided, never forbidden. A rest shorter than that takes from the session before it; work
     that is short altogether stays one session; a shortest session asked for still wins."""
-    assert split(600, 15, 120) == [120] * 5
-    assert split(135, 15, 120) == [75, 60]  # 2 h 10 on the grid: not 120 + 15
-    assert split(255, 15, 120) == [120, 75, 60]
-    assert split(45, 15, 120) == [45]
-    assert split(180, 15, 120) == [120, 60]  # half the longest is not brief
-    assert split(135, 60, 120) == [75, 60] and split(100, 90, 120) == [100]
-    assert split(50, 60, 120) == [] and split(130, 120, 120) == [120]  # the rest left out
+    assert split(600, 15, 120, 15) == [120] * 5
+    assert split(135, 15, 120, 15) == [75, 60]  # 2 h 10 on the grid: not 120 + 15
+    assert split(255, 15, 120, 15) == [120, 75, 60]
+    assert split(45, 15, 120, 15) == [45]
+    assert split(180, 15, 120, 15) == [120, 60]  # half the longest is not brief
+    assert split(210, 30, 90, 15) == [90, 75, 45]  # bounds asked for follow the rule too
+    assert split(135, 60, 120, 15) == [75, 60] and split(105, 90, 120, 15) == [105]
+    assert split(45, 60, 120, 15) == [] and split(135, 120, 120, 15) == [120]  # the rest left out
 
 
 def test_two_week_realistic_plan_is_complete_in_time() -> None:

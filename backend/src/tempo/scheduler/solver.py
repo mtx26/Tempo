@@ -594,7 +594,9 @@ class _Builder:
         low, high = self.prefs.lengths(demand)
         windows = [(s, e) for s, e in free if (e - low) // g >= math.ceil(s / g)]
         capacity = sum(e - s for s, e in free)
-        count = min(math.ceil(min(need, capacity) / high) + 1, capacity // low)
+        # One more than the longest sessions hold, or one a window when they are small.
+        count = max(math.ceil(min(need, capacity) / high) + 1, min(len(windows), need // g))
+        count = min(count, capacity // low)
         if not windows or count <= 0:
             return []
         domain = cp_model.Domain.from_intervals(
@@ -1603,7 +1605,7 @@ class _Builder:
                     and remaining[demand.id] > 0
                     and sum(length for _, length in mine) < share
                 ):
-                    length = next(iter(split(remaining[demand.id], low, high)), 0)
+                    length = next(iter(split(remaining[demand.id], low, high, g)), 0)
                     spot = _first_fit(spans, placed, length, g) if length else None
                     if spot is None:
                         break

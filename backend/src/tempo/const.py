@@ -133,8 +133,9 @@ week ~500), plus a shift cost reaching the same amount after 4 hours."""
 DISTRIBUTION_PER_MINUTE = 1
 """Minutes of a split activity above its regular daily share until its deadline. Weaker than
 the session length (decision of the user, 22/12, issue #47; 5 before): a session of the
-preferred length is never cut into shorter ones to even the days, since two short sessions
-(``SHORT_BLOCK_COST`` each) cost more than its ``SESSION_MINUTES`` above the share."""
+preferred length is not cut into shorter ones to even the days, since two short sessions
+(``SHORT_BLOCK_COST`` each) cost more than its ``SESSION_MINUTES`` above the share (a longest
+session asked for of 200 minutes or more may still be)."""
 SAME_ACTIVITY_COST = 400
 MISSING_BREAK_COST = 150
 SHORT_BLOCK_COST = 100

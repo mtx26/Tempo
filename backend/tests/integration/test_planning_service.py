@@ -388,12 +388,12 @@ def test_a_deadline_on_the_last_day_of_the_horizon_is_within_it(
 
 
 def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Session) -> None:
-    """Review of R1 (M1): 70 min due after the horizon, in sessions of 60 min at least (asked
-    for: none by default, issue #47), are planned now in full (rounded to the grid), not a
-    60-min share leaving 10 min that would never be planned."""
+    """Review of R1 (M1): 70 min due after the horizon are planned now in full (rounded to the
+    grid), not a share of one session leaving 10 min. With no shortest session (issue #47) the
+    share is still a session that is not brief, half the longest one: never a quarter of an
+    hour now and the rest later."""
     seed(session)  # horizon_days = 6 from 2026-12-07
     far = study_task("lecture", 70, date(2027, 3, 7))
-    far.session_min = 60
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")

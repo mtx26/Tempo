@@ -3172,7 +3172,7 @@ def test_a_located_split_activity_follows_the_session_rules() -> None:
     outcome = plan(data(activities=[task], horizon_end=at(8, 23, 59)), FakeRouting())
     check(outcome)
     sessions = sorted(placed(outcome), key=lambda s: utc(s.start))
-    assert sorted(s.minutes for s in sessions) == [30, 90, 90]
+    assert sorted(s.minutes for s in sessions) == [45, 75, 90]  # no brief rest (issue #47)
     assert {s.ref for s in sessions} == {"activity:lib", "activity:lib/1", "activity:lib/2"}
     gaps = [utc(b.start) - utc(a.end) for a, b in itertools.pairwise(sessions)]
     assert all(gap >= timedelta(minutes=60) for gap in gaps), gaps
