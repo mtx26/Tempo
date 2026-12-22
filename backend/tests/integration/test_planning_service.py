@@ -406,6 +406,17 @@ def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Se
     assert planned == 75
 
 
+def test_a_far_share_is_a_session_that_is_not_brief(session: Session) -> None:
+    """Issue #47: three hours due after the horizon, with no shortest session, plan one hour
+    now (half the longest session), never a quarter of an hour now and the rest later."""
+    seed(session)  # horizon_days = 6 from 2026-12-07
+    far = study_task("mémoire", 180, date(2027, 1, 20))
+    session.add(far)
+    session.flush()
+    version = replan(session, FakeRouting(), NOW, TZ, reason="far")
+    assert version.summary["spread"][str(far.id)] == 60
+
+
 def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Session) -> None:
     """20 min left on a task whose shortest session is 60 min (asked for: none by default, issue
     #47), due this week, or after the horizon behind a task that already lacks time: nothing
