@@ -60,11 +60,13 @@ sequenceDiagram
     send is retried at the next state change.
   - A state without `latitude`, `longitude` or `gps_accuracy` is not sent. Nothing is inferred.
 - **Position requests during a trip.** When the phone tracker belongs to a phone of the Home
-  Assistant app, from 30 minutes before the next departure and while the departure check runs,
-  the integration asks that phone for its position every 2 minutes (the message
+  Assistant app, from 30 minutes before the departure (the earlier of the advised `leave_at`
+  and the planned `departure` of `departure_check`) and while the departure check runs, the
+  integration asks that phone for its position every 2 minutes (the message
   `request_location_update`), whether or not it is chosen for the notifications: an iPhone
-  rarely sends it by itself. It stops asking once the user is on board (departure status
-  `on_board`).
+  rarely sends it by itself. It goes on past the planned departure, so that a bus really
+  missed is said, and stops once the user is on board (departure status `on_board`) or the
+  trip is no longer checked.
 - **Known places.** The zones chosen in the [options](home-assistant.md#options) are Tempo's
   known places.
   - Their name, position and radius are sent to `PUT /v1/zones` once Home Assistant has

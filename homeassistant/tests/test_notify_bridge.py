@@ -341,6 +341,34 @@ async def test_the_phone_position_is_asked_for_around_a_departure(
     assert asked() == 2  # no departure check: no request
 
 
+@pytest.mark.parametrize(
+    ("status", "leave_in"), [("late", 57), ("unknown_position", None), ("leave_now", -6)]
+)
+async def test_the_phone_position_is_asked_for_until_the_trip_ends(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    status: str,
+    leave_in: int | None,
+) -> None:
+    """Issue #4 (user's decision of 22/12): past the planned departure, the phone is still
+    asked for its position while the trip is checked, so that a bus really missed is said;
+    the window starts from the planned departure (``departure``) even when the advice moved
+    the departure later (another bus) or gave none, or the next trip is already shown."""
+    entry, notify_calls = _with_phones(hass, mock_config_entry)
+    now = dt_util.utcnow()
+    summary = deepcopy(SUMMARY)
+    summary["departure_check"] |= {
+        "status": status,
+        "leave_at": None if leave_in is None else (now + timedelta(minutes=leave_in)).isoformat(),
+        "departure": (now - timedelta(minutes=6)).isoformat(),
+    }
+    summary["next_departure"]["departure"] = (now + timedelta(hours=3)).isoformat()
+    mock_backend(aioclient_mock, summary=summary, notifications=[])
+    await setup_entry(hass, entry)
+    assert [c.data["message"] for c in notify_calls] == ["request_location_update"]
+
+
 QUESTION = {
     "id": "q-1",
     "kind": "attendance",
