@@ -10,6 +10,7 @@ import pytest
 from homeassistant.components.calendar import DOMAIN as CALENDAR_DOMAIN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
@@ -95,6 +96,22 @@ async def test_each_item_is_in_one_calendar_and_an_imported_class_in_none(
     assert [title for title, _ in shown[ENTITY]] == ["Algèbre", "Étude : Analyse", "10 km"]
     assert [title for title, _ in shown[TRIPS]] == ["Home → Campus Plaine"]
     assert shown[TRAININGS] == [("Footing", "Zone 2")]
+
+
+async def test_the_calendars_keep_their_identity(
+    hass: HomeAssistant, init_integration: MockConfigEntry
+) -> None:
+    """Home Assistant finds an entity again by its unique ID: another one would leave the
+    calendars of an installation (its ``calendar.tempo``) without data."""
+    registry = er.async_get(hass)
+    assert {
+        entity: registry.async_get(entity).unique_id  # type: ignore[union-attr]
+        for entity in (ENTITY, TRIPS, TRAININGS)
+    } == {
+        ENTITY: f"{init_integration.entry_id}_calendar",
+        TRIPS: f"{init_integration.entry_id}_travel_calendar",
+        TRAININGS: f"{init_integration.entry_id}_training_calendar",
+    }
 
 
 async def test_get_events_long_range_in_one_request(

@@ -71,9 +71,9 @@ older than Tempo 0.22.0 keeps `calendar.tempo`.
 
 | Entity (English / French name) | Content |
 |---|---|
-| `calendar.tempo_planning` (Planning / Planning) | What else Tempo creates: events, competitions, study sessions and tasks. Never an imported class (filtered by its provenance). |
-| `calendar.tempo_training` (Training / Entraînements) | The training sessions. |
 | `calendar.tempo_trips` (Trips / Trajets) | One event per journey, from its departure to its arrival, with its lines and stops. |
+| `calendar.tempo_training` (Training / Entraînements) | The training sessions. |
+| `calendar.tempo_planning` (Planning / Planning) | The rest of what Tempo creates: events, competitions, study sessions and tasks. Never an imported class (filtered by its provenance). |
 | `todo.tempo_tasks` (Tasks / Tâches) | The remaining work: open study and task activities. |
 
 Each event is in one calendar only. An event's identifier (`uid`) is the plan item's identifier.

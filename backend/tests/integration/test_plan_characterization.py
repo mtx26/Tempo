@@ -24,6 +24,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.api.app import create_app
+from tempo.api.calendar_feed import CALENDARS
 from tempo.config import Settings
 from tempo.const import PREFERRED_WEIGHT
 from tempo.db.models import (
@@ -116,8 +117,8 @@ def feed(database_url: str, now: datetime) -> list[Any]:
     )
     app.state.clock = lambda: now
     events = []
-    with TestClient(app) as api:  # both feeds (issue #28)
-        for name in ("planning", "trajets"):
+    with TestClient(app) as api:
+        for name in CALENDARS:
             response = api.get(f"/calendar/{FEED_TOKEN}/{name}.ics")
             assert response.status_code == 200
             events += Calendar.from_ical(response.content).walk("VEVENT")

@@ -75,7 +75,7 @@
           "course_calendars": "Agendas dont les événements sont des cours (l'horaire de l'université, par exemple) : Tempo planifie autour d'eux, demande « tu vas au cours ? » et signale les changements de cours sur la tablette. Un agenda décoché voit ses événements retirés de Tempo. Les agendas de Tempo ne sont pas proposés.",
           "busy_calendars": "Agendas dont les événements sont des engagements fixes qui prennent du temps (un agenda de travail, par exemple) : Tempo planifie autour d'eux. Un agenda décoché voit ses événements retirés de Tempo. Les agendas de Tempo ne sont pas proposés."
         },
-        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nAgendas du téléphone, planning et trajets de Tempo : sur l'iPhone, un appui sur « Ajouter au téléphone » propose « S'abonner » ; sinon, copiez l'adresse. Ces adresses sont à garder secrètes.\n\n{calendar_url}"
+        "description": "Réglages techniques uniquement. Lieux, règles, tâches et événements se gèrent en conversation avec Lia (l'assistante de la maison) ou Claude.\n\nAgendas du téléphone, planning, trajets et entraînements de Tempo : sur l'iPhone, un appui sur « Ajouter au téléphone » propose « S'abonner » ; sinon, copiez l'adresse. Ces adresses sont à garder secrètes.\n\n{calendar_url}"
       }
     },
     "error": {

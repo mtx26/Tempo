@@ -58,7 +58,7 @@ never silently passed:
 | `TEMPO_TEST_MOTIS_URL` | Tests against the Brussels MOTIS, for example `http://127.0.0.1:18080` ([local MOTIS](local-stack.md#local-motis)). |
 | `TEMPO_TEST_MOTIS_BE_URL` | Tests against a national MOTIS, for example `http://127.0.0.1:18081` ([development stack](local-stack.md#development-stack)). |
 | `TEMPO_TEST_BMC_KEY` | Tests against the real Belgian Mobility gateway. Each run spends 3 requests of the key's quota. |
-| `TEMPO_TEST_POSTGRES_CONTAINER` | PostgreSQL restart test. It needs a dedicated Docker container named `tempo-audit-…`, published on a fixed local port and used as `TEMPO_TEST_DATABASE_URL`; the test restarts it, so it runs alone (skipped under `-n`). |
+| `TEMPO_TEST_POSTGRES_CONTAINER` | PostgreSQL restart test. It needs a dedicated Docker container named `tempo-audit-…`, published on a fixed local port and used as `TEMPO_TEST_DATABASE_URL`; the test restarts it, so it runs alone (skipped with several xdist workers). |
 | `TEMPO_TEST_COACHBOX_REPO` | Contract test of the real coachbox client: path of a checkout of the `coachbox` repository. |
 
 The contract test of the Home Assistant integration

@@ -75,7 +75,7 @@
           "course_calendars": "Calendars whose events are classes (for example the university timetable): Tempo plans around them, asks « are you going to class? » and shows class changes on the tablet. An unticked calendar has its events removed from Tempo. Tempo's own calendars are not offered.",
           "busy_calendars": "Calendars whose events are fixed commitments that take time (for example a work calendar): Tempo plans around them. An unticked calendar has its events removed from Tempo. Tempo's own calendars are not offered."
         },
-        "description": "Technical settings only. Places, rules, tasks and events are managed in conversation with Lia (the home's assistant) or Claude.\n\nPhone calendars, Tempo's plan and trips: on the iPhone, one tap on « Ajouter au téléphone » offers « Subscribe »; otherwise copy the address. Keep these addresses secret.\n\n{calendar_url}"
+        "description": "Technical settings only. Places, rules, tasks and events are managed in conversation with Lia (the home's assistant) or Claude.\n\nPhone calendars, Tempo's plan, trips and training: on the iPhone, one tap on « Ajouter au téléphone » offers « Subscribe »; otherwise copy the address. Keep these addresses secret.\n\n{calendar_url}"
       }
     },
     "error": {
