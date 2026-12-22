@@ -1583,6 +1583,26 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
         assert summary(s, datetime(2026, 12, 7, 9, 51, tzinfo=TZ), TZ)["departure_check"] is None
 
 
+def test_on_board_without_a_journey_on_says_nothing_new(
+    sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen in the vehicle in two places, but no journey on from its next stop (MOTIS finds
+    none, ``_journey_on``): the ride is not followed, nothing is said on board and the status
+    of the check before stays (issue #4)."""
+    configure(sessions)
+    exact_class_times(sessions)
+    ics_sync(sessions, FEED, NOW, TZ)
+    routing = TwoRides()
+    replan_job(sessions, routing, NOW, TZ)
+    monkeypatch.setattr(trip_tracking, "_journey_on", lambda *args: None)
+    at = on_board_check(sessions, routing)
+    first, second, _ = ON_THE_WAY
+    before = at(20, HOME_STOP, vehicle("bus-1", HOME_STOP))
+    assert before[0] != "on_board"
+    assert at(25, first, vehicle("bus-1", first)) == before
+    assert at(27, second, vehicle("bus-1", second)) == before
+
+
 def test_on_board_another_vehicle_than_planned(sessions: sessionmaker[Session]) -> None:
     """User's request of 11/12: on another bus than planned, the journey goes on from its next
     stop (here the tram from the change stop); two vehicles there, unknown: the check goes

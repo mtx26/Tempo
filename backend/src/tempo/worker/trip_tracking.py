@@ -2,7 +2,7 @@
 CURRENT position with live routing and notify the user when they must leave now / earlier, are
 at risk or late; follow the ride on board, its connections and its end; ask whether the user
 goes to a class they are not leaving for. ``refresh_travel`` records MOTIS's current view of the
-published journeys. Moved out of ``worker.jobs`` (issue #10, step 1), unchanged."""
+published journeys. Moved out of ``worker.jobs`` (issue #10)."""
 
 import logging
 from collections.abc import Callable
@@ -496,187 +496,274 @@ def departure_job(
         session.commit()  # never holds ``replan_state`` during the routing below
         trip = _next_outbound(session, now)
         if trip is None:
-            set_setting(session, "departure_check", None)
-            session.commit()
-            return None
-        movable = _movable(session, trip, tz)
-        # One trip per commitment, whatever the end of its block (class tolerance, re-plans):
-        # an activity the planner may move keeps its trip when it is moved (10/12).
-        identity = trip.event_start.astimezone(tz).isoformat() if movable is None else movable
-        if _ended(session, identity, trip.event_start):
-            set_setting(session, "departure_check", None)
-            session.commit()
-            return DepartureStatus.ON_BOARD.value
-        # On board once seen in the same vehicle in two places (user's request of 11/12):
-        # never for one passing by, nor while waiting at a stop (``_inside``).
-        # The first place seen with a vehicle stays with the worker: never shown (``_gps``).
-        previous = get_setting(session, "departure_check") or {}
-        was_aboard = previous.get("status") == DepartureStatus.ON_BOARD
-        same_trip = previous.get("event_start") == trip.event_start.isoformat()
+            return _close(session, None)
+        round_ = _round(session, trip, position, fresh, now, tz)
+        if _ended(session, round_.identity, trip.event_start):
+            return _close(session, DepartureStatus.ON_BOARD.value)
         # On board, the phone is no longer asked for its position (user's request of 11/12):
         # the ride stays followed until a fresh position updates it.
-        if was_aboard and same_trip and fresh is None:
+        if round_.was_aboard and round_.same_trip and fresh is None:
             return DepartureStatus.ON_BOARD.value
         seen = get_setting(session, "vehicle_sighting")
-        origin = _origin(session, trip)
-        # Whether the phone is where the journey leaves from; None when either is unknown.
-        at_origin = None if position is None or origin is None else is_at(position, origin)
-        vehicle = _vehicle(vehicles, trip, fresh, at_origin, seen)
-        # Taken in the vehicle: once on board in it, every position with it; before, only one
-        # taken once it has left the stop the phone is at (``_inside``).
-        aboard = None
-        if (
-            vehicle is not None
-            and position is not None
-            and (
-                _inside(vehicle, position)
-                or (was_aboard and (seen or {}).get("trip_id") == vehicle.trip_id)
-            )
-        ):
-            aboard = position.coordinates
-        sighting = _sighting(seen, vehicle, aboard)
-        set_setting(session, "vehicle_sighting", sighting)
+        vehicle = _vehicle(vehicles, trip, fresh, round_.at_origin, seen)
         planned_left = (
             vehicle is not None
-            and position is not None
-            and vehicle.trip_id in _rides_left(trip, utc(position.observed_at))
+            and fresh is not None
+            and vehicle.trip_id in _rides_left(trip, utc(fresh.observed_at))
         )
-        # Already on board, the next ride of the planned journey (left: ``_vehicle``) needs no
-        # second place.
-        if (
-            aboard is not None
-            and vehicle is not None
-            and position is not None
-            and sighting is not None
-            and (
-                aboard.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
-                > max(ON_BOARD_RADIUS_M, position.accuracy_m)
-                or (was_aboard and planned_left)
-            )
-            and (onward := _journey_on(session, routing, trip, vehicle, tz)) is not None
-        ):
-            # Where the vehicle goes next, for the journey of a planned location the user is on
-            # the way to (``planning.service._heading``), with the position it was found with.
-            stop = vehicle.next_stop
-            ride = {
-                "next_stop": {"lat": stop.lat, "lon": stop.lon, "stop_id": stop.stop_id},
-                "arrival": vehicle.arrival.isoformat(),
-                "seen": position.observed_at.isoformat(),
-            }
-            set_setting(session, "vehicle_sighting", {**sighting, "ride": ride})
-            _follow_ride(session, trip, vehicle, onward, identity, now, tz)
+        if _follow_if_on_board(session, routing, round_, vehicle, seen, planned_left):
             session.commit()
             return DepartureStatus.ON_BOARD.value
         if trip.under_way:  # already left: nothing to tell before the ride is found
-            set_setting(session, "departure_check", None)
-            session.commit()
-            return None
+            return _close(session, None)
         # Seen once with a ride of the planned journey that has left: on board but for the
         # second place, nothing new is said meanwhile (issue #4).
-        if planned_left and same_trip:
+        if planned_left and round_.same_trip:
             session.commit()
-            return str(previous["status"])
-        # The outbound block ends at the commitment start (the margin is inside the block).
-        buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
-        target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
-        door_to_door = access_routing(session, routing)
-        # At the origin of the journey and no nearer its stop (when known): from the place, as
-        # the plan (user's decision of 19/12, issue #6); the phone position elsewhere.
-        here = (
-            position
-            if position is None or origin is None
-            else checked_position(position, trip.legs, origin)
+            return str(round_.previous["status"])
+        return _check_and_tell(session, routing, round_)
+
+
+@dataclass(frozen=True, slots=True)
+class _Round:
+    """What one round of the departure check knows of the trip it follows and of the phone."""
+
+    trip: _Trip
+    identity: str
+    """One trip per commitment, whatever the end of its block (class tolerance, re-plans): an
+    activity the planner may move keeps its trip when it is moved (10/12)."""
+    movable: str | None
+    """The activity of the flexible session the trip reaches (``_movable``)."""
+    previous: dict[str, Any]
+    """The state the previous round left (``departure_check``), empty without one."""
+    was_aboard: bool
+    same_trip: bool
+    position: PhonePosition | None
+    fresh: PhonePosition | None
+    """The position when recent and precise enough (``assess_position``)."""
+    origin: Coordinates | None
+    at_origin: bool | None
+    """Whether the phone is where the journey leaves from; None when either is unknown."""
+    now: datetime
+    tz: ZoneInfo
+
+
+def _round(
+    session: Session,
+    trip: _Trip,
+    position: PhonePosition | None,
+    fresh: PhonePosition | None,
+    now: datetime,
+    tz: ZoneInfo,
+) -> _Round:
+    movable = _movable(session, trip, tz)
+    previous = get_setting(session, "departure_check") or {}
+    origin = _origin(session, trip)
+    return _Round(
+        trip=trip,
+        identity=trip.event_start.astimezone(tz).isoformat() if movable is None else movable,
+        movable=movable,
+        previous=previous,
+        was_aboard=previous.get("status") == DepartureStatus.ON_BOARD,
+        same_trip=previous.get("event_start") == trip.event_start.isoformat(),
+        position=position,
+        fresh=fresh,
+        origin=origin,
+        at_origin=None if position is None or origin is None else is_at(position, origin),
+        now=now,
+        tz=tz,
+    )
+
+
+def _close(session: Session, status: str | None) -> str | None:
+    """No departure check shown: no trip to follow, over, or already left."""
+    set_setting(session, "departure_check", None)
+    session.commit()
+    return status
+
+
+def _follow_if_on_board(
+    session: Session,
+    routing: RoutingProvider,
+    round_: _Round,
+    vehicle: Vehicle | None,
+    seen: dict[str, Any] | None,
+    planned_left: bool,
+) -> bool:
+    """Whether the user is on board and the ride is followed (``_follow_ride``). On board once
+    seen in the same vehicle in two places (user's request of 11/12): never for one passing by,
+    nor while waiting at a stop (``_inside``). The first place seen with a vehicle stays with
+    the worker: never shown (``catalog._gps``)."""
+    fresh = round_.fresh
+    if vehicle is None or fresh is None:  # none seen: nor is the sighting kept (``_sighting``)
+        set_setting(session, "vehicle_sighting", _sighting(seen, None, None))
+        return False
+    # Taken in the vehicle: once on board in it, every position with it; before, only one
+    # taken once it has left the stop the phone is at (``_inside``).
+    aboard = (
+        fresh.coordinates
+        if _inside(vehicle, fresh)
+        or (round_.was_aboard and (seen or {}).get("trip_id") == vehicle.trip_id)
+        else None
+    )
+    sighting = _sighting(seen, vehicle, aboard)
+    set_setting(session, "vehicle_sighting", sighting)
+    # Already on board, the next ride of the planned journey (left: ``_vehicle``) needs no
+    # second place.
+    if (
+        aboard is None
+        or sighting is None
+        or not (
+            aboard.distance_m(Coordinates(sighting["lat"], sighting["lon"]))
+            > max(ON_BOARD_RADIUS_M, fresh.accuracy_m)
+            or (round_.was_aboard and planned_left)
         )
-        advice = check_departure(
-            target,
-            here,
-            door_to_door,
-            now=now,
-            buffer=buffer,
-            planned_departure=trip.departure,
-            # The conditions the model applied to the planned journey (its planned origin, the
-            # events it serves), whatever the phone position.
-            preference=trip_conditions(session, tz).scorer(
-                trip.origin, trip.destination.id, trip.serves
-            ),
+    ):
+        return False
+    onward = _journey_on(session, routing, round_.trip, vehicle, round_.tz)
+    if onward is None:
+        return False
+    # Where the vehicle goes next, for the journey of a planned location the user is on the way
+    # to (``planning.service._heading``), with the position it was found with.
+    stop = vehicle.next_stop
+    ride = {
+        "next_stop": {"lat": stop.lat, "lon": stop.lon, "stop_id": stop.stop_id},
+        "arrival": vehicle.arrival.isoformat(),
+        "seen": fresh.observed_at.isoformat(),
+    }
+    set_setting(session, "vehicle_sighting", {**sighting, "ride": ride})
+    _follow_ride(session, round_.trip, vehicle, onward, round_.identity, round_.now, round_.tz)
+    return True
+
+
+def _check_and_tell(session: Session, routing: RoutingProvider, round_: _Round) -> str:
+    """The departure checked again, what it asks (a new plan, « tu vas au cours ? ») and the
+    notification of the trip."""
+    trip, now = round_.trip, round_.now
+    advice, held = _check(session, routing, round_)
+    state = _check_state(trip, now, advice)
+    if _replans(round_, advice, held, state) and replan_request(session) is None:
+        request_replan(session, now, "departure")
+    set_setting(session, "departure_check", state)
+    # Late because the planned bus itself is: no question while it is still to come
+    # (user's decision of 15/12, issue #5).
+    if (
+        advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE)
+        and round_.fresh is not None
+        and round_.at_origin
+        and held is None
+    ):
+        _ask_if_not_leaving(session, trip, round_.identity, now, round_.tz)
+    notify_trip(session, round_.identity, _notice(session, round_, advice), now, trip.event_start)
+    session.commit()
+    return advice.status.value
+
+
+def _check(
+    session: Session, routing: RoutingProvider, round_: _Round
+) -> tuple[DepartureAdvice, Journey | None]:
+    """The departure checked from the phone with live routing, and the planned ride still
+    caught when it holds the trip (``planned_ride``)."""
+    trip, position, origin = round_.trip, round_.position, round_.origin
+    # The outbound block ends at the commitment start (the margin is inside the block).
+    buffer = timedelta(minutes=int(get_setting(session, "buffer_minutes")))
+    target = LocatedEvent(trip.end, trip.end + timedelta(minutes=1), trip.destination)
+    door_to_door = access_routing(session, routing)
+    # At the origin of the journey and no nearer its stop (when known): from the place, as
+    # the plan (user's decision of 19/12, issue #6); the phone position elsewhere.
+    here = (
+        position
+        if position is None or origin is None
+        else checked_position(position, trip.legs, origin)
+    )
+    advice = check_departure(
+        target,
+        here,
+        door_to_door,
+        now=round_.now,
+        buffer=buffer,
+        planned_departure=trip.departure,
+        # The conditions the model applied to the planned journey (its planned origin, the
+        # events it serves), whatever the phone position.
+        preference=trip_conditions(session, round_.tz).scorer(
+            trip.origin, trip.destination.id, trip.serves
+        ),
+    )
+    # The planned ride is missed only once it has left (issue #4): while it may still be
+    # caught and gets there in time, no lateness, no question and no new plan; the user is
+    # told to leave now for it. Too late itself, its lateness is said at once.
+    held = (
+        planned_ride(door_to_door, trip.legs, here, origin, trip.destination.coordinates)
+        if advice.status in HELD_STATUSES and here is not None and origin is not None
+        else None
+    )
+    if held is not None and held.arrival <= trip.end - buffer:
+        advice = DepartureAdvice(DepartureStatus.LEAVE_NOW, held, warnings=journey_notes(held).all)
+    return advice, held
+
+
+def _replans(
+    round_: _Round, advice: DepartureAdvice, held: Journey | None, state: dict[str, Any]
+) -> bool:
+    """Whether the check asks for a new plan: away from the journey's known origin, once the
+    planner uses the phone position, said once per status of the trip."""
+    previous = round_.previous
+    return (
+        advice.status in REPLAN_STATUSES
+        and held is None  # nothing planned again before the planned bus has left (#5)
+        and round_.at_origin is False
+        and _uses_position(state)
+        and (
+            not _uses_position(previous)
+            or (previous["event_start"], previous["status"])
+            != (state["event_start"], state["status"])
         )
-        # The planned ride is missed only once it has left (issue #4): while it may still be
-        # caught and gets there in time, no lateness, no question and no new plan; the user is
-        # told to leave now for it. Too late itself, its lateness is said at once.
-        held = (
-            planned_ride(door_to_door, trip.legs, here, origin, trip.destination.coordinates)
-            if advice.status in HELD_STATUSES and here is not None and origin is not None
-            else None
-        )
-        if held is not None and held.arrival <= trip.end - buffer:
-            advice = DepartureAdvice(
-                DepartureStatus.LEAVE_NOW, held, warnings=journey_notes(held).all
-            )
-        state = _check_state(trip, now, advice)
-        if (
-            advice.status in REPLAN_STATUSES
-            and held is None  # nothing planned again before the planned bus has left (#5)
-            and at_origin is False
-            and _uses_position(state)
-            and (
-                not _uses_position(previous)
-                or (previous["event_start"], previous["status"])
-                != (state["event_start"], state["status"])
-            )
-            and replan_request(session) is None
-        ):
-            request_replan(session, now, "departure")
-        set_setting(session, "departure_check", state)
-        # Late because the planned bus itself is: no question while it is still to come
-        # (user's decision of 15/12, issue #5).
-        if (
-            advice.status in (DepartureStatus.LATE, DepartureStatus.IMPOSSIBLE)
-            and fresh is not None
-            and at_origin
-            and held is None
-        ):
-            _ask_if_not_leaving(session, trip, identity, now, tz)
-        unknown = advice.status in (
-            DepartureStatus.UNKNOWN_POSITION,
-            DepartureStatus.UNKNOWN_ROUTING,
-        )
-        # No live check and nothing planned in time: said, never left silent.
-        alert = (
-            DepartureAdvice(DepartureStatus.IMPOSSIBLE)
-            if unknown and trip.departure is None
-            else advice
-        )
-        live = (
-            []
-            if advice.journey is None
-            else [leg_payload(leg, operator_key="agency") for leg in advice.journey.legs]
-        )
-        # The planner moves a flexible session the user cannot reach in time: no alert, the
-        # reminder of its new time follows (user's decision of 10/12).
-        notice: TripNotice | None
-        if alert.status in ALERT_STATUSES and not (
-            movable is not None and alert.status in REPLAN_STATUSES
-        ):
-            title, message = _departure_alert(alert, live, trip, tz)
-            leave = now if alert.status is DepartureStatus.LEAVE_NOW else alert.leave_at
-            severity = SEVERITY.get(alert.status, 0)
-            notice = TripNotice("departure", title, message, alert.status, severity, leave)
-        # Without a usable live answer, the notification still follows the PLANNED departure,
-        # or the refreshed one when MOTIS has the journey leaving earlier (user's decision of
-        # 19/12, issue #18).
-        elif unknown:
-            leave = min(filter(None, (trip.departure, trip.refreshed)), default=None)
-            notice = _opening(session, leave, trip.legs, trip, now, tz, planned=True)
-        elif advice.status in OPENING_STATUSES:
-            notice = _opening(session, advice.leave_at, live, trip, now, tz)
-        else:
-            notice = None
-        if notice is not None and (asked := _carried(session, identity)) is not None:
-            message = f"{notice.message}\n{asked['text']}"
-            notice = replace(notice, message=message, question=asked)
-        notify_trip(session, identity, notice, now, trip.event_start)
-        session.commit()
-        return advice.status.value
+    )
+
+
+def _notice(session: Session, round_: _Round, advice: DepartureAdvice) -> TripNotice | None:
+    """What the notification of the trip says after the check, with the question it asks
+    (``_carried``)."""
+    trip, now, tz = round_.trip, round_.now, round_.tz
+    unknown = advice.status in (
+        DepartureStatus.UNKNOWN_POSITION,
+        DepartureStatus.UNKNOWN_ROUTING,
+    )
+    # No live check and nothing planned in time: said, never left silent.
+    alert = (
+        DepartureAdvice(DepartureStatus.IMPOSSIBLE)
+        if unknown and trip.departure is None
+        else advice
+    )
+    live = (
+        []
+        if advice.journey is None
+        else [leg_payload(leg, operator_key="agency") for leg in advice.journey.legs]
+    )
+    # The planner moves a flexible session the user cannot reach in time: no alert, the
+    # reminder of its new time follows (user's decision of 10/12).
+    notice: TripNotice | None
+    if alert.status in ALERT_STATUSES and not (
+        round_.movable is not None and alert.status in REPLAN_STATUSES
+    ):
+        title, message = _departure_alert(alert, live, trip, tz)
+        leave = now if alert.status is DepartureStatus.LEAVE_NOW else alert.leave_at
+        severity = SEVERITY.get(alert.status, 0)
+        notice = TripNotice("departure", title, message, alert.status, severity, leave)
+    # Without a usable live answer, the notification still follows the PLANNED departure,
+    # or the refreshed one when MOTIS has the journey leaving earlier (user's decision of
+    # 19/12, issue #18).
+    elif unknown:
+        leave = min(filter(None, (trip.departure, trip.refreshed)), default=None)
+        notice = _opening(session, leave, trip.legs, trip, now, tz, planned=True)
+    elif advice.status in OPENING_STATUSES:
+        notice = _opening(session, advice.leave_at, live, trip, now, tz)
+    else:
+        notice = None
+    if notice is not None and (asked := _carried(session, round_.identity)) is not None:
+        message = f"{notice.message}\n{asked['text']}"
+        notice = replace(notice, message=message, question=asked)
+    return notice
 
 
 def _vehicle(
