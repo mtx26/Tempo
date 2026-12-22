@@ -674,8 +674,9 @@ def _back_to(
     of base (``_change_departure``) or, after the last change before ``following``, their
     departure for it (``_departure``); with no ``following``, or ``always`` (the night:
     ``leaving``), the base after the last change (before ``following``) whatever the stay.
-    Followed by nothing, a base with no transport to it is kept, never passed for a later one:
-    its way back is reported (decision of the user of 22/12, issue #21). A
+    Followed by nothing, the residence in force that evening is never passed for the next
+    residence, in force only after that evening, even with no transport to it: its way back is
+    reported (decision of the user of 22/12, issue #21); planned locations keep their rules. A
     residence the user cannot stay at long enough is passed: directly to the next base, or to
     ``following`` when none is left (None); a planned location is never passed, the user is
     there before it ends (its end is the next stop: ``_leaves_from``, ``_made_later``) or goes
@@ -700,7 +701,15 @@ def _back_to(
             # means only from there (the bases before passed: the user is still at ``last``).
             return (None, since) if _taken(data, since, last.place) else (base, since)
         arrival = _arrival_at(data, last, base, legs)
-        if arrival is None and following is None:  # no transport: reported, not passed (#21)
+        if (
+            following is None
+            and arrival is None
+            and change is not None
+            and _change_anchor(data, change).startswith("switch:")
+            and utc(change) >= utc(end_of_day(evening(end, data.timezone), data.timezone))
+        ):
+            # Followed by nothing, the residence of that evening is never passed for the next
+            # one: without transport, its way back is reported (decision of 22/12, #21).
             return base, since
         if change is None:
             if following is None or always or _fits(arrival, _departure(data, following, legs)):
