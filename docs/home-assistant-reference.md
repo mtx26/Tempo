@@ -5,35 +5,8 @@ and configure it, see [Set up the Home Assistant integration](home-assistant.md)
 
 ## How it works
 
-```mermaid
-sequenceDiagram
-    participant Phone as Phone device_tracker
-    participant Int as Tempo integration
-    participant API as Tempo backend
-    participant Phones as Phones to notify
-    participant Lia
-
-    Note over Int,API: Home Assistant has started
-    Int->>API: PUT /v1/zones (chosen zones: name, position, radius)
-    Phone-)Int: state change (latitude, longitude, gps_accuracy)
-    Int->>API: POST /v1/location (position, in_zones)
-    loop Every polling interval (60 s by default)
-        Int->>API: read operations and GET /v1/diagnostics
-        API-->>Int: plan, remaining work, proposals, notifications, context, places, problems
-        Int->>Int: update calendars, to-do list, sensors and persistent notifications
-        Int->>API: PUT /v1/calendars (ticked calendars, when their events changed)
-        opt Phones chosen
-            Int->>Phones: new information (notify.mobile_app_<name>: title, message, data)
-            Phones-->>Int: delivered
-        end
-        Int->>API: acknowledge_notification
-        opt Questions or problems not yet handed to Lia
-            Int-)Lia: event lia_inbox
-        end
-    end
-    Lia-)Int: event lia_reply (Tempo changed the plan or prepared a preview)
-    Int->>API: read operations (refresh at once)
-```
+The calls between the integration, the backend, the phones and Lia are in the sequence
+[D24](model/behaviour.md#d24--sequence-of-the-home-assistant-integration).
 
 - **Conversation.** The integration has no conversation agent. You talk to Lia, which drives
   Tempo through its `/mcp` server, or to Claude (see [usage](usage.md)). The integration

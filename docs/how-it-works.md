@@ -5,37 +5,9 @@ Tempo is a modular monolith: the Python package `tempo` in
 MOTIS image. Import contracts in [`backend/pyproject.toml`](../backend/pyproject.toml) enforce the
 module layers described in [ARCHITECTURE.md](../ARCHITECTURE.md) §3.
 
-```mermaid
-flowchart LR
-  user((User)) -->|text or voice| lia["Lia<br/>home's assistant, separate"]
-  user -->|text| claude["Claude<br/>MCP client"]
-  user -->|reads| ha["Home Assistant<br/>Tempo integration"]
-  lia <-->|"/mcp: instructions, tools, turn"| api
-  claude <-->|"/mcp: reads, previews"| api
-  services["coachbox<br/>separate service"] -->|"/v1/operations"| api
-  ha <-->|"plan, GPS, zones"| api
-  subgraph backend["Tempo backend (Docker)"]
-    api["FastAPI API<br/>operation catalog"]
-    worker["Worker<br/>no LLM"]
-    solver["OR-Tools CP-SAT<br/>in-process"]
-    db[("PostgreSQL 16")]
-    motis["MOTIS<br/>routing and geocoding"]
-    relay["GTFS-RT relay"]
-    updater["Routing data updater"]
-  end
-  api --> solver
-  worker --> solver
-  api <--> db
-  worker <--> db
-  api --> motis
-  worker --> motis
-  relay -->|real-time feeds| motis
-  updater -->|"GTFS and OSM snapshots"| motis
-  portal["Belgian Mobility<br/>open data portal"] --> relay
-  portal --> updater
-  osm["OpenStreetMap extracts"] --> updater
-  ical["University iCal feed"] --> worker
-```
+The containers and the systems around them are in the deployment diagram
+[D16](model/architecture.md#d16--deployment); the packages and their layers in
+[D02](model/architecture.md#d02--backend-packages).
 
 ## Components
 
@@ -59,30 +31,8 @@ A conversation turn runs every change for real, then previews it and rolls it ba
 server gives Lia its instructions and the catalog operations as tools; Lia's model answers with
 tool calls, which Tempo checks against strict schemas and runs through the business rules.
 
-```mermaid
-sequenceDiagram
-  actor User
-  participant Lia
-  participant API as Tempo API (/mcp)
-  participant Planner as Planner (CP-SAT, MOTIS times)
-  participant DB as PostgreSQL
-  User->>Lia: request, in words
-  Lia->>API: start_turn (the message)
-  loop each tool call chosen by Lia's model
-    Lia->>API: catalog operation
-    API->>API: check the schema and the business rules, run it
-    API-->>Lia: real result
-  end
-  Lia->>API: end_turn (the model's answer)
-  API->>Planner: replan with the changes
-  Planner-->>API: plan checked by the validator
-  API->>DB: roll the changes back, save the request with that plan
-  API-->>Lia: reply with the preview
-  Lia-->>User: preview, asks for agreement
-  User->>Lia: « oui »
-  Lia->>API: decide_proposal, in the next turn
-  API->>DB: replay the changes, publish the previewed plan
-```
+The sequence of a request over several messages, with a clarification and the agreement, is
+[D03](model/behaviour.md#d03--sequence-of-a-compound-request-with-a-clarification).
 
 Outside a conversation, the worker replans and publishes the plan itself. Home Assistant polls
 the backend for the plan, the remaining work, proposals and notifications. It pushes the GPS

@@ -40,44 +40,7 @@ et indépendants du LLM.
 
 ### D01 — Cas d'utilisation
 
-```plantuml
-@startuml
-left to right direction
-actor Utilisateur as U
-actor "Home Assistant" as HA
-actor "iCal université" as IC
-actor "coachbox (e-mails du coach, par l'API)" as CB
-actor MOTIS as M
-actor "Fournisseur LLM" as L
-rectangle Tempo {
- usecase "Dialoguer naturellement" as C
- usecase "Gérer événements et tâches" as E
- usecase "Gérer études et progression" as S
- usecase "Gérer sport" as SP
- usecase "Gérer lieux et règles" as R
- usecase "Rechercher trajets" as T
- usecase "Consulter / optimiser planning" as P
- usecase "Résoudre conflits et valider" as V
- usecase "Gérer rappels et expliquer" as N
- usecase "Synchroniser et surveiller" as W
-}
-U -- C
-L -- C
-C ..> E : <<extend>>
-C ..> S : <<extend>>
-C ..> SP : <<extend>>
-C ..> R : <<extend>>
-C ..> T : <<extend>>
-C ..> P : <<extend>>
-C ..> V : <<extend>>
-C ..> N : <<extend>>
-HA -- R
-HA -- N
-IC -- W
-CB -- SP
-M -- T
-@enduml
-```
+Les cas d'utilisation (D01) et deux fiches de cas d'utilisation sont dans [docs/model/behaviour.md](docs/model/behaviour.md#d01--use-cases).
 
 ## 2. Règles métier non négociables
 
@@ -274,41 +237,7 @@ M -- T
 
 ### D02 — Composants et dépendances
 
-```mermaid
-flowchart TD
- U[Utilisateur] <-->|Langage naturel| H[Conversation Home Assistant / HACS]
- LIA[Lia - agent de conversation] <-->|/mcp, jeton de Lia| A[Assistant et contexte]
- H <--> LIA
- A <--> T[Catalogue d'opérations typées]
- T <--> API[FastAPI authentifiée]
- SV[Services autorisés - coachbox, e-mails du coach] -->|/v1/operations, jeton| API
- H <-->|Lecture et GPS| API
- API --> E[Événements, tâches, études, sport]
- API --> C[Disponibilités, préférences, lieux]
- API --> P[Planification, conflits, propositions]
- API --> R[Routage]
- API --> N[Rappels, historique, diagnostic]
- W[Worker autonome] --> S[Synchronisations et surveillance]
- S --> E
- S --> P
- S --> R
- W --> N
- E --> P
- C --> P
- P <--> R
- P <--> O[OR-Tools CP-SAT]
- R <--> M[MOTIS]
- E <--> DB[(PostgreSQL)]
- C <--> DB
- P <--> DB
- N <--> DB
- IC[iCal université] --> S
- G[GTFS et OSM] --> M
- RT[Relais GTFS-RT] --> M
- N --> H
- H --> V[Affichage passif et notifications]
- V --> U
-```
+Diagramme des paquets et de leurs dépendances : [D02](docs/model/architecture.md#d02--backend-packages).
 
 Backend monolithique modulaire (`backend/src/tempo`) + worker séparé. Dépendances en couches, sans cycle entre modules, vérifiées par les contrats d'import de `backend/pyproject.toml` : `const` (constantes et valeurs par défaut, aucune dépendance interne) puis `timeutil` à la base, puis `transport` (qui ne dépend que de `timeutil`, `const` et `logs`) et `domain/models`, indépendants l'un de l'autre, puis `db` (qui utilise leurs types), `domain/ops` (règles, au-dessus de `db`), `scheduler`, `sync`, `planning`, `assistant` (catalogue), `application` (conversation), enfin `api` et `worker`, indépendants l'un de l'autre. `planning`, `scheduler`, `sync` et `worker` n'importent jamais `assistant` ni `application` (§2). PostgreSQL est la source
 de vérité ; Home Assistant n'est pas une seconde base de planning. MOTIS calcule les
@@ -335,37 +264,7 @@ supplémentaire.
 
 ### D03 — Séquence d'une demande composée
 
-```mermaid
-sequenceDiagram
- actor U as Utilisateur
- participant H as HA / HACS
- participant A as Assistant
- participant L as Lia et son modèle
- participant DB as PostgreSQL
- participant P as Planificateur
- U->>H: Ajouter le travail à Solre-sur-Sambre sans trajet
- H->>A: Texte + identifiants du profil et du fil
- A->>L: Contexte du fil et outils
- L-->>A: clarify_request avec l'ajout et le souper à conserver
- A->>DB: Enregistrer le brouillon
- A-->>U: Gardez-vous l'entraînement ?
- U->>A: Annulez l'entraînement, je garde le souper
- A->>L: Brouillon actif et réponse
- L-->>A: resume_request avec l'annulation
- A->>P: Simuler le lot complet et vérifier le souper
- P-->>A: Résultats et diff
- A->>DB: Convertir le brouillon en proposition
- A-->>U: Aperçu complet. Êtes-vous d'accord ?
- U->>A: Oui, vas-y
- A->>L: Demande en attente et réponse
- L-->>A: decide_proposal (accord)
- A->>DB: Vérifier fil, échéance et révision
- alt Proposition valide
- A->>DB: Appliquer le lot, publier le plan de l'aperçu et la décision dans une transaction
- else Expiration, révision modifiée, aperçu périmé (séance commencée ou finie, trajet parti) ou erreur
- A-->>U: Demande expirée ou opération interrompue
- end
-```
+Diagramme de séquence : [D03](docs/model/behaviour.md#d03--sequence-of-a-compound-request-with-a-clarification).
 
 Contrat (implémenté) :
 - Chaque opération valide ses arguments (Pydantic, `extra="forbid"`) avant exécution et
@@ -615,111 +514,9 @@ Contrat (implémenté) :
 
 ### D04 — Classes conceptuelles
 
-```mermaid
-classDiagram
- class Activity {
-  id
-  title
-  kind
-  source
-  status
-  scheduling
-  duration
-  sessionMin
-  sessionMax
-  earliestStart
-  latestEnd
-  allDay
-  busy
-  travelTo
-  travelBack
-  departFrom
-  lateAllowed
-  remainingMinutes()
- }
- class WorkLog {
-  minutes
-  recordedAt
-  idempotencyKey
- }
- class RecurrenceSeries {
-  rrule
-  dtstart
-  timezone
-  template
- }
- class Place {
-  id
-  name
-  latitude
-  longitude
- }
- class PhonePosition {
-  observedAt
-  accuracy
- }
- class PlannedLocation {
-  start
-  end
- }
- class BaseLocation {
-  startDay
-  lengthDays
-  everyDays
- }
- class Condition {
-  wanted
-  weight
-  category
-  ranges
-  source
-  note
- }
- class ScheduleVersion {
-  state
-  solverStatus
-  summary
- }
- class PlanItem {
-  kind
-  anchor
-  start
-  end
-  state
-  locked
-  journey
-  observed
- }
- class Proposal {
-  kind
-  status
-  inputRevision
-  userId
-  conversationId
-  expiresAt
- }
- class Reminder {
-  targetType
-  targetId
-  offsetMinutes
-  remindAt
-  rrule
-  status
- }
- Activity "1" --> "0..*" PlanItem : séances d'une activité flexible
- Activity "1" --> "0..*" WorkLog : étude et tâches
- WorkLog --> "0..1" PlanItem
- Activity --> "0..1" Place
- RecurrenceSeries "1" --> "0..*" Activity : occurrences
- PlannedLocation --> Place
- BaseLocation --> Place
- ScheduleVersion "1" --> "0..*" PlanItem : dernière publication
- Condition --> "0..1" Activity : portée une activité
- ScheduleVersion ..> Condition
- Reminder ..> Activity
-```
+Diagrammes des données persistantes : [D04](docs/model/data.md#d04--activities-plan-and-requests) (activités, plan, demandes) et [D17](docs/model/data.md#d17--places-and-presence) (lieux et présence).
 
-Correspondance avec PostgreSQL (`db/models.py`, schéma Alembic `0037`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic jusqu'à `0043`) :
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
 `race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
 par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
@@ -727,10 +524,10 @@ seule synchronisation iCal, de source `ical`),
 `work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
 flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
 différences de chaque calcul), `place`, `place_alias`, `base_location` (lieux de base, les
-résidences), `planned_location` (lieux prévus),
+résidences), `planned_location` (lieux prévus), `travel_profile` (trajets d'une journée entre deux lieux, sur l'horaire statique),
 `place_access` (points d'accès aux transports, permanents ou temporaires), `class_attendance` (présence déclarée à une
 occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
-`proposal`, `notification`, `reminder`, `conversation_turn`, `audit_entry`, `job_run`,
+`proposal`, `notification`, `reminder`, `audit_entry`, `job_run`,
 `sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
 demande de recalcul, ses motifs et dernière tentative du worker), `app_setting` (réglages, heures
 données pour des jours de changement de lieu de base `residence_switches`, valeurs générales des
@@ -865,22 +662,7 @@ Règles du modèle :
 
 ### D05 — Cycle de vie d'une activité
 
-```mermaid
-stateDiagram-v2
- [*] --> Unscheduled
- Unscheduled --> Scheduled : Attribution horaire
- Unscheduled --> Cancelled
- Scheduled --> Scheduled : Déplacement autorisé
- Scheduled --> Unscheduled : Retrait du créneau
- Scheduled --> Completed
- Scheduled --> Partial
- Scheduled --> Missed
- Scheduled --> Cancelled
- Completed --> [*]
- Partial --> [*]
- Missed --> [*]
- Cancelled --> [*]
-```
+Diagrammes d'états : [D05](docs/model/behaviour.md#d05--activity) (activité) et [D21](docs/model/behaviour.md#d21--session-of-an-activity) (séance).
 
 Statuts stockés : `active` (non placée sans séance), `to_confirm` (durée du coach ou estimation
 d'une tâche inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance porte les mêmes
@@ -893,22 +675,7 @@ déclarer faite.
 
 ### D06 — Synchronisation des sources
 
-```mermaid
-flowchart TD
- I[iCal université] --> IP[icalendar + recurring-ical-events]
- IP --> V[Validation et identité source]
- V --> OK{Données suffisantes et import réussi}
- OK -->|Non| ERR[Conserver l'état connu et signaler]
- OK -->|Oui| DIFF[Ajouts, modifications, annulations]
- DIFF --> DB[(Enregistrement idempotent + audit)]
- SV[Service connecté - coachbox] -->|create_event, delete_event : source + identifiant externe| U[upsert_from_source]
- SV -->|list_activities : sa source| DB
- U --> PROT{Élément protégé par l'utilisateur ?}
- PROT -->|Non| DB
- PROT -->|Oui, version changée| PROP[Proposition coach_plan_change]
- DB --> IMP[Analyse des conséquences]
- IMP --> P[Replanification selon protections]
-```
+Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-the-imported-calendars).
 
 - **Université** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence est une
   activité fixe de catégorie `class`, de source `ical` (même identifiant d'une synchronisation à
@@ -1042,25 +809,7 @@ flowchart TD
 
 ### D07 — Résolution de la localisation
 
-```mermaid
-flowchart TD
- Q[Besoin de trajet] --> X{Origine explicitement indiquée ?}
- X -->|Oui| R[Lieu connu]
- X -->|Non| NOW{Trajet immédiat ?}
- NOW -->|Oui| GPS[GPS téléphone Home Assistant]
- GPS --> G{Frais ≤ 10 min et précis ≤ 200 m ?}
- G -->|Oui| O[Origine fiable]
- G -->|Non| ASK[Question naturelle]
- NOW -->|Non| FUT[Chaîne d'activités et lieux prévus]
- FUT --> K{Origine future connue ?}
- K -->|Oui| O
- K -->|Non| ASK
- ASK --> R
- R --> O
- DEST[Destination explicite ou lieu de l'activité] --> GEO[Lieu connu]
- O --> REQ[Requête MOTIS]
- GEO --> REQ
-```
+Diagramme d'activité : [D07](docs/model/behaviour.md#d07--where-the-user-is-at-an-instant).
 
 **Les zones de Home Assistant sont les lieux connus** (issue #34, `api/zones.py`) : les zones
 choisies dans les options de l'intégration lui sont poussées (`PUT /v1/zones`, au démarrage de
@@ -1456,17 +1205,9 @@ par identifiant et préserve les gares, quais ou arrêts homonymes distincts. Un
 dont l'identifiant est devenu introuvable doit être confirmée à nouveau. Les adresses, le GPS
 et les lieux saisis manuellement restent routés par coordonnées.
 
-### D08 — Données et moteur de transport
+### Données et moteur de transport
 
-```mermaid
-flowchart LR
- G[GTFS TEC, SNCB, STIB, De Lijn] --> I[Actualisation nocturne ETag + validation]
- O[OpenStreetMap] --> I
- I --> M[MOTIS v2.11.4]
- RT[TripUpdates et Alerts TEC, SNCB, De Lijn] --> R[Relais interne tempo-rt-relay]
- R --> M
- M <-->|/api/v6/plan| C[Client Tempo]
-```
+Le flux des données de routage est décrit dans [docs/routing.md](docs/routing.md), le relais dans la séquence [D25](docs/model/behaviour.md#d25--sequence-of-the-real-time-relay) et le déploiement dans [D16](docs/model/architecture.md#d16--deployment).
 
 Faits vérifiés par requêtes réelles (23 et 25/11/2026) :
 - Belgian Mobility Open Data : 4 GTFS statiques + TripUpdates et Alerts pour TEC, SNCB et
@@ -1751,18 +1492,7 @@ production) :
 
 ### D10 — Replanification
 
-```mermaid
-flowchart TD
- TR[Changement, demande ou worker] --> LOCK[Verrou PostgreSQL de replanification]
- LOCK --> IN[Entrées : engagements, présence, règles, plan publié]
- IN --> TAB[Tables de trajets : profils, sinon recherche MOTIS de la journée]
- TAB -->|MOTIS indisponible| OUT[Aucun calcul : plan publié inchangé, panne notifiée, nouvel essai]
- TAB --> FIX[Chaîne des engagements fixes, verrouillés et commencés]
- FIX --> CP[UN modèle CP-SAT : les séances de toutes les activités + leurs trajets]
- CP --> VALID{Validateur indépendant}
- VALID -->|Valide| PUB[Publication atomique + questions + conflits]
- VALID -->|Violations| REJ[Version rejetée, plan précédent conservé]
-```
+Diagramme d'activité : [D10](docs/model/behaviour.md#d10--replanning).
 
 `replan` appelle le planificateur unique, à trajets intégrés (`planning/planner.py`, `plan`,
 fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son résultat
@@ -2079,18 +1809,9 @@ seul planificateur depuis l'étape 6e) :
 depuis son début, pour une seule résolution (démarrage glouton, arrêt sur borne prouvée).
 Ces valeurs initiales seront ajustées sur mesure.
 
-### D11 — Diagnostic des résultats
+### Diagnostic des résultats
 
-```mermaid
-flowchart TD
- S[Résultat] --> T{Statut}
- T -->|complete / partial| V[Validation finale réussie]
- T -->|no_solution| U[Inconclusif, plan précédent conservé]
- T -->|invalid| ERR[Violations listées, rien publié]
- V --> RES[Placé, reliquat, échéances, activités non placées, trajets impossibles, questions, conflits]
- RES --> AI[Explication fidèle : explain_plan]
- AI -->|Accord explicite| NEW[Modifier seulement ce qui est autorisé puis plan_now]
-```
+Les statuts d'un calcul et leur publication sont dans [D10](docs/model/behaviour.md#d10--replanning).
 
 Exemple vérifié par test : « 50 h de chimie avant demain » ⇒ statut `partial`, minutes non
 planifiées par activité, échéance signalée comme manquée, jamais comme réussie. `explain_plan`
@@ -2112,16 +1833,7 @@ Lia propose ensuite une nouvelle échéance à l'utilisateur et la simule (`upda
 
 ### D14 — États d'une proposition
 
-```mermaid
-stateDiagram-v2
- [*] --> Pending
- Pending --> Rejected : Refus naturel
- Pending --> Approved : Accord naturel, entrées inchangées
- Pending --> Obsolete : Entrées modifiées ou aperçu périmé
- Approved --> [*]
- Rejected --> [*]
- Obsolete --> [*]
-```
+Diagramme d'états : [D14](docs/model/behaviour.md#d14--proposal).
 
 - **Un seul mécanisme d'accord** : la proposition (`coach_plan_change`, `plan_changes`)
   enregistre l'empreinte de son entrée (`input_revision`). À l'accord,
@@ -2211,25 +1923,7 @@ stateDiagram-v2
 
 ### D15 — Cycle autonome
 
-```mermaid
-flowchart TD
- W[Worker, tick 30 s] --> J[job_run : état et erreur de chaque job]
- J --> SYNC[iCal toutes les 30 min ; une URL nouvelle au tour suivant]
- J --> SER[Expansion des séries]
- J --> RP[Replanification : demandée, nocturne 03:00, périmée ; nouvel essai après une panne MOTIS]
- J --> CHECK[Contrôle de départ toutes les 2 min]
- J --> REM[Rappels arrivés à échéance]
- J --> RET[Rétention quotidienne]
- J --> PRO[Profils de trajet du graphe servi, en fin de tour]
- CHECK --> STATUS{Encore faisable ?}
- STATUS -->|Oui| KEEP[Notification du trajet, ouverte 60 min avant le départ, configurable]
- STATUS -->|Non| ALERT[Partir plus tôt, en retard, impossible]
- STATUS -->|Inconnu| KEEP
- RP --> DB[(État durable)]
- REM --> N[Notifications]
- ALERT --> N
- N --> HA[Home Assistant : persistantes + téléphones de l'app]
-```
+Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; contrôle de départ : diagramme d'états [D22](docs/model/behaviour.md#d22--departure-check) ; notification : [D23](docs/model/behaviour.md#d23--notification).
 
 - **Questions et problèmes par Lia** (décisions de l'utilisateur du 21/12, #36) : toute
   notification qui demande quelque chose à l'utilisateur (question, conflit, problème du
@@ -2550,39 +2244,7 @@ flowchart TD
 
 ### D16 — Déploiement cible
 
-```mermaid
-flowchart TD
- U[Téléphone / ordinateur] <--> HA[Home Assistant existant + intégration HACS]
- subgraph SW[Docker Swarm sur serveur Debian]
- API[tempo-api]
- W[tempo-worker]
- DB[(postgres)]
- M[tempo-routing / MOTIS]
- RT[tempo-rt-relay]
- UP[tempo-routing-update]
- BK[backup]
- CB[coachbox, service indépendant]
- LIA[lia : Lia, service indépendant]
- CB -->|/v1/operations, jeton| API
- LIA <-->|/mcp, jeton de Lia| API
- API <--> DB
- W <--> DB
- API <--> M
- W <--> M
- RT --> M
- UP --> M
- BK --> DB
- end
- HA <-->|Port publié sur le nœud, jeton| API
- C[Agenda du téléphone] -->|Tunnel Cloudflare facultatif : /calendar/ seul| API
- HA <-->|Assist, port publié de Lia| LIA
- LIA <--> CL[Claude : API d'Anthropic]
- I[iCal université] --> W
- MB[Boîte e-mail du coach, IMAP] --> CB
- CB <--> CL
- G[GTFS et OSM] --> UP
- R[GTFS-RT Belgian Mobility] --> RT
-```
+Diagramme de déploiement : [D16](docs/model/architecture.md#d16--deployment).
 
 - Réseaux : `backend` et `routing` internes ; `egress` pour le worker (iCal), le relais, la
   mise à jour des données et coachbox (IMAP, LLM ; il y joint l'API,
