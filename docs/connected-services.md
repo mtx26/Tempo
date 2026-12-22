@@ -61,11 +61,12 @@ first planned session, `null` until Tempo places it (for example just after `cre
 
 ## Protected items
 
-An item that the user locked, modified, completed or cancelled is never overwritten by its
-service:
+An item that the user locked or modified, or that is done, partly done, missed or cancelled, is
+never overwritten by its service:
 
 - A new version becomes a proposal for the user to approve. The same version sent again
-  proposes nothing.
+  proposes nothing. Approved, it changes nothing on an item done, partly done or missed: the
+  user's report stays.
 - A deletion only notifies the user; the item is kept and the answer contains `kept: true`.
 - `completed: true` still marks a locked or modified item done.
 

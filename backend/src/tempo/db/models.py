@@ -94,9 +94,16 @@ class ScheduleVersion(Base):
     in ``summary``. What it published is in ``plan_item``."""
 
     __tablename__ = "schedule_version"
+    __table_args__ = (
+        # One plan in force: the one published (``planning.service``), the others superseded.
+        Index(
+            "ix_schedule_version_active", "state", unique=True, postgresql_where="state = 'active'"
+        ),
+    )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    state: Mapped[str] = mapped_column(String(20), default="proposed")
+    state: Mapped[str] = mapped_column(String(20))
+    """active (the plan in force), superseded or rejected."""
     solver_status: Mapped[str] = mapped_column(String(20))
     summary: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
@@ -125,6 +132,10 @@ class PlanItemRow(Base):
         CheckConstraint("(kind = 'session') = (activity_id IS NOT NULL)", name="activity_ref"),
         CheckConstraint("kind = 'session' OR NOT locked", name="lock_only_session"),
         CheckConstraint("kind = 'travel' OR end_at > start_at", name="positive_duration"),
+        CheckConstraint(
+            "kind = 'travel' OR state IN ('planned', 'done', 'partial', 'missed', 'cancelled')",
+            name="session_state",
+        ),
         Index("ix_plan_item_anchor", "anchor", unique=True, postgresql_where="anchor IS NOT NULL"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -392,6 +403,10 @@ class ActivityRow(Base):
             "kind IN ('study', 'task', 'training', 'race', 'personal', 'class')", name="kind"
         ),
         CheckConstraint("scheduling IN ('fixed', 'flexible')", name="scheduling"),
+        CheckConstraint(
+            "status IN ('active', 'to_confirm', 'done', 'partial', 'missed', 'cancelled')",
+            name="status",
+        ),
         CheckConstraint("kind <> 'race' OR scheduling = 'fixed'", name="race_fixed"),
         UniqueConstraint("series_id", "occurrence_key", name="series_occurrence"),
         CheckConstraint(

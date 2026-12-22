@@ -52,6 +52,8 @@ from tempo.domain.models import Range
 from tempo.timeutil import local_midnight, utc
 
 ACTIVE_STATES = ("active", "to_confirm")
+REPORTED = ("done", "partial", "missed")
+"""The outcomes of an activity or a session: done, partly done or missed."""
 
 
 class DomainError(ValueError):
@@ -520,9 +522,9 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
 
 
 def protected(row: ActivityRow) -> bool:
-    """Locked, edited by the user, done or cancelled: its source never overwrites nor removes
-    it."""
-    return row.locked or row.user_modified or row.status in ("done", "cancelled")
+    """Locked, edited by the user, or no longer open (done, partly done, missed or cancelled):
+    its source never overwrites nor removes it."""
+    return row.locked or row.user_modified or row.status not in ACTIVE_STATES
 
 
 def suggested(

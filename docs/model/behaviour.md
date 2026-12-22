@@ -208,6 +208,7 @@ The statuses of `activity.status` (`db/models.py`, `domain/ops.py`, `assistant/c
 
 ```mermaid
 stateDiagram-v2
+  %% sync: states activity.status
   [*] --> Open : create
   state Open {
     state duration <<choice>>
@@ -226,11 +227,11 @@ stateDiagram-v2
   done --> Open : reopen
   partial --> done : complete
   missed --> done : complete
-  partial --> Open : rewrite [not over]
-  missed --> Open : rewrite [not over]
+  done --> partial : report partial
+  done --> missed : report missed
+  partial --> missed : report missed
+  missed --> partial : report partial
   Open --> [*] : delete [not protected]
-  partial --> [*] : delete [not protected]
-  missed --> [*] : delete [not protected]
 ```
 
 | Event | Code |
@@ -238,18 +239,18 @@ stateDiagram-v2
 | create | `create_event`, or a class first read from its calendar |
 | confirm | `confirm_activity`, or `update_event` with a duration |
 | complete | study or task: `log_work` that brings the rest to 0, or `update_event completed` (from partial or missed: `log_work` only); another category: `report_activity done` once started |
-| report partial, report missed | `report_activity`, for a category other than study and task, once started |
+| report partial, report missed | `report_activity`, for a category other than study and task, once started; from another report, that category only: the last report counts (owner's decision of 22/12) |
 | period over | `service.close_periods`: the period of an occurrence of a recurring goal has ended |
 | cancel | `cancel_event`, a series cut or cancelled, or a class gone from its calendar |
 | restore | `update_event restore`, or a class back in its calendar |
 | reopen | a `log_work` correction that leaves work to do, or `update_event completed` false |
-| delete | `delete_event` of a service's item; protected: locked, edited by the user, done or cancelled |
-| rewrite | `create_event` of its service, same `external_id` (`upsert_from_source`): `partial` and `missed` are not protected, so the item's `status` is written again |
+| delete | `delete_event` of a service's item; protected: locked, edited by the user, or no longer open (`done`, `partial`, `missed`, `cancelled`) |
 
-Only study and tasks leave `done`, `partial` or `missed` through the user; another category
-reported by mistake stays so, unless its service rewrites or deletes it. Activities are never
-purged: they are the history. A protected item is kept when its service
-deletes it, and the user is told.
+Study and tasks are corrected in minutes (`log_work`); another category is reported again. A
+cancelled activity is never reported. Activities are never purged: they are the history. A
+protected item is never rewritten by its service: a new version becomes a proposal
+(`upsert_from_source`, D14), which changes nothing on one done, partly done or missed once
+approved; deleted by its service, it is kept and the user is told.
 
 ### D21 — Session of an activity
 
@@ -259,14 +260,19 @@ A row `plan_item` of kind `session` and its `state` (`planning/service.py` `_pub
 
 ```mermaid
 stateDiagram-v2
+  %% sync: states plan_item.state
   [*] --> planned : publication [new session], or a time given (locked there)
   planned --> planned : publication [movable] / moved or resized; set_lock
   planned --> [*] : publication [movable, not matched any more]
   planned --> done : log_work or report_activity [whole session]
   planned --> partial : log_work or report_activity [part of it]
   planned --> missed : mark_missed_blocks [ended, study or task still active], or report_activity missed
-  missed --> done : log_work [whole session]
-  missed --> partial : log_work [part of it]
+  missed --> done : log_work [whole session], or report_activity again
+  missed --> partial : log_work [part of it], or report_activity again
+  done --> partial : report_activity again
+  done --> missed : report_activity again
+  partial --> done : report_activity again
+  partial --> missed : report_activity again
   planned --> cancelled : its activity is closed
   done --> [*] : retention [study or task, ended 30 days ago]
   partial --> [*] : retention [study or task, ended 30 days ago]
@@ -275,7 +281,9 @@ stateDiagram-v2
 ```
 
 Movable: planned, not locked, not under way, and to come (or of an activity this computation
-placed). A session goes with its activity when the activity is deleted.
+placed). Reported again: the session of a category other than study and task takes the last
+report. A session goes with its activity when the activity is deleted. The `state` of a
+journey (`kind` travel) is its routing status, not drawn here.
 
 ### D14 — Proposal
 

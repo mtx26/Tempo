@@ -2,7 +2,8 @@
 
 - Every snake_case name, ``name(`` call and class name of a Mermaid diagram exists in the code.
 - A ``%% sync: states <target>`` diagram has exactly the states of the code: the values of a
-  Python enum (``tempo.module.Enum``) or of a CHECK ``column IN (...)`` (``table.column``).
+  Python enum (``tempo.module.Enum``) or of a CHECK ``column IN (...)`` (``table.column``),
+  possibly for the rows of one kind only (``kind = 'other' OR column IN (...)``).
   Capitalised states are groupings and choice states are decisions: neither is a code value.
 - The tables of the ``%% sync: tables`` diagrams have exactly the columns of ``Base.metadata``,
   and every table is in data.md.
@@ -67,7 +68,7 @@ def code_states(target: str) -> set[str]:
         table, column = target.split(".")
         for check in Base.metadata.tables[table].constraints:
             text = str(check.sqltext) if isinstance(check, CheckConstraint) else ""
-            if match := re.fullmatch(rf"{column} IN \((.*)\)", text):
+            if match := re.fullmatch(rf"(?:kind = '\w+' OR )?{column} IN \((.*)\)", text):
                 return set(re.findall(r"'(\w+)'", match[1]))
         raise AssertionError(f"no CHECK {column} IN (...) on table {table}")
     module, name = target.rsplit(".", 1)

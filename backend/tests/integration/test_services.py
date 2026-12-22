@@ -200,10 +200,11 @@ def test_an_approved_version_without_a_suggested_day_drops_the_suggested_day(
     assert conditions(sessions, created["id"]) == []
 
 
-@pytest.mark.parametrize("protection", ["locked", "done", "cancelled"])
-def test_a_locked_done_or_cancelled_element_is_kept(
+@pytest.mark.parametrize("protection", ["locked", "done", "partial", "missed", "cancelled"])
+def test_a_locked_reported_or_cancelled_element_is_kept(
     api: TestClient, sessions: sessionmaker[Session], protection: str
 ) -> None:
+    """A flexible element of its week: what the user declared is never overwritten."""
     created = send(api, "m1#1", duration_minutes=60)["activity"]
     with sessions() as s:
         row = s.get_one(ActivityRow, uuid.UUID(created["id"]))
@@ -215,7 +216,35 @@ def test_a_locked_done_or_cancelled_element_is_kept(
     changed = send(api, "m1#1", duration_minutes=90)
     assert changed["outcome"] == "proposed"
     assert changed["activity"]["duration_minutes"] == 60
+    assert changed["activity"]["status"] == ("active" if protection == "locked" else protection)
     assert call(api, "delete_event", source="coach", external_id="m1#1")["kept"] is True
+    # The change approved: written, except over what the user reported.
+    with sessions() as s:
+        decide(s, s.scalars(select(ProposalRow)).one().id, True, actor="a", now=NOW, tz=TZ)
+        s.commit()
+        row = s.get_one(ActivityRow, uuid.UUID(created["id"]))
+    reported = protection in ("done", "partial", "missed")
+    assert (row.status, row.duration_minutes) == ((protection, 60) if reported else ("active", 90))
+
+
+def test_a_training_reported_missed_stays_missed_when_its_service_sends_it_again(
+    api: TestClient,
+) -> None:
+    training = {
+        "source": "coach",
+        "external_id": "x1",
+        "title": "Footing",
+        "kind": "training",
+        "scheduling": "fixed",
+        "start": "2026-12-07T09:00",
+        "duration_minutes": 180,
+    }
+    created = call(api, "create_event", **training)["activity"]
+    api.app.state.clock = lambda: datetime(2026, 12, 7, 10, tzinfo=TZ)  # type: ignore[attr-defined]
+    call(api, "report_activity", activity_id=created["id"], outcome="missed")
+    again = call(api, "create_event", **training)
+    assert (again["outcome"], again["activity"]["status"]) == ("unchanged", "missed")
+    assert call(api, "delete_event", source="coach", external_id="x1")["kept"] is True
 
 
 def test_work_of_a_service(api: TestClient, sessions: sessionmaker[Session]) -> None:

@@ -140,7 +140,8 @@ classDiagram
 
 A `plan_item` of kind `session` belongs to an activity; a `travel` has none and is known by its
 `anchor` (what it serves). A `slot` is a scheduling condition: on everything, a category or one
-activity, or on journeys (`trips`, `criteria`). States and their changes: [behaviour](behaviour.md)
+activity, or on journeys (`trips`, `criteria`). At most one `schedule_version` is `active` (a
+unique partial index): the plan in force. States and their changes: [behaviour](behaviour.md)
 (D05 activity, D21 session, D14 proposal, D23 notification).
 
 ## D17 — Places and presence

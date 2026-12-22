@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from tempo.const import CLAUDE, CONVERSATION_DRAFT_KIND
 from tempo.db.models import ActivityRow, ProposalRow
 from tempo.db.store import audit, proposal_revision, request_replan
-from tempo.domain.ops import DomainError, upsert_from_source
+from tempo.domain.ops import REPORTED, DomainError, upsert_from_source
 
 
 def proposal_out(row: ProposalRow) -> dict[str, Any]:
@@ -36,9 +36,10 @@ def proposal_out(row: ProposalRow) -> dict[str, Any]:
 def _apply_coach_change(session: Session, row: ProposalRow, tz: ZoneInfo) -> None:
     """Approved change of a source on a protected element: its protection lifted (no longer
     edited by the user, unlocked, a cancelled one back), the source's version is written like
-    any other (``upsert_from_source``): its columns, its suggested day and time, its order."""
+    any other (``upsert_from_source``): its columns, its suggested day and time, its order.
+    One done, partly done or missed keeps that outcome: nothing written."""
     activity = session.get(ActivityRow, uuid.UUID(row.details["activity_id"]))
-    if activity is None or activity.status == "done":
+    if activity is None or activity.status in REPORTED:
         return
     version = row.details["values"]
     values: dict[str, Any] = {

@@ -2126,6 +2126,17 @@ def live(journey: Journey, minutes: int = 0, **changes: Any) -> Journey:
     return replace(journey, legs=(ride,), departure=ride.start, arrival=ride.end)
 
 
+def new_plan(session: Session) -> ScheduleVersion:
+    """A new plan in force, the one before superseded (one active version at most)."""
+    session.execute(
+        update(ScheduleVersion).where(ScheduleVersion.state == "active").values(state="superseded")
+    )
+    version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
+    session.add(version)
+    session.flush()
+    return version
+
+
 def publish(
     sessions: sessionmaker[Session], journey: Journey, *, returning: bool = False, event: str = "x"
 ) -> None:
@@ -2134,9 +2145,7 @@ def publish(
     (``returning``) ending at its arrival."""
     end = journey.arrival + timedelta(minutes=0 if returning else BUFFER_MINUTES)
     with sessions.begin() as session:
-        version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
-        session.add(version)
-        session.flush()
+        version = new_plan(session)
         session.add(
             PlanItemRow(
                 kind="travel",
@@ -2472,9 +2481,7 @@ def test_the_compromise_memory_stays_while_the_journey_joins_the_same_places(
             anchor="to:event:x",
         )
         with sessions.begin() as session:
-            version = ScheduleVersion(state="active", solver_status="OPTIMAL", summary={})
-            session.add(version)
-            session.flush()
+            version = new_plan(session)
             service._publish_journeys(session, [service._journey_row(block)], version)
         with sessions() as session:
             (trip,) = published_trips(session)
