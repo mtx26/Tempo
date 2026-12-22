@@ -186,7 +186,8 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
         found = questions.of_thread(session, asked.conversation_id)
         if found is not None and asked.text.strip() in found.choices:  # a button, no model
             reply, note = questions.press(ctx, found, asked.text.strip())
-            response = conversation_response(reply, ctx) | {"used_llm": False, "notify": [note]}
+            notes = [] if note is None else [note]  # none: the trip's notification says it
+            response = conversation_response(reply, ctx) | {"used_llm": False, "notify": notes}
             if key is not None:
                 remember_response(session, key, fingerprint, response)
             return response, {REPLY: response}

@@ -2179,7 +2179,8 @@ stateDiagram-v2
   - Sujet d'une question (`notification.subject`, #36) : son type et l'élément concerné,
     tenu à jour comme son texte quand elle est reposée. Lieu iCal inconnu :
     `{"type": "location", "feed": <flux>, "text": <lieu indiqué>}` ; « tu vas au cours ? »
-    (§10) : `{"type": "attendance", "activity": <cours>}` ; durée d'un élément d'une source à
+    (§10) : `{"type": "attendance", "activity": <cours>}`, plus `"trip": <trajet>` quand la
+    notification de ce trajet la pose ; durée d'un élément d'une source à
     confirmer (`domain.ops.ask_to_confirm`) : `{"type": "duration", "activity": <élément>}`.
     Examen incertain (`planning.service.build_input`) : `{"type": "exam", "activities":
     [<cours>, …]}`, le premier cours de chaque série enregistrée de ce titre, y compris celles
@@ -2238,7 +2239,8 @@ flowchart TD
   élément du coach gardé). L'intégration ne les affiche, n'envoie ni n'acquitte ; elle émet
   `lia_inbox` à chaque rafraîchissement tant que `get_summary` compte des éléments à confier
   (`inbox`), et l'intégration de Lia lui demande de les examiner (§2). La notification qui reste
-  pour l'utilisateur est écrite par Tempo et envoyée par Lia seule : sujet `questions`, tag
+  pour l'utilisateur est écrite par Tempo et envoyée par Lia seule (sauf la question qu'une
+  notification de trajet pose, ci-dessous) : sujet `questions`, tag
   `lia-tempo-<id>`, urgence `important` pour une présence au cours encore à répondre, `info`
   sinon ; les choix de l'élément en boutons (examen : « Examen », « Cours normal » ; présence :
   « J'y vais », « Je n'y vais pas » ; proposition d'une source : « Accepter », « Refuser »),
@@ -2418,8 +2420,21 @@ flowchart TD
   Lia (ci-dessus) : « J'y vais » ne change rien (décision de l'utilisateur du 19/12, issue #7),
   « Je n'y vais pas » déclare l'absence (`set_class_attendance`), appliqués sans le modèle ;
   « Répondre » parle à Lia dans le fil de la question (un départ déjà commencé : le trajet en
-  cours, §7, en aperçu à confirmer). Une réponse ne la clôt pas : reposée par le contrôle de
-  départ, elle reste confiée.
+  cours, §7, en aperçu à confirmer). Elle n'est posée qu'une fois : un contrôle suivant ne la
+  réécrit pas, et une réponse ne la clôt pas.
+  « Tu n'es pas parti. Tu vas au cours ? » est posée par la notification du trajet (décision de
+  l'utilisateur du 22/12, issue #6, partie B ; `jobs._carried`) : jamais confiée à Lia
+  (acquittée dès sa création), son texte suit celui du trajet sur une nouvelle ligne et ses
+  choix sont des boutons de Lia (`lia.buttons`, Lia 0.7.0) qui répondent dans le fil
+  `lia-tempo-<id>` de la question, appliqués de même sans le modèle ; pas de « Répondre ».
+  Tant que la notification du trajet est ouverte, c'est elle qui dit le résultat d'un appui, à
+  la place de son texte, sans son, jusqu'au contrôle suivant (`store.answer_on_trip`), sans
+  autre notification : appliquée, la question est close et l'autre choix reste en bouton pour
+  la corriger ; non appliquée, elle reste ouverte avec ses deux boutons. Notification du trajet
+  déjà close : la réponse est la notification de Lia, comme pour toute question. Une question
+  restée sans réponse quand la notification du trajet se ferme (à bord, cours commencé) n'est
+  ni confiée à Lia ni reposée. Sans Lia, ou si `lia.buttons` échoue, la notification du trajet
+  part sans boutons. « Tu as quitté <lieu> » reste une question confiée à Lia.
 - Notification en direct (demande du 10/12) : sur le téléphone, Home Assistant envoie les
   notifications d'un trajet comme une seule notification en direct (`live_update` de
   l'application compagnon : Live Activity sur iOS 17.2+, Live Update sur Android ; Home
@@ -2499,8 +2514,10 @@ flowchart TD
   nouveau est remis de nouveau, sous un nouvel identifiant (l'acquittement d'une version déjà
   remplacée ne marque jamais la suivante remise ; il répond « notification introuvable »).
   Elle sonne à son ouverture et quand elle devient plus urgente : départ avancé d'une minute
-  ou plus, ou gravité plus haute (heure de départ ou à bord ; « ce sera juste », « pars
-  maintenant » ou correspondance ratée à bord ; retard ; aucun trajet). Toute autre mise à
+  ou plus, gravité plus haute (heure de départ ou à bord ; « ce sera juste », « pars
+  maintenant » ou correspondance ratée à bord ; retard ; aucun trajet) ou question nouvelle
+  (« Tu vas au cours ? », §10 ci-dessus, servie par `list_notifications` : `question`, avec son
+  fil, son texte et ses choix). Toute autre mise à
   jour est remise sans son (`silent`, niveau `passive`) ; une version encore à remettre garde
   son son. Rien à dire : elle est close, et rouverte ensuite avec le son. Un engagement
   déplacé (autre `due_at`) la rouvre.
@@ -2657,7 +2674,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). Une décision se prend en premier (#44, décision du 21/12) : après une lecture du tour ou après la première réponse du modèle (`lia/answer`), elle est refusée et la demande attend toujours (`test_a_decision_comes_before_anything_the_model_reads`) ; tout outil de Claude autre que `propose_changes` après son aperçu le périme (`test_a_read_after_claude_s_preview_makes_it_lapse`). Sans `lia/answer`, Lia ne peut plus décider ; Lia l'envoie depuis sa 0.3.2 (en production le 21/12, Lia#1). Écarts : ce que le modèle lit avant de décider échappe à la garde, c'est-à-dire les données de la demande en attente données avec le message (titre d'une proposition du coach) et, chez Claude, ce qu'il lit avant son aperçu ou par un autre service de la passerelle MCP de la maison ; tous les fils de Claude n'en font qu'un, donc une lecture dans une autre conversation Claude périme aussi l'aperçu. |
-| B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; une notification en direct par trajet, ouverte avant le départ, avec le son seulement à l'ouverture et quand elle devient plus urgente (#6, partie A), y compris sans GPS (départ du plan, dit dans la notification) ; textes courts, prochain véhicule en cas de retard ; une seule source de notifications (HA ne les duplique plus). Questions et problèmes par Lia (#36, 0.25.0) : boîte, revue sans l'utilisateur, choix prouvé appliqué, question relayée, élément changé pendant sa revue, appui sans le modèle, par le vrai serveur MCP sur PostgreSQL (`test_lia_inbox.py`) ; l'intégration ne les envoie plus et émet `lia_inbox` (`homeassistant/tests/test_notify_bridge.py`). Livraison aux téléphones de l'app choisis, au format de l'app, niveau d'interruption par sorte, demande de position au seul téléphone du tracker (#46, 0.26.0, `test_notify_bridge.py`). **Non vérifié** : avec la vraie boucle de Lia et son modèle, et sur le téléphone (ni la livraison au format de l'app sur un vrai téléphone). |
+| B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; une notification en direct par trajet, ouverte avant le départ, avec le son seulement à l'ouverture et quand elle devient plus urgente (#6, partie A), y compris sans GPS (départ du plan, dit dans la notification) ; « Tu n'es pas parti. Tu vas au cours ? » posée par elle, boutons de Lia (#6, partie B) ; textes courts, prochain véhicule en cas de retard ; une seule source de notifications (HA ne les duplique plus). Questions et problèmes par Lia (#36, 0.25.0) : boîte, revue sans l'utilisateur, choix prouvé appliqué, question relayée, élément changé pendant sa revue, appui sans le modèle, par le vrai serveur MCP sur PostgreSQL (`test_lia_inbox.py`) ; l'intégration ne les envoie plus et émet `lia_inbox` (`homeassistant/tests/test_notify_bridge.py`). Livraison aux téléphones de l'app choisis, au format de l'app, niveau d'interruption par sorte, demande de position au seul téléphone du tracker (#46, 0.26.0, `test_notify_bridge.py`). **Non vérifié** : avec la vraie boucle de Lia et son modèle, et sur le téléphone (ni la livraison au format de l'app sur un vrai téléphone). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
 | B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm `assistant` de production (ex-`tempo`, renommée le 21/12) dans le dépôt `mtx26/infrastructure` (`portainer/assistant/`), suivie par Git via Portainer : un commit poussé sur `main` de ce dépôt la redéploie, chaque image y est fixée sur une version publiée ; images GHCR `tempo-backend` et `tempo-routing` construites et testées par la CI sur `main`, puis promues `X.Y.Z` sans reconstruction par l'étiquette `vX.Y.Z`, qui crée la release (docs/releasing.md) ; image officielle `postgres:16.16-alpine3.24` épinglée ; aucun fichier du dépôt monté (décisions 12-13 ci-dessous). Déploiement : la production porte la 0.22.1 (schéma 0041 ; `tempo-backend` et `tempo-routing` 0.22.1 dans la pile, lue le 20/12) jusqu'au déploiement de la 0.23.0 ; worker actif, coachbox, Lia seule couche de conversation (§11) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |
@@ -7605,8 +7622,12 @@ Revue de `eaef313`.
   sans son sinon. Les anciennes lignes `departure:<trajet>:<statut ou seuil>` restent comme
   historique. Tests : `test_worker.py` (une notification par trajet, quand elle sonne, sa
   dernière version), `test_days.py` (journées rejouées), `test_notify_bridge.py` (`passive`).
-  Partie B (une seule notification « Retard … · Tu vas au cours ? », boutons qui répondent à
-  Lia) : à faire, après Lia. Non vérifié sur un vrai téléphone.
+  Partie B, même jour : « Tu n'es pas parti. Tu vas au cours ? » est posée par la
+  notification du trajet, avec les boutons de Lia (§10, Lia 0.7.0). Choix technique sans
+  consigne : la question n'est posée qu'une fois par cours, un contrôle suivant ne la réécrit
+  plus (sinon une question répondue serait rouverte). Tests : `test_worker.py`, `test_days.py`,
+  `test_lia_inbox.py` (appui), `test_notify_bridge.py` (boutons, sans Lia). Non vérifié sur un
+  vrai téléphone (Lia#22).
 
 ### Recalculs du planning mesurés (issue #9, étape O5, 16/12/2026)
 

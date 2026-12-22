@@ -22,7 +22,7 @@ import socket
 import traceback
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any
@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 from psycopg.errors import ForeignKeyViolation
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -47,11 +47,13 @@ from tempo.const import (
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
     LEFT_PLACE_RADIUS_M,
+    LIA_THREAD,
     MAX_ICS_BYTES,
     NIGHTLY_REPLAN,
     NOTIFICATION_RETENTION,
     ON_BOARD_RADIUS_M,
     PROPOSAL_RETENTION,
+    QUESTION_CHOICES,
     REMINDER_GRACE,
     REPLAN_RETRY_AFTER,
     RETENTION_HOUR,
@@ -702,20 +704,57 @@ def _follow_phone_place(session: Session, position: PhonePosition | None, now: d
         request_replan(session, now, "place")
 
 
-def _ask_attendance(session: Session, lesson: ActivityRow, message: str, tz: ZoneInfo) -> None:
+def _ask_attendance(
+    session: Session,
+    lesson: ActivityRow,
+    message: str,
+    now: datetime,
+    tz: ZoneInfo,
+    trip: str | None = None,
+) -> None:
     """Ask once whether the user goes to this class (user's request of 11/12): the question
     (``attendance``) is answered on the phone, to Lia, as if told to her (Home Assistant). Due
-    at the start of the class: the order in which Lia reviews the questions (#36)."""
+    at the start of the class: the order in which Lia reviews the questions (#36). Asked by the
+    notification of ``trip`` (``_carried``, user's decision of 22/12, issue #6), it is never
+    handed to Lia; answered there, it is closed and never asked again."""
+    key = f"attendance:{lesson.id}"
+    if session.scalar(select(NotificationRow.id).where(NotificationRow.dedupe_key == key)):
+        return
     start = lesson.earliest_start_at
+    subject = {"type": "attendance", "activity": str(lesson.id)}
     notify(
         session,
         "attendance",
         f"{lesson.title} à {_hm(start, tz)}",
         message,
-        f"attendance:{lesson.id}",
+        key,
         due_at=start,
-        subject={"type": "attendance", "activity": str(lesson.id)},
+        subject=subject if trip is None else subject | {"trip": trip},
     )
+    if trip is not None:  # handed to the trip's notification
+        session.execute(
+            update(NotificationRow)
+            .where(NotificationRow.dedupe_key == key)
+            .values(acknowledged_at=now)
+        )
+
+
+def _carried(session: Session, trip: str) -> dict[str, Any] | None:
+    """The question the notification of ``trip`` asks while it is open (``_ask_attendance``):
+    its thread, text and choices. Locked: a press closing it meanwhile is seen."""
+    row = session.scalar(
+        select(NotificationRow)
+        .where(
+            NotificationRow.kind == "attendance",
+            NotificationRow.resolved_at.is_(None),
+            NotificationRow.subject.contains({"trip": trip}),
+        )
+        .with_for_update()
+    )
+    if row is None:
+        return None
+    choices = [*QUESTION_CHOICES["attendance"]]
+    return {"thread": f"{LIA_THREAD}{row.id}", "text": row.message, "choices": choices}
 
 
 def _classes(
@@ -760,19 +799,21 @@ def _ask_if_leaving(
         and position.coordinates.distance_m(place.coordinates) > LEFT_PLACE_RADIUS_M
     ):
         message = f"Tu as quitté {place.name}. Tu vas encore au cours ?"
-        _ask_attendance(session, lesson, message, tz)
+        _ask_attendance(session, lesson, message, now, tz)
 
 
 def _ask_if_not_leaving(
     session: Session,
     trip: _Trip,
+    identity: str,
     origin: Coordinates | None,
     position: PhonePosition,
     now: datetime,
     tz: ZoneInfo,
 ) -> None:
     """Too late for a class and the fresh phone position still where its journey leaves from
-    (``origin``, ``_origin``): « tu vas au cours ? »."""
+    (``origin``, ``_origin``): « tu vas au cours ? », asked by the trip's notification (issue
+    #6)."""
     if (
         origin is None
         or assess_position(position, now) is not PositionStatus.FRESH
@@ -790,7 +831,8 @@ def _ask_if_not_leaving(
         None,
     )
     if lesson is not None:
-        _ask_attendance(session, lesson, "Tu n'es pas parti. Tu vas au cours ?", tz)
+        message = "Tu n'es pas parti. Tu vas au cours ?"
+        _ask_attendance(session, lesson, message, now, tz, identity)
 
 
 def _uses_position(check: dict[str, Any]) -> bool:
@@ -962,7 +1004,7 @@ def departure_job(
             and position
             and held is None
         ):
-            _ask_if_not_leaving(session, trip, origin, position, now, tz)
+            _ask_if_not_leaving(session, trip, identity, origin, position, now, tz)
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
             DepartureStatus.UNKNOWN_ROUTING,
@@ -998,6 +1040,9 @@ def departure_job(
             notice = _opening(session, advice.leave_at, live, trip, now, tz)
         else:
             notice = None
+        if notice is not None and (asked := _carried(session, identity)) is not None:
+            message = f"{notice.message}\n{asked['text']}"
+            notice = replace(notice, message=message, question=asked)
         notify_trip(session, identity, notice, now, trip.event_start)
         session.commit()
         return advice.status.value

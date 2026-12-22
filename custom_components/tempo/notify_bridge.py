@@ -48,6 +48,7 @@ from .api import TempoError
 from .const import (
     CONF_PHONES,
     CONF_TRACKER_ENTITY_ID,
+    LIA_DOMAIN,
     LOCATION_REQUEST_BEFORE,
     LOCATION_REQUEST_INTERVAL,
     LOGGER,
@@ -113,6 +114,9 @@ class TempoNotificationBridge:
         self._surfaced: dict[str, set[str]] = {}
         """Notifications shown, and the phones that already have each one."""
         self._in_flight: set[str] = set()
+        self._buttons: dict[str, list[dict[str, Any]]] = {}
+        """The buttons Lia gave a notification that asks a question, kept for its retries: each
+        call of ``lia.buttons`` uses up the ones given before."""
         self._notified_proposals: dict[str, set[str]] = {}
         """Claude's requests pushed, and the phones that already have each one."""
         self._location_requested = datetime.min.replace(tzinfo=dt_util.UTC)
@@ -156,6 +160,7 @@ class TempoNotificationBridge:
         unread = {str(n["id"]) for n in data.notifications if n.get("id") is not None}
         pending = {str(p["id"]) for p in data.proposals if p.get("id") is not None}
         self._surfaced = {key: sent for key, sent in self._surfaced.items() if key in unread}
+        self._buttons = {key: kept for key, kept in self._buttons.items() if key in unread}
         self._notified_proposals = {
             key: sent for key, sent in self._notified_proposals.items() if key in pending
         }
@@ -202,7 +207,9 @@ class TempoNotificationBridge:
         if tag not in self._in_flight:
             self._in_flight.add(tag)
             self._hass.async_create_task(
-                self._async_deliver(notification_id, title, message, tag, data, due),
+                self._async_deliver(
+                    notification_id, title, message, tag, data, due, notification.get("question")
+                ),
                 eager_start=True,
             )
 
@@ -214,10 +221,15 @@ class TempoNotificationBridge:
         tag: str,
         data: dict[str, Any],
         due: str | None,
+        question: dict[str, Any] | None = None,
     ) -> None:
         try:
             phones, sent = self.phones, self._surfaced.setdefault(notification_id, set())
             if not sent.issuperset(phones):
+                if question and notification_id not in self._buttons:
+                    self._buttons[notification_id] = await self._async_lia_buttons(question, title)
+                if actions := self._buttons.get(notification_id):
+                    data = data | {"actions": actions}
                 await self._async_call_notify(phones, title, message, data, sent)
                 if due is not None:
                     self._live[data["tag"]] = due
@@ -229,6 +241,32 @@ class TempoNotificationBridge:
             LOGGER.warning("Tempo notification delivery will be retried (%s)", type(err).__name__)
         finally:
             self._in_flight.discard(tag)
+
+    async def _async_lia_buttons(
+        self, question: dict[str, Any], title: str
+    ) -> list[dict[str, Any]]:
+        """The buttons of a trip's notification that asks a question (issue #6): its choices,
+        each answering in the question's Lia thread (``lia.buttons``). None without Lia: the
+        notification still tells the trip."""
+        if not self._hass.services.has_service(LIA_DOMAIN, "buttons"):
+            LOGGER.warning("Tempo question sent without buttons: Lia's integration not loaded")
+            return []
+        request = {
+            "thread": question["thread"],
+            "actions": [{"title": choice} for choice in question["choices"]],
+            "message": question["text"],
+            "subject": GROUP,
+            "title": title,
+        }
+        try:
+            response = await self._hass.services.async_call(
+                LIA_DOMAIN, "buttons", request, blocking=True, return_response=True
+            )
+        except Exception as err:  # whatever Lia's failure, the trip's notification still goes
+            LOGGER.warning("Tempo question sent without buttons (%s)", type(err).__name__)
+            return []
+        actions = (response or {}).get("actions")
+        return [a for a in actions if isinstance(a, dict)] if isinstance(actions, list) else []
 
     @callback
     def _request_location(self, data: TempoData) -> None:

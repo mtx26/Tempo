@@ -524,7 +524,8 @@ def test_the_bus_really_missed(
 ) -> None:
     """The phone stays home: until the planned bus has left the stop, Tempo tells to leave now
     for it; once it has, the delay and the next bus that gets there are said, and Tempo asks
-    whether the user goes; never before, and nothing is planned again (the phone at home).
+    whether the user goes, in the same notification (issue #6); never before, and nothing is
+    planned again (the phone at home).
     Behind the point of the place, the walk to the stop is the place's: no « Pars plus tôt »
     for the same bus, the same leave time for the next one."""
     leaves = at(7, 46)
@@ -544,9 +545,10 @@ def test_the_bus_really_missed(
     assert not [m for m in day.said() if m.startswith("Pars plus tôt")], day.timeline
     late = [(when, m) for when, _, m in day.received if m.startswith("Retard")]
     assert late and all(when >= leaves for when, _ in late), day.timeline
-    assert late[-1][1] == "Retard de 57 min : pars à 9h09 · Bus 7 de 9h15, arrivée 9h57"
-    asked = [when for when, kind, _ in day.received if kind == "attendance"]
+    assert late[-1][1] == ("Retard de 57 min : pars à 9h09 · Bus 7 de 9h15, arrivée 9h57\n" + ASKED)
+    asked = [when for when, _, m in day.received if m.endswith(ASKED)]
     assert asked and all(when >= leaves for when in asked), day.timeline
+    assert "attendance" not in day.kinds(), day.timeline  # asked by the trip's notification
     assert not day.replans, day.timeline
     with sessions() as s:
         assert get_setting(s, "departure_check")["status"] == "late"
@@ -570,8 +572,8 @@ def test_the_planned_bus_itself_too_late(sessions: sessionmaker[Session], line: 
     assert log(day, "departure")[0][2] == (
         "Retard de 28 min : pars à 8h40 · Bus 7 de 8h46, arrivée 9h28"
     ), day.timeline
-    asked = [when for when, kind, _ in day.received if kind == "attendance"]
-    assert asked and all(when > leaves for when in asked), day.timeline
+    asked = [d for d in day.delivered if d.message.endswith(ASKED)]
+    assert asked and all(d.at > leaves and not d.silent for d in asked), day.timeline
     assert all(when > leaves for when in day.replans), day.timeline
 
 
@@ -592,8 +594,10 @@ def test_with_a_margin_the_planned_bus_is_held_only_if_it_keeps_it(
 
 
 TRIP_TAG = "departure:2026-12-07T09:00:00+01:00"
-"""What the alerts and reminders of the trip to the class of 9h00 replace on the phone."""
+"""What the notification of the trip to the class of 9h00 replaces on the phone."""
 TRIP_TITLE = "Analyse à 9h00"
+ASKED = "Tu n'es pas parti. Tu vas au cours ?"
+"""The question the trip's notification asks once the planned bus left without the user."""
 
 
 def phones(start: datetime, points: Sequence[Coordinates], every: int) -> list[Phone]:
@@ -761,17 +765,20 @@ def test_leave_earlier_when_the_planned_bus_leaves_earlier(
     """Characterisation: from 06:50 the buses run 5 min early (the planned one leaves at
     07:41): « Pars plus tôt, à 7h35 » (leave_earlier, title and tag of the trip) updates the
     opened notification, with a sound; « Pars maintenant » follows; the bus gone, the lateness
-    is said at once with the question « Tu n'es pas parti » (07:42). The phone stays at the
+    is said at once with the question « Tu n'es pas parti », in the same notification (07:42,
+    issue #6). The phone stays at the
     origin of the journey: no re-plan is requested."""
     home = list(home_until(at(7, 46)))
     day = replay(sessions, line, at(6, 30, 7), at(7, 50), [Delay(at(6, 50), -5), *home])
-    # Sorted: the two notifications of 07:42 come in either order.
-    assert sorted(log(day, "departure", "departure_reminder", "attendance")) == [
+    assert log(day, "departure", "departure_reminder", "attendance") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("06:50:07", "departure", "Pars plus tôt, à 7h35 · Bus 7 de 7h41"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h41"),
-        ("07:42:07", "attendance", "Tu n'es pas parti. Tu vas au cours ?"),
-        ("07:42:07", "departure", "Retard de 52 min : pars à 9h04 · Bus 7 de 9h10, arrivée 9h52"),
+        (
+            "07:42:07",
+            "departure",
+            f"Retard de 52 min : pars à 9h04 · Bus 7 de 9h10, arrivée 9h52\n{ASKED}",
+        ),
     ], day.timeline
     trip = [d for d in day.delivered if d.kind.startswith("departure")]
     assert {(d.tag, d.title) for d in trip} == {(TRIP_TAG, TRIP_TITLE)}

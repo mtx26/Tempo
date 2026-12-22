@@ -12,6 +12,8 @@ from homeassistant.components import persistent_notification
 from homeassistant.core import (
     HomeAssistant,
     ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -442,6 +444,101 @@ async def test_a_silent_update_of_a_trip_is_delivered_without_sound(
     (call,) = sent_calls
     assert call.data["message"] == "Pars maintenant · Bus 7 de 9h16"
     assert call.data["data"]["push"] == {"interruption-level": "passive"}
+
+
+TRIP_QUESTION = {
+    "id": "trip-3",
+    "kind": "departure",
+    "title": "Analyse à 10h00",
+    "message": "Retard de 52 min : pars à 9h04\nTu n'es pas parti. Tu vas au cours ?",
+    "created_at": "2026-11-23T09:10:00+01:00",
+    "due_at": "2026-11-23T10:00:00+01:00",
+    "tag": "departure:2026-11-23T10:00:00+01:00",
+    "departure_status": "late",
+    "silent": False,
+    "question": {
+        "thread": "lia-tempo-q1",
+        "text": "Tu n'es pas parti. Tu vas au cours ?",
+        "choices": ["J'y vais", "Je n'y vais pas"],
+    },
+}
+
+
+async def test_a_trip_that_asks_a_question_carries_lia_s_buttons(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """#6 (user's decision of 22/12): a trip's notification that asks « Tu vas au cours ? »
+    carries its choices as buttons that answer in the question's Lia thread (``lia.buttons``),
+    under the trip's tag. A phone that failed gets the same buttons again: another call would
+    use up those the other phone has."""
+    entry, sent = _with_phones(hass, mock_config_entry, "iPhone", "Relais")
+    asked: list[ServiceCall] = []
+
+    async def buttons(call: ServiceCall) -> ServiceResponse:
+        asked.append(call)
+        return {
+            "actions": [
+                {"action": f"LIA_n{len(asked)}_{i}_{call.data['thread']}", "title": a["title"]}
+                for i, a in enumerate(call.data["actions"])
+            ]
+        }
+
+    hass.services.async_register("lia", "buttons", buttons, supports_response=SupportsResponse.ONLY)
+    failed: list[str] = []
+
+    async def relay(call: ServiceCall) -> None:
+        if not failed:
+            failed.append(call.service)
+            raise HomeAssistantError("temporarily unavailable")
+        sent.append(call)
+
+    hass.services.async_register("notify", "mobile_app_relais", relay)
+    mock_backend(aioclient_mock, notifications=[TRIP_QUESTION])
+    await setup_entry(hass, entry)
+    await poll(hass)
+    assert [dict(call.data) for call in asked] == [
+        {
+            "thread": "lia-tempo-q1",
+            "actions": [{"title": "J'y vais"}, {"title": "Je n'y vais pas"}],
+            "message": "Tu n'es pas parti. Tu vas au cours ?",
+            "subject": "tempo",
+            "title": "Analyse à 10h00",
+        }
+    ]
+    assert failed == ["mobile_app_relais"]
+    actions = [
+        {"action": "LIA_n1_0_lia-tempo-q1", "title": "J'y vais"},
+        {"action": "LIA_n1_1_lia-tempo-q1", "title": "Je n'y vais pas"},
+    ]
+    assert sorted(c.service for c in sent) == ["mobile_app_iphone", "mobile_app_relais"]
+    for call in sent:
+        assert call.data["data"]["tag"] == "tempo_departure_2026-11-23T10_00_00_01_00"
+        assert call.data["data"]["actions"] == actions
+
+
+@pytest.mark.parametrize("lia", [None, HomeAssistantError, ValueError])
+async def test_without_lia_a_trip_that_asks_a_question_is_sent_without_buttons(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    lia: type[Exception] | None,
+) -> None:
+    """Lia's integration not loaded, or failing whatever its error: the trip's notification is
+    sent all the same, its text asking the question, without buttons."""
+    entry, sent = _with_phones(hass, mock_config_entry)
+    if lia is not None:
+
+        async def buttons(call: ServiceCall) -> ServiceResponse:
+            raise lia("Lia failed")
+
+        hass.services.async_register(
+            "lia", "buttons", buttons, supports_response=SupportsResponse.ONLY
+        )
+    mock_backend(aioclient_mock, notifications=[TRIP_QUESTION])
+    await setup_entry(hass, entry)
+    (call,) = sent
+    assert call.data["message"] == TRIP_QUESTION["message"]
+    assert "actions" not in call.data["data"]
 
 
 async def test_a_phone_is_notified_under_the_name_it_registered_with(

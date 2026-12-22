@@ -731,6 +731,9 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 # An update of a trip's notification that is no more urgent: delivered without
                 # sound (user's decision of 22/12, issue #6).
                 "silent": bool((n.subject or {}).get("silent")),
+                # The question a trip's notification asks, its buttons answering in Lia's
+                # thread (``thread``, ``text``, ``choices``; issue #6); None for any other.
+                "question": (n.subject or {}).get("question"),
             }
             for n in ctx.session.scalars(query)
         ]

@@ -7,7 +7,9 @@ in a turn without the user (``start_review``), with read tools only. She may ans
 of its choices and proofs read word for word; Tempo then applies that choice (actor ``lia``)
 and tells the user, who corrects it with one press. Otherwise the user gets the question with
 its choices as buttons. A press in the item's thread (``lia-tempo-<id>``) is applied without
-the model. Only Lia sends these notifications (subject ``questions``)."""
+the model. Only Lia sends these notifications (subject ``questions``), save « Tu vas au
+cours ? » when the planned bus left without the user: the trip's notification asks it, its
+buttons answering in the same thread (user's decision of 22/12, issue #6)."""
 
 import json
 import uuid
@@ -21,19 +23,11 @@ from sqlalchemy.orm import Session
 
 from tempo.application.requests import DecideIn, Reply, decide_request, local_times
 from tempo.assistant.catalog import OpContext, OpError, Strict, run_operation, validation_detail
+from tempo.const import LIA_THREAD, QUESTION_CHOICES
 from tempo.db.models import ActivityRow, NotificationRow, ProposalRow
-from tempo.db.store import audit, for_lia, goes_to_lia
+from tempo.db.store import answer_on_trip, audit, for_lia, goes_to_lia
 from tempo.planning.service import lock_replan
 
-THREAD = "lia-tempo-"
-"""Lia's thread of an item: its notification's tag, where a press is said."""
-CHOICES: dict[str, tuple[str, ...]] = {
-    "exam": ("Examen", "Cours normal"),
-    "attendance": ("J'y vais", "Je n'y vais pas"),
-    "proposal": ("Accepter", "Refuser"),
-}
-"""The fixed answers of an item, by type (a question with its subject); any other item is
-answered in words (« Répondre »)."""
 REVIEW_TOOLS = ("get_schedule", "list_places", "get_context", "get_residence_schedule")
 """What a review reads: none repeats its arguments nor gives a question's text or choices,
 which would let the model prove its own answer."""
@@ -82,10 +76,11 @@ class Item:
 
 def item(row: NotificationRow | ProposalRow) -> Item:
     if isinstance(row, ProposalRow):
-        return Item(row, "proposal", "Proposition", row.title, CHOICES["proposal"])
+        return Item(row, "proposal", "Proposition", row.title, QUESTION_CHOICES["proposal"])
     subject = row.subject or {}
     kind = str(subject.get("type") or row.kind)
-    return Item(row, kind, row.title, row.message, CHOICES.get(kind, ()) if subject else ())
+    choices = QUESTION_CHOICES.get(kind, ()) if subject else ()
+    return Item(row, kind, row.title, row.message, choices)
 
 
 def inbox(session: Session) -> list[Item]:
@@ -108,9 +103,9 @@ def find(session: Session, item_id: str, *, lock: bool = True) -> Item | None:
 
 def of_thread(session: Session, thread: str) -> Item | None:
     """The item of a thread ``lia-tempo-<id>``, read (``press`` locks it)."""
-    if not thread.startswith(THREAD):
+    if not thread.startswith(LIA_THREAD):
         return None
-    return find(session, thread.removeprefix(THREAD), lock=False)
+    return find(session, thread.removeprefix(LIA_THREAD), lock=False)
 
 
 class Answer(Strict):
@@ -209,10 +204,13 @@ def end_review(ctx: OpContext, review: Review) -> dict[str, Any]:
     return {"reply": "", "status": "completed", "notify": [note]}
 
 
-def press(ctx: OpContext, found: Item, choice: str) -> tuple[Reply, dict[str, Any]]:
+def press(ctx: OpContext, found: Item, choice: str) -> tuple[Reply, dict[str, Any] | None]:
     """A button of the item's notification, pressed by the user: applied without the model
     while its operation can still run (a correction too), with the notification that replaces
-    the question."""
+    the question. A question a trip's notification asks (``subject.trip``, user's decision of
+    22/12, issue #6) is answered by that notification while it is open, with the same buttons
+    left: no notification of its own (it would be a second one). Applied, the question is
+    closed."""
     lock_replan(ctx.session)  # before the item's row, as a re-plan takes them
     found = find(ctx.session, found.id) or found
     ok, fact = _apply(ctx, found, choice)
@@ -225,8 +223,17 @@ def press(ctx: OpContext, found: Item, choice: str) -> tuple[Reply, dict[str, An
             found.id,
             choice=choice,
         )
-    note = _note(found, f"{found.text}\n{fact}", _others(found, choice, ok), asked=not ok)
-    return Reply(fact, status="completed" if ok else "interrupted"), note
+    reply, others = (
+        Reply(fact, status="completed" if ok else "interrupted"),
+        _others(found, choice, ok),
+    )
+    if isinstance(found.row, NotificationRow) and (trip := (found.row.subject or {}).get("trip")):
+        if ok:  # never carried again by the trip
+            found.row.resolved_at = ctx.now
+        asked = {"thread": LIA_THREAD + found.id, "text": found.text, "choices": [*others]}
+        if answer_on_trip(ctx.session, str(trip), fact, ctx.now, asked):
+            return reply, None
+    return reply, _note(found, f"{found.text}\n{fact}", others, asked=not ok)
 
 
 def context(found: Item) -> str:
@@ -290,5 +297,5 @@ def _note(found: Item, message: str, choices: Sequence[str], *, asked: bool) -> 
         "message": message,
         "sujet": "questions",
         "urgence": "important" if asked and found.type == "attendance" else "info",
-        "data": {"tag": THREAD + found.id, "actions": actions},
+        "data": {"tag": LIA_THREAD + found.id, "actions": actions},
     }

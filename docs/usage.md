@@ -167,7 +167,10 @@ place, a conflict) and the problems of the plan (« Aucun trajet de retour ») t
 Lia answers alone when what she reads proves the answer, and her notification shows the proof
 with a button to correct it. Otherwise she sends you the question, with its answers as
 buttons and « Répondre » to tell her more. A button is applied at once
-([details](home-assistant-reference.md#questions-through-lia)).
+([details](home-assistant-reference.md#questions-through-lia)). When your bus left without
+you, the trip's notification asks « Tu vas au cours ? » itself, with its two answers as
+buttons (no « Répondre »), and then shows what your press did
+([details](home-assistant-reference.md#live-trip-notification)).
 
 ## Answer a clarification
 

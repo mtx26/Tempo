@@ -16,7 +16,7 @@ from lia.app import create_app as create_lia
 from lia.config import Settings as LiaSettings
 from mcp import Client
 from mcp.types import RequestParamsMeta
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -28,7 +28,7 @@ from tempo.db.models import (
     NotificationRow,
     ProposalRow,
 )
-from tempo.db.store import notify, propose
+from tempo.db.store import TripNotice, notify, notify_trip, propose
 from tests.integration.conftest import add_class
 from tests.integration.test_assistant import ScriptedModels, response, say, tool_use
 from tests.integration.test_mcp_lia import LIA, connect, server
@@ -308,6 +308,118 @@ def test_a_press_is_applied_without_the_model(server: str, engine: Engine) -> No
         {"title": "Répondre", "behavior": "textInput"}
     ]
     assert row(engine, ProposalRow, str(coach)).status == "rejected"
+
+
+ASKED = "Tu n'es pas parti. Tu vas au cours ?"
+
+
+def carried(engine: Engine) -> tuple[uuid.UUID, str]:
+    """« Tu vas au cours ? » asked by the notification of a late trip, both delivered: the
+    question's id and the trip."""
+    lesson(engine)
+    trip = SOON.isoformat()
+    with Session(engine) as session, session.begin():
+        (class_id,) = session.scalars(select(ActivityRow.id))
+        subject = {"type": "attendance", "activity": str(class_id), "trip": trip}
+        notify(session, "attendance", "Analyse", ASKED, f"attendance:{class_id}", subject=subject)
+        going = session.scalars(
+            select(NotificationRow).where(NotificationRow.kind == "attendance")
+        ).one()
+        going.acknowledged_at = datetime.now(UTC)
+        both = ["J'y vais", "Je n'y vais pas"]
+        asked = {"thread": f"lia-tempo-{going.id}", "text": ASKED, "choices": both}
+        late = TripNotice("departure", "Analyse", f"Retard\n{ASKED}", "late", 2, question=asked)
+        notify_trip(session, trip, late, datetime.now(UTC), SOON)
+        session.flush()
+        live = session.scalars(select(NotificationRow).where(NotificationRow.kind == "departure"))
+        live.one().acknowledged_at = datetime.now(UTC)
+        return going.id, trip
+
+
+def press_in(server: str, question_id: uuid.UUID, *texts: str) -> list[dict[str, Any]]:
+    """Buttons pressed in the question's thread: Tempo's answers to Lia."""
+    thread = {"conversation_id": f"lia-tempo-{question_id}", "user_id": "u"}
+
+    async def scenario() -> list[dict[str, Any]]:
+        async with connect(server) as client:
+            return [
+                ((await client.call_tool("start_turn", {"text": t, **thread})).meta or {})[
+                    "lia/reply"
+                ]
+                for t in texts
+            ]
+
+    return asyncio.run(scenario())
+
+
+def live_trip(engine: Engine) -> NotificationRow:
+    with Session(engine, expire_on_commit=False) as session:
+        return session.scalars(
+            select(NotificationRow).where(NotificationRow.dedupe_key.startswith("departure:"))
+        ).one()
+
+
+def test_a_press_on_the_question_a_trip_asks_is_told_by_that_trip(
+    server: str, engine: Engine
+) -> None:
+    """User's decision of 22/12 (issue #6): « Tu vas au cours ? », asked by the trip's
+    notification (``subject.trip``, handed over at once), never waits in Lia's inbox. A press
+    of its buttons, in the question's thread, is applied without the model and closes the
+    question; the trip's notification says the answer, without a sound, with the other choice
+    to correct it, and Tempo gives Lia no notification of its own (it would be a second one)."""
+    going_id, _ = carried(engine)
+
+    async def inbox() -> list[dict[str, Any]]:
+        async with connect(server) as client:
+            return await Review(client).items()
+
+    assert str(going_id) not in [i["id"] for i in asyncio.run(inbox())]
+    absent, back = press_in(server, going_id, "Je n'y vais pas", "J'y vais")
+    assert (absent["reply"], absent["used_llm"], absent["notify"]) == (
+        "Réponse « Je n'y vais pas » appliquée.",
+        False,
+        [],
+    )
+    with Session(engine) as session:
+        question_row = session.get(NotificationRow, going_id)
+        assert question_row is not None and question_row.resolved_at is not None
+    # The correction, by the button left on the trip's notification.
+    assert (back["reply"], back["notify"]) == ("Réponse « J'y vais » appliquée.", [])
+    live = live_trip(engine)
+    assert live.message == "Réponse « J'y vais » appliquée." and live.acknowledged_at is None
+    assert live.subject is not None and live.subject["silent"]
+    assert live.subject["question"]["choices"] == ["Je n'y vais pas"]
+    with Session(engine) as session:
+        assert session.scalars(select(ClassAttendanceRow.activity_id)).all() == []
+
+
+def test_a_press_the_trip_cannot_apply_is_told_by_that_trip(server: str, engine: Engine) -> None:
+    """Not applied (the class is gone): the trip's notification says why, the question stays
+    open with all its buttons, and still no second notification."""
+    going_id, _ = carried(engine)
+    with Session(engine) as session, session.begin():
+        session.execute(delete(ActivityRow))
+    (failed,) = press_in(server, going_id, "Je n'y vais pas")
+    assert (failed["status"], failed["notify"]) == ("interrupted", [])
+    live = live_trip(engine)
+    assert live.message == failed["reply"] and live.subject is not None
+    assert live.subject["question"]["choices"] == ["J'y vais", "Je n'y vais pas"]
+    question_row = row(engine, NotificationRow, str(going_id))
+    assert question_row.resolved_at is None
+
+
+def test_a_press_once_the_trip_s_notification_closed_is_told_by_lia(
+    server: str, engine: Engine
+) -> None:
+    """The trip's notification closed meanwhile (on board, a commitment started): the answer
+    is Lia's notification, in the question's thread, as for any question."""
+    going_id, trip = carried(engine)
+    with Session(engine) as session, session.begin():
+        notify_trip(session, trip, None, datetime.now(UTC), SOON)
+    (absent,) = press_in(server, going_id, "Je n'y vais pas")
+    (note,) = absent["notify"]
+    assert note["data"]["tag"] == f"lia-tempo-{going_id}"
+    assert note["message"] == f"{ASKED}\nRéponse « Je n'y vais pas » appliquée."
 
 
 def test_lia_s_answer_on_a_source_s_proposal_is_final(server: str, engine: Engine) -> None:

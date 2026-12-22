@@ -276,6 +276,16 @@ INFORMATION_KINDS = frozenset(
 Tempo's integration sends them to the phone. Every other one asks something of the user (a
 question, a conflict, a problem of the plan) and goes to Lia first, as do the pending
 proposals of the sources (``application.questions``, user's decision of 21/12, #36)."""
+LIA_THREAD = "lia-tempo-"
+"""Lia's thread of a question of Tempo (``lia-tempo-<id>``): where a press of its buttons is
+said."""
+QUESTION_CHOICES: dict[str, tuple[str, ...]] = {
+    "exam": ("Examen", "Cours normal"),
+    "attendance": ("J'y vais", "Je n'y vais pas"),
+    "proposal": ("Accepter", "Refuser"),
+}
+"""The fixed answers of a question, by type (a question with its subject); any other is
+answered in words (« Répondre »)."""
 
 MAX_NOTES_CHARS = 10_000
 """Notes of an activity or a task (a column without length): longer is refused by the

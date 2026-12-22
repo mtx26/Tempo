@@ -331,15 +331,23 @@ class TripNotice:
     missed on board), 2 late, 3 no journey in time."""
     leave_at: datetime | None = None
     """The advised departure, when it gives one: the sooner, the more urgent."""
+    question: dict[str, Any] | None = None
+    """A question of Tempo it asks too, answered by its buttons in Lia's thread: ``thread``,
+    ``text`` and ``choices`` (« Tu vas au cours ? », user's decision of 22/12, issue #6)."""
 
     def more_urgent_than(self, shown: dict[str, Any]) -> bool:
-        """Worse than the notice ``shown`` (its ``subject``), or with a departure earlier by a
-        minute or more (user's decision of 22/12, issue #6)."""
+        """Worse than the notice ``shown`` (its ``subject``), asking a question it did not, or
+        with a departure earlier by a minute or more (user's decision of 22/12, issue #6)."""
         before = shown.get("leave_at")
-        return self.severity > int(shown.get("severity", 0)) or (
-            self.leave_at is not None
-            and before is not None
-            and datetime.fromisoformat(before) - self.leave_at >= timedelta(minutes=1)
+        asks = self.question is not None and shown.get("question") is None
+        return (
+            asks
+            or self.severity > int(shown.get("severity", 0))
+            or (
+                self.leave_at is not None
+                and before is not None
+                and datetime.fromisoformat(before) - self.leave_at >= timedelta(minutes=1)
+            )
         )
 
 
@@ -353,7 +361,7 @@ def notify_trip(
     becomes more urgent than the text it replaces; any other change is delivered silent
     (``subject.silent``; user's decision of 22/12, issue #6). Nothing to say: closed. A
     commitment moved (another ``due_at``) starts over."""
-    key = f"departure:{trip}:live"[: column_length(NotificationRow.dedupe_key)]
+    key = _trip_key(trip)
     # Locked: an acknowledgement of the version read, committed before this new one, would
     # otherwise be kept on it (the ORM writes only the columns it sees change).
     row = session.scalar(
@@ -384,8 +392,36 @@ def notify_trip(
         "alert": notice.alert,
         "severity": notice.severity,
         "leave_at": None if notice.leave_at is None else notice.leave_at.isoformat(),
+        "question": notice.question,
         "silent": not loud,
     }
+
+
+def _trip_key(trip: str) -> str:
+    return f"departure:{trip}:live"[: column_length(NotificationRow.dedupe_key)]
+
+
+def answer_on_trip(
+    session: Session, trip: str, text: str, now: datetime, question: dict[str, Any]
+) -> bool:
+    """The open notification of ``trip`` says ``text`` (the outcome of a press) in place of what
+    it said, with the buttons of ``question`` left (to correct the answer, or all of them when it
+    was not applied), without a sound; the next departure check, if any, takes over. False when
+    that notification is closed."""
+    row = session.scalar(  # locked before it is read, as in ``notify_trip``
+        select(NotificationRow)
+        .where(NotificationRow.dedupe_key == _trip_key(trip))
+        .with_for_update()
+    )
+    if row is None or row.resolved_at is not None or row.due_at is None:
+        return False
+    shown = row.subject or {}
+    severity, leave = int(shown.get("severity", 0)), shown.get("leave_at")
+    leave_at = None if leave is None else datetime.fromisoformat(leave)
+    alert = str(shown.get("alert"))
+    notice = TripNotice(row.kind, row.title, text, alert, severity, leave_at, question)
+    notify_trip(session, trip, notice, now, row.due_at)
+    return True
 
 
 def notification_tag(row: NotificationRow) -> str:

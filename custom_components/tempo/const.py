@@ -25,6 +25,9 @@ LIA_REPLY_EVENT: Final = "lia_reply"
 with ``servers`` (the MCP servers of the turn) and ``reply``."""
 LIA_SERVER_NAME: Final = "tempo"
 """Tempo's name among Lia's servers (``LIA_SERVERS`` of the stack)."""
+LIA_DOMAIN: Final = "lia"
+"""Lia's integration: its action ``lia.buttons`` gives the buttons of a trip's notification
+that answer a question in Lia's thread (issue #6)."""
 
 DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 30

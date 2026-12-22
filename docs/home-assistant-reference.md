@@ -196,8 +196,14 @@ the last poll succeeded, counts and the last data read, redacted as described in
 - On the phone, a journey has one live notification (`live_update`: a Live Activity on iOS, a
   Live Update on Android), updated in place. Without an alert, it opens 60 minutes before the
   departure by default (`departure_notice_minutes`); an alert opens it at once. It rings when
-  it opens or gets more urgent (an earlier departure, leave now, late, no journey); other
-  updates arrive without sound.
+  it opens or gets more urgent (an earlier departure, leave now, late, no journey, a new
+  question); other updates arrive without sound.
+- When the planned bus left without the user, the trip's notification asks « Tu vas au
+  cours ? » (`question` in `list_notifications`). Its buttons are Lia's: the integration asks
+  `lia.buttons` (Lia 0.7.0 or later) once per version and sends them to every phone. A press
+  is answered by the trip's notification itself: the outcome, with the other answer to correct
+  it. Without Lia, or when `lia.buttons` fails, the notification is sent without buttons and a
+  warning is logged.
 - The integration ends it (`clear_notification`) once the commitment has started. It stores the
   live notifications still to end, so a restart of Home Assistant still ends them.
 - Once the user is on board the journey's last ride, the backend sends `departure_end`: the

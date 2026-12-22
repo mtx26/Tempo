@@ -41,6 +41,7 @@ from tempo.db.store import (
     acknowledge_replan,
     active_version,
     digest,
+    for_lia,
     get_setting,
     notification_tag,
     notify,
@@ -73,7 +74,14 @@ from tempo.transport.routing import (
 from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 from tempo.worker import jobs
 from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
-from tests.integration.conftest import class_rows, one_class, reset, residences, study_task
+from tests.integration.conftest import (
+    add_class,
+    class_rows,
+    one_class,
+    reset,
+    residences,
+    study_task,
+)
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
 from tests.test_travel_profile import Network
@@ -1805,6 +1813,30 @@ def test_a_trip_notification_sounds_only_when_more_urgent(
         (row,) = s.scalars(select(NotificationRow))
         assert row.acknowledged_at is None and row.subject is not None
         assert row.subject["silent"] is not loud
+
+
+def test_the_question_a_trip_asks_is_never_lia_s_and_never_asked_again(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #6: « Tu vas au cours ? » asked by the trip's notification is handed over at once
+    (never in Lia's inbox) and carried by that notification while open; answered (closed), it
+    is neither carried nor asked again."""
+    configure(sessions)
+    trip = "2026-12-07T10:00:00+01:00"
+    with sessions.begin() as s:
+        lesson = add_class(s, "q@u", NOW + timedelta(hours=1), NOW + timedelta(hours=3), "Analyse")
+        s.flush()
+        jobs._ask_attendance(s, lesson, "Tu n'es pas parti. Tu vas au cours ?", NOW, TZ, trip)
+    with sessions.begin() as s:
+        assert for_lia(s) == []
+        carried = jobs._carried(s, trip)
+        assert carried is not None and carried["choices"] == ["J'y vais", "Je n'y vais pas"]
+        (asked,) = s.scalars(select(NotificationRow).where(NotificationRow.kind == "attendance"))
+        assert carried["thread"] == f"lia-tempo-{asked.id}"
+        asked.resolved_at = NOW  # answered by a press
+    with sessions.begin() as s:
+        jobs._ask_attendance(s, lesson, "Tu n'es pas parti. Tu vas au cours ?", NOW, TZ, trip)
+        assert jobs._carried(s, trip) is None and for_lia(s) == []
 
 
 def test_an_acknowledgement_racing_a_new_version_never_marks_it_delivered(

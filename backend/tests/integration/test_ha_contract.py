@@ -76,7 +76,7 @@ TO_CONFIRM_KEYS = {"id", "title", "kind"}  # summary.to_confirm: sensor.py _to_c
 NOTIFICATION_KEYS = {  # list_notifications: notify_bridge.py _surface_notification
     # (``acknowledged`` is also read, but ``unread_only`` answers do not carry it: the integration
     # defaults it to false)
-    "id", "tag", "title", "message", "lia", "departure_status", "silent",
+    "id", "tag", "title", "message", "lia", "departure_status", "silent", "question",
 }  # fmt: skip
 CONTEXT_KEYS = {  # get_context: sensor.py _residences_value, _settings_attrs
     "residences", "horizon_days", "buffer_minutes", "planned_locations", "session_preferences",
