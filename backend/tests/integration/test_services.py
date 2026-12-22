@@ -227,6 +227,28 @@ def test_a_locked_reported_or_cancelled_element_is_kept(
     assert (row.status, row.duration_minutes) == ((protection, 60) if reported else ("active", 90))
 
 
+def test_a_race_waiting_for_its_duration_is_reported_missed_then_partly_done(
+    api: TestClient,
+) -> None:
+    """A race of the coach without its start nor its duration (to confirm, fixed on its day)
+    is reported once its day began: a closed status needs no duration; the last report counts."""
+    race = call(
+        api,
+        "create_event",
+        source="coach",
+        external_id="r1",
+        kind="race",
+        title="Cross",
+        scheduling="fixed",
+        window_start="2026-12-07T00:00",
+        window_end="2026-12-08T00:00",
+    )["activity"]
+    assert (race["status"], race["duration_minutes"]) == ("to_confirm", None)
+    for outcome in ("missed", "partial"):
+        reported = call(api, "report_activity", activity_id=race["id"], outcome=outcome)
+        assert reported["activity"]["status"] == outcome
+
+
 def test_a_training_reported_missed_stays_missed_when_its_service_sends_it_again(
     api: TestClient,
 ) -> None:
