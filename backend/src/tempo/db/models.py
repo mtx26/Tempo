@@ -113,9 +113,9 @@ class PlanItemRow(Base):
 
     - ``session``: a session of the activity ``activity_id`` (several for a split activity);
       ``state`` planned, done, partial, missed or cancelled (its activity was closed: never
-      notified); ``locked`` on the user's request. A session keeps its row from one
-      publication to the next (matched at publication); a past session stays, whatever its
-      state, until the retention purges it (``VERSION_RETENTION`` after its end).
+      notified). A session keeps its row from one publication to the next (matched at
+      publication); a past session stays, whatever its state, until the retention purges it
+      (``VERSION_RETENTION`` after its end).
     - ``travel``: a journey, identified by its ``anchor`` (what it serves: ``to:<event>``,
       ``stay-in:<planned location>``, ``stay-out:<planned location>``, ``switch:<day>``,
       ``home:<event>`` within a day, ``home:<day>`` for the evening); ``state`` is its routing
@@ -130,7 +130,6 @@ class PlanItemRow(Base):
     __table_args__ = (
         CheckConstraint("kind IN ('session', 'travel')", name="kind"),
         CheckConstraint("(kind = 'session') = (activity_id IS NOT NULL)", name="activity_ref"),
-        CheckConstraint("kind = 'session' OR NOT locked", name="lock_only_session"),
         CheckConstraint("kind = 'travel' OR end_at > start_at", name="positive_duration"),
         CheckConstraint(
             "kind = 'travel' OR state IN ('planned', 'done', 'partial', 'missed', 'cancelled')",
@@ -147,7 +146,6 @@ class PlanItemRow(Base):
     start_at: Mapped[datetime]
     end_at: Mapped[datetime]
     state: Mapped[str | None] = mapped_column(String(20))
-    locked: Mapped[bool] = mapped_column(default=False, server_default="false")
     origin_id: Mapped[str | None] = mapped_column(String(50))
     destination_id: Mapped[str | None] = mapped_column(String(50))
     journey: Mapped[dict[str, Any] | None]
@@ -390,7 +388,7 @@ class ActivityRow(Base):
     a task, a training, a race, a personal event or a university class, by category
     (``kind``); a class is fixed, written by the iCal synchronisation only (source ``ical``).
 
-    Category, scheduling mode and lock are independent. Fixed activities occupy
+    Category and scheduling mode are independent. Fixed activities occupy
     ``earliest_start_at`` .. ``latest_end_at``; flexible ones are placed in that window, in
     sessions (``plan_item``): one block of ``duration_minutes``, or split into sessions of
     ``session_min`` to ``session_max`` minutes for a total of ``duration_minutes``. Their
@@ -488,7 +486,7 @@ class ActivityRow(Base):
     late_allowed: Mapped[bool | None] = mapped_column(
         default=_default_late_allowed, server_default="true"
     )
-    """Lateness tolerated (« retard toléré »): with a fixed time or locked, its journeys may
+    """Lateness tolerated (« retard toléré »): fixed or under way, its journeys may
     arrive up to ``class_tolerance_minutes`` late or leave that early when that gives a better
     journey. Yes by default, never by default for a race; a class: not for an exam, None while
     its title leaves a doubt (the user is asked; none tolerated meanwhile)."""
@@ -557,17 +555,10 @@ class ActivityRow(Base):
             (stated.leave_at if stated else None) or self.latest_end_at,
         )
 
-    @property
-    def locked(self) -> bool:
-        """A session of it is locked (the user's request: it never moves)."""
-        return any(s.locked and s.state == "planned" for s in self.sessions)
-
-    def place(
-        self, start: datetime | None, *, locked: bool = False, minutes: int | None = None
-    ) -> None:
+    def place(self, start: datetime | None, *, minutes: int | None = None) -> None:
         """Place this one-block activity at ``start`` (None: out of the plan): its planned
-        session is moved, created or removed (``locked``: the user's own time; ``minutes``: its
-        length, by default its duration)."""
+        session is moved, created or removed (``minutes``: its length, by default its
+        duration)."""
         planned = [s for s in self.sessions if s.state == "planned"]
         for extra in planned[1:] if start is not None else planned:
             self.sessions.remove(extra)
@@ -577,12 +568,9 @@ class ActivityRow(Base):
         end = start + timedelta(minutes=length)
         if planned:
             planned[0].start_at, planned[0].end_at = start, end
-            planned[0].locked = locked
         else:
             self.sessions.append(
-                PlanItemRow(
-                    kind="session", start_at=start, end_at=end, state="planned", locked=locked
-                )
+                PlanItemRow(kind="session", start_at=start, end_at=end, state="planned")
             )
 
 
@@ -610,7 +598,8 @@ class ConditionRow(Base):
     ``activity_id`` NULL), one category or one activity, over ``ranges`` (one of them suffices):
     ``{days?, from?, to?, start?, end?}`` in local wall-clock time, or ``{after: activity id}``
     (avoided strict: never before the end of that activity, the order). Its source says who
-    writes it (``user``, ``coach``, ``daylight``): a writer replaces only its own conditions.
+    writes it (``user``, ``coach``, ``daylight``, ``time``: the time the user gave to the
+    activity, ``domain.ops.given_time``): a writer replaces only its own conditions.
     ``trips``: a condition of the journeys (every one, or those to and from ``activity_id``),
     what a journey is in ``criteria`` (``transport.itinerary.Criteria``), when it applies in
     ``ranges`` (weekdays, dated period; none: always)."""
@@ -626,7 +615,7 @@ class ConditionRow(Base):
         CheckConstraint("(criteria IS NULL) = (NOT trips)", name="criteria"),
         CheckConstraint("trips OR jsonb_array_length(ranges) > 0", name="ranges"),
         CheckConstraint("weight IS NULL OR weight >= 0", name="weight"),
-        CheckConstraint("source IN ('user', 'coach', 'daylight')", name="source"),
+        CheckConstraint("source IN ('user', 'coach', 'daylight', 'time')", name="source"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     wanted: Mapped[bool]

@@ -196,8 +196,6 @@ def test_activities(api: TestClient) -> None:
     assert training["notes"] == "45 min EF"
     listed = done(api, "list_activities")["activities"]
     assert {a["kind"] for a in listed} == {"race", "training"}
-    lock = op(api, "set_lock", target_id=training["id"], locked=True)
-    assert lock.status_code == 422  # not placed yet
     assert op(api, "create_event", **{**RACE, "start": None}).status_code == 422
 
 
@@ -228,27 +226,13 @@ def test_schedule_and_summary_after_planning(api: TestClient, engine: Engine) ->
     assert op(api, "get_schedule", **bad).status_code == 422
 
 
-def locked_blocks(engine: Engine) -> list[PlanItemRow]:
-    with Session(engine) as s:
-        return list(
-            s.scalars(
-                select(PlanItemRow)
-                .where(PlanItemRow.kind == "session")
-                .where(PlanItemRow.locked.is_(True))
-            )
-        )
-
-
-def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
+def test_a_session_done_is_logged_once(api: TestClient, engine: Engine) -> None:
     configure(api)
     add_maths(api, 180)
     run_replan(engine)
     with Session(engine) as s:
         blocks = list(s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")))
-    first, second = blocks[0], blocks[1]
-    done(api, "set_lock", target_id=f"block:{first.id}", locked=True)
-    (locked,) = locked_blocks(engine)
-    assert locked.id == first.id and locked.start_at == first.start_at
+    second = blocks[1]
     done(api, "log_work", block_id=str(second.id))
     assert op(api, "log_work", block_id=str(second.id)).status_code == 422  # never twice
     with Session(engine) as s:
@@ -257,8 +241,6 @@ def test_lock_done_and_unlock_blocks(api: TestClient, engine: Engine) -> None:
             logged(s, [task.id]).get(task.id, 0)
             == (second.end_at - second.start_at).total_seconds() // 60
         )
-    done(api, "set_lock", target_id=f"block:{locked.id}", locked=False)
-    assert locked_blocks(engine) == []
 
 
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:
@@ -287,13 +269,21 @@ def test_hardening_limits(api: TestClient) -> None:
     assert op(api, "update_settings", **huge).status_code == 422
 
 
-def test_locking_the_same_block_twice_creates_one_lock(api: TestClient, engine: Engine) -> None:
+def test_the_same_time_given_twice_writes_one_condition(api: TestClient) -> None:
+    """A time given again replaces the one given before (#43): one condition of source time."""
     configure(api)
-    add_maths(api, 90)
-    run_replan(engine)
-    with Session(engine) as s:
-        block = s.scalars(select(PlanItemRow).where(PlanItemRow.kind == "session")).first()
-    assert block is not None
+    task = done(
+        api,
+        "create_event",
+        kind="task",
+        title="Rapport",
+        duration_minutes=60,
+        splittable=False,
+        deadline="2026-12-11",
+    )["activity"]
     for _ in range(2):
-        done(api, "set_lock", target_id=f"block:{block.id}", locked=True)
-    assert len(locked_blocks(engine)) == 1
+        done(api, "update_event", activity_id=task["id"], start=at(9, 15).isoformat())
+    times = [c for c in done(api, "get_rules")["conditions"] if c["source"] == "time"]
+    assert [(c["activity_id"], c["strict"], c["wanted"]) for c in times] == [
+        (task["id"], True, True)
+    ]

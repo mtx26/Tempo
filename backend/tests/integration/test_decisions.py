@@ -78,15 +78,14 @@ def evening_at_home(session: Session) -> None:
     )
 
 
-def test_completed_task_removes_every_remaining_session_including_locked(session: Session) -> None:
-    """C16: completed -> remaining sessions (locked ones too) removed, never 'missed'."""
+def test_completed_task_removes_every_remaining_session(session: Session) -> None:
+    """C16: completed -> remaining sessions removed, never 'missed'."""
     task = seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     planned = sorted(
         blocks(session, activity_id=task.id, state="planned"), key=lambda b: b.start_at
     )
     ok(session, "log_work", block_id=str(planned[0].id))  # history to keep
-    ok(session, "set_lock", target_id=f"block:{planned[-1].id}", locked=True)
     result = ok(session, "update_event", activity_id=str(task.id), completed=True)
     assert result["cancelled_sessions"] == len(planned) - 1
     states = {b.id: b.state for b in blocks(session, activity_id=task.id)}
@@ -99,10 +98,10 @@ def test_completed_task_removes_every_remaining_session_including_locked(session
     assert "missed_block" not in kinds
 
 
-def test_today_items_move_freely_unless_locked_or_started(session: Session) -> None:
-    """No pinning: an item planned today and not locked is placed again like any other; a
-    locked one, or one already started, stays where it is (the conflict is notified, nothing
-    is proposed)."""
+def test_today_items_move_freely_unless_started_or_given_a_time(session: Session) -> None:
+    """No pinning: an item planned today is placed again like any other; one already started
+    stays where it is (the conflict is notified, nothing is proposed); one given a time stays
+    at that time or nowhere (#43: a fixed meeting over it leaves it without a slot)."""
     seed(session)
 
     def outing(title: str, start: datetime) -> ActivityRow:
@@ -124,9 +123,9 @@ def test_today_items_move_freely_unless_locked_or_started(session: Session) -> N
 
     started = outing("Poste", at(7, 13))
     free = outing("Courses", at(7, 14, 30))
-    locked = outing("Banque", at(7, 16))
+    timed = outing("Banque", at(7, 16))
     session.flush()
-    ok(session, "set_lock", target_id=str(locked.id), locked=True)
+    ok(session, "update_event", activity_id=str(timed.id), start="2026-12-07T16:00")
     ok(
         session,
         "create_event",
@@ -140,15 +139,13 @@ def test_today_items_move_freely_unless_locked_or_started(session: Session) -> N
     now = at(7, 13, 15)  # « Poste » has begun
     version = replan(session, FakeRouting(), now, TZ, reason="t")
     assert version.state == "active"
-    assert started.start_at == at(7, 13) and locked.start_at == at(7, 16)
+    assert started.start_at == at(7, 13) and timed.start_at is None
     assert free.start_at is not None and free.start_at >= at(7, 17)  # moved, no approval
     assert list(session.scalars(select(ProposalRow))) == []
     conflicts = [
         n.dedupe_key for n in session.scalars(select(NotificationRow)) if n.kind == "fixed_conflict"
     ]
-    assert len(conflicts) == 2
-    for kept in (started, locked):
-        assert any(f"activity:{kept.id}" in key for key in conflicts)
+    assert len(conflicts) == 1 and f"activity:{started.id}" in conflicts[0]
 
 
 def test_general_unavailability_blocks_everything_category_only_its_own(session: Session) -> None:

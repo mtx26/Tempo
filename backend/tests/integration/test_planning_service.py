@@ -149,18 +149,21 @@ def test_second_replan_supersedes_and_keeps_blocks_stable(session: Session) -> N
     assert starts_1 == starts_2
 
 
-def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> None:
-    task = seed(session)
-    locked = PlanItemRow(
-        kind="session",
-        activity_id=task.id,
-        start_at=at(9, 11),
-        end_at=at(9, 12, 30),
-        state="planned",
-        locked=True,
+def under_way(session: Session, task: ActivityRow) -> PlanItemRow:
+    """A session of ``task`` begun at 05:30, under way at ``NOW``, with a class at 06:30 over
+    it (nothing moves either)."""
+    held = PlanItemRow(
+        kind="session", activity_id=task.id, start_at=at(7, 5, 30), end_at=at(7, 7), state="planned"
     )
-    session.add(locked)
+    session.add(held)
+    add_class(session, "early", at(7, 6, 30), at(7, 8), "Labo")
     session.flush()
+    return held
+
+
+def test_a_conflict_with_a_session_under_way_is_notified_once_and_stays(session: Session) -> None:
+    task = seed(session)
+    held = under_way(session, task)
     version = replan(session, FakeRouting(), NOW, TZ, reason="test")
 
     def conflicts() -> list[NotificationRow]:
@@ -168,36 +171,28 @@ def test_locked_block_conflict_is_notified_once_and_stays(session: Session) -> N
         return list(session.scalars(query))
 
     (conflict,) = conflicts()
-    assert conflict.dedupe_key.startswith(f"conflict:block:{locked.id}:")
+    assert conflict.dedupe_key.startswith(f"conflict:block:{held.id}:")
     assert list(session.scalars(select(ProposalRow))) == []
-    session.refresh(locked)
-    assert locked.locked and locked.start_at == at(9, 11)
+    session.refresh(held)
+    assert held.start_at == at(7, 5, 30)
     assert version.state == "active"
     replan(session, FakeRouting(), NOW, TZ, reason="again")
     assert len(conflicts()) == 1  # de-duplicated
 
 
-def test_a_conflict_names_its_item_and_whether_it_is_a_locked_session(session: Session) -> None:
+def test_a_conflict_names_its_item_and_whether_it_is_a_session_under_way(session: Session) -> None:
     """Issue #36: the subject of a conflict is the item its text names first (a session kept
-    as it is, locked, or the earlier commitment) and whether it is that locked session."""
+    as it is, under way, or the earlier commitment) and whether it is that session."""
     task = seed(session)
-    locked = PlanItemRow(
-        kind="session",
-        activity_id=task.id,
-        start_at=at(9, 11),
-        end_at=at(9, 12, 30),
-        state="planned",
-        locked=True,
-    )
-    session.add(locked)
-    add_class(session, "lab-8", at(8, 11), at(8, 13), "Labo")  # over Monday's « Analyse »
+    held = under_way(session, task)
+    add_class(session, "lab-8", at(8, 11), at(8, 13), "Labo")  # over Tuesday's « Analyse »
     session.flush()
     replan(session, FakeRouting(), NOW, TZ, reason="test")
     (analyse,) = class_rows(session, uid="class-8")
     conflicts = select(NotificationRow).where(NotificationRow.kind == "fixed_conflict")
     assert [n.subject for n in session.scalars(conflicts.order_by(NotificationRow.dedupe_key))] == [
-        {"type": "conflict", "item": f"activity:{analyse.id}", "locked": False},
-        {"type": "conflict", "item": f"block:{locked.id}", "locked": True},
+        {"type": "conflict", "item": f"activity:{analyse.id}", "held": False},
+        {"type": "conflict", "item": f"block:{held.id}", "held": True},
     ]
 
 
@@ -347,7 +342,7 @@ def test_session_under_way_is_kept_as_is(session: Session) -> None:
     during = block.start_at + timedelta(minutes=10)
     second = replan(session, FakeRouting(), during, TZ, reason="during")
     kept = [b for b in study_rows(session, second) if b.start_at == block.start_at]
-    assert len(kept) == 1 and kept[0].end_at == block.end_at and not kept[0].locked
+    assert len(kept) == 1 and kept[0].end_at == block.end_at
     assert second.summary["missed_blocks"] == 0
     total = sum((b.end_at - b.start_at).total_seconds() // 60 for b in study_rows(session, second))
     assert total == 300  # effort neither lost nor duplicated

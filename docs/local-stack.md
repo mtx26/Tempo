@@ -101,8 +101,8 @@ docker rm -f tempo-ha-e2e
 
 On the full stack (`docker compose -f deploy/compose.dev.yml up -d`, national MOTIS),
 [`live_scenario.py`](../backend/scripts/live_scenario.py) checks through the public API:
-stability, minimal moves, real trips, a conflict with a locked block notified and then resolved
-by unlocking, an explained partial plan, a direct trip between activities, and location. It
+stability, minimal moves, real trips, a task given a time under a fixed commitment left without
+a slot and then placed once its time is removed, an explained partial plan, a direct trip between activities, and location. It
 archives every task and creates and cancels test events: run it on development data only.
 
 ```bash

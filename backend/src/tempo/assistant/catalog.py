@@ -103,11 +103,14 @@ from tempo.domain.ops import (
     daylight,
     delete_activity,
     end_series_before,
+    given_at,
+    given_time,
     logged,
     period_start,
     protected,
     record_work,
     remaining,
+    set_conditions,
     starts_from,
     update_series,
     upsert_from_source,
@@ -446,7 +449,6 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
         "notes": row.notes,
         "scheduling": row.scheduling,
         "status": row.status,
-        "locked": row.locked,
         "all_day": row.all_day,
         "busy": row.busy,
         **travel_out(row),
@@ -464,7 +466,6 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
                 "start": _iso(s.start_at),
                 "end": _iso(s.end_at),
                 "state": s.state,
-                "locked": s.locked,
             }
             for s in row.shown
         ],
@@ -863,7 +864,7 @@ def get_history(ctx: OpContext, body: HistoryIn) -> dict[str, Any]:
 
 
 LATE_ALLOWED = (
-    "Lateness tolerated (default: yes, except races): with a fixed or locked time, Tempo may "
+    "Lateness tolerated (default: yes, except races): with a fixed time, Tempo may "
     "plan a journey arriving up to the tolerance (class_tolerance_minutes) late or leaving "
     "that early when that gives a better journey. False: always on time"
 )
@@ -939,7 +940,8 @@ class EventIn(Strict):
     )
     start: datetime | None = Field(
         default=None,
-        description="Fixed start (or all-day first day); flexible and locked: the locked time",
+        description="Fixed start (or all-day first day). Flexible, only when the user gives a "
+        "time: held there by a strict condition (each occurrence, for a series)",
     )
     end: datetime | None = Field(default=None, description="Fixed end (alternative to duration)")
     duration_minutes: int | None = Field(
@@ -986,11 +988,6 @@ class EventIn(Strict):
     travel_to: bool = Field(default=True, description=TRAVEL_TO)
     travel_back: bool = Field(default=True, description=TRAVEL_BACK)
     depart_from: str | None = Field(default=None, description=DEPART_FROM)
-    locked: bool = Field(
-        default=False,
-        description="Only when the user explicitly asks to lock it. Flexible: needs start "
-        "(the locked time). A fixed event never moves anyway.",
-    )
     indoor: bool = Field(default=False, description="Training indoors (darkness then irrelevant)")
     late_allowed: bool | None = Field(default=None, description=LATE_ALLOWED)
     notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
@@ -1003,10 +1000,11 @@ class EventIn(Strict):
     external_id: ExternalId | None = Field(
         default=None,
         description="With source: the element's identifier in that service. Sent again, it is "
-        "updated in place, never duplicated; one the user locked or edited, or one done, "
-        "partly done, missed or cancelled, is kept and a new version becomes a proposal. A "
-        "flexible one without duration, or a race without start (with the window of its day: "
-        "window_start, window_end), waits to be confirmed (to_confirm) and the user is told",
+        "updated in place, never duplicated; one the user edited (a time given included), or "
+        "one done, partly done, missed or cancelled, is kept and a new version becomes a "
+        "proposal. A flexible one without duration, or a race without start (with the window "
+        "of its day: window_start, window_end), waits to be confirmed (to_confirm) and the "
+        "user is told",
     )
     suggested_day: date | None = Field(
         default=None,
@@ -1026,16 +1024,19 @@ class EventIn(Strict):
 
 
 def _check_source(body: EventIn) -> None:
-    """The fields of a service's element come together, on one activity it does not lock."""
+    """The fields of a service's element come together, on one activity without a time
+    imposed on a flexible one (the service suggests it: ``suggested_time``)."""
     if (body.source is None) != (body.external_id is None):
         raise OpError("source et external_id vont ensemble")
     if body.source is None and (body.suggested_day or body.after):
         raise OpError("suggested_day, after : pour l'élément d'un service (source, external_id)")
     if body.suggested_time and body.suggested_day is None:
         raise OpError("suggested_time : avec suggested_day")
-    if body.source is not None and (body.rrule or body.per or body.locked):
+    timed = body.start is not None and body.scheduling != "fixed"
+    if body.source is not None and (body.rrule or body.per or timed):
         raise OpError(
-            "élément d'un service : une seule activité (ni rrule, ni per), non verrouillée"
+            "élément d'un service : une seule activité (ni rrule, ni per), sans heure imposée "
+            "si elle est flexible (suggested_time)"
         )
 
 
@@ -1131,13 +1132,11 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         raise OpError("échéance déjà passée")
     if body.per is not None and (body.deadline or body.window_end):
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
-    if body.locked:  # user's decision of 21/12: never ignored without a word
+    if body.start is not None:  # a time given (user's decisions of 21/12 and 22/12, #43)
         if body.per is not None:
-            raise OpError("objectif récurrent : verrouillez une de ses séances une fois placée")
+            raise OpError("objectif récurrent : l'heure se donne à une de ses occurrences")
         if body.splittable:
-            raise OpError("activité en plusieurs séances : verrouillez une de ses séances")
-        if body.start is None:
-            raise OpError("heure de verrouillage non précisée")
+            raise OpError(SPLIT_TIMES)
         if body.duration_minutes is None:
             raise OpError("durée non précisée")
     bounds = _bounds(body)
@@ -1181,8 +1180,8 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             "status": "active" if body.duration_minutes is not None else "to_confirm",
         },
     )
-    if body.locked and body.start is not None:
-        _lock_at(ctx, row, _local(body.start, ctx.tz), body.duration_minutes)
+    if body.start is not None:
+        _at_time(ctx, row, _local(body.start, ctx.tz))
     ctx.session.flush()
     return {"activity": activity_out(row), **written}
 
@@ -1269,9 +1268,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if finish <= ctx.now:
         raise OpError("l'événement est déjà passé")
     scheduling = "fixed" if body.all_day else body.scheduling
-    locked = body.locked and scheduling == "flexible"
-    if locked and body.start is None:
-        raise OpError("heure de verrouillage non précisée")
+    given = None if body.start is None or scheduling == "fixed" else _local(body.start, ctx.tz)
     # Not given: the default of its kind (``ActivityRow.late_allowed``).
     tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
     values = {
@@ -1288,6 +1285,10 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         **tolerated,
     }
     if body.rrule:
+        if given is not None:  # each occurrence at that time, its window widened to it
+            assert duration is not None  # noqa: S101 - a flexible event has its duration
+            begin, finish = min(begin, given), max(finish, given + timedelta(minutes=duration))
+            values["time_minutes"] = int((given - begin).total_seconds() // 60)
         template = {**values, "window_minutes": int((finish - begin).total_seconds() // 60)}
         series, rows = _series(ctx, body.rrule, begin, template, now=ctx.now)
         return {
@@ -1308,9 +1309,8 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             else "active",
         },
     )
-    if locked:
-        assert body.start is not None  # noqa: S101 - checked above
-        _lock_at(ctx, row, _local(body.start, ctx.tz), duration)
+    if given is not None:
+        _at_time(ctx, row, given)
     ctx.session.flush()
     return {"activity": activity_out(row), **written}
 
@@ -1323,8 +1323,13 @@ class EventUpdateIn(Strict):
     title: str | None = Field(default=None, max_length=column_length(ActivityRow.title))
     start: datetime | None = Field(
         default=None,
-        description="Fixed: new start. Flexible: the time the user asks for, placed and locked "
-        "there (its conditions stay, not applied while locked)",
+        description="Fixed: new start. Flexible: the time the user gives, held there by a "
+        "strict condition (source time) that replaces the time given before",
+    )
+    clear_time: bool = Field(
+        default=False,
+        description="Frees the time given (with scope following or series: the time of the "
+        "series); a start given in the same request applies after",
     )
     duration_minutes: int | None = Field(
         default=None, gt=0, description="Study and tasks: the whole estimated work"
@@ -1341,7 +1346,7 @@ class EventUpdateIn(Strict):
     completed: bool | None = Field(
         default=None,
         description="Study and tasks: True = the user says the work is fully done (or "
-        "abandoned): every remaining session is removed, locked ones included, history kept; "
+        "abandoned): every remaining session is removed, history kept; "
         "False = reopen it",
     )
     scheduling: Literal["fixed", "flexible"] | None = None
@@ -1432,30 +1437,34 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
         row.status = "active"
     if body.start is not None:
         if row.split:
-            raise OpError(FLEXIBLE_WORK)
-        rest = remaining(row, logged(ctx.session, [row.id]))
-        if rest is None:
-            raise OpError("durée non précisée")
-        _lock_at(ctx, row, _local(body.start, ctx.tz), rest)  # what remains (21/12)
+            raise OpError(SPLIT_TIMES)
+        _at_time(ctx, row, _local(body.start, ctx.tz))
         changed.append("start")
     return changed
 
 
+SPLIT_TIMES = "activité en plusieurs séances : ses heures se donnent par une condition"
+"""Split work gets no single time: its hours are a condition of its own (``set_condition``)."""
 FLEXIBLE_WORK = (
-    "l'étude et les tâches sont flexibles : pour fixer une heure, verrouillez une de leurs séances"
+    "l'étude et les tâches sont flexibles : une heure donnée (start) les tient à cette heure"
 )
-"""Study and tasks never get a fixed time; split, one of their sessions is locked."""
+"""Study and tasks never get a fixed time."""
 
 
-def _lock_at(ctx: OpContext, row: ActivityRow, begin: datetime, minutes: int | None) -> None:
-    """A time given to a flexible activity of one block fixes it there: placed and locked for
-    ``minutes`` (None: unknown, kept unplaced), its window widened to it when the time falls
-    outside (the user's word wins, user's decision of 21/12); only the deadline of study or a
-    task is never exceeded without the user's agreement (refused: pushed back in the same
-    request, it applies first). Its conditions are kept but never applied while it is locked
-    (user's decision of 03/12, §2: every category, tasks included); its daylight follows the
-    widened window (§8)."""
-    end = begin + timedelta(minutes=minutes or 0)
+def _at_time(ctx: OpContext, row: ActivityRow, begin: datetime) -> None:
+    """A time given to a flexible activity of one block holds it there (``ops.given_time``: a
+    strict condition, user's decisions of 21/12 and 22/12, #43) for its duration, what remains
+    due for study or a task (21/12), its window widened to it when the time falls outside (the
+    user's word wins); only the deadline of study or a task is never exceeded without the
+    user's agreement (refused: pushed back in the same request, it applies first). Its
+    daylight follows the widened window (§8)."""
+    if row.kind in WORK_CATEGORIES:
+        minutes = remaining(row, logged(ctx.session, [row.id]))
+    else:
+        minutes = row.duration_minutes
+    if minutes is None:
+        raise OpError("durée non précisée")
+    end = begin + timedelta(minutes=minutes)
     window = row.earliest_start_at, row.latest_end_at
     if row.latest_end_at is not None and end > row.latest_end_at:
         if row.kind in WORK_CATEGORIES:
@@ -1465,9 +1474,16 @@ def _lock_at(ctx: OpContext, row: ActivityRow, begin: datetime, minutes: int | N
             )
         row.latest_end_at = end
     row.earliest_start_at = min(row.earliest_start_at, begin)
-    row.place(begin, locked=True, minutes=minutes)
+    given_time(ctx.session, row, begin, minutes, ctx.tz)
     if (row.earliest_start_at, row.latest_end_at) != window:
         daylight(ctx.session, row, ctx.tz)
+
+
+def _time_kept(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> None:
+    """The time given to the activity, held again from the same time for its new length."""
+    given = given_at(ctx.session, row.id, ctx.tz)
+    if body.start is None and body.duration_minutes is not None and given and given >= ctx.now:
+        _at_time(ctx, row, given)
 
 
 def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
@@ -1483,13 +1499,19 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         row.place_id = body.place_id or None
         changed.append("place_id")
     row.user_modified = True
+    if body.clear_time and given_at(ctx.session, row.id, ctx.tz) is not None:
+        set_conditions(ctx.session, row.id, "time", True, [])
+        changed.append("start")
     if row.kind in WORK_CATEGORIES:
-        return changed + _apply_work_changes(ctx, row, body)
-    return changed + _apply_time_changes(ctx, row, body)
+        changed += _apply_work_changes(ctx, row, body)
+    else:
+        changed += _apply_time_changes(ctx, row, body)
+    _time_kept(ctx, row, body)
+    return changed
 
 
 def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
-    """The time of an event: its start (fixed: moved; flexible: placed and locked there), its
+    """The time of an event: its start (fixed: moved; flexible: the time given, held there), its
     mode, its window."""
     changed: list[str] = []
     assert row.latest_end_at is not None  # noqa: S101 - an event has its window
@@ -1517,7 +1539,7 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
         if row.scheduling == "fixed":
             row.earliest_start_at, row.latest_end_at = begin, begin + duration
         else:
-            _lock_at(ctx, row, begin, row.duration_minutes)
+            _at_time(ctx, row, begin)
         changed.append("start")
     if body.duration_minutes is not None and row.scheduling == "fixed":
         row.latest_end_at = row.earliest_start_at + duration
@@ -1569,8 +1591,9 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
     "(duration_minutes), deadline, splitting, or completed when the user says the work is done "
     "(log_work for progress). A cancelled activity is restored (restore) rather than "
     "recreated, so its content is kept. A time (start) given to a flexible activity of one "
-    "block places and locks it there (its conditions stay, not applied while it is locked; "
-    "set_lock frees it). A class or another event of an imported calendar: only its journeys "
+    "block (each occurrence, for a series) holds it there by a strict condition (get_rules, "
+    "source time), which replaces the time given before; delete_condition frees it. A class or "
+    "another event of an imported calendar: only its journeys "
     "(travel_to, travel_back, depart_from), for this occurrence or its series.",
     EventUpdateIn,
     mutates=True,
@@ -1662,9 +1685,11 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     changes = _template_changes(ctx, body, row)
     told = {
         "scope": body.scope,
-        "changed": [*changes, *(["start"] if body.start is not None else [])],
+        "changed": [*changes, *(["start"] if body.start is not None or body.clear_time else [])],
         "per": series.template.get("per"),
     }
+    if body.clear_time:
+        changes["time_minutes"] = None  # the time of the series removed: free again
     if body.scope == "series" and body.start is None:
         updated = update_series(ctx.session, series, changes, ctx.now)
         return {
@@ -1676,6 +1701,8 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     # Time change of the series, or "this and following": split the series.
     key = row.occurrence_key or ""
     template = {**series.template, **changes}
+    if body.start is not None and template.get("scheduling") == "flexible" and not told["per"]:
+        template["time_minutes"] = 0  # a time given: each occurrence held there (#43)
     first = _local(body.start, ctx.tz) if body.start is not None else row.earliest_start_at
     if body.scope == "series":
         key = min(
@@ -1788,9 +1815,9 @@ class SourceElementIn(Strict):
     "delete_event",
     "API services only, never in conversation: delete the element a service sent (source + "
     "external_id) with its sessions; the order of its other elements no longer refers to it. "
-    "One the user locked or edited, or one done, partly done, missed or cancelled, is kept "
-    "(kept: true) and the user is told; one unknown or already deleted: nothing to do "
-    "(outcome: absent).",
+    "One the user edited (a time given included), or one done, partly done, missed or "
+    "cancelled, is kept (kept: true) and the user is told; one unknown or already deleted: "
+    "nothing to do (outcome: absent).",
     SourceElementIn,
     mutates=True,
     replan=True,
@@ -1809,60 +1836,14 @@ def delete_event(ctx: OpContext, body: SourceElementIn) -> dict[str, Any]:
             ctx.session,
             "coach_plan_conflict",
             "Élément protégé gardé",
-            f"« {body.source} » a retiré « {row.title} » : gardé, car vous l'avez verrouillé, "
-            "modifié, déclaré ou annulé.",
+            f"« {body.source} » a retiré « {row.title} » : gardé, car vous l'avez modifié, "
+            "déclaré ou annulé.",
             f"source_removed:{row.id}",
         )
         return {"activity": activity_out(row), "kept": True}
     deleted = {"deleted": str(row.id), "title": row.title}
     delete_activity(ctx.session, row)
     return deleted
-
-
-class LockIn(Strict):
-    target_id: str = Field(
-        description="A session (block:<id>, from get_schedule or list_activities), or an "
-        "activity of one block (activity:<id>)"
-    )
-    locked: bool
-
-
-@operation(
-    "set_lock",
-    "Lock (protect from automatic moves) or unlock a session, or the session of a flexible "
-    "activity of one block. Only on the user's explicit request; a time given to a flexible "
-    "activity of one block (update_event start) already locks it, and moving a fixed one never "
-    "does.",
-    LockIn,
-    mutates=True,
-    replan=True,
-    label="verrouillage de",
-)
-def set_lock(ctx: OpContext, body: LockIn) -> dict[str, Any]:
-    target = body.target_id
-    block = None if target.startswith("activity:") else _session_row(ctx, target)
-    if target.startswith("block:") or block is not None:
-        if block is None:
-            raise OpError("séance introuvable")
-        if block.state != "planned" or block.end_at <= ctx.now:
-            state = _STATUS_WORDS.get(str(block.state), "passée")  # planned: already past
-            raise OpError(f"séance {state} : rien à verrouiller")
-        block.locked = body.locked  # protected in place; unlocked, the next plan may move it
-        activity = ctx.session.get(ActivityRow, block.activity_id)  # a session has one
-        title = {} if activity is None else {"title": activity.title}
-        return {"block_id": str(block.id), "locked": body.locked, **title}
-    row = _activity(ctx, target.removeprefix("activity:"))
-    if row.scheduling == "fixed":
-        raise OpError("activité fixe : elle ne bouge jamais, rien à verrouiller")
-    if row.split:
-        raise OpError("activité en plusieurs séances : verrouillez une de ses séances")
-    planned = [s for s in row.sessions if s.state == "planned"]
-    if body.locked and not planned:
-        raise OpError("activité pas encore placée : rien à verrouiller")
-    for item in planned:
-        item.locked = body.locked
-    row.user_modified = True
-    return {"activity": activity_out(row), "locked": body.locked}
 
 
 def _session_row(ctx: OpContext, target: str) -> PlanItemRow | None:
@@ -2355,8 +2336,8 @@ class SettingsChangeIn(Strict):
     class_tolerance_minutes: int | None = Field(
         default=None,
         ge=0,
-        description="Commitments at a fixed time, locked or under way whose lateness is tolerated "
-        "(late_allowed: classes other than exams, appointments, locked activities; not races "
+        description="Commitments at a fixed time or under way whose lateness is tolerated "
+        "(late_allowed: classes other than exams, appointments, sessions under way; not races "
         "by default): the user accepts arriving this many minutes after the start and leaving "
         "this many minutes before the end, used only for a better journey (default 10)",
     )
@@ -2522,7 +2503,7 @@ def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
     "preference with a weight, on everything flexible, one category or one activity, over "
     "ranges (weekdays, dated period, hours of each day; or after an activity: the order). "
     "Unavailable = avoided strict; extra or preferred time = wanted; the night is one. Never on "
-    "fixed times, locked items or journeys. With trips, a condition of the journeys (transport "
+    "fixed times or journeys. With trips, a condition of the journeys (transport "
     "preference): every journey or those of one activity, criteria (line, mode, stop, via, "
     "transfers, boarding time, leave after, arrive by, from/to place), ranges = when it "
     "applies. Read get_rules first. Give every field back (weight, note...): a replacement "
@@ -2587,6 +2568,9 @@ def delete_condition(ctx: OpContext, body: ConditionIdIn) -> dict[str, Any]:
     row = ctx.session.get(ConditionRow, parse_id(body.id, "condition"))
     if row is None:
         raise OpError("condition introuvable")
+    if row.source == "time" and row.activity_id is not None:
+        # The user's time removed: an occurrence no longer follows the time of its series.
+        ctx.session.get_one(ActivityRow, row.activity_id).user_modified = True
     ctx.session.delete(row)
     return {"deleted": str(row.id)}
 

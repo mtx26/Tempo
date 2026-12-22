@@ -45,14 +45,16 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     reset(engine)
 
 
-def test_class_over_locked_training_or_race_is_surfaced(sessions: sessionmaker[Session]) -> None:
+def test_class_over_a_training_under_way_or_a_race_is_surfaced(
+    sessions: sessionmaker[Session],
+) -> None:
     with sessions() as s:
         seed(s)
         training = s.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-        training.place(at(8, 18), locked=True)
+        training.place(at(8, 18))  # under way at 18:10
         add_class(s, "late-tp", at(8, 17, 30), at(8, 19), "TP")
         add_class(s, "race-day", at(12, 9), at(12, 12), "TP")
-        replan(s, FakeRouting(), NOW, TZ, reason="conflicts")
+        replan(s, FakeRouting(), at(8, 18, 10), TZ, reason="conflicts")
         s.commit()
         assert list(s.scalars(select(ProposalRow))) == []
         kinds = sorted(n.kind for n in s.scalars(select(NotificationRow)))

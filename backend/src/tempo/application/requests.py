@@ -746,7 +746,6 @@ def _out_of_date(ctx: OpContext, details: dict[str, Any]) -> bool:
             or_(
                 and_(
                     PlanItemRow.state == "planned",
-                    PlanItemRow.locked.is_(False),
                     PlanItemRow.start_at > planned_at,
                     PlanItemRow.start_at <= ctx.now,
                 ),
@@ -1394,8 +1393,6 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     entity: dict[str, Any] = next((item for item in items if item), {})
     label = entity.get("title") or result.get("title") or result.get("name") or result.get("class")
     action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
-    if name == "set_lock" and result.get("locked") is False:  # named as it is (08/12)
-        action = "déverrouillage de"
     if label:
         action += f" « {label} »"
     per = f" {_PER[result['per']]}" if result.get("per") else ""

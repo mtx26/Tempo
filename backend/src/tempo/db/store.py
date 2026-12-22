@@ -547,12 +547,15 @@ def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> s
     if "activity_id" not in details:
         return None
     act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))
-    placed = None if act is None else act.start_at
+    if act is None:
+        return digest("-")
+    given = session.scalar(  # the time the user gives it (#43)
+        select(ConditionRow.ranges).where(
+            ConditionRow.activity_id == act.id, ConditionRow.source == "time"
+        )
+    )
     return digest(
-        "-"
-        if act is None
-        else f"{act.status}|{act.locked}|{act.earliest_start_at}|{act.latest_end_at}|"
-        f"{act.duration_minutes}|{placed if act.locked else ''}"
+        f"{act.status}|{act.earliest_start_at}|{act.latest_end_at}|{act.duration_minutes}|{given}"
     )
 
 

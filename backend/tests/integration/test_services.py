@@ -200,29 +200,32 @@ def test_an_approved_version_without_a_suggested_day_drops_the_suggested_day(
     assert conditions(sessions, created["id"]) == []
 
 
-@pytest.mark.parametrize("protection", ["locked", "done", "partial", "missed", "cancelled"])
-def test_a_locked_reported_or_cancelled_element_is_kept(
+@pytest.mark.parametrize("protection", ["edited", "done", "partial", "missed", "cancelled"])
+def test_an_edited_reported_or_cancelled_element_is_kept(
     api: TestClient, sessions: sessionmaker[Session], protection: str
 ) -> None:
     """A flexible element of its week: what the user declared is never overwritten."""
     created = send(api, "m1#1", duration_minutes=60)["activity"]
     with sessions() as s:
         row = s.get_one(ActivityRow, uuid.UUID(created["id"]))
-        if protection == "locked":
-            row.place(datetime(2026, 12, 8, 18, tzinfo=TZ), locked=True)
+        if protection == "edited":  # a time given by the user (#43)
+            row.user_modified = True
+            time = {"from": "2026-12-08T10:00", "to": "2026-12-08T11:00"}
+            s.add(ConditionRow(wanted=True, activity_id=row.id, ranges=[time], source="time"))
         else:
             row.status = protection
         s.commit()
     changed = send(api, "m1#1", duration_minutes=90)
     assert changed["outcome"] == "proposed"
     assert changed["activity"]["duration_minutes"] == 60
-    assert changed["activity"]["status"] == ("active" if protection == "locked" else protection)
+    assert changed["activity"]["status"] == ("active" if protection == "edited" else protection)
     assert call(api, "delete_event", source="coach", external_id="m1#1")["kept"] is True
-    # The change approved: written, except over what the user reported.
+    # The change approved: written, except over what the user reported; the time given lifted.
     with sessions() as s:
         decide(s, s.scalars(select(ProposalRow)).one().id, True, actor="a", now=NOW, tz=TZ)
         s.commit()
         row = s.get_one(ActivityRow, uuid.UUID(created["id"]))
+        assert s.scalars(select(ConditionRow).where(ConditionRow.source == "time")).all() == []
     reported = protection in ("done", "partial", "missed")
     assert (row.status, row.duration_minutes) == ((protection, 60) if reported else ("active", 90))
 
@@ -350,7 +353,7 @@ def test_fixed_events_and_races_of_a_service(
         ({"source": "coach", "external_id": "x", "suggested_time": "18:00"}, "suggested_time"),
         ({"source": "coach", "external_id": "x", "rrule": "FREQ=DAILY;COUNT=2"}, "rrule"),
         ({"source": "coach", "external_id": "x", "per": "week"}, "per"),
-        ({"source": "coach", "external_id": "x", "locked": True}, "verrouill"),
+        ({"source": "coach", "external_id": "x", "start": "2026-12-09T18:00"}, "heure imposée"),
     ],
 )
 def test_the_fields_of_a_service_go_together(

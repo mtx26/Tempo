@@ -200,25 +200,6 @@ def test_a_series_is_published_as_previewed(
     assert len(occurrences.all()) == 3
 
 
-def test_a_locked_session_is_published_as_previewed(
-    session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A session locked by the request stays where the preview showed it, the rest too."""
-    planned(session)
-    first = study_rows(session)[0]
-    lock = {"target_id": f"block:{first.id}", "locked": True}
-    agreed_as_previewed(
-        session,
-        monkeypatch,
-        [
-            {"name": "set_lock", "arguments": lock},
-            {"name": "create_event", "arguments": STUDY},
-        ],
-    )
-    session.refresh(first)
-    assert first.locked and first.state == "planned"
-
-
 def test_a_partial_plan_is_published_with_its_problems(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,8 +566,8 @@ def test_a_session_under_way_at_the_preview_is_kept_at_the_agreement(session: Se
 def test_a_time_given_to_a_task_of_one_block_is_published_as_previewed(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§2 (user's decision of 21/12): « mets le rapport mercredi à 15 h », previewed then agreed,
-    publishes the task placed and locked there as the preview showed it."""
+    """§2 (user's decisions of 21/12 and 22/12): « mets le rapport mercredi à 15 h », previewed
+    then agreed, publishes the task held there as the preview showed it."""
     seed(session)
     report = {**STUDY, "title": "Rapport", "kind": "task", "splittable": False}
     created = run_operation(context(session), "create_event", {**report, "duration_minutes": 60})
@@ -596,7 +577,7 @@ def test_a_time_given_to_a_task_of_one_block_is_published_as_previewed(
     start = {"activity_id": task, "start": "2026-12-09T15:00"}
     agreed_as_previewed(session, monkeypatch, [{"name": "update_event", "arguments": start}])
     row = session.get_one(ActivityRow, uuid.UUID(task))
-    assert row.locked and row.start_at == datetime(2026, 12, 9, 15, tzinfo=TZ)
+    assert row.start_at == datetime(2026, 12, 9, 15, tzinfo=TZ)
 
 
 @pytest.mark.parametrize("worker", [False, True])

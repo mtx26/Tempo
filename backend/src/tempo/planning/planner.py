@@ -1325,7 +1325,7 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         event
         for s in result.sessions
         if s.ref is not None
-        and not s.locked
+        and not s.held
         and (event := activity_event(data, by_id[s.demand], s.ref, s.start, s.end - s.start))
         is not None
     ]

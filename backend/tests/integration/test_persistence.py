@@ -219,6 +219,63 @@ def test_the_pending_proposals_of_a_source_are_marked_handed_over(database_url: 
         assert handed == {"c": True, "d": False, "p": False}
 
 
+def test_a_locked_session_becomes_the_time_of_its_activity(database_url: str) -> None:
+    """No more padlock (#43): a locked planned session becomes a strict wanted condition of its
+    activity at its local time (source ``time``), edited by the user, an unlocked one nothing;
+    the downgrade locks
+    the sessions of an activity held by a time again and removes those conditions."""
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    from tempo.db.migrations import alembic_config, upgrade_to_head
+
+    with scratch_database(database_url, "nolock") as url:
+        command.upgrade(alembic_config(url), "0044")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                for title, locked in (("held", True), ("free", False)):
+                    conn.execute(
+                        text(
+                            "INSERT INTO activity (id, kind, title, scheduling, "
+                            "duration_minutes, earliest_start_at) VALUES (gen_random_uuid(), "
+                            "'task', :title, 'flexible', 60, '2026-12-09T08:00+01:00')"
+                        ),
+                        {"title": title},
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO plan_item (id, kind, activity_id, start_at, end_at, "
+                            "state, locked) SELECT gen_random_uuid(), 'session', id, "
+                            "'2026-12-09T15:00+01:00', '2026-12-09T16:00+01:00', 'planned', "
+                            ":locked FROM activity WHERE title = :title"
+                        ),
+                        {"title": title, "locked": locked},
+                    )
+            upgrade_to_head(url)
+            held = (
+                "SELECT a.title, s.wanted, s.weight, s.source, s.ranges, a.user_modified "
+                "FROM slot s JOIN activity a ON a.id = s.activity_id"
+            )
+            with engine.connect() as conn:
+                conditions = conn.execute(text(held)).tuples().all()
+            command.downgrade(alembic_config(url), "0044")
+            with engine.connect() as conn:
+                relocked = conn.execute(
+                    text(
+                        "SELECT a.title FROM plan_item p JOIN activity a ON a.id = p.activity_id "
+                        "WHERE p.locked"
+                    )
+                ).scalars()
+                of_activities = "SELECT count(*) FROM slot WHERE activity_id IS NOT NULL"
+                after = (sorted(relocked), conn.scalar(text(of_activities)))
+        finally:
+            engine.dispose()
+        moment = {"from": "2026-12-09T15:00", "to": "2026-12-09T16:00"}
+        assert conditions == [("held", True, None, "time", [moment], True)]
+        assert after == (["held"], 0)
+
+
 def test_event_moved_beyond_window_is_changed_not_removed(session: Session) -> None:
     sync(session)
     moved = FIXTURE.replace(b"DTSTART:20261022T130000", b"DTSTART:20270105T130000").replace(

@@ -3,7 +3,7 @@
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13): the assertions are
 observable invariants (no overlap, journeys between two different places, nothing after a
-deadline, locked items kept, plan status), never an exact solver horizon nor an internal
+deadline, a time given kept, plan status), never an exact solver horizon nor an internal
 identifier. Defects known today are written as the EXPECTED behaviour and marked
 ``xfail(strict=True)`` with the step that fixes them: a fix turns them into a failure to be
 removed on purpose.
@@ -89,17 +89,7 @@ def shape(items: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
                 )
             )
         else:
-            rows.append(
-                (
-                    item["type"],
-                    item["title"],
-                    local(item["start"]),
-                    local(item["end"]),
-                    item["locked"],
-                )
-                if "locked" in item
-                else (item["type"], item["title"], local(item["start"]), local(item["end"]))
-            )
+            rows.append((item["type"], item["title"], local(item["start"]), local(item["end"])))
     return sorted(rows, key=repr)
 
 
@@ -572,40 +562,16 @@ def test_a_session_displaced_today_is_placed_again_without_a_proposal(session: S
     assert ok(session, "get_summary", now=later)["plan_status"] in ("complete", "partial")
 
 
-def test_set_lock_accepts_the_identifiers_returned_by_the_schedule(
+def test_a_training_held_at_its_time_under_a_new_class_waits_until_the_user_frees_it(
     session: Session,
 ) -> None:
-    """The session of an activity of one block (``block:<id>``, its calendar item), or the
-    activity itself (``activity:<id>``)."""
+    """A time given holds (#43): the class landing on it leaves the training without a slot
+    rather than moving it elsewhere, nothing is proposed; the time removed (``delete_condition``),
+    the next plan places it again without overlap."""
     seed(session)
     replan(session, FakeRouting(), NOW, TZ, reason="first")
     training = next(i for i in schedule(session) if i["type"] == "training")
-    locked = ok(session, "set_lock", target_id=training["id"], locked=True)  # "block:<id>"
-    assert locked["locked"] is True
-    activity = f"activity:{training['activity_id']}"
-    assert ok(session, "set_lock", target_id=activity, locked=False)["activity"]["locked"] is False
-
-
-def test_set_lock_accepts_a_study_session_identifier_with_or_without_its_prefix(
-    session: Session,
-) -> None:
-    seed(session)
-    replan(session, FakeRouting(), NOW, TZ, reason="first")
-    block = next(b for b in study_rows(session) if b.end_at > NOW)
-    assert ok(session, "set_lock", target_id=str(block.id), locked=True)["locked"] is True
-    assert ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)["locked"] is False
-
-
-def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
-    session: Session,
-) -> None:
-    """A lock is protected: the class does not move it, the conflict is notified (nothing is
-    proposed); once the user unlocks it, the next plan no longer overlaps and the conflict
-    notification is resolved."""
-    seed(session)
-    replan(session, FakeRouting(), NOW, TZ, reason="first")
-    training = next(i for i in schedule(session) if i["type"] == "training")
-    ok(session, "set_lock", target_id=training["activity_id"], locked=True)
+    ok(session, "update_event", activity_id=training["activity_id"], start=training["start"])
     add_class(
         session,
         "clash",
@@ -616,19 +582,18 @@ def test_locked_training_under_a_new_class_is_kept_until_the_user_unlocks_it(
     )
     session.flush()
     replan(session, FakeRouting(), NOW + timedelta(minutes=5), TZ, reason="clash")
-    kept = next(i for i in schedule(session) if i["type"] == "training")
-    assert kept["locked"] is True and kept["start"] == training["start"]  # nothing moved it
-    assert ok(session, "list_proposals")["proposals"] == []
-    notes = ok(session, "list_notifications")["notifications"]
-    assert [n["kind"] for n in notes if "TP" in n["message"]] == ["fixed_conflict"]
-    ok(session, "set_lock", target_id=training["activity_id"], locked=False)
-    replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="unlocked")
-    freed = next(i for i in schedule(session) if i["type"] == "training")
-    assert freed["locked"] is False
+    assert not [i for i in schedule(session) if i["type"] == "training"]  # never elsewhere
     assert_coherent(schedule(session))
     assert ok(session, "list_proposals")["proposals"] == []
-    unread = ok(session, "list_notifications", unread_only=True)["notifications"]
-    assert not [n for n in unread if "TP" in n["message"]]  # the conflict is gone: resolved
+    (time,) = [
+        c
+        for c in ok(session, "get_rules")["conditions"]
+        if c["activity_id"] == training["activity_id"] and c["source"] == "time"
+    ]
+    ok(session, "delete_condition", id=time["id"])
+    replan(session, FakeRouting(), NOW + timedelta(minutes=10), TZ, reason="freed")
+    assert [i for i in schedule(session) if i["type"] == "training"]
+    assert_coherent(schedule(session))
 
 
 # --- an activity possible only outside the activity hours ----

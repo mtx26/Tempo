@@ -70,7 +70,7 @@ async def test_get_events_mapping(
     assert [e["summary"] for e in events] == ["Algèbre", "Étude : Analyse", "Footing"]
     assert events[0]["location"] == "Campus Plaine"
     assert "Horaire fixe" in events[0]["description"]
-    assert "Verrouillé" in events[1]["description"]
+    assert "Déplaçable" in events[1]["description"]
     assert "État" not in events[1]["description"]
     assert "Notes : Zone 2" in events[2]["description"]
     assert "Déplaçable" in events[2]["description"]

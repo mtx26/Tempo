@@ -244,7 +244,7 @@ stateDiagram-v2
 | cancel | `cancel_event`, a series cut or cancelled, or a class gone from its calendar |
 | restore | `update_event restore`, or a class back in its calendar |
 | reopen | a `log_work` correction that leaves work to do, or `update_event completed` false |
-| delete | `delete_event` of a service's item; protected: locked, edited by the user, or no longer open (`done`, `partial`, `missed`, `cancelled`) |
+| delete | `delete_event` of a service's item; protected: edited by the user (a time given included), or no longer open (`done`, `partial`, `missed`, `cancelled`) |
 
 Study and tasks are corrected in minutes (`log_work`); another category is reported again. A
 cancelled activity is never reported. Activities are never purged: they are the history. A
@@ -261,8 +261,8 @@ A row `plan_item` of kind `session` and its `state` (`planning/service.py` `_pub
 ```mermaid
 stateDiagram-v2
   %% sync: states plan_item.state
-  [*] --> planned : publication [new session], or a time given (locked there)
-  planned --> planned : publication [movable] / moved or resized; set_lock
+  [*] --> planned : publication [new session], or a time given (placed there)
+  planned --> planned : publication [movable] / moved or resized
   planned --> [*] : publication [movable, not matched any more]
   planned --> done : log_work or report_activity [whole session]
   planned --> partial : log_work or report_activity [part of it]
@@ -280,10 +280,11 @@ stateDiagram-v2
   cancelled --> [*] : retention [study or task, ended 30 days ago]
 ```
 
-Movable: planned, not locked, not under way, and to come (or of an activity this computation
-placed). Reported again: the session of a category other than study and task takes the last
-report. A session goes with its activity when the activity is deleted. The `state` of a
-journey (`kind` travel) is its routing status, not drawn here.
+Movable: planned, not under way, and to come (or of an activity this computation placed); a
+time given holds its activity by a condition of source `time`, not by its session. Reported
+again: the session of a category other than study and task takes the last report. A session
+goes with its activity when the activity is deleted. The `state` of a journey (`kind` travel) is
+its routing status, not drawn here.
 
 ### D14 — Proposal
 
@@ -488,7 +489,7 @@ flowchart TD
   r0((start)) --> r1[Take the planner lock]
   r1 --> r2[Mark missed sessions of open work; close the periods of recurring goals that are over]
   r2 --> r3[Load the inputs: activities, presence, conditions, published plan]
-  r3 --> r4[Planner: trip chain of fixed, locked and started items; one CP-SAT model for every flexible activity and its trips; travel tables from the profiles, else a MOTIS search]
+  r3 --> r4[Planner: trip chain of fixed and started items; one CP-SAT model for every flexible activity and its trips; travel tables from the profiles, else a MOTIS search]
   r4 --> r5{ }
   r5 -->|"[MOTIS unavailable: probe or search failed]"| r6[Nothing computed: the published plan stays; the worker retries after 15 min]
   r5 -->|"[else]"| r7[Independent validator on the final plan]

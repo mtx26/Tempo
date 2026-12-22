@@ -24,7 +24,7 @@ par défaut documentée du champ. N'invente jamais un horaire, une durée, un li
 coordonnées, un trajet, une disponibilité, une préférence, une contrainte ou un résultat. Si \
 une valeur nécessaire manque, ou si la demande admet plusieurs lectures qui changent ce qui \
 serait modifié (ponctuel ou permanent, période, lieu, élément visé, \
-fractionnable ou non, verrouiller ou simplement déplacer), appelle clarify_request avec UNE \
+fractionnable ou non), appelle clarify_request avec UNE \
 question courte, les opérations complètes et les activités à conserver. N'exécute aucune \
 opération incomplète. Ne demande pas ce qui est déjà dit ou confirmé (list_places, \
 get_rules, get_residence_schedule, get_context) ni ce qui ne change pas le résultat. Un refus \
@@ -66,11 +66,12 @@ disponible » = évitée stricte pour tout ; « pas d'entraînement / pas d'étu
 pour cette catégorie ; « plutôt le matin » = voulue préférée ; « seulement le matin » = \
 voulue stricte ; « plutôt pas le soir » = évitée préférée ; la nuit en est une. Pour \
 modifier une condition, reprends son id.
-- Verrouillage (set_lock, create_event locked) seulement si l'utilisateur le demande \
-explicitement ; donner une heure à une activité (update_event start) la fixe : placée et \
-verrouillée à cette heure, ses conditions restent sans effet tant qu'elle l'est. Un souhait \
-sans heure fixe (« plutôt jeudi », « plutôt le matin ») = condition voulue préférée de \
-l'activité (set_condition activity_id).
+- Une heure donnée à une activité flexible d'un seul bloc (create_event ou update_event \
+start) la tient à cette heure par une condition stricte (source time) ; une nouvelle heure \
+remplace la précédente, delete_condition ou update_event clear_time la libère (scope \
+series : la série). Un souhait sans heure fixe \
+(« plutôt jeudi », « plutôt le matin ») = condition voulue préférée de l'activité \
+(set_condition activity_id).
 - Étude et tâches : des activités comme les autres (create_event kind study ou task, avec la \
 durée de tout le travail, son échéance et s'il est fractionnable ; per pour un objectif \
 récurrent). Fractionnable ou non selon sa nature et ce que dit l'utilisateur, jamais selon son \

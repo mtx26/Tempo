@@ -339,16 +339,16 @@ def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> 
     assert outcome.status is OutcomeStatus.PARTIAL
 
 
-def test_a_locked_block_on_a_mandatory_journey_is_accepted_without_any_signal() -> None:
+def test_a_held_block_on_a_mandatory_journey_is_accepted_without_any_signal() -> None:
     """Decision kept until the user asks otherwise: the only train (9:00-9:30) crosses the
-    locked study block (9:10-9:40); the plan is complete, with no conflict, issue, question nor
+    held study block (9:10-9:40); the plan is complete, with no conflict, issue, question nor
     violation. Neither the journey nor the block moves."""
-    block = Session("a", "maths", at(8, 9, 10), at(8, 9, 40), locked=True, ref="block:x")
+    block = Session("a", "maths", at(8, 9, 10), at(8, 9, 40), held=True, ref="block:x")
     outcome = plan(
         data(
             commitments=[lecture(8, 10, 12)],
             fixed_blocks=[block],
-            demands=[study("a", "maths", 0, at(10, 23, 59))],  # all of it locked
+            demands=[study("a", "maths", 0, at(10, 23, 59))],  # all of it held
         ),
         Timetable([at(8, 9, 0), at(8, 12, 30)]),
     )

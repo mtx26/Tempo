@@ -79,12 +79,10 @@ STUDY_WINDOWS = (Interval(at(7, 0), at(13, 23, 59)),)
 
 
 def block(
-    demand: str, subject: str, start: datetime, end: datetime, *, locked: bool = False
+    demand: str, subject: str, start: datetime, end: datetime, *, held: bool = False
 ) -> Session:
-    """A session of ``demand`` (``locked``: kept as it is)."""
-    return Session(
-        demand, subject, start, end, locked=locked, ref=f"block:{demand}" if locked else None
-    )
+    """A session of ``demand`` (``held``: kept as it is)."""
+    return Session(demand, subject, start, end, held=held, ref=f"block:{demand}" if held else None)
 
 
 def problem(**overrides: Any) -> PlanningProblem:
@@ -133,12 +131,12 @@ def run(p: PlanningProblem, seconds: float = 10) -> PlanResult:
 
 def blocks(result: PlanResult) -> list[Session]:
     """The sessions of the families and those kept."""
-    return [s for s in result.sessions if s.ref is None or s.locked]
+    return [s for s in result.sessions if s.ref is None or s.held]
 
 
 def placed(result: PlanResult) -> list[Session]:
     """The sessions placed at enumerated starts."""
-    return [s for s in result.sessions if s.ref is not None and not s.locked]
+    return [s for s in result.sessions if s.ref is not None and not s.held]
 
 
 def minutes(result: PlanResult, task: str) -> int:
@@ -187,12 +185,12 @@ def test_overshoot_is_only_the_rounding_to_the_grid() -> None:
 
 
 def test_a_remainder_shorter_than_a_session_is_not_planned_nor_reported() -> None:
-    """20 min left, or 10 min left beside a locked session: nothing placed, no unplanned work,
+    """20 min left, or 10 min left beside a held session: nothing placed, no unplanned work,
     no deadline miss, the plan is complete."""
-    locked = block("a", "maths", at(7, 9), at(7, 10, 30), locked=True)
+    held = block("a", "maths", at(7, 9), at(7, 10, 30), held=True)
     for p in (
         problem(demands=[study("a", "maths", 20, at(7, 23))]),
-        problem(demands=[study("a", "maths", 10, at(7, 23))], fixed_blocks=[locked]),
+        problem(demands=[study("a", "maths", 10, at(7, 23))], fixed_blocks=[held]),
     ):
         result = run(p)
         assert [b for b in blocks(result) if b not in p.fixed] == []
@@ -200,15 +198,15 @@ def test_a_remainder_shorter_than_a_session_is_not_planned_nor_reported() -> Non
         assert (result.unplanned_minutes, result.deadline_misses) == ({}, [])
 
 
-def test_late_locked_effort_is_reserved_but_does_not_meet_the_deadline() -> None:
-    locked = block("a", "maths", at(7, 11), at(7, 12), locked=True)
+def test_late_held_effort_is_reserved_but_does_not_meet_the_deadline() -> None:
+    held = block("a", "maths", at(7, 11), at(7, 12), held=True)
     result = run(
         problem(
-            fixed_blocks=[locked],
-            demands=[study("a", "maths", 0, at(7, 10))],  # all of it locked
+            fixed_blocks=[held],
+            demands=[study("a", "maths", 0, at(7, 10))],  # all of it held
         )
     )
-    assert blocks(result) == [locked]
+    assert blocks(result) == [held]
     assert result.status is PlanStatus.PARTIAL
     assert result.deadline_misses == ["a"]
     effort = result.effort["a"]
@@ -340,7 +338,7 @@ def test_a_task_session_with_a_deadline_takes_the_only_slot_first(order: int) ->
 
 
 def test_fixed_blocks_are_kept_and_count_toward_the_work() -> None:
-    kept = block("a", "a", at(7, 9), at(7, 10, 30), locked=True)
+    kept = block("a", "a", at(7, 9), at(7, 10, 30), held=True)
     result = run(problem(demands=[study("a", "a", 90, at(13, 23))], fixed_blocks=[kept]))
     assert kept in blocks(result) and minutes(result, "a") == 180
 
@@ -450,6 +448,22 @@ def test_allowed_intervals_are_hard() -> None:
     assert allowed[0].contains(Interval(placed(result)[0].start, placed(result)[0].end))
 
 
+def test_a_window_off_the_grid_places_its_session_at_its_start() -> None:
+    """A time given off the grid (#43): the window of exactly its length, which no start of the
+    15-minute grid fits, places the session at its own start, and the plan stays valid."""
+    allowed = (Interval(at(8, 15, 10), at(8, 16, 10)),)
+    result = run(problem(activities=[training(allowed=allowed)]))
+    assert [(p.start, p.end) for p in placed(result)] == [(at(8, 15, 10), at(8, 16, 10))]
+
+
+def test_a_window_off_the_grid_and_the_minute_places_nothing() -> None:
+    """A window starting between two minutes (from the instant of a request) offers no start of
+    its own: as before, its session is not placed and the plan stays valid."""
+    allowed = (Interval(at(8, 15, 5) + timedelta(seconds=30), at(8, 16, 10)),)
+    result = run(problem(activities=[training(allowed=allowed)]))
+    assert result.unplaced == ["t"]
+
+
 def test_coach_order() -> None:
     """C28: the coach's order: never before the end of the activity it follows."""
     first = training("a", earliest_start=at(7, 6), latest_end=at(13, 22))
@@ -473,8 +487,8 @@ def test_coach_order_survives_absent_middle_session() -> None:
 
 
 def test_an_order_on_an_activity_not_placed_here_is_ignored() -> None:
-    """A predecessor locked, fixed or done is not a flexible activity of the problem."""
-    item = training("b", earliest_start=at(8, 9), latest_end=at(8, 10), after=("locked",))
+    """A predecessor held, fixed or done is not a flexible activity of the problem."""
+    item = training("b", earliest_start=at(8, 9), latest_end=at(8, 10), after=("held",))
     assert run(problem(activities=[item])).unplaced == []
 
 

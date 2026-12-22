@@ -16,11 +16,11 @@ when to leave.
 
 ## Features
 
-- **Conversation only.** You create, move, cancel or lock items and ask about the plan in natural language; each change is previewed and applied once you agree.
+- **Conversation only.** You create, move, give a time to or cancel items and ask about the plan in natural language; each change is previewed and applied once you agree.
 - **Fixed and flexible.** Classes and commitments from your Home Assistant calendars, and competitions, are fixed; study, tasks and training are placed around them.
 - **Deadlines.** Study and tasks are split into sessions spread before their deadline, never after it without your approval.
 - **Transport.** Trips between commitments are mandatory and routed door to door on Belgian public transport by a self-hosted MOTIS.
-- **Stability.** Replanning keeps the existing schedule; fixed, locked and started items never move.
+- **Stability.** Replanning keeps the existing schedule; fixed and started items never move, and a time you give holds its activity.
 - **Home Assistant.** Read-only calendars, a to-do list, sensors and notifications, including departure alerts checked against the phone's real position.
 - **Questions through Lia.** Tempo's questions and planning problems go to Lia first: she answers alone when her tools prove it, and otherwise asks you with one notification.
 - **Connected services.** coachbox adds the coach's sessions through the same operations as the conversation.

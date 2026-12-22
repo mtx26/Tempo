@@ -21,12 +21,13 @@ from tempo.db.models import (
     PlaceRow,
     PlanItemRow,
     ProposalRow,
+    RecurrenceSeriesRow,
     ReminderRow,
     ScheduleVersion,
     WorkLogRow,
 )
 from tempo.db.store import TripNotice, active_version, notify, notify_trip, propose, set_setting
-from tempo.domain.ops import DomainError, expand_all_series, logged
+from tempo.domain.ops import DomainError, expand_all_series, expand_series, logged
 from tempo.planning.proposals import decide
 from tempo.planning.service import build_input, replan
 from tempo.transport.motis import AddressMatch
@@ -446,21 +447,20 @@ def test_invalid_rrule_rejected(session: Session) -> None:
     )
 
 
-def test_lock_and_unlock_activity(session: Session) -> None:
-    """C15: lock on explicit request; a requested time fixes the activity there, placed and
-    locked, its conditions untouched (decision of 03/12)."""
+def time_of(session: Session, activity_id: str) -> list[list[dict[str, Any]]]:
+    """The ranges of the time given to an activity (its condition of source time)."""
+    return [
+        c["ranges"]
+        for c in ok(session, "get_rules")["conditions"]
+        if c["activity_id"] == activity_id and c["source"] == "time"
+    ]
+
+
+def test_a_time_given_to_a_flexible_event_holds_it_there(session: Session) -> None:
+    """C15 (#43, user's decisions of 21/12 and 22/12): a time given to a flexible event places
+    it there and holds it by a strict condition of its own, which a new time replaces and
+    whose removal frees it; its window widens to a time outside it (the user's word)."""
     seed(session)
-    fixed = ok(
-        session,
-        "create_event",
-        title="Kiné",
-        scheduling="fixed",
-        start="2026-12-09T17:00",
-        duration_minutes=45,
-        travel_to=False,
-        travel_back=False,
-    )["activity"]
-    assert "fixe" in err(session, "set_lock", target_id=fixed["id"], locked=True)
     outing = ok(
         session,
         "create_event",
@@ -472,32 +472,31 @@ def test_lock_and_unlock_activity(session: Session) -> None:
         travel_to=False,
         travel_back=False,
     )["activity"]
-    assert "placée" in err(session, "set_lock", target_id=outing["id"], locked=True)
+    assert time_of(session, outing["id"]) == []
     moved = ok(session, "update_event", activity_id=outing["id"], start="2026-12-09T15:00")
-    assert moved["activity"]["locked"] is True
-    row = session.get(ActivityRow, __import__("uuid").UUID(outing["id"]))
-    assert row is not None and row.start_at == at(9, 15)  # placed there, locked
-    assert not [
-        c for c in ok(session, "get_rules")["conditions"] if c["activity_id"] == outing["id"]
+    assert "locked" not in moved["activity"] and "start" in moved["changed"]
+    row = session.get_one(ActivityRow, uuid.UUID(outing["id"]))
+    assert row.start_at == at(9, 15)  # placed there
+    assert time_of(session, outing["id"]) == [
+        [{"from": "2026-12-09T15:00", "to": "2026-12-09T16:00"}]
     ]
-    # The next day, outside its window: the user's word, the window widens (21/12).
     ok(session, "update_event", activity_id=outing["id"], start="2026-12-10T15:00")
     session.refresh(row)
     assert (row.start_at, row.latest_end_at) == (at(10, 15), at(10, 16))
-    assert ok(session, "set_lock", target_id=outing["id"], locked=True)["activity"]["locked"]
-    assert not ok(session, "set_lock", target_id=outing["id"], locked=False)["activity"]["locked"]
-    assert "heure" in err(
-        session,
-        "create_event",
-        title="Yoga",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-10T08:00",
-        window_end="2026-12-10T20:00",
-        travel_to=False,
-        travel_back=False,
-        locked=True,
-    )
+    (ranges,) = time_of(session, outing["id"])  # replaced, never two
+    assert ranges == [{"from": "2026-12-10T15:00", "to": "2026-12-10T16:00"}]
+    ok(session, "update_event", activity_id=outing["id"], duration_minutes=90)
+    assert time_of(session, outing["id"]) == [  # held from the same time for its new length
+        [{"from": "2026-12-10T15:00", "to": "2026-12-10T16:30"}]
+    ]
+    (time,) = [c for c in ok(session, "get_rules")["conditions"] if c["source"] == "time"]
+    ok(session, "delete_condition", id=time["id"])
+    assert time_of(session, outing["id"]) == []
+    ok(session, "update_event", activity_id=outing["id"], start="2026-12-10T15:10")
+    assert time_of(session, outing["id"]) != []
+    freed = ok(session, "update_event", activity_id=outing["id"], clear_time=True)
+    assert time_of(session, outing["id"]) == [] and "start" in freed["changed"]
+    assert "inconnue" in run_operation(ctx(session), "set_lock", {})["error"]
 
 
 def one_block_task(session: Session, **extra: Any) -> dict[str, Any]:
@@ -521,19 +520,25 @@ def planned_sessions(session: Session, activity_id: str) -> list[PlanItemRow]:
     return list(session.scalars(query))
 
 
-def test_a_time_given_to_work_of_one_block_places_and_locks_it_for_what_remains(
+def test_a_time_given_to_work_of_one_block_holds_it_for_what_remains(
     session: Session,
 ) -> None:
-    """§2 (user's decisions of 03/12 and 21/12): a time given to study or a task of one block
-    fixes it there, placed and locked, for every category; work is placed for what remains of
-    it (20 min logged of 60: a block of 40)."""
+    """§2 (user's decisions of 21/12 and 22/12): a time given to study or a task of one block
+    holds it there, for every category, for what remains of it (20 min logged of 60: a block
+    of 40)."""
     seed(session)
     task = one_block_task(session)
     ok(session, "log_work", activity_id=task["id"], minutes=20)
     moved = ok(session, "update_event", activity_id=task["id"], start="2026-12-09T15:00")
-    assert moved["activity"]["locked"] is True and "start" in moved["changed"]
+    assert "start" in moved["changed"]
     (block,) = planned_sessions(session, task["id"])
-    assert (block.start_at, block.end_at, block.locked) == (at(9, 15), at(9, 15, 40), True)
+    assert (block.start_at, block.end_at) == (at(9, 15), at(9, 15, 40))
+    assert time_of(session, task["id"]) == [
+        [{"from": "2026-12-09T15:00", "to": "2026-12-09T15:40"}]
+    ]
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    (block,) = planned_sessions(session, task["id"])
+    assert (block.start_at, block.end_at) == (at(9, 15), at(9, 15, 40))
 
 
 @pytest.mark.parametrize(
@@ -554,18 +559,17 @@ def test_a_time_given_to_work_is_where_it_goes_before_its_deadline(
     seed(session)
     task = one_block_task(session, window_start="2026-12-07T05:00")
     if accepted:
-        moved = ok(session, "update_event", activity_id=task["id"], start=start)
-        assert moved["activity"]["locked"] is True
+        ok(session, "update_event", activity_id=task["id"], start=start)
         (block,) = planned_sessions(session, task["id"])
         assert block.start_at == datetime.fromisoformat(start).replace(tzinfo=TZ)
     else:
         assert "heure après l'échéance (le 11/12)" in err(
             session, "update_event", activity_id=task["id"], start=start
         )
-        assert planned_sessions(session, task["id"]) == []
+        assert planned_sessions(session, task["id"]) == [] == time_of(session, task["id"])
 
 
-def test_a_task_created_locked_now_is_placed_now(session: Session) -> None:
+def test_a_task_created_at_the_time_now_is_placed_now(session: Session) -> None:
     """« je le commence maintenant »: without a window start, the window opens at the time
     given, even a minute already begun (``ctx.now`` has its seconds)."""
     seed(session)
@@ -578,18 +582,20 @@ def test_a_task_created_locked_now_is_placed_now(session: Session) -> None:
         kind="task",
         duration_minutes=60,
         splittable=False,
-        locked=True,
         start="2026-12-07T06:00",
     )["activity"]
     (block,) = planned_sessions(session, created["id"])
-    assert (block.start_at, block.locked) == (NOW, True)
+    assert block.start_at == NOW
+    replan(session, FakeRouting(), now, TZ, reason="t")  # under way: kept as it is
+    (block,) = planned_sessions(session, created["id"])
+    assert block.start_at == NOW
 
 
 def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(
     session: Session,
 ) -> None:
-    """A weekly goal of one block: a time given to this week's occurrence places and locks it
-    there, as any activity of one block; the goal and its other weeks are unchanged."""
+    """A weekly goal of one block: a time given to this week's occurrence holds it there, as
+    any activity of one block; the goal and its other weeks are unchanged."""
     seed(session)
     goal = ok(
         session,
@@ -608,11 +614,13 @@ def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(
     first, *others = occurrences
 
     def weeks() -> list[tuple[Any, ...]]:
-        return [(o.locked, o.start_at, o.earliest_start_at, o.latest_end_at) for o in others]
+        return [(o.start_at, o.earliest_start_at, o.latest_end_at) for o in others]
 
     before = weeks()
-    moved = ok(session, "update_event", activity_id=str(first.id), start="2026-12-09T15:00")
-    assert moved["activity"]["locked"] is True
+    ok(session, "update_event", activity_id=str(first.id), start="2026-12-09T15:00")
+    assert [time_of(session, str(o.id)) != [] for o in occurrences] == [True] + [False] * len(
+        others
+    )
     session.refresh(first)
     assert [(b.start_at, b.end_at) for b in first.shown] == [(at(9, 15), at(9, 16))]
     assert weeks() == before and before
@@ -630,9 +638,7 @@ def test_a_time_outside_the_window_of_a_flexible_event_widens_it(session: Sessio
         "window_end": "2026-12-07T20:00",
         "duration_minutes": 60,
     }
-    created = ok(session, "create_event", **event, locked=True, start="2026-12-07T19:30")[
-        "activity"
-    ]
+    created = ok(session, "create_event", **event, start="2026-12-07T19:30")["activity"]
     row = session.get_one(ActivityRow, uuid.UUID(created["id"]))
     assert (row.start_at, row.earliest_start_at, row.latest_end_at) == (
         at(7, 19, 30),
@@ -652,7 +658,7 @@ def test_the_daylight_of_a_training_follows_its_window_widened_by_a_time(
     session: Session,
 ) -> None:
     """An outdoor training of Monday given a time Wednesday: its window widens to it, its
-    daylight conditions with it (one per local day, §8), kept once unlocked."""
+    daylight conditions with it (one per local day, §8), kept once its time is removed."""
     seed(session)
     run = ok(
         session,
@@ -674,7 +680,8 @@ def test_the_daylight_of_a_training_follows_its_window_widened_by_a_time(
 
     assert sorted(days()) == ["2026-12-07"]
     ok(session, "update_event", activity_id=run["id"], start="2026-12-09T15:00")
-    ok(session, "set_lock", target_id=run["id"], locked=False)
+    (time,) = [c for c in ok(session, "get_rules")["conditions"] if c["source"] == "time"]
+    ok(session, "delete_condition", id=time["id"])
     assert sorted(days()) == ["2026-12-07", "2026-12-08", "2026-12-09"]
 
 
@@ -692,7 +699,7 @@ def test_a_time_after_the_deadline_pushed_back_in_the_same_request_names_it_exce
         start="2026-12-12T10:00",
         deadline="2026-12-12",
     )
-    assert moved["activity"]["locked"] is True
+    assert time_of(session, task["id"]) != []
     assert datetime.fromisoformat(moved["deadline_exceeded"]) == at(12, 0)  # end of 11/12
 
 
@@ -701,9 +708,8 @@ def test_a_time_given_to_work_without_deadline_or_duration(session: Session) -> 
     the time is refused unless the same request gives the duration."""
     seed(session)
     free = one_block_task(session, deadline=None)
-    assert ok(session, "update_event", activity_id=free["id"], start="2026-12-20T10:00")[
-        "activity"
-    ]["locked"]
+    ok(session, "update_event", activity_id=free["id"], start="2026-12-20T10:00")
+    assert time_of(session, free["id"]) != []
     unknown = one_block_task(session, title="Lettre", duration_minutes=None)
     assert err(session, "update_event", activity_id=unknown["id"], start="2026-12-09T15:00") == (
         "durée non précisée"
@@ -716,54 +722,107 @@ def test_a_time_given_to_work_without_deadline_or_duration(session: Session) -> 
         duration_minutes=30,
     )
     (block,) = planned_sessions(session, unknown["id"])
-    assert (block.start_at, block.end_at, block.locked) == (at(9, 15), at(9, 15, 30), True)
+    assert (block.start_at, block.end_at) == (at(9, 15), at(9, 15, 30))
 
 
 def test_a_time_given_to_split_work_is_refused(session: Session) -> None:
-    """Split in sessions: one of its sessions is locked instead (``set_lock``), as before."""
+    """Split in sessions: its hours are a condition of its own instead (``set_condition``)."""
     seed(session)
     split = one_block_task(session, title="Révisions", splittable=True, duration_minutes=180)
-    assert "verrouillez une de leurs séances" in err(
+    assert "par une condition" in err(
         session, "update_event", activity_id=split["id"], start="2026-12-09T15:00"
     )
 
 
-def test_work_created_locked_at_a_time(session: Session) -> None:
-    """``create_event`` locked with its time: work of one block is placed and locked there (it
-    was ignored without a word); split work or a recurring goal is refused, one of its sessions
-    being locked once planned (user's decision of 21/12); without a time, refused as an event."""
+def test_work_created_at_a_time(session: Session) -> None:
+    """``create_event`` with its time: work of one block is held there (#43); split work or a
+    recurring goal is refused, its hours being a condition (user's decisions of 21/12)."""
     seed(session)
-    task = one_block_task(session, locked=True, start="2026-12-09T15:00")
-    assert task["locked"] is True
+    task = one_block_task(session, start="2026-12-09T15:00")
     (block,) = planned_sessions(session, task["id"])
     assert (block.start_at, block.end_at) == (at(9, 15), at(9, 16))
-    assert (
-        err(
-            session,
-            "create_event",
-            title="Lettre",
-            kind="task",
-            duration_minutes=60,
-            splittable=False,
-            locked=True,
-        )
-        == "heure de verrouillage non précisée"
-    )
+    assert time_of(session, task["id"]) == [
+        [{"from": "2026-12-09T15:00", "to": "2026-12-09T16:00"}]
+    ]
     split = {"splittable": True, "duration_minutes": 180, "start": "2026-12-09T15:00"}
-    assert "verrouillez une de ses séances" in err(
-        session, "create_event", title="Révisions", kind="study", locked=True, **split
+    assert "par une condition" in err(
+        session, "create_event", title="Révisions", kind="study", **split
     )
     per = {"per": "week", "splittable": False, "start": "2026-12-09T15:00"}
-    assert "verrouillez une de ses séances" in err(
-        session,
-        "create_event",
-        title="Lecture",
-        kind="study",
-        duration_minutes=60,
-        locked=True,
-        **per,
+    assert "une de ses occurrences" in err(
+        session, "create_event", title="Lecture", kind="study", duration_minutes=60, **per
     )
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Révisions")) is None
+
+
+def test_a_time_given_to_a_flexible_series_holds_each_occurrence(session: Session) -> None:
+    """« la marche tous les mardis à 15 h »: each occurrence held at that time (#43), those
+    created later too; a new time given to the series becomes theirs. One occurrence freed
+    (``delete_condition``) no longer follows the time of its series; ``clear_time`` frees the
+    series."""
+    seed(session)
+    created = ok(
+        session,
+        "create_event",
+        title="Marche",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-08T14:00",
+        window_end="2026-12-08T18:00",
+        start="2026-12-08T15:00",
+        rrule="FREQ=WEEKLY;BYDAY=TU",
+        travel_to=False,
+        travel_back=False,
+    )
+    series = uuid.UUID(created["series_id"])
+
+    def held() -> list[list[dict[str, Any]]]:
+        rows = session.scalars(
+            select(ActivityRow)
+            .where(ActivityRow.series_id.is_not(None), ActivityRow.status == "active")
+            .order_by(ActivityRow.earliest_start_at)
+        ).all()
+        return [time_of(session, str(r.id))[0] for r in rows]
+
+    first = held()
+    assert first[:2] == [
+        [{"from": "2026-12-08T15:00", "to": "2026-12-08T16:00"}],
+        [{"from": "2026-12-15T15:00", "to": "2026-12-15T16:00"}],
+    ]
+    later = expand_series(
+        session, session.get_one(RecurrenceSeriesRow, series), NOW + timedelta(days=60)
+    )
+    assert later > 0 and len(held()) == len(first) + later  # each new one held too
+    occurrence = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.series_id == series)
+        .order_by(ActivityRow.earliest_start_at)
+    ).first()
+    assert occurrence is not None
+    ok(
+        session,
+        "update_event",
+        activity_id=str(occurrence.id),
+        scope="series",
+        start="2026-12-08T16:30",
+    )
+    assert held()[:2] == [
+        [{"from": "2026-12-08T16:30", "to": "2026-12-08T17:30"}],
+        [{"from": "2026-12-15T16:30", "to": "2026-12-15T17:30"}],
+    ]
+    occurrences = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.series_id.is_not(None), ActivityRow.status == "active")
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()
+    second = str(occurrences[1].id)
+    (time,) = [c for c in ok(session, "get_rules")["conditions"] if c["activity_id"] == second]
+    ok(session, "delete_condition", id=time["id"])
+    head = str(occurrences[0].id)
+    ok(session, "update_event", activity_id=head, scope="series", title="Promenade")
+    assert time_of(session, second) == [] and time_of(session, head) != []
+    ok(session, "update_event", activity_id=head, scope="series", clear_time=True)
+    assert [time_of(session, str(r.id)) for r in occurrences] == [[]] * len(occurrences)
 
 
 def test_task_without_duration_then_estimated_then_partial_progress(session: Session) -> None:

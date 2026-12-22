@@ -81,15 +81,15 @@ class Demand:
 
 @dataclass(frozen=True, slots=True)
 class Session:
-    """A session of a demand in the plan: placed by the solver, or kept as it is (``locked``:
-    locked by the user or under way). ``ref``: the event it is (``Piece.ref``) or, kept, its
+    """A session of a demand in the plan: placed by the solver, or kept as it is (``held``:
+    under way). ``ref``: the event it is (``Piece.ref``) or, kept, its
     stored row (``block:<id>``); None for a session of a family."""
 
     demand: str
     title: str
     start: datetime
     end: datetime
-    locked: bool = False
+    held: bool = False
     ref: str | None = None
 
     def __post_init__(self) -> None:
@@ -279,7 +279,7 @@ class TravelNetwork(Protocol):
     @property
     def avoid(self) -> Sequence[Interval]:
         """Constant time the journeys of an inserted activity never overlap (commitments,
-        uncertain periods); locked blocks are added by the planner. Journeys between
+        uncertain periods); held sessions are added by the planner. Journeys between
         fixed nodes do not avoid them (a mandatory journey is kept)."""
         ...
 
@@ -345,7 +345,7 @@ class PlanningProblem:
     """Everything fixed: commitments, journeys, uncertain periods."""
     demands: list[Demand] = field(default_factory=list)
     fixed: list[Session] = field(default_factory=list)
-    """Sessions kept as they are (locked or under way) of demands without journeys; the
+    """Sessions kept as they are (under way) of demands without journeys; the
     others are commitments (``busy``)."""
     preferences: Preferences = field(default_factory=Preferences)
     travel: TravelNetwork = field(kw_only=True)

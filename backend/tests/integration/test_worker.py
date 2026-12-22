@@ -1707,11 +1707,18 @@ def test_an_imminent_impossible_connection_is_left_to_the_departure_check(
     }
 
 
+@pytest.mark.parametrize(
+    ("given", "alert"),
+    [(None, False), ("10:00", True), ("08:00", False)],
+    ids=["movable", "time-given", "time-gone"],
+)
 def test_a_session_the_planner_may_move_has_no_lateness_alert(
-    sessions: sessionmaker[Session],
+    sessions: sessionmaker[Session], given: str | None, alert: bool
 ) -> None:
     """Decision of 10/12: arriving just in time or late at a flexible session the planner may
-    move gives no alert (the plan moves it, its reminder follows); its trip is the activity."""
+    move gives no alert (the plan moves it, its reminder follows); its trip is the activity.
+    At the time the user gave it (#43), it cannot move: the alert is given; a time given and
+    gone (another time) no longer holds it."""
     configure(sessions)
     exact_class_times(sessions)
     ics_sync(sessions, FEED, NOW, TZ)
@@ -1728,6 +1735,9 @@ def test_a_session_the_planner_may_move_has_no_lateness_alert(
                 end_at=start + timedelta(hours=1),
             )
         )
+        if given is not None:
+            time = {"from": f"2026-12-07T{given}", "to": "2026-12-07T11:00"}
+            s.add(ConditionRow(wanted=True, activity_id=act.id, ranges=[time], source="time"))
         s.add(
             PhonePositionRow(
                 entity_id="device_tracker.phone",
@@ -1743,8 +1753,8 @@ def test_a_session_the_planner_may_move_has_no_lateness_alert(
     assert departure_job(sessions, FakeRouting(), now, TZ) == "at_risk"
     with sessions() as s:
         notes = [n for n in s.scalars(select(NotificationRow)) if n.kind.startswith("departure")]
-        assert not [n for n in notes if n.kind == "departure"]
-        assert all(n.dedupe_key.startswith(f"departure:{activity}:") for n in notes)
+        assert bool([n for n in notes if n.kind == "departure"]) is alert
+        assert alert or all(n.dedupe_key.startswith(f"departure:{activity}:") for n in notes)
 
 
 def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Session]) -> None:

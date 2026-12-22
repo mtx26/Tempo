@@ -17,7 +17,6 @@ from tempo.db.models import (
     PlanItemRow,
     RecurrenceSeriesRow,
 )
-from tempo.db.store import active_version
 from tempo.domain.ops import delete_activity
 from tempo.planning.service import replan
 from tests.integration.conftest import class_ids
@@ -150,24 +149,6 @@ def test_planned_locations_are_not_capped(session: Session) -> None:
     assert len(stated["planned_locations"]) == 60
 
 
-def test_locking_and_unlocking_a_block_keeps_it(session: Session) -> None:
-    seed(session)
-    replan(session, FakeRouting(), NOW, TZ, reason="t")
-    version = active_version(session)
-    assert version is not None
-    block = session.scalars(
-        select(PlanItemRow)
-        .where(PlanItemRow.kind == "session")
-        .where(PlanItemRow.version_id == version.id)
-    ).first()
-    assert block is not None
-    ok(session, "set_lock", target_id=f"block:{block.id}", locked=True)
-    assert block.locked and block.state == "planned"
-    ok(session, "set_lock", target_id=f"block:{block.id}", locked=False)
-    assert session.get(PlanItemRow, block.id) is not None
-    assert not block.locked and block.state == "planned"  # the same session, never deleted
-
-
 def test_flexible_to_fixed_needs_a_time(session: Session) -> None:
     seed(session)
     created = ok(
@@ -273,7 +254,7 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         travel_back=False,
     )["activity"]
     replan(session, FakeRouting(), NOW, TZ, reason="t")
-    ok(session, "set_lock", target_id=outing["id"], locked=True)
+    ok(session, "update_event", activity_id=outing["id"], start="2026-12-12T11:00")
     ok(
         session,
         "create_event",
@@ -289,7 +270,9 @@ def test_conflicts_between_any_categories_are_surfaced(session: Session) -> None
         n.message for n in session.scalars(select(NotificationRow)) if "conflict" in n.kind
     ]
     assert any("Dentiste" in m and "Cross" in m for m in conflicts)
-    assert any("Brunch" in m and "Réunion" in m for m in conflicts)  # a lock: notified too
+    assert not any("Brunch" in m for m in conflicts)  # held at its time (#43): no slot
+    held = session.get_one(ActivityRow, uuid.UUID(outing["id"]))
+    assert held.start_at is None
     assert list(session.scalars(select(ProposalRow))) == []
 
 

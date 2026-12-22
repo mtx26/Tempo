@@ -1,7 +1,7 @@
 """The conditions of the schedule (ARCHITECTURE.md §5, §8) at their habitual entry points: set
 by ``set_condition`` (or written for the coach and the daylight), read by the planner
-(``replan``). Strict ones bound where a flexible session may lie (never a fixed time, a locked
-item or a journey); soft ones cost (wanted: outside every range, avoided: inside); the {after}
+(``replan``). Strict ones bound where a flexible session may lie (never a fixed time, a session
+under way or a journey); soft ones cost (wanted: outside every range, avoided: inside); the {after}
 ranges are the order."""
 
 import uuid
@@ -94,12 +94,12 @@ def test_the_night_keeps_every_flexible_session_out(session: Session) -> None:
         assert start.hour >= 6 and end <= start.replace(hour=22, minute=0)
 
 
-def test_an_avoided_strict_condition_never_moves_a_fixed_time_a_lock_or_a_journey(
+def test_an_avoided_strict_condition_never_moves_a_fixed_time_or_a_journey(
     session: Session,
 ) -> None:
     """Wednesday 9/12 06:00-13:00 avoided for everything: the class at 10:00 and its journey
-    (09:20 from the club, after the training of Tuesday), a fixed appointment and a locked
-    outing stay where they are."""
+    (09:20 from the club, after the training of Tuesday) and a fixed appointment stay where
+    they are."""
     seed(session)
     fixed = ok(
         session,
@@ -111,12 +111,11 @@ def test_an_avoided_strict_condition_never_moves_a_fixed_time_a_lock_or_a_journe
         travel_to=False,
         travel_back=False,
     )["activity"]["id"]
-    locked = outing(session, at(9, 6), at(9, 13), locked=True, start=at(9, 12).isoformat())
     wednesday = {"from": "2026-12-09", "to": "2026-12-09", "start": "06:00", "end": "13:00"}
     condition(session, wanted=False, strict=True, ranges=[wednesday])
     version = plan(session)
     assert version.state == "active", version.summary["violations"]
-    assert start_of(session, fixed) == at(9, 7) and start_of(session, locked) == at(9, 12)
+    assert start_of(session, fixed) == at(9, 7)
     journeys = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
     assert any(
         (j.destination_id, j.state) == ("campus", "routed")
@@ -125,12 +124,13 @@ def test_an_avoided_strict_condition_never_moves_a_fixed_time_a_lock_or_a_journe
     )
 
 
-def test_work_locked_at_a_time_keeps_its_conditions_for_when_it_is_freed(
+def test_a_time_given_against_a_strict_condition_leaves_the_work_without_a_slot(
     session: Session,
 ) -> None:
-    """§2 (decision of 03/12, for every category, tasks included): a task of one block given a
-    time inside the range its strict condition avoids stays there, locked, its condition kept;
-    freed (``set_lock``), the next plan applies the condition again."""
+    """A time and the other conditions all hold (#43, decision of 22/12; before: the time won,
+    the conditions waiting): a task of one block given a time inside the range its strict
+    condition avoids gets no slot, never another one; its time removed, the next plan applies
+    the condition."""
     seed(session)
     task = ok(
         session,
@@ -145,9 +145,11 @@ def test_work_locked_at_a_time_keeps_its_conditions_for_when_it_is_freed(
     kept = condition(session, wanted=False, strict=True, activity_id=task, ranges=[wednesday])
     ok(session, "update_event", activity_id=task, start=at(9, 15).isoformat())
     plan(session)
-    assert start_of(session, task) == at(9, 15)
-    assert [c["id"] for c in ok(session, "get_rules")["conditions"]].count(kept["id"]) == 1
-    ok(session, "set_lock", target_id=f"activity:{task}", locked=False)
+    assert start_of(session, task) is None
+    rules = ok(session, "get_rules")["conditions"]
+    assert [c["id"] for c in rules].count(kept["id"]) == 1
+    (time,) = [c for c in rules if c["source"] == "time"]
+    ok(session, "delete_condition", id=time["id"])
     plan(session)
     start = start_of(session, task)
     assert start is not None and not at(9, 14) - timedelta(hours=1) < start < at(9, 18)
@@ -193,6 +195,24 @@ def test_a_dated_wanted_condition_holds_on_its_days(session: Session) -> None:
     condition(session, wanted=True, activity_id=activity, ranges=[friday])
     plan(session)
     assert start_of(session, activity) == at(11, 15)
+
+
+@pytest.mark.parametrize(("scope", "forced"), [("activity", True), ("category", False)])
+def test_a_dated_strict_wanted_condition_of_an_activity_holds_it_there(
+    session: Session, scope: str, forced: bool
+) -> None:
+    """Strict, wanted and dated on one activity: the activity lies only in its ranges (the
+    user's decision of 22/12, #43), whatever its other wishes; on a category, it concerns only
+    the sessions of its days (a wish for the morning then wins)."""
+    seed(session)
+    activity = outing(session, at(9, 8), at(11, 20))
+    thursday = {"from": "2026-12-10", "to": "2026-12-10", "start": "15:00", "end": "16:00"}
+    where = {"activity_id": activity} if scope == "activity" else {"category": "personal"}
+    condition(session, wanted=True, strict=True, ranges=[thursday], **where)
+    morning = {"start": "09:00", "end": "10:00"}  # Wednesday's: its class and journey
+    condition(session, wanted=True, activity_id=activity, weight=60_000, ranges=[morning])
+    plan(session)
+    assert start_of(session, activity) == (at(10, 15) if forced else at(11, 9))
 
 
 def test_two_wanted_conditions_each_count(session: Session) -> None:
@@ -257,10 +277,9 @@ def test_an_avoided_soft_condition_is_a_cost(session: Session) -> None:
     assert placed is not None and placed >= at(10, 12) and start_of(session, tight) == at(11, 8)
 
 
-def test_the_order_survives_an_absent_session_and_ignores_a_locked_one(session: Session) -> None:
+def test_the_order_survives_an_absent_session(session: Session) -> None:
     """Never before the end of the earlier sessions, those placed: the middle one waits for its
-    duration (to confirm) and the order of the others holds; a locked predecessor is a fixed
-    commitment, not ordered."""
+    duration (to confirm) and the order of the others holds."""
     seed(session)
     first = outing(session, at(10, 15), at(10, 18), title="Première")
     middle = outing(session, at(9, 8), at(11, 20), title="Milieu")
@@ -274,12 +293,6 @@ def test_the_order_survives_an_absent_session_and_ignores_a_locked_one(session: 
     plan(session)
     placed, before = start_of(session, last), start_of(session, first)
     assert placed is not None and before is not None and placed >= before + timedelta(hours=1)
-    locked = outing(session, at(11, 15), at(11, 17), locked=True, start=at(11, 15).isoformat())
-    other = outing(session, at(11, 8), at(11, 20), title="Après le verrou")
-    condition(session, wanted=False, strict=True, activity_id=other, ranges=[{"after": locked}])
-    condition(session, wanted=True, activity_id=other, ranges=[{"start": "09:00", "end": "10:00"}])
-    plan(session)
-    assert start_of(session, other) == at(11, 9)  # before the locked one: not ordered
 
 
 def daylight_of(session: Session, activity: str) -> list[ConditionRow]:
@@ -339,27 +352,51 @@ def test_the_daylight_of_an_outdoor_training_follows_its_writes(session: Session
     assert daylight_of(session, created) == []
 
 
-def test_a_requested_time_locks_the_activity_and_keeps_its_conditions(
+def test_a_time_given_holds_the_activity_with_its_other_conditions(
     session: Session,
 ) -> None:
-    """``update_event start`` fixes a flexible activity there: placed and locked, its
-    conditions (a wish, the conditions of its journeys) untouched, never applied while it is
-    locked; the plan is valid (decision of 03/12)."""
+    """``update_event start`` holds a flexible activity there by a strict condition of source
+    time (#43); its other conditions (a wish, the conditions of its journeys) stay untouched;
+    the plan is valid."""
     seed(session)
     created = outing(session, at(10, 8), at(10, 20))
     wish = condition(
         session, wanted=True, activity_id=created, ranges=[{"days": [3], "start": "17:00"}]
     )
     trip = condition(session, wanted=True, trips=True, activity_id=created, criteria={"line": "7"})
-    moved = ok(session, "update_event", activity_id=created, start=at(10, 14).isoformat())
-    assert moved["activity"]["locked"] is True
+    ok(session, "update_event", activity_id=created, start=at(10, 14).isoformat())
     rows = session.scalars(
         select(ConditionRow).where(ConditionRow.activity_id == uuid.UUID(created))
     ).all()
-    assert {str(r.id) for r in rows} == {wish["id"], trip["id"]}
+    assert {str(r.id) for r in rows if r.source != "time"} == {wish["id"], trip["id"]}
+    (time,) = [r for r in rows if r.source == "time"]
+    held = [{"from": "2026-12-10T14:00", "to": "2026-12-10T15:00"}]
+    assert (time.wanted, time.weight, time.ranges) == (True, None, held)
     version = plan(session)
     assert version.state == "active", version.summary["violations"]
     assert start_of(session, created) == at(10, 14)
+
+
+def test_a_time_given_and_gone_no_longer_holds_the_work(session: Session) -> None:
+    """A task held at the time given (#43) and not done then: its session missed, what remains
+    is placed again later (its condition, over, no longer holds it, as before the lock left)."""
+    seed(session)
+    task = ok(
+        session,
+        "create_event",
+        title="Rapport",
+        kind="task",
+        duration_minutes=60,
+        splittable=False,
+        deadline="2026-12-11",
+        start=at(9, 14).isoformat(),
+    )["activity"]["id"]
+    assert start_of(session, task) == at(9, 14)
+    version = replan(session, FakeRouting(), at(9, 16), TZ, reason="later")
+    assert version.state == "active", version.summary["violations"]
+    row = session.get_one(ActivityRow, uuid.UUID(task))
+    states = sorted((s.state, s.start_at >= at(9, 16)) for s in row.sessions)
+    assert states == [("missed", False), ("planned", True)]
 
 
 def test_an_order_after_a_deleted_activity_is_ignored(session: Session) -> None:

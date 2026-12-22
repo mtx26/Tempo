@@ -80,7 +80,7 @@ No event is in both calendars. An event's identifier (`uid`) is the plan item's 
 A planning event's description lists, in French:
 
 - its type: « Cours », « Étude », « Tâche », « Entraînement », « Course » or « Trajet »;
-- « Horaire fixe » or « Déplaçable par Tempo », then « Verrouillé » when it is locked;
+- « Horaire fixe » or « Déplaçable par Tempo »;
 - its state when it is not simply planned: « manqué », « fait », « fait en partie » or
   « à confirmer »;
 - its place, block and notes, when it has them.

@@ -6,7 +6,7 @@ Safety net of the refonte towards architecture E (ARCHITECTURE.md §13, step 7: 
 their confirmation in natural language by the user, conversation logic independent of the
 model provider). The scripted API is the one of ``test_assistant.py``. Rule retained
 (ARCHITECTURE.md §2 « Confirmation », the user's decision of 07/12) : every change (creation,
-report, batch, cancellation, recurrence, lock, day-long event, setting...) is previewed and
+report, batch, cancellation, recurrence, time given, day-long event, setting...) is previewed and
 applied at confirmation, in one go. Known defects are written as the EXPECTED behaviour with
 ``xfail(strict=True)``."""
 
@@ -168,7 +168,17 @@ PREVIEWED: dict[str, Callable[[Session], list[tuple[str, dict[str, Any]]]]] = {
     "recurring event": lambda _: [
         ("create_event", {**SIMPLE_EVENT, "rrule": "FREQ=WEEKLY;COUNT=3"})
     ],
-    "locked event": lambda _: [("create_event", {**SIMPLE_EVENT, "locked": True})],
+    "flexible event given a time": lambda _: [
+        (
+            "create_event",
+            {
+                **SIMPLE_EVENT,
+                "scheduling": "flexible",
+                "window_start": "2026-12-10T20:00",
+                "window_end": "2026-12-10T23:00",
+            },
+        )
+    ],
     "day-long event that blocks the day": lambda _: [
         (
             "create_event",
@@ -305,7 +315,6 @@ LABELS = {
     "update_event": "Modification de l'activité",
     "cancel_event": "Annulation de",
     "delete_event": "Suppression de",
-    "set_lock": "Verrouillage de",
     "report_activity": "Compte rendu de",
     "confirm_activity": "Confirmation de",
     "log_work": "Travail enregistré sur",
@@ -632,7 +641,6 @@ def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
     call = run_operation(ctx, "create_event", {**SIMPLE_EVENT, "title": "Appel"})
     nowhere = call["result"]["activity"]["id"]
     outing = {"title": "Sortie", "duration_minutes": 60}
-    evening = {"window_start": "2026-12-11T18:00", "window_end": "2026-12-11T23:00"}
 
     def error(name: str, **arguments: Any) -> str:
         outcome = run_operation(ctx, name, arguments)
@@ -645,10 +653,8 @@ def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
         error("log_work", activity_id=str(training.id), minutes=30),
         error("update_event", activity_id=str(training.id), deadline="2026-12-12"),
         error("update_event", activity_id=str(task.id), start="2026-12-08T14:00"),
-        error("set_lock", target_id="activity:faux", locked=True),
         error("create_event", **outing),
         error("create_event", **outing, scheduling="flexible"),
-        error("create_event", **outing, scheduling="flexible", **evening, locked=True),
         error("search_journey", origin="gps", destination="place:club"),
         error("search_journey", origin="place:home", destination=f"activity:{nowhere}"),
     ]
@@ -659,12 +665,9 @@ def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
         "travail en minutes : seulement pour l'étude et les tâches (une autre activité se "
         "déclare faite, faite en partie ou manquée)",
         "échéance : pour l'étude et les tâches seulement",
-        "l'étude et les tâches sont flexibles : pour fixer une heure, verrouillez une de leurs "
-        "séances",
-        "activité introuvable : faux",
+        "activité en plusieurs séances : ses heures se donnent par une condition",
         "heure fixe ou flexible non précisée",
         "fenêtre non précisée pour un événement flexible",
-        "heure de verrouillage non précisée",
         "position du téléphone indisponible, trop ancienne ou imprécise : point de départ non "
         "précisé",
         "lieu de « Appel » non précisé",
@@ -682,7 +685,7 @@ def test_a_reason_starts_a_sentence(session: Session) -> None:
     visit = {**SIMPLE_EVENT, "title": "Visite", "travel_to": True, "travel_back": True}
     moved = assistant(
         ScriptedModels(
-            response(tool_use("create_event", {**visit, "place_id": "campus", "locked": True})),
+            response(tool_use("create_event", {**visit, "place_id": "campus"})),
             response(say("Prêt.")),
         )
     ).reply(ctx, "ajoute la visite au campus", [])
@@ -1176,8 +1179,8 @@ def test_a_client_without_a_model_prepares_then_the_user_decides(
 
 
 def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
-    """User's decision of 08/12 (Lia and Claude): an unlock, a deadline exceeded and a
-    re-plan of the whole plan are named in the preview, as the change they are."""
+    """User's decision of 08/12 (Lia and Claude): a deadline exceeded and a re-plan of the
+    whole plan are named in the preview, as the change they are."""
     task = seed(session)
     ctx = lia_context(session)
     assert run_operation(ctx, "plan_now", {})["ok"]
@@ -1187,18 +1190,14 @@ def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
     assert planned is not None
     words: dict[str, list[str]] = {}
     for name, arguments in (
-        ("set_lock", {"target_id": f"block:{planned.id}", "locked": True}),
-        ("set_lock", {"target_id": f"block:{planned.id}", "locked": False}),
         ("update_event", {"activity_id": str(task.id), "deadline": "2026-12-12"}),
         ("update_event", {"activity_id": str(task.id), "deadline": "2026-12-11"}),
     ):
         outcome = run_operation(ctx, name, arguments)
         assert outcome["ok"], outcome
         words[f"{name}{len(words)}"] = _effect(name, outcome["result"], TZ, session)
-    assert words["set_lock0"] == ["Verrouillage de « maths »"]
-    assert words["set_lock1"] == ["Déverrouillage de « maths »"]
-    assert "échéance dépassée (prévue le 11/12)" in words["update_event2"][0]
-    assert "échéance dépassée" not in words["update_event3"][0]  # brought forward
+    assert "échéance dépassée (prévue le 11/12)" in words["update_event0"][0]
+    assert "échéance dépassée" not in words["update_event1"][0]  # brought forward
     cleared = run_operation(
         ctx, "update_event", {"activity_id": str(task.id), "clear_deadline": True}
     )
@@ -1206,15 +1205,6 @@ def test_sensitive_changes_are_named_in_the_preview(session: Session) -> None:
         "échéance dépassée (prévue le 11/12)"
         in _effect("update_event", cleared["result"], TZ, session)[0]
     )
-    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
-    for locked, word in ((True, "Verrouillage"), (False, "Déverrouillage")):
-        lock = run_operation(
-            ctx, "set_lock", {"target_id": f"activity:{training.id}", "locked": locked}
-        )
-        assert lock["ok"], lock
-        assert _effect("set_lock", lock["result"], TZ, session)[0].startswith(
-            f"{word} de « Fractionné »"
-        )
     turn = open_turn(ctx, "réorganise tout")
     assert stage(turn, "plan_now", {"mode": "global"})["ok"]
     preview = finish(turn, "")

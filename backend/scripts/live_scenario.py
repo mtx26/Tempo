@@ -1,7 +1,7 @@
 """Live acceptance scenario on the dev stack (real PostgreSQL, real nationwide MOTIS, worker on).
 
-Checks stability, minimal rescheduling, real travel, a locked item kept and its conflict
-notified until the user unlocks it, partial planning with its explanation,
+Checks stability, minimal rescheduling, real travel, a time given kept (never elsewhere) until
+the user removes it, partial planning with its explanation,
 global simulation, direct journeys between activities and location, through the public API
 only (operations).
 Development data only (archives every task, creates and cancels test events):
@@ -146,47 +146,42 @@ overlap = [
 ]
 check("no study during travel", not overlap, overlap)
 
-# 4. Conflict with a locked block -> notified, nothing moves until the user unlocks it.
-sched = op(
-    "get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat() + "T23:59"
-)["items"]
-free_block = next(i for i in sched if i["type"] == "study" and i["activity_id"] == task["id"])
-op("set_lock", target_id=free_block["id"], locked=True)
-op("plan_now")
-bs = datetime.fromisoformat(free_block["start"])
+# 4. A time given holds (#43): an exam over it leaves the work without a slot, never elsewhere,
+# until the user removes the time.
+held = op(
+    "create_event",
+    title="Rapport à heure donnée",
+    kind="task",
+    duration_minutes=60,
+    splittable=False,
+    start=f"{d}T15:00",
+)["activity"]
 op(
     "create_event",
     title="Examen imposé",
     scheduling="fixed",
-    start=bs.isoformat(),
+    start=f"{d}T15:00",
     duration_minutes=60,
-    remote=True,
+    travel_to=False,
+    travel_back=False,
 )
 op("plan_now")
-notes = op("list_notifications", unread_only=False)["notifications"]
+window = {"start": f"{d}T00:00", "end": (day + timedelta(days=3)).isoformat() + "T23:59"}
+placed = [i for i in op("get_schedule", **window)["items"] if i["activity_id"] == held["id"]]
 check(
-    "conflict with a locked block is notified, nothing proposed",
-    any(n["kind"] == "fixed_conflict" and "Examen imposé" in n["message"] for n in notes)
-    and not op("list_proposals")["proposals"],
-    [n["title"] for n in notes],
+    "a time given under an exam: no slot elsewhere, nothing proposed",
+    not placed and not op("list_proposals")["proposals"],
+    placed,
 )
-op("set_lock", target_id=free_block["id"], locked=False)
+time = next(
+    c
+    for c in op("get_rules")["conditions"]
+    if c["activity_id"] == held["id"] and c["source"] == "time"
+)
+op("delete_condition", id=time["id"])
 op("plan_now")
-moved = next(
-    (
-        i
-        for i in op("get_schedule", start=f"{d}T00:00", end=(day + timedelta(days=3)).isoformat())[
-            "items"
-        ]
-        if i["id"] == free_block["id"]
-    ),
-    None,
-)
-check(
-    "unlocked by the user, the block leaves the exam",
-    moved is None or datetime.fromisoformat(moved["start"]) != bs,
-    moved and moved["start"],
-)
+placed = [i for i in op("get_schedule", **window)["items"] if i["activity_id"] == held["id"]]
+check("its time removed by the user, the work is placed", bool(placed), placed)
 
 # 5. Partial planning: impossible deadline -> partial, capacity.
 op(

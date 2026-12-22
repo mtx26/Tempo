@@ -15,7 +15,13 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.db.models import ActivityRow, ClassAttendanceRow, NotificationRow, PlaceRow
+from tempo.db.models import (
+    ActivityRow,
+    ClassAttendanceRow,
+    ConditionRow,
+    NotificationRow,
+    PlaceRow,
+)
 from tempo.db.store import place_directory, residence_alternation
 from tempo.planning.service import build_input, replan
 from tempo.planning.views import schedule_items
@@ -616,11 +622,12 @@ def test_the_exceptions_of_a_series_survive_its_expansion(sessions: sessionmaker
         assert {(r.title, r.duration_minutes) for r in ordered[first:]} == {("Solfège", 45)}
 
 
-def test_an_occurrence_locked_then_unlocked_no_longer_follows_its_series(
+def test_an_occurrence_given_a_time_then_freed_no_longer_follows_its_series(
     sessions: sessionmaker[Session],
 ) -> None:
     """Decision of the review of D3: an occurrence the user touched (``user_modified``), even
-    only locked then unlocked, keeps its fields when the whole series changes."""
+    only given a time then freed (its condition removed), keeps its fields when the whole
+    series changes."""
     configure(sessions)
     with sessions() as s:
         op(
@@ -641,10 +648,10 @@ def test_an_occurrence_locked_then_unlocked_no_longer_follows_its_series(
                 .order_by(ActivityRow.earliest_start_at)
             )
         )
-        rows[1].place(rows[1].earliest_start_at)
-        s.flush()
-        op(s, "set_lock", target_id=f"activity:{rows[1].id}", locked=True)
-        op(s, "set_lock", target_id=f"activity:{rows[1].id}", locked=False)
+        start = rows[1].earliest_start_at.isoformat()
+        op(s, "update_event", activity_id=str(rows[1].id), scope="occurrence", start=start)
+        (time,) = s.scalars(select(ConditionRow).where(ConditionRow.source == "time"))
+        op(s, "delete_condition", id=str(time.id))
         op(s, "update_event", activity_id=str(rows[0].id), scope="series", duration_minutes=45)
         s.commit()
     with sessions() as s:

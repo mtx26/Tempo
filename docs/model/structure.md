@@ -88,7 +88,7 @@ classDiagram
   class Session {
     demand: str
     start, end: datetime
-    locked: bool
+    held: bool
   }
   class PlanningOutcome {
     status: OutcomeStatus
@@ -121,7 +121,7 @@ classDiagram
 
 `TravelNetwork` is implemented by the planner's private `_Network`, which reads its journeys from
 `Tables` (the travel profiles, else a MOTIS search of the day). `Commitment` covers what never
-moves (classes, fixed activities, locked and started items); `ActivityRequest` what the model
+moves (classes, fixed activities, started items); `ActivityRequest` what the model
 places.
 
 ## D19 — Conversation and operations

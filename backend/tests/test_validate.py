@@ -90,9 +90,9 @@ def test_a_complete_plan_may_leave_less_than_one_session() -> None:
     assert any("work is missing" in v for v in violations)
 
 
-def test_dropping_a_locked_block_is_detected() -> None:
-    locked = Session("a", "a", at(8), at(9, 30), locked=True, ref="block:x")
-    problem = make_problem(study(90), fixed=[locked])
+def test_dropping_a_held_block_is_detected() -> None:
+    held = Session("a", "a", at(8), at(9, 30), held=True, ref="block:x")
+    problem = make_problem(study(90), fixed=[held])
     violations = validate_plan(problem, plan(block(at(10), at(11, 30))))
     assert any("kept session dropped" in v for v in violations)
 
@@ -150,8 +150,8 @@ def test_activity_rules_are_checked_on_the_final_plan() -> None:
 
 def test_non_adjacent_overlap_is_detected() -> None:
     kept = [
-        Session("a", "a", at(8), at(10), locked=True, ref="block:1"),
-        Session("a", "a", at(8, 30), at(9), locked=True, ref="block:2"),
+        Session("a", "a", at(8), at(10), held=True, ref="block:1"),
+        Session("a", "a", at(8, 30), at(9), held=True, ref="block:2"),
     ]
     problem = make_problem(fixed=kept)
     violations = validate_plan(problem, plan(*kept, block(at(9, 15), at(10))))

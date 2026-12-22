@@ -3,7 +3,7 @@
 Pure function over plain inputs (no database, no clock), so it can be tested exhaustively and
 re-run by the worker:
 
-1. Fixed commitments (classes, exams, races, fixed, locked and under-way items) and their
+1. Fixed commitments (classes, exams, races, fixed and under-way items) and their
    journeys: one chronological chain from where the user is, directly from one commitment to
    the next; only a declared presence (planned location, residence change) adds a stop
    (``route_outings``). The same chain gives the user's presence.
@@ -94,7 +94,7 @@ class CommitmentKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Commitment:
-    """A fixed commitment (iCal class or exam, race, fixed, locked or under-way item). The kind
+    """A fixed commitment (iCal class or exam, race, fixed or under-way item). The kind
     names it (labels), and a training's keeps its day from flexible trainings
     (``_training_days``); the tolerance depends on ``late_allowed`` alone."""
 
@@ -185,7 +185,7 @@ class PlanningInput:
     commitments: list[Commitment]
     activities: list[ActivityRequest]
     kept: list[Session] = field(default_factory=list)
-    """Sessions kept as they are (locked or under way) of activities without journeys (the
+    """Sessions kept as they are (under way) of activities without journeys (the
     others are commitments)."""
     stays: list[DeclaredStay] = field(default_factory=list)
     preferences: Preferences = field(default_factory=Preferences)
@@ -219,8 +219,8 @@ class PlanningInput:
 
 @dataclass(frozen=True, slots=True)
 class Conflict:
-    """One overlap between items the planner never moves (fixed, locked or under way):
-    notified, nothing moves; the user arbitrates (``set_lock`` frees a locked item). ``subject``
+    """One overlap between items the planner never moves (fixed or under way): notified,
+    nothing moves; the user arbitrates. ``subject``
     is the earlier commitment, or the kept session (``subject_kind`` None)."""
 
     subject_ref: str
@@ -1466,7 +1466,7 @@ def _events(data: PlanningInput, items: list[Commitment]) -> list[LocatedEvent]:
 
 def _training_days(data: PlanningInput) -> list[Interval]:
     """The local days (of their start, as the solver counts a session's day) of the fixed
-    trainings (fixed time, locked or under way: decided by the user) and today when a training
+    trainings (fixed time or under way: decided by the user) and today when a training
     is already over: a flexible training never goes there (demande du 08/12)."""
     days = {
         c.start.astimezone(data.timezone).date()
@@ -1568,7 +1568,7 @@ def _conclude(
 
 def _placed(result: PlanResult) -> list[Session]:
     """The sessions placed at enumerated starts (not kept as they are, not of a family)."""
-    return [s for s in result.sessions if s.ref is not None and not s.locked]
+    return [s for s in result.sessions if s.ref is not None and not s.held]
 
 
 def _validate(

@@ -74,7 +74,8 @@ def _check(
     if not any(w.contains(span) for w in demand.allowed):
         found.append(f"session outside its allowed periods: {label}")
     g, local = prefs.granularity_minutes, item.start.astimezone(problem.timezone)
-    if local.minute % g or local.second or local.microsecond:
+    off_grid = local.minute % g or local.second or local.microsecond
+    if off_grid and not any(utc(w.start) == utc(item.start) for w in demand.allowed):
         found.append(f"session off the {g}-minute grid: {label}")
     low, high = (demand.minutes, demand.minutes) if demand.block else prefs.lengths(demand)
     if not low <= item.minutes <= high or (not demand.block and item.minutes % g):

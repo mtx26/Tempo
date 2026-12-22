@@ -68,8 +68,6 @@ def describe_item(item: dict[str, Any]) -> str:
         return str(item.get("travel_details") or "")
     lines = [f"Type : {TYPE_LABELS.get(kind, kind)}"]
     lines.append("Horaire fixe" if item.get("fixed") else "Déplaçable par Tempo")
-    if item.get("locked"):
-        lines.append("Verrouillé")
     state = str(item.get("state") or "")
     if state and state not in PLANNED_STATES:
         lines.append(f"État : {STATE_LABELS.get(state, state)}")

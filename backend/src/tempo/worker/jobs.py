@@ -95,7 +95,7 @@ from tempo.db.store import (
     set_setting,
     trip_conditions,
 )
-from tempo.domain.ops import DomainError, expand_all_series, recurrence_starts
+from tempo.domain.ops import DomainError, expand_all_series, given_at, recurrence_starts
 from tempo.planning import profiles
 from tempo.planning.engine import under_way
 from tempo.planning.service import (
@@ -864,7 +864,7 @@ def departure_job(
             set_setting(session, "departure_check", None)
             session.commit()
             return None
-        movable = _movable(session, trip)
+        movable = _movable(session, trip, tz)
         # One trip per commitment, whatever the end of its block (class tolerance, re-plans):
         # an activity the planner may move keeps its trip when it is moved (10/12).
         identity = trip.event_start.astimezone(tz).isoformat() if movable is None else movable
@@ -1295,18 +1295,19 @@ def _departure_alert(
     return _commitment(trip, tz), _trip_line(action, legs, arrival, tz)
 
 
-def _movable(session: Session, trip: _Trip) -> str | None:
-    """The activity of the flexible session the trip reaches, if the planner may still move
-    it (not locked), as the identity of its trip."""
+def _movable(session: Session, trip: _Trip, tz: ZoneInfo) -> str | None:
+    """The activity of the flexible session the trip reaches (the planner may still move it:
+    not at the time the user gives it, #43), as the identity of its trip."""
     found = session.scalar(
         select(PlanItemRow.activity_id).where(
             PlanItemRow.kind == "session",
             PlanItemRow.start_at == trip.event_start,
-            PlanItemRow.locked.is_(False),
             PlanItemRow.activity_id.is_not(None),
         )
     )
-    return None if found is None else str(found)
+    if found is None or given_at(session, found, tz) == trip.event_start:
+        return None
+    return str(found)
 
 
 def _commitment(trip: _Trip, tz: ZoneInfo) -> str:

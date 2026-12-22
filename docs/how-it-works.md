@@ -72,8 +72,8 @@ known places to `/v1/zones` and the events of the ticked calendars to `/v1/calen
 - **Scheduling conditions.** One kind of rule: wanted or avoided, strict or weighted, for
   everything, a category or one activity, permanent or temporary.
 - **Stability.** Replanning preserves the existing schedule. A global reorganisation happens
-  only on explicit request. Fixed, locked and started items never move; anything else can move,
-  including today.
+  only on explicit request. Fixed and started items never move, and a time given holds its
+  activity by a strict condition; anything else can move, including today.
 - **Presence.** You are at your residence (base places in any rhythm, or a planned stay) except
   during outings. Known places are the Home Assistant zones chosen in the integration options
   and the places you name in the conversation. The real position comes only from the configured

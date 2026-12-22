@@ -21,7 +21,7 @@ et indépendants du LLM.
 | ID | Besoin et résultat observable |
 |---|---|
 | B01 | Conversation : gérer toutes les fonctionnalités métier sans commande technique ; questions uniquement si information indispensable ou ambiguïté significative. |
-| B02 | Événements personnels : créer, consulter, modifier, déplacer, annuler ; horaires fixes ou flexibles, journée entière, plusieurs jours, récurrences et exceptions, lieux, verrouillage. |
+| B02 | Événements personnels : créer, consulter, modifier, déplacer, annuler ; horaires fixes ou flexibles, journée entière, plusieurs jours, récurrences et exceptions, lieux, heure donnée. |
 | B03 | Tâches : description, durée estimée si connue, échéance facultative, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
 | B04 | Université : cours et examens fixes synchronisés depuis iCal, modifications et annulations sans doublon. |
 | B05 | Études : volume par matière, échéance jamais dépassée sans accord, séances flexibles, minutes réellement travaillées. |
@@ -71,11 +71,11 @@ Les cas d'utilisation (D01) et deux fiches de cas d'utilisation sont dans [docs/
   n'est supposé. Les questions et problèmes du planificateur passent par la boîte de Lia (§10,
   « Questions et problèmes par Lia »). Une demande en cours de clarification garde ses opérations dans le même fil,
   y compris après un redémarrage.
-- **Accord** : seuls les éléments verrouillés demandent un déverrouillage explicite
-  (`set_lock`) avant de bouger ; les événements fixes et les éléments déjà commencés ne bougent
-  jamais. Tout le reste, y compris ce qui est prévu aujourd'hui, est replacé librement par le
-  modèle (la stabilité reste un coût). Aucun épinglage ni proposition de déplacement
-  automatique.
+- **Accord** : les événements fixes et les éléments déjà commencés ne bougent jamais ; une
+  activité à laquelle l'utilisateur a donné une heure reste à cette heure, ou sans créneau,
+  tant qu'il n'a pas retiré sa condition. Tout le reste, y compris ce qui est prévu
+  aujourd'hui, est replacé librement par le modèle (la stabilité reste un coût). Aucun
+  cadenas, épinglage ni proposition de déplacement automatique.
 - **Confirmation** : en conversation, tout changement est présenté en aperçu et appliqué
   seulement après confirmation, même une création simple et isolée, un rappel, du travail
   déclaré ou un compte rendu d'activité (décision de l'utilisateur du 07/12 : plus aucune
@@ -103,10 +103,19 @@ Les cas d'utilisation (D01) et deux fiches de cas d'utilisation sont dans [docs/
   l'utilisateur du 08/12) : ses changements restent en attente avec un aperçu et se confirment là où
   la demande a été faite, Claude ne décidant que ses propres demandes après le « oui » de
   l'utilisateur ; un aperçu reste valable 15 min, comme pour Lia.
-- Verrouillage sur demande explicite, porté par la séance ; donner une heure à une activité
-  flexible d'un seul bloc (`update_event start`) la fixe : placée et verrouillée à cette heure,
-  ses conditions gardées mais jamais appliquées tant qu'elle est verrouillée (décision de
-  l'utilisateur du 03/12), pour toute catégorie, tâches comprises.
+- Une activité est fixe ou flexible, rien d'autre : plus de cadenas (décisions de
+  l'utilisateur du 21/12 et du 22/12, #43). Donner une heure à une activité flexible d'un seul
+  bloc (`create_event` ou `update_event start`, pour toute catégorie, tâches comprises ; pour
+  une série, chaque occurrence) la place à cette heure et l'y tient par une condition stricte
+  voulue datée qui lui est propre (source `time`, `ops.given_time`), pour sa durée (pour
+  l'étude et les tâches, le reste dû), tenue de la même heure quand sa durée change ; une
+  nouvelle heure remplace la précédente ; `delete_condition` ou `update_event` `clear_time` la
+  libère (une occurrence libérée ne suit plus l'heure de sa série ; `clear_time` sur la portée
+  `series` ou `following` libère la série) ; passée, elle ne la tient plus (ce qui reste se
+  replanifie comme avant). Ses autres conditions restent et s'appliquent aussi : si elles
+  excluent cette heure, l'activité reste sans créneau et c'est signalé. Une heure hors de la
+  grille est tenue à la minute (une fenêtre que la grille manque offre son propre début, à
+  la minute entière, au solveur comme au validateur : toute fenêtre serrée en profite).
 - Jamais d'horaire, de durée, de lieu, de coordonnées, de trajet temps réel ou de résultat
   inventé. Un plan partiel ou en panne est annoncé comme tel.
 - L'IA interprète la conversation : Lia, hors de Tempo, unique couche de conversation
@@ -122,10 +131,10 @@ Les cas d'utilisation (D01) et deux fiches de cas d'utilisation sont dans [docs/
 - **Services connectés** : la conversation reste l'unique interface de modification de
   l'utilisateur ; un service autorisé par le jeton d'API (le coach, par coachbox) écrit
   seulement les éléments de sa source (`source` + identifiant externe), par les mêmes
-  opérations du catalogue et les mêmes règles : il ne crée pas de cours, ne verrouille rien et n'écrase
-  jamais un élément que l'utilisateur a verrouillé ou modifié, ni un élément fait, fait en
-  partie, manqué ou annulé (une nouvelle version du service devient une proposition à
-  approuver). **Un jeton par service** (décision
+  opérations du catalogue et les mêmes règles : il ne crée pas de cours, n'impose aucune heure à
+  une activité flexible et n'écrase jamais un élément que l'utilisateur a modifié (heure donnée
+  comprise), ni un élément fait, fait en partie, manqué ou annulé (une nouvelle version du
+  service devient une proposition à approuver). **Un jeton par service** (décision
   de l'utilisateur du 07/12, `Settings.service_tokens`, `api/app.py` `require_token`) : le
   jeton de Home Assistant (`tempo_ha_token`) ouvre l'API ; celui de coachbox
   (`tempo_coachbox_token`) seulement `POST /v1/operations/create_event`, `delete_event` et
@@ -334,8 +343,8 @@ Contrat (implémenté) :
   placée : jamais le début de la fenêtre d'une activité flexible), la restauration d'une
   activité annulée et ses trajets : ceux qu'une création écarte du défaut, ceux qu'une
   modification retire ou rétablit, le lieu de départ donné ou retiré. Les changements
-  sensibles sont nommés (décision de l'utilisateur du 08/12) : « Déverrouillage de » (avec le
-  titre de la séance), « échéance dépassée (prévue le …) » pour l'échéance d'un travail
+  sensibles sont nommés (décision de l'utilisateur du 08/12) : « échéance dépassée (prévue le
+  …) » pour l'échéance d'un travail
   repoussée ou retirée, « Recalcul de tout le planning » en tête d'un recalcul global. Un lot interrompu le dit
   sans nom d'outil (« Lot interrompu : … »). Les options du recalcul gardent la demande la plus
   forte du tour (un `plan_now` ultérieur sans option ne les annule pas).
@@ -375,13 +384,15 @@ Contrat (implémenté) :
   `ical`) et `external_id` (son identifiant stable) : même paire ⇒ mise à jour sur place
   (`outcome` : `created`, `updated`, `unchanged`, `proposed`), jamais de doublon ;
   `delete_event` (même paire) le supprime avec les conditions d'ordre qui le visent. Un
-  élément protégé (verrouillé, modifié par l'utilisateur, fait ou annulé) n'est jamais écrasé :
+  élément protégé (modifié par l'utilisateur, heure donnée comprise, fait ou annulé) n'est
+  jamais écrasé :
   une version différente devient la proposition `coach_plan_change` ; supprimé, il est gardé
   (`kept`) et l'utilisateur prévenu. Une activité flexible sans durée arrive à confirmer.
   `suggested_day` et `suggested_time` (`HH:MM`) : jour et heure conseillés (conditions voulues
   souples du coach) ; `after` : identifiants externes d'éléments déjà envoyés que celui-ci ne
   précède jamais (condition évitée stricte). Un élément de service est une seule activité
-  (ni `rrule`, ni `per`), jamais verrouillée par le service.
+  (ni `rrule`, ni `per`), sans heure imposée par le service à une activité flexible
+  (`suggested_time` la conseille).
 - Une seule demande attend par fil (décision de l'utilisateur du 07/12 : « l'aperçu, c'est
   tous les changements en attente de validation ») : la plus récente des demandes non
   expirées du fil (`active_requests`), aperçu ou brouillon. Une nouvelle demande du fil s'y
@@ -463,8 +474,8 @@ Contrat (implémenté) :
   `proposal_out`). L'aperçu est périmé, et l'accord refusé comme obsolète (« Cette demande n'est
   plus valable ; aucune modification. Demandez un nouvel aperçu. », `requests._out_of_date`), quand
   avant l'accord (décisions de l'utilisateur du 19/12) :
-  - une séance que l'aperçu place, ou qu'il pouvait déplacer (planifiée, non verrouillée, encore à
-    venir à l'aperçu), a commencé, même si la demande la supprime ou la déplace ;
+  - une séance que l'aperçu place, ou qu'il pouvait déplacer (planifiée, encore à venir à
+    l'aperçu), a commencé, même si la demande la supprime ou la déplace ;
   - une séance en cours à l'aperçu, que son plan garde telle quelle, s'est terminée sans être
     déclarée faite, même marquée manquée entre-temps par un plan du worker : publié tel quel, le
     plan la laisserait marquer manquée sans replanifier son travail. Sauf si la demande déclare
@@ -506,7 +517,7 @@ Contrat (implémenté) :
 | Domaine | Opérations |
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
-| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et verrouillée ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `set_lock` (une séance, ou l'activité d'un seul bloc), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
+| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch` (heure d'un seul jour de changement), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (Home Assistant seulement, à la remise : pas un outil des assistants, décision du 19/12 ; la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
@@ -550,10 +561,14 @@ Règles du modèle :
   sinon poids + 10 par minute d'écart à la plage la plus proche (entre jours aussi) ; évitée
   souple : poids + 10 par minute de chevauchement. Une condition dont toutes les plages sont
   datées ne concerne que les séances de ces jours-là ; plusieurs conditions comptent chacune.
-  Jamais appliquées aux heures fixes, éléments verrouillés ou commencés, ni aux trajets. La
+  Une condition stricte voulue datée d'une activité la tient tout entière dans ses plages
+  (décision de l'utilisateur du 22/12, #43 : c'est ainsi qu'une heure donnée la tient) ; une
+  condition datée dont les dates sont passées ne s'applique plus.
+  Jamais appliquées aux heures fixes, éléments commencés, ni aux trajets. La
   nuit (« Nuit », évitée stricte pour tout, 22:00-06:00 par défaut) en est une. `source` dit
   qui l'écrit (`user`, `coach` : jour conseillé et ordre de la semaine, `daylight` : lumière
-  du jour d'un entraînement dehors) ; chaque écrivain ne remplace que ses conditions, une
+  du jour d'un entraînement dehors, `time` : l'heure donnée par l'utilisateur) ; chaque
+  écrivain ne remplace que ses conditions, une
   condition modifiée à la main garde sa source.
 - **Conditions de trajet** (`slot.trips`, étape T1 de la refonte U ; les préférences de
   transport) : sur tous les trajets, ou sur ceux d'une activité (`activity_id` : l'aller vers
@@ -577,28 +592,28 @@ Règles du modèle :
 - Une seule sorte de donnée (étape D2 de la refonte U, décision de l'utilisateur du 03/12) :
   l'activité. Catégorie (`study`, `task`, `training`, `race`, `personal`, `class` : un cours,
   ni travail ni portée d'une condition, son heure fixe), mode
-  (fixe/flexible) et verrouillage sont indépendants. Une activité fixe occupe
+  (fixe/flexible) sont indépendants. Une activité fixe occupe
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre, dont la fin est
   son échéance (`latest_end_at` NULL : sans échéance, elle utilise le temps disponible), en
   séances : un seul bloc de toute sa durée, ou découpée en séances de `session_min` à
   `session_max` minutes (étude et tâches fractionnables : 60 à 120 par défaut) pour sa durée
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
-  sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure demandée
-  par `update_event` ou création verrouillée d'une activité d'un seul bloc, de toute catégorie :
-  la séance est verrouillée, les conditions restent sans effet jusqu'au déverrouillage ; l'heure
-  donnée est celle de l'utilisateur, même passée : la fenêtre s'élargit jusqu'à elle, seule
-  l'échéance de l'étude ou d'une tâche n'est jamais dépassée sans son accord ; pour l'étude et
-  les tâches, un bloc du reste dû ; découpées, ou à la création d'un objectif récurrent, l'heure
-  est refusée et une de leurs séances se verrouille ; une occurrence d'objectif d'un seul bloc se
-  verrouille comme une autre activité ; décisions de l'utilisateur du 21/12) et les comptes
-  rendus.
+  sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure donnée
+  par `create_event` ou `update_event` à une activité d'un seul bloc, de toute catégorie,
+  `ops.given_time` : placée à cette heure et tenue par sa condition `time` ; l'heure donnée est
+  celle de l'utilisateur, même passée : la fenêtre s'élargit jusqu'à elle, seule l'échéance de
+  l'étude ou d'une tâche n'est jamais dépassée sans son accord ; pour l'étude et les tâches, un
+  bloc du reste dû ; découpées, ou à la création d'un objectif récurrent, l'heure est refusée :
+  leurs heures se donnent par une condition ; une occurrence d'objectif d'un seul bloc prend
+  une heure comme une autre activité ; une série flexible garde l'heure donnée, décalage depuis
+  le début de la fenêtre de chaque occurrence, `time_minutes` du modèle ; décisions de
+  l'utilisateur du 21/12 et du 22/12) et les comptes rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
   correction la rouvre. Fractionnable ou non selon sa nature et la demande, jamais selon son
   lieu ; avec un lieu, chaque séance a ses trajets. Déclarée terminée (`update_event
-  completed`) ou abandonnée (`cancel_event`) : toutes ses séances restantes, verrouillées
-  comprises, sont annulées (`cancelled`), jamais signalées manquées ; l'historique est
+  completed`) ou abandonnée (`cancel_event`) : toutes ses séances restantes sont annulées (`cancelled`), jamais signalées manquées ; l'historique est
   conservé. Une séance passée non déclarée devient `missed` et son temps est replanifié ; une
   échéance passée avec du travail restant est signalée (`deadline_passed`). Un objectif
   récurrent (« 8 h par semaine ») est une série (`recurrence_series`, gabarit `per`) dont chaque
@@ -609,7 +624,7 @@ Règles du modèle :
   une séance passée non déclarée est replacée tant que la fenêtre le permet.
 - Plan publié (`plan_item`) : chaque élément garde son identifiant d'un calcul à l'autre (UID
   du calendrier HA et iCal). Une séance (`session`) garde l'identifiant de sa ligne, ses
-  états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
+  états (`planned`, `done`, `partial`, `missed`, `cancelled`) ; une séance passée
   reste, quel que soit son état (celle d'une activité de travail jusqu'à la rétention, §10).
   Le calendrier montre chaque séance par `block:<séance>` (une activité fixe par
   `activity:<activité>`) ; la raison d'une séance sans trajet est gardée sous cet identifiant
@@ -651,7 +666,7 @@ Règles du modèle :
   être supprimé ; les clés étrangères `RESTRICT` de `base_location`, `planned_location` et
   `place_access` le garantissent en base, et leurs lignes passées, comme son propre point d'accès permanent,
   partent avec le lieu ; ses alias sont conservés quand une
-  mise à jour ne les mentionne pas ; verrouiller ou déverrouiller une séance la garde en place.
+  mise à jour ne les mentionne pas.
 - Séries : RRULE (python-dateutil) développée en heure locale du fuseau de la série (sûr au
   changement d'heure), matérialisée sur 60 jours glissants, sans nombre maximal
   d'occurrences ; l'identité d'une occurrence est son heure locale d'origine (une ligne par
@@ -768,7 +783,7 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   stricte du coach (jamais avant la fin des séances précédentes) ; durée absente ⇒
   `to_confirm` (jamais devinée), l'utilisateur prévenu ; une compétition sans départ arrive
   « à confirmer » sur la fenêtre de son jour ; renvoi ⇒ mise à jour sur place, sans doublon ;
-  un élément verrouillé, modifié, fait ou annulé par l'utilisateur n'est jamais écrasé
+  un élément modifié (heure donnée comprise), fait ou annulé par l'utilisateur n'est jamais écrasé
   (proposition `coach_plan_change` quand le coach l'a changé depuis la version reçue) ni
   supprimé (gardé, signalé). Les séances importées par Tempo avant l'étape M2 (sources
   `coach_plan`, `email`, `email_llm`) restent telles quelles : historique, le coach ne les met
@@ -1400,7 +1415,7 @@ explicite (« j'arrive à 10 h ») remplace les heures et ne tolère pas de reta
 obligatoire : aucun retard sur un engagement dont le retard n'est pas toléré.
 
 Tolérance (`class_tolerance_minutes`, 10 min par défaut, au plus 30, réglée en conversation) :
-pour un engagement à heure fixe, verrouillé ou commencé dont le retard est toléré,
+pour un engagement à heure fixe ou commencé dont le retard est toléré,
 l'utilisateur accepte au plus d'arriver ce nombre de minutes après le début et de partir autant
 avant la fin. Elle ne sert qu'au **choix du trajet publié** (`planner._Legs._publish`) : le
 modèle CP-SAT réserve toujours le trajet à l'heure (début moins la marge), et le trajet publié
@@ -1506,7 +1521,7 @@ Diagramme d'activité : [D10](docs/model/behaviour.md#d10--replanning).
 fonction pure, décrit plus bas). `planning/engine.py` porte ses entrées et son résultat
 (`PlanningInput`, `PlanningOutcome`) et les règles partagées : chaîne des trajets et présence
 (`route_outings`), conclusion, capacités et validation. Engagements fixes (cours, examens,
-compétitions, activités fixes, verrouillées et en cours) → chaîne des trajets lus dans les
+compétitions, activités fixes et en cours) → chaîne des trajets lus dans les
 tables → un seul modèle (`scheduler/solver.py`) pour les séances de toutes les activités
 flexibles, une seule forme de demande (`scheduler.model.Demand` : minutes à placer, bornes des
 séances, un bloc ayant min = max = minutes, début, échéance, intervalles permis, conditions
@@ -1515,7 +1530,7 @@ souples, prédécesseurs, séances publiées), et leurs trajets → validateur i
 demande : découpée et sans trajet, des familles quotidiennes de séances de début et de durée
 variables ; sinon des séances de durée fixe à des débuts énumérés (un bloc, ou les séances
 d'une demande découpée située, coupées par la seule fonction `scheduler.model.split`, aussi
-utilisée par le démarrage glouton). Les sessions verrouillées ou en cours d'une activité sans
+utilisée par le démarrage glouton). Les séances en cours d'une activité sans
 trajet restent des séances gardées (`PlanningInput.kept`) ; les autres sont des engagements de
 la chaîne. MOTIS
 indisponible (sa sonde au début du calcul, ou une recherche sans réponse : connexion, délai,
@@ -1560,21 +1575,22 @@ audite de nouveau.
   entraînement sans lieu : période incertaine, lieux prévus qui se chevauchent) ; les
   trous d'une journée entre deux intervalles permis ont leur propre non-chevauchement avec les
   séances, partagé par les demandes aux mêmes trous. Jamais sur un engagement fixe, un élément
-  verrouillé ou commencé, ni sur un trajet ;
+  commencé, ni sur un trajet ;
 - échéances (une seule sorte) : aucun travail après sans l'accord de l'utilisateur ;
 - un entraînement par jour (demande du 08/12) : le calcul ne place jamais un entraînement
   flexible le jour local d'un autre entraînement. Les jours des entraînements fixés (heure fixe
-  ou verrouillé : décidés par l'utilisateur) sortent de son `allowed` (`engine._demand`) ; entre
+  ou commencés : décidés par l'utilisateur) sortent de son `allowed` (`engine._demand`) ; entre
   flexibles, au plus un par jour (`solver._add_training_days`, vérifié par `validate_plan`).
   Deux entraînements le même jour ne viennent que d'une décision de l'utilisateur (les deux
-  fixés ou verrouillés). Sans autre jour possible, l'entraînement flexible n'est pas placé
+  fixés ou commencés ; un entraînement tenu à une heure donnée reste flexible pour cette
+  règle). Sans autre jour possible, l'entraînement flexible n'est pas placé
   (signalé). Une compétition n'est pas un entraînement. Les séances d'une même activité
   découpée peuvent tomber le même jour : c'est un seul entraînement (réponse de l'utilisateur
   du 09/12) ;
-- éléments verrouillés et en cours gardés tels quels ;
+- éléments en cours gardés tels quels ;
 - l'ordre (`{after}`) : une séance jamais avant la fin de chacune des séances placées des
   activités qu'elle suit, en paires explicites (une séance absente ne rompt pas l'ordre des
-  autres ; un prédécesseur verrouillé, commencé ou fixe n'est pas ordonné) ;
+  autres ; un prédécesseur commencé ou fixe n'est pas ordonné) ;
 - trajets faisables (trouvés par MOTIS) ;
 - séquence physiquement possible (`validate_journeys`, sur le plan final) : jamais deux
   trajets en même temps ; chaque trajet part de là où est l'utilisateur (activité ou arrivée
@@ -1664,14 +1680,14 @@ un avertissement est notifié.
 **Stabilité** : déplacer un élément publié coûte d'autant plus qu'il est proche (nombre
 d'éléments déplacés, amplitude du décalage, temps restant), le jour même compris : un simple
 coût, jamais un épinglage.
-Mode `global` uniquement sur demande explicite (stabilité ignorée, verrouillé et en cours
-protégés). Les séances précédentes des familles encore admissibles alimentent les
+Mode `global` uniquement sur demande explicite (stabilité ignorée, en cours protégé, heure
+donnée tenue par sa condition). Les séances précédentes des familles encore admissibles alimentent les
 indications de démarrage de CP-SAT avec les créneaux gloutons. Chaque séance ne peut tenir lieu
 que d'une seule séance antérieure dans le coût de stabilité.
 
 **Publication** (`planning/service.py`, `replan`, dans la transaction du calcul) : le plan
 calculé devient les lignes de `plan_item`, chacune gardant son identifiant.
-- Séances (une seule publication, `_publish_sessions`) : les séances verrouillées ou en cours
+- Séances (une seule publication, `_publish_sessions`) : les séances en cours
   restent telles quelles, les séances passées aussi sauf celles des activités que ce calcul
   place (une activité de travail a déjà ses séances passées manquées). Les autres séances
   prévues sont appariées activité par activité aux nouvelles : par début le plus proche, puis
@@ -1692,13 +1708,14 @@ l'observation du worker). Une heure fixée par `update_event` est déjà dans le
 de l'opération rapporte ce déplacement, le calcul suivant seulement ce qu'il induit.
 
 **Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation (le jour même
-compris : tout ce qui n'est ni fixe, ni verrouillé, ni commencé est replacé librement),
+compris : tout ce qui n'est ni fixe, ni commencé est replacé librement, une heure donnée
+tenue par sa condition),
 nouvel essai après une panne MOTIS, rappels, contrôle de départ.
 
 **Opérations soumises à accord** (`proposal`) : changement du coach sur une séance protégée,
 planifier au-delà d'une échéance (nouvelle échéance
-simulée par `update_event` (`deadline`) puis `plan_now` `dry_run`, appliquée sur accord). Un élément verrouillé ne bouge qu'une fois déverrouillé par
-l'utilisateur (`set_lock`).
+simulée par `update_event` (`deadline`) puis `plan_now` `dry_run`, appliquée sur accord). Une activité tenue à une heure donnée ne bouge qu'une fois sa
+condition retirée ou remplacée par l'utilisateur.
 
 **Diagnostics** : le moteur émet des points typés (`Issue` : code, sujet, texte) ; le résumé
 garde leur texte. Une notification de point à vérifier a pour clé son code et son sujet (le
@@ -1781,7 +1798,7 @@ seul planificateur depuis l'étape 6e) :
   vers la seconde, retour à la base quand elle change pendant la première ou qu'un lieu prévu
   couvre la nuit, vers un lieu prévu qui commence après elle, rien quand la base change dans
   la nuit), puis depuis la base de la seconde. Les trajets d'une activité insérée évitent les engagements,
-  les blocs verrouillés et les périodes incertaines ; ceux entre deux nœuds fixes ne
+  les séances en cours et les périodes incertaines ; ceux entre deux nœuds fixes ne
   contournent que ce que le modèle place.
 - Tolérance (refonte U, R3) : hors du modèle, qui vise toujours le début moins la marge. À la
   publication seulement, sur un arc vers ou depuis un engagement dont le retard est toléré, la
@@ -1828,7 +1845,7 @@ donne pour chaque échéance manquée la cause chiffrée
 engagements, trajets et entraînements). Le calcul de capacité représente l'union des fenêtres
 libres et s'arrête aux limites de l'activité et de l'horizon. L'effort (`effort`) distingue les
 minutes réservées, avant et après l'échéance, et les minutes restant à faire ou à placer. Une
-séance verrouillée tardive reste réservée et laisse l'échéance non couverte.
+séance en cours tardive reste réservée et laisse l'échéance non couverte.
 La capacité optimiste ignore les activités flexibles. Elle donne un manque minimal chiffré
 dans l'horizon courant. Les noyaux CP-SAT nécessiteraient de rendre obligatoires des contraintes
 que le modèle optimise aujourd'hui avec le reliquat. Le diagnostic garde la distinction entre
@@ -1870,14 +1887,15 @@ Diagramme d'états : [D14](docs/model/behaviour.md#d14--proposal).
   moment-là ; une demande écrite pendant l'accord par le contrôle de départ (`place`,
   `departure`, sans verrou du planificateur) attend la fin de l'accord, puis reste demandée.
 - Conflits entre engagements de toutes catégories (cours, compétitions, rendez-vous fixes,
-  activités verrouillées ou commencées, séances d'étude verrouillées), détectés en un seul
+  activités et séances commencées), détectés en un seul
   endroit (`planning/engine.find_conflicts`) et repris dans le résumé de chaque version, même
   rejetée : chacun produit une notification de conflit (`fixed_conflict`, `race_conflict` avec
-  une compétition) ; rien ne bouge, l'utilisateur arbitre (déverrouiller par `set_lock` laisse
-  le calcul suivant replacer l'élément). Une activité déjà commencée n'est jamais déplacée.
+  une compétition) ; rien ne bouge, l'utilisateur arbitre. Une activité déjà commencée n'est
+  jamais déplacée. Une heure donnée n'est pas un engagement : un engagement fixe qui la
+  recouvre laisse l'activité sans créneau (signalé), jamais ailleurs.
   Changement iCal (même le jour même) : le cours officiel est enregistré immédiatement et la
-  réoptimisation replace ce qu'il déplace, sauf ce qui est verrouillé ou commencé.
-  Déverrouiller une séance la laisse en place, sans la supprimer. Les rappels relatifs suivent
+  réoptimisation replace ce qu'il déplace, sauf ce qui est commencé ou tenu à une heure
+  donnée. Les rappels relatifs suivent
   le planning publié, jamais une proposition.
 - Accord et refus se font en conversation, en langage naturel (§4). Objectif : éviter les
   modifications involontaires, sans sécurité excessive pour un usage personnel. Garanties :
@@ -1907,7 +1925,7 @@ Diagramme d'états : [D14](docs/model/behaviour.md#d14--proposal).
     que le calcul ne lit pas (au-delà de l'horizon, déjà répondues), la réponse valant pour
     toutes les séries du titre (décision de l'utilisateur du 19/12) ; conflit (`fixed_conflict`,
     `race_conflict`) : `{"type": "conflict", "item": <élément nommé en premier dans son texte>,
-    "locked": <séance verrouillée gardée telle quelle>}`. Le calcul les garde avec ses questions
+    "held": <séance en cours gardée telle quelle>}`. Le calcul les garde avec ses questions
     et conflits, y compris dans le plan d'un aperçu (`details.publication`) ; un aperçu
     enregistré avant la 0.24 les publie sans sujet.
     Les questions du planificateur lui-même (origine inconnue, lieux prévus qui se
@@ -2100,8 +2118,8 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   `test_a_compromised_journey_is_told_once_while_it_stays_published`,
   `test_a_cancellation_is_told_once_across_a_failed_refresh`,
   `test_the_compromise_memory_stays_while_the_journey_joins_the_same_places`).
-- Activité que le planificateur peut déplacer (séance flexible non verrouillée : étude,
-  entraînement, tâche ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
+- Activité que le planificateur peut déplacer (séance flexible : étude,
+  entraînement, tâche, sauf tenue à une heure donnée ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
   « aucun trajet » ; le recalcul la déplace et la notification de son nouvel horaire suit. Son
   trajet garde une seule identité, l'activité (`departure:<activité>:live`, un engagement fixe : son
   début officiel) : une seule notification, mise à jour ; déplacée (autre `due_at`, le début
@@ -2339,8 +2357,8 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | Besoin | État | Preuve / écart |
 |---|---|---|
 | B01 Conversation | Partiel | Depuis la 0.22.0, le corpus de conversation passe par la boucle de Lia elle-même (`tests/integration/lia_pilot.py`, modèle simulé, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`), avec Lia 0.3.1 (Claude), dépendance de développement épinglée sur son tag `lia-v0.3.1` (`[tool.uv.sources]` de `backend/pyproject.toml`), la version du service `lia` dans la pile de production (`portainer/assistant/stack.yml` de mtx26/infrastructure), en local comme en CI ; l'API Claude y est simulée comme dans les tests de Lia (SDK `anthropic` sur un transport `httpx2` scripté). Le scénario de Solre-sur-Sambre vérifie la reprise du travail, l'annulation de l'entraînement, la conservation du souper et l'absence de trajet associé au travail. Les tests couvrent les précisions successives, l'isolation par fil et utilisateur, l'expiration, le refus, l'atomicité et les reprises. Le modèle réel de Lia (Claude) n'est pas vérifié ici. Le contrat avec le client Home Assistant est couvert par `test_ha_contract.py`. |
-| B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, verrouillage (`test_operations.py`). |
-| B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, verrouillées comprises, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
+| B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, heure donnée (`test_operations.py`). |
+| B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas en service continu au 25/11 (worker non déployé). Worker déployé et actif en production depuis le 06/12 (0.9.0, URL lue alors dans le secret `tempo_ics_url`) ; la 0.10.0, qui prend l'URL saisie dans HA, est publiée le 07/12 mais pas encore déployée. |
 | B05 Études | Vérifié | Séances de 60 à 120 min par défaut (120 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox, relecture de ses seuls éléments avec leur début planifié, issue #42 ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). Déployé en production le 06/12 avec la 0.9.0 (pile `tempo`, une réplique, 1/1). **coachbox réel contre Tempo : vu en production** : en décembre, coachbox 0.5.0 a lu 4 e-mails réels du coach et envoyé 6 séances à Tempo (relevé en lecture seule du 21/12, mtx26/coachbox#4). |
@@ -2348,7 +2366,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par le schéma `0037` (comparaison `pg_dump` à la chaîne fusionnée, 08/12 ; `test_persistence.py` : schéma et migrations) ; zones de Home Assistant liées aux lieux, rayon de zone pour le lieu atteint (`test_zones.py`, `test_transport_location.py`, et `homeassistant/tests/test_zones.py`). |
 | B09 Transport | Vérifié | MOTIS v2.11.4 à Bruxelles et sur le graphe national. `test_motis_live.py` couvre départ, arrivée, plage et absence de candidat. `test_motis_belgium_live.py` couvre le routage avec un identifiant issu du géocodeur. `test_itinerary.py` et `test_access.py` couvrent la recherche en une ou deux requêtes, les bornes, les critères, les trajets directs, la disponibilité des accès aux deux extrémités et le départ depuis l'arrêt d'un point d'accès, que `test_motis_live.py` vérifie aussi sur MOTIS réel. |
 | B10 Planning mixte | Vérifié | Un seul modèle CP-SAT pour l'étude et toutes les activités (un seul poids par minute non placée, aucune catégorie prioritaire) ; présence unique (règle du retour du §7, décision de l'utilisateur du 07/12 : après chaque lieu, retour là où il doit être s'il peut y rester au moins 1 h 30 avant son départ suivant, `const.HOME_STAY`, sinon directement plus loin ; sans lieu ensuite ce soir-là, retour à la base ; une seule décision, `engine._back_to` ; étude là où est l'utilisateur, entraînement à la résidence à la base en vigueur) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence à l'heure donnée pour ce jour (`set_residence_switch`), sinon après le dernier cours, à 12 h sans cours ; retard toléré par engagement (examen, examen incertain et compétition : non), tolérance au seul choix du trajet publié ; trajets réels corrigés (C8) ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`). |
-| B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
+| B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour replacé sans accord, commencé ou tenu à une heure donnée gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). Une décision se prend en premier (#44, décision du 21/12) : après une lecture du tour ou après la première réponse du modèle (`lia/answer`), elle est refusée et la demande attend toujours (`test_a_decision_comes_before_anything_the_model_reads`) ; tout outil de Claude autre que `propose_changes` après son aperçu le périme (`test_a_read_after_claude_s_preview_makes_it_lapse`). Sans `lia/answer`, Lia ne peut plus décider ; Lia l'envoie depuis sa 0.3.2 (en production le 21/12, Lia#1). Écarts : ce que le modèle lit avant de décider échappe à la garde, c'est-à-dire les données de la demande en attente données avec le message (titre d'une proposition du coach) et, chez Claude, ce qu'il lit avant son aperçu ou par un autre service de la passerelle MCP de la maison ; tous les fils de Claude n'en font qu'un, donc une lecture dans une autre conversation Claude périme aussi l'aperçu. |
 | B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; une notification en direct par trajet, ouverte avant le départ, avec le son seulement à l'ouverture et quand elle devient plus urgente (#6, partie A), y compris sans GPS (départ du plan, dit dans la notification) ; « Tu n'es pas parti. Tu vas au cours ? » posée par elle, boutons de Lia (#6, partie B) ; textes courts, prochain véhicule en cas de retard ; une seule source de notifications (HA ne les duplique plus). Questions et problèmes par Lia (#36, 0.25.0) : boîte, revue sans l'utilisateur, choix prouvé appliqué, question relayée, élément changé pendant sa revue, appui sans le modèle, par le vrai serveur MCP sur PostgreSQL (`test_lia_inbox.py`) ; l'intégration ne les envoie plus et émet `lia_inbox` (`homeassistant/tests/test_notify_bridge.py`). Livraison aux téléphones de l'app choisis, au format de l'app, niveau d'interruption par sorte, demande de position au seul téléphone du tracker (#46, 0.26.0, `test_notify_bridge.py`). **Non vérifié** : avec la vraie boucle de Lia et son modèle, et sur le téléphone (ni la livraison au format de l'app sur un vrai téléphone). |
@@ -7872,6 +7890,53 @@ Revue de `eaef313`.
 - Étiquette `latest` des images (décision de l'utilisateur du 21/12) : laissée sur 0.22.1 par
   la 0.23.0, elle est déplacée sur 0.23.0 (images 0.22.1 gardées), puis l'étape `promote` de la
   CI la pose sur les images de chaque version, avec `X.Y.Z`. Aucune pile ne l'utilise.
+
+### Plus de cadenas : une heure donnée est une condition (issue #43, 22/12/2026)
+
+- Décisions de l'utilisateur du 21/12 (« des contraintes flexibles et fixes, c'est tout, pas
+  de cadenas ») et du 22/12 (« datée stricte qui force ») : le verrou des séances
+  (`plan_item.locked`, `set_lock`, `locked` de `create_event` et des vues) est retiré. Une
+  heure donnée à une activité flexible d'un seul bloc écrit une condition stricte voulue datée
+  de source `time` (`ops.given_time`, une seule implémentation pour `create_event`,
+  `update_event` et les séries) et place l'activité ; `Rules.allowed` tient toute activité dans
+  ses plages strictes voulues datées propres (sur une catégorie ou sur tout, une condition
+  datée ne concerne toujours que les séances de ses jours). Une série flexible (hors objectif
+  récurrent) garde l'heure par `time_minutes` de son modèle. Seules les séances en cours
+  restent gardées telles quelles (`Session.held`). La migration 0045 convertit chaque verrou
+  en condition `time` de son activité, marquée modifiée par l'utilisateur (montée et descente
+  vérifiées).
+- Ce que le verrou faisait et que la condition garde (relecture indépendante du 22/12) : une
+  heure hors de la grille tenue à la minute (`solver._candidates`, `validate`) ; une heure
+  passée qui ne tient plus (`load_rules`) : le travail manqué se replanifie ; une durée
+  changée, tenue de la même heure (`catalog._time_kept`) ; l'alerte de départ d'une activité
+  à son heure (`jobs._movable`, l'heure donnée comparée au début de la séance) ; l'heure levée
+  par l'accord d'une proposition d'un service et comptée dans sa révision
+  (`_apply_coach_change`, `proposal_revision`) ; un élément d'un service dont l'utilisateur a
+  donné l'heure, protégé (`user_modified`). Une heure se libère aussi par `update_event`
+  `clear_time` (comme `clear_deadline`), la série entière avec la portée `series` ou
+  `following` ; une occurrence libérée (`delete_condition`) ne suit plus l'heure de sa série.
+  Une heure se donne seulement avec une durée connue (« durée non précisée » sinon, comme à la
+  création du travail).
+- Conséquences de la règle, non tranchées une à une avec l'utilisateur :
+  - une condition stricte voulue datée d'une activité, écrite à la main, la force aussi dans
+    ses plages ;
+  - une heure donnée contraire à une autre condition stricte, ou recouverte par un engagement
+    fixe, laisse l'activité sans créneau (signalé dans le plan) au lieu de l'emporter ; plus de
+    notification de conflit pour elle ;
+  - une activité tenue n'a pas la tolérance de retard des engagements à heure fixe ;
+  - un entraînement tenu reste flexible pour la règle d'un entraînement par jour : deux
+    entraînements tenus le même jour, ou un tenu le jour d'un entraînement fixe, en laissent
+    un sans créneau ;
+  - une heure donnée au-delà de l'horizon de calcul n'apparaît dans le calendrier qu'une fois
+    l'horizon atteint, comme toute activité flexible ;
+  - l'étude ou une tâche découpée, et un objectif récurrent, refusent toujours une heure
+    (« ses heures se donnent par une condition ») ; une heure donnée à la série d'un objectif
+    décale sa période, comme avant ; un verrou existant sur une séance d'une activité découpée
+    devient une condition de toute l'activité (aucun verrou en production le 22/12).
+- **Vérifié** : `test_conditions.py`, `test_operations.py` (événement, étude, tâche, série,
+  libération, durée), `test_scheduler.py` (hors grille), `test_worker.py` (alerte),
+  `test_services.py` (accord), `test_plan_characterization.py`, `test_persistence.py`
+  (migration), suite complète. Non vérifié en production.
 
 ### À trancher par l'utilisateur (0.23.0)
 

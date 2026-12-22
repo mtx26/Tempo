@@ -132,7 +132,7 @@ def route(result: PlanResult) -> list[object]:
 
 
 def placed(result: PlanResult) -> list[Session]:
-    return [s for s in result.sessions if s.ref is not None and not s.locked]
+    return [s for s in result.sessions if s.ref is not None and not s.held]
 
 
 def study(minutes: int, **kw: object) -> Demand:
@@ -187,17 +187,17 @@ def test_two_inserted_activities_follow_each_other_directly() -> None:
     assert link.spans[0].start >= first.end and link.spans[0].end == second.start
 
 
-def test_a_mandatory_journey_across_a_locked_block_is_kept() -> None:
-    """The only journey to the class crosses a locked study block: kept as it is (a journey
+def test_a_mandatory_journey_across_a_held_block_is_kept() -> None:
+    """The only journey to the class crosses a held study block: kept as it is (a journey
     between two fixed nodes avoids only what the model places)."""
-    locked = Session("maths", "Maths", at(9, 10), at(9, 40), locked=True, ref="block:m")
+    held = Session("maths", "Maths", at(9, 10), at(9, 40), held=True, ref="block:m")
     result = solve(
-        problem(network([], {}), [], fixed=[locked], demands=[study(0)]),
+        problem(network([], {}), [], fixed=[held], demands=[study(0)]),
         time_limit_seconds=5,
         workers=1,
     )
     assert result.solver_status in ("OPTIMAL", "OPTIMAL_BY_BOUND", "FEASIBLE")
-    assert locked in result.sessions
+    assert held in result.sessions
 
 
 def test_an_inserted_journey_avoids_what_is_held() -> None:

@@ -377,7 +377,7 @@ def sync_feed(
                 "ics_changed",
                 f"{label} modifié",
                 " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
-                "les éléments verrouillés ou commencés restent en place.",
+                "les éléments commencés restent en place.",
                 f"ics_changed:{run.id}",
             )
         if soon or any(_starts_before(c, until) for c in changes):

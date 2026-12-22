@@ -5,8 +5,8 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 - work log: the work done on an activity of a work category (``const.WORK_CATEGORIES``) is the
   SUM of its ``work_log`` entries (idempotent by key; a correction is a negative entry); its
   rest is its duration less that sum (``remaining``); reaching its duration closes it;
-- closing an activity (done or cancelled): every remaining planned session is cancelled,
-  locked ones included; history (done sessions, work log) is kept;
+- closing an activity (done or cancelled): every remaining planned session is cancelled;
+  history (done sessions, work log) is kept;
 - deleting an activity (``delete_activity``, the only way): the order ranges {after: id} that
   point to it go too;
 - recurrence: RRULE series (python-dateutil) materialised as activity rows on a bounded
@@ -16,7 +16,8 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   from one occurrence keeps the bounds of its rule); a recurring goal is a series whose
   occurrences last their period (``per``);
 - conditions written for an activity by a source (the coach's day and order, the daylight of
-  an outdoor training) replace only that source's conditions of the activity;
+  an outdoor training, the time the user gives it) replace only that source's conditions of
+  the activity;
 - an element of a service of the API (``source`` + ``source_ref``, e.g. the coach's sessions
   sent by coachbox) is written by ``upsert_from_source`` only: created, updated in place,
   never overwritten once the user protected it (a proposal when its source changed it); the
@@ -122,7 +123,7 @@ def record_work(
 
 def close(session: Session, row: ActivityRow, status: str) -> int:
     """The activity is done or cancelled: every remaining planned session is cancelled,
-    locked ones included, never reported as missed. Returns their number."""
+    never reported as missed. Returns their number."""
     row.status = status
     planned = [s for s in row.sessions if s.state == "planned"]
     for planned_session in planned:
@@ -169,6 +170,7 @@ TEMPLATE_FIELDS = frozenset(
         "session_min",
         "session_max",
         "window_minutes",
+        "time_minutes",
         "per",
         "place_id",
         "notes",
@@ -333,6 +335,7 @@ def expand_series(
         _apply_template(row, series.template, occurrence.start)
         session.add(row)
         daylight(session, row, ZoneInfo(series.timezone))
+        _series_time(session, row, series)
         created += 1
     session.flush()
     return created
@@ -435,17 +438,18 @@ def cancel_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
 def update_series(
     session: Session, series: RecurrenceSeriesRow, changes: dict[str, Any], now: datetime
 ) -> int:
-    """Change the whole series: future occurrences not changed alone (``user_modified``) nor
-    locked are rebuilt."""
+    """Change the whole series: future occurrences not changed alone (``user_modified``) are
+    rebuilt, with the series' time (``time_minutes``)."""
     unknown = set(changes) - TEMPLATE_FIELDS
     if unknown:
         raise DomainError(f"champs inconnus : {', '.join(sorted(unknown))}")
     series.template = {**series.template, **changes}
     updated = 0
     for row in _future_rows(session, series, None):
-        if row.earliest_start_at < now or row.locked or row.user_modified:
+        if row.earliest_start_at < now or row.user_modified:
             continue
         _apply_template(row, series.template, row.earliest_start_at)
+        _series_time(session, row, series)
         if DAYLIGHT_FIELDS & set(changes):
             daylight(session, row, ZoneInfo(series.timezone))
         updated += 1
@@ -518,13 +522,51 @@ def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
     set_conditions(session, row.id, "daylight", True, conditions)
 
 
+def given_time(
+    session: Session, row: ActivityRow, begin: datetime, minutes: int, tz: ZoneInfo
+) -> None:
+    """The time the user gives to a flexible activity (#43, user's decisions of 21/12 and
+    22/12): placed there for ``minutes`` and held by a strict wanted condition of its own
+    (source ``time``), which replaces the time given before; the condition removed, or its
+    time over (``planning.service.load_rules``), the activity is free again."""
+    start = utc(begin)
+    end = start + timedelta(minutes=minutes)  # real minutes, as its session
+    held = Range(
+        from_=f"{start.astimezone(tz):%Y-%m-%dT%H:%M}", to=f"{end.astimezone(tz):%Y-%m-%dT%H:%M}"
+    )
+    set_conditions(session, row.id, "time", True, [(None, [held])])
+    row.place(start, minutes=minutes)
+
+
+def given_at(session: Session, activity_id: uuid.UUID, tz: ZoneInfo) -> datetime | None:
+    """The time given to an activity (its condition ``time``), None without one."""
+    ranges = session.scalar(
+        select(ConditionRow.ranges).where(
+            ConditionRow.activity_id == activity_id, ConditionRow.source == "time"
+        )
+    )
+    return Range.model_validate(ranges[0]).period(tz)[0] if ranges else None
+
+
+def _series_time(session: Session, row: ActivityRow, series: RecurrenceSeriesRow) -> None:
+    """An occurrence of a flexible series given a time (template ``time_minutes``: after the
+    start of its window) gets it, as one activity given that time (``given_time``); the time
+    of the series removed, the occurrence is free again."""
+    offset = series.template.get("time_minutes")
+    if offset is None:
+        set_conditions(session, row.id, "time", True, [])
+    elif row.scheduling == "flexible" and row.duration_minutes is not None:
+        begin = row.earliest_start_at + timedelta(minutes=int(offset))
+        given_time(session, row, begin, row.duration_minutes, ZoneInfo(series.timezone))
+
+
 # --- elements of a source ------------------------------------------------------------------------
 
 
 def protected(row: ActivityRow) -> bool:
-    """Locked, edited by the user, or no longer open (done, partly done, missed or cancelled):
-    its source never overwrites nor removes it."""
-    return row.locked or row.user_modified or row.status not in ACTIVE_STATES
+    """Edited by the user (a time given included), or no longer open (done, partly done,
+    missed or cancelled): its source never overwrites nor removes it."""
+    return row.user_modified or row.status not in ACTIVE_STATES
 
 
 def suggested(

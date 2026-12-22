@@ -29,16 +29,20 @@ examples, with English translations. The rules they rely on are in
 - « Cette semaine, plutôt le soir pour le sport » (*this week, preferably evenings for sport*):
   a temporary preference that expires on its own.
 
-## Keep an item in place
+## Give an item a time
 
-- « Verrouille mon entraînement » (*lock my training*) keeps it in place. Unlock it to release
-  it.
-- « Mets la marche jeudi à 15 h » (*put the walk on Thursday at 3 pm*) fixes the activity at
-  that time, even a time already past or « maintenant » (*now*): it is locked, its window widens
-  to that time if needed, and its conditions have no effect until it is unlocked. The same goes
-  for study or a task in one block, for the work it still needs, as long as it ends before its
-  deadline; work split in sessions keeps its time open: lock one of its sessions instead.
-- A conflict with a locked item is notified, and nothing moves.
+- An activity is fixed or flexible; there is no lock.
+- « Mets la marche jeudi à 15 h » (*put the walk on Thursday at 3 pm*) places the activity at
+  that time and holds it there with a strict condition, even a time already past or
+  « maintenant » (*now*): its window widens to that time if needed. A new time replaces the
+  previous one; removing the condition (or the time) frees it, and a time over no longer holds
+  it: what remains is planned again. Its other conditions still apply: if they rule that time
+  out, the activity stays without a slot and this is reported. The same goes for
+  study or a task in one block, for the work it still needs, as long as it ends before its
+  deadline, and for each occurrence of a flexible series. Work split in sessions keeps its
+  time open: give it a condition instead.
+- Started items never move. A conflict between them and fixed commitments is notified, and
+  nothing moves.
 - « Réorganise toute ma semaine » (*reorganise my whole week*) asks for a global
   reorganisation.
 

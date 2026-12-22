@@ -171,13 +171,13 @@ def data(**overrides: Any) -> PlanningInput:
 def placed(outcome: PlanningOutcome) -> list[Session]:
     """The sessions placed at enumerated starts (the activities of one block)."""
     result = outcome.result
-    return [] if result is None else [s for s in result.sessions if s.ref and not s.locked]
+    return [] if result is None else [s for s in result.sessions if s.ref and not s.held]
 
 
 def blocks(outcome: PlanningOutcome) -> list[Session]:
     """The sessions of the families (study) and those kept."""
     result = outcome.result
-    return [] if result is None else [s for s in result.sessions if s.ref is None or s.locked]
+    return [] if result is None else [s for s in result.sessions if s.ref is None or s.held]
 
 
 def trips(outcome: PlanningOutcome, day: int) -> list[tuple[str, str]]:
@@ -3161,7 +3161,7 @@ def test_the_planner_never_puts_two_trainings_on_the_same_day() -> None:
 
 
 def test_a_flexible_training_avoids_the_day_of_a_fixed_training() -> None:
-    """Un entraînement fixé (décidé par l'utilisateur : heure fixe ou verrouillé) garde sa
+    """Un entraînement fixé (décidé par l'utilisateur : heure fixe ou commencé) garde sa
     journée : l'entraînement flexible va un autre jour."""
     fixed = Commitment(
         "fixed",

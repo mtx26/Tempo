@@ -13,9 +13,9 @@ Persistence rules:
   that are not routed) and notified (a technical failure never destroys the last valid
   schedule). MOTIS unavailable: no outcome at all, the published plan stays
   (``RoutingUnavailableError``, notified and tried again by the worker).
-- Locked sessions, and those under way, are never moved: an overlap with another commitment
-  is notified (the user unlocks with ``set_lock``). Everything else, the current day included,
-  is placed again by the model (stability is a cost).
+- Sessions under way are never moved: an overlap with another commitment is notified.
+  Everything else, the current day included, is placed again by the model (stability is a
+  cost; a time the user gave holds by its condition, ``Rules.allowed``).
 - Questions, issues and conflicts are published through the shared notification service
   (``db.store``), de-duplicated by their identity (an issue by its kind and subject, never by
   its wording); a question or issue that disappeared from the latest plan is resolved
@@ -188,13 +188,15 @@ class Rules:
         self, window: Interval, category: str, activity: str | None = None
     ) -> list[Interval]:
         """``window`` less what the strict conditions forbid: an avoided one its spans, a
-        wanted one everything outside its spans (on the days it concerns)."""
+        wanted one everything outside its spans (on the days it concerns, every day for one of
+        an activity: the user's decision of 22/12, #43, a time given to it holds it there)."""
         allowed = [window]
         for c in self.conditions:
             if c.weight is not None or not c.concerns(category, activity):
                 continue
             if c.wanted:
-                keep = [*c.spans, *([] if c.days is None else subtract(window, c.days))]
+                free = c.days is not None and c.activity is None
+                keep = [*c.spans, *(subtract(window, c.days or ()) if free else [])]
                 allowed = [part for w in allowed for part in subtract(w, subtract(w, keep))]
             else:
                 allowed = [part for w in allowed for part in subtract(w, c.spans)]
@@ -213,8 +215,8 @@ class Rules:
 
 def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -> Rules:
     """Every condition of the schedule (those of the journeys: ``store.trip_conditions``; of
-    an activity, only one still to place), its ranges expanded on the local days from
-    ``start`` to ``end`` and ``NEAR`` around."""
+    an activity, only one still to place; a dated one whose dates are over, none), its ranges
+    expanded on the local days from ``start`` to ``end`` and ``NEAR`` around."""
     days = _days(start - NEAR, end + NEAR, tz)
     placeable = select(ActivityRow.id).where(
         ActivityRow.status == "active", ActivityRow.ends_after(start)
@@ -231,6 +233,8 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
         timed = [r for r in ranges if r.after is None]
         spans = [span for day in days for r in timed if (span := r.on(day, tz)) is not None]
         dated = bool(timed) and all(r.dated() for r in timed)
+        if dated and all((last := r.period(tz)[1]) is not None and last <= start for r in timed):
+            continue  # its dates are over: a time given and gone no longer holds its activity
         conditions.append(
             Condition(
                 row.wanted,
@@ -347,7 +351,7 @@ def _commitment(
     *,
     late: bool,
 ) -> Commitment:
-    """A fixed activity, or a session of one that never moves (locked or under way): a
+    """A fixed activity, or a session of one that never moves (under way): a
     commitment, at the residence in force for a training without place."""
     return Commitment(
         ref,
@@ -443,11 +447,11 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
             late = bool(act.late_allowed) and act.attendance is None
             commitments.append(_commitment(act, ref, *times, place, departure, late=late))
             continue
-        # Its sessions locked, and those under way, never move: commitments (with their
-        # journeys), or kept as they are without journeys.
+        # Its sessions under way never move: commitments (with their journeys), or kept as
+        # they are without journeys.
         key = str(act.id)
         planned = [s for s in act.sessions if s.state == "planned"]
-        held = [s for s in planned if s.end_at > now and (s.locked or s.start_at <= now)]
+        held = [s for s in planned if s.start_at <= now < s.end_at]
         journeys = place is not None or act.kind == "training" or not act.split
         for item in held:
             if journeys:
@@ -463,7 +467,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                         act.title,
                         item.start_at,
                         item.end_at,
-                        locked=True,
+                        held=True,
                         ref=f"block:{item.id}",
                     )
                 )
@@ -637,16 +641,14 @@ LABELS = {
 
 def _conflicts(conflicts: list[Conflict], tz: ZoneInfo) -> list[dict[str, Any]]:
     """The conflicts of a calculation as it publishes them (``_publish_conflicts``): the
-    notification of each (nothing moves, the user arbitrates: ``set_lock`` frees a locked item),
+    notification of each (nothing moves, the user arbitrates),
     its description in the summary and how a new one is told."""
     found = []
     for conflict in conflicts:
         other = conflict.other
         race = CommitmentKind.RACE in (conflict.subject_kind, other.kind)
         subject = (
-            "la séance verrouillée"
-            if conflict.subject_kind is None
-            else LABELS[conflict.subject_kind]
+            "la séance en cours" if conflict.subject_kind is None else LABELS[conflict.subject_kind]
         )
         when = other.start.astimezone(tz).isoformat(timespec="minutes")
         found.append(
@@ -664,11 +666,11 @@ def _conflicts(conflicts: list[Conflict], tz: ZoneInfo) -> list[dict[str, Any]]:
                 "told": f"« {conflict.subject_title} » chevauche « {other.title} » le "
                 f"{conflict.subject_start.astimezone(tz):%d/%m à %H:%M}",
                 # The item its text names first, and whether it is a session kept as it is
-                # (locked: ``set_lock`` frees it), issue #36.
+                # (under way), issue #36.
                 "subject": {
                     "type": "conflict",
                     "item": conflict.subject_ref,
-                    "locked": conflict.subject_kind is None,
+                    "held": conflict.subject_kind is None,
                 },
             }
         )
@@ -960,8 +962,8 @@ def _match_sessions(
 def _publish_sessions(
     session: Session, computed: dict[str, Any], version: ScheduleVersion, now: datetime
 ) -> dict[str, Any]:
-    """The sessions of the plan, at the time it was computed (``now``): locked and under-way
-    ones keep their row, and so do past ones of activities this calculation did not place.
+    """The sessions of the plan, at the time it was computed (``now``): under-way ones keep
+    their row, and so do past ones of activities this calculation did not place.
     Every other planned session is matched, activity by activity, to a new one
     (``_match_sessions``): a matched row is moved (start changed) or resized, the others are
     removed or added. The computation stamps every planned
@@ -973,7 +975,6 @@ def _publish_sessions(
         for row in session.scalars(
             select(PlanItemRow).where(
                 PlanItemRow.kind == "session",
-                PlanItemRow.locked.is_(False),
                 PlanItemRow.state == "planned",
             )
         )
@@ -1126,9 +1127,10 @@ def calculate(
     the worker's budget), as ``publish`` publishes it: plain data, which a preview keeps to
     publish it as it is once agreed (user's decision of 19/12, issue #2).
 
-    ``mode = "global"`` (explicit request only) drops stability. Locked and under-way items stay
-    protected in every mode. MOTIS unavailable: ``RoutingUnavailableError``, nothing computed
-    (the published plan stays until MOTIS answers again)."""
+    ``mode = "global"`` (explicit request only) drops stability. Under-way items stay protected,
+    and a time given holds its activity, in every mode. MOTIS unavailable:
+    ``RoutingUnavailableError``, nothing computed (the published plan stays until MOTIS answers
+    again)."""
     routing_with_access = access_routing(session, routing)
     missed = mark_missed_blocks(session, now)
     close_periods(session, now)
@@ -1200,7 +1202,7 @@ def calculate(
                 "ref": s.ref,
             }
             for s in result.sessions
-            if not s.locked
+            if not s.held
         ],
         "journeys": [_journey_row(trip) for trip in outcome.travel],
         "conflicts": _conflicts(outcome.conflicts, tz),

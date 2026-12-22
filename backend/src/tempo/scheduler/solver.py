@@ -30,7 +30,7 @@ The journeys are in the model (``PlanningProblem.travel``): an open circuit (``a
 through the fixed located nodes, each located activity inserted in one gap or absent, every arc
 taken its one way (``Passage``, on time: the tolerance only chooses the published journey) read
 at the start of the activity it reaches or leaves (``add_element`` on its start index). The
-journeys of an inserted activity avoid every constant (commitments, locked blocks, uncertain
+journeys of an inserted activity avoid every constant (commitments, held sessions, uncertain
 periods); the journeys between two fixed nodes avoid only what the model places (a mandatory
 journey is kept). Placing is weighed above every preference and stability cost together: the
 placement weight is scaled by one global factor (``_Builder._dominance``).
@@ -687,18 +687,27 @@ class _Builder:
         return cost
 
     def _candidates(self, index: int, piece: Piece) -> tuple[int, list[int], list[int]]:
-        """Duration, candidate starts (grid, windows, outside the busy time: the global
-        no-overlap) and their preference costs (kept for the greedy hints)."""
+        """Duration, candidate starts (grid, or the start of a window the grid misses; windows,
+        outside the busy time: the global no-overlap) and their preference costs (kept for the
+        greedy hints)."""
         g, demand = self.prefs.granularity_minutes, piece.demand
         duration = piece.minutes
         busy = self._busy()
         low = max(self.clock.ceil(demand.start), self.h_start)
         high = self.clock.floor(demand.end or self.p.horizon.end) - duration
         windows = [(self.clock.ceil(w.start), self.clock.floor(w.end)) for w in demand.allowed]
+        # A window that holds no start of the grid offers its own, a whole minute (a time given
+        # off the grid), which the validator accepts as the start of a window.
+        tight = {
+            s
+            for (s, e), w in zip(windows, demand.allowed, strict=True)
+            if math.ceil(s / g) * g + duration > e and not (w.start.second or w.start.microsecond)
+        }
         starts = [
             start
-            for start in range(math.ceil(low / g) * g, high + 1, g)
-            if any(s <= start and start + duration <= e for s, e in windows)
+            for start in sorted({*range(math.ceil(low / g) * g, high + 1, g), *tight})
+            if low <= start <= high
+            and any(s <= start and start + duration <= e for s, e in windows)
             and not any(b < start + duration and start < e for b, e in busy)
         ]
         softs = [self._soft(c) for c in demand.conditions]

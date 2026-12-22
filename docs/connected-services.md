@@ -34,7 +34,8 @@ again: an item is never duplicated. The other fields are those of the conversati
 | `suggested_time` | `HH:MM`: the advised time on `suggested_day` (required with it). |
 | `after` | The external identifiers of items already sent by the same service that this item never starts before the end of. An unknown identifier is an error. |
 
-A service's item is a single activity: `rrule`, `per` and `locked` are refused.
+A service's item is a single activity: `rrule` and `per` are refused, and so is `start` for a
+flexible item (`suggested_time` advises a time).
 
 The result's `outcome` is one of:
 
@@ -61,14 +62,14 @@ first planned session, `null` until Tempo places it (for example just after `cre
 
 ## Protected items
 
-An item that the user locked or modified, or that is done, partly done, missed or cancelled, is
-never overwritten by its service:
+An item that the user modified (a time given included), or that is done, partly done, missed
+or cancelled, is never overwritten by its service:
 
 - A new version becomes a proposal for the user to approve. The same version sent again
   proposes nothing. Approved, it changes nothing on an item done, partly done or missed: the
   user's report stays.
 - A deletion only notifies the user; the item is kept and the answer contains `kept: true`.
-- `completed: true` still marks a locked or modified item done.
+- `completed: true` still marks a modified item done.
 
 ## Items waiting for confirmation
 

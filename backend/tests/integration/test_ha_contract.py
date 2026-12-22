@@ -59,7 +59,7 @@ ITEM_KEYS = {  # get_schedule, every item: calendar.py describe_item and item_to
     "type", "id", "title", "start", "end", "fixed",
 }  # fmt: skip
 NON_TRAVEL_ITEM_KEYS = {  # the same, items other than travel (a travel item does not carry them)
-    "locked", "state", "location", "block_id", "notes",
+    "state", "location", "block_id", "notes",
 }  # fmt: skip
 TRAVEL_ITEM_KEYS = {  # calendar.py describe_item: a journey's description is ``travel_details``
     # alone (the iCal feed's text)

@@ -33,7 +33,7 @@ from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
 from tempo.worker import jobs
 from tempo.worker.jobs import travel_profile_job
-from tests.integration.conftest import class_rows, reset, study_task
+from tests.integration.conftest import class_rows, reset
 from tests.integration.test_operations import ok
 from tests.integration.test_plan_characterization import assert_coherent, bare_week, local, schedule
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips
@@ -296,38 +296,6 @@ def test_no_answer_from_the_solver_rejects_the_attempt_and_keeps_the_previous_pl
     assert previous.state == "active"
     assert any(n.kind == "plan_rejected" for n in session.scalars(select(NotificationRow)))
     assert class_trip(session)["status"] == "routed"
-
-
-# --- a locked block on a mandatory journey ----
-
-
-def test_a_locked_study_block_on_a_mandatory_journey_raises_nothing(session: Session) -> None:
-    """Decision kept until the user asks otherwise: no proposal, no notification; the journey
-    and the locked block both stay where they are."""
-    bare_week(session)
-    task = study_task("maths", 30, date(2026, 12, 11))
-    session.add(task)
-    session.flush()
-    block = PlanItemRow(
-        kind="session",
-        activity_id=task.id,
-        start_at=at(9, 9, 10),
-        end_at=at(9, 9, 40),
-        state="planned",
-        locked=True,
-    )
-    session.add(block)
-    session.flush()
-    version = replan(session, Timetable([at(9, 9), at(9, 12, 30)]), NOW, TZ, reason="locked")
-    assert version.summary["status"] == "complete" and version.summary["conflicts"] == []
-    assert list(session.scalars(select(ProposalRow))) == []
-    trip = class_trip(session)
-    assert (trip["status"], local(trip["departure"]).strftime("%H:%M")) == ("routed", "09:00")
-    session.refresh(block)
-    assert block.locked and block.start_at == at(9, 9, 10)
-    assert not any(
-        n.kind in ("plan_issue", "question") for n in session.scalars(select(NotificationRow))
-    )
 
 
 # --- the worker observes a cancellation, then the plan is recalculated ----

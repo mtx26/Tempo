@@ -54,7 +54,6 @@ classDiagram
     anchor: str? #123;unique#125;
     start_at, end_at: timestamptz
     state: str?
-    locked: bool
     origin_id, destination_id: str?
     journey, observed: json?
     version_id: uuid? #123;FK#125;
@@ -82,7 +81,7 @@ classDiagram
     trips: bool
     criteria: json?
     ranges: json
-    source: str #123;user, coach, daylight#125;
+    source: str #123;user, coach, daylight, time#125;
     note: text
     created_at: timestamptz
   }

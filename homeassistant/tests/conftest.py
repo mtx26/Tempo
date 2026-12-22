@@ -121,7 +121,6 @@ SCHEDULE: list[dict[str, Any]] = [
         "end": "2026-11-23T14:30:00+01:00",
         "location": "Bibliothèque",
         "fixed": False,
-        "locked": True,
         "block_id": "block-1",
         "activity_id": "task-1",
         "state": "planned",
