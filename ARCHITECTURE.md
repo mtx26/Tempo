@@ -2176,11 +2176,16 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   close (`departure_end`) et le contrôle du trajet s'arrête (`_ended` : rien sur la marche
   jusqu'à l'engagement). Ailleurs (bus raté, encore à l'arrêt), le contrôle de départ donne le
   prochain véhicule. Tant qu'un contrôle de
-  départ existe, à partir de 30 min avant le départ, Home Assistant demande la position au
-  téléphone toutes les 2 min (`request_location_update`, commande hors du quota de
-  notifications de l'application compagnon) : l'iPhone ne l'envoie pas souvent de lui-même ;
-  plus à bord (demande du 11/12), où les positions que le téléphone envoie de lui-même
-  continuent de mettre la suite à jour.
+  départ existe, à partir de 30 min avant le départ (le plus tôt du conseil, `leave_at`, et du
+  départ prévu, `departure`), Home Assistant demande la position au téléphone toutes les
+  2 min (`request_location_update`, commande hors du quota de notifications de l'application
+  compagnon) : l'iPhone ne l'envoie pas souvent de lui-même ; plus à bord (demande du 11/12),
+  où les positions que le téléphone envoie de lui-même continuent de mettre la suite à jour.
+  Les demandes continuent après le départ prévu, même quand le conseil passe à un bus plus
+  tard ou n'en donne pas, tant que le trajet est suivi (jusqu'à son arrivée prévue, la montée
+  à bord ou un trajet retiré, « Je n'y vais pas » par exemple) : un bus vraiment manqué est
+  dit (décision de l'utilisateur du 22/12, issue #4). Au plus une demande toutes les 2 min,
+  de 30 min avant le départ à l'arrivée prévue.
 - Un point « correspondance impossible » vers le prochain engagement atteint par un trajet
   (celui que le contrôle de départ suit), à moins de `DEPARTURE_LOOKAHEAD`, n'est pas notifié
   (demande du 10/12) : le contrôle donne le prochain véhicule qui y mène. Plus tôt, ou vers un

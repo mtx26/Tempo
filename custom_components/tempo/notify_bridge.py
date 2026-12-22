@@ -54,6 +54,7 @@ from .const import (
     LOGGER,
 )
 from .coordinator import TempoConfigEntry, TempoCoordinator, TempoData
+from .entity import parse_dt
 from .sensor import departure_time
 
 CLAUDE_HINT = (
@@ -274,9 +275,13 @@ class TempoNotificationBridge:
         for its position every ``LOCATION_REQUEST_INTERVAL`` (the iPhone sends it rarely by
         itself): the departure check sees a missed ride, or the user on board (user's request
         of 10/12). On board, no more requests: the positions the phone sends itself still update
-        the ride (user's request of 11/12)."""
+        the ride (user's request of 11/12). The departure is the earlier of the advice and the
+        planned one, and the requests go on while the trip is checked, past its departure: a
+        bus really missed is said (issue #4, user's decision of 22/12)."""
         service, now = self.tracked_phone, dt_util.utcnow()
-        departure, check = departure_time(data), (data.summary or {}).get("departure_check")
+        check = (data.summary or {}).get("departure_check")
+        planned = [parse_dt(check.get(key)) for key in ("leave_at", "departure")] if check else []
+        departure = min((t for t in planned if t), default=None) or departure_time(data)
         if (
             service is None
             or not check

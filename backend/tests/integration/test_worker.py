@@ -751,6 +751,8 @@ def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Sessio
         assert state["status"] == "at_risk" and state["event_title"] == "Analyse"
         official = datetime.fromisoformat(state["event_start"])
         assert official == datetime(2026, 12, 7, 10, 0, tzinfo=TZ)  # official start (C18)
+        # The planned departure, from which Home Assistant asks for the position (#4).
+        assert datetime.fromisoformat(state["departure"]) == datetime(2026, 12, 7, 9, 20, tzinfo=TZ)
         alerts = [
             n
             for n in s.scalars(select(NotificationRow))

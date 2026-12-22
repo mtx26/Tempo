@@ -86,6 +86,7 @@ SUMMARY: dict[str, Any] = {
     "departure_check": {
         "status": "leave_earlier",
         "leave_at": "2026-11-23T09:10:00+01:00",
+        "departure": "2026-11-23T09:10:00+01:00",
         "minutes_late": 0,
         "reason": "Bus 71 delayed",
         "warnings": [],
