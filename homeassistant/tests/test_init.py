@@ -11,6 +11,7 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
@@ -178,4 +179,6 @@ async def test_the_planning_preview_is_served_and_loaded_by_the_frontend(
     (paths,) = hass.http.async_register_static_paths.await_args.args  # type: ignore[union-attr]
     (static,) = paths
     assert (static.url_path, static.path) == (PREVIEW_URL, str(PREVIEW_FILE))
-    assert PREVIEW_URL in hass.data[DATA_EXTRA_MODULE_URL].urls
+    # Its address changes with each release: the browser's copy of the old preview is not used.
+    version = (await async_get_integration(hass, DOMAIN)).version
+    assert version and f"{PREVIEW_URL}?v={version}" in hass.data[DATA_EXTRA_MODULE_URL].urls

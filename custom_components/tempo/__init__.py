@@ -22,6 +22,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .api import TempoApiClient, TempoAuthError, TempoError
 from .calendars import TempoCalendarPusher
@@ -54,7 +55,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(PREVIEW_URL, str(preview), cache_headers=False)]
     )
-    add_extra_js_url(hass, PREVIEW_URL)
+    # The version in the address: a browser keeps the file for hours, an update shows at once.
+    version = (await async_get_integration(hass, DOMAIN)).version
+    add_extra_js_url(hass, f"{PREVIEW_URL}?v={version}")
     return True
 
 
