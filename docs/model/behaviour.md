@@ -159,7 +159,7 @@ sequenceDiagram
       Phones-->>Int: delivered
       Int->>API: acknowledge_notification (only once every phone has it)
     end
-    opt a trip departs within 30 min, not on board, 2 min since the last request
+    opt trip checked, 30 min before its departure (planned or advised) or later, not on board, 2 min since the last request
       Int->>Phone: request_location_update
     end
     opt questions or problems not yet handed to Lia
