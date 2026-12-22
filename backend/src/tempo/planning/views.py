@@ -510,15 +510,17 @@ def residence_reached(session: Session) -> Place | None:
 
 CLASS_CHANGE_KINDS = {"changed": "changed", "removed": "disappeared", "restored": "restored"}
 """A class change as published (issue #22): ``moved`` (its times), ``changed`` (another
-field: title, place), ``disappeared`` (gone from its calendar: to check, the source does not
-say why) or ``restored``. A failing source or a suspect download never removes anything
+field: title, place, room), ``disappeared`` (gone from its calendar: to check, the source does
+not say why) or ``restored``. A failing source or a suspect download never removes anything
 (``sync.ics_repository``), so it never reads as a disappearance."""
 
 
 def class_changes(session: Session, now: datetime) -> list[dict[str, Any]]:
     """The changes of classes still to come that the calendar synchronisation recorded over
     ``CLASS_CHANGES_PAST`` (its audit), the latest per class, newest first; each with the
-    class's stable identifier (``activity:<id>``, the schedule's)."""
+    class's stable identifier (``activity:<id>``, the schedule's), its times before the change
+    (None: restored, or recorded before they were kept) and its room as its calendar writes it
+    (issue #38)."""
     entries = session.scalars(
         select(AuditEntry)
         .where(AuditEntry.action == "ics_sync", AuditEntry.at > now - CLASS_CHANGES_PAST)
@@ -549,6 +551,7 @@ def class_changes(session: Session, now: datetime) -> list[dict[str, Any]]:
         fields = change.get("fields") or []
         if kind == "changed" and {"start_at", "end_at"} & set(fields):
             kind = "moved"
+        previous = change.get("previous") or {}
         out.append(
             {
                 "id": f"activity:{row.id}",
@@ -556,6 +559,9 @@ def class_changes(session: Session, now: datetime) -> list[dict[str, Any]]:
                 "title": row.title,
                 "start": row.earliest_start_at.isoformat(),
                 "end": row.latest_end_at.isoformat(),
+                "previous_start": previous.get("start_at"),
+                "previous_end": previous.get("end_at"),
+                "room": row.room,
                 "fields": fields,
                 "at": at.isoformat(),
             }

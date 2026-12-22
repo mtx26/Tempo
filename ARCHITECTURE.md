@@ -516,7 +516,7 @@ Contrat (implémenté) :
 
 | Domaine | Opérations |
 |---|---|
-| Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
+| Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`, les heures d'avant le changement (`previous_start`, `previous_end`) et la salle telle que l'agenda l'écrit (`room`), issue #38), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules`, `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed`), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch` (heure d'un seul jour de changement), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (Home Assistant seulement, à la remise : pas un outil des assistants, décision du 19/12 ; la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
@@ -699,7 +699,9 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   activité fixe de catégorie `class`, de source `ical` (même identifiant d'une synchronisation à
   l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
   SUMMARY (300 caractères au plus), lieu = LOCATION traduit par les alias avant l'écriture
-  (`place_id` ; aucun texte n'est gardé) ; chaque salle n'y compte que par son bâtiment, la
+  (`place_id`, seul lu par le planificateur et le routage ; le texte écrit par l'agenda est
+  gardé à côté, `ActivityRow.room` dans `received`, uniquement pour annoncer et publier un
+  changement de salle : issue #38) ; chaque salle n'y compte que par son bâtiment, la
   partie avant son premier point (« NiDeVinci.Vaughan, NiDeVinci.Russel » → « NiDeVinci »,
   `ics_repository.buildings`), les alias des cours étant des codes de bâtiment. Les
   26 bâtiments de l'UMONS sont des lieux dès la migration 0033 (données dans la migration,
@@ -713,9 +715,11 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
   la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
   cours et résout la question ; un alias changé met aussi à jour les cours à la
-  synchronisation suivante. L'avis « Horaire universitaire modifié » ne porte que sur un cours
-  ajouté, supprimé, dont les heures changent ou qui passe d'un lieu connu à un autre (issue
-  #22, `_ics_change` ; un lieu trouvé ne résout que la question). Une
+  synchronisation suivante. L'avis « … modifié » porte sur tout changement d'un cours des
+  7 jours à venir (`NEAR_TERM_CHANGE`) : un cours ajouté ou supprimé, sinon tout ce qui
+  diffère, ancienne valeur → nouvelle : titre, heures, lieu, salle (issue #38, décision de
+  l'utilisateur du 20/12 confirmée le 22/12 : tout changement est annoncé, sans règle
+  particulière ; `ics_repository._told`). Une
   synchronisation ne demande un recalcul que pour un changement annoncé, ou si l'ancienne ou la
   nouvelle heure d'un cours changé commence avant la limite de ce que le calcul lit
   (`planning.service.read_until` : la fin du jour de l'horizon, ou de la dernière échéance
@@ -7946,6 +7950,28 @@ quittent « Planning ». Leur description ne contient que les consignes (`notes`
 affiche telles quelles : ni type, ni lieu, ni état (« manqué » n'y est donc plus dit). Les
 compétitions restent dans « Planning ». Clé de traduction HA, lue par la tablette :
 `entrainements`. Tests : `test_calendar_feed.py`, `homeassistant/tests/test_calendar.py`.
+
+### Changements de cours : salle et anciennes heures (issue #38, 22/12/2026)
+
+Points 1 et 2 de #38, décisions de l'utilisateur du 22/12.
+
+- La salle écrite par l'agenda (LOCATION) est gardée sur l'occurrence (`ActivityRow.room`, dans
+  la colonne existante `received` : pas de migration). Elle sert à annoncer et à publier un
+  changement de salle dans un même bâtiment, donc sans changement de lieu ; le planificateur et
+  le routage ne lisent toujours que `place_id`. Cela revient sur « aucun texte n'est gardé »
+  (refonte U, 03/12) pour ce seul usage.
+- Une occurrence enregistrée avant cette version n'a pas de salle (`received` NULL) : la
+  première synchronisation la lit sans y voir un changement.
+- Tout changement d'un cours des 7 jours à venir est annoncé par une seule phrase qui donne ce
+  qui diffère, ancienne valeur → nouvelle (titre, heures, lieu, salle). Les deux exceptions
+  d'avant sont retirées : un titre qui change seul, et un lieu trouvé grâce à un alias. Comme
+  tout changement annoncé, ils demandent un recalcul.
+- `class_changes` (`get_summary`, capteur « Changements de cours ») porte les heures d'avant le
+  changement (`previous_start`, `previous_end`, lues dans l'audit de la synchronisation, qui
+  garde désormais les anciennes heures mais toujours aucun texte) et la salle actuelle (`room`).
+  Le champ `room` peut figurer dans `fields`.
+- L'intégration transmet ces valeurs telles quelles : aucun changement de son code.
+- Tests : `test_class_characterization.py`, `test_departures_summary.py`, `test_worker.py`.
 
 ### À trancher par l'utilisateur (0.23.0)
 

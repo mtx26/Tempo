@@ -6,11 +6,13 @@ told to the user the same way (``sync_feed``).
 
 - Occurrences are matched by (feed, UID, RECURRENCE-ID), their ``source_ref``
   (``db.models.occurrence_ref``); changes update rows in place.
-- The location (iCal LOCATION) is translated by the place aliases when written, never stored
-  as text: ``place_id``, NULL when nothing translates it (``sync_feed`` asks where it is); an
-  alias added or changed updates the events at the next sync. A class's room is known by its
-  building, the text before its first dot (``buildings``): the aliases are building codes;
-  another commitment's place by its text as written (``written_place``).
+- The location (iCal LOCATION) is translated by the place aliases when written: ``place_id``,
+  NULL when nothing translates it (``sync_feed`` asks where it is); an alias added or changed
+  updates the events at the next sync. A class's room is known by its building, the text
+  before its first dot (``buildings``): the aliases are building codes; another commitment's
+  place by its text as written (``written_place``). The text is kept beside it
+  (``ActivityRow.room``) only to tell and publish a change of room in one building (issue
+  #38): the planner and the routing read places.
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
@@ -21,8 +23,9 @@ told to the user the same way (``sync_feed``).
   journeys of the latest occurrence of its series (there, back, departure place), read for
   the whole import in one query.
 - Concurrent syncs of one feed are serialised by a transaction-scoped advisory lock.
-- Each sync writes a ``sync_run`` row and an audit entry listing occurrence keys and changed
-  field names (no event titles or locations, to limit personal data in the audit log).
+- Each sync writes a ``sync_run`` row and an audit entry listing occurrence keys, changed
+  field names and old times (no event titles or locations, to limit personal data in the
+  audit log).
 
 The caller owns the transaction. Callers should parse the feed over the sync window plus a
 margin, so that an occurrence moved just beyond the window is seen as changed, not removed.
@@ -79,6 +82,7 @@ def _view(row: ActivityRow) -> dict[str, Any]:
         "end_at": row.latest_end_at,
         "summary": row.title,
         "place_id": row.place_id,
+        "room": row.room,
     }
 
 
@@ -101,19 +105,25 @@ def written_place(location: str | None, kind: str) -> str | None:
 
 def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[str]:
     """Write ``event`` on its row, its location translated by ``places``; the fields of the
-    occurrence it changes."""
-    before = _view(row)
+    occurrence it changes. The room of a row stored before rooms were kept (``received``
+    NULL) is read for the first time: no change."""
+    before, unread = _view(row), row.received is None
     row.earliest_start_at, row.latest_end_at = event.start, event.end
     row.duration_minutes = ceil(event.duration / timedelta(minutes=1))
     row.title = event.summary[: column_length(ActivityRow.title)]
     place = places.resolve(written_place(event.location, row.kind))
     row.place_id = None if place is None else place.id
+    row.received = {"room": (event.location or "").strip() or None}
     row.all_day, row.busy = event.all_day, not event.all_day
     if row.kind != "class":  # the default of a fixed activity
         row.late_allowed = True
     elif not row.user_modified:  # else the user's answer about an exam
         row.late_allowed = class_late_allowed(row.title)
-    return [name for name, value in _view(row).items() if before[name] != value]
+    return [
+        name
+        for name, value in _view(row).items()
+        if before[name] != value and not (unread and name == "room")
+    ]
 
 
 def occurrence_row(
@@ -173,6 +183,7 @@ class _ChangeLog:
                     "end_at": view["end_at"].isoformat(),
                     "summary": view["summary"],
                     "location": None if place is None else place.name,
+                    "room": view["room"],
                 }
         self.changes.append(entry)
 
@@ -320,9 +331,11 @@ def apply_ics_sync(
     )
     session.add(run)
     session.flush()
-    private = ("before", "after")
-    changes = [{k: v for k, v in c.items() if k not in private} for c in log.changes]
-    details: dict[str, Any] = {"source": feed, **log.counts, "changes": changes}
+    details: dict[str, Any] = {
+        "source": feed,
+        **log.counts,
+        "changes": [_audited(change) for change in log.changes],
+    }
     if suspect:
         details["withheld_removals"] = len(to_remove)
     session.add(
@@ -337,6 +350,15 @@ def apply_ics_sync(
     )
     session.flush()
     return run, log.changes
+
+
+def _audited(change: dict[str, Any]) -> dict[str, Any]:
+    """A change as the audit keeps it: no event text, and the old times of an occurrence
+    changed or removed, which ``planning.views.class_changes`` publishes."""
+    kept = {name: value for name, value in change.items() if name not in ("before", "after")}
+    if before := change.get("before"):
+        kept["previous"] = {name: before[name] for name in ("start_at", "end_at")}
+    return kept
 
 
 def sync_feed(
@@ -431,36 +453,42 @@ def _starts_before(change: dict[str, Any], until: datetime) -> bool:
 
 
 def _told(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
-    """A class change of times or of place in the coming days, with its old and new values
-    (None: later, or its times kept and no known place left: a place found by an alias answers
-    the question of its place only). A change of place alone is told too (issue #22)."""
+    """A change of the coming days as told to the user (None: later, or nothing the user sees
+    of it differs: an occurrence its series only renumbered). An occurrence added or removed:
+    its times and place; else all that differs of it, old → new: its title, times, place,
+    room (issue #38: every change is told)."""
     before, after = change.get("before"), change.get("after")
     starts = [datetime.fromisoformat(s["start_at"]) for s in (before, after) if s]
     if not any(now <= start <= now + NEAR_TERM_CHANGE for start in starts):
         return None
-    if before and after:
-        times = [
-            [datetime.fromisoformat(v[k]) for k in ("start_at", "end_at")] for v in (before, after)
-        ]
-        if times[0] == times[1]:
-            was, now_at = before.get("location"), after.get("location")
-            if was is None or was == now_at:
-                return None
-            start = datetime.fromisoformat(after["start_at"]).astimezone(tz)
-            where = now_at or "lieu inconnu"
-            return f"« {after['summary']} » du {start:%d/%m %H:%M} : {was} → {where}"
 
-    def slot(value: dict[str, Any]) -> str:
+    def times(value: dict[str, Any]) -> str:
         start = datetime.fromisoformat(value["start_at"]).astimezone(tz)
         end = datetime.fromisoformat(value["end_at"]).astimezone(tz)
-        where = f", {value['location']}" if value.get("location") else ""
-        return f"{start:%d/%m %H:%M}-{end:%H:%M}{where}"
+        return f"{start:%d/%m %H:%M}-{end:%H:%M}"
+
+    def slot(value: dict[str, Any]) -> str:
+        return times(value) + (f", {value['location']}" if value["location"] else "")
+
+    def seen(value: dict[str, Any]) -> list[str]:
+        return [
+            f"« {value['summary']} »",
+            times(value),
+            value["location"] or "lieu inconnu",
+            value["room"] or "aucun lieu indiqué",
+        ]
 
     if before is None:
         return None if after is None else f"« {after['summary']} » ajouté : {slot(after)}"
     if after is None:
         return f"« {before['summary']} » du {slot(before)} supprimé"
-    return f"« {after['summary']} » : {slot(before)} → {slot(after)}"
+    differs = [
+        f"{old} → {new}" for old, new in zip(seen(before), seen(after), strict=True) if old != new
+    ]
+    start = datetime.fromisoformat(after["start_at"]).astimezone(tz)
+    return (
+        f"« {after['summary']} » du {start:%d/%m %H:%M} : {', '.join(differs)}" if differs else None
+    )
 
 
 HA_FEED = "calendar."

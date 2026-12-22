@@ -212,7 +212,11 @@ def test_an_unknown_location_is_asked_once_and_placed_by_the_next_sync_after_its
     with sessions() as s:
         assert [i["place_id"] for i in classes(s)] == ["campus", "labo", "labo"]
         assert s.get(NotificationRow, asked.id).resolved_at is not None  # type: ignore[union-attr]
-    assert changes_told(sessions) == told  # its times kept: no change of the timetable told
+    assert changes_told(sessions) == told + 1  # every change is told (issue #38)
+    found = "lieu inconnu → Labo"
+    assert last_told(sessions).startswith(
+        f"« Labo » du 09/12 14:00 : {found} ; « TP » du 10/12 14:00 : {found}. "
+    )
 
 
 def test_a_change_of_place_alone_is_told_once(sessions: sessionmaker[Session]) -> None:
@@ -229,9 +233,51 @@ def test_a_change_of_place_alone_is_told_once(sessions: sessionmaker[Session]) -
     assert ics_sync(sessions, feed(elsewhere), NOW + timedelta(hours=1), TZ)["changed"] == 1
     ics_sync(sessions, feed(elsewhere), NOW + timedelta(hours=2), TZ)
     assert changes_told(sessions) == told + 1
+    assert last_told(sessions).startswith(
+        "« Analyse » du 08/12 10:00 : Campus → Labo, Auditoire A.1 → Salle 12. "
+    )
+
+
+def test_every_change_of_a_class_is_told_with_what_differs(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #38: any change of a class of the coming days is told, with what differs only, old
+    → new: its title alone, its room alone in one building (the same place). The same feed
+    again tells nothing more."""
+    configure(sessions)
+    ics_sync(sessions, feed(ANALYSE), NOW, TZ)
+    told = changes_told(sessions)
+    renamed = vevent("a@u", "20261208T100000", "20261208T120000", summary="Analyse II")
+    assert ics_sync(sessions, feed(renamed), NOW + timedelta(hours=1), TZ)["changed"] == 1
+    assert last_told(sessions).startswith(
+        "« Analyse II » du 08/12 10:00 : « Analyse » → « Analyse II ». "
+    )
+    other_room = vevent(
+        "a@u", "20261208T100000", "20261208T120000", summary="Analyse II", location="Auditoire A.2"
+    )
+    assert ics_sync(sessions, feed(other_room), NOW + timedelta(hours=2), TZ)["changed"] == 1
+    assert last_told(sessions).startswith(
+        "« Analyse II » du 08/12 10:00 : Auditoire A.1 → Auditoire A.2. "
+    )
     with sessions() as s:
-        found = s.scalars(select(NotificationRow).where(NotificationRow.kind == "ics_changed"))
-        assert "« Analyse » du 08/12 10:00 : Campus → Labo" in found.all()[-1].message
+        assert [(row.place_id, row.room) for row in class_rows(s)] == [("campus", "Auditoire A.2")]
+    ics_sync(sessions, feed(other_room), NOW + timedelta(hours=3), TZ)
+    assert changes_told(sessions) == told + 2
+
+
+def test_a_room_read_for_the_first_time_is_no_change(sessions: sessionmaker[Session]) -> None:
+    """A class stored before its room was kept (``received`` NULL, issue #38): the next sync
+    records the room and tells nothing."""
+    configure(sessions)
+    ics_sync(sessions, feed(ANALYSE), NOW, TZ)
+    with sessions.begin() as s:
+        (row,) = class_rows(s)
+        row.received = None
+    told = changes_told(sessions)
+    assert sum(ics_sync(sessions, feed(ANALYSE), NOW + timedelta(hours=1), TZ).values()) == 0
+    assert changes_told(sessions) == told
+    with sessions() as s:
+        assert [row.room for row in class_rows(s)] == ["Auditoire A.1"]
 
 
 def changes_told(sessions: sessionmaker[Session]) -> int:
@@ -239,6 +285,16 @@ def changes_told(sessions: sessionmaker[Session]) -> int:
     with sessions() as s:
         found = s.scalars(select(NotificationRow).where(NotificationRow.kind == "ics_changed"))
         return len(found.all())
+
+
+def last_told(sessions: sessionmaker[Session]) -> str:
+    """The message of the last of them."""
+    with sessions() as s:
+        return s.scalars(
+            select(NotificationRow.message)
+            .where(NotificationRow.kind == "ics_changed")
+            .order_by(NotificationRow.created_at)
+        ).all()[-1]
 
 
 def test_a_room_is_placed_by_its_building(sessions: sessionmaker[Session]) -> None:

@@ -111,7 +111,22 @@ def test_class_changes_carry_a_stable_identifier(sessions: sessionmaker[Session]
     by_id = {c["id"]: c for c in changes}
     assert by_id[ids["a@u"]]["change"] == "moved"
     assert local(by_id[ids["a@u"]]["start"]).hour == 14
+    old_times = [local(by_id[ids["a@u"]][key]).hour for key in ("previous_start", "previous_end")]
+    assert old_times == [10, 12]  # issue #38: « the class of tomorrow morning is moved »
     assert by_id[ids["b@u"]]["change"] == "disappeared"  # to check: never « cancelled »
     # A failing download never removes anything: an empty feed is suspect, no new change.
     again = planned(sessions, ics(), now + timedelta(hours=2))["class_changes"]
     assert {c["id"]: c["change"] for c in again} == {c["id"]: c["change"] for c in changes}
+
+
+def test_a_change_of_room_is_published_with_the_room(sessions: sessionmaker[Session]) -> None:
+    """Issue #38: another room of the same building, the same place, is a change of the class,
+    published with the room as its calendar writes it."""
+    configure(sessions)
+    now = datetime(2026, 12, 7, 8, tzinfo=TZ)
+    planned(sessions, ics(("a@u", "20261209T100000", "20261209T120000", "Auditoire A.1")), now)
+    other = ics(("a@u", "20261209T100000", "20261209T120000", "Auditoire A.2"))
+    (change,) = planned(sessions, other, now + timedelta(hours=1))["class_changes"]
+    assert (change["change"], change["fields"]) == ("changed", ["room"])
+    assert change["room"] == "Auditoire A.2"
+    assert local(change["previous_start"]) == local(change["start"])

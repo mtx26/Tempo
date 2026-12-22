@@ -452,8 +452,9 @@ class ActivityRow(Base):
     (``occurrence_ref``)."""
     received: Mapped[dict[str, Any] | None]
     """The last version its source sent (``domain.ops.upsert_from_source``): once the user
-    protected it, only a different version is proposed. NULL: not from a source, or received
-    before migration 0030."""
+    protected it, only a different version is proposed. An occurrence of a calendar: its
+    ``room`` only, the rest is its columns. NULL: not from a source, or received before
+    migration 0030 (a calendar's occurrence: before its room was kept, issue #38)."""
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     user_modified: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Edited by the user: a re-sent coach plan never overwrites it silently, a change of its
@@ -524,6 +525,12 @@ class ActivityRow(Base):
     @property
     def split(self) -> bool:
         return self.session_min is not None
+
+    @property
+    def room(self) -> str | None:
+        """The LOCATION of a calendar's occurrence as written (a class's rooms): told and
+        published, never planned with (``place_id``, the place it is translated to)."""
+        return (self.received or {}).get("room")
 
     @property
     def shown(self) -> list[PlanItemRow]:

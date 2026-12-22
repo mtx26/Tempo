@@ -102,7 +102,7 @@ for its duration when it is unknown. Items cannot be created, edited or deleted.
 | Departure status / Statut du départ | One of the [departure statuses](#departure-status). | `leave_at`, `minutes_late`, `reason`, `warnings`, `checked_at`, `event_title`, `event_start` |
 | First departure today / Premier départ aujourd'hui, First departure tomorrow / Premier départ demain | Advised departure of the day's first journey still to come. | The backend's record of that departure, including `status`, `leave_at`, `arrive_at`, `steps` (lines, stops, times, platforms), `lines`, `home`, `computed_at` and `information_at`. |
 | Home of the day / Domicile du jour | The residence the phone has reached, when it is one of the base locations; else the place the day's first journey leaves from; else the base location of the day. | `place_id`, `tomorrow`, `tomorrow_place_id` |
-| Class changes / Changements de cours | Number of changes of classes still to come. | `changes`, newest first: `id` (the class's stable identifier), `change`, `title`, `start`, `end`, `fields`, `at` |
+| Class changes / Changements de cours | Number of changes of classes still to come. | `changes`, newest first: `id` (the class's stable identifier), `change`, `title`, `start`, `end`, `previous_start`, `previous_end`, `room`, `fields`, `at` |
 | Remaining study / Étude restante | Minutes of work left in the open study and task activities. | — |
 | Study today / Étude aujourd'hui | Minutes of study and task sessions planned today. | — |
 | Plan status / Statut du planning | One of the [plan statuses](#plan-status). | `planned_at`, `unplanned_minutes`, `missed_blocks`, `warnings`, `questions` |
@@ -116,8 +116,11 @@ A first departure's `status` is `planned` (a routed journey), `none` (no journey
 plan computed fine) or `unavailable` (no itinerary found, or the computation failing). « No
 journey » is therefore never mistaken for a failing computation.
 
-A class change's `change` is `moved` (its times), `changed` (another field, such as its title
-or place), `disappeared` (gone from its calendar: to check) or `restored`.
+A class change's `change` is `moved` (its times), `changed` (another field, such as its title,
+place or room), `disappeared` (gone from its calendar: to check) or `restored`. `fields` names
+what changed: `start_at`, `end_at`, `summary` (the title), `place_id` (the place, a building)
+and `room`. `previous_start` and `previous_end` are the class's times before the change (null
+for a restored class). `room` is the class's location as its calendar writes it now.
 
 #### Departure status
 
