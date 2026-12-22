@@ -87,6 +87,7 @@ Tempo shows each change as a preview and applies it only when you
 | Develop | Releasing a version | [docs/releasing.md](docs/releasing.md) |
 | Develop | Development rules, in French | [AGENTS.md](AGENTS.md) |
 | Understand | Components, interactions and core rules | [docs/how-it-works.md](docs/how-it-works.md) |
+| Understand | Software model: architecture, classes, behaviour and data, in UML | [docs/model/](docs/model/README.md) |
 | Understand | Routing: MOTIS, real-time relay, itinerary search | [docs/routing.md](docs/routing.md) |
 | Understand | Reference specification, in French, with the detailed status (§12) | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Understand | Licenses of third-party data and files | [docs/licenses.md](docs/licenses.md) |
