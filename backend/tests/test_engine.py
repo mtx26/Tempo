@@ -188,7 +188,9 @@ def trips(outcome: PlanningOutcome, day: int) -> list[tuple[str, str]]:
 
 def check(outcome: PlanningOutcome) -> None:
     assert outcome.status not in (OutcomeStatus.INVALID, OutcomeStatus.NO_SOLUTION), (
-        outcome.violations
+        outcome.status,
+        outcome.issues,
+        outcome.violations,
     )
 
 
@@ -2978,7 +2980,11 @@ def test_realistic_week_is_valid_and_consistent() -> None:
         study("m", "Maths", 360, at(10, 23, 59)),
         study("p", "Physique", 270, None),
     ]
-    outcome = plan(data(commitments=classes, activities=activities, demands=demands), FakeRouting())
+    # The budget counts building the model too: under the suite's load (pytest -n auto, 8 CP-SAT
+    # threads per test) it took 7.1 s, more than the 5 s of ``data``, and the solver had no time
+    # left (#40). A wider budget keeps the margin; the solver stops sooner once it is optimal.
+    inputs = data(commitments=classes, activities=activities, demands=demands, solver_seconds=30.0)
+    outcome = plan(inputs, FakeRouting())
     check(outcome)
     assert outcome.status is OutcomeStatus.COMPLETE, (outcome.issues, outcome.unplanned_minutes)
     assert outcome.result is not None
