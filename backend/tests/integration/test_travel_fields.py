@@ -17,7 +17,7 @@ from tempo.assistant.catalog import run_operation
 from tempo.db.models import ActivityRow, PhonePositionRow, PlaceAliasRow, PlaceRow
 from tempo.db.store import get_setting, set_setting
 from tempo.planning.service import replan
-from tempo.worker.jobs import departure_job
+from tempo.worker.trip_tracking import departure_job
 from tests.integration.conftest import add_class, class_rows, residences
 from tests.integration.test_decisions import ctx, ok
 from tests.integration.test_planning_service import NOW, TZ, at, published_trips

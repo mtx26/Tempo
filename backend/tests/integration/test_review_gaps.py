@@ -23,7 +23,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
-from tempo.worker.jobs import departure_job
+from tempo.worker.trip_tracking import departure_job
 from tests.integration.conftest import add_class, reset
 from tests.integration.test_planning_service import published_trips, seed
 from tests.test_engine import FakeRouting

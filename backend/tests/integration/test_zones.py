@@ -19,7 +19,7 @@ from tempo.config import Settings
 from tempo.db.models import PlaceAccessRow, PlaceAliasRow, PlaceRow
 from tempo.db.store import get_setting, phone_position, replan_request, set_setting
 from tempo.planning.views import summary
-from tempo.worker.jobs import _follow_phone_place
+from tempo.worker.trip_tracking import _follow_phone_place
 from tests.integration.conftest import reset, residences
 
 pytestmark = pytest.mark.integration

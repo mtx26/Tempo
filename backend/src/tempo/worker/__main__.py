@@ -32,10 +32,8 @@ from tempo.transport.routing import PlanPage, PlanRequest, RoutingProvider, Rout
 from tempo.worker.jobs import (
     PROFILES_JOB,
     conversation_retention_job,
-    departure_job,
     fetch_ics,
     ics_sync,
-    refresh_travel,
     reminders_job,
     replan_job,
     retention_due,
@@ -45,6 +43,7 @@ from tempo.worker.jobs import (
     travel_profile_job,
     travel_profiles_due,
 )
+from tempo.worker.trip_tracking import departure_job, refresh_travel
 
 HEARTBEAT = Path("/tmp/tempo-worker.alive")  # noqa: S108 - tmpfs of the read-only container
 """Touched after every round: the container health check fails when it gets old."""

@@ -599,7 +599,7 @@ def _heading(
     """The planned location the user is on the way to (« je suis sur le trajet », 11/12): in
     force now, with a journey there, its fresh phone position away from it, and no known place
     reached since it began nor its place reached last (``reached``,
-    ``worker.jobs._follow_phone_place``: the user is then somewhere known, or was there and
+    ``worker.trip_tracking._follow_phone_place``: the user is then somewhere known, or was there and
     has gone out). Its journey leaves from the next stop of the vehicle the departure check
     found the user on board with that position (``vehicle_sighting.ride``), when it has not
     got there yet, else from the position now."""
@@ -815,8 +815,8 @@ REPLAN_LOCK = 0x7E4D0
 
 def compromised_pairs(session: Session, tz: ZoneInfo) -> set[Key]:
     """Places and local date of the published journeys found compromised in real time
-    (``observed.compromised``, ``worker.jobs._observe``): routed directly, never read in the
-    travel profiles, while they stay published (``_write_journey``)."""
+    (``observed.compromised``, ``worker.trip_tracking._observe``): routed directly, never read
+    in the travel profiles, while they stay published (``_write_journey``)."""
     return {
         (row.origin_id, row.destination_id, row.start_at.astimezone(tz).date())
         for row in session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))

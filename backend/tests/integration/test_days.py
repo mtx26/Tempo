@@ -39,14 +39,8 @@ from tempo.transport.routing import (
     RoutingRefusedError,
     RoutingUnavailableError,
 )
-from tempo.worker.jobs import (
-    Vehicles,
-    departure_job,
-    ics_sync,
-    refresh_travel,
-    reminders_job,
-    replan_job,
-)
+from tempo.worker.jobs import ics_sync, reminders_job, replan_job
+from tempo.worker.trip_tracking import Vehicles, departure_job, refresh_travel
 from tests.integration.conftest import reset
 from tests.integration.test_worker import configure, ics
 

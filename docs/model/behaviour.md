@@ -331,7 +331,7 @@ requested.
 ### D22 — Departure check
 
 The check of the next outbound trip, kept in the setting `departure_check`, every 2 min
-(`worker/jobs.py` `departure_job`, `transport/departure.py` `DepartureStatus`,
+(`worker/trip_tracking.py` `departure_job`, `transport/departure.py` `DepartureStatus`,
 `check_departure`). Home Assistant shows it; the status chooses the trip's notification.
 
 ```mermaid
@@ -400,7 +400,7 @@ resolved notification notified again is reopened and delivered again.
 Information (`INFORMATION_KINDS`: departures, reminders, class changes, a journey's news, a
 routing outage, a service's item kept) goes to Home Assistant; everything else goes to Lia's
 inbox first, and the notification left for the user is sent by Lia. « Tu vas au cours ? », asked
-by a trip's notification, is acknowledged at once and never handed to Lia (`jobs._carried`).
+by a trip's notification, is acknowledged at once and never handed to Lia (`trip_tracking._carried`).
 
 ## Activities
 

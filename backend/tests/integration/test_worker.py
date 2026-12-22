@@ -72,8 +72,9 @@ from tempo.transport.routing import (
     RoutingUnavailableError,
 )
 from tempo.transport.travel import Issue, TravelBlock, TravelStatus
-from tempo.worker import jobs
-from tempo.worker.jobs import JobError, departure_job, fetch_ics, ics_sync, replan_job, run_job
+from tempo.worker import jobs, trip_tracking
+from tempo.worker.jobs import JobError, fetch_ics, ics_sync, replan_job, run_job
+from tempo.worker.trip_tracking import departure_job
 from tests.integration.conftest import (
     add_class,
     class_rows,
@@ -1094,7 +1095,7 @@ def test_the_away_replan_waits_until_the_planner_uses_the_position(
     ics_sync(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     late = DepartureAdvice(DepartureStatus.LATE, minutes_late=30)
-    monkeypatch.setattr(jobs, "check_departure", lambda *args, **kwargs: late)
+    monkeypatch.setattr(trip_tracking, "check_departure", lambda *args, **kwargs: late)
     with sessions() as s:
         s.add(
             PhonePositionRow(
@@ -1144,8 +1145,8 @@ def test_the_planned_ride_is_judged_like_the_check_from_the_phone(
     def ride(routing: object, *args: object) -> None:
         given["ride"] = routing
 
-    monkeypatch.setattr(jobs, "check_departure", check)
-    monkeypatch.setattr(jobs, "planned_ride", ride)
+    monkeypatch.setattr(trip_tracking, "check_departure", check)
+    monkeypatch.setattr(trip_tracking, "planned_ride", ride)
     now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)
     with sessions() as s:
         s.add(
@@ -1838,17 +1839,21 @@ def test_the_question_a_trip_asks_is_never_lia_s_and_never_asked_again(
     with sessions.begin() as s:
         lesson = add_class(s, "q@u", NOW + timedelta(hours=1), NOW + timedelta(hours=3), "Analyse")
         s.flush()
-        jobs._ask_attendance(s, lesson, "Tu n'es pas parti. Tu vas au cours ?", NOW, TZ, trip)
+        trip_tracking._ask_attendance(
+            s, lesson, "Tu n'es pas parti. Tu vas au cours ?", NOW, TZ, trip
+        )
     with sessions.begin() as s:
         assert for_lia(s) == []
-        carried = jobs._carried(s, trip)
+        carried = trip_tracking._carried(s, trip)
         assert carried is not None and carried["choices"] == ["J'y vais", "Je n'y vais pas"]
         (asked,) = s.scalars(select(NotificationRow).where(NotificationRow.kind == "attendance"))
         assert carried["thread"] == f"lia-tempo-{asked.id}"
         asked.resolved_at = NOW  # answered by a press
     with sessions.begin() as s:
-        jobs._ask_attendance(s, lesson, "Tu n'es pas parti. Tu vas au cours ?", NOW, TZ, trip)
-        assert jobs._carried(s, trip) is None and for_lia(s) == []
+        trip_tracking._ask_attendance(
+            s, lesson, "Tu n'es pas parti. Tu vas au cours ?", NOW, TZ, trip
+        )
+        assert trip_tracking._carried(s, trip) is None and for_lia(s) == []
 
 
 def test_an_acknowledgement_racing_a_new_version_never_marks_it_delivered(
@@ -2189,7 +2194,7 @@ def test_a_first_ride_ahead_is_never_compromised(
     notification, no new plan."""
     journey = train(NOW + timedelta(hours=hours, minutes=15))
     publish(sessions, journey)
-    assert jobs.refresh_travel(sessions, lambda _: live(journey, -3), NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: live(journey, -3), NOW) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "checked"
@@ -2209,7 +2214,7 @@ def test_the_followed_journey_is_compromised_only_by_a_cancellation(
     plan is requested."""
     journey = train(NOW + timedelta(minutes=15))
     publish(sessions, journey)
-    assert jobs.refresh_travel(sessions, lambda _: live(journey, 15), NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: live(journey, 15), NOW) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "checked"
@@ -2219,7 +2224,9 @@ def test_the_followed_journey_is_compromised_only_by_a_cancellation(
         assert session.scalars(select(NotificationRow)).all() == []
 
     cancelled = live(journey, 15, cancelled=True)
-    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
+    assert (
+        trip_tracking.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
+    )
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "disrupted"
@@ -2246,7 +2253,7 @@ def test_another_journey_is_compromised_by_lateness_or_a_cancellation(
     ``test_a_late_way_back_is_not_compromised``): told once, a new plan requested."""
     journey = train(NOW + timedelta(hours=hours, minutes=15))
     publish(sessions, journey, returning=returning)
-    assert jobs.refresh_travel(sessions, lambda _: live(journey, **changes), NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: live(journey, **changes), NOW) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "disrupted"
@@ -2261,14 +2268,14 @@ def test_a_second_outbound_journey_within_two_hours_follows_the_whole_rule(
 ) -> None:
     """User's decision of 19/12 (issue #18): two outbound journeys leave within
     ``DEPARTURE_LOOKAHEAD``, both 15 min late, past their arrival margin. The departure check
-    follows the first only (``jobs._followed``): its lateness stays the check's. The second,
-    not followed yet, is compromised: told once, a new plan requested."""
+    follows the first only (``trip_tracking._followed``): its lateness stays the check's. The
+    second, not followed yet, is compromised: told once, a new plan requested."""
     first = train(NOW + timedelta(minutes=15))
     second = replace(train(NOW + timedelta(hours=1, minutes=15)), itinerary_id="second")
     publish(sessions, first)
     publish(sessions, second, event="y")
     late = {journey.itinerary_id: live(journey, 15) for journey in (first, second)}
-    assert jobs.refresh_travel(sessions, lambda itinerary: late[itinerary], NOW) == 2
+    assert trip_tracking.refresh_travel(sessions, lambda itinerary: late[itinerary], NOW) == 2
     with sessions() as session:
         assert [t["refresh_status"] for t in published_trips(session)] == ["checked", "disrupted"]
         assert replan_request(session) is not None
@@ -2294,8 +2301,8 @@ def test_a_broken_change_compromises_the_journey_like_a_cancellation(
     cancellation: told once, a new plan requested."""
     journey = train(NOW + timedelta(hours=hours, minutes=15))
     publish(sessions, journey, returning=returning)
-    assert jobs.refresh_travel(sessions, broken, NOW) == 1
-    assert jobs.refresh_travel(sessions, broken, NOW + timedelta(minutes=5)) == 1
+    assert trip_tracking.refresh_travel(sessions, broken, NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, broken, NOW + timedelta(minutes=5)) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "disrupted"
@@ -2310,10 +2317,10 @@ def test_the_followed_journey_leaves_its_broken_change_to_the_departure_check(
 ) -> None:
     """User's decision of 19/12 (issue #18), kept on 22/12: the change the journey followed by
     the departure check misses is the check's alone (said on board with the next ride,
-    ``jobs._follow_ride``): no notification here, no new plan. With a cancelled ride, it is a
-    cancellation: compromised, told once."""
+    ``trip_tracking._follow_ride``): no notification here, no new plan. With a cancelled ride, it
+    is a cancellation: compromised, told once."""
     publish(sessions, train(NOW + timedelta(minutes=15)))
-    assert jobs.refresh_travel(sessions, broken, NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, broken, NOW) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "unavailable"
@@ -2324,7 +2331,7 @@ def test_the_followed_journey_leaves_its_broken_change_to_the_departure_check(
         """The ride after the change is cancelled too: a cancellation, even when followed."""
         raise BrokenChangeError(cancelled=True)
 
-    assert jobs.refresh_travel(sessions, cancelled, NOW + timedelta(minutes=1)) == 1
+    assert trip_tracking.refresh_travel(sessions, cancelled, NOW + timedelta(minutes=1)) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "disrupted"
@@ -2341,7 +2348,7 @@ def test_a_late_way_back_is_not_compromised(sessions: sessionmaker[Session]) -> 
     new plan. Its cancellation is (``cancelled-way-back``)."""
     journey = train(NOW + timedelta(minutes=15))
     publish(sessions, journey, returning=True)
-    assert jobs.refresh_travel(sessions, lambda _: live(journey, 15), NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: live(journey, 15), NOW) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "checked"
@@ -2403,7 +2410,7 @@ def test_a_compromised_journey_is_told_once_while_it_stays_published(
         static = outbound(s)["itinerary_id"]
     live = Native(frozenset({static}))
     live.given = timetable.given
-    assert jobs.refresh_travel(sessions, live.refresh, now) >= 1
+    assert trip_tracking.refresh_travel(sessions, live.refresh, now) >= 1
     with sessions() as s:
         assert replan_request(s) is not None
     replan_job(sessions, live, now + timedelta(minutes=1), TZ)
@@ -2412,13 +2419,13 @@ def test_a_compromised_journey_is_told_once_while_it_stays_published(
         assert outbound(s)["itinerary_id"] != static
 
     # The journey found instead is checked; a re-plan from elsewhere follows.
-    assert jobs.refresh_travel(sessions, live.refresh, now + timedelta(minutes=6)) >= 1
+    assert trip_tracking.refresh_travel(sessions, live.refresh, now + timedelta(minutes=6)) >= 1
     with sessions.begin() as s:
         request_replan(s, now + timedelta(minutes=7), "operation")
     replan_job(sessions, live, now + timedelta(minutes=7), TZ)
     with sessions() as s:
         assert outbound(s)["itinerary_id"] != static
-    jobs.refresh_travel(sessions, live.refresh, now + timedelta(minutes=13))
+    trip_tracking.refresh_travel(sessions, live.refresh, now + timedelta(minutes=13))
 
     def told(session: Session) -> list[str]:
         transport = select(NotificationRow).where(NotificationRow.kind == "transport")
@@ -2431,7 +2438,7 @@ def test_a_compromised_journey_is_told_once_while_it_stays_published(
 
     # The journey found instead is cancelled in turn: another gap, told and planned again.
     live.cancelled = frozenset({static, instead})
-    assert jobs.refresh_travel(sessions, live.refresh, now + timedelta(minutes=19)) >= 1
+    assert trip_tracking.refresh_travel(sessions, live.refresh, now + timedelta(minutes=19)) >= 1
     with sessions() as s:
         assert replan_request(s) is not None
         assert told(s) == ["Trajet compromis. Tempo vérifie les alternatives."] * 2
@@ -2449,7 +2456,7 @@ def test_a_cancellation_is_told_once_across_a_failed_refresh(
     journey = train(NOW + timedelta(hours=3))
     publish(sessions, journey)
     cancelled = live(journey, cancelled=True)
-    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: cancelled, NOW) == 1
     with sessions.begin() as session:  # the plan computed again: the request is served
         request = replan_request(session)
         assert request is not None
@@ -2458,8 +2465,11 @@ def test_a_cancellation_is_told_once_across_a_failed_refresh(
     def down(_: str) -> Journey:
         raise RoutingUnavailableError("MOTIS est indisponible")
 
-    assert jobs.refresh_travel(sessions, down, NOW + timedelta(minutes=5)) == 1
-    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=10)) == 1
+    assert trip_tracking.refresh_travel(sessions, down, NOW + timedelta(minutes=5)) == 1
+    assert (
+        trip_tracking.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=10))
+        == 1
+    )
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "disrupted"
@@ -2478,7 +2488,7 @@ def test_the_compromise_memory_stays_while_the_journey_joins_the_same_places(
     place, it is another journey: the memory is gone (``service._write_journey``)."""
     journey = train(NOW + timedelta(hours=3))
     publish(sessions, journey)
-    assert jobs.refresh_travel(sessions, lambda _: live(journey, cancelled=True), NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: live(journey, cancelled=True), NOW) == 1
     arrivee = Place("arrivee", "Arrivée", Coordinates(50.2, 4.2))
 
     def published_again(origin: Place) -> tuple[Any, set[Any]]:
@@ -2551,7 +2561,7 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
     late_start = departure + timedelta(minutes=4)
     late = replace(leg, realtime=True, departure_track="2", start=late_start)
     platform = replace(journey, legs=(late,), departure=late_start)
-    assert jobs.refresh_travel(sessions, lambda _: platform, NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: platform, NOW) == 1
     with sessions() as session:
         assert replan_request(session) is None
         (trip,) = published_trips(session)
@@ -2566,7 +2576,9 @@ def test_refresh_platform_then_cancellation_preserves_plan_blocks(
         )
 
     cancelled = replace(platform, legs=(replace(late, cancelled=True),))
-    assert jobs.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
+    assert (
+        trip_tracking.refresh_travel(sessions, lambda _: cancelled, NOW + timedelta(minutes=1)) == 1
+    )
     with sessions() as session:
         assert replan_request(session) is not None
         # The news of one journey replace each other on the phone (user's request of 11/12).
@@ -2647,7 +2659,7 @@ def test_refresh_keeps_the_access_legs_of_the_published_journey(
             )
         )
 
-    assert jobs.refresh_travel(sessions, lambda _: ride, NOW) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: ride, NOW) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         observed = trip["observed"]
@@ -2659,7 +2671,9 @@ def test_refresh_keeps_the_access_legs_of_the_published_journey(
     # 5 min late: on time without the final access, compromised with it.
     late = replace(leg, start=departure + timedelta(minutes=5), end=arrival + timedelta(minutes=5))
     delayed = replace(ride, legs=(late,), departure=late.start, arrival=late.end)
-    assert jobs.refresh_travel(sessions, lambda _: delayed, NOW + timedelta(minutes=5)) == 1
+    assert (
+        trip_tracking.refresh_travel(sessions, lambda _: delayed, NOW + timedelta(minutes=5)) == 1
+    )
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "disrupted"
@@ -2675,7 +2689,7 @@ def test_refresh_keeps_the_access_legs_of_the_published_journey(
     with sessions.begin() as session:
         (row,) = session.scalars(select(PlanItemRow).where(PlanItemRow.kind == "travel"))
         row.observed = None
-    assert jobs.refresh_travel(sessions, lambda _: ahead, NOW + timedelta(minutes=10)) == 1
+    assert trip_tracking.refresh_travel(sessions, lambda _: ahead, NOW + timedelta(minutes=10)) == 1
     with sessions() as session:
         (trip,) = published_trips(session)
         assert trip["refresh_status"] == "checked"

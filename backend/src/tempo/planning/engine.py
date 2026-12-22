@@ -200,7 +200,8 @@ class PlanningInput:
     """Where the user is now (planned location, else the last planned stop)."""
     reached: Place | None = None
     """The known place the phone last reached, unless a declared change of base came after
-    (``worker.jobs._follow_phone_place``): the user is there now, before ``initial_place``."""
+    (``worker.trip_tracking._follow_phone_place``): the user is there now, before
+    ``initial_place``."""
     reached_at: datetime | None = None
     """When the phone reached ``reached``: a commitment under way elsewhere then is over
     (``_current``)."""
@@ -846,8 +847,8 @@ def position_place(position: PhonePosition) -> Place:
 def heading_journey(data: PlanningInput, legs: Legs) -> TravelPlan:
     """The journey of the planned location the user is on the way to (``data.heading``),
     arriving as early as it can, published as a journey to its place (not a way back: the
-    worker follows the ride on board, ``worker.jobs.departure_job``), its arrival standing for
-    the start. None found: nothing (the user at the place, as before it began)."""
+    worker follows the ride on board, ``worker.trip_tracking.departure_job``), its arrival
+    standing for the start. None found: nothing (the user at the place, as before it began)."""
     if data.heading is None:
         return TravelPlan()
     stay, leaves = data.heading.stay, data.heading.leaves

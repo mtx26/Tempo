@@ -26,7 +26,7 @@ from tempo.transport.routing import (
     RoutingUnavailableError,
     ServiceAlert,
 )
-from tempo.worker.jobs import _departure_alert, _Trip
+from tempo.worker.trip_tracking import _departure_alert, _Trip
 from tests.test_itinerary import condition, conditions
 
 NOW = datetime(2026, 12, 1, 7, 30, tzinfo=UTC)

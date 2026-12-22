@@ -31,7 +31,7 @@ from tempo.db.store import digest, replan_request
 from tempo.planning.service import replan
 from tempo.transport.motis import ServedTimetable
 from tempo.transport.routing import Journey, Leg, PlanPage, PlanRequest
-from tempo.worker import jobs
+from tempo.worker import trip_tracking
 from tempo.worker.jobs import travel_profile_job
 from tests.integration.conftest import class_rows, reset
 from tests.integration.test_operations import ok
@@ -362,7 +362,7 @@ def test_a_cancelled_train_observed_by_the_worker_moves_todays_training(
             else next(j for j in menu.journeys if j.itinerary_id == itinerary)
         )
 
-    assert jobs.refresh_travel(sessions, fetch, at(8, 12)) >= 1
+    assert trip_tracking.refresh_travel(sessions, fetch, at(8, 12)) >= 1
     with sessions() as s:
         assert replan_request(s) is not None  # the worker asks for the recalculation
     after = Menu([j for j in menu.journeys if j.departure != at(8, 17)])

@@ -267,7 +267,7 @@ supplémentaire.
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
 | `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, lieux de base avec changement après le dernier cours et contrôle du pavage, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
-| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ, rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
+| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ (`trip_tracking`), rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
 | `custom_components/tempo` (racine du dépôt) | Intégration HACS, à la racine comme HACS l'exige ; son projet de développement (tests, `pyproject.toml`, `uv.lock`) est dans `homeassistant/`. Jusqu'à 0.10.0 : dépôt séparé `tempo-homeassistant`. |
 
 ## 4. Conversation et contrat d'opérations
@@ -1161,7 +1161,7 @@ Résidences multiples (générique, rien de personnel dans le code) :
   ensuite : la fin n'est pas un changement de base). Ce trajet en cours (`engine.Heading`,
   `heading_journey`, `planning.service._heading`) part de l'arrêt suivant du véhicule où le
   contrôle de départ a trouvé l'utilisateur à bord avec la même position
-  (`vehicle_sighting.ride`, écrit par `worker.jobs.departure_job`), sinon de la position
+  (`vehicle_sighting.ride`, écrit par `worker.trip_tracking.departure_job`), sinon de la position
   fraîche du téléphone, maintenant ; il arrive au plus tôt, il est suivi comme un trajet vers
   un engagement (contrôle de départ, à bord) et le trajet suivant part une fois arrivé. Plus de
   trajet en cours quand le dernier lieu atteint par le téléphone (`phone_place`) est ce lieu
@@ -2062,7 +2062,7 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   téléphone, qui ne sort pas de Tempo). Un lieu de départ supprimé depuis le plan compte comme une
   origine `gps` : le contrôle part de la position du téléphone, cherche le véhicule où est
   l'utilisateur, ne pose pas la question « Tu n'es pas parti » et ne demande pas de recalcul
-  lui-même (`jobs._origin`, revue de l'issue #6). Limites : sans arrêt de montée connu (trajet
+  lui-même (`trip_tracking._origin`, revue de l'issue #6). Limites : sans arrêt de montée connu (trajet
   entièrement à pied, profils de trajet calculés avant la 0.21.0), le contrôle part bien du lieu au
   départ du trajet (issue #6) et seule la garde du bus prévu (issue #4) reste celle d'avant, faute
   d'arrêt où le chercher (`departure.planned_ride`) ; depuis une origine `gps` (ou un lieu de départ
@@ -2091,7 +2091,7 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   arrivée (`planner.back`). Un retour est compromis par une suppression ou une correspondance
   cassée, jamais par son retard (décisions de l'utilisateur du 19/12 après la revue et du
   22/12). Le trajet suivi est celui que choisit le contrôle de départ (le premier
-  aller qui part dans les `DEPARTURE_LOOKAHEAD`, `jobs._followed`, une seule sélection pour
+  aller qui part dans les `DEPARTURE_LOOKAHEAD`, `trip_tracking._followed`, une seule sélection pour
   les deux) : le rafraîchissement met à jour ses heures et son quai (« nouveau quai »), mais
   son retard et sa correspondance ratée restent au seul contrôle de départ (règle du 15/12 :
   rien avant le départ du bus prévu), sans deuxième notification ; une correspondance cassée
@@ -2143,7 +2143,7 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   cours, §7, en aperçu à confirmer). Elle n'est posée qu'une fois : un contrôle suivant ne la
   réécrit pas, et une réponse ne la clôt pas.
   « Tu n'es pas parti. Tu vas au cours ? » est posée par la notification du trajet (décision de
-  l'utilisateur du 22/12, issue #6, partie B ; `jobs._carried`) : jamais confiée à Lia
+  l'utilisateur du 22/12, issue #6, partie B ; `trip_tracking._carried`) : jamais confiée à Lia
   (acquittée dès sa création), son texte suit celui du trajet sur une nouvelle ligne et ses
   choix sont des boutons de Lia (`lia.buttons`, Lia 0.7.0) qui répondent dans le fil
   `lia-tempo-<id>` de la question, appliqués de même sans le modèle ; pas de « Répondre ».
@@ -2180,7 +2180,7 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   montré) : jamais pour un bus qui passe devant chez lui ou qu'il attend à l'arrêt. Ces deux
   positions sont prises dans le véhicule lui-même (décision de l'utilisateur du 19/12) : une
   position prise avant que le véhicule quitte l'arrêt où est le téléphone ne compte pas
-  (décision du 20/12, issue #10, option b ; `jobs._inside`) : avant son départ de l'arrêt d'où
+  (décision du 20/12, issue #10, option b ; `trip_tracking._inside`) : avant son départ de l'arrêt d'où
   il vient (`Vehicle.departure`, temps réel compris), ou à `location.is_at` de l'arrêt vers
   lequel il roule. Une fois à bord de ce véhicule, toute position avec lui compte. Parmi les
   portions d'un même véhicule que donne la marge, celle où il roule à l'heure de la position
@@ -7456,7 +7456,7 @@ Revue de `eaef313`.
   bus : sa marche s'arrête désormais au départ du trajet (`leaving_home()[:2]`).
 - Issue #10, décisions de l'utilisateur du 19/12 (« Dans le bus » exige deux positions prises
   dans le véhicule lui-même) et du 20/12 (option b : les positions prises avant le départ du bus
-  de son arrêt ne comptent pas) : **livrées en 0.23.0** (`jobs._inside`, règle au §10). Une
+  de son arrêt ne comptent pas) : **livrées en 0.23.0** (`trip_tracking._inside`, règle au §10). Une
   position compte quand elle est prise après le départ du véhicule de l'arrêt d'où il vient
   (`Vehicle.departure`, heure de départ du segment `map/trips`, temps réel compris) et hors de
   l'arrêt vers lequel il roule (`location.is_at`) : l'arrêt de montée d'un véhicule hors du
@@ -7466,7 +7466,7 @@ Revue de `eaef313`.
   du 21/12 : sinon, à bord d'un autre bus que prévu, une position près de l'arrêt suivant
   faisait dire « ce sera juste » et demander un recalcul). Avec la marge (`VEHICLE_SLACK`),
   MOTIS peut donner deux portions du même véhicule, vers l'arrêt qu'il vient de quitter et
-  depuis lui : celle où il roule à l'heure de la position est prise (`jobs._vehicle`).
+  depuis lui : celle où il roule à l'heure de la position est prise (`trip_tracking._vehicle`).
   L'exclusion par la distance à l'arrêt de montée, écartée le 20/12, faisait dire « Retard »
   et recalculer pour une position dans le bus juste après son départ. **Vérifié** par rejeu et
   par le worker, en échec avant pour les deux premiers : `test_days.py` :
@@ -7487,7 +7487,7 @@ Revue de `eaef313`.
   faisait échouer tout le contrôle (`JobError` « place … disappeared », levée par la lecture
   du lieu dans `departure_job` et `_vehicle`) : plus d'avis ni de rappel jusqu'au recalcul.
   Désormais, comme pour une origine `gps`, le contrôle part de la position du téléphone
-  (`jobs._origin`, une seule lecture du lieu de départ pour le contrôle, la recherche du
+  (`trip_tracking._origin`, une seule lecture du lieu de départ pour le contrôle, la recherche du
   véhicule, la question « Tu n'es pas parti » et le recalcul demandé par le contrôle : ni
   question ni recalcul alors). La destination n'est pas concernée. **Vérifié**
   (`test_worker.py` : `test_a_deleted_origin_place_leaves_the_check_from_the_phone`, en échec
@@ -7909,7 +7909,7 @@ Revue de `eaef313`.
   heure hors de la grille tenue à la minute (`solver._candidates`, `validate`) ; une heure
   passée qui ne tient plus (`load_rules`) : le travail manqué se replanifie ; une durée
   changée, tenue de la même heure (`catalog._time_kept`) ; l'alerte de départ d'une activité
-  à son heure (`jobs._movable`, l'heure donnée comparée au début de la séance) ; l'heure levée
+  à son heure (`trip_tracking._movable`, l'heure donnée comparée au début de la séance) ; l'heure levée
   par l'accord d'une proposition d'un service et comptée dans sa révision
   (`_apply_coach_change`, `proposal_revision`) ; un élément d'un service dont l'utilisateur a
   donné l'heure, protégé (`user_modified`). Une heure se libère aussi par `update_event`
