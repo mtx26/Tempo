@@ -3275,6 +3275,57 @@ def test_the_phone_at_another_known_place_ends_the_event_under_way() -> None:
         assert [i.code for i in kept.issues] == ["no_return"], reached
 
 
+def test_an_evening_without_a_bus_back_followed_by_nothing_is_reported() -> None:
+    """Decision of the user on issue #21 (22/12): the event of Tuesday evening, after the last
+    bus back to the residence of the week, followed by nothing in the horizon. Its way back is
+    searched to the residence in force that evening only: without transport it is reported
+    (``no_return``), never made to the next residence, in force from Friday (before: the
+    search had no bound and went there)."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
+    outcome = plan(
+        data(
+            now=at(7, 23),
+            horizon_end=at(11, 23, 59),
+            commitments=[_evening_on_campus()],
+            alternation=alternation,
+        ),
+        LastBus(),
+    )
+    check(outcome)
+    assert [i.code for i in outcome.issues] == ["no_return"]
+    assert [b.destination.id for b in outcome.travel if b.origin == CAMPUS] == ["home"]
+
+
+def test_an_evening_activity_followed_by_nothing_is_placed_where_the_way_back_runs() -> None:
+    """Decision of the user on issue #21 (22/12), in the model: an hour on campus on Tuesday
+    evening, wanted at 19:30, after the last bus back to the residence of the week, followed by
+    nothing in the horizon. The model places it so that its bus back to that residence runs
+    (before: placed at 19:30 with a way back to the next residence, in force from Friday)."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
+    evening = ActivityRequest(
+        "evening",
+        "Evening",
+        timedelta(hours=1),
+        at(8, 17),
+        at(8, 21, 30),
+        place=CAMPUS,
+        allowed=(Interval(at(8, 17), at(8, 21, 30)),),
+        conditions=prefers(at(8, 19, 30), 60),
+    )
+    outcome = plan(
+        data(
+            now=at(7, 23),
+            horizon_end=at(11, 23, 59),
+            alternation=alternation,
+            activities=[evening],
+        ),
+        LastBus(),
+    )
+    check(outcome)
+    assert {s.ref for s in placed(outcome)} == {"activity:evening"}
+    assert trips(outcome, 8) == [("home", "campus"), ("campus", "home")]
+
+
 def test_an_evening_without_a_bus_back_never_joins_a_later_planned_location_early() -> None:
     """Issue #21, the same cause without a residence change: a planned location at a friend's
     on Thursday 10/12 evening. After the event of Tuesday evening with no bus back, the user is

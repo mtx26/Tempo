@@ -1124,7 +1124,10 @@ partagé par l'étude, le sport, les trajets, les résidences et les séjours :
   il retourne toujours à la base d'après le dernier changement avant l'événement suivant :
   seules les bases qui changent avant lui peuvent être passées, la dernière est gardée même
   sans transport pour l'atteindre (`no_return`) et jamais remplacée par une base en vigueur
-  seulement après cet événement (issue #21). Le lieu suivant est le prochain engagement situé
+  seulement après cet événement (issue #21). Quand rien ne suit, une base sans transport pour
+  l'atteindre n'est jamais passée pour une base suivante : son retour est signalé
+  (`no_return`), et le modèle ne place une activité que là où son retour existe (décision de
+  l'utilisateur du 22/12, issue #21). Le lieu suivant est le prochain engagement situé
   du même jour (activité, cours), ou un lieu prévu qui commence plus tard ce jour-là ; une
   séance d'étude sans lieu n'en est pas un. Exemples : cours jusqu'à 10 h puis événement à
   19 h rejoint par ses propres moyens : retour à la maison ; deux lieux prévus de suite (ami
@@ -7856,10 +7859,17 @@ Revue de `eaef313`.
   l'écart de temps est du bruit (budget 30 s, famille tolérance : 15,1 → 26,3 s ; budget
   20 s : 20,7 → 15,0 s) et les indicateurs de qualité sont identiques (tout publié, aucun
   plan invalide, tout placé).
-- Non corrigé : la même recherche sans borne quand rien ne suit dans l'horizon (fin de
-  chaîne, ou dernière activité insérée : aucun événement suivant, la règle n'a pas de
-  borne). Une activité du soir sans transport vers la résidence de la semaine et suivie de
-  rien y est placée avec un retour vers la résidence suivante, comme avant #21.
+- Corrigé le 22/12 (décision de l'utilisateur, issue #21) : la même recherche sans borne quand
+  rien ne suit dans l'horizon (fin de chaîne, ou retour d'une activité dans le modèle,
+  `planner._Network._returns`). Une base sans transport pour l'atteindre n'y est plus passée
+  (`engine._back_to`) : le retour du soir va vers le domicile en vigueur ce soir-là ; sans
+  transport, il est signalé (`no_return`), et une activité flexible n'est placée que là où son
+  retour existe, sinon elle reste sans créneau. Une base atteignable où l'utilisateur ne peut
+  pas rester `HOME_STAY` reste passée (règle du 07/12), y compris pour un lieu prévu qui
+  commence après minuit. Tests : `test_an_evening_without_a_bus_back_followed_by_nothing_is_reported`
+  et `test_an_evening_activity_followed_by_nothing_is_placed_where_the_way_back_runs`
+  (`test_engine.py`, rouges avant : retour vers la résidence suivante). Une borne à minuit,
+  essayée d'abord, cassait la règle du 07/12 (lieu prévu chez un ami à 00:10).
 - Décision 1 de l'utilisateur (19/12) : le téléphone qui atteint un autre lieu connu pendant un
   événement en cours termine cet événement pour le planning, qui repart de ce lieu
   (`engine._phone_left`, même logique que la décision du 09/12 : `first_origin`). Le lieu atteint
