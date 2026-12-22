@@ -9,9 +9,10 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from tempo.db.models import ICAL, ActivityRow, AuditEntry, Base, SyncRun
+from tempo.db.models import ICAL, ActivityRow, AuditEntry, Base, ScheduleVersion, SyncRun
 from tempo.sync.ics import Window, parse_ics
 from tempo.sync.ics_repository import apply_ics_sync
 from tests.integration.conftest import class_rows, study_task
@@ -48,6 +49,22 @@ def test_migrations_match_orm_metadata(engine: Engine) -> None:
     with engine.connect() as conn:
         diffs = compare_metadata(MigrationContext.configure(conn), Base.metadata)
     assert diffs == []
+
+
+@pytest.mark.parametrize("invalid", ["status", "active"])
+def test_an_unknown_status_or_a_second_plan_in_force_is_refused(
+    session: Session, invalid: str
+) -> None:
+    if invalid == "status":
+        session.add(study_task("maths", 60, date(2026, 12, 11)))
+        session.flush()
+        session.scalars(select(ActivityRow)).one().status = "abandoned"
+    else:
+        session.add(ScheduleVersion(state="active", solver_status="OPTIMAL"))
+        session.flush()
+        session.add(ScheduleVersion(state="active", solver_status="OPTIMAL"))
+    with pytest.raises(IntegrityError):
+        session.flush()
 
 
 def test_first_sync_inserts_every_occurrence(session: Session) -> None:

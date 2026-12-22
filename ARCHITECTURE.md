@@ -123,8 +123,9 @@ Les cas d'utilisation (D01) et deux fiches de cas d'utilisation sont dans [docs/
   l'utilisateur ; un service autorisé par le jeton d'API (le coach, par coachbox) écrit
   seulement les éléments de sa source (`source` + identifiant externe), par les mêmes
   opérations du catalogue et les mêmes règles : il ne crée pas de cours, ne verrouille rien et n'écrase
-  jamais un élément que l'utilisateur a verrouillé, modifié, terminé ou annulé (une nouvelle
-  version du service devient une proposition à approuver). **Un jeton par service** (décision
+  jamais un élément que l'utilisateur a verrouillé ou modifié, ni un élément fait, fait en
+  partie, manqué ou annulé (une nouvelle version du service devient une proposition à
+  approuver). **Un jeton par service** (décision
   de l'utilisateur du 07/12, `Settings.service_tokens`, `api/app.py` `require_token`) : le
   jeton de Home Assistant (`tempo_ha_token`) ouvre l'API ; celui de coachbox
   (`tempo_coachbox_token`) seulement `POST /v1/operations/create_event`, `delete_event` et
@@ -516,7 +517,7 @@ Contrat (implémenté) :
 
 Diagrammes des données persistantes : [D04](docs/model/data.md#d04--activities-plan-and-requests) (activités, plan, demandes) et [D17](docs/model/data.md#d17--places-and-presence) (lieux et présence).
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic jusqu'à `0043`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic jusqu'à `0044`) :
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
 `race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
 par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
@@ -603,8 +604,9 @@ Règles du modèle :
   récurrent (« 8 h par semaine ») est une série (`recurrence_series`, gabarit `per`) dont chaque
   occurrence dure sa période : son reste ne compte que le travail de cette occurrence, la
   période finie n'est plus signalée. Les autres catégories sont des événements : ce qui s'est
-  passé se déclare une fois (`report_activity`), une séance passée non déclarée est replacée
-  tant que la fenêtre le permet.
+  passé se déclare (`report_activity`) ; déclaré de nouveau, le dernier compte rendu compte,
+  sur l'activité et sa séance (décision du propriétaire du 22/12), sauf une activité annulée ;
+  une séance passée non déclarée est replacée tant que la fenêtre le permet.
 - Plan publié (`plan_item`) : chaque élément garde son identifiant d'un calcul à l'autre (UID
   du calendrier HA et iCal). Une séance (`session`) garde l'identifiant de sa ligne, ses
   états (`planned`, `done`, `partial`, `missed`, `cancelled`) et son verrou ; une séance passée
@@ -666,7 +668,8 @@ Diagrammes d'états : [D05](docs/model/behaviour.md#d05--activity) (activité) e
 
 Statuts stockés : `active` (non placée sans séance), `to_confirm` (durée du coach ou estimation
 d'une tâche inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance porte les mêmes
-états (`planned` au lieu d'`active`), `cancelled` quand son activité est close. Un travail
+états (`planned` au lieu d'`active`), `cancelled` quand son activité est close. Une contrainte
+CHECK de chaque table n'admet que ces valeurs (migration 0044). Un travail
 réalisé n'est jamais déduit du passage de l'heure : une séance passée non déclarée de l'étude
 ou d'une tâche devient `missed`, son temps est replanifié, et l'utilisateur peut encore la
 déclarer faite.

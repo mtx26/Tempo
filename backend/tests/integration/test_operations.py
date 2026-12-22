@@ -2146,3 +2146,44 @@ def test_a_deadline_before_the_start_of_the_work_is_refused(session: Session) ->
     assert err(session, "update_event", activity_id=task["id"], deadline="2026-12-09") == (
         "échéance avant le début du travail"
     )
+
+
+@pytest.mark.parametrize("kind", ["training", "personal"])
+def test_the_last_report_of_an_activity_other_than_work_counts(session: Session, kind: str) -> None:
+    """Owner's decision of 22/12: a training or a personal activity reported again (done,
+    partly done or missed) keeps the last report, on the activity and on its session."""
+    created = ok(
+        session,
+        "create_event",
+        kind=kind,
+        title="Sortie",
+        scheduling="flexible",
+        window_start="2026-12-07T10:00",
+        window_end="2026-12-07T18:00",
+        duration_minutes=60,
+    )["activity"]
+    row = session.get_one(ActivityRow, uuid.UUID(created["id"]))
+    row.place(at(7, 11))
+    session.flush()
+    for outcome in ("missed", "done", "partial", "missed"):
+        reported = ok(
+            session, "report_activity", at(7, 13), activity_id=created["id"], outcome=outcome
+        )
+        assert reported["activity"]["status"] == outcome
+        assert [s.state for s in row.sessions] == [outcome]
+
+
+def test_a_cancelled_activity_or_reported_work_is_not_reported_again(session: Session) -> None:
+    """A cancelled activity is never reported; reported work is corrected in minutes."""
+    seed(session)
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    ok(session, "cancel_event", activity_id=str(training.id))
+    report = {"activity_id": str(training.id), "outcome": "done"}
+    assert err(session, "report_activity", **report) == "activité déjà annulée"
+    task = ok(
+        session, "create_event", kind="task", title="Courses", duration_minutes=30, splittable=False
+    )
+    ok(session, "log_work", activity_id=task["activity"]["id"], minutes=30)
+    assert err(
+        session, "report_activity", activity_id=task["activity"]["id"], outcome="missed"
+    ) == ("activité déjà terminée : pour corriger le travail fait, déclarez-le en minutes")

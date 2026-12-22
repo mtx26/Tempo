@@ -90,6 +90,8 @@ from tempo.db.store import (
 )
 from tempo.domain.models import Range
 from tempo.domain.ops import (
+    ACTIVE_STATES,
+    REPORTED,
     RULES,
     DomainError,
     ask_to_confirm,
@@ -489,7 +491,7 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         .order_by(ActivityRow.earliest_start_at)
     )
     if not body.include_inactive:
-        query = query.where(ActivityRow.status.in_(("active", "to_confirm")))
+        query = query.where(ActivityRow.status.in_(ACTIVE_STATES))
     if body.kind:
         query = query.where(ActivityRow.kind == body.kind)
     if body.start is None:  # a recurring goal: its period under way
@@ -1001,10 +1003,10 @@ class EventIn(Strict):
     external_id: ExternalId | None = Field(
         default=None,
         description="With source: the element's identifier in that service. Sent again, it is "
-        "updated in place, never duplicated; one the user locked, edited, completed or "
-        "cancelled is kept and a new version becomes a proposal. A flexible one without "
-        "duration, or a race without start (with the window of its day: window_start, "
-        "window_end), waits to be confirmed (to_confirm) and the user is told",
+        "updated in place, never duplicated; one the user locked or edited, or one done, "
+        "partly done, missed or cancelled, is kept and a new version becomes a proposal. A "
+        "flexible one without duration, or a race without start (with the window of its day: "
+        "window_start, window_end), waits to be confirmed (to_confirm) and the user is told",
     )
     suggested_day: date | None = Field(
         default=None,
@@ -1600,7 +1602,7 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
     if body.restore and row.status == "cancelled":
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
-    elif row.status not in ("active", "to_confirm") or body.restore:
+    elif row.status not in ACTIVE_STATES or body.restore:
         raise OpError(
             f"activité {_STATUS_WORDS[row.status]} : non modifiable "
             "(seule une activité annulée se restaure)"
@@ -1746,7 +1748,7 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
     if row.source == ICAL:  # its calendar would bring it back at the next read
         raise OpError(IMPORTED_CHANGES)
-    if row.status not in ("active", "to_confirm"):
+    if row.status not in ACTIVE_STATES:
         raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     if row.series_id is None or body.scope == "occurrence":
         close(ctx.session, row, "cancelled")
@@ -1786,8 +1788,9 @@ class SourceElementIn(Strict):
     "delete_event",
     "API services only, never in conversation: delete the element a service sent (source + "
     "external_id) with its sessions; the order of its other elements no longer refers to it. "
-    "One the user locked, edited, completed or cancelled is kept (kept: true) and the user is "
-    "told; one unknown or already deleted: nothing to do (outcome: absent).",
+    "One the user locked or edited, or one done, partly done, missed or cancelled, is kept "
+    "(kept: true) and the user is told; one unknown or already deleted: nothing to do "
+    "(outcome: absent).",
     SourceElementIn,
     mutates=True,
     replan=True,
@@ -1807,7 +1810,7 @@ def delete_event(ctx: OpContext, body: SourceElementIn) -> dict[str, Any]:
             "coach_plan_conflict",
             "Élément protégé gardé",
             f"« {body.source} » a retiré « {row.title} » : gardé, car vous l'avez verrouillé, "
-            "modifié, terminé ou annulé.",
+            "modifié, déclaré ou annulé.",
             f"source_removed:{row.id}",
         )
         return {"activity": activity_out(row), "kept": True}
@@ -1878,7 +1881,8 @@ class ReportIn(Strict):
     "report_activity",
     "Record that an activity (training, event, the session under way or just ended of study "
     "or a task) was done, partly done or missed. Never assumed from the clock: only what the "
-    "user says.",
+    "user says. A training or an event already reported is reported again: the last report "
+    "counts. Study or a task already closed is corrected in minutes (log_work).",
     ReportIn,
     mutates=True,
     replan=True,
@@ -1886,16 +1890,18 @@ class ReportIn(Strict):
 )
 def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
-    if row.status not in ("active", "to_confirm"):
-        raise OpError(
-            f"activité déjà {_STATUS_WORDS[row.status]} : "
-            "pour corriger le travail fait, déclarez-le en minutes"
-        )
+    if row.status == "cancelled":
+        raise OpError("activité déjà annulée")
     started = sorted(
         (s for s in row.sessions if s.state == "planned" and s.start_at <= ctx.now),
         key=lambda s: s.start_at,
     )
     if row.kind in WORK_CATEGORIES:
+        if row.status not in ACTIVE_STATES:
+            raise OpError(
+                f"activité déjà {_STATUS_WORDS[row.status]} : "
+                "pour corriger le travail fait, déclarez-le en minutes"
+            )
         if not started:
             raise OpError(
                 "séance pas encore commencée : rien à déclarer (du travail déjà fait se déclare "
@@ -1912,11 +1918,13 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
             except DomainError as exc:
                 raise OpError(str(exc)) from exc
         return {"activity": activity_out(row)}
-    if row.start_at is None or row.start_at > ctx.now:
+    reported = row.status in REPORTED  # reported again: the last report counts (22/12)
+    if not reported and (row.start_at is None or row.start_at > ctx.now):
         raise OpError("activité pas encore commencée : rien à déclarer")
     row.status = body.outcome
-    for item in started:
-        item.state = body.outcome
+    for item in row.sessions:
+        if item in started or item.state in REPORTED:
+            item.state = body.outcome
     daylight(ctx.session, row, ctx.tz)
     return {"activity": activity_out(row)}
 
@@ -2284,7 +2292,7 @@ def place_uses(session: Session, place_id: str, now: datetime, tz: ZoneInfo) -> 
         session.scalars(
             select(ActivityRow.title).where(
                 or_(ActivityRow.place_id == place_id, ActivityRow.depart_place_id == place_id),
-                ActivityRow.status.in_(("active", "to_confirm")),
+                ActivityRow.status.in_(ACTIVE_STATES),
                 or_(ActivityRow.ends_after(now), ActivityRow.kind.in_(WORK_CATEGORIES)),
             )
         )
@@ -2494,7 +2502,7 @@ def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
     others unless all their ranges are dated and past."""
     today = ctx.now.astimezone(ctx.tz).date().isoformat()
     upcoming = select(ActivityRow.id).where(
-        ActivityRow.status.in_(("active", "to_confirm")), ActivityRow.ends_after(ctx.now)
+        ActivityRow.status.in_(ACTIVE_STATES), ActivityRow.ends_after(ctx.now)
     )
     rows = ctx.session.scalars(
         select(ConditionRow)

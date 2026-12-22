@@ -24,11 +24,9 @@ it groups states, or names a situation such as `NoCheck` (no departure check).
 
 The CI test [`test_model_sync.py`](../../backend/tests/test_model_sync.py) keeps this model in
 sync with the code: every snake_case, CamelCase or called name of a diagram exists in the code; a
-diagram marked `%% sync: states <enum or table.column>` (D14, D22) has exactly the code's states;
-the tables of a diagram marked `%% sync: tables` (D04, D17) have exactly the schema's columns,
-and every table is in the data model. The CI also renders every diagram. `activity.status` and
-`plan_item.state` have no list of values in the code, so D05 and D21 are only checked for their
-names.
+diagram marked `%% sync: states <enum or table.column>` (D05, D14, D21, D22) has exactly the
+code's states; the tables of a diagram marked `%% sync: tables` (D04, D17) have exactly the
+schema's columns, and every table is in the data model. The CI also renders every diagram.
 
 Diagram numbers (Dnn) are stable identifiers, also used by
 [ARCHITECTURE.md](../../ARCHITECTURE.md); gaps in the numbering are diagrams that were removed.
