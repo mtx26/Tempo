@@ -287,7 +287,7 @@ def lia_manager(app: FastAPI) -> StreamableHTTPSessionManager:
 
 
 def confirmed_reminders(ctx: OpContext) -> list[dict[str, Any]]:
-    """What Lia sends through the home's notification gateway (``script.notifier``) for the
+    """What Lia sends to the phones chosen in her integration for the
     reminders the turn really created: those of a request the person confirmed (a preview is
     undone, so it leaves none). One note per reminder, only in this reply (Lia never sends it
     again); the reminder itself is still sent at its time by the worker and Tempo's integration.

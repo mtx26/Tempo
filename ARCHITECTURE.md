@@ -157,8 +157,8 @@ Les cas d'utilisation (D01) et deux fiches de cas d'utilisation sont dans [docs/
   attente) et la clé de Home Assistant toujours relayée. Un rappel que le tour a réellement
   créé (une demande confirmée ; un aperçu est annulé et n'en laisse aucun) ajoute à la réponse
   `notify` une note « Rappel programmé » (`api/lia.py` `confirmed_reminders` : `sujet` `rappel`,
-  `urgence` `info`), que Lia envoie une seule fois par la porte de notification de la maison
-  (`script.notifier`, Lia#1) ; le rappel lui-même part toujours à son heure par le worker et
+  `urgence` `info`), que Lia envoie une seule fois aux téléphones choisis dans son
+  intégration ; le rappel lui-même part toujours à son heure par le worker et
   l'intégration de Tempo. Boîte de Lia (décisions de l'utilisateur du 21/12, #36 : « toutes les questions
   et problèmes passent par Lia avant de me déranger ») : deux autres outils du tour,
   `inbox` (les éléments pas encore confiés : `{"items": [{"id", "type", "text", "choices"}]}`)
@@ -2182,10 +2182,12 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   compagnon) : l'iPhone ne l'envoie pas souvent de lui-même ; plus à bord (demande du 11/12),
   où les positions que le téléphone envoie de lui-même continuent de mettre la suite à jour.
   Les demandes continuent après le départ prévu, même quand le conseil passe à un bus plus
-  tard ou n'en donne pas, tant que le trajet est suivi (jusqu'à son arrivée prévue, la montée
-  à bord ou un trajet retiré, « Je n'y vais pas » par exemple) : un bus vraiment manqué est
-  dit (décision de l'utilisateur du 22/12, issue #4). Au plus une demande toutes les 2 min,
-  de 30 min avant le départ à l'arrivée prévue.
+  tard ou n'en donne pas, tant que le trajet est suivi (jusqu'à la fin de son bloc, le début
+  de l'engagement, la montée à bord ou un trajet retiré, « Je n'y vais pas » par exemple) : un
+  bus vraiment manqué est dit (décision de l'utilisateur du 22/12, issue #4). Au plus une
+  demande toutes les 2 min, de 30 min avant le départ (le début du bloc quand aucun trajet
+  n'est calculé) au début de l'engagement. Un recalcul qui donne un nouveau départ plus de
+  30 min plus tard les suspend jusqu'à 30 min avant lui.
 - Un point « correspondance impossible » vers le prochain engagement atteint par un trajet
   (celui que le contrôle de départ suit), à moins de `DEPARTURE_LOOKAHEAD`, n'est pas notifié
   (demande du 10/12) : le contrôle donne le prochain véhicule qui y mène. Plus tôt, ou vers un

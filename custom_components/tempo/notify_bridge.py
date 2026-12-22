@@ -55,7 +55,6 @@ from .const import (
 )
 from .coordinator import TempoConfigEntry, TempoCoordinator, TempoData
 from .entity import parse_dt
-from .sensor import departure_time
 
 CLAUDE_HINT = (
     "Demande préparée avec Claude : confirmez-la ou refusez-la dans votre conversation avec Claude."
@@ -281,7 +280,7 @@ class TempoNotificationBridge:
         service, now = self.tracked_phone, dt_util.utcnow()
         check = (data.summary or {}).get("departure_check")
         planned = [parse_dt(check.get(key)) for key in ("leave_at", "departure")] if check else []
-        departure = min((t for t in planned if t), default=None) or departure_time(data)
+        departure = min((t for t in planned if t), default=None)
         if (
             service is None
             or not check

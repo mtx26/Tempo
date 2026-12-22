@@ -289,7 +289,7 @@ def _others(found: Item, choice: str, applied: bool) -> tuple[str, ...]:
 
 
 def _note(found: Item, message: str, choices: Sequence[str], *, asked: bool) -> dict[str, Any]:
-    """The item's notification as Lia sends it (``script.notifier``): its choices, then
+    """The item's notification as Lia sends it to the phones: its choices, then
     « Répondre », in its thread; a class's attendance still ``asked`` is important."""
     actions = [{"title": c} for c in choices] + [{"title": "Répondre", "behavior": "textInput"}]
     return {

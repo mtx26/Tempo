@@ -39,7 +39,7 @@ The calls between the integration, the backend, the phones and Lia are in the se
   `request_location_update`), whether or not it is chosen for the notifications: an iPhone
   rarely sends it by itself. It goes on past the planned departure, so that a bus really
   missed is said, and stops once the user is on board (departure status `on_board`) or the
-  trip is no longer checked.
+  trip is no longer checked (at the latest when the commitment starts).
 - **Known places.** The zones chosen in the [options](home-assistant.md#options) are Tempo's
   known places.
   - Their name, position and radius are sent to `PUT /v1/zones` once Home Assistant has

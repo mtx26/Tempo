@@ -1163,7 +1163,9 @@ def _check_state(trip: _Trip, now: datetime, advice: DepartureAdvice) -> dict[st
     return {
         "status": advice.status.value,
         "leave_at": None if advice.leave_at is None else advice.leave_at.isoformat(),
-        "departure": None if trip.departure is None else trip.departure.isoformat(),
+        # Where Home Assistant's position requests start from (#4): the block's start when
+        # no journey was computed.
+        "departure": (trip.departure or trip.start).isoformat(),
         "minutes_late": advice.minutes_late,
         "reason": advice.reason,
         "warnings": advice.warnings,
