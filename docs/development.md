@@ -39,12 +39,16 @@ uv run --no-project --python 3.12 --with pgserver python scripts/dev_postgres.py
 # In another terminal, from backend/
 uv run ruff format --check . && uv run ruff check . && uv run mypy src tests
 uv run --group analysis lint-imports
-TEMPO_TEST_DATABASE_URL=... uv run pytest -q --cov=tempo
+PGTZ=UTC TEMPO_TEST_DATABASE_URL=... uv run pytest -q --cov=tempo
 ```
 
 `dev_postgres.py` runs with Python 3.12 because `pgserver` ships wheels for it. It listens on
 `127.0.0.1` only. If it times out after an abrupt stop, PostgreSQL often starts anyway on the
 displayed port (see `.pgdata/log`).
+
+`PGTZ=UTC` gives the tests UTC sessions, as in CI. The disposable server takes the time zone
+of the machine: without it, two tests of `test_agreed_preview.py` that compare published times
+as text fail on a machine that is not in UTC.
 
 The coverage threshold (90 %) is `fail_under` in `[tool.coverage.report]` of
 [`backend/pyproject.toml`](../backend/pyproject.toml). It applies to every `pytest --cov` run:
