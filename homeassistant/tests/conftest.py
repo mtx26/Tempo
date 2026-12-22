@@ -249,6 +249,7 @@ def mock_backend(
             "calendar_paths": {
                 "planning": "/calendar/feed-secret/planning.ics",
                 "trajets": "/calendar/feed-secret/trajets.ics",
+                "entrainements": "/calendar/feed-secret/entrainements.ics",
             },
         },
     )

@@ -92,6 +92,9 @@
       },
       "trajets": {
         "name": "Trajets"
+      },
+      "entrainements": {
+        "name": "Entraînements"
       }
     },
     "sensor": {

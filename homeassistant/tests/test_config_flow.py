@@ -264,6 +264,7 @@ async def test_options_show_the_phone_calendar_url(
     result = await hass.config_entries.options.async_init(init_integration.entry_id)
     # Without the public address, nothing to tap: the path to complete.
     assert result["description_placeholders"]["calendar_url"] == (
+        "- Entraînements : `<public address>/calendar/feed-secret/entrainements.ics`\n"
         "- Planning : `<public address>/calendar/feed-secret/planning.ics`\n"
         "- Trajets : `<public address>/calendar/feed-secret/trajets.ics`"
     )
@@ -283,6 +284,8 @@ async def test_options_show_the_phone_calendar_url(
     # address is there to copy.
     host = "https://tempo.example.com/calendar/feed-secret"
     assert result["description_placeholders"]["calendar_url"] == (
+        f"- Entraînements : [Ajouter au téléphone]({host}/entrainements.webcal)"
+        f" — `{host}/entrainements.ics`\n"
         f"- Planning : [Ajouter au téléphone]({host}/planning.webcal) — `{host}/planning.ics`\n"
         f"- Trajets : [Ajouter au téléphone]({host}/trajets.webcal) — `{host}/trajets.ics`"
     )

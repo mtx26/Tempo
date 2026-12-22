@@ -71,21 +71,23 @@ older than Tempo 0.22.0 keeps `calendar.tempo`.
 
 | Entity (English / French name) | Content |
 |---|---|
-| `calendar.tempo_planning` (Planning / Planning) | What Tempo creates: events, training sessions, competitions, study sessions and tasks. Never an imported class (filtered by its provenance). |
+| `calendar.tempo_planning` (Planning / Planning) | What else Tempo creates: events, competitions, study sessions and tasks. Never an imported class (filtered by its provenance). |
+| `calendar.tempo_training` (Training / Entraînements) | The training sessions. |
 | `calendar.tempo_trips` (Trips / Trajets) | One event per journey, from its departure to its arrival, with its lines and stops. |
 | `todo.tempo_tasks` (Tasks / Tâches) | The remaining work: open study and task activities. |
 
-No event is in both calendars. An event's identifier (`uid`) is the plan item's identifier.
+Each event is in one calendar only. An event's identifier (`uid`) is the plan item's identifier.
 
 A planning event's description lists, in French:
 
-- its type: « Cours », « Étude », « Tâche », « Entraînement », « Course » or « Trajet »;
+- its type: « Cours », « Étude », « Tâche » or « Course »;
 - « Horaire fixe » or « Déplaçable par Tempo »;
 - its state when it is not simply planned: « manqué », « fait », « fait en partie » or
   « à confirmer »;
 - its place, block and notes, when it has them.
 
-A journey's description is the backend's, the same as in the phone calendar feed.
+A training's description is its instructions alone. A journey's description is the backend's.
+Both are the same as in the phone calendar feeds.
 
 A to-do item is due on the last day of its deadline and is completed when no work remains. Its
 description gives the remaining, total and done minutes and whether it has a deadline, or asks

@@ -1,10 +1,12 @@
 """Read-only iCalendar feeds of the published plan, for a phone calendar subscription
-(issue #28): Tempo publishes only what it creates, in two feeds that never share an event.
+(issues #28 and #38): Tempo publishes only what it creates, each item in one feed.
 
 - ``GET /calendar/<token>/planning.ics`` (« Planning Tempo »): the activities and their
-  sessions (study, tasks, trainings, outings, fixed activities), without the journeys;
-  an imported class is never published again (filtered by its provenance, ``source`` ``ical``,
-  never by its title or type): Tempo still uses it to plan.
+  sessions (study, tasks, races, outings, fixed activities), without the journeys and the
+  trainings; an imported class is never published again (filtered by its provenance,
+  ``source`` ``ical``, never by its title or type): Tempo still uses it to plan.
+- ``GET /calendar/<token>/entrainements.ics`` (« Entraînements Tempo »): the trainings, their
+  instructions as description.
 - ``GET /calendar/<token>/trajets.ics`` (« Trajets Tempo »): one event per journey, from the
   departure to the arrival, titled by its lines, with its steps and stops (``describe_travel``)
   and a link (``RELATED-TO``) to the activity it serves.
@@ -39,17 +41,19 @@ from tempo.planning.views import schedule_items
 from tempo.transport.itinerary import describe_travel
 
 REFRESH = "PT15M"
-CALENDARS = {"planning": "Planning Tempo", "trajets": "Trajets Tempo"}
+CALENDARS = {
+    "planning": "Planning Tempo",
+    "trajets": "Trajets Tempo",
+    "entrainements": "Entraînements Tempo",
+}
 """The feeds by path name, with their calendar name."""
 
 
-def planning(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What Tempo creates, journeys apart: never an imported class (its provenance)."""
-    return [i for i in items if i["type"] != "travel" and i.get("source") != ICAL]
-
-
-def journeys(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [i for i in items if i["type"] == "travel"]
+def feed_of(item: dict[str, Any]) -> str | None:
+    """The one feed of an item; None for an imported event (its provenance), in no feed."""
+    if item.get("source") == ICAL:
+        return None
+    return {"travel": "trajets", "training": "entrainements"}.get(item["type"], "planning")
 
 
 def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
@@ -77,7 +81,7 @@ def calendar_router(token: bytes, tz: ZoneInfo) -> APIRouter:
         items = schedule_items(
             session, now - CALENDAR_PAST, now + CALENDAR_FUTURE, tz=tz, as_of=now
         )
-        chosen = planning(items) if name == "planning" else journeys(items)
+        chosen = [i for i in items if feed_of(i) == name]
         return Response(
             content=to_ical(chosen, now, tz, CALENDARS[name], related=items),
             media_type="text/calendar; charset=utf-8",

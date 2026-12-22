@@ -1,5 +1,5 @@
 """Read-only iCalendar feeds of the published plan (subscribed by a phone calendar app):
-« Planning Tempo » and « Trajets Tempo » (issue #28)."""
+« Planning Tempo », « Trajets Tempo » (issue #28) and « Entraînements Tempo » (issue #38)."""
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -22,6 +22,7 @@ from tests.test_engine import FakeRouting
 pytestmark = pytest.mark.integration
 API_TOKEN = "Hq8Wm2Zr5Tx9Lb3Nc7Vd1Kf4Gs6Pj0YeUa"
 FEED_TOKEN = "Zp4Rk8Wn2Qx6Tb1Mv5Jc9Hd3Ls7Gf0YaEu"
+FEEDS = ("planning", "trajets", "entrainements")
 
 
 @pytest.fixture
@@ -41,9 +42,9 @@ def client(database_url: str, calendar_token: str | None = None) -> TestClient:
 
 
 def feeds(api: TestClient) -> dict[str, Calendar]:
-    """Both feeds (« Planning Tempo », « Trajets Tempo »), each a valid calendar."""
+    """Every feed by path name, each a valid calendar."""
     out = {}
-    for name in ("planning", "trajets"):
+    for name in FEEDS:
         response = api.get(f"/calendar/{FEED_TOKEN}/{name}.ics")
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/calendar")
@@ -52,11 +53,12 @@ def feeds(api: TestClient) -> dict[str, Calendar]:
     return out
 
 
-def test_feeds_publish_only_what_tempo_creates_in_two_calendars(
+def test_feeds_publish_only_what_tempo_creates_each_item_in_one_calendar(
     sessions: sessionmaker[Session], database_url: str
 ) -> None:
-    """Issue #28: the plan without journeys, and the journeys alone; an imported class is used
-    to plan but never published again; no event in both; each journey linked to its activity."""
+    """Issues #28 and #38: the journeys alone, the trainings alone, and the rest of the plan (a
+    race included); an imported class is used to plan but never published again; no event in two
+    feeds; each journey linked to its activity."""
     with sessions() as s:
         seed(s)
         replan(s, FakeRouting(), NOW, TZ, reason="test")
@@ -64,17 +66,24 @@ def test_feeds_publish_only_what_tempo_creates_in_two_calendars(
         s.commit()
     with client(database_url, calendar_token=FEED_TOKEN) as api:
         calendars = feeds(api)
-    planning, trips = (list(calendars[n].walk("VEVENT")) for n in ("planning", "trajets"))
-    assert str(calendars["planning"]["X-WR-CALNAME"]) == "Planning Tempo"
-    assert str(calendars["trajets"]["X-WR-CALNAME"]) == "Trajets Tempo"
+    planning, trips, trainings = (list(calendars[n].walk("VEVENT")) for n in FEEDS)
+    assert [str(calendars[n]["X-WR-CALNAME"]) for n in FEEDS] == [
+        "Planning Tempo",
+        "Trajets Tempo",
+        "Entraînements Tempo",
+    ]
     assert any(str(e["SUMMARY"]).startswith("Étude : ") for e in planning)  # study blocks
     kinds = {str(e.decoded("CATEGORIES")[0]) for e in planning}
-    assert "class" not in kinds and "travel" not in kinds, kinds  # provenance, not title
+    assert kinds == {"study", "race"}, kinds  # no class: provenance, not title
     assert classes and not classes & {str(e["UID"]) for e in planning}
     assert trips and {str(e.decoded("CATEGORIES")[0]) for e in trips} == {"travel"}
-    uids = [str(e["UID"]) for e in planning + trips]
+    # A training, its instructions as its whole description.
+    assert [(str(e["SUMMARY"]), str(e["DESCRIPTION"])) for e in trainings] == [
+        ("Fractionné", "6 x 800 m")
+    ]
+    uids = [str(e["UID"]) for e in planning + trips + trainings]
     assert len(uids) == len(set(uids)) and all(u.endswith("@tempo") for u in uids)
-    for event in planning + trips:
+    for event in planning + trips + trainings:
         start, end = event.decoded("DTSTART"), event.decoded("DTEND")
         assert end > start
         assert NOW - timedelta(days=15) < end and start < NOW + timedelta(days=61)
@@ -96,7 +105,7 @@ def test_a_day_without_journey_gives_a_valid_empty_feed(
 ) -> None:
     with client(database_url, calendar_token=FEED_TOKEN) as api:
         calendars = feeds(api)
-    assert [list(c.walk("VEVENT")) for c in calendars.values()] == [[], []]
+    assert [list(c.walk("VEVENT")) for c in calendars.values()] == [[], [], []]
     assert str(calendars["trajets"]["VERSION"]) == "2.0"
 
 
@@ -132,7 +141,7 @@ def test_a_tap_on_the_phone_subscribes_to_a_feed(
     to ``<feed>.webcal``, which sends the phone to the feed in ``webcal:``, where iOS offers to
     subscribe (user's request of 21/12). The same token guards it."""
     with client(database_url, calendar_token=FEED_TOKEN) as api:
-        for name in ("planning", "trajets"):
+        for name in FEEDS:
             response = api.get(
                 f"https://tempo.example/calendar/{FEED_TOKEN}/{name}.webcal",
                 follow_redirects=False,
@@ -150,8 +159,7 @@ def test_home_assistant_gets_the_feed_paths_with_its_service_token(database_url:
     with client(database_url, calendar_token=FEED_TOKEN) as api:
         assert api.get("/v1/status").status_code == 401
         assert api.get("/v1/status", headers=auth).json()["calendar_paths"] == {
-            "planning": f"/calendar/{FEED_TOKEN}/planning.ics",
-            "trajets": f"/calendar/{FEED_TOKEN}/trajets.ics",
+            name: f"/calendar/{FEED_TOKEN}/{name}.ics" for name in FEEDS
         }
     with client(database_url) as api:
         assert api.get("/v1/status", headers=auth).json()["calendar_paths"] is None

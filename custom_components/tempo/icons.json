@@ -63,6 +63,9 @@
       },
       "trajets": {
         "default": "mdi:bus"
+      },
+      "entrainements": {
+        "default": "mdi:run"
       }
     }
   }

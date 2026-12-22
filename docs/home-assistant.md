@@ -103,7 +103,7 @@ A calendar goes in one list only. Tempo's own calendars are not offered.
   after Home Assistant has read it.
 
 **Phone calendar subscriptions.** When the backend publishes the phone calendar feeds, the
-options form shows them (« Planning » and « Trajets »), built on the public calendar address.
+options form shows them (« Planning », « Trajets » and « Entraînements »), built on the public calendar address.
 Each one has an **Ajouter au téléphone** (add to phone) link: on an iPhone, one tap offers to subscribe (the link goes
 through the backend's `/calendar/<token>/<feed>.webcal`, which answers with the feed's
 `webcal://` address). The `https` address is shown beside it, to copy. Until the public calendar

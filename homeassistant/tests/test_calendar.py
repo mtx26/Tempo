@@ -19,6 +19,7 @@ from .conftest import BASE, SCHEDULE, calls, mock_backend
 
 ENTITY = "calendar.tempo_planning"  # calendar.tempo on an install before 0.22.0
 TRIPS = "calendar.tempo_trips"  # calendar.tempo_trajets in French
+TRAININGS = "calendar.tempo_training"  # calendar.tempo_entrainements in French
 TZ = ZoneInfo("Europe/Brussels")
 IMPORTED = {
     "type": "class",
@@ -67,30 +68,33 @@ async def test_get_events_mapping(
     events = await _get_events(
         hass, datetime(2026, 11, 23, tzinfo=TZ), datetime(2026, 11, 24, tzinfo=TZ)
     )
-    assert [e["summary"] for e in events] == ["Algèbre", "Étude : Analyse", "Footing"]
+    assert [e["summary"] for e in events] == ["Algèbre", "Étude : Analyse"]
     assert events[0]["location"] == "Campus Plaine"
     assert "Horaire fixe" in events[0]["description"]
     assert "Déplaçable" in events[1]["description"]
     assert "État" not in events[1]["description"]
-    assert "Notes : Zone 2" in events[2]["description"]
-    assert "Déplaçable" in events[2]["description"]
     fetched = calls(aioclient_mock, "POST", "/v1/operations/get_schedule")
     assert len(fetched) == 1
     assert fetched[0][2]["start"] == "2026-11-23T00:00:00+01:00"
 
 
-async def test_imported_classes_are_in_no_calendar_and_journeys_only_in_trips(
+async def test_each_item_is_in_one_calendar_and_an_imported_class_in_none(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
-    """Issue #28: an imported class (its provenance) is in no calendar of Tempo; no event is
-    in both."""
+    """Issues #28 and #38: journeys in « Trajets », trainings in « Entraînements » with their
+    instructions as the whole description, the rest in « Planning » (a race included); an
+    imported class (its provenance) in no calendar of Tempo."""
     aioclient_mock.clear_requests()
-    mock_backend(aioclient_mock, schedule=[*SCHEDULE, IMPORTED])
+    race = {**IMPORTED, "type": "race", "id": "activity:race", "source": "coach", "title": "10 km"}
+    mock_backend(aioclient_mock, schedule=[*SCHEDULE, IMPORTED, race])
     day = (datetime(2026, 11, 23, tzinfo=TZ), datetime(2026, 11, 24, tzinfo=TZ))
-    planning = [e["summary"] for e in await _get_events(hass, *day)]
-    trips = [e["summary"] for e in await _get_events(hass, *day, entity=TRIPS)]
-    assert trips == ["Home → Campus Plaine"]
-    assert "Physique" not in planning + trips and not set(planning) & set(trips)
+    shown = {
+        entity: [(e["summary"], e["description"]) for e in await _get_events(hass, *day, entity)]
+        for entity in (ENTITY, TRIPS, TRAININGS)
+    }
+    assert [title for title, _ in shown[ENTITY]] == ["Algèbre", "Étude : Analyse", "10 km"]
+    assert [title for title, _ in shown[TRIPS]] == ["Home → Campus Plaine"]
+    assert shown[TRAININGS] == [("Footing", "Zone 2")]
 
 
 async def test_get_events_long_range_in_one_request(
@@ -135,15 +139,23 @@ def test_item_mapping_helpers() -> None:
 
 
 def test_every_item_with_a_state_shows_it() -> None:
-    """A task, a training or a class shows its state when it is not the planned one."""
+    """A task, a study session or a class shows its state when it is not the planned one."""
     task = describe_item({"type": "task", "state": "partial", "fixed": False})
     assert "Type : Tâche" in task
     assert "État : fait en partie" in task
-    assert "État : manqué" in describe_item({"type": "training", "state": "missed"})
+    assert "État : manqué" in describe_item({"type": "study", "state": "missed"})
     assert "État : à confirmer" in describe_item({"type": "task", "state": "to_confirm"})
     assert "État" not in describe_item({"type": "class", "state": "active", "fixed": True})
     assert "État" not in describe_item({"type": "study", "state": "planned"})
     assert "État" not in describe_item({"type": "travel", "status": "routed"})
+
+
+def test_a_training_is_described_by_its_instructions_alone() -> None:
+    """The tablet shows the description as the instructions (issue #38): no other line, even
+    for a missed training; none without instructions."""
+    training = {"type": "training", "state": "missed", "fixed": False, "location": "Club"}
+    assert describe_item({**training, "notes": "3 x 10 min en côte"}) == "3 x 10 min en côte"
+    assert describe_item(training) == ""
 
 
 def test_a_journey_is_described_as_in_the_ical_feed() -> None:

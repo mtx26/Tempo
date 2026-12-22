@@ -241,12 +241,19 @@ class TempoConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 async def _calendar_paths(client: TempoApiClient) -> dict[str, str] | None:
-    """Paths of the read-only phone calendar feeds, « planning » and « trajets » (None: feeds
-    not configured or unreachable)."""
+    """Paths of the read-only phone calendar feeds by name (None: feeds not configured or
+    unreachable)."""
     try:
         return (await client.status()).get("calendar_paths")
     except TempoError:
         return None
+
+
+FEED_LABELS = {
+    "planning": "Planning",
+    "trajets": "Trajets",
+    "entrainements": "Entraînements",
+}
 
 
 def _calendar_url(base: str, paths: dict[str, str] | None) -> str:
@@ -261,7 +268,7 @@ def _calendar_url(base: str, paths: dict[str, str] | None) -> str:
         url = f"{base or '<public address>'}{path}"
         webcal = f"{base}{path.removesuffix('.ics')}.webcal"
         link = f"[Ajouter au téléphone]({webcal}) — " if base else ""
-        lines.append(f"- {name.capitalize()} : {link}`{url}`")
+        lines.append(f"- {FEED_LABELS.get(name, name)} : {link}`{url}`")
     return "\n".join(lines)
 
 

@@ -1,6 +1,7 @@
-"""Calendars of the Tempo plan (issue #28): « Planning » (what Tempo creates: study, tasks,
-trainings, races, fixed activities; never an imported class, filtered by its provenance) and
-« Trajets » (one event per journey). No event is in both."""
+"""Calendars of the Tempo plan (issues #28 and #38): « Trajets » (one event per journey),
+« Entraînements » (the trainings) and « Planning » (what else Tempo creates: study, tasks,
+races, fixed activities). Each item is in one calendar; an imported class (its provenance) is
+in none."""
 
 from __future__ import annotations
 
@@ -19,6 +20,14 @@ from .coordinator import TempoConfigEntry, TempoCoordinator
 from .entity import TempoEntity, parse_dt
 
 PARALLEL_UPDATES = 0
+
+# By translation key (the name of the phone feed too; the tablet knows the calendars by it):
+# the suffix of the entity's unique ID.
+CALENDARS = {
+    "planning": "calendar",
+    "trajets": "travel_calendar",
+    "entrainements": "training_calendar",
+}
 
 # The first line of a description, « Type : <label> », is read by the tablet (infrastructure#59:
 # « Type : Tâche » hides the sessions of tasks, already in its list): keep the labels stable.
@@ -48,24 +57,26 @@ async def async_setup_entry(
 ) -> None:
     """Set up the Tempo calendars."""
     coordinator = entry.runtime_data.coordinator
-    async_add_entities([TempoCalendarEntity(coordinator), TempoTravelCalendarEntity(coordinator)])
+    async_add_entities(TempoCalendarEntity(coordinator, name) for name in CALENDARS)
 
 
-def planned(item: dict[str, Any]) -> bool:
-    """In « Planning »: created by Tempo, journeys apart (an imported class: source ical)."""
-    return item.get("type") != "travel" and item.get("source") != "ical"
-
-
-def journey(item: dict[str, Any]) -> bool:
-    return item.get("type") == "travel"
+def calendar_of(item: dict[str, Any]) -> str | None:
+    """The one calendar of an item (``CALENDARS``); None for an imported event."""
+    if item.get("source") == "ical":
+        return None
+    kind = str(item.get("type"))
+    return {"travel": "trajets", "training": "entrainements"}.get(kind, "planning")
 
 
 def describe_item(item: dict[str, Any]) -> str:
-    """Build the calendar description of a schedule item; a journey's is the backend's
-    (``travel_details``), the same as in the iCal feed."""
+    """Build the calendar description of a schedule item. As in the iCal feed, a journey's is
+    the backend's (``travel_details``) and a training's is its instructions alone (the tablet
+    shows them as they are)."""
     kind = str(item.get("type", ""))
     if kind == "travel":
         return str(item.get("travel_details") or "")
+    if kind == "training":
+        return str(item.get("notes") or "")
     lines = [f"Type : {TYPE_LABELS.get(kind, kind)}"]
     lines.append("Horaire fixe" if item.get("fixed") else "Déplaçable par Tempo")
     state = str(item.get("state") or "")
@@ -98,15 +109,15 @@ def item_to_event(item: dict[str, Any]) -> CalendarEvent | None:
 
 
 class TempoCalendarEntity(TempoEntity, CalendarEntity):
-    """« Planning Tempo »: the plan, journeys and imported classes apart (``calendar.tempo``)."""
+    """One of ``CALENDARS``: the items of the plan that belong to it."""
 
-    _attr_translation_key = "planning"
-    _key = "calendar"
-    _shows = staticmethod(planned)
-
-    def __init__(self, coordinator: TempoCoordinator) -> None:
+    def __init__(self, coordinator: TempoCoordinator, name: str) -> None:
         """Initialize the calendar."""
-        super().__init__(coordinator, self._key)
+        super().__init__(coordinator, CALENDARS[name])
+        self._attr_translation_key = name
+
+    def _shows(self, item: dict[str, Any]) -> bool:
+        return calendar_of(item) == self._attr_translation_key
 
     @property
     def event(self) -> CalendarEvent | None:
@@ -136,11 +147,3 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         shown = (item_to_event(item) for item in items if self._shows(item))
         events = [event for event in shown if event is not None]
         return [e for e in events if e.end_datetime_local > start_date and e.start < end_date]
-
-
-class TempoTravelCalendarEntity(TempoCalendarEntity):
-    """« Trajets Tempo »: one event per journey, from its departure to its arrival."""
-
-    _attr_translation_key = "trajets"
-    _key = "travel_calendar"
-    _shows = staticmethod(journey)

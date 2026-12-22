@@ -29,7 +29,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 | `tempo_claude_token` | api | Only the MCP server `/mcp` (Streamable HTTP), for Claude: the read operations of the catalogue, and changes that wait as a preview until the user agrees with Claude. |
 | `tempo_lia_token` | api | Only `/mcp`, for Lia: the conversation's turn (instructions, tools, the turn Lia keeps between calls). See [ARCHITECTURE.md §2](../ARCHITECTURE.md). |
 | `tempo_api_token` (deprecated) | api | The whole API: the former token shared by every client. No client needs it; remove it once each client uses its own. |
-| `tempo_calendar_token` | api | The secret path segment of the read-only iCalendar feeds `/calendar/<token>/planning.ics` and `/calendar/<token>/trajets.ics` (phone calendar). Without it, there is no feed. |
+| `tempo_calendar_token` | api | The secret path segment of the read-only iCalendar feeds `/calendar/<token>/planning.ics`, `/calendar/<token>/trajets.ics` and `/calendar/<token>/entrainements.ics` (phone calendar). Without it, there is no feed. |
 
 ### Database, routing and time
 
