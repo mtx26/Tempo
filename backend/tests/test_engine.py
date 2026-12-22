@@ -3202,13 +3202,19 @@ def test_a_flexible_training_with_only_the_day_of_another_is_not_placed() -> Non
 
 
 class LastBus(FakeRouting):
-    """``FakeRouting`` with journeys from the campus to the residence of the week (``HOME``)
-    leaving from 06:00 to 19:00 only (its last bus of the evening); every other journey as
-    ``FakeRouting``."""
+    """``FakeRouting`` with journeys from the campus to the residence of the week (``HOME``),
+    or to each of ``places``, leaving from 06:00 to 19:00 only (its last bus of the evening);
+    every other journey as ``FakeRouting``."""
+
+    def __init__(self, *places: str) -> None:
+        super().__init__()
+        self.places = places or ("home",)
 
     def plan(self, request: PlanRequest) -> PlanPage:
         page = super().plan(request)
-        if (PLACES.get(request.origin), PLACES.get(request.destination)) != ("campus", "home"):
+        if PLACES.get(request.origin) != "campus" or PLACES.get(request.destination) not in (
+            self.places
+        ):
             return page
         return PlanPage(
             tuple(
@@ -3296,6 +3302,29 @@ def test_an_evening_without_a_bus_back_followed_by_nothing_is_reported() -> None
     check(outcome)
     assert [i.code for i in outcome.issues] == ["no_return"]
     assert [b.destination.id for b in outcome.travel if b.origin == CAMPUS] == ["home"]
+
+
+def test_an_evening_at_a_planned_location_without_a_bus_back_is_reported() -> None:
+    """Decision of the user on issue #21 (22/12): the base of that evening is the planned
+    location in force (at a friend's until Wednesday 10:00), with no bus to it nor to the
+    residence after the event of Tuesday evening, followed by nothing. Its way back is reported
+    (``no_return``), never made to the next residence, in force from Friday (before: Tuesday
+    evening at the next residence)."""
+    alternation = replace(ALTERNATION, switches={date(2026, 12, 11): at(11, 16)})
+    stay = DeclaredStay(FRIEND, at(8, 8), at(9, 10), ref="s")
+    outcome = plan(
+        data(
+            now=at(7, 23),
+            horizon_end=at(11, 23, 59),
+            commitments=[_evening_on_campus()],
+            stays=[stay],
+            alternation=alternation,
+        ),
+        LastBus("home", "friend"),
+    )
+    check(outcome)
+    assert [i.code for i in outcome.issues] == ["no_return"]
+    assert [b.destination.id for b in outcome.travel if b.origin == CAMPUS] == ["friend"]
 
 
 @pytest.mark.parametrize("hour", [22, 24])
