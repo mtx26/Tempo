@@ -63,10 +63,12 @@ it misses is reported. The other categories (training, race, personal) are event
 happened is reported once (``report_activity``)."""
 SESSION_MINUTES = 120
 """Longest session of a split activity by default (study, splittable task), also the
-preferred one (shorter allowed when necessary). 60 to 120 minutes: decision of the user
-(07/12), 30 to 90 before (migration 0037)."""
-MIN_SESSION_MINUTES = 60
-"""Shortest session of a split activity by default; a rest shorter is not planned."""
+preferred one (shorter allowed when necessary): decision of the user (07/12), 90 before
+(migration 0037)."""
+MIN_SESSION_MINUTES = 1
+"""Shortest session of a split activity by default: none, the planning grid alone bounds it
+(decision of the user, 19/12 and 22/12, issue #47; 60 before, which left work shorter than an
+hour unplanned). One asked for is kept: a rest shorter than it is not planned."""
 GRID_MINUTES = 15
 """Planning grid (default of the setting ``session_preferences.granularity_minutes``)."""
 BREAK_MINUTES = 15
@@ -128,12 +130,20 @@ across days) or inside its ranges (avoided)."""
 STABILITY_COST = 4_000
 """Moving an item of the published plan costs this / (days ahead + 1) (tomorrow 2 000, in a
 week ~500), plus a shift cost reaching the same amount after 4 hours."""
-DISTRIBUTION_PER_MINUTE = 5
-"""Minutes of a split activity above its regular daily share until its deadline."""
+DISTRIBUTION_PER_MINUTE = 1
+"""Minutes of a split activity above its regular daily share until its deadline. Weaker than
+the session length (decision of the user, 22/12, issue #47; 5 before): a session of the
+preferred length is never cut into shorter ones to even the days, since two short sessions
+(``SHORT_BLOCK_COST`` each) cost more than its ``SESSION_MINUTES`` above the share."""
 SAME_ACTIVITY_COST = 400
 MISSING_BREAK_COST = 150
 SHORT_BLOCK_COST = 100
 """A session shorter than the longest allowed (the preferred length)."""
+BRIEF_SESSION_COST = 200
+"""A session shorter than half the longest allowed, on top of ``SHORT_BLOCK_COST``: avoided,
+never forbidden (decision of the user, 22/12, issue #47). More than one short session, so a
+short rest is shared with the session before it (2 h 10: 75 + 60, never 120 + 15); work that
+is short altogether, or that only fits short gaps, is still planned."""
 
 # --- transport -----------------------------------------------------------------------------------
 

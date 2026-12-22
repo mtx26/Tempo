@@ -388,10 +388,12 @@ def test_a_deadline_on_the_last_day_of_the_horizon_is_within_it(
 
 
 def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Session) -> None:
-    """Review of R1 (M1): 70 min due after the horizon are planned now in full (rounded to the
-    grid), not a 60-min share leaving 10 min that would never be planned."""
+    """Review of R1 (M1): 70 min due after the horizon, in sessions of 60 min at least (asked
+    for: none by default, issue #47), are planned now in full (rounded to the grid), not a
+    60-min share leaving 10 min that would never be planned."""
     seed(session)  # horizon_days = 6 from 2026-12-07
     far = study_task("lecture", 70, date(2027, 3, 7))
+    far.session_min = 60
     session.add(far)
     session.flush()
     version = replan(session, FakeRouting(), NOW, TZ, reason="far")
@@ -405,13 +407,15 @@ def test_a_far_share_never_leaves_a_remainder_shorter_than_a_session(session: Se
 
 
 def test_work_shorter_than_a_session_is_neither_planned_nor_reported(session: Session) -> None:
-    """20 min left on a task due this week, or after the horizon behind a task that already
-    lacks time: nothing planned, no unplanned work, no deadline miss, no pace alert for it."""
+    """20 min left on a task whose shortest session is 60 min (asked for: none by default, issue
+    #47), due this week, or after the horizon behind a task that already lacks time: nothing
+    planned, no unplanned work, no deadline miss, no pace alert for it."""
     seed(session)  # horizon_days = 6 from 2026-12-07
     near = study_task("relecture", 20, date(2026, 12, 9))
     # More than the free time of the horizon (7 days of 06:00-22:00, the night aside).
     big = study_task("mémoire", 9000, date(2026, 12, 20))
     small = study_task("annexe", 20, date(2026, 12, 27))
+    near.session_min = small.session_min = 60
     session.add_all([near, big, small])
     for day in range(14, 28):  # no study time after the horizon (all but the night)
         add_class(session, f"busy-{day}", at(day, 6), at(day, 22), "Stage", None)

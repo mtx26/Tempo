@@ -6,6 +6,7 @@ All datetimes are timezone-aware; time primitives (``utc``, ``Interval``) live i
 ``tempo.timeutil``.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -154,7 +155,9 @@ SESSION_PREFERENCE_KEYS = frozenset(Preferences.__dataclass_fields__)
 def split(minutes: int, low: int, high: int) -> list[int]:
     """Sessions of ``low`` to ``high`` minutes for ``minutes`` of work: the longest first, as few
     as possible; a rest shorter than ``low`` that no session can absorb is left out (never
-    planned). The one rule of splitting (pre-split located demands, greedy start)."""
+    planned). A rest shorter than half of ``high`` takes from the sessions before it, as far as
+    they stay that long (``const.BRIEF_SESSION_COST``: a brief session is avoided). The one rule
+    of splitting (pre-split located demands, greedy start)."""
     if minutes < low:
         return []
     count = -(-minutes // high)
@@ -162,11 +165,13 @@ def split(minutes: int, low: int, high: int) -> list[int]:
         count -= 1  # the last one would be too short: left out
         return [high] * count
     lengths = [high] * (count - 1) + [minutes - high * (count - 1)]
-    missing = low - lengths[-1]
+    step = math.gcd(minutes, low, high)  # the grid its lengths are on
+    enough = max(low, -(-high // (2 * step)) * step)
+    missing = enough - lengths[-1]
     for index in range(count - 2, -1, -1):
         if missing <= 0:
             break
-        taken = min(missing, lengths[index] - low)
+        taken = min(missing, lengths[index] - enough)
         lengths[index] -= taken
         lengths[-1] += taken
         missing -= taken

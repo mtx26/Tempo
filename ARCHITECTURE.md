@@ -596,7 +596,8 @@ Règles du modèle :
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre, dont la fin est
   son échéance (`latest_end_at` NULL : sans échéance, elle utilise le temps disponible), en
   séances : un seul bloc de toute sa durée, ou découpée en séances de `session_min` à
-  `session_max` minutes (étude et tâches fractionnables : 60 à 120 par défaut) pour sa durée
+  `session_max` minutes (étude et tâches fractionnables : par défaut jusqu'à 120, sans séance
+  minimale, `MIN_SESSION_MINUTES` = 1 : issue #47) pour sa durée
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
   sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure donnée
   par `create_event` ou `update_event` à une activité d'un seul bloc, de toute catégorie,
@@ -1608,18 +1609,23 @@ audite de nouveau.
   entre deux engagements : il est signalé, le plan est partiel) ; un départ depuis le lieu
   même de l'engagement n'a pas de trajet. Un plan n'est jamais refusé pour ces cas ;
 - longueur des séances : une activité d'un bloc toute sa durée ; découpée, entre les bornes de
-  son activité (60 à 120 min par défaut pour l'étude et les tâches), sur la grille
+  son activité (par défaut jusqu'à 120 min pour l'étude et les tâches, sans séance minimale :
+  seule la grille borne la plus courte ; issue #47), sur la grille
   (`session_preferences.granularity_minutes`, 15 min) ; jamais plus de travail que le reste
-  arrondi à la grille (`Preferences.to_plan`, appliqué aussi par le validateur) : un reste plus
-  court qu'une séance minimale n'est pas placé et ne donne aucune alerte (ni travail non
-  planifié, ni échéance non couverte, ni alerte de rythme).
+  arrondi à la grille (`Preferences.to_plan`, appliqué aussi par le validateur) : quand une
+  séance minimale est demandée pour l'activité, un reste plus court qu'elle n'est pas placé et
+  ne donne aucune alerte (ni travail non planifié, ni échéance non couverte, ni alerte de
+  rythme).
 
 **Préférences souples** (coûts du solveur, jamais plus fortes que placer le travail) : les
 conditions souples (§5 ; lumière du jour, jour conseillé et heure souhaitée compris) ;
 stabilité ; répartition régulière jusqu'à l'échéance ; règles de séance de toute activité
 découpée, située comprise (une activité, jamais une matière devinée par les titres) : pas deux
 séances de la même activité à moins de 60 min, pause de 15 min après chaque séance, séances de
-la durée maximale (une demande située est coupée en séances maximales).
+la durée maximale (une demande située est coupée en séances maximales) ; une séance plus
+courte que la moitié de cette durée est évitée, jamais interdite : un reste court est partagé
+avec la séance qui le précède (2 h 10 : 75 + 60, pas 120 + 15 ; `model.split` pour une
+demande située, `BRIEF_SESSION_COST` pour les autres ; issue #47).
 
 **Poids unique** : aucune priorité réglable. Laisser une minute non planifiée coûte
 `UNPLANNED_PER_MINUTE` (5 000) pour tout ce que Tempo place, quelle que soit la catégorie
@@ -1643,8 +1649,9 @@ minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 | Lumière du jour, entraînement dehors | 30 000 + 10 par minute d'écart (condition voulue du jour) | `DAYLIGHT_WEIGHT` ; plus forte que l'heure souhaitée |
 | Condition évitée souple touchée | poids + 10 par minute de chevauchement | « plutôt pas » |
 | Stabilité | 4 000 / (jours d'avance + 1) + décalage | demain 2 000, dans une semaine ~500 |
-| Au-delà de la part quotidienne régulière | 5 par minute | répartition jusqu'à l'échéance |
+| Au-delà de la part quotidienne régulière | 1 par minute | répartition jusqu'à l'échéance ; plus faible que la longueur des séances : une séance de la durée préférée n'est jamais coupée en plus courtes pour égaliser les jours (issue #47) |
 | Même activité rapprochée / pause manquée / séance plus courte que le maximum | 400 / 150 / 100 | par séance d'une activité découpée (`SAME_ACTIVITY_COST`) |
+| Séance plus courte que la moitié du maximum | 200 de plus | `BRIEF_SESSION_COST` : plus qu'une séance courte, donc un reste court est partagé plutôt que laissé seul |
 
 La somme des préférences et de la stabilité reste inférieure au coût de laisser une minute
 de plus non planifiée, quels que soient les poids des conditions : le poids du placement est
@@ -2364,7 +2371,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée/informative, plusieurs jours, série + exception + « suivantes » + série entière, heure donnée (`test_operations.py`). |
 | B03 Tâches | Vérifié | Activités de la catégorie `task` (étape D2) : sans durée puis estimée, planifiée, progression partielle idempotente ; fractionnement toujours demandé, indépendant du lieu ; tâche située fractionnable en plusieurs séances (règles de séance comprises) avec trajets ; tâche terminée : toutes les séances restantes annulées, jamais signalées manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Import, modifications, annulations, sync suspecte, DST testés sur fixtures ; éléments ignorés (journée entière, repères, invalides) notifiés. **Flux réel de l'université validé localement** le 25/11/2026 (alors par le secret `tempo_ics_url`, remplacé depuis par l'URL saisie dans HA, `/v1/ics`) : téléchargement sécurisé, 36 cours importés dans une base jetable, seconde synchronisation sans changement ; ses congés codés en durée nulle ont révélé un défaut corrigé (`test_ics.py`). Pas en service continu au 25/11 (worker non déployé). Worker déployé et actif en production depuis le 06/12 (0.9.0, URL lue alors dans le secret `tempo_ics_url`) ; la 0.10.0, qui prend l'URL saisie dans HA, est publiée le 07/12 mais pas encore déployée. |
-| B05 Études | Vérifié | Séances de 60 à 120 min par défaut (120 préférées), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
+| B05 Études | Vérifié | Séances jusqu'à 120 min par défaut (120 préférées, sans séance minimale : issue #47), pas de plafond quotidien ni de nombre par matière, pas deux séances de la même activité rapprochées, pause de 15 min, dépassement limité à l'arrondi de la grille, reste plus court qu'une séance minimale demandée ni placé ni signalé, répartition régulière jusqu'à l'échéance, tâche sans échéance sans échéance artificielle, aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`). |
 | B06 Sport | Partiel | Entraînements (flexibles) et compétitions (fixes) créés en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe : création, mise à jour sans doublon, suppression, élément protégé ⇒ proposition et accord en conversation, ordre et jour conseillé, durée inconnue ou compétition sans départ ⇒ à confirmer, corps exact envoyé par coachbox, relecture de ses seuls éléments avec leur début planifié, issue #42 ; `test_services.py`, `test_review_gaps.py`). Les e-mails du coach sont lus par coachbox (dépôt séparé, testé avec des réponses Gemini simulées, une API et un serveur IMAP simulés ; étape M2). Déployé en production le 06/12 avec la 0.9.0 (pile `tempo`, une réplique, 1/1). **coachbox réel contre Tempo : vu en production** : en décembre, coachbox 0.5.0 a lu 4 e-mails réels du coach et envoyé 6 séances à Tempo (relevé en lecture seule du 21/12, mtx26/coachbox#4). |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou avec un poids, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée = ses jours seulement, puis plus listée ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais/périmé/imprécis, lieu prévu sans altérer le GPS, origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments de l'UMONS chargés par le schéma `0037` (comparaison `pg_dump` à la chaîne fusionnée, 08/12 ; `test_persistence.py` : schéma et migrations) ; zones de Home Assistant liées aux lieux, rayon de zone pour le lieu atteint (`test_zones.py`, `test_transport_location.py`, et `homeassistant/tests/test_zones.py`). |
@@ -7980,6 +7987,50 @@ Points 1 et 2 de #38, décisions de l'utilisateur du 22/12.
   Le champ `room` peut figurer dans `fields`.
 - L'intégration transmet ces valeurs telles quelles : aucun changement de son code.
 - Tests : `test_class_characterization.py`, `test_departures_summary.py`, `test_worker.py`.
+
+### Séances sans minimum par défaut (issue #47, 22/12/2026)
+
+Décision de l'utilisateur du 19/12 (« retire la règle que ça ne peut pas être inférieur à
+60 min »), confirmée le 22/12 après mesure, avec deux précisions du même jour : pas de petites
+séances d'appoint, et une séance de moins de la moitié de la séance préférée évitée sans être
+interdite.
+
+- Une activité découpée n'a plus de séance minimale par défaut (`MIN_SESSION_MINUTES` = 1 : la
+  grille seule borne la plus courte). Une séance minimale donnée pour une activité
+  (`session_min_minutes`) reste respectée, et un reste plus court qu'elle n'est toujours pas
+  placé. Les activités existantes gardent leurs bornes : aucune migration.
+- La répartition régulière pèse 1 par minute au lieu de 5 (`DISTRIBUTION_PER_MINUTE`) : deux
+  séances courtes (100 chacune) coûtent plus qu'une séance entière de 120 min au-dessus de la
+  part du jour, donc une séance entière n'est plus coupée pour égaliser les jours. Pour une
+  séance préférée de 200 min ou plus, donnée à la main, la coupe peut encore l'emporter.
+- Une séance plus courte que la moitié de la séance préférée coûte 200 de plus
+  (`BRIEF_SESSION_COST`). Un reste court est donc partagé avec la séance qui le précède ; le
+  travail court en entier, ou qui ne tient que dans de petits trous, reste planifié. Le
+  découpage d'une demande située suit la même règle (`model.split`), ce qui évite un trajet
+  pour un quart d'heure.
+- Mesure (sonde jetable, semaine de 4 jours, grille de 15 min, séances en minutes) :
+
+  | Cas | Avant | Après |
+  |---|---|---|
+  | 10 h, journées libres | 5 × 120 | 5 × 120 |
+  | 12 h, journées libres | 4 × 120 + 4 × 60 | 6 × 120 |
+  | 10 h, trous d'une heure entre les cours | 10 × 60 | 10 × 60 |
+  | 5 h, seulement des trous de 45 min | rien de placé | 6 × 45 + 30 |
+  | 8 h, échéance dans 2 jours | 420 min placées | 450 min placées, dont 2 × 15 |
+  | Tâche de 45 min | jamais placée, sans alerte | 1 × 45 |
+  | 2 h 10 | 75 + 60 | 75 + 60 |
+  | 4 h 10, dans un lieu ou non | 120 + 75 + 60 | 120 + 75 + 60 |
+
+  Étapes intermédiaires écartées : sans minimum seul, 10 h donnaient 4 × 120 + 4 × 30 ; avec
+  la répartition à 1 mais sans le coût des séances brèves, 2 h 10 donnaient 120 + 15, avec un
+  trajet pour ce quart d'heure quand le travail est dans un lieu.
+- Conséquence : la répartition entre les jours pèse moins face aux autres préférences
+  (12 h donnent 240, 120, 240, 120 au lieu de 180 par jour).
+- Tests : `test_engine.py` (`test_work_shorter_than_an_hour…`,
+  `test_long_work_keeps_whole_sessions…`, `test_a_short_rest_never_becomes_a_session_of_its_own`),
+  `test_scheduler.py` (`test_a_short_rest_is_shared…`, `test_lower_bound`), `test_review_d2.py`,
+  `test_persistence.py`, `test_planning_service.py` (reste plus court qu'une séance minimale
+  demandée).
 
 ### À trancher par l'utilisateur (0.23.0)
 

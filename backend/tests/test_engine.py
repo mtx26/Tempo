@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tempo.const import PREFERRED_WEIGHT
+from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -2997,6 +2997,50 @@ def test_realistic_week_is_valid_and_consistent() -> None:
     for block in blocks(outcome):
         assert not any(block.interval.overlaps(b) for b in busy)
     assert time(0) <= placed(outcome)[0].start.astimezone(TZ).time()
+
+
+def test_work_shorter_than_an_hour_is_planned_unless_its_shortest_session_says_otherwise() -> None:
+    """Issue #47: split work has no shortest session by default, so a task of 45 minutes is
+    planned (it never was under the former default of 60). A shortest session asked for is
+    kept: work shorter than it is not planned."""
+    default = (MIN_SESSION_MINUTES, SESSION_MINUTES)
+    for sessions, planned in ((default, [45]), ((60, SESSION_MINUTES), [])):
+        short = replace(study("s", "Lecture", 45, at(10, 23, 59)), sessions=sessions)
+        outcome = plan(data(commitments=[lecture(7, 10, 12)], demands=[short]), FakeRouting())
+        check(outcome)
+        assert [s.minutes for s in blocks(outcome)] == planned, sessions
+
+
+def test_long_work_keeps_whole_sessions_rather_than_even_days() -> None:
+    """Issue #47 (decision of the user, 22/12): without a shortest session, ten hours over four
+    free days stay five sessions of the preferred length; none is cut into shorter ones to give
+    each day the same share."""
+    work = replace(
+        study("w", "Mémoire", 600, at(10, 23, 59)), sessions=(MIN_SESSION_MINUTES, SESSION_MINUTES)
+    )
+    classes = [lecture(d, 10, 12) for d in (7, 8, 9, 10)]
+    outcome = plan(data(commitments=classes, demands=[work], solver_seconds=30.0), FakeRouting())
+    check(outcome)
+    assert outcome.status is OutcomeStatus.COMPLETE
+    assert [s.minutes for s in blocks(outcome)] == [SESSION_MINUTES] * 5
+
+
+@pytest.mark.parametrize("place", [None, CAMPUS], ids=["at the base", "at a place"])
+def test_a_short_rest_never_becomes_a_session_of_its_own(place: Place | None) -> None:
+    """Issue #47 (decision of the user, 22/12): 4 h 10 of work, at the base or at a place it
+    travels to, is not two sessions of two hours and one of a quarter of an hour (with its own
+    journey): the rest is shared, no session is shorter than half the preferred one."""
+    work = replace(
+        study("w", "Mémoire", 250, at(10, 23, 59)),
+        sessions=(MIN_SESSION_MINUTES, SESSION_MINUTES),
+        place=place,
+    )
+    inputs = data(commitments=[lecture(7, 10, 12)], demands=[work], solver_seconds=30.0)
+    outcome = plan(inputs, FakeRouting())
+    check(outcome)
+    assert outcome.result is not None and not outcome.unplanned_minutes
+    lengths = sorted(s.minutes for s in outcome.result.sessions if s.demand == "w")
+    assert sum(lengths) == 255 and len(lengths) == 3 and lengths[0] >= SESSION_MINUTES // 2
 
 
 def test_every_journey_has_its_own_anchor_kept_when_an_activity_is_added() -> None:

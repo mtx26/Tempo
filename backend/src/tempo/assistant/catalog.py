@@ -964,7 +964,7 @@ class EventIn(Strict):
         default=None,
         ge=1,
         le=DAY_MINUTES,
-        description=f"Split work: shortest session ({MIN_SESSION_MINUTES})",
+        description="Split work: shortest session (none by default)",
     )
     session_max_minutes: int | None = Field(
         default=None,
@@ -1081,7 +1081,8 @@ def _bounds(
     body: "EventIn | EventUpdateIn", row: ActivityRow | None = None
 ) -> tuple[int | None, int | None]:
     """The session bounds of work given in ``body`` (over those of ``row``): the shortest and
-    the longest session when split (60 to 120 min by default), (None, None) for one block."""
+    the longest session when split (by default no shortest one, ``MIN_SESSION_MINUTES``, and
+    120 min), (None, None) for one block."""
     split = body.splittable if body.splittable is not None else row is not None and row.split
     if not split:
         return None, None

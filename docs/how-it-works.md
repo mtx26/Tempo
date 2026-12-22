@@ -66,7 +66,7 @@ known places to `/v1/zones` and the events of the ticked calendars to `/v1/calen
   appointments never move. Study, tasks, training and outings are flexible. A personal event is
   fixed or flexible, all-day or multi-day, recurring with exceptions, with or without a place.
 - **Deadlines.** Nothing is scheduled after a deadline without your approval. Work is split
-  into sessions of 60 to 120 minutes by default, spread regularly until the deadline. When work
+  into sessions of up to 120 minutes by default, spread regularly until the deadline. When work
   does not fit, Lia proposes a new deadline and simulates it; it applies only if you agree. You
   report the minutes actually worked.
 - **Scheduling conditions.** One kind of rule: wanted or avoided, strict or weighted, for

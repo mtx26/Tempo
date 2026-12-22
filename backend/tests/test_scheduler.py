@@ -14,6 +14,7 @@ import pytest
 from ortools.sat.python import cp_model
 
 from tempo.const import (
+    BRIEF_SESSION_COST,
     CONDITION_PER_MINUTE,
     DAYLIGHT_WEIGHT,
     PREFERRED_WEIGHT,
@@ -27,6 +28,7 @@ from tempo.scheduler.model import (
     PlanStatus,
     Session,
     SoftCondition,
+    split,
 )
 from tempo.scheduler.solver import (
     _Block,
@@ -644,10 +646,26 @@ def test_preferences_never_outweigh_placing_work() -> None:
 
 def test_lower_bound() -> None:
     """The cost no plan avoids (minutes to place, shortest and longest session): one shorter
-    session for a rest, two when the rest is shorter than one session (105 = 75 + 30)."""
+    session for a rest; two when the rest is shorter than one session (105 = 75 + 30) or than
+    half the longest (210 = 90 + 60 + 60: a brief one alone would cost more, issue #47); work
+    shorter than half the longest is one brief session."""
     assert objective_lower_bound([(180, 30, 90), (0, 30, 90)]) == 0
-    assert objective_lower_bound([(210, 30, 90), (165, 30, 90)]) == 2 * SHORT_BLOCK_COST
+    assert objective_lower_bound([(210, 30, 90), (165, 30, 90)]) == 3 * SHORT_BLOCK_COST
     assert objective_lower_bound([(105, 30, 90)]) == 2 * SHORT_BLOCK_COST
+    assert objective_lower_bound([(45, 15, 120)]) == SHORT_BLOCK_COST + BRIEF_SESSION_COST
+
+
+def test_a_short_rest_is_shared_between_the_last_two_sessions() -> None:
+    """Issue #47 (decision of the user, 22/12): a session shorter than half the longest is
+    avoided, never forbidden. A rest shorter than that takes from the session before it; work
+    that is short altogether stays one session; a shortest session asked for still wins."""
+    assert split(600, 15, 120) == [120] * 5
+    assert split(135, 15, 120) == [75, 60]  # 2 h 10 on the grid: not 120 + 15
+    assert split(255, 15, 120) == [120, 75, 60]
+    assert split(45, 15, 120) == [45]
+    assert split(180, 15, 120) == [120, 60]  # half the longest is not brief
+    assert split(135, 60, 120) == [75, 60] and split(100, 90, 120) == [100]
+    assert split(50, 60, 120) == [] and split(130, 120, 120) == [120]  # the rest left out
 
 
 def test_two_week_realistic_plan_is_complete_in_time() -> None:

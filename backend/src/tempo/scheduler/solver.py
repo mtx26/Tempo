@@ -50,6 +50,7 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 from tempo.const import (
+    BRIEF_SESSION_COST,
     CONDITION_PER_MINUTE,
     DISTRIBUTION_PER_MINUTE,
     HOME_STAY,
@@ -621,6 +622,10 @@ class _Builder:
             short = model.new_bool_var(f"short_{tag}")
             model.add(size == high // g).only_enforce_if([present, ~short])
             self._prefer(SHORT_BLOCK_COST * short, SHORT_BLOCK_COST)
+            if 2 * low < high:  # shorter than half the preferred length: avoided, allowed
+                brief = model.new_bool_var(f"brief_{tag}")
+                model.add(2 * g * size >= high).only_enforce_if([present, ~brief])
+                self._prefer(BRIEF_SESSION_COST * brief, BRIEF_SESSION_COST)
             self._session_rules(demand, start, end, present, tag)
             if family:
                 model.add_implication(present, family[-1].present)
@@ -1670,10 +1675,19 @@ def objective_lower_bound(needs: list[tuple[int, int, int]]) -> int:
     """Cost no plan can avoid (every other term is >= 0): work of a family (minutes to place,
     shortest and longest session) that is not a multiple of its longest (preferred) session
     needs a shorter one, two when the rest is shorter than one session (one of the longest
-    gives way), or leaves work unplanned (dearer)."""
-    return SHORT_BLOCK_COST * sum(
-        0 if not need % high else 1 if need % high >= low else 2 for need, low, high in needs
-    )
+    gives way), or leaves work unplanned (dearer). A rest shorter than half the longest is
+    brief when alone: with a longest one to give way, the cheaper of the two."""
+
+    def unavoidable(need: int, low: int, high: int) -> int:
+        rest = need % high
+        if not rest:
+            return 0
+        if rest < low:
+            return 2 * SHORT_BLOCK_COST
+        alone = SHORT_BLOCK_COST + (BRIEF_SESSION_COST if 2 * rest < high else 0)
+        return min(alone, 2 * SHORT_BLOCK_COST) if need > high else alone
+
+    return sum(unavoidable(*need) for need in needs)
 
 
 class _StopAtBound(cp_model.CpSolverSolutionCallback):
