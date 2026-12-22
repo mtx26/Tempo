@@ -163,7 +163,7 @@ the last poll succeeded, counts and the last data read, redacted as described in
 
 ### Delivery
 
-- **Information** (departure alerts and reminders, reminders, changed classes, news of a
+- **Information** (the notification of a trip, reminders, changed classes, news of a
   journey, a routing outage, a coach's element kept): every unread one becomes a Home Assistant
   persistent notification.
 - With phones chosen, the integration also sends it to each one in the Home Assistant app's
@@ -175,9 +175,9 @@ the last poll succeeded, counts and the last data read, redacted as described in
   without push) is left out. Without a phone, the notification is acknowledged once shown. Tempo applies none of the home's rules (quiet hours, a cap on the
   level): a phone that relays to others applies its own.
 - Both carry the backend's tag as `tempo_<tag>` (on the phone: letters, digits, `-` and `_`, at
-  most 64 characters). A notification replaces the one shown with the same tag: the alerts and
-  reminders of the same journey share their tag, so the latest replaces the previous one in
-  Home Assistant and on the phone.
+  most 64 characters). A notification replaces the one shown with the same tag: a journey has
+  one notification, its tag, so each update replaces the previous one in Home Assistant and on
+  the phone.
 - **Questions and problems** (a notification `lia: true` in `list_notifications`: a question,
   a conflict, a problem of the plan) and the proposals of a source go to Lia first (see
   [Questions through Lia](#questions-through-lia)). The integration neither shows, sends nor
@@ -188,13 +188,16 @@ the last poll succeeded, counts and the last data read, redacted as described in
 | `push.interruption-level` | Notifications |
 |---|---|
 | `time-sensitive` | A departure alert (`departure`) for an earlier departure or a compromised trip: status `leave_earlier`, `at_risk`, `late` or `impossible`. |
-| `active` | The other departure alerts, departure reminders, reminders, changed classes and news of a journey (kinds `departure`, `departure_reminder`, `reminder`, `ics_changed`, `transport`). |
-| `passive` | Every other notification and Claude's requests. |
+| `active` | The other departure notifications, reminders, changed classes and news of a journey (kinds `departure`, `departure_reminder`, `reminder`, `ics_changed`, `transport`). |
+| `passive` | An update of a trip's notification the backend marks `silent` (no more urgent than the one it replaces), every other notification and Claude's requests. |
 
 ### Live trip notification
 
-- On the phone, the alerts and reminders of a journey are one live notification (`live_update`:
-  a Live Activity on iOS, a Live Update on Android), updated in place by each new one.
+- On the phone, a journey has one live notification (`live_update`: a Live Activity on iOS, a
+  Live Update on Android), updated in place. Without an alert, it opens 60 minutes before the
+  departure by default (`departure_notice_minutes`); an alert opens it at once. It rings when
+  it opens or gets more urgent (an earlier departure, leave now, late, no journey); other
+  updates arrive without sound.
 - The integration ends it (`clear_notification`) once the commitment has started. It stores the
   live notifications still to end, so a restart of Home Assistant still ends them.
 - Once the user is on board the journey's last ride, the backend sends `departure_end`: the

@@ -104,8 +104,8 @@ a class unreachable is reported by name.
 ## Set reminders
 
 - « Rappelle-moi 30 min avant le médecin » (*remind me 30 min before the doctor*).
-- « Préviens-moi 60 et 15 minutes avant chaque départ » (*warn me 60 and 15 minutes before each
-  departure*).
+- « Préviens-moi 30 minutes avant chaque départ » (*warn me 30 minutes before each departure*:
+  the trip's notification opens then).
 
 ## Ask about the plan
 

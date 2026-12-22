@@ -277,6 +277,8 @@ class Delivered:
     message: str
     tag: str
     """What it replaces on the phone (``notification_tag``)."""
+    silent: bool = False
+    """Delivered without sound: an update no more urgent (issue #6)."""
 
 
 @dataclass
@@ -298,6 +300,10 @@ class Day:
     def said(self) -> list[str]:
         return [m for _, _, m in self.received]
 
+    def sounds(self) -> list[str]:
+        """The messages delivered with a sound."""
+        return [d.message for d in self.delivered if not d.silent]
+
     def kinds(self) -> list[str]:
         return [k for _, k, _ in self.received]
 
@@ -315,7 +321,10 @@ class Day:
     def timeline(self) -> str:
         """The day as a timeline, for the assertion messages."""
         lines = [(w, f"check: {s}") for w, s in self.statuses if s is not None]
-        lines += [(d.at, f"{d.kind} [{d.tag}] {d.title}: {d.message}") for d in self.delivered]
+        lines += [
+            (d.at, f"{d.kind} [{d.tag}]{' (muet)' if d.silent else ''} {d.title}: {d.message}")
+            for d in self.delivered
+        ]
         lines += [(w, "re-plan requested") for w in self.replans]
         return "\n" + "\n".join(f"{w.astimezone(TZ):%H:%M:%S} {t}" for w, t in sorted(lines))
 
@@ -379,7 +388,14 @@ def replay(
             for note in listed:
                 day.received.append((now, note["kind"], note["message"]))
                 day.delivered.append(
-                    Delivered(now, note["kind"], note["title"], note["message"], note["tag"])
+                    Delivered(
+                        now,
+                        note["kind"],
+                        note["title"],
+                        note["message"],
+                        note["tag"],
+                        note["silent"],
+                    )
                 )
                 assert run_operation(ctx, "acknowledge_notification", {"id": note["id"]})["ok"]
             s.commit()
@@ -478,10 +494,17 @@ def test_the_bus_caught_a_few_minutes_after_the_planned_departure(
     assert not [m for m in day.said() if m.startswith("Retard")], day.timeline
     assert "attendance" not in day.kinds(), day.timeline
     assert not day.replans, day.timeline
-    assert day.said()[-3:] == [
+    # One consigne at a time, never a reminder less urgent than the alert (issue #6, a): the
+    # bus late, « Pars maintenant » follows it without sounding again.
+    assert day.said()[-4:] == [
         "Pars maintenant · Bus 7 de 7h46",  # 07:40, still home: the bus is still to come
-        "Pars à 7h45 · Bus 7 de 7h49",  # 07:44, on the way: 4 min to walk, the bus late
+        "Pars maintenant · Bus 7 de 7h49",  # 07:44, on the way: the bus 3 min late
+        "Pars maintenant · Bus 7 de 7h48",  # 07:46, 2 min late
         "Dans le Bus 7",
+    ], day.timeline
+    assert day.sounds()[-2:] == [
+        "Pars à 7h40 · Bus 7 de 7h46 (horaire prévu, sans suivi en direct)",  # 06:40, opens
+        "Pars maintenant · Bus 7 de 7h46",
     ], day.timeline
 
 
@@ -544,9 +567,9 @@ def test_the_planned_bus_itself_too_late(sessions: sessionmaker[Session], line: 
     leaves = at(8, 46)
     home = [Phone(at(7, 30) + timedelta(minutes=m), HOME) for m in range(0, 81, 8)]
     day = replay(sessions, line, at(7, 30, 7), at(8, 52), [Delay(at(7, 0), 60), *home])
-    assert day.said()[0] == "Retard de 28 min : pars à 8h40 · Bus 7 de 8h46, arrivée 9h28", (
-        day.timeline
-    )
+    assert log(day, "departure")[0][2] == (
+        "Retard de 28 min : pars à 8h40 · Bus 7 de 8h46, arrivée 9h28"
+    ), day.timeline
     asked = [when for when, kind, _ in day.received if kind == "attendance"]
     assert asked and all(when > leaves for when in asked), day.timeline
     assert all(when > leaves for when in day.replans), day.timeline
@@ -612,11 +635,12 @@ def check_at(day: Day, moment: datetime) -> dict[str, Any] | None:
 def test_departure_on_time_from_the_reminders_to_the_end_of_the_ride(
     sessions: sessionmaker[Session], line: BusLine
 ) -> None:
-    """Characterisation (issue #10, Tempo 0.21.1): the day of the user who leaves on time and
-    takes the planned bus, whole. The phone receives, under ONE tag and ONE title for the trip
-    (``departure:<commitment start>``, « Analyse à 9h00 »), the reminder 60 (06:40), the
-    reminder 15 (07:26), « Pars maintenant » (07:36, from 5 min before the leave time) and, once
-    seen in two places with the bus, ``departure_end`` (07:50); nothing is delivered after it.
+    """Characterisation (issue #10, Tempo 0.21.1; issue #6, 22/12): the day of the user who
+    leaves on time and takes the planned bus, whole. The phone receives, under ONE tag and ONE
+    title for the trip (``departure:<commitment start>``, « Analyse à 9h00 »), the notification
+    opening 60 min before the departure (06:40), « Pars maintenant » (07:36, from 5 min before
+    the leave time), both with a sound, and, once seen in two places with the bus,
+    ``departure_end`` (07:50, without sound); nothing is delivered after it.
     The summary shows on_time, leave_now, on_board, then nothing: the check is cleared from the
     round after ``departure_end`` while the job goes on returning on_board until the plan is
     computed again. That re-plan is requested once, when the phone reaches the campus (the
@@ -637,9 +661,12 @@ def test_departure_on_time_from_the_reminders_to_the_end_of_the_ride(
     trip = "Pars à 7h40 · Bus 7 de 7h46"
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", trip),
-        ("07:26:07", "departure_reminder", trip),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
         ("07:50:07", "departure_end", "Dans le Bus 7"),
+    ], day.timeline
+    assert [m for m in day.sounds() if "Bus 7" in m] == [
+        trip,
+        "Pars maintenant · Bus 7 de 7h46",
     ], day.timeline
     assert {(d.tag, d.title) for d in day.delivered if d.kind != "ics_changed"} == {
         (TRIP_TAG, TRIP_TITLE)
@@ -679,7 +706,6 @@ def test_on_board_without_a_new_position_after_the_first_sighting(
     day = replay(sessions, line, at(6, 30, 7), at(9, 10), events)
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
     ], day.timeline
     assert day.kinds().count("attendance") == 0 and not day.replans, day.timeline
@@ -712,14 +738,13 @@ def test_unknown_position_reminders_give_the_planned_time(
     reason: str,
 ) -> None:
     """Characterisation: without a usable phone position (none ever, or one older than 10 min)
-    the status stays unknown_position, with its reason, and the reminders 60 (06:40) and 15
-    (07:26) follow the PLANNED departure and say so; no « Pars maintenant », no question, no
-    re-plan; all the while under the trip's tag."""
+    the status stays unknown_position, with its reason, and the trip's notification opens 60 min
+    before (06:40) with the PLANNED departure and says so; no « Pars maintenant », no question,
+    no re-plan; all the while under the trip's tag."""
     day = replay(sessions, line, at(6, 30, 7), at(8, 0), events)
     planned = "Pars à 7h40 · Bus 7 de 7h46 (horaire prévu, sans suivi en direct)"
     assert log(day, "departure", "departure_reminder") == [
         ("06:40:07", "departure_reminder", planned),
-        ("07:26:07", "departure_reminder", planned),
     ], day.timeline
     assert {(d.tag, d.title) for d in day.delivered if d.kind == "departure_reminder"} == {
         (TRIP_TAG, TRIP_TITLE)
@@ -734,22 +759,23 @@ def test_leave_earlier_when_the_planned_bus_leaves_earlier(
     sessions: sessionmaker[Session], line: BusLine
 ) -> None:
     """Characterisation: from 06:50 the buses run 5 min early (the planned one leaves at
-    07:41): « Pars plus tôt, à 7h35 » (leave_earlier, title and tag of the trip) replaces
-    the reminder; the reminder 15 then gives the new time; « Pars maintenant » follows; the
-    bus gone, the lateness is said at once with the question « Tu n'es pas parti » (07:42). The
-    phone stays at the origin of the journey: no re-plan is requested."""
+    07:41): « Pars plus tôt, à 7h35 » (leave_earlier, title and tag of the trip) updates the
+    opened notification, with a sound; « Pars maintenant » follows; the bus gone, the lateness
+    is said at once with the question « Tu n'es pas parti » (07:42). The phone stays at the
+    origin of the journey: no re-plan is requested."""
     home = list(home_until(at(7, 46)))
     day = replay(sessions, line, at(6, 30, 7), at(7, 50), [Delay(at(6, 50), -5), *home])
-    assert log(day, "departure", "departure_reminder", "attendance") == [
+    # Sorted: the two notifications of 07:42 come in either order.
+    assert sorted(log(day, "departure", "departure_reminder", "attendance")) == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("06:50:07", "departure", "Pars plus tôt, à 7h35 · Bus 7 de 7h41"),
-        ("07:20:07", "departure_reminder", "Pars à 7h35 · Bus 7 de 7h41"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h41"),
-        ("07:42:07", "departure", "Retard de 52 min : pars à 9h04 · Bus 7 de 9h10, arrivée 9h52"),
         ("07:42:07", "attendance", "Tu n'es pas parti. Tu vas au cours ?"),
+        ("07:42:07", "departure", "Retard de 52 min : pars à 9h04 · Bus 7 de 9h10, arrivée 9h52"),
     ], day.timeline
     trip = [d for d in day.delivered if d.kind.startswith("departure")]
     assert {(d.tag, d.title) for d in trip} == {(TRIP_TAG, TRIP_TITLE)}
+    assert all(not d.silent for d in trip), day.timeline
     assert day.shown() == ["on_time", "leave_earlier", "leave_now", "late"]
     earlier = check_at(day, at(6, 50, 7))
     assert earlier is not None and datetime.fromisoformat(earlier["leave_at"]) == at(7, 35)
@@ -771,7 +797,6 @@ def test_home_behind_the_point_of_the_place_is_checked_from_the_place(
     assert not [m for m in day.said() if m.startswith(("Pars plus tôt", "Retard"))], day.timeline
     assert log(day, "departure", "departure_reminder") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
     ], day.timeline
     assert day.shown() == ["on_time", "leave_now"]
@@ -811,7 +836,6 @@ def test_seen_near_the_stop_then_once_in_the_bus_is_not_on_board(
     day = replay(sessions, line, at(6, 30, 7), at(7, 52), events)
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
     ], day.timeline
     assert "attendance" not in day.kinds() and not day.replans, day.timeline
@@ -835,7 +859,6 @@ def test_in_the_bus_just_after_it_leaves_its_stop_counts(
     assert on_board(line, at(7, 46, 10), late=0).where.distance_m(STOP) < 150
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
         ("07:50:07", "departure_end", "Dans le Bus 7"),
     ], day.timeline
@@ -847,16 +870,17 @@ def test_without_a_position_the_reminder_follows_the_refreshed_departure(
 ) -> None:
     """User's decision of 19/12 (issue #18): the published journeys are MOTIS's, refreshed as
     the worker does; from 06:50 the buses run 5 min early (the planned one leaves at 7h41).
-    Without a phone position, the reminder 15 follows the departure of the refreshed journey
-    (7h35, from 07:20), no longer the published one (7h40); the advance compromises nothing:
-    no « Trajet compromis », no new plan."""
+    Without a phone position, the opened notification follows the departure of the refreshed
+    journey at once (7h35, from 06:50, with a sound: it is earlier), no longer the published
+    one (7h40); the advance compromises nothing: no « Trajet compromis », no new plan."""
     bus = BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32), itineraries={})
     day = replay(sessions, planned(sessions, bus), at(6, 30, 7), at(7, 40), [Delay(at(6, 50), -5)])
     unchecked = "(horaire prévu, sans suivi en direct)"
     assert log(day, "departure", "departure_reminder", "transport", "attendance") == [
         ("06:40:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 7h46 {unchecked}"),
-        ("07:20:07", "departure_reminder", f"Pars à 7h35 · Bus 7 de 7h41 {unchecked}"),
+        ("06:50:07", "departure_reminder", f"Pars à 7h35 · Bus 7 de 7h41 {unchecked}"),
     ], day.timeline
+    assert [d.silent for d in day.delivered if d.kind == "departure_reminder"] == [False, False]
     assert not day.replans, day.timeline
 
 
@@ -865,15 +889,16 @@ def test_without_a_position_a_late_bus_leaves_the_published_departure(
 ) -> None:
     """User's decision of 19/12 (issue #18), the other side (audit of 21/12): from 06:50 the
     buses run 15 min late. Without a phone position, a delay leaves the published departure:
-    the reminders still say 7h40, naming the bus as MOTIS last saw it (user's decision of
-    21/12); nothing compromised, no new plan."""
+    the notification still says 7h40, naming the bus as MOTIS last saw it (user's decision of
+    21/12), updated without a sound; nothing compromised, no new plan."""
     bus = BusLine((STOP, CAMPUS_STOP), LINE_TIMES, timedelta(minutes=32), itineraries={})
     day = replay(sessions, planned(sessions, bus), at(6, 30, 7), at(7, 40), [Delay(at(6, 50), 15)])
     unchecked = "(horaire prévu, sans suivi en direct)"
     assert log(day, "departure", "departure_reminder", "transport", "attendance") == [
         ("06:40:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 7h46 {unchecked}"),
-        ("07:26:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 8h01 {unchecked}"),
+        ("06:50:07", "departure_reminder", f"Pars à 7h40 · Bus 7 de 8h01 {unchecked}"),
     ], day.timeline
+    assert [d.silent for d in day.delivered if d.kind == "departure_reminder"] == [False, True]
     assert not day.replans, day.timeline
 
 
@@ -885,7 +910,8 @@ def test_leaving_the_place_of_a_class_asks_once(
     is now more than 2 km from it (08:40): ONE question « Tu as quitté Campus. Tu vas encore au
     cours ? », titled like the class, its tag its own id (not the trip's), never asked again
     while the phone stays away (08:44, 08:50, 09:10, class under way). The same round tells the
-    lateness of the journey and requests a re-plan."""
+    lateness of the journey and requests a re-plan; the trip's notification then follows the
+    walk in place, without a sound (issue #6)."""
     events = [
         Phone(at(8, 30), CAMPUS),
         Phone(at(8, 34), CAMPUS),
@@ -901,9 +927,12 @@ def test_leaving_the_place_of_a_class_asks_once(
     ], day.timeline
     assert not asked[0].tag.startswith("departure:")
     assert str(uuid.UUID(asked[0].tag)) == asked[0].tag
-    assert log(day, "departure") == [
-        ("08:40:07", "departure", "Retard de 26 min : pars à 8h41 · À pied, arrivée 9h26")
-    ], day.timeline
+    trip = [d for d in day.delivered if d.kind == "departure"]
+    assert (trip[0].at, trip[0].message) == (
+        at(8, 40, 7),
+        "Retard de 26 min : pars à 8h41 · À pied, arrivée 9h26",
+    ), day.timeline
+    assert [d.silent for d in trip] == [False] + [True] * (len(trip) - 1), day.timeline
     assert day.replans == [at(8, 40, 7)], day.timeline
 
 
@@ -920,7 +949,8 @@ def test_vehicles_unavailable_the_user_is_never_found_on_board(
     the user is never on board, so no « Dans le Bus 7 » and no ``departure_end``. The phone,
     seen away from the stop, is checked like a user who walks: from 07:50 (bus gone, 3 min) the
     delay « Retard de 57 min » of the next bus is said and a re-plan requested; the checks
-    stay late."""
+    stay late. Seen farther away at 07:52 (in the bus), the walk back leaves earlier: the
+    notification is updated with a sound (issue #6)."""
 
     def down(*_: Any) -> tuple[Vehicle, ...]:
         raise failure
@@ -930,10 +960,11 @@ def test_vehicles_unavailable_the_user_is_never_found_on_board(
     day = replay(sessions, line, at(6, 30, 7), at(7, 56), events, down)
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
         ("07:50:07", "departure", "Retard de 57 min : pars à 8h37 · Bus 7 de 9h15, arrivée 9h57"),
+        ("07:52:07", "departure", "Retard de 57 min : pars à 8h00 · Bus 7 de 9h15, arrivée 9h57"),
     ], day.timeline
+    assert not [d for d in day.delivered if d.silent], day.timeline
     assert day.shown() == ["on_time", "leave_now", "late"]
     assert {s for w, s in day.statuses if w >= at(7, 50, 7)} == {"late"}
     assert day.replans == [at(7, 50, 7)], day.timeline
@@ -961,7 +992,6 @@ def test_a_change_followed_from_the_first_bus_to_the_second(
     day = replay(sessions, network, at(6, 30, 7), at(8, 30), events)
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
         ("07:50:07", "departure", "Dans le Bus 7 · puis Bus 8 de 8h07"),
         ("08:04:07", "departure", "Pars maintenant · Bus 8 de 8h07"),
@@ -990,7 +1020,8 @@ def test_a_change_missed_because_the_first_bus_is_late(
     leaves (07:55:30) does not count (issue #10, option b). At the change stop, off the bus,
     the ordinary check tells the next ride again and the re-plan is requested (08:16), once, by
     the status late away from the origin. No question: the phone is not where the journey
-    leaves from."""
+    leaves from. After the first « Retard », the notification is updated in place without a
+    sound: no more urgent (issue #6)."""
     first = "bus-0746-out"
     events: list[Phone | Delay] = [
         *home_until(at(7, 40)),
@@ -1004,9 +1035,10 @@ def test_a_change_missed_because_the_first_bus_is_late(
     day = replay(sessions, network, at(6, 30, 7), at(8, 20), events)
     assert log(day, "departure", "departure_reminder", "departure_end") == [
         ("06:40:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
-        ("07:26:07", "departure_reminder", "Pars à 7h40 · Bus 7 de 7h46"),
         ("07:36:07", "departure", "Pars maintenant · Bus 7 de 7h46"),
         ("07:44:07", "departure", "Retard de 64 min : pars à 7h52 · Bus 7 de 7h56, arrivée 10h04"),
+        ("07:46:07", "departure", "Retard de 64 min : pars à 7h54 · Bus 7 de 7h56, arrivée 10h04"),
+        ("07:48:07", "departure", "Retard de 64 min : pars à 7h56 · Bus 7 de 7h56, arrivée 10h04"),
         (
             "08:02:07",
             "departure",
@@ -1014,6 +1046,9 @@ def test_a_change_missed_because_the_first_bus_is_late(
             "arrivée 10h04",
         ),
         ("08:16:07", "departure", "Retard de 64 min : pars à 9h37 · Bus 8 de 9h37, arrivée 10h04"),
+    ], day.timeline
+    assert [m for m in day.sounds() if m.startswith("Retard")] == [
+        "Retard de 64 min : pars à 7h52 · Bus 7 de 7h56, arrivée 10h04"
     ], day.timeline
     assert day.shown() == ["on_time", "leave_now", "late", "on_board", "late"]
     assert day.replans == [at(8, 16, 7)], day.timeline

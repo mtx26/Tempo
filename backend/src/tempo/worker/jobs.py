@@ -76,6 +76,7 @@ from tempo.db.models import (
     SettingRow,
 )
 from tempo.db.store import (
+    TripNotice,
     access_routing,
     active_version,
     attended,
@@ -155,7 +156,7 @@ ALERT_STATUSES = frozenset(
     }
 )
 """The statuses the user hears about as soon as they appear. An unknown position or routing is
-said by the departure reminders, which then follow the published plan (user's request of
+said by the trip's notification, which then follows the published plan (user's request of
 10/12: fewer notifications)."""
 REPLAN_STATUSES = frozenset(
     {
@@ -962,7 +963,6 @@ def departure_job(
             and held is None
         ):
             _ask_if_not_leaving(session, trip, origin, position, now, tz)
-        raised: list[tuple[str, str, str, str]] = []  # the alert first (``notify_trip``)
         unknown = advice.status in (
             DepartureStatus.UNKNOWN_POSITION,
             DepartureStatus.UNKNOWN_ROUTING,
@@ -980,24 +980,25 @@ def departure_job(
         )
         # The planner moves a flexible session the user cannot reach in time: no alert, the
         # reminder of its new time follows (user's decision of 10/12).
+        notice: TripNotice | None
         if alert.status in ALERT_STATUSES and not (
             movable is not None and alert.status in REPLAN_STATUSES
         ):
             title, message = _departure_alert(alert, live, trip, tz)
-            raised.append(("departure", title, message, alert.status.value))
-        # Without a usable live answer, reminders still follow the PLANNED departure, or the
-        # refreshed one when MOTIS has the journey leaving earlier (user's decision of 19/12,
-        # issue #18).
-        if unknown:
+            leave = now if alert.status is DepartureStatus.LEAVE_NOW else alert.leave_at
+            severity = SEVERITY.get(alert.status, 0)
+            notice = TripNotice("departure", title, message, alert.status, severity, leave)
+        # Without a usable live answer, the notification still follows the PLANNED departure,
+        # or the refreshed one when MOTIS has the journey leaving earlier (user's decision of
+        # 19/12, issue #18).
+        elif unknown:
             leave = min(filter(None, (trip.departure, trip.refreshed)), default=None)
-            reminder = _reminder(session, leave, trip.legs, trip, now, tz, planned=True)
-        elif advice.status in REMINDER_STATUSES:
-            reminder = _reminder(session, advice.leave_at, live, trip, now, tz)
+            notice = _opening(session, leave, trip.legs, trip, now, tz, planned=True)
+        elif advice.status in OPENING_STATUSES:
+            notice = _opening(session, advice.leave_at, live, trip, now, tz)
         else:
-            reminder = None
-        if reminder:
-            raised.append(reminder)
-        notify_trip(session, identity, raised, now, trip.event_start)
+            notice = None
+        notify_trip(session, identity, notice, now, trip.event_start)
         session.commit()
         return advice.status.value
 
@@ -1103,7 +1104,8 @@ def _ended(session: Session, identity: str, due_at: datetime) -> bool:
     return (
         session.scalar(
             select(NotificationRow.id).where(
-                NotificationRow.dedupe_key == f"departure:{identity}:on_board",
+                NotificationRow.dedupe_key == f"departure:{identity}:live",
+                NotificationRow.kind == "departure_end",
                 NotificationRow.due_at == due_at,
             )
         )
@@ -1153,8 +1155,8 @@ def _follow_ride(
         None,
     )
     if after is None:
-        raised = [("departure_end", _commitment(trip, tz), on, "on_board")]
-        notify_trip(session, identity, raised, now, trip.event_start)
+        end = TripNotice("departure_end", _commitment(trip, tz), on, "on_board")
+        notify_trip(session, identity, end, now, trip.event_start)
         return
     planned = [leg.get("trip_id") for leg in trip.legs if leg["mode"] not in STREET_MODES]
     change = (
@@ -1171,27 +1173,25 @@ def _follow_ride(
         + (" (correspondance ratée)" if missed else "")
         + (f", arrivée {_hm(onward.arrival, tz)}" if missed or late else "")
     )
-    # A new notification for each next ride (and once late), delivered anew to the phone.
-    alert = f"ride_{digest(vehicle.trip_id + ' ' + str(after.trip_id))}" + ("_late" if late else "")
-    notify_trip(
-        session,
-        identity,
-        [("departure", _commitment(trip, tz), message, alert)],
-        now,
-        trip.event_start,
-    )
+    # Each next ride updates the notification; it sounds once the change is missed or late.
+    severity = 2 if late else 1 if missed else 0
+    ride = TripNotice("departure", _commitment(trip, tz), message, "on_board", severity)
+    notify_trip(session, identity, ride, now, trip.event_start)
 
 
-REMINDER_STATUSES = frozenset(
-    {
-        DepartureStatus.ON_TIME,
-        DepartureStatus.LEAVE_NOW,
-        DepartureStatus.LEAVE_EARLIER,
-    }
-)
+SEVERITY = {
+    DepartureStatus.AT_RISK: 1,
+    DepartureStatus.LEAVE_NOW: 1,
+    DepartureStatus.LATE: 2,
+    DepartureStatus.IMPOSSIBLE: 3,
+}
+"""How pressing a departure alert is (``TripNotice.severity``): any other gives a time to
+leave."""
+OPENING_STATUSES = frozenset({DepartureStatus.ON_TIME, DepartureStatus.LEAVE_EARLIER})
+"""Told as a time to leave: on time, or earlier for a session the planner moves (no alert)."""
 
 
-def _reminder(
+def _opening(
     session: Session,
     leave_at: datetime | None,
     legs: list[dict[str, Any]],
@@ -1200,23 +1200,26 @@ def _reminder(
     tz: ZoneInfo,
     *,
     planned: bool = False,
-) -> tuple[str, str, str, str] | None:
-    """Configurable departure reminders (setting ``reminder_minutes``, default 60 and 15): the
-    smallest threshold already reached, as ``notify_trip`` takes it (its alert: the
-    threshold). Without a live check (unknown position or routing), the reminder gives the
-    departure of the published plan, or of its refreshed journey when it leaves earlier, and
-    says so."""
+) -> TripNotice | None:
+    """The notification of the trip before any alert: the time to leave and the ride, from
+    ``departure_notice_minutes`` before the departure (default 60; the reminders of 60 and
+    15 min are gone, user's decision of 22/12, issue #6). Without a live check (unknown
+    position or routing), it gives the departure of the published plan, or of its refreshed
+    journey when it leaves earlier, and says so."""
     if leave_at is None:
         return None
-    left = (leave_at - now).total_seconds() / 60
-    thresholds = sorted(get_setting(session, "reminder_minutes") or [])
-    reached = [m for m in thresholds if 0 <= left <= m]
-    if not reached:
+    left = leave_at - now
+    if (
+        not timedelta(0)
+        <= left
+        <= timedelta(minutes=int(get_setting(session, "departure_notice_minutes")))
+    ):
         return None
     message = _trip_line(f"Pars à {_hm(leave_at, tz)}", legs, None, tz)
     if planned:
         message += " (horaire prévu, sans suivi en direct)"
-    return ("departure_reminder", _commitment(trip, tz), message, str(reached[0]))
+    alert = "planned" if planned else DepartureStatus.ON_TIME
+    return TripNotice("departure_reminder", _commitment(trip, tz), message, alert, 0, leave_at)
 
 
 def _departure_alert(

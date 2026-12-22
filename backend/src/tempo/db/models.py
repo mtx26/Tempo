@@ -698,8 +698,9 @@ class NotificationRow(Base):
     resolved_at: Mapped[datetime | None]
     """Questions: answered, or no longer raised by the latest plan."""
     subject: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
-    """Questions: what the question is about (its type and the element it concerns, #36);
-    NULL: another notification, or a question asked without it."""
+    """Questions: what the question is about (its type and the element it concerns, #36); a
+    trip's notification: what it says and whether it sounds (``store.notify_trip``); NULL:
+    another notification, or a question asked without it."""
 
 
 class SettingRow(Base):

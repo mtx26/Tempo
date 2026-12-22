@@ -72,8 +72,10 @@ PASSIVE = "passive"
 def interruption_level(notification: dict[str, Any]) -> str:
     """How a notification interrupts on the phone (``push.interruption-level``):
     ``time-sensitive`` for a compromised trip or an earlier departure, ``active`` for the kinds
-    of ``IMPORTANT``, ``passive`` for the others (a routing outage, Claude's request...). An
-    update in place carries the level of its own notification."""
+    of ``IMPORTANT``, ``passive`` for the others (a routing outage, Claude's request...) and for
+    an update the backend says is no more urgent (``silent``: delivered without sound, #6)."""
+    if notification.get("silent"):
+        return PASSIVE
     kind = notification.get("kind")
     if kind == "departure" and notification.get("departure_status") in URGENT_DEPARTURES:
         return "time-sensitive"
@@ -90,7 +92,7 @@ def phone_service(hass: HomeAssistant, device_id: str | None) -> str | None:
 
 
 TRIP_PREFIX = "departure:"
-"""Backend tag of the alerts and reminders of one trip (their ``due_at``: its start)."""
+"""Backend tag of the notification of a trip (its ``due_at``: the trip's start)."""
 
 
 def phone_tag(tag: str) -> str:

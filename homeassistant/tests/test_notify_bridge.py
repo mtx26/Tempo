@@ -419,6 +419,31 @@ async def test_each_phone_gets_the_app_format(
     assert levels["tempo_out-1"] == "passive"
 
 
+async def test_a_silent_update_of_a_trip_is_delivered_without_sound(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
+) -> None:
+    """#6 (user's decision of 22/12): an update of a trip's notification that is no more
+    urgent comes under a new id with ``silent``: delivered, in place, as ``passive``, whatever
+    its kind or status."""
+    entry, sent_calls = _with_phones(hass, mock_config_entry)
+    update = {
+        "id": "trip-2",
+        "kind": "departure",
+        "title": "Analyse à 10h00",
+        "message": "Pars maintenant · Bus 7 de 9h16",
+        "created_at": "2026-11-23T09:10:00+01:00",
+        "due_at": "2026-11-23T10:00:00+01:00",
+        "tag": "departure:2026-11-23T10:00:00+01:00",
+        "departure_status": "late",
+        "silent": True,
+    }
+    mock_backend(aioclient_mock, notifications=[update])
+    await setup_entry(hass, entry)
+    (call,) = sent_calls
+    assert call.data["message"] == "Pars maintenant · Bus 7 de 9h16"
+    assert call.data["data"]["push"] == {"interruption-level": "passive"}
+
+
 async def test_a_phone_is_notified_under_the_name_it_registered_with(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, mock_config_entry: MockConfigEntry
 ) -> None:

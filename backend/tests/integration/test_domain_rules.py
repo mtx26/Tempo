@@ -396,6 +396,19 @@ def test_class_tolerance_is_a_setting_used_by_the_planning(session: Session) -> 
     assert "class_tolerance_minutes" in err(session, "update_settings", class_tolerance_minutes=-1)
 
 
+def test_the_opening_of_the_trip_notification_is_a_setting(session: Session) -> None:
+    """Issue #6: how long before the departure the trip's notification opens (60 by default),
+    said in conversation; no upper bound (decision 11)."""
+    seed(session)
+    assert ok(session, "get_context")["departure_notice_minutes"] == 60
+    ok(session, "update_settings", departure_notice_minutes=30)
+    assert ok(session, "get_context")["departure_notice_minutes"] == 30
+    ok(session, "update_settings", departure_notice_minutes=240)
+    assert "departure_notice_minutes" in err(
+        session, "update_settings", departure_notice_minutes=-1
+    )
+
+
 def test_class_attendance_absent_or_partial(session: Session) -> None:
     """One class occurrence: skipped (no journey, time free) or attended partly (journeys from
     the stated times, lateness not tolerated); 'full' restores it."""

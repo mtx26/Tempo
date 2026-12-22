@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.config import Settings
-from tempo.db.store import notify
+from tempo.db.store import TripNotice, notify, notify_trip
 from tempo.planning.engine import OutcomeStatus
 from tempo.planning.service import replan
 from tempo.transport.departure import DepartureStatus
@@ -76,7 +76,7 @@ TO_CONFIRM_KEYS = {"id", "title", "kind"}  # summary.to_confirm: sensor.py _to_c
 NOTIFICATION_KEYS = {  # list_notifications: notify_bridge.py _surface_notification
     # (``acknowledged`` is also read, but ``unread_only`` answers do not carry it: the integration
     # defaults it to false)
-    "id", "tag", "title", "message", "lia",
+    "id", "tag", "title", "message", "lia", "departure_status", "silent",
 }  # fmt: skip
 CONTEXT_KEYS = {  # get_context: sensor.py _residences_value, _settings_attrs
     "residences", "horizon_days", "buffer_minutes", "planned_locations", "session_preferences",
@@ -241,10 +241,12 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             summary = await client.summary()
             assert summary["remaining_study_minutes"] == 90
             assert await client.proposals() == []
-            # The tag the integration relays: one per trip for its alerts, the id otherwise.
+            # The tag the integration relays: one per trip for its notification, the id
+            # otherwise.
             trip = f"departure:{start.isoformat()}"
             with Session(engine) as session:
-                notify(session, "departure", "Partez pour Concert", "Départ", f"{trip}:leave_now")
+                leave = TripNotice("departure", "Partez pour Concert", "Départ", "leave_now", 1)
+                notify_trip(session, start.isoformat(), leave, datetime.now(UTC), start)
                 notify(session, "plan_issue", "Point du plan", "À vérifier", "issue:contrat")
                 session.commit()
             tags = {n["title"]: (n["tag"], n["id"]) for n in await client.notifications()}

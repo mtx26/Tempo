@@ -136,8 +136,9 @@ known places to `/v1/zones` and the events of the ticked calendars to `/v1/calen
   at least an hour and a half before leaving for the next place, margins included. Otherwise
   the trip goes straight to the next place. After the last place of the evening you always go
   back, and the next day starts from there.
-- **Reminders and alerts.** Reminders relative to an item, several departure reminders (60 and
-  15 minutes before the advised departure by default), disruption and conflict alerts.
+- **Reminders and alerts.** Reminders relative to an item, one live notification per trip
+  (opened 60 minutes before the advised departure by default, it rings only when it opens or
+  gets more urgent), disruption and conflict alerts.
 - **Autonomy.** Synchronisation, planning, trips, reminders and the departure check never
   depend on a language model. If Lia's model is unavailable, Lia says so and nothing changes:
   no request is prepared or decided.

@@ -218,7 +218,6 @@ def test_lists_and_periods_have_no_artificial_cap(session: Session) -> None:
     """Decision 10: only the model's technical limits remain (budget, result cut, history,
     column lengths); lists and the schedule period are not capped."""
     seed(session)
-    ok(session, "update_settings", departure_reminder_minutes=[90, 60, 45, 30, 15, 5])
     aliases = [f"salle {index}" for index in range(60)]
     ok(session, "upsert_place", place_id="club", add_aliases=aliases)
     ok(session, "get_schedule", start="2026-12-07T00:00", end="2027-06-07T00:00")

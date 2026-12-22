@@ -324,7 +324,7 @@ def get_context(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "horizon_days": get_setting(ctx.session, "horizon_days"),
         "buffer_minutes": get_setting(ctx.session, "buffer_minutes"),
         "class_tolerance_minutes": get_setting(ctx.session, "class_tolerance_minutes"),
-        "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
+        "departure_notice_minutes": get_setting(ctx.session, "departure_notice_minutes"),
         "session_preferences": get_setting(ctx.session, SESSION_SETTING) or {},
         "planned_locations": _planned_locations(ctx),
         "base_locations": bases,
@@ -649,7 +649,7 @@ def get_rules(ctx: OpContext, _: NoInput) -> dict[str, Any]:
             **asdict(Preferences()),
             **(get_setting(ctx.session, SESSION_SETTING) or {}),
         },
-        "departure_reminder_minutes": get_setting(ctx.session, "reminder_minutes"),
+        "departure_notice_minutes": get_setting(ctx.session, "departure_notice_minutes"),
     }
 
 
@@ -725,9 +725,12 @@ def list_notifications(ctx: OpContext, body: NotificationsIn) -> dict[str, Any]:
                 "lia": goes_to_lia(n),
                 # A departure alert's status (late, leave_earlier...): how it interrupts on the
                 # phone (Home Assistant's integration, #46); None for any other.
-                "departure_status": n.dedupe_key.rpartition(":")[2]
+                "departure_status": (n.subject or {}).get("alert")
                 if n.kind == "departure"
                 else None,
+                # An update of a trip's notification that is no more urgent: delivered without
+                # sound (user's decision of 22/12, issue #6).
+                "silent": bool((n.subject or {}).get("silent")),
             }
             for n in ctx.session.scalars(query)
         ]
@@ -2346,8 +2349,11 @@ class SettingsChangeIn(Strict):
         "by default): the user accepts arriving this many minutes after the start and leaving "
         "this many minutes before the end, used only for a better journey (default 10)",
     )
-    departure_reminder_minutes: list[Annotated[int, Field(ge=0)]] | None = Field(
-        default=None, description="Minutes before the advised leave time"
+    departure_notice_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        description="Minutes before the advised leave time the trip's live notification opens "
+        "(default 60)",
     )
     session_preferences: dict[str, int] | None = Field(
         default=None,
@@ -2362,7 +2368,7 @@ class SettingsChangeIn(Strict):
     "update_settings",
     "Settings: phone tracker, planning horizon, safety margin before appointments, "
     "tolerance to arrive late / leave early where lateness is tolerated (late_allowed), "
-    "departure reminders (minutes before leaving, several allowed), session preferences "
+    "when the trip's live notification opens (minutes before leaving), session preferences "
     "(break, gap between sessions of one activity). Hours, days and transport preferences: "
     "set_condition.",
     SettingsChangeIn,
@@ -2372,8 +2378,6 @@ class SettingsChangeIn(Strict):
 )
 def update_settings(ctx: OpContext, body: SettingsChangeIn) -> dict[str, Any]:
     values = body.model_dump(exclude_none=True)
-    if "departure_reminder_minutes" in values:
-        values["reminder_minutes"] = values.pop("departure_reminder_minutes")
     if SESSION_SETTING in values:
         current = get_setting(ctx.session, SESSION_SETTING) or {}
         merged = {**current, **values[SESSION_SETTING]}

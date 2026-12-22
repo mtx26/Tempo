@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from multiprocessing.synchronize import Event as ProcessEvent
@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.const import BUFFER_MINUTES, MAX_ICS_BYTES, REPLAN_RETRY_AFTER
@@ -36,6 +37,7 @@ from tempo.db.models import (
     ScheduleVersion,
 )
 from tempo.db.store import (
+    TripNotice,
     acknowledge_replan,
     active_version,
     digest,
@@ -1288,22 +1290,21 @@ def test_departure_reminder_follows_the_plan_without_gps(
         assert all(t["origin"] == "campus" for t in published_trips(s) if t["returning"])
 
 
-def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) -> None:
-    """Lot du 04/12, point 2: the alerts and reminders of one trip share its tag (the new one
-    replaces the previous one in Home Assistant and on the phone); only the new one is to be
-    delivered (one replaced before its delivery never is); an alert and a reminder new at the
-    same check: the alert alone, the reminder counted as delivered (decision of 04/12); an
-    alert raised again after another one is delivered anew. Any other notification is tagged
-    by its id (``test_ha_contract``)."""
+def test_one_live_notification_per_trip(sessions: sessionmaker[Session]) -> None:
+    """User's decision of 22/12 (issue #6): one notification per trip, under its tag, opened
+    ``departure_notice_minutes`` (60) before the departure and kept current in place; only
+    its last version is to be delivered; it sounds when it opens and when it gets more urgent
+    (« ce sera juste », then late, here), silent otherwise. Closed once nothing is to be said,
+    it opens anew. Any other notification is tagged by its id (``test_ha_contract``)."""
     configure(sessions)
     exact_class_times(sessions)
     ics_sync(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     trip = "departure:2026-12-07T10:00:00+01:00"  # the outbound block, to the 10:00 class
 
-    def check(hour: int, minute: int, delivered: bool = True) -> list[tuple[str, str]]:
+    def check(hour: int, minute: int, delivered: bool = True) -> list[tuple[str, str, bool]]:
         """A departure check, then what Home Assistant lists to deliver (and acknowledges once
-        ``delivered``)."""
+        ``delivered``): the start of the message, the tag and whether it is silent."""
         now = datetime(2026, 12, 7, hour, minute, tzinfo=TZ)
         departure_job(sessions, FakeRouting(), now, TZ)
         with sessions() as s:
@@ -1313,18 +1314,16 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
                 assert run_operation(ctx, "acknowledge_notification", {"id": note["id"]})["ok"]
             s.commit()
         return [
-            (n["message"].split(" · ")[0], n["tag"])
+            (n["message"].split(" · ")[0], n["tag"], n["silent"])
             for n in listed
             if n["kind"].startswith("departure")
         ]
 
-    # No phone position: no alert of its own (10/12), the reminder of the planned departure
-    # (09:20, 60 min threshold) alone.
-    assert check(9, 0, delivered=False) == [("Pars à 9h20", trip)]
-    assert check(9, 2, delivered=False) == [("Pars à 9h20", trip)]
-    # The 15 min reminder replaces the first one, never delivered once replaced.
-    assert check(9, 5) == [("Pars à 9h20", trip)]
-    assert check(9, 7) == []  # nothing new: the reminder stays shown
+    # No phone position: the planned departure (09:20), from 60 min before.
+    assert check(9, 0, delivered=False) == [("Pars à 9h20", trip, False)]
+    assert check(9, 2, delivered=False) == [("Pars à 9h20", trip, False)]
+    assert check(9, 5) == [("Pars à 9h20", trip, False)]  # the same one, delivered once
+    assert check(9, 7) == []  # nothing new: it stays shown
 
     def fresh_position(hour: int, minute: int) -> None:
         with sessions() as s:
@@ -1343,19 +1342,15 @@ def test_one_departure_alert_per_trip_is_shown(sessions: sessionmaker[Session]) 
 
     fresh_position(9, 20)
     (alert,) = check(9, 21)
-    assert alert[0].endswith("ce sera juste") and alert[1] == trip
-    # The position grows old: no alert, the reminder of a past departure neither.
+    assert alert[0].endswith("ce sera juste") and alert[1:] == (trip, False)
+    # The position grows old and the planned departure is past: nothing to say, closed.
     assert check(9, 32) == []
-    # Fresh again, now late: the next ride that gets there.
+    # Fresh again, now late: the trip's notification opens anew, with a sound.
     fresh_position(9, 33)
-    assert check(9, 33) == [("Retard de 3 min : pars à 9h33", trip)]
+    assert check(9, 33) == [("Retard de 3 min : pars à 9h33", trip, False)]
     with sessions() as s:
-        alerts = {
-            n.dedupe_key.removeprefix(f"{trip}:"): n.resolved_at is None
-            for n in s.scalars(select(NotificationRow))
-            if n.kind in ("departure", "departure_reminder")
-        }
-    assert alerts == {"60": False, "15": False, "at_risk": False, "late": True}
+        rows = [n for n in s.scalars(select(NotificationRow)) if n.kind.startswith("departure")]
+    assert [(n.dedupe_key, n.resolved_at) for n in rows] == [(f"{trip}:live", None)]
 
 
 HOME_STOP, CHANGE, CAMPUS_STOP = (
@@ -1512,27 +1507,35 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
         later = service.build_input(s, now + timedelta(minutes=1), TZ).data.heading
         assert later is not None and later.origin.name == "Position actuelle"
         s.rollback()
+
+    def delivery() -> uuid.UUID:
+        """The id of the version of the trip's notification to deliver."""
+        with sessions() as s:
+            return s.scalars(
+                select(NotificationRow.id).where(
+                    NotificationRow.dedupe_key.startswith("departure:")
+                )
+            ).one()
+
+    ids = [delivery()]
     # The bus late: the planned tram is missed, the next one said (and delivered anew); after
     # the start of the class, the delay too (user's request of 11/12).
     routing.tram, routing.tram_at = "tram-2", datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
     status, shown = at(29, second, vehicle("bus-1", second))
     message = "Dans le Bus · puis Tram de 9h45 (correspondance ratée), arrivée 10h00"
     assert (status, shown) == ("on_board", [("departure", message)])
+    ids.append(delivery())
     routing.tram, routing.tram_at = "tram-2b", datetime(2026, 12, 7, 9, 44, tzinfo=TZ)
     status, shown = at(30, second, vehicle("bus-1", second))
     message = "Dans le Bus · puis Tram de 9h44 (correspondance ratée), arrivée 9h59"
     assert (status, shown) == ("on_board", [("departure", message)])
+    ids.append(delivery())
     routing.tram, routing.tram_at = "tram-3", datetime(2026, 12, 7, 9, 55, tzinfo=TZ)
     status, shown = at(31, second, vehicle("bus-1", second))
     message = "Retard de 10 min : Dans le Bus · puis Tram de 9h55 (correspondance ratée)"
     assert shown == [("departure", f"{message}, arrivée 10h10")]
-    with sessions() as s:
-        delivered = [
-            n.message
-            for n in s.scalars(select(NotificationRow).order_by(NotificationRow.created_at))
-            if n.kind == "departure" and n.message.startswith(("Dans", "Retard de 10"))
-        ]
-    assert len(delivered) == 4  # each a new notification on the phone
+    ids.append(delivery())
+    assert len(set(ids)) == 4  # each delivered anew, under the trip's tag
     # On board the phone is no longer asked for its position (user's request of 11/12): without
     # a fresh one, the ride stays followed as it was.
     status = departure_job(sessions, routing, datetime(2026, 12, 7, 9, 42, tzinfo=TZ), TZ)
@@ -1739,7 +1742,7 @@ def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Sessio
     phone, updated); its new time is delivered again, never left as the old text."""
     configure(sessions)
     first, moved = NOW + timedelta(hours=1), NOW + timedelta(hours=3)
-    reminder = [("departure_reminder", "Séance à 9h00", "Pars à 8h20", "60")]
+    reminder = TripNotice("departure_reminder", "Séance à 9h00", "Pars à 8h20", "on_time")
     with sessions.begin() as s:
         notify_trip(s, "activity-1", reminder, NOW, first)
     with sessions.begin() as s:
@@ -1753,7 +1756,7 @@ def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Sessio
             select(NotificationRow).where(NotificationRow.kind == "departure_reminder")
         )
         assert row.acknowledged_at == NOW
-    later = [("departure_reminder", "Séance à 11h00", "Pars à 10h20", "60")]
+    later = TripNotice("departure_reminder", "Séance à 11h00", "Pars à 10h20", "on_time")
     with sessions.begin() as s:
         notify_trip(s, "activity-1", later, NOW, moved)
     with sessions() as s:
@@ -1761,36 +1764,128 @@ def test_a_moved_commitment_notifies_its_trip_anew(sessions: sessionmaker[Sessio
             select(NotificationRow).where(NotificationRow.kind == "departure_reminder")
         )
         assert (row.acknowledged_at, row.resolved_at, row.due_at) == (None, None, moved)
-        assert row.message == "Pars à 10h20"
+        assert row.message == "Pars à 10h20" and row.subject is not None
+        assert not row.subject["silent"]  # opened anew: it sounds
 
 
-def test_an_alert_and_a_reminder_new_at_the_same_check_deliver_only_the_alert(
-    sessions: sessionmaker[Session],
+@pytest.mark.parametrize(
+    ("severity", "leave", "loud"),
+    [
+        pytest.param(1, 20, False, id="later-departure"),
+        pytest.param(1, None, False, id="no-departure"),
+        pytest.param(1, 10, False, id="same-departure"),
+        pytest.param(1, 9.5, False, id="earlier-by-less-than-a-minute"),
+        pytest.param(1, 9, True, id="earlier-by-a-minute"),
+        pytest.param(0, 20, False, id="less-pressing"),
+        pytest.param(0, 9, True, id="less-pressing-but-earlier"),
+        pytest.param(2, 20, True, id="more-pressing"),
+        pytest.param(3, None, True, id="no-journey"),
+    ],
+)
+def test_a_trip_notification_sounds_only_when_more_urgent(
+    sessions: sessionmaker[Session], severity: int, leave: float | None, loud: bool
 ) -> None:
-    """``notify_trip`` (audit of 21/12): an alert and a reminder both new at one check, the
-    alert alone is delivered (a reminder new with an alert never is); raised the same again,
-    nothing new; the reminder raised alone after, the alert is closed and the reminder is not
-    delivered (it was, with the alert)."""
+    """User's decision of 22/12 (issue #6): delivered, the trip's notification shown (« leave
+    at 8h10, it will be tight ») is updated in place; the update sounds only if it is more
+    pressing, or leaves a minute or more earlier."""
     configure(sessions)
     due = NOW + timedelta(hours=1)
-    alert = ("departure", "Séance à 9h00", "Pars plus tôt, à 8h10", "leave_earlier")
-    reminder = ("departure_reminder", "Séance à 9h00", "Pars à 8h10", "15")
 
-    def unread(s: Session) -> list[str]:
-        rows = s.scalars(select(NotificationRow).where(NotificationRow.acknowledged_at.is_(None)))
-        return sorted(n.kind for n in rows)
+    def at(minutes: float | None) -> datetime | None:
+        return None if minutes is None else NOW + timedelta(minutes=minutes)
+
+    shown = TripNotice("departure", "Séance à 9h00", "Pars à 8h10, juste", "at_risk", 1, at(10))
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", shown, NOW, due)
+    with sessions.begin() as s:
+        s.execute(update(NotificationRow).values(acknowledged_at=NOW))  # delivered
+    update_ = TripNotice("departure", "Séance à 9h00", "Pars ...", "x", severity, at(leave))
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", update_, NOW, due)
+        (row,) = s.scalars(select(NotificationRow))
+        assert row.acknowledged_at is None and row.subject is not None
+        assert row.subject["silent"] is not loud
+
+
+def test_an_acknowledgement_racing_a_new_version_never_marks_it_delivered(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #6 (review): Home Assistant acknowledges the version it delivered while the
+    worker writes the next one. The worker locks the row it read: the acknowledgement waits,
+    then finds no such version; the new one stays to deliver."""
+    configure(sessions)
+    due = NOW + timedelta(hours=1)
+    first = TripNotice("departure", "Séance à 9h00", "Pars à 8h10", "on_time", 0, NOW)
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", first, NOW, due)
+        delivered = s.scalars(select(NotificationRow.id)).one()
+    acknowledged: list[bool] = []
+
+    def acknowledge() -> None:
+        try:
+            with sessions.begin() as s:
+                ctx = OpContext(s, NOW, TZ, "home_assistant")
+                answer = run_operation(ctx, "acknowledge_notification", {"id": str(delivered)})
+                acknowledged.append(bool(answer["ok"]))
+        except StaleDataError:  # the version it acknowledges is gone
+            acknowledged.append(False)
+
+    with sessions() as worker, ThreadPoolExecutor(1) as pool:
+        notify_trip(worker, "activity-1", replace(first, message="Pars à 8h20"), NOW, due)
+        racing = pool.submit(acknowledge)
+        wait([racing], timeout=1)  # done at once if nothing holds it
+        worker.commit()
+        racing.result(timeout=10)
+    with sessions() as s:
+        (row,) = s.scalars(select(NotificationRow))
+        assert (row.message, row.acknowledged_at) == ("Pars à 8h20", None), acknowledged
+
+
+def test_a_trip_notification_is_delivered_in_its_last_version(
+    sessions: sessionmaker[Session],
+) -> None:
+    """``notify_trip`` (issue #6): the same text again is nothing new; each new text is a new
+    delivery, under a new id, so that acknowledging a version already replaced leaves the last
+    one to deliver; a version still waiting keeps its sound; nothing to say closes it, and a
+    notice after that opens it anew, with a sound."""
+    configure(sessions)
+    due = NOW + timedelta(hours=1)
+    leave = TripNotice("departure", "Séance à 9h00", "Pars à 8h10", "on_time", 0, NOW)
+    later = replace(leave, message="Pars à 8h20", leave_at=NOW + timedelta(minutes=10))
+
+    def live(s: Session) -> NotificationRow:
+        (row,) = s.scalars(select(NotificationRow))
+        return row
+
+    def ack(note: uuid.UUID) -> bool:
+        with sessions.begin() as s:
+            ctx = OpContext(s, NOW, TZ, "home_assistant")
+            return bool(run_operation(ctx, "acknowledge_notification", {"id": str(note)})["ok"])
 
     with sessions.begin() as s:
-        notify_trip(s, "activity-1", [alert, reminder], NOW, due)
-        assert unread(s) == ["departure"]
+        notify_trip(s, "activity-1", leave, NOW, due)
+        first = live(s).id
     with sessions.begin() as s:
-        notify_trip(s, "activity-1", [alert, reminder], NOW, due)
-        assert unread(s) == ["departure"]
+        notify_trip(s, "activity-1", leave, NOW, due)  # the same: nothing new
+        assert live(s).id == first
     with sessions.begin() as s:
-        notify_trip(s, "activity-1", [reminder], NOW, due)
-        assert unread(s) == []
-        opened = s.scalars(select(NotificationRow).where(NotificationRow.resolved_at.is_(None)))
-        assert [n.kind for n in opened] == ["departure_reminder"]
+        notify_trip(s, "activity-1", later, NOW, due)  # replaced before its delivery
+        row = live(s)
+        assert row.id != first and row.subject is not None
+        assert not row.subject["silent"]  # the opening, still to deliver, keeps its sound
+        last = row.id
+    assert not ack(first)  # the replaced version: unknown
+    with sessions() as s:
+        assert live(s).acknowledged_at is None
+    assert ack(last)
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", None, NOW, due)
+        assert live(s).resolved_at == NOW
+    with sessions.begin() as s:
+        notify_trip(s, "activity-1", later, NOW, due)  # the same text, after it was closed
+        row = live(s)
+        assert (row.resolved_at, row.acknowledged_at) == (None, None)
+        assert row.subject is not None and not row.subject["silent"]
 
 
 def test_notify_reopens_a_resolved_question_and_keeps_an_open_one_handed(

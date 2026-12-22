@@ -103,11 +103,15 @@ def test_coach_change_on_protected_session_becomes_a_proposal(
         assert not updated.user_modified and "ma version" not in updated.notes
 
 
-def test_departure_reminders_fire_once_per_threshold(sessions: sessionmaker[Session]) -> None:
+def test_the_trip_notification_opens_once_before_the_departure(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #6: one notification of the trip, opened ``departure_notice_minutes`` before the
+    departure (here 45), then kept in place."""
     with sessions() as s:
         seed(s)
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
-        set_setting(s, "reminder_minutes", [60, 15])
+        set_setting(s, "departure_notice_minutes", 45)
         replan(s, FakeRouting(), NOW, TZ, reason="r")
         s.commit()
         trip = next(t for t in published_trips(s) if t["destination"] == "campus")
@@ -129,11 +133,17 @@ def test_departure_reminders_fire_once_per_threshold(sessions: sessionmaker[Sess
             s.commit()
         departure_job(sessions, FakeRouting(), now, TZ)
 
-    for minutes in (50, 40, 10, 5):
+    def trip_notes() -> list[tuple[str, datetime]]:
+        with sessions() as s:
+            rows = s.scalars(select(NotificationRow).where(NotificationRow.kind.startswith("dep")))
+            return [(n.message, n.created_at) for n in rows]
+
+    check(46)
+    assert trip_notes() == []
+    check(45)  # from the setting itself
+    opened = trip_notes()
+    # The departure time in the message (short notifications, 10/12).
+    assert len(opened) == 1 and opened[0][0].startswith("Pars à ")
+    for minutes in (30, 20):
         check(minutes)
-    with sessions() as s:
-        reminders = [
-            n.message for n in s.scalars(select(NotificationRow)) if n.kind == "departure_reminder"
-        ]
-    # The departure time in the title (short notifications, 10/12).
-    assert len(reminders) == 2 and all(r.startswith("Pars à ") for r in reminders)
+    assert trip_notes() == opened  # the same text: nothing new

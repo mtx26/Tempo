@@ -33,7 +33,7 @@ et indépendants du LLM.
 | B11 | Stabilité : préserver le programme existant ; réorganisation globale seulement sur demande explicite. |
 | B12 | Conflits : distinguer impossibilité, calcul inconclusif et panne ; préserver le réalisable, conserver le reliquat. |
 | B13 | Validation : changements protégés soumis à accord naturel, propositions versionnées et revalidées. |
-| B14 | Notifications : rappels ponctuels et récurrents, plusieurs rappels de départ, alertes de perturbation et de conflit. |
+| B14 | Notifications : rappels ponctuels et récurrents, une notification en direct par trajet, alertes de perturbation et de conflit. |
 | B15 | Autonomie : synchronisations, surveillance, rappels, réoptimisation sûre et reprise après panne sans conversation. |
 | B16 | Explication : raisons, contraintes, conflits, historique et état des sources, sans inventer. |
 | B17 | Fiabilité : persistance durable, sécurité, installation HACS réelle, déploiement opérationnel. |
@@ -394,7 +394,8 @@ Contrat (implémenté) :
   et `street_routing_max_direct_seconds` de sa configuration, valeurs par défaut de v2.11.4
   que Tempo garde ; MOTIS les applique en silence, `std::min` de `routing.cc` : refuser une
   marche plus longue vaut mieux que la raccourcir sans le dire), RRULE comme sa colonne ;
-  durée d'accès (positive, migration 0032), marge, tolérance, rappels de départ, décalage
+  durée d'accès (positive, migration 0032), marge, tolérance, ouverture de la notification
+  du trajet, décalage
   d'un rappel, alternatives, correspondances et options de correspondance n'ont pas de borne
   haute.
 - Une mutation réussie est auditée (`audit_entry`, acteur `assistant`/`api`, entité touchée) et, si elle touche
@@ -596,8 +597,8 @@ Contrat (implémenté) :
 - Limites de la conversation : seules restent celles du modèle et de Lia (budget du tour,
   historique, taille d'un résultat d'outil) et les longueurs dérivées des colonnes. Ni le message de
   l'utilisateur, ni un message de l'historique, ni la question d'un brouillon, ni un texte
-  de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, rappels de
-  départ, plages d'une condition), ni la période de `get_schedule`, ni le
+  de recherche (titre, adresse, extrémité d'un trajet), ni une liste (alias, plages d'une
+  condition), ni la période de `get_schedule`, ni le
   nombre de notifications ou d'entrées d'historique demandées (`limit`, 20 par défaut) n'est
   plafonné ; la note d'un travail déclaré et
   celle d'une condition (colonnes sans longueur) suivent `MAX_NOTES_CHARS`.
@@ -1905,7 +1906,8 @@ l'échéance, au moins une séance de la durée maximale (120 min par défaut).
 **Valeurs par défaut configurables** (`const.py`, `SETTING_DEFAULTS`, modifiables en
 conversation, la valeur en base prime) : horizon 14 jours, marge d'arrivée 10 min (examens
 compris), tolérance 10 min (seulement si le retard est toléré : jamais pour un examen ni, par
-défaut, une compétition ; au choix du trajet publié), rappels de départ 60 et 15 min,
+défaut, une compétition ; au choix du trajet publié), notification du trajet ouverte 60 min
+avant le départ (`departure_notice_minutes`),
 trajet maximal 180 min ; valeurs générales des séances (`session_preferences`) : grille
 15 min, pause 15 min, écart de 60 min entre deux séances d'une même activité
 (`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (60 à
@@ -2219,7 +2221,7 @@ flowchart TD
  J --> RET[Rétention quotidienne]
  J --> PRO[Profils de trajet du graphe servi, en fin de tour]
  CHECK --> STATUS{Encore faisable ?}
- STATUS -->|Oui| KEEP[Rappels de départ 60 et 15 min, configurables]
+ STATUS -->|Oui| KEEP[Notification du trajet, ouverte 60 min avant le départ, configurable]
  STATUS -->|Non| ALERT[Partir plus tôt, en retard, impossible]
  STATUS -->|Inconnu| KEEP
  RP --> DB[(État durable)]
@@ -2257,8 +2259,8 @@ flowchart TD
   trajet compromis ou un départ avancé (alerte `departure` de statut `leave_earlier`, `at_risk`,
   `late` ou `impossible`, lu dans `departure_status` de `list_notifications`), `active` pour un
   départ, un rappel, un cours modifié ou une nouvelle d'un trajet, `passive` pour le reste
-  (demande de Claude, panne du calcul des trajets). Une mise à jour en place porte le niveau de
-  sa propre notification. Aucune règle propre à la maison dans Tempo (nuit, plafond
+  (demande de Claude, panne du calcul des trajets) et pour une mise à jour du trajet qui n'est
+  pas plus urgente (`silent` de `list_notifications`, issue #6). Aucune règle propre à la maison dans Tempo (nuit, plafond
   d'urgence) : un téléphone qui relaie vers d'autres (un intermédiaire enregistré comme
   téléphone de l'app) applique les siennes. La demande de position d'un trajet va au seul
   téléphone du tracker.
@@ -2282,22 +2284,24 @@ flowchart TD
   90 j, propositions décidées 180 j, plans remplacés et séances de l'étude et des tâches terminées 30 j,
   tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
   l'historique et restent (§5).
-- Rappels de départ : plusieurs seuils (`update_settings.departure_reminder_minutes`) ; sur le
-  prochain trajet aller publié (jamais un retour à la base ; le premier par heure de départ,
-  clé de notification : `departure:<début officiel de l'engagement en heure locale>:<seuil>`,
-  la même quelle que soit la fin du bloc de trajet, tolérance de cours et replanifications
-  comprises), recalculés avec la position réelle (ou le lieu de départ, voir « Bus prévu
-  manqué ») et le temps réel ; sans position fiable, sans
+- Notification du trajet (décisions de l'utilisateur du 22/12, issue #6 : plus de rappels à
+  60 et 15 min) : sur le prochain trajet aller publié (jamais un retour à la base ; le premier
+  par heure de départ, clé de notification : `departure:<début officiel de l'engagement en
+  heure locale>:live`, la même quelle que soit la fin du bloc de trajet, tolérance de cours et
+  replanifications comprises), sans alerte, elle s'ouvre `departure_notice_minutes` (60 par
+  défaut, `update_settings`) avant le départ conseillé (une alerte l'ouvre dès qu'elle est
+  levée), recalculé avec la position réelle (ou le lieu
+  de départ, voir « Bus prévu manqué ») et le temps réel ; sans position fiable, sans
   routage ou quand le routage refuse la requête (HTTP 4xx, réponse mal formée, aucun recalcul
-  demandé pour ce seul motif), les rappels suivent le départ du planning publié et le disent
+  demandé pour ce seul motif), elle suit le départ du planning publié et le dit
   (« horaire prévu, sans suivi en direct ») ; quand le rafraîchissement du trajet (§7) a
-  avancé son départ, ils suivent ce départ réel (« Pars à 7h35 · Bus 7 de 7h41 »,
+  avancé son départ, elle suit ce départ réel (« Pars à 7h35 · Bus 7 de 7h41 »,
   décision de l'utilisateur du 19/12, issue #18 ; un retard laisse le départ publié) ; cette
   situation n'a pas d'alerte à elle (demande de l'utilisateur du 10/12 : moins de
   notifications), sauf si le trajet publié est impossible (« Aucun trajet trouvé », jamais
   le silence) ; sa raison reste dans l'état du contrôle (`departure_check.reason`, affiché
   par Home Assistant).
-- Texte des alertes et rappels de départ (demande de l'utilisateur du 10/12 : court, sans
+- Texte de la notification du trajet (demande de l'utilisateur du 10/12 : court, sans
   jargon) : le titre est l'engagement et son heure officielle de début, le même pour tout le
   trajet (« S-INFO-103 à 8h15 ») ; le message dit quoi faire et quand (« Pars à 7h02 », « Pars
   maintenant », « Pars plus tôt, à 6h55 », « Pars à 7h02, ce sera juste », « Retard de 12 min :
@@ -2349,7 +2353,8 @@ flowchart TD
   l'arrêt), et le retard ne vient qu'après son départ (décision du 15/12). Une séance que le
   planificateur peut déplacer reçoit aussi « Pars maintenant » tant que le bus prévu reste possible
   (plus de recalcul pour elle avant). L'avis gardé n'a pas d'heure de départ (`leave_at` vide) :
-  Home Assistant montre le départ planifié et les rappels s'arrêtent. Journées rejouées :
+  Home Assistant montre le départ planifié et la notification reste sur « Pars maintenant ».
+  Journées rejouées :
   `tests/integration/test_days.py` (issue #3).
 - Trajets publiés rafraîchis (`refresh_travel`, §7 ; décisions de l'utilisateur du 19/12 et
   du 22/12, issue #18) : un trajet est « compromis » (« Trajet compromis. Tempo vérifie les
@@ -2393,8 +2398,8 @@ flowchart TD
   `test_the_compromise_memory_stays_while_the_journey_joins_the_same_places`).
 - Activité que le planificateur peut déplacer (séance flexible non verrouillée : étude,
   entraînement, tâche ; décision de l'utilisateur du 10/12) : ni « juste », ni retard, ni
-  « aucun trajet » ; le recalcul la déplace et le rappel de son nouvel horaire suit. Son trajet
-  garde une seule identité, l'activité (`departure:<activité>:…`, un engagement fixe : son
+  « aucun trajet » ; le recalcul la déplace et la notification de son nouvel horaire suit. Son
+  trajet garde une seule identité, l'activité (`departure:<activité>:live`, un engagement fixe : son
   début officiel) : une seule notification, mise à jour ; déplacée (autre `due_at`, le début
   de l'engagement), elle est remise de nouveau avec le nouvel horaire (`store.notify_trip`).
 - Question « tu vas au cours ? » (demande de l'utilisateur du 11/12), posée une fois par
@@ -2450,8 +2455,9 @@ flowchart TD
   contrôle de départ continue). À bord : pas de contrôle de départ (état `on_board`). Avant une
   correspondance, la notification dit le véhicule suivant (« Dans le Bus E110 · puis Tram 4 de
   7h40 ») ; si ce n'est plus celui prévu, « (correspondance ratée) » et l'arrivée, et après le
-  début de l'engagement « Retard de X min : » (chaque véhicule suivant, puis le retard, est une
-  nouvelle notification ; dans un autre véhicule que prévu, rien n'est dit raté) ; à bord, sans
+  début de l'engagement « Retard de X min : » (chaque véhicule suivant, puis le retard, met à
+  jour la notification du trajet, remise de nouveau : avec le son pour une correspondance
+  ratée puis le retard, sans son sinon ; dans un autre véhicule que prévu, rien n'est dit raté) ; à bord, sans
   position fraîche, le suivi reste tel quel ; dans le dernier véhicule, la notification en direct est
   close (`departure_end`) et le contrôle du trajet s'arrête (`_ended` : rien sur la marche
   jusqu'à l'engagement). Ailleurs (bus raté, encore à l'arrêt), le contrôle de départ donne le
@@ -2465,12 +2471,14 @@ flowchart TD
   (celui que le contrôle de départ suit), à moins de `DEPARTURE_LOOKAHEAD`, n'est pas notifié
   (demande du 10/12) : le contrôle donne le prochain véhicule qui y mène. Plus tôt, ou vers un
   engagement suivant (entre deux activités), il l'est comme avant.
-- Notifications créées par une seule fonction backend, une par clé : un point qui revient
-  garde un texte à jour sans être renvoyé ; résolu puis revenu, il est rouvert et renvoyé.
+- Notifications créées par une fonction backend, une par clé (`store.notify` ; celle d'un
+  trajet par `store.notify_trip`, réécrite sous un nouvel identifiant à chaque texte) : un
+  point qui revient garde un texte à jour sans être renvoyé ; résolu puis revenu, il est
+  rouvert et renvoyé.
   Questions, points du plan, alertes de charge et échéances non tenues (une par activité) se
   ferment quand le calcul ne les pose plus (clé : identité du point, jamais son texte, §8) ;
-  une séance manquée n'est pas notifiée (demande du 10/12 : le rappel de la séance replanifiée
-  le dit).
+  une séance manquée n'est pas notifiée (demande du 10/12 : la notification du trajet de la
+  séance replanifiée le dit).
   Un changement iCal proche cite chaque cours avec ses anciennes et nouvelles valeurs (une
   panne de routage : une notification par jour, close au prochain plan publié). Home Assistant crée la notification persistante,
   attend le résultat du service mobile configuré et acquitte ensuite. Un échec est retenté
@@ -2482,18 +2490,20 @@ flowchart TD
   `?conversation=<fil>` : le fil où la demande se décide (`conversation_id`, lu dans
   `list_proposals` par les clients REST seuls, Home Assistant compris, jamais un modèle), que la carte de Lia ouvre (une conversation de Lia est
   ce fil, décision de l'utilisateur du 08/12 : on confirme seulement là où la demande a été faite).
-- Une seule alerte visible par trajet (demande de l'utilisateur du 04/12) : les alertes et
-  rappels de départ d'un même trajet (clés `departure:<trajet>:<statut ou seuil>`) partagent
-  l'étiquette du trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ;
-  l'identifiant pour toute autre notification) et que Home Assistant utilise comme identifiant
-  de la notification persistante et `tag` du téléphone : la dernière remplace la précédente,
-  remise normalement, avec le son. Chaque contrôle remet au plus une nouvelle notification du
-  trajet, la plus urgente (`store.notify_trip`) : une alerte et un rappel nouveaux au même
-  contrôle, seule l'alerte est remise et reste visible, le rappel est compté comme remis
-  (décision de l'utilisateur du 04/12) ; celles qui restent ouvertes gardent leur texte à
-  jour sans être renvoyées. Remplacées, les autres notifications du trajet sont acquittées
-  (jamais remises après la nouvelle) et celles que le contrôle ne lève plus sont résolues :
-  levée de nouveau, l'une d'elles est remise.
+- Une seule notification par trajet (demandes de l'utilisateur du 04/12 et du 22/12, issue
+  #6 ; `store.notify_trip`) : une ligne, clé `departure:<trajet>:live`, sous l'étiquette du
+  trajet, `departure:<trajet>`, que `list_notifications` sert (`tag` ; l'identifiant pour
+  toute autre notification) et que Home Assistant utilise comme identifiant de la
+  notification persistante et `tag` du téléphone. Chaque contrôle y écrit ce qu'il y a à dire
+  (heure de départ, alerte, trajet à bord) ; un texte inchangé n'est pas renvoyé, un texte
+  nouveau est remis de nouveau, sous un nouvel identifiant (l'acquittement d'une version déjà
+  remplacée ne marque jamais la suivante remise ; il répond « notification introuvable »).
+  Elle sonne à son ouverture et quand elle devient plus urgente : départ avancé d'une minute
+  ou plus, ou gravité plus haute (heure de départ ou à bord ; « ce sera juste », « pars
+  maintenant » ou correspondance ratée à bord ; retard ; aucun trajet). Toute autre mise à
+  jour est remise sans son (`silent`, niveau `passive`) ; une version encore à remettre garde
+  son son. Rien à dire : elle est close, et rouverte ensuite avec le son. Un engagement
+  déplacé (autre `due_at`) la rouvre.
 - Profils de trajet (`travel_profiles`, §7), quand MOTIS est configuré : dernier job de chaque
   tour, après la replanification, les rappels, le contrôle de départ et les rétentions. La
   construction ne retarde donc jamais ces jobs, et la replanification lit au tour suivant les
@@ -2647,7 +2657,7 @@ Légende : **Vérifié** = test automatisé sur PostgreSQL réel (et MOTIS réel
 | B11 Stabilité | Vérifié | Re-planification identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour non verrouillé replacé sans accord, verrouillé ou commencé gardé (`test_scheduler.py`, `test_decisions.py`). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`test_worker.py`) ; conflits entre toutes catégories notifiés (`test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées (3 fils). Une décision se prend en premier (#44, décision du 21/12) : après une lecture du tour ou après la première réponse du modèle (`lia/answer`), elle est refusée et la demande attend toujours (`test_a_decision_comes_before_anything_the_model_reads`) ; tout outil de Claude autre que `propose_changes` après son aperçu le périme (`test_a_read_after_claude_s_preview_makes_it_lapse`). Sans `lia/answer`, Lia ne peut plus décider ; Lia l'envoie depuis sa 0.3.2 (en production le 21/12, Lia#1). Écarts : ce que le modèle lit avant de décider échappe à la garde, c'est-à-dire les données de la demande en attente données avec le message (titre d'une proposition du coach) et, chez Claude, ce qu'il lit avant son aperçu ou par un autre service de la passerelle MCP de la maison ; tous les fils de Claude n'en font qu'un, donc une lecture dans une autre conversation Claude périme aussi l'aperçu. |
-| B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; plusieurs rappels de départ, y compris sans GPS (départ du plan, dit dans le rappel) ; textes courts, prochain véhicule en cas de retard, une notification par engagement (10/12) ; une seule source de notifications (HA ne les duplique plus). Questions et problèmes par Lia (#36, 0.25.0) : boîte, revue sans l'utilisateur, choix prouvé appliqué, question relayée, élément changé pendant sa revue, appui sans le modèle, par le vrai serveur MCP sur PostgreSQL (`test_lia_inbox.py`) ; l'intégration ne les envoie plus et émet `lia_inbox` (`homeassistant/tests/test_notify_bridge.py`). Livraison aux téléphones de l'app choisis, au format de l'app, niveau d'interruption par sorte, demande de position au seul téléphone du tracker (#46, 0.26.0, `test_notify_bridge.py`). **Non vérifié** : avec la vraie boucle de Lia et son modèle, et sur le téléphone (ni la livraison au format de l'app sur un vrai téléphone). |
+| B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon, annulé avec la cible, clos après elle ; une notification en direct par trajet, ouverte avant le départ, avec le son seulement à l'ouverture et quand elle devient plus urgente (#6, partie A), y compris sans GPS (départ du plan, dit dans la notification) ; textes courts, prochain véhicule en cas de retard ; une seule source de notifications (HA ne les duplique plus). Questions et problèmes par Lia (#36, 0.25.0) : boîte, revue sans l'utilisateur, choix prouvé appliqué, question relayée, élément changé pendant sa revue, appui sans le modèle, par le vrai serveur MCP sur PostgreSQL (`test_lia_inbox.py`) ; l'intégration ne les envoie plus et émet `lia_inbox` (`homeassistant/tests/test_notify_bridge.py`). Livraison aux téléphones de l'app choisis, au format de l'app, niveau d'interruption par sorte, demande de position au seul téléphone du tracker (#46, 0.26.0, `test_notify_bridge.py`). **Non vérifié** : avec la vraie boucle de Lia et son modèle, et sur le téléphone (ni la livraison au format de l'app sur un vrai téléphone). |
 | B15 Autonomie | Vérifié | Jobs testés individuellement, sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés (1 008 cycles de 10 min, PostgreSQL réel) avec un cours déplacé par l'iCal, une panne de routage de 4 h et du travail déclaré chaque soir : tous les jobs sains à la fin, rappels émis une seule fois par échéance, replanification au moins nocturne, aucune séance sur un cours, croissance bornée, cycle p95 0,03 s / max 0,4 s (`test_soak.py`). Pas encore mesuré en temps réel sur le serveur. |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history`. |
 | B17 Fiabilité | Partiel | PostgreSQL 16 réel, migrations montantes/descendantes, authentification ; pile Docker complète (postgres, migrate, api, worker, relais temps réel, MOTIS national) démarrée et utilisée : jobs du worker sains, replanification et recherche d'itinéraire réelles ; sauvegarde et `restore_drill.sh` exécutés contre le PostgreSQL de la pile (6 tables identiques, schéma à jour) ; mise à jour des données de routage (`gtfs_update`) exécutée contre le portail réel. Pile Swarm `assistant` de production (ex-`tempo`, renommée le 21/12) dans le dépôt `mtx26/infrastructure` (`portainer/assistant/`), suivie par Git via Portainer : un commit poussé sur `main` de ce dépôt la redéploie, chaque image y est fixée sur une version publiée ; images GHCR `tempo-backend` et `tempo-routing` construites et testées par la CI sur `main`, puis promues `X.Y.Z` sans reconstruction par l'étiquette `vX.Y.Z`, qui crée la release (docs/releasing.md) ; image officielle `postgres:16.16-alpine3.24` épinglée ; aucun fichier du dépôt monté (décisions 12-13 ci-dessous). Déploiement : la production porte la 0.22.1 (schéma 0041 ; `tempo-backend` et `tempo-routing` 0.22.1 dans la pile, lue le 20/12) jusqu'au déploiement de la 0.23.0 ; worker actif, coachbox, Lia seule couche de conversation (§11) ; intégration installée par HACS depuis le dépôt Tempo. Schéma (0.16.0) : les 37 migrations fusionnées en une révision 0037 (`0037_schema.sql`, écrit par `pg_dump`) ; une base vide obtient le même schéma et les mêmes lignes que les 37 migrations (comparaison `pg_dump`), une base en 0037 n'exécute rien, une sauvegarde de production restaurée puis montée à 0037 par la 0.15.0 a le même schéma (seule la forme textuelle des contraintes `IN` diffère, réécrite par `pg_restore`) ; la descente sous 0037 n'existe plus (restauration d'une sauvegarde). **Non fait** : exercice de restauration sur le serveur (à faire par l'utilisateur). |
@@ -7588,6 +7598,15 @@ Revue de `eaef313`.
   que par une suppression. Il n'a pas de marge d'arrivée (aucun engagement à atteindre, son
   bloc finit à son arrivée : `planner.back`), donc son retard ne le rend pas compromis. C'est
   la règle du code (`test_a_late_way_back_is_not_compromised`).
+- Décidé par l'utilisateur le 22/12 (issue #6, partie A) : une seule notification par trajet,
+  en direct (§10, « Une seule notification par trajet ») ; les rappels de 60 et 15 min sont
+  retirés (`reminder_minutes` remplacé par `departure_notice_minutes`, 60 : ouverture de la
+  notification avant le départ) ; elle sonne à l'ouverture et quand elle devient plus urgente,
+  sans son sinon. Les anciennes lignes `departure:<trajet>:<statut ou seuil>` restent comme
+  historique. Tests : `test_worker.py` (une notification par trajet, quand elle sonne, sa
+  dernière version), `test_days.py` (journées rejouées), `test_notify_bridge.py` (`passive`).
+  Partie B (une seule notification « Retard … · Tu vas au cours ? », boutons qui répondent à
+  Lia) : à faire, après Lia. Non vérifié sur un vrai téléphone.
 
 ### Recalculs du planning mesurés (issue #9, étape O5, 16/12/2026)
 

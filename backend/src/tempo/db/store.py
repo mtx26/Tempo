@@ -5,8 +5,8 @@ interpretation code never depends on the planning pipeline:
 - settings (``app_setting``): ``get_setting`` / ``set_setting``;
 - the re-plan request and attempt (``replan_state``);
 - audit trail (``audit_entry``): ``audit``;
-- notifications, created by ONE function, de-duplicated by key: ``notify``; the alerts
-  of one trip shown one at a time (``notify_trip``, ``notification_tag``);
+- notifications, de-duplicated by key: ``notify``; the one notification of a trip, a new id
+  for each new text (``notify_trip``, ``notification_tag``);
 - proposals for protected changes, stamped with their input revision: ``propose``;
 - read helpers: the active schedule version, the place directory.
 """
@@ -14,7 +14,7 @@ interpretation code never depends on the planning pipeline:
 import hashlib
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -317,47 +317,82 @@ def notify(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class TripNotice:
+    """What the notification of a trip says now (``notify_trip``)."""
+
+    kind: str
+    title: str
+    message: str
+    alert: str
+    """What it is: a departure status, ``on_board``..., read as ``departure_status``."""
+    severity: int = 0
+    """How pressing: 0 a time to leave (or on board), 1 leave now or just in time (or a change
+    missed on board), 2 late, 3 no journey in time."""
+    leave_at: datetime | None = None
+    """The advised departure, when it gives one: the sooner, the more urgent."""
+
+    def more_urgent_than(self, shown: dict[str, Any]) -> bool:
+        """Worse than the notice ``shown`` (its ``subject``), or with a departure earlier by a
+        minute or more (user's decision of 22/12, issue #6)."""
+        before = shown.get("leave_at")
+        return self.severity > int(shown.get("severity", 0)) or (
+            self.leave_at is not None
+            and before is not None
+            and datetime.fromisoformat(before) - self.leave_at >= timedelta(minutes=1)
+        )
+
+
 def notify_trip(
-    session: Session,
-    trip: str,
-    raised: Sequence[tuple[str, str, str, str]],
-    now: datetime,
-    due_at: datetime,
+    session: Session, trip: str, notice: TripNotice | None, now: datetime, due_at: datetime
 ) -> None:
-    """The alerts and reminders of one trip (``trip``: its identity; keys
-    ``departure:<trip>:<alert>``; ``due_at``: the start of its commitment) that a departure
-    check raises, most urgent first, as (kind, title, message, alert). One is shown at a time,
-    under the trip's tag (``notification_tag``): one still open keeps its text current without
-    being delivered again; only the most urgent new one is delivered and it replaces the others
-    of the trip, marked delivered (a reminder new with an alert never is); those the check no
-    longer raises are resolved, so that raised again they are delivered anew. A commitment
-    moved (another ``due_at``) starts over: its notifications are new."""
-    group = f"departure:{trip}:"
-    keys = [f"{group}{alert}" for *_, alert in raised]
-    trip_open = select(NotificationRow).where(
-        NotificationRow.dedupe_key.startswith(group, autoescape=True),
-        NotificationRow.resolved_at.is_(None),
+    """The one notification of a trip (``departure:<trip>:live``; ``due_at``: the start of its
+    commitment), what the phone shows under the trip's tag (``notification_tag``). Each change
+    of its text is delivered again, under a new id, so that the acknowledgement of a version
+    already replaced never marks the new one delivered. It sounds when it opens and when it
+    becomes more urgent than the text it replaces; any other change is delivered silent
+    (``subject.silent``; user's decision of 22/12, issue #6). Nothing to say: closed. A
+    commitment moved (another ``due_at``) starts over."""
+    key = f"departure:{trip}:live"[: column_length(NotificationRow.dedupe_key)]
+    # Locked: an acknowledgement of the version read, committed before this new one, would
+    # otherwise be kept on it (the ORM writes only the columns it sees change).
+    row = session.scalar(
+        select(NotificationRow).where(NotificationRow.dedupe_key == key).with_for_update()
     )
-    for row in session.scalars(trip_open.where(NotificationRow.due_at != due_at)):
-        row.acknowledged_at = row.acknowledged_at or now
-        row.resolved_at = now
-    session.flush()
-    opened = set(session.scalars(trip_open.with_only_columns(NotificationRow.dedupe_key)))
-    new = [key for key in keys if key not in opened]
-    for (kind, title, message, _), key in zip(raised, keys, strict=True):
-        notify(session, kind, title, message, key, due_at=due_at)
-    for row in session.scalars(trip_open):
-        if row.dedupe_key not in keys:  # no longer raised: closed, delivered anew if raised
+    if notice is None:
+        if row is not None and row.resolved_at is None:
             row.acknowledged_at = row.acknowledged_at or now
             row.resolved_at = now
-        elif new and row.dedupe_key != new[0]:  # the most urgent new one replaces it
-            row.acknowledged_at = row.acknowledged_at or now  # never delivered after it
+        return
+    title = notice.title[: column_length(NotificationRow.title)]
+    opens = row is None or row.resolved_at is not None or row.due_at != due_at
+    shown = {} if row is None or row.subject is None else row.subject
+    said = (notice.kind, title, notice.message)
+    if not opens and row is not None and (row.kind, row.title, row.message) == said:
+        return
+    # A version still waiting to be delivered keeps its sound.
+    waiting_loud = row is not None and row.acknowledged_at is None and not shown.get("silent")
+    loud = opens or waiting_loud or notice.more_urgent_than(shown)
+    if row is None:
+        row = NotificationRow(dedupe_key=key)
+        session.add(row)
+    row.id = uuid.uuid4()
+    row.kind, row.title, row.message = said
+    row.due_at, row.created_at = due_at, now
+    row.acknowledged_at = row.resolved_at = None
+    row.subject = {
+        "alert": notice.alert,
+        "severity": notice.severity,
+        "leave_at": None if notice.leave_at is None else notice.leave_at.isoformat(),
+        "silent": not loud,
+    }
 
 
 def notification_tag(row: NotificationRow) -> str:
-    """What a notification replaces where it is shown (Home Assistant, the phone): the alerts
-    and reminders of one trip replace each other (``departure:<trip>``), and so do the news of
-    one journey (``transport:<journey>``); any other notification is its own (its id)."""
+    """What a notification replaces where it is shown (Home Assistant, the phone): the
+    versions of a trip's notification replace each other (``departure:<trip>``), and so do the
+    news of one journey (``transport:<journey>``); any other notification is its own (its
+    id)."""
     key = row.dedupe_key
     return key.rpartition(":")[0] if key.startswith(("departure:", "transport:")) else str(row.id)
 

@@ -33,7 +33,9 @@ SETTING_DEFAULTS: dict[str, object] = {
     # not to be an exam): the most the user accepts to arrive late / leave early, for a
     # better published journey, see ``TOLERANCE_PER_MINUTE``.
     "class_tolerance_minutes": 10,
-    "reminder_minutes": [60, 15],  # departure reminders before the advised leave time
+    # The trip's notification opens this long before the advised departure (user's decision
+    # of 22/12, issue #6: one live notification instead of the reminders of 60 and 15 min).
+    "departure_notice_minutes": 60,
     "max_journey_minutes": MAX_JOURNEY_MINUTES,
 }
 
