@@ -17,6 +17,18 @@ class RoutingUnavailableError(RuntimeError):
     an outage. A request it refuses is not one (``RoutingRefusedError``, ``PlanPage.refused``)."""
 
 
+class BrokenChangeError(RuntimeError):
+    """MOTIS's current view of an itinerary misses one of its changes: a leg starts before the
+    previous one ends. MOTIS says no more: its reconstruction keeps each ride at its real time
+    and starts a walk when the leg before it arrives (issue #18). Neither an outage nor a
+    refused request. ``cancelled``: a ride of it is cancelled too (MOTIS leaves a ride it no
+    longer finds at its scheduled times, which can overlap the leg before)."""
+
+    def __init__(self, *, cancelled: bool) -> None:
+        super().__init__("change no longer possible")
+        self.cancelled = cancelled
+
+
 class RoutingRefusedError(ValueError):
     """The routing service refused one request (HTTP 4xx, malformed answer): no answer for this
     request only, never an outage. ``status``: its HTTP status (None: malformed answer)."""

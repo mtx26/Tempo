@@ -14,7 +14,12 @@ import pytest
 
 from tempo.transport.motis import MotisClient
 from tempo.transport.places import Coordinates
-from tempo.transport.routing import PlanRequest, RoutingRefusedError, RoutingUnavailableError
+from tempo.transport.routing import (
+    BrokenChangeError,
+    PlanRequest,
+    RoutingRefusedError,
+    RoutingUnavailableError,
+)
 
 FIXTURE: dict[str, Any] = json.loads(
     (Path(__file__).parent / "fixtures" / "motis_plan_v6.json").read_text(encoding="utf-8")
@@ -395,6 +400,48 @@ def test_refreshing_an_itinerary_is_classified_like_every_call(
     motis = client(lambda request: httpx2.Response(status, json={"error": "unknown itinerary"}))
     with pytest.raises(error):
         motis.refresh_itinerary("abc")
+
+
+def late(raw: dict[str, Any], minutes: int, legs: int) -> dict[str, Any]:
+    """``raw`` as MOTIS reconstructs it with its first ``legs`` legs ``minutes`` late: each ride
+    at its real time, a walk leaving when the leg before it arrives (``reconstruct_itinerary``
+    of MOTIS v2.11.4), the rides after it untouched."""
+    shift = timedelta(minutes=minutes)
+
+    def moved(stamp: str) -> str:
+        return (datetime.fromisoformat(stamp) + shift).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return {
+        **raw,
+        "legs": [
+            {**leg, "startTime": moved(leg["startTime"]), "endTime": moved(leg["endTime"])}
+            if i < legs
+            else leg
+            for i, leg in enumerate(raw["legs"])
+        ],
+    }
+
+
+def test_a_refreshed_itinerary_with_a_change_no_longer_possible_is_a_broken_change() -> None:
+    """Issue #18: MOTIS says nothing of a change no longer possible. Its bus, then the walk to
+    the train, 2 min late: the train leaves before the walk ends. The refresh says the change
+    is broken (``BrokenChangeError``), never a malformed answer, and whether a ride is cancelled
+    too; on time, the walk ends as the train leaves and the journey is read."""
+    itinerary = REAL["itineraries"][2]  # bus 7:21-7:29, walk 7:29-7:31, train 7:31
+
+    def answer(raw: dict[str, Any]) -> MotisClient:
+        return client(lambda request: httpx2.Response(200, json=raw))
+
+    with pytest.raises(BrokenChangeError) as missed:
+        answer(late(itinerary, 2, legs=3)).refresh_itinerary("abc")
+    assert not missed.value.cancelled
+    gone = late(itinerary, 2, legs=3)
+    gone["legs"][3] = {**gone["legs"][3], "cancelled": True}
+    with pytest.raises(BrokenChangeError) as cancelled:
+        answer(gone).refresh_itinerary("abc")
+    assert cancelled.value.cancelled
+    still = answer(late(itinerary, 0, legs=3)).refresh_itinerary("abc")
+    assert still.itinerary_id == itinerary["id"] and still.transfers == 2
 
 
 def test_a_refused_probe_is_an_outage() -> None:

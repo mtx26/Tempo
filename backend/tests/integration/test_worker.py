@@ -60,6 +60,7 @@ from tempo.transport.itinerary import journey_payload
 from tempo.transport.motis import ServedTimetable, Vehicle
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
+    BrokenChangeError,
     Journey,
     Leg,
     PlanPage,
@@ -2122,6 +2123,63 @@ def test_a_second_outbound_journey_within_two_hours_follows_the_whole_rule(
     assert jobs.refresh_travel(sessions, lambda itinerary: late[itinerary], NOW) == 2
     with sessions() as session:
         assert [t["refresh_status"] for t in published_trips(session)] == ["checked", "disrupted"]
+        assert replan_request(session) is not None
+        assert [n.message for n in session.scalars(select(NotificationRow))] == [
+            "Trajet compromis. Tempo vérifie les alternatives."
+        ]
+
+
+def broken(_: str) -> Journey:
+    """MOTIS's view of a journey whose change is no longer possible (``MotisClient``)."""
+    raise BrokenChangeError(cancelled=False)
+
+
+@pytest.mark.parametrize(
+    ("hours", "returning"),
+    [pytest.param(3, False, id="outbound-in-3h"), pytest.param(0, True, id="way-back")],
+)
+def test_a_broken_change_compromises_the_journey_like_a_cancellation(
+    sessions: sessionmaker[Session], hours: int, returning: bool
+) -> None:
+    """User's decision of 22/12 (issue #18): a change no longer possible compromises an
+    outbound journey the departure check does not follow, and a way back, like a
+    cancellation: told once, a new plan requested."""
+    journey = train(NOW + timedelta(hours=hours, minutes=15))
+    publish(sessions, journey, returning=returning)
+    assert jobs.refresh_travel(sessions, broken, NOW) == 1
+    assert jobs.refresh_travel(sessions, broken, NOW + timedelta(minutes=5)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
+        assert replan_request(session) is not None
+        assert [n.message for n in session.scalars(select(NotificationRow))] == [
+            "Trajet compromis. Tempo vérifie les alternatives."
+        ]
+
+
+def test_the_followed_journey_leaves_its_broken_change_to_the_departure_check(
+    sessions: sessionmaker[Session],
+) -> None:
+    """User's decision of 19/12 (issue #18), kept on 22/12: the change the journey followed by
+    the departure check misses is the check's alone (said on board with the next ride,
+    ``jobs._follow_ride``): no notification here, no new plan. With a cancelled ride, it is a
+    cancellation: compromised, told once."""
+    publish(sessions, train(NOW + timedelta(minutes=15)))
+    assert jobs.refresh_travel(sessions, broken, NOW) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "unavailable"
+        assert replan_request(session) is None
+        assert session.scalars(select(NotificationRow)).all() == []
+
+    def cancelled(_: str) -> Journey:
+        """The ride after the change is cancelled too: a cancellation, even when followed."""
+        raise BrokenChangeError(cancelled=True)
+
+    assert jobs.refresh_travel(sessions, cancelled, NOW + timedelta(minutes=1)) == 1
+    with sessions() as session:
+        (trip,) = published_trips(session)
+        assert trip["refresh_status"] == "disrupted"
         assert replan_request(session) is not None
         assert [n.message for n in session.scalars(select(NotificationRow))] == [
             "Trajet compromis. Tempo vérifie les alternatives."

@@ -26,6 +26,7 @@ from tempo.timeutil import utc
 from tempo.transport.places import EARTH_RADIUS_M, Coordinates
 from tempo.transport.routing import (
     STREET_MODES,
+    BrokenChangeError,
     Journey,
     Leg,
     PlanPage,
@@ -483,8 +484,17 @@ class MotisClient:
         return self._call(
             REFRESH_PATH,
             {"itineraryId": itinerary_id, "detailedLegs": "false"},
-            lambda response: _journey(response.json()),
+            lambda response: _refreshed(response.json()),
         )
+
+
+def _refreshed(raw: dict[str, Any]) -> Journey:
+    """A refreshed itinerary (``refresh_itinerary``); ``BrokenChangeError`` when a leg starts
+    before the previous one ends: a change no longer possible, never a malformed answer."""
+    legs = raw["legs"]
+    if any(_time(b["startTime"]) < _time(a["endTime"]) for a, b in itertools.pairwise(legs)):
+        raise BrokenChangeError(cancelled=any(leg.get("cancelled") for leg in legs))
+    return _journey(raw)
 
 
 def _served(text: str) -> ServedTimetable:

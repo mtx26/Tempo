@@ -136,6 +136,7 @@ from tempo.transport.motis import ServedTimetable, Vehicle
 from tempo.transport.places import Coordinates, Place
 from tempo.transport.routing import (
     STREET_MODES,
+    BrokenChangeError,
     Journey,
     RoutingProvider,
     RoutingRefusedError,
@@ -540,33 +541,30 @@ def _observe(
     followed: bool,
 ) -> tuple[dict[str, Any], list[str], bool]:
     """MOTIS's current view of a planned itinerary: the patch of the trip, the news for the
-    user, and whether the trip is newly compromised (told and a re-plan requested once per
-    itinerary while the journey stays published: ``observed.compromised``, the itinerary found
-    compromised, ``service._write_journey``). Compromised (user's decision of 19/12, issue
-    #18): a cancelled ride, and a lateness past the arrival margin or a broken change, except
-    for the journey the departure check follows (``followed``, ``_followed``), whose lateness
-    and missed change are the check's alone (rule of 15/12), never told twice. A ride ahead of
-    the published departure never is. Only an outbound journey has an arrival margin: a way
-    back is compromised by a cancellation alone, never by its lateness (user's decision of
-    19/12 after the review). A broken change never shows here: ``Journey`` refuses overlapping
-    legs, such an answer is a malformed one (ARCHITECTURE.md §12, the user's to decide)."""
+    user, and whether the trip is newly compromised (``_compromised``). Compromised (user's
+    decisions of 19/12 and 22/12, issue #18): a cancelled ride, and a lateness past the arrival
+    margin or a change no longer possible, except for the journey the departure check follows
+    (``followed``, ``_followed``), whose lateness and missed change are the check's alone (rule
+    of 15/12), never told twice. A ride ahead of the published departure never is. Only an
+    outbound journey has an arrival margin: a way back is compromised by a cancellation or a
+    broken change, never by its lateness (user's decisions of 19/12 and 22/12)."""
     patch: dict[str, Any] = {"refresh_attempt_at": now.isoformat(), "refresh_status": "unavailable"}
     try:
         # MOTIS answers between transport points: the published access legs surround it again,
         # door to door as published (never the access points saved since).
         journey = around(fetch(trip["itinerary_id"]), *published_access(trip.get("legs", [])))
+    except BrokenChangeError as broken:
+        # A cancellation compromises even the followed journey; its missed change does not.
+        if followed and not broken.cancelled:
+            return patch, [], False
+        return _compromised(patch, trip, [])
     except (RoutingUnavailableError, RoutingRefusedError):
         return patch, [], False
     observed = journey_payload(journey, operator_key="agency")
     outbound = not trip.get("returning")
     disrupted = any(leg.cancelled for leg in journey.legs) or (
-        not followed
-        and (
-            (outbound and journey.arrival + buffer > datetime.fromisoformat(trip["end"]))
-            or any(c["margin_seconds"] < 0 for c in observed["connections"])
-        )
+        not followed and outbound and journey.arrival + buffer > datetime.fromisoformat(trip["end"])
     )
-    newly = disrupted and trip.get("compromised") != trip["itinerary_id"]
     previous = trip.get("observed") or trip
     # As for the departure alerts (0.16.6), the notices and line delays stay in the journey's
     # description, never in a notification: the user never asked for them (11/12); only a new
@@ -582,20 +580,28 @@ def _observe(
                 messages.append(
                     f"{after.get('line') or after['mode']} : nouveau quai {after[field]}."
                 )
-    if newly:
-        messages.append("Trajet compromis. Tempo vérifie les alternatives.")
     margin = (
         int((datetime.fromisoformat(trip["event_start"]) - journey.arrival).total_seconds())
         if outbound and trip.get("event_start")
         else None
     )
     patch.update(
-        refresh_status="disrupted" if disrupted else "checked",
+        refresh_status="checked",
         observed={"checked_at": now.isoformat(), **observed, "arrival_margin_seconds": margin},
     )
-    if disrupted:
-        patch["compromised"] = trip["itinerary_id"]
-    return patch, messages, newly
+    return _compromised(patch, trip, messages) if disrupted else (patch, messages, False)
+
+
+def _compromised(
+    patch: dict[str, Any], trip: dict[str, Any], messages: list[str]
+) -> tuple[dict[str, Any], list[str], bool]:
+    """``patch`` of a compromised trip: told and a re-plan requested once per itinerary while
+    the journey stays published (``observed.compromised``, the itinerary found compromised,
+    ``service._write_journey``)."""
+    newly = trip.get("compromised") != trip["itinerary_id"]
+    patch.update(refresh_status="disrupted", compromised=trip["itinerary_id"])
+    told = ["Trajet compromis. Tempo vérifie les alternatives."] if newly else []
+    return patch, messages + told, newly
 
 
 @dataclass(frozen=True, slots=True)

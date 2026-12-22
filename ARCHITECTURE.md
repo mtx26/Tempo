@@ -2351,19 +2351,25 @@ flowchart TD
   (plus de recalcul pour elle avant). L'avis gardé n'a pas d'heure de départ (`leave_at` vide) :
   Home Assistant montre le départ planifié et les rappels s'arrêtent. Journées rejouées :
   `tests/integration/test_days.py` (issue #3).
-- Trajets publiés rafraîchis (`refresh_travel`, §7 ; décisions de l'utilisateur du 19/12,
-  issue #18) : un trajet est « compromis » (« Trajet compromis. Tempo vérifie les
+- Trajets publiés rafraîchis (`refresh_travel`, §7 ; décisions de l'utilisateur du 19/12 et
+  du 22/12, issue #18) : un trajet est « compromis » (« Trajet compromis. Tempo vérifie les
   alternatives. », notifié une fois, et un recalcul demandé) quand un de ses véhicules est
   supprimé, ou, sauf pour le trajet que suit le contrôle de départ, quand une correspondance
-  est cassée (jamais en pratique : §12) ou qu'il arrive en retard au-delà de la marge
-  d'arrivée (son arrivée plus la marge dépasse la fin de son bloc). Seul un aller a une marge
-  d'arrivée : le bloc d'un retour finit à son arrivée (`planner.back`). Un retour n'est
-  compromis que par une suppression, jamais par son retard (décision de l'utilisateur du 19/12
-  après la revue). Le trajet suivi est celui que choisit le contrôle de départ (le premier
+  est cassée ou qu'il arrive en retard au-delà de la marge d'arrivée (son arrivée plus la
+  marge dépasse la fin de son bloc). MOTIS ne dit rien d'une correspondance devenue
+  impossible : sa reconstruction (`refresh-itinerary`, v2.11.4) garde chaque véhicule à son
+  heure réelle et fait partir la marche à l'arrivée de l'étape d'avant ; une étape qui part
+  avant la fin de la précédente est donc une correspondance cassée (`BrokenChangeError`,
+  `motis._refreshed`). Seul un aller a une marge d'arrivée : le bloc d'un retour finit à son
+  arrivée (`planner.back`). Un retour est compromis par une suppression ou une correspondance
+  cassée, jamais par son retard (décisions de l'utilisateur du 19/12 après la revue et du
+  22/12). Le trajet suivi est celui que choisit le contrôle de départ (le premier
   aller qui part dans les `DEPARTURE_LOOKAHEAD`, `jobs._followed`, une seule sélection pour
   les deux) : le rafraîchissement met à jour ses heures et son quai (« nouveau quai »), mais
   son retard et sa correspondance ratée restent au seul contrôle de départ (règle du 15/12 :
-  rien avant le départ du bus prévu), sans deuxième notification. Les autres trajets (retours,
+  rien avant le départ du bus prévu), sans deuxième notification ; une correspondance cassée
+  laisse ce trajet sans mise à jour (« Mise à jour en temps réel indisponible »), sauf si un
+  véhicule est aussi supprimé (alors compromis). Les autres trajets (retours,
   allers que le contrôle ne suit pas encore : départs dans plus de 2 h, ou un second aller
   dans les 2 h, suivi seulement après le premier) suivent toute la règle. Une avance du
   premier véhicule n'est jamais « compromis ». Un même trajet n'est dit compromis qu'une
@@ -2379,6 +2385,8 @@ flowchart TD
   `test_another_journey_is_compromised_by_lateness_or_a_cancellation`,
   `test_a_second_outbound_journey_within_two_hours_follows_the_whole_rule`,
   `test_a_late_way_back_is_not_compromised`,
+  `test_a_broken_change_compromises_the_journey_like_a_cancellation`,
+  `test_the_followed_journey_leaves_its_broken_change_to_the_departure_check`,
   `test_a_first_ride_ahead_is_never_compromised`,
   `test_a_compromised_journey_is_told_once_while_it_stays_published`,
   `test_a_cancellation_is_told_once_across_a_failed_refresh`,
@@ -7569,14 +7577,13 @@ Revue de `eaef313`.
   (`test_days.py`, `test_without_a_position_the_reminder_follows_the_refreshed_departure`,
   rejeu avec rafraîchissement). Une fois publiée, elle n'agit qu'après la reconstruction des
   profils de trajet par l'import MOTIS de nuit, sans forçage, et la publication suivante.
-- Constat des revues du 19/12 (issue #18), non corrigé, à trancher par l'utilisateur : la règle
-  « correspondance cassée » du rafraîchissement ne s'applique jamais. `Journey` refuse des
-  étapes qui se chevauchent (`routing.Journey.__post_init__`) : la marge d'une correspondance
-  (`itinerary.connection_margins`) n'est jamais négative, et un rafraîchissement où le premier
-  véhicule arrive après le départ du suivant est lu comme une réponse mal formée
-  (`RoutingRefusedError`) : « Mise à jour en temps réel indisponible », jamais « compromis ».
-  Non vérifié : ce que répond réellement MOTIS (`refresh-itinerary`) pour une correspondance
-  devenue impossible.
+- Décidé par l'utilisateur le 22/12 (issue #18) : une correspondance cassée rend « compromis »
+  un aller que le contrôle de départ ne suit pas et un retour, comme une suppression (même
+  message, même recalcul). Vérifié dans le code de MOTIS v2.11.4 (`reconstruct_itinerary`) :
+  une correspondance devenue impossible n'y est signalée que par des étapes qui se
+  chevauchent ; Tempo la lit comme telle (`BrokenChangeError`), plus comme une réponse mal
+  formée. Tests : `test_motis.py` et `test_worker.py` (§7). Non vérifié en usage réel : une
+  vraie correspondance ratée.
 - Décidé par l'utilisateur le 19/12 après la revue (issue #18) : un retour n'est « compromis »
   que par une suppression. Il n'a pas de marge d'arrivée (aucun engagement à atteindre, son
   bloc finit à son arrivée : `planner.back`), donc son retard ne le rend pas compromis. C'est
@@ -8038,8 +8045,9 @@ Revue de `eaef313`.
   question « Tu n'es pas parti » et la recherche du véhicule (#5, #10 décision 2) ; contrôle de
   départ depuis le lieu, trajet à pied ou sans arrêt de montée connu compris, et lieu de départ
   supprimé lu comme une origine `gps` (#6) ; trajets publiés par un point d'accès rafraîchis et
-  « compromis » une seule fois, le trajet suivi par le contrôle de départ et un retour seulement par
-  une suppression (#18) ; trajet du matin depuis la résidence de la semaine et fin d'un engagement
+  « compromis » une seule fois, le trajet suivi par le contrôle de départ seulement par une
+  suppression, un retour par une suppression ou une correspondance cassée (#18) ; trajet du
+  matin depuis la résidence de la semaine et fin d'un engagement
   quitté par le téléphone (#21) ; aperçu publié tel quel à l'accord (#2) ; plan des agendas et lieux
   connus dans Home Assistant consigné (§13, #25, #39). Audit des tests du 21/12 : l'état de
   départ `already_there` (téléphone à moins de 150 m du lieu de l'engagement), déjà produit
@@ -8146,12 +8154,6 @@ dans la section renvoyée.
   chaîne, ou dernière activité insérée) : une activité du soir sans transport vers la résidence
   de la semaine, suivie de rien, y est placée avec un retour vers la résidence suivante, comme
   avant #21 (même section, « Non corrigé »).
-- Issue #18, règle « correspondance cassée » du rafraîchissement jamais appliquée (`Journey`
-  refuse des étapes qui se chevauchent). À trancher avec elle : dans `worker/jobs.py`
-  (`_observe`), la branche `margin_seconds < 0` vaut aussi pour un retour non suivi par le
-  contrôle de départ, qu'une correspondance cassée rendrait « compromis », contre la décision
-  « un retour n'est compromis que par une suppression » ; branche morte aujourd'hui, pour la
-  même raison (« Départ du matin : bus prévu manqué seulement une fois parti »).
 - Issues #4 et #5 : retard annoncé à tort après le départ théorique du bus prévu, puis « à
   bord » d'une autre ligne ; décision attendue, à revoir un vrai matin avec le temps réel servi
   (même section).
