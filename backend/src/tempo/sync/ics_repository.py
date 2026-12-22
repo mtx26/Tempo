@@ -10,9 +10,9 @@ told to the user the same way (``sync_feed``).
   NULL when nothing translates it (``sync_feed`` asks where it is); an alias added or changed
   updates the events at the next sync. A class's room is known by its building, the text
   before its first dot (``buildings``): the aliases are building codes; another commitment's
-  place by its text as written (``written_place``). The text is kept beside it
-  (``ActivityRow.room``) only to tell and publish a change of room in one building (issue
-  #38): the planner and the routing read places.
+  place by its text as written (``written_place``). The text of every event is kept beside
+  it (``ActivityRow.room``) only to tell and publish a change the place does not show, a
+  room in one building (issue #38): the planner and the routing read places.
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
@@ -103,10 +103,12 @@ def written_place(location: str | None, kind: str) -> str | None:
     return (location or "").strip() or None
 
 
-def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[str]:
-    """Write ``event`` on its row, its location translated by ``places``; the fields of the
-    occurrence it changes. The room of a row stored before rooms were kept (``received``
-    NULL) is read for the first time: no change."""
+def _apply(
+    row: ActivityRow, event: FixedEvent, places: PlaceDirectory
+) -> tuple[dict[str, Any], list[str]]:
+    """Write ``event`` on its row, its location translated by ``places``; the occurrence as it
+    was (``_view``) and the fields it changes. The room of a row stored before rooms were kept
+    (``received`` NULL) is read for the first time: it was that room, no change."""
     before, unread = _view(row), row.received is None
     row.earliest_start_at, row.latest_end_at = event.start, event.end
     row.duration_minutes = ceil(event.duration / timedelta(minutes=1))
@@ -119,11 +121,9 @@ def _apply(row: ActivityRow, event: FixedEvent, places: PlaceDirectory) -> list[
         row.late_allowed = True
     elif not row.user_modified:  # else the user's answer about an exam
         row.late_allowed = class_late_allowed(row.title)
-    return [
-        name
-        for name, value in _view(row).items()
-        if before[name] != value and not (unread and name == "room")
-    ]
+    if unread:
+        before["room"] = row.room
+    return before, [name for name, value in _view(row).items() if before[name] != value]
 
 
 def occurrence_row(
@@ -222,8 +222,8 @@ def _upsert(
             row.status = "active"
             log.record("restored", key, after=_view(row))
         else:
-            before = _view(row)
-            if fields := _apply(row, event, log.places):
+            before, fields = _apply(row, event, log.places)
+            if fields:
                 log.record("changed", key, fields, before=before, after=_view(row))
 
 
@@ -303,10 +303,10 @@ def apply_ics_sync(
     for row, event in _pair_moves(stored, incoming, known):
         del stored[_key(row.source_ref)]
         row.source_ref = occurrence_ref(feed, *event.key)
-        before = _view(row)
-        fields = ["recurrence_id", *_apply(row, event, log.places)]
+        before, fields = _apply(row, event, log.places)
+        fields = sorted(["recurrence_id", *fields])
         stored[event.key] = known[event.key] = row
-        log.record("changed", event.key, sorted(fields), before=before, after=_view(row))
+        log.record("changed", event.key, fields, before=before, after=_view(row))
     _upsert(session, feed, known, incoming, log, now, kind)
 
     to_remove = [

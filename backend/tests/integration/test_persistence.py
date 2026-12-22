@@ -310,7 +310,12 @@ def test_audit_lists_changed_occurrences_without_event_text(session: Session) ->
     (change,) = entry.details["changes"]
     assert change["change"] == "changed"
     assert change["fields"] == ["start_at"]
+    assert set(change["previous"]) == {"start_at", "end_at"}  # its old times, published (#38)
     assert "Labo" not in str(entry.details)
+    run = sync(session, moved.replace(b"LOCATION:Auditoire A1", b"LOCATION:Auditoire A9"))
+    entry = session.scalars(select(AuditEntry).where(AuditEntry.entity_id == str(run.id))).one()
+    assert {tuple(change["fields"]) for change in entry.details["changes"]} == {("room",)}
+    assert "Auditoire" not in str(entry.details)  # a change of room: its name, never its text
 
 
 def test_concurrent_syncs_of_same_source_do_not_fail(engine: Engine) -> None:

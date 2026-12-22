@@ -528,8 +528,9 @@ class ActivityRow(Base):
 
     @property
     def room(self) -> str | None:
-        """The LOCATION of a calendar's occurrence as written (a class's rooms): told and
-        published, never planned with (``place_id``, the place it is translated to)."""
+        """The LOCATION of a calendar's occurrence as written (a class's rooms, another
+        commitment's address): told and published, never planned with (``place_id``, the
+        place it is translated to)."""
         return (self.received or {}).get("room")
 
     @property

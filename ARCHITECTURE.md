@@ -715,11 +715,11 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
   la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
   cours et résout la question ; un alias changé met aussi à jour les cours à la
-  synchronisation suivante. L'avis « … modifié » porte sur tout changement d'un cours des
-  7 jours à venir (`NEAR_TERM_CHANGE`) : un cours ajouté ou supprimé, sinon tout ce qui
-  diffère, ancienne valeur → nouvelle : titre, heures, lieu, salle (issue #38, décision de
-  l'utilisateur du 20/12 confirmée le 22/12 : tout changement est annoncé, sans règle
-  particulière ; `ics_repository._told`). Une
+  synchronisation suivante. L'avis « … modifié » porte sur tout changement d'un événement des
+  7 jours à venir (`NEAR_TERM_CHANGE`), cours ou engagement d'un autre agenda : ajouté ou
+  supprimé, sinon tout ce qui diffère, ancienne valeur → nouvelle : titre, heures, lieu, salle
+  (issue #38, décision de l'utilisateur du 20/12 confirmée le 22/12 : tout changement est
+  annoncé, sans règle particulière ; `ics_repository._told`). Une
   synchronisation ne demande un recalcul que pour un changement annoncé, ou si l'ancienne ou la
   nouvelle heure d'un cours changé commence avant la limite de ce que le calcul lit
   (`planning.service.read_until` : la fin du jour de l'horizon, ou de la dernière échéance
@@ -7961,11 +7961,19 @@ Points 1 et 2 de #38, décisions de l'utilisateur du 22/12.
   le routage ne lisent toujours que `place_id`. Cela revient sur « aucun texte n'est gardé »
   (refonte U, 03/12) pour ce seul usage.
 - Une occurrence enregistrée avant cette version n'a pas de salle (`received` NULL) : la
-  première synchronisation la lit sans y voir un changement.
-- Tout changement d'un cours des 7 jours à venir est annoncé par une seule phrase qui donne ce
-  qui diffère, ancienne valeur → nouvelle (titre, heures, lieu, salle). Les deux exceptions
-  d'avant sont retirées : un titre qui change seul, et un lieu trouvé grâce à un alias. Comme
-  tout changement annoncé, ils demandent un recalcul.
+  première synchronisation la lit sans y voir un changement. Un changement de salle arrivé
+  entre-temps n'est donc pas vu à cette synchronisation.
+- Tout changement d'un événement des 7 jours à venir est annoncé par une seule phrase qui
+  donne ce qui diffère, ancienne valeur → nouvelle (titre, heures, lieu, salle). Les deux
+  exceptions d'avant sont retirées : un titre qui change seul, et un lieu trouvé grâce à un
+  alias. La synchronisation est la même pour tous les agendas : la règle vaut aussi pour les
+  engagements des autres agendas, dont le texte du lieu est comparé de la même façon.
+- Recalcul : inchangé dans sa règle (un changement annoncé, ou avant la limite de ce que le
+  calcul lit). Un changement de salle, qui n'était pas un changement, en demande donc un,
+  comme un titre seul annoncé, bien que le planificateur ne lise ni l'un ni l'autre.
+- Limite connue : `class_changes` ne garde que le dernier changement par cours. Une salle qui
+  change après un déplacement remplace celui-ci, et `previous_start` vaut alors la nouvelle
+  heure.
 - `class_changes` (`get_summary`, capteur « Changements de cours ») porte les heures d'avant le
   changement (`previous_start`, `previous_end`, lues dans l'audit de la synchronisation, qui
   garde désormais les anciennes heures mais toujours aucun texte) et la salle actuelle (`room`).

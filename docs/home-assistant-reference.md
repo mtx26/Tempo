@@ -120,7 +120,7 @@ A class change's `change` is `moved` (its times), `changed` (another field, such
 place or room), `disappeared` (gone from its calendar: to check) or `restored`. `fields` names
 what changed: `start_at`, `end_at`, `summary` (the title), `place_id` (the place, a building)
 and `room`. `previous_start` and `previous_end` are the class's times before the change (null
-for a restored class). `room` is the class's location as its calendar writes it now.
+for a restored class, and for a change recorded before Tempo 0.36.0). `room` is the class's location as its calendar writes it now.
 
 #### Departure status
 

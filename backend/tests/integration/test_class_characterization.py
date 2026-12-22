@@ -243,9 +243,10 @@ def test_every_change_of_a_class_is_told_with_what_differs(
 ) -> None:
     """Issue #38: any change of a class of the coming days is told, with what differs only, old
     → new: its title alone, its room alone in one building (the same place). The same feed
-    again tells nothing more."""
+    again tells nothing more. A class added or removed is told with its times and place."""
     configure(sessions)
     ics_sync(sessions, feed(ANALYSE), NOW, TZ)
+    assert last_told(sessions).startswith("« Analyse » ajouté : 08/12 10:00-12:00, Campus. ")
     told = changes_told(sessions)
     renamed = vevent("a@u", "20261208T100000", "20261208T120000", summary="Analyse II")
     assert ics_sync(sessions, feed(renamed), NOW + timedelta(hours=1), TZ)["changed"] == 1
@@ -263,21 +264,47 @@ def test_every_change_of_a_class_is_told_with_what_differs(
         assert [(row.place_id, row.room) for row in class_rows(s)] == [("campus", "Auditoire A.2")]
     ics_sync(sessions, feed(other_room), NOW + timedelta(hours=3), TZ)
     assert changes_told(sessions) == told + 2
+    ics_sync(sessions, feed(LABO), NOW + timedelta(hours=4), TZ)
+    assert last_told(sessions).startswith(
+        "« Labo » ajouté : 09/12 14:00-16:00 ; "
+        "« Analyse II » du 08/12 10:00-12:00, Campus supprimé. "
+    )
+
+
+def test_an_occurrence_its_series_only_renumbers_is_not_told(
+    sessions: sessionmaker[Session],
+) -> None:
+    """A single class that becomes the first of a series keeps its row under a new
+    RECURRENCE-ID: nothing the user sees differs, nothing is told (the occurrence added a week
+    later is beyond the days told)."""
+    configure(sessions)
+    ics_sync(sessions, feed(ANALYSE), NOW, TZ)
+    told = changes_told(sessions)
+    weekly = vevent(
+        "a@u", "20261208T100000", "20261208T120000", extra=("RRULE:FREQ=WEEKLY;COUNT=2",)
+    )
+    counts = ics_sync(sessions, feed(weekly), NOW + timedelta(hours=1), TZ)
+    assert (counts["changed"], counts["added"]) == (1, 1)
+    assert changes_told(sessions) == told
 
 
 def test_a_room_read_for_the_first_time_is_no_change(sessions: sessionmaker[Session]) -> None:
-    """A class stored before its room was kept (``received`` NULL, issue #38): the next sync
-    records the room and tells nothing."""
+    """Classes stored before their room was kept (``received`` NULL, issue #38): the next sync
+    records the rooms and reports none as changed, not even in what it tells of a class that
+    moves at that sync."""
     configure(sessions)
-    ics_sync(sessions, feed(ANALYSE), NOW, TZ)
+    ics_sync(sessions, feed(ANALYSE, LABO), NOW, TZ)
     with sessions.begin() as s:
-        (row,) = class_rows(s)
-        row.received = None
-    told = changes_told(sessions)
-    assert sum(ics_sync(sessions, feed(ANALYSE), NOW + timedelta(hours=1), TZ).values()) == 0
-    assert changes_told(sessions) == told
+        for row in class_rows(s):
+            row.received = None
+    moved = vevent("a@u", "20261208T130000", "20261208T150000")
+    counts = ics_sync(sessions, feed(moved, LABO), NOW + timedelta(hours=1), TZ)
+    assert sum(counts.values()) == counts["changed"] == 1
+    assert last_told(sessions).startswith(
+        "« Analyse » du 08/12 13:00 : 08/12 10:00-12:00 → 08/12 13:00-15:00. "
+    )
     with sessions() as s:
-        assert [row.room for row in class_rows(s)] == ["Auditoire A.1"]
+        assert [row.room for row in class_rows(s)] == ["Auditoire A.1", "Salle 12"]
 
 
 def changes_told(sessions: sessionmaker[Session]) -> int:

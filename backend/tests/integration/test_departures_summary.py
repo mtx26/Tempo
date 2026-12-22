@@ -114,9 +114,16 @@ def test_class_changes_carry_a_stable_identifier(sessions: sessionmaker[Session]
     old_times = [local(by_id[ids["a@u"]][key]).hour for key in ("previous_start", "previous_end")]
     assert old_times == [10, 12]  # issue #38: « the class of tomorrow morning is moved »
     assert by_id[ids["b@u"]]["change"] == "disappeared"  # to check: never « cancelled »
+    assert local(by_id[ids["b@u"]]["previous_start"]) == local(by_id[ids["b@u"]]["start"])
     # A failing download never removes anything: an empty feed is suspect, no new change.
     again = planned(sessions, ics(), now + timedelta(hours=2))["class_changes"]
     assert {c["id"]: c["change"] for c in again} == {c["id"]: c["change"] for c in changes}
+    back = planned(sessions, first, now + timedelta(hours=3))["class_changes"]
+    kinds = {
+        c["id"]: (c["change"], c["previous_start"] and local(c["previous_start"]).hour)
+        for c in back
+    }
+    assert kinds == {ids["a@u"]: ("moved", 14), ids["b@u"]: ("restored", None)}
 
 
 def test_a_change_of_room_is_published_with_the_room(sessions: sessionmaker[Session]) -> None:
