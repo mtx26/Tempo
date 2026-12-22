@@ -9,6 +9,8 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from tempo.const import PREFERRED_WEIGHT
 from tempo.planning.engine import (
     ActivityRequest,
@@ -3294,6 +3296,21 @@ def test_an_evening_without_a_bus_back_followed_by_nothing_is_reported() -> None
     check(outcome)
     assert [i.code for i in outcome.issues] == ["no_return"]
     assert [b.destination.id for b in outcome.travel if b.origin == CAMPUS] == ["home"]
+
+
+@pytest.mark.parametrize("hour", [22, 24])
+def test_after_an_evening_without_a_bus_back_a_planned_location_is_still_joined(
+    hour: int,
+) -> None:
+    """Issue #21, the decision of 22/12 is about the next residence only: after the event of
+    Tuesday evening with no bus back, followed by nothing, a planned location at a friend's
+    beginning later that evening or after midnight is still joined directly (rules of 06/12
+    and 07/12), the plan complete."""
+    stay = DeclaredStay(FRIEND, at(8, 0) + timedelta(hours=hour), at(9, 10), ref="s")
+    outcome = plan(data(now=at(7, 23), commitments=[_evening_on_campus()], stays=[stay]), LastBus())
+    check(outcome)
+    assert [b.destination.id for b in outcome.travel if b.origin == CAMPUS] == ["friend"]
+    assert outcome.issues == [], [i.text for i in outcome.issues]
 
 
 def test_an_evening_activity_followed_by_nothing_is_placed_where_the_way_back_runs() -> None:
