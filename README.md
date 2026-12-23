@@ -83,6 +83,7 @@ Tempo shows each change as a preview and applies it only when you
 | Operate | Connected services API | [docs/connected-services.md](docs/connected-services.md) |
 | Develop | Repository layout, tests, CI, integration development | [docs/development.md](docs/development.md) |
 | Develop | Local MOTIS, development stack, real Home Assistant acceptance test | [docs/local-stack.md](docs/local-stack.md) |
+| Develop | Play whole days on a simulated clock with fictional data | [docs/field-bench.md](docs/field-bench.md) |
 | Develop | Trip chain fuzz and planner replay bench | [docs/benchmarks.md](docs/benchmarks.md) |
 | Develop | Releasing a version | [docs/releasing.md](docs/releasing.md) |
 | Develop | Development rules, in French | [AGENTS.md](AGENTS.md) |

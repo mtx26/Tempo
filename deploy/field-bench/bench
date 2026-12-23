@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Field bench of Tempo: one tool to run it, move its clock and its phone, and read what it says
+# (docs/field-bench.md). Fictional data only.
+set -euo pipefail
+cd "$(dirname "$0")"
+PORT="${BENCH_API_PORT:-28000}"
+API="http://127.0.0.1:${PORT}"
+TZ_NAME="${BENCH_TZ:-Europe/Brussels}"
+
+usage() {
+  cat <<'EOF'
+bench up                         build, start and wait for the API
+bench down                       stop and forget everything
+bench op NAME ['{json}']         one operation of the catalogue (Home Assistant's token)
+bench place ID NAME LAT LON [ALIAS...]   a known place and its aliases
+bench classes FILE.json          push the calendar of classes: [[uid, day, start, end, title, room], ...]
+bench goto "YYYY-MM-DD HH:MM"    jump the clock to that local time; it then runs on
+bench now                        the bench's local time
+bench pos LAT LON                the phone's position, observed now
+bench step "YYYY-MM-DD HH:MM" [LAT LON]  goto, pos, wait one round of the worker, notices
+bench schedule YYYY-MM-DD [DAYS] the published plan, local times
+bench notices [N]                the open notifications, newest first
+EOF
+}
+
+token() { cat secrets/tempo_ha_token; }
+
+init() {
+  mkdir -p secrets clock
+  [ -f clock/rc ] || echo "+0s" >clock/rc
+  [ -f secrets/postgres_password ] || head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' >secrets/postgres_password
+  [ -f secrets/tempo_ha_token ] || head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' >secrets/tempo_ha_token
+  [ -f secrets/tempo_database_url ] ||
+    echo "postgresql+psycopg://tempo:$(cat secrets/postgres_password)@postgres:5432/tempo" >secrets/tempo_database_url
+  chmod 644 secrets/*
+}
+
+op() {
+  curl -sS -m "${BENCH_TIMEOUT:-180}" -X POST -H "Authorization: Bearer $(token)" \
+    -H 'Content-Type: application/json' -d "${2:-{\}}" "${API}/v1/operations/$1"
+}
+
+now() {
+  docker compose exec -T api python -c "
+import datetime, zoneinfo
+print(datetime.datetime.now(zoneinfo.ZoneInfo('${TZ_NAME}')).strftime('%a %Y-%m-%d %H:%M'))"
+}
+
+goto() {
+  local target current
+  target=$(TZ="$TZ_NAME" date -d "$1" +%s)
+  current=$(date +%s)
+  echo "+$((target - current))s" >clock/rc
+  sleep 3 # the clock file is read again every 2 s (FAKETIME_CACHE_DURATION)
+  echo "bench clock: $(now)"
+}
+
+pos() {
+  local observed
+  observed=$(docker compose exec -T api python -c "
+import datetime
+print(datetime.datetime.now(datetime.timezone.utc).isoformat())")
+  curl -sS -m 30 -o /dev/null -w 'position %{http_code}\n' -X POST \
+    -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' \
+    -d "{\"entity_id\":\"device_tracker.phone\",\"latitude\":$1,\"longitude\":$2,\"accuracy_m\":10,\"observed_at\":\"${observed}\"}" \
+    "${API}/v1/location"
+}
+
+notices() {
+  op list_notifications | python3 -c "
+import json, sys
+found = json.load(sys.stdin)['result']['notifications'][:${1:-8}]
+for n in found:
+    print('  -', n['kind'], '|', n['title'], '|', n['message'].replace(chr(10), ' / ')[:220])
+if not found:
+    print('  (no open notification)')"
+}
+
+schedule() {
+  local first=$1 days=${2:-1} last
+  last=$(date -d "$first +${days} day" +%F)
+  python3 - "$first" "$last" "$TZ_NAME" "$API" "$(token)" <<'PY'
+import json, sys, urllib.request
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+
+first, last, zone, api, token = sys.argv[1:]
+tz = ZoneInfo(zone)
+bounds = {k: datetime.combine(datetime.fromisoformat(d), time(), tz).isoformat() for k, d in (("start", first), ("end", last))}
+request = urllib.request.Request(
+    f"{api}/v1/operations/get_schedule",
+    data=json.dumps(bounds).encode(),
+    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+)
+result = json.load(urllib.request.urlopen(request, timeout=120))["result"]
+if result.get("replan_pending"):
+    print("  (a re-plan is awaited: this plan does not count the last change yet)")
+for item in result["items"]:
+    start = datetime.fromisoformat(item["start"]).astimezone(tz)
+    end = datetime.fromisoformat(item["end"]).astimezone(tz)
+    more = str(item.get("travel_details") or "").split("\n")[0][:100]
+    extra = " ".join(str(item[k]) for k in ("attendance", "no_journey") if item.get(k))
+    print("  ", f"{start:%a %d %H:%M}", "-", f"{end:%H:%M}", item["type"], item.get("title") or "", more, extra)
+PY
+}
+
+classes() {
+  python3 - "$1" "$API" "$(token)" "$TZ_NAME" <<'PY'
+import json, sys, urllib.request
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+path, api, token, zone = sys.argv[1:]
+tz = ZoneInfo(zone)
+
+
+def at(day: str, hour: str) -> str:
+    return datetime.fromisoformat(f"{day}T{hour}").replace(tzinfo=tz).isoformat()
+
+
+rows = json.load(open(path))
+events = [
+    {"uid": uid, "recurrence_id": None, "start": at(day, start), "end": at(day, end), "summary": title, "location": room}
+    for uid, day, start, end, title, room in rows
+]
+days = sorted(date.fromisoformat(row[1]) for row in rows)
+body = {  # read wide around them, as Home Assistant does: what the file leaves out is removed
+    "read_from": at(str(days[0] - timedelta(days=7)), "00:00"),
+    "read_to": at(str(days[-1] + timedelta(days=60)), "00:00"),
+    "calendars": [{"entity_id": "calendar.classes", "name": "Classes", "role": "class", "available": True, "events": events}],
+}
+request = urllib.request.Request(
+    f"{api}/v1/calendars",
+    data=json.dumps(body).encode(),
+    method="PUT",
+    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+)
+print(urllib.request.urlopen(request, timeout=180).read().decode())
+PY
+}
+
+case "${1:-}" in
+up)
+  init
+  docker compose up -d --build
+  for _ in $(seq 60); do
+    curl -fsS -m 3 "${API}/health" >/dev/null 2>&1 && break
+    sleep 2
+  done
+  op update_settings '{"tracker_entity_id":"device_tracker.phone"}' >/dev/null
+  echo "bench ready on ${API} ($(now))"
+  ;;
+down)
+  docker compose down -v
+  echo "+0s" >clock/rc
+  ;;
+op) op "$2" "${3:-{\}}" && echo ;;
+place)
+  id=$2 name=$3 lat=$4 lon=$5
+  shift 5
+  aliases=$(python3 -c "import json,sys; print(json.dumps(sys.argv[1:]))" "$@")
+  op upsert_place "{\"place_id\":\"$id\",\"name\":\"$name\",\"latitude\":$lat,\"longitude\":$lon,\"add_aliases\":$aliases}" && echo
+  ;;
+classes) classes "$2" ;;
+goto) goto "$2" ;;
+now) now ;;
+pos) pos "$2" "$3" ;;
+step)
+  goto "$2" >/dev/null
+  [ $# -ge 4 ] && pos "$3" "$4" >/dev/null
+  sleep "${BENCH_WAIT:-70}" # one round of the worker (every minute)
+  echo "== $(now)${3:+ @ $3,$4}"
+  notices 5
+  ;;
+schedule) schedule "$2" "${3:-1}" ;;
+notices) notices "${2:-8}" ;;
+*) usage ;;
+esac

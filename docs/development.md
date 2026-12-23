@@ -10,7 +10,7 @@ written for Linux bash. On Windows, use WSL.
 |---|---|
 | [`backend/`](../backend) | Python package `tempo` (FastAPI API, worker, scheduler, transport, synchronisation), tests, [benchmarks](benchmarks.md), scripts, `Dockerfile`. |
 | [`routing/`](../routing) | MOTIS image (`Dockerfile`); configurations `config/brussels.yml` (test region) and `config/belgium.yml` (national); `scripts/supervisor.sh`, the graph supervisor ([operations](operations.md)), and its test `tests/supervisor.sh`, run inside the routing image against the Brussels graph. Local geocoding (`geocoding: true`) powers address search. |
-| [`deploy/`](../deploy) | `compose.dev.yml` (the [development stack](local-stack.md#development-stack)) and its secret helper script. The production stack is not in this repository: it runs the published images ([container image contract](container-images.md)). |
+| [`deploy/`](../deploy) | `compose.dev.yml` (the [development stack](local-stack.md#development-stack)) and its secret helper script; `field-bench/`, Tempo on a simulated clock ([field bench](field-bench.md)). The production stack is not in this repository: it runs the published images ([container image contract](container-images.md)). |
 | [`.github/workflows/`](../.github/workflows) | CI: format, lint, type checks, tests, dependency audit, image publication and releases. |
 | [`.claude/`](../.claude), [`.agents/`](../.agents) | Development agents, skills and hooks (see [Static analysis and development agents](#static-analysis-and-development-agents)). |
 | [`custom_components/tempo/`](../custom_components/tempo), [`hacs.json`](../hacs.json) | Home Assistant integration, at the root of the repository, where HACS looks for it. |

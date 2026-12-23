@@ -1,0 +1,5 @@
+[
+  ["c1@bench", "2026-12-28", "09:00", "11:00", "Analysis", "Room A"],
+  ["c2@bench", "2026-12-29", "13:00", "15:00", "Chemistry", "Room A"],
+  ["c3@bench", "2026-12-31", "09:00", "12:00", "Chemistry exam", "Room A"]
+]

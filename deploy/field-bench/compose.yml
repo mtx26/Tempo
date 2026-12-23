@@ -1,0 +1,51 @@
+# Field bench: Tempo alone on a simulated clock, with fictional data (docs/field-bench.md).
+#   docker build -t tempo-backend:dev backend && ./deploy/field-bench/bench up
+# Every port is published on 127.0.0.1. The database lives in memory: `bench down` forgets all.
+name: tempo-field-bench
+x-clock: &clock ["./clock:/clock:ro"]
+x-backend: &backend
+  build:
+    context: .
+    args: {BASE: "${BENCH_BACKEND_IMAGE:-tempo-backend:dev}"}
+  image: tempo-field-bench-backend
+  volumes: *clock
+services:
+  postgres:
+    image: postgres:16.16-alpine3.24
+    environment: {POSTGRES_DB: tempo, POSTGRES_USER: tempo, POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password}
+    secrets: [postgres_password]
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U tempo -d tempo"], interval: 3s, retries: 30}
+  migrate:
+    <<: *backend
+    command: ["python", "-m", "tempo.db", "upgrade"]
+    secrets: [tempo_database_url]
+    depends_on: {postgres: {condition: service_healthy}}
+  api:
+    <<: *backend
+    command: ["python", "-m", "tempo.api"]
+    environment: {TEMPO_MOTIS_URL: "http://routing:8080"}
+    secrets: [tempo_database_url, tempo_ha_token]
+    ports: ["127.0.0.1:${BENCH_API_PORT:-28000}:8000"]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  worker:
+    <<: *backend
+    command: ["python", "-m", "tempo.worker"]
+    environment: {TEMPO_MOTIS_URL: "http://routing:8080"}
+    secrets: [tempo_database_url]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+  routing:
+    # Read-only on an imported graph (docs/local-stack.md, "Local MOTIS"): never re-imported here.
+    image: "${BENCH_ROUTING_IMAGE:-tempo-routing:v2.11.4}"
+    entrypoint: ["/bin/sh", "-c", "exec /opt/motis/motis server -d ${BENCH_ROUTING_DIR:-/data/belgium}"]
+    volumes: ["routing-data:/data:ro"]
+    tmpfs: [/tmp]
+    mem_limit: 4g
+volumes:
+  routing-data:
+    external: true
+    name: "${BENCH_ROUTING_VOLUME:-tempo-routing-belgium}"
+secrets:
+  postgres_password: {file: ./secrets/postgres_password}
+  tempo_database_url: {file: ./secrets/tempo_database_url}
+  tempo_ha_token: {file: ./secrets/tempo_ha_token}
