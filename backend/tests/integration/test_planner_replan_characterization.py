@@ -1,6 +1,6 @@
 """Characterisation of the planner through ``replan``, the catalogue and the worker, before
-step 6 of the refonte (ARCHITECTURE.md §13): trip conditions, published anchors and
-``Issue`` keys, the observed cancellation, and the targets of step 6 (``replan``
+step 6 of the refonte towards architecture E (ARCHITECTURE.md §13): trip conditions, published
+anchors and ``Issue`` keys, the observed cancellation, and the targets of step 6 (``replan``
 runs the new planner since step 6d).
 
 Complements ``tests/test_planner_characterization.py`` (same rules, without a database)."""

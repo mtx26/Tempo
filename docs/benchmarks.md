@@ -1,7 +1,7 @@
 # Run the benchmarks
 
 Two benchmarks extend the tests; [ARCHITECTURE.md §12](../ARCHITECTURE.md#12-état-réel-et-recette)
-refers to them. Both run from `backend/` in Linux bash. On Windows, use WSL.
+keeps their reference measures (« Mesures de référence ») and their known limits. Both run from `backend/` in Linux bash. On Windows, use WSL.
 
 ## Trip chain fuzz
 

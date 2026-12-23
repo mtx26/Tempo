@@ -1,6 +1,6 @@
-"""Operation catalogue on a REAL PostgreSQL: the acceptance scenarios of ARCHITECTURE.md §12
-that do not need Home Assistant or a real LLM (events, series, tasks, work log, rules,
-stability, proposals, reminders)."""
+"""Operation catalogue on a REAL PostgreSQL: the needs of ARCHITECTURE.md §1 (B02 to B11, their
+status in §12) that do not need Home Assistant or a real LLM (events, series, tasks, work log,
+rules, stability, proposals, reminders)."""
 
 import uuid
 from dataclasses import replace

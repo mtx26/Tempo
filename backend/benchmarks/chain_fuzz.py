@@ -1,4 +1,4 @@
-"""Random chains of journeys on many seeds (ARCHITECTURE.md §12 « Correctif de chaîne »): the
+"""Random chains of journeys on many seeds (ARCHITECTURE.md §7-8; its state in §12): the
 draws and checks of ``tests/test_chain_fuzz.py`` (never invalid, no anchor repeated, a plan said
 complete valid with no place unknown), in parallel. Run from backend/:
 

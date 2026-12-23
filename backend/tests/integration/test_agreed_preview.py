@@ -544,7 +544,7 @@ def test_a_real_time_plan_that_moved_the_plan_meanwhile_gives_way_to_the_preview
     """Decision 3: the worker publishes, for slower journeys, a plan that changes the one the
     preview started from. The agreement publishes the preview's sessions, every one, and its
     journeys (those of the preview, until the worker follows the real-time re-plan asked again
-    after the agreement: ARCHITECTURE.md §12)."""
+    after the agreement: ARCHITECTURE.md §2)."""
     planned(session)
     original = (published(session), journeys(session))
     proposal, _, _ = preview(session, [{"name": "create_event", "arguments": STUDY}])

@@ -1,4 +1,4 @@
-"""Random chains of journeys (ARCHITECTURE.md §7-8, §12 « Correctif de chaîne »): whatever the
+"""Random chains of journeys (ARCHITECTURE.md §7-8; state of the fuzz in §12): whatever the
 commitments (overlapping included), planned locations (overlapping, in a row, nested),
 residence change (equal turns or unequal rhythms; stated for one day or for every change, or
 asked), « aller », « retour »,
@@ -469,7 +469,7 @@ CI runner, where the seeds without solution take 1 to 2 s)."""
 
 LONG_FUZZ = (355, 449, 737, 838, 10238, 40223, 40448, 40503, 40759, 40846, 41351, 42074)
 """The ``variants`` seeds the long fuzz (``benchmarks/chain_fuzz.py``) found wrong, each
-fixed at its source (ARCHITECTURE.md §12): 737 and 838 (07/12), 10238 (review of the point
+fixed at its source (see the Git history): 737 and 838 (07/12), 10238 (review of the point
 4), the others (its counter review; 42074: ``late`` read the declared data)."""
 
 
