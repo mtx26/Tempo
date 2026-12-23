@@ -1135,9 +1135,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.per is not None and (body.deadline or body.window_end):
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
     if body.start is not None:  # a time given (user's decisions of 21/12 and 22/12, #43)
-        if body.per is not None:
-            raise OpError("objectif récurrent : l'heure se donne à une de ses occurrences")
-        if body.splittable:
+        if body.splittable and body.per is None:  # a goal: judged with its series below
             raise OpError(SPLIT_TIMES)
         if body.duration_minutes is None:
             raise OpError("durée non précisée")
@@ -1156,7 +1154,13 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.per is not None:
         start = period_start(body.per, ctx.now, ctx.tz)
         template = {**values, "per": body.per}
+        # A goal created with a time is a goal whose series is then given that time (#41): the
+        # one rule of ``_update_series``, each period to come held, the one under way left free.
+        held = {} if body.start is None else {"time_minutes": _goal_time(ctx, body.per, body.start)}
+        _goal_held({**template, **held})
         series, rows = _series(ctx, RULES[body.per], start, template, now=start)  # this period
+        if held:
+            update_series(ctx.session, series, held, ctx.now)
         return {
             "series_id": str(series.id),
             "per": body.per,
@@ -1713,8 +1717,11 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
         template["time_minutes"] = 0  # a time given: each occurrence held there (#43)
     begins = row
     under_way = goal and row.earliest_start_at < ctx.now
+    if under_way:
+        # « This one »: the period under way takes the changes as one occurrence does, its time
+        # aside (the time of a goal holds the periods to come only, #41); it is never rebuilt.
+        _apply_event_changes(ctx, row, body.model_copy(update={"start": None, "clear_time": False}))
     if body.scope == "series" or under_way:
-        # From the first occurrence to come: a period of a goal under way stays as it is.
         coming = ctx.session.scalars(
             select(ActivityRow)
             .where(
@@ -1724,8 +1731,8 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
             )
             .order_by(ActivityRow.occurrence_key)
         ).first()
-        if coming is None and under_way:
-            raise OpError("objectif sans période à venir : rien à modifier après celle en cours")
+        if coming is None and under_way:  # nothing follows: this one alone
+            return {"activity": activity_out(row), **told}
         begins = coming or row
     key = begins.occurrence_key or ""
     first = _local(body.start, ctx.tz) if moved and body.start else begins.earliest_start_at

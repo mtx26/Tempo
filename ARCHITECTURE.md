@@ -604,7 +604,7 @@ Règles du modèle :
   `ops.given_time` : placée à cette heure et tenue par sa condition `time` ; l'heure donnée est
   celle de l'utilisateur, même passée : la fenêtre s'élargit jusqu'à elle, seule l'échéance de
   l'étude ou d'une tâche n'est jamais dépassée sans son accord ; pour l'étude et les tâches, un
-  bloc du reste dû ; découpées, ou à la création d'un objectif récurrent, l'heure est refusée :
+  bloc du reste dû ; découpées, l'heure est refusée :
   leurs heures se donnent par une condition ; une occurrence d'objectif d'un seul bloc prend
   une heure comme une autre activité ; une série flexible garde l'heure donnée, décalage depuis
   le début de la fenêtre de chaque occurrence, `time_minutes` du modèle ; une heure donnée à
@@ -7949,7 +7949,8 @@ Revue de `eaef313`.
   - une heure donnée au-delà de l'horizon de calcul n'apparaît dans le calendrier qu'une fois
     l'horizon atteint, comme toute activité flexible ;
   - l'étude ou une tâche découpée refuse toujours une heure (« ses heures se donnent par une
-    condition »), et un objectif récurrent la refuse à sa création ; une heure donnée à la
+    condition ») ; un objectif récurrent la refusait à sa création jusqu'à l'issue #41 ; une
+    heure donnée à la
     série d'un objectif décalait sa période, jusqu'à l'issue #41 (voir « Travail flexible
     quelle que soit la portée ») ; un verrou existant sur une séance d'une activité découpée
     devient une condition de toute l'activité (aucun verrou en production le 22/12).
@@ -8070,10 +8071,11 @@ Constat de la revue du 21/12 : la portée « série » contournait deux règles 
   que le worker crée plus tard. Avant, la série était recréée avec des périodes décalées à
   cette heure, sans rien tenir.
 - La période en cours n'est pas tenue : seules les suivantes le sont. Avec « celle-ci et les
-  suivantes » depuis la période en cours, elle reste telle quelle (jamais annulée, son travail
-  enregistré lui reste attaché) et la nouvelle série commence à la période suivante ; sans
-  aucune période à venir, la demande est refusée. Limite : dans ce cas, les autres champs de
-  la demande (titre, durée) ne changent pas non plus la période en cours.
+  suivantes » depuis la période en cours, elle n'est jamais annulée ni reconstruite (son
+  travail enregistré lui reste attaché) : elle prend elle-même les autres changements de la
+  demande (titre, durée, lieu), comme une occurrence changée seule, et la nouvelle série
+  commence à la période suivante ; sans période à venir, la demande ne change qu'elle
+  (décision de l'utilisateur du 23/12).
 - Une seule garantie, jugée sur le modèle de la série (`catalog._goal_held`) : l'heure tenue
   finit dans chaque période, la plus courte comprise (`ops.SHORTEST_PERIOD`). Elle est donc
   refusée après minuit pour un objectif par jour, après la fin de la semaine pour un objectif
@@ -8082,14 +8084,17 @@ Constat de la revue du 21/12 : la portée « série » contournait deux règles 
   heures se donnent par une condition »), même rendu découpé après coup.
 - `_series_time` ajoute le décalage sur l'horloge locale. Cela corrige aussi une série flexible
   ordinaire reconstruite à travers un changement d'heure, dont l'heure glissait d'une heure.
-- Inchangé : `create_event` refuse toujours une heure à la création d'un objectif récurrent
-  (« l'heure se donne à une de ses occurrences », décision du 21/12). L'heure se donne donc à
-  une occurrence, ou à la série une fois l'objectif créé.
+- `create_event` accepte une heure à la création d'un objectif récurrent : c'est un objectif
+  dont la série reçoit ensuite cette heure, par le même chemin (`update_series`) et la même
+  garantie (`_goal_held`). Pas de règle propre à la création : consigne de l'utilisateur du
+  23/12 (un mécanisme général couvre les cas particuliers), qui remplace le refus « l'heure
+  se donne à une de ses occurrences » du 21/12.
 - Limite : le résultat de l'opération dit que l'heure change, sans porter l'heure tenue.
 - Tests : `test_operations.py` (`test_the_work_of_a_goal_stays_flexible_whatever_the_scope`,
   `test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time`,
   `test_a_time_given_from_one_period_of_a_goal_on`,
-  `test_a_goal_by_day_or_month_is_held_within_every_period`).
+  `test_a_goal_by_day_or_month_is_held_within_every_period`,
+  `test_a_goal_created_with_its_time_is_held_like_its_series`).
 
 ### À trancher par l'utilisateur (0.23.0)
 

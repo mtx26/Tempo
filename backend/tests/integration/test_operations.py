@@ -719,11 +719,14 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
         activity_id=str(under_way.id),
         scope="following",
         start="2026-12-15T18:00",
+        title="Algèbre",
     )
     session.refresh(under_way)
     assert under_way.status == "active" and time_of(session, str(under_way.id)) == []
+    assert under_way.title == "Algèbre"  # « this one » takes the change too, its time aside
     weeks = goal_weeks(session, uuid.UUID(told["series_id"]))
     assert [w.earliest_start_at for w in weeks[:2]] == [at(14, 0), at(21, 0)]
+    assert {w.title for w in weeks} == {"Algèbre"}
     assert time_of(session, str(weeks[0].id)) == [
         [{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]
     ]
@@ -742,17 +745,11 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     assert time_of(session, str(moved[0].id)) == [
         [{"from": "2026-12-23T10:00", "to": "2026-12-23T11:00"}]
     ]
-    # Its first series now ends with the week under way: with no week to come, nothing is
-    # split from it and it is never lost.
-    assert "sans période à venir" in err(
-        session,
-        "update_event",
-        activity_id=str(under_way.id),
-        scope="following",
-        start="2026-12-15T18:00",
-    )
+    # Its first series now ends with the week under way: « this one and the following » is
+    # then this one alone, changed and never lost.
+    ok(session, "update_event", activity_id=str(under_way.id), scope="following", title="Analyse")
     session.refresh(under_way)
-    assert under_way.status == "active"
+    assert (under_way.status, under_way.title) == ("active", "Analyse")
 
 
 @pytest.mark.parametrize(
@@ -948,11 +945,35 @@ def test_work_created_at_a_time(session: Session) -> None:
     assert "par une condition" in err(
         session, "create_event", title="Révisions", kind="study", **split
     )
-    per = {"per": "week", "splittable": False, "start": "2026-12-09T15:00"}
-    assert "une de ses occurrences" in err(
-        session, "create_event", title="Lecture", kind="study", duration_minutes=60, **per
-    )
     assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Révisions")) is None
+
+
+def test_a_goal_created_with_its_time_is_held_like_its_series(session: Session) -> None:
+    """Issue #41 (the owner's rule of 23/12: one general mechanism, no rule of its own for the
+    creation): a recurring goal of one block created with a time is a goal whose series is
+    given that time. Each week to come is held at that day and time; the week under way is
+    not; the same refusals apply (a time ending after its week, a goal split in sessions)."""
+    seed(session)
+    goal: dict[str, Any] = {
+        "title": "Lecture",
+        "kind": "study",
+        "duration_minutes": 60,
+        "per": "week",
+    }
+    late = err(session, "create_event", **goal, splittable=False, start="2026-12-13T23:30")
+    assert "période" in late
+    assert "par une condition" in err(
+        session, "create_event", **goal, splittable=True, start="2026-12-09T15:00"
+    )
+    assert session.scalar(select(ActivityRow).where(ActivityRow.title == "Lecture")) is None
+    created = ok(session, "create_event", **goal, splittable=False, start="2026-12-09T15:00")
+    weeks = goal_weeks(session, uuid.UUID(created["series_id"]))
+    assert [w.earliest_start_at for w in weeks[:2]] == [at(7, 0), at(14, 0)]
+    assert time_of(session, str(weeks[0].id)) == []  # under way (Monday): left free
+    assert [time_of(session, str(w.id)) for w in weeks[1:3]] == [
+        [[{"from": "2026-12-16T15:00", "to": "2026-12-16T16:00"}]],
+        [[{"from": "2026-12-23T15:00", "to": "2026-12-23T16:00"}]],
+    ]
 
 
 def test_a_time_given_to_a_flexible_series_holds_each_occurrence(session: Session) -> None:
