@@ -939,7 +939,7 @@ class EventIn(Strict):
         default=None,
         description="fixed = imposed time (appointment); flexible = Tempo chooses the time "
         "inside [window_start, window_end]. Asked for a personal event only: a race and an all-day "
-        "event are fixed; a training, study and tasks are flexible",
+        "event are fixed; study and tasks are flexible, a training too unless said fixed",
     )
     start: datetime | None = Field(
         default=None,
@@ -1097,8 +1097,8 @@ def _coherent(
 def _settle(ctx: OpContext, row: ActivityRow, *, waits: bool = False) -> None:
     """An activity that still counts is planned once it has what planning needs, and waits
     for it until then (``to_confirm``): its duration, and for a fixed one its time (``waits``:
-    a race a service sent without its start, still without it). The one rule after a change,
-    a restoration or a reopening."""
+    a race a service sent without its start, still without it). The one rule after a change
+    or a reopening; restored, such a race is not known to wait any more (§12)."""
     if row.status not in ACTIVE_STATES:
         return
     status = "to_confirm" if row.duration_minutes is None or waits else "active"
@@ -1332,7 +1332,8 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if over and (body.source is not None or body.rrule):
         raise OpError("l'événement est déjà passé")
     if over and scheduling != "fixed":
-        raise OpError("l'événement est déjà passé : heure à laquelle il a eu lieu non précisée")
+        asked = "" if body.start else " : heure à laquelle il a eu lieu non précisée"
+        raise OpError(f"l'événement est déjà passé{asked}")
     # Not given: the default of its kind (``ActivityRow.late_allowed``).
     tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
     values = {
@@ -1483,10 +1484,11 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     """Study or a task: its estimate, deadline, splitting, window start."""
     changed: list[str] = []
     # Its deadline, over the end of its window as at its creation; removed, that end if given.
-    kept = body.deadline is not None and not body.clear_deadline
-    end = end_of_day(body.deadline, ctx.tz) if kept and body.deadline else body.window_end
+    end = body.window_end and _local(body.window_end, ctx.tz)
+    if body.deadline is not None and not body.clear_deadline:
+        end = end_of_day(body.deadline, ctx.tz)
     if end is not None or body.clear_deadline:
-        row.latest_end_at = None if end is None else _local(end, ctx.tz)
+        row.latest_end_at = end
         changed.append("deadline")
     if body.window_start is not None:
         row.earliest_start_at = _local(body.window_start, ctx.tz)
@@ -1547,18 +1549,20 @@ def _time_kept(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> None:
         _at_time(ctx, row, given)
 
 
+def _given(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
+    """What a change gives of the columns an occurrence and the template of its series share."""
+    values = _travel(ctx, body)
+    if body.place_id is not None:  # '' = no place any more
+        values["place_id"] = body.place_id or None
+    names = ("title", "duration_minutes", "busy", "indoor", "late_allowed", "notes")
+    return values | {n: value for n in names if (value := getattr(body, n)) is not None}
+
+
 def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
-    changed: list[str] = []
-    for name in ("title", "notes", "busy", "indoor", "late_allowed", "duration_minutes"):
-        if (value := getattr(body, name)) is not None:
-            setattr(row, name, value)
-            changed.append(name)
-    for name, value in _travel(ctx, body).items():
+    given = _given(ctx, body)
+    for name, value in given.items():
         setattr(row, name, value)
-        changed.append(name)
-    if body.place_id is not None:
-        row.place_id = body.place_id or None
-        changed.append("place_id")
+    changed = list(given)
     row.user_modified = True
     if body.clear_time and given_at(ctx.session, row.id, ctx.tz) is not None:
         set_conditions(ctx.session, row.id, "time", True, [])
@@ -1571,7 +1575,7 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         changed += _apply_time_changes(ctx, row, body, waiting)
     _time_kept(ctx, row, body)
     _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, row.duration_minutes)
-    _settle(ctx, row, waits=waiting and not {"start", "scheduling"} & set(changed))
+    _settle(ctx, row, waits=waiting and "start" not in changed)
     return changed
 
 
@@ -1635,25 +1639,14 @@ def _length(row: ActivityRow) -> timedelta:
 
 
 def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> dict[str, Any]:
-    """The fields of a series template the update gives (its time aside), the session bounds
-    of its work too."""
-    values: dict[str, Any] = _travel(ctx, body)
+    """The fields of a series template the update gives (its time aside): those of an
+    occurrence, the session bounds of its work and its mode."""
+    values: dict[str, Any] = {}
     if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
         values["session_min"], values["session_max"] = _bounds(body, row)
-    if body.place_id is not None:  # '' removes it, as for an occurrence
-        values["place_id"] = body.place_id or None
-    for name in (
-        "title",
-        "duration_minutes",
-        "busy",
-        "indoor",
-        "late_allowed",
-        "notes",
-        "scheduling",
-    ):
-        value = getattr(body, name)
-        if value is not None:
-            values[name] = value
+    values |= _given(ctx, body)
+    if body.scheduling is not None:
+        values["scheduling"] = body.scheduling
     return values
 
 
@@ -1779,10 +1772,10 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     template = {**series.template, **changes}
     _goal_held(template)
     moved = body.start is not None and not goal
-    # As for one occurrence: a flexible one not held at a time keeps its window.
+    # As for one occurrence: a length given to a flexible one not held at a time fits its window.
     free = template.get("scheduling") == "flexible" and template.get("time_minutes") is None
-    window = 0 if goal or moved or not free else int(template.get("window_minutes") or 0)
-    if window and int(template.get("duration_minutes") or 0) > window:
+    window = int(template.get("window_minutes") or 0)
+    if free and not goal and not moved and 0 < window < (body.duration_minutes or 0):
         raise OpError("fenêtre plus courte que la durée")
     if body.scope == "series" and not moved:
         updated = update_series(ctx.session, series, changes, ctx.now)

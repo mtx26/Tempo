@@ -2585,9 +2585,15 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   et décisions de l'issue #58 (une seule règle de cohérence, état « à confirmer » déduit).
   À faire : les séries reliées (fin de l'étape 3, issue #41) et les étapes 4 à 7 (issues #59
   à #62).
-- **Fait avant l'heure et « un entraînement par jour ».** Un entraînement déclaré fait avant
-  l'heure prévue perd sa séance (décision du 23/12) : sans heure connue, il n'est ni au
-  calendrier ni compté dans l'entraînement du jour (`service._trained_today`).
+- **Fait avant l'heure et « un entraînement par jour ».** Un entraînement flexible déclaré
+  fait avant l'heure prévue perd sa séance (décision du 23/12) : sans heure connue, il n'est ni
+  au calendrier ni compté dans l'entraînement du jour (`service._trained_today`) ; fixe, il
+  reste au calendrier à son heure, son créneau est libéré et il ne compte qu'une fois cette
+  heure passée. Un « manqué » dit après ce « fait » est accepté (le dernier compte rendu
+  compte).
+- **Compétition restaurée.** Une compétition d'un service annulée alors qu'elle attendait son
+  départ revient active sur la fenêtre de son jour (défaut antérieur à la 0.38.0) : lui donner
+  son départ.
 
 **Calendriers et sources**
 

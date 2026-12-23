@@ -338,3 +338,23 @@ def test_a_series_keeps_its_window_as_one_occurrence_does(session: Session) -> N
             err(session, "update_event", activity_id=first["id"], scope=scope, duration_minutes=180)
             == "fenêtre plus courte que la durée"
         )
+
+
+def test_a_series_held_at_a_time_and_made_longer_is_freed_again(session: Session) -> None:
+    """Held at a time, a series takes a length beyond its window (the time given widens it);
+    freeing that time afterwards is not a length asked for: accepted."""
+    seed(session)
+    first = ok(
+        session,
+        "create_event",
+        title="Courses",
+        scheduling="flexible",
+        start="2026-12-10T18:00",
+        duration_minutes=60,
+        window_start="2026-12-10T18:00",
+        window_end="2026-12-10T20:00",
+        rrule="FREQ=WEEKLY;COUNT=3",
+    )["first"]
+    ok(session, "update_event", activity_id=first["id"], scope="series", duration_minutes=150)
+    freed = ok(session, "update_event", activity_id=first["id"], scope="series", clear_time=True)
+    assert freed["changed"] == ["start"]
