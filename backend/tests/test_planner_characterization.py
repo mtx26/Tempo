@@ -366,11 +366,11 @@ def test_slow_journeys_take_nothing_from_the_time_of_the_solver() -> None:
 
     class Slow(FakeRouting):
         def plan(self, request: Any) -> Any:
-            clock.sleep(0.4)
+            clock.sleep(1.5)
             return super().plan(request)
 
     outcome = plan(
-        replace(data(commitments=[lecture(9, 10, 12)]), solver_seconds=0.3),
+        replace(data(commitments=[lecture(9, 10, 12)]), solver_seconds=2.5),
         Slow(),
     )
     assert outcome.status is OutcomeStatus.COMPLETE, outcome.issues

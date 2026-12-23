@@ -10,7 +10,7 @@ its ports are published on `127.0.0.1` only. Never give it real places, names or
 
 ## Requirements
 
-- Docker with Compose, and `python3` on the host.
+- Docker with Compose, and `python3`, `curl` and GNU `date` on the host (x86-64 images).
 - A backend image: `docker build -t tempo-backend:dev backend` (or a published one, see below).
 - An imported MOTIS graph in a Docker volume, as the [local stack](local-stack.md#local-motis)
   builds it. The bench mounts it read-only and never imports.
@@ -24,6 +24,7 @@ its ports are published on `127.0.0.1` only. Never give it real places, names or
 | `BENCH_API_PORT` | `28000` | The local port of the API |
 | `BENCH_TZ` | `Europe/Brussels` | The time zone of the times you type |
 | `BENCH_WAIT` | `70` | Seconds `step` waits for one round of the worker |
+| `BENCH_TIMEOUT` | `180` | Seconds `op` waits for an answer (a first plan seeks every journey) |
 
 ## Use
 

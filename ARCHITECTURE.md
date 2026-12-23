@@ -1962,7 +1962,7 @@ l'architecture E, §13) :
   toute différence de placement (un multiple de 5 000) plus chère que la somme bornée de toutes
   les préférences et de la stabilité. Plus de plafond de séances par activité et par jour.
 - Budget : `solver_seconds` compte depuis la construction du modèle ; la recherche des trajets,
-  faite une fois puis gardée en cache, ne lui prend rien (sinon les premiers calculs après un
+  lente tant que le worker n'a pas leurs profils, ne lui prend rien (sinon les premiers calculs après un
   nouveau lieu s'arrêtent tous sans réponse, issue #60) ; une seule résolution.
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
   porte ses `TravelBlock`), jamais recalculés ; `route_outings` ne fait que les ancrer et en

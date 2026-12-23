@@ -62,6 +62,6 @@ uv run python -m benchmarks.replay_bench --summarize <results.jsonl>
 
 Measurements are written to the data folder: one JSONL line per planning run and a text summary
 next to it. The bench measures `planning.planner.plan`: it reads the replayed travel profiles,
-built before the timer starts as during the nightly run, and its budget covers the whole
-computation. Each line also records the time spent in the travel tables and in CP-SAT. The
+built before the timer starts as the worker builds them, and its budget covers the building of
+the model and the solver, not the search for journeys. Each line also records the time spent in the travel tables and in CP-SAT. The
 `fenetres-larges` family gives every flexible activity the whole horizon.

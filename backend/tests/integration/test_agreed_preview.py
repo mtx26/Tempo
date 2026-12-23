@@ -888,6 +888,11 @@ def test_a_preview_says_what_changes_in_the_words_of_the_request(session: Sessio
     assert "Ajout du rappel « Carte d'étudiant » le 08/12 à 07:00." in note
     missed = told("report_activity", activity_id=footing, outcome="done", actual_minutes=45)
     assert "Compte rendu de « Footing » : terminée (45 min)" in missed
+    for name, result in (
+        ("delete_event", {"outcome": "absent"}),
+        ("create_event", {"outcome": "created"}),
+    ):
+        assert requests._effect(name, result, TZ, session)  # an outcome of their own: no report
     done = told("update_event", activity_id=study["activity"]["id"], completed=True)
     assert "Modification de l'activité « Chimie » : terminée (600 min)" in done
     goal = told("create_event", kind="study", title="Anglais", duration_minutes=120, per="week")
@@ -899,3 +904,19 @@ def ok_op(session: Session, name: str, **arguments: Any) -> dict[str, Any]:
     assert outcome["ok"], outcome
     result: dict[str, Any] = outcome["result"]
     return result
+
+
+def test_a_preview_warns_of_the_journeys_its_change_makes_impossible(session: Session) -> None:
+    """Essai du 23/12: « plus jamais le bus » (strict) leaves no journey to the classes. The
+    preview names the condition with its criteria and warns of each journey now impossible,
+    instead of « Trajets recalculés » alone."""
+    seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="before")
+    change = Change(
+        name="set_condition",
+        arguments={"wanted": False, "strict": True, "trips": True, "criteria": {"mode": "BUS"}},
+    )
+    reply = prepare(context(session), ProposeIn(changes=[change]))
+    assert reply.status == "pending_confirmation", reply.text
+    assert "Condition : évité (strict) pour les trajets (BUS)." in reply.text
+    assert "Attention : " in reply.text and "Correspondance impossible" in reply.text

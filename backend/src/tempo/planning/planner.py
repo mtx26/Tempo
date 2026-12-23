@@ -1287,6 +1287,7 @@ def _circuit(data: PlanningInput, legs: _Legs, items: list[Commitment]) -> _Circ
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     """Plan with the journeys inside the model (module docstring). MOTIS unavailable:
     ``RoutingUnavailableError``."""
+    began = clock.perf_counter()
     tz, now = data.timezone, utc(data.now)
     # The routing service's own probe, when it has one: ``RoutingUnavailableError``.
     check = getattr(routing.inner if isinstance(routing, AccessRouting) else routing, "check", None)
@@ -1316,9 +1317,12 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         travel=network,
     )
     # Its time counts from here, the building of the model included: the journeys sought above
-    # are sought once (then cached) and take nothing from it, or the first plans after a new
-    # place would all stop without an answer (#60).
-    result = solve(problem, time_limit_seconds=data.solver_seconds, started=clock.perf_counter())
+    # (slow until the worker has their profiles) take nothing from it, or the first plans after
+    # a new place would all stop without an answer (#60).
+    ready = clock.perf_counter()
+    result = solve(problem, time_limit_seconds=data.solver_seconds, started=ready)
+    if result.prepared_seconds is not None:  # measured from the start, journeys included (#9)
+        result = replace(result, prepared_seconds=result.prepared_seconds + ready - began)
     if result.status is PlanStatus.NO_SOLUTION:
         answer = Issue(
             "no_answer",

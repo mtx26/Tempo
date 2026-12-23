@@ -75,7 +75,7 @@ from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
 from tempo.planning.views import changes_by_day, deadline_words, schedule_items, span_words
 from tempo.timeutil import end_of_day
-from tempo.transport.itinerary import describe_travel
+from tempo.transport.itinerary import Criteria, describe_travel
 
 logger = logging.getLogger(__name__)
 
@@ -1403,8 +1403,11 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f" « {entity['message']} »"
         if at := entity.get("at"):
             action += f" le {datetime.fromisoformat(at).astimezone(tz):%d/%m à %H:%M}"
-    if reported := result.get("outcome") or ("cancelled_sessions" in result and "done"):
-        action += f" : {_REPORTED[reported]}"  # reported so, or work said done
+    # Reported so (``report_activity`` alone: other results have an outcome of their own), or
+    # work said done.
+    reported = result.get("outcome") if name == "report_activity" else None
+    if reported := reported or ("cancelled_sessions" in result and "done"):
+        action += f" : {_REPORTED[reported]}"
     per = f" {_PER[result['per']]}" if result.get("per") else ""
     # The work logged, not the whole of the activity (#67).
     logged = result.get("logged_minutes")
@@ -1470,7 +1473,7 @@ def _condition(condition: dict[str, Any], session: Session) -> str:
         " (strict)" if condition["strict"] else ""
     )
     if condition["trips"]:
-        scope = "les trajets"
+        scope = f"les trajets ({Criteria.model_validate(condition['criteria']).describe()})"
     elif condition["category"]:
         scope = _SCOPE[condition["category"]]
     else:
@@ -1478,7 +1481,11 @@ def _condition(condition: dict[str, Any], session: Session) -> str:
     if condition["activity_id"]:
         row = session.get(ActivityRow, uuid.UUID(condition["activity_id"]))
         named = "" if row is None else f" « {row.title} »"
-        scope = f"les trajets de{named}" if condition["trips"] else named.strip() or scope
+        scope = (
+            scope.replace("trajets", f"trajets de{named}", 1)
+            if condition["trips"]
+            else (named.strip() or scope)
+        )
     when = []
     for item in condition["ranges"]:
         parts = []

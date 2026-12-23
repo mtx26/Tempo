@@ -2,6 +2,7 @@
 # Field bench of Tempo: one tool to run it, move its clock and its phone, and read what it says
 # (docs/field-bench.md). Fictional data only.
 set -euo pipefail
+CALLER="$PWD"
 cd "$(dirname "$0")"
 PORT="${BENCH_API_PORT:-28000}"
 API="http://127.0.0.1:${PORT}"
@@ -50,7 +51,7 @@ goto() {
   local target current
   target=$(TZ="$TZ_NAME" date -d "$1" +%s)
   current=$(date +%s)
-  echo "+$((target - current))s" >clock/rc
+  printf '%+ds\n' "$((target - current))" >clock/rc # signed: a jump to the past too
   sleep 3 # the clock file is read again every 2 s (FAKETIME_CACHE_DURATION)
   echo "bench clock: $(now)"
 }
@@ -60,7 +61,7 @@ pos() {
   observed=$(docker compose exec -T api python -c "
 import datetime
 print(datetime.datetime.now(datetime.timezone.utc).isoformat())")
-  curl -sS -m 30 -o /dev/null -w 'position %{http_code}\n' -X POST \
+  curl -fsS -m 30 -o /dev/null -w 'position %{http_code}\n' -X POST \
     -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' \
     -d "{\"entity_id\":\"device_tracker.phone\",\"latitude\":$1,\"longitude\":$2,\"accuracy_m\":10,\"observed_at\":\"${observed}\"}" \
     "${API}/v1/location"
@@ -147,7 +148,8 @@ up)
     curl -fsS -m 3 "${API}/health" >/dev/null 2>&1 && break
     sleep 2
   done
-  op update_settings '{"tracker_entity_id":"device_tracker.phone"}' >/dev/null
+  op update_settings '{"tracker_entity_id":"device_tracker.phone"}' | grep -q '"ok":true' ||
+    { echo "the API did not accept the phone setting" >&2; exit 1; }
   echo "bench ready on ${API} ($(now))"
   ;;
 down)
@@ -161,7 +163,7 @@ place)
   aliases=$(python3 -c "import json,sys; print(json.dumps(sys.argv[1:]))" "$@")
   op upsert_place "{\"place_id\":\"$id\",\"name\":\"$name\",\"latitude\":$lat,\"longitude\":$lon,\"add_aliases\":$aliases}" && echo
   ;;
-classes) classes "$2" ;;
+classes) classes "$(cd "$CALLER" && realpath "$2")" ;;
 goto) goto "$2" ;;
 now) now ;;
 pos) pos "$2" "$3" ;;

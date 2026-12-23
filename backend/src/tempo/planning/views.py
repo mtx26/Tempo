@@ -95,7 +95,9 @@ def describe_changes(
         f"« {titles.get(a, a)} » sans créneau possible"
         for a in diff.get("new_unplaced_activities", [])
     ]
-    return changes, problems + list(diff.get("new_conflicts", []))
+    return changes, problems + list(diff.get("new_issues", [])) + list(
+        diff.get("new_conflicts", [])
+    )
 
 
 def span_words(begin: datetime, end: datetime, tz: ZoneInfo) -> str:

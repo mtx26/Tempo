@@ -1253,6 +1253,8 @@ def calculate(
         "horizon_end": loaded.data.horizon_end.isoformat(),
         "status": outcome.status.value,
         "issues": [issue.text for issue in outcome.issues],
+        # Those a re-plan adds are told as its new problems (an activity not placed has its own).
+        "journey_issues": [i.text for i in outcome.issues if i.code != "unplaced"],
         "warnings": outcome.warnings + [warning.text for warning in loaded.warnings],
         "violations": outcome.violations,
         "unplaced_activities": outcome.unplaced_activities,
@@ -1361,6 +1363,11 @@ def publish(
                 set(summary["unplaced_activities"])
                 - set(previous_summary.get("unplaced_activities", []))
             ),
+            new_issues=[
+                text
+                for text in summary.get("journey_issues", [])
+                if text not in previous_summary.get("issues", [])
+            ],
             new_conflicts=[
                 c["told"]
                 for c in computed["conflicts"]
