@@ -3,6 +3,7 @@ calculation at the agreement; refused once a session of the preview has begun; a
 change of the journeys meanwhile never makes it obsolete. Claude's requests (``prepare``,
 ``confirm``) on a REAL PostgreSQL: the same path as Lia's, without a model."""
 
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -932,3 +933,4 @@ def test_a_preview_warns_of_the_journeys_its_change_makes_impossible(session: Se
     assert reply.status == "pending_confirmation", reply.text
     assert "Condition : évité (strict) pour les trajets (BUS)." in reply.text
     assert "Attention : " in reply.text and "Correspondance impossible" in reply.text
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", reply.text)  # no identifier for the user

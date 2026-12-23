@@ -1,5 +1,6 @@
 """Read models for Home Assistant: the merged calendar and the sensor summary."""
 
+import re
 import uuid
 from collections import Counter
 from datetime import UTC, date, datetime, time, timedelta
@@ -95,9 +96,10 @@ def describe_changes(
         f"« {titles.get(a, a)} » sans créneau possible"
         for a in diff.get("new_unplaced_activities", [])
     ]
-    return changes, problems + list(diff.get("new_issues", [])) + list(
-        diff.get("new_conflicts", [])
-    )
+    # Without the identifier of the condition a journey is excluded by: the assistant reads it
+    # in ``explain_plan``, the user reads its name.
+    issues = [re.sub(r" \([0-9a-f-]{36}\)", "", text) for text in diff.get("new_issues", [])]
+    return changes, problems + issues + list(diff.get("new_conflicts", []))
 
 
 def span_words(begin: datetime, end: datetime, tz: ZoneInfo) -> str:
