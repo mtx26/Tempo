@@ -158,6 +158,14 @@ def test_a_session_to_confirm_names_its_activity(
         "Footing (10/12)",
     )
     assert told.subject == {"type": "duration", "activity": footing["id"]}
+    # #59: once the duration is given, the next plan ends the question.
+    assert call(api, "update_event", activity_id=footing["id"], duration_minutes=45)["activity"]
+    with sessions() as s:
+        s.add(PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612))
+        s.flush()
+        residences(s, "home")
+        replan(s, FakeRouting(), NOW, TZ, reason="test")
+        assert s.get_one(NotificationRow, told.id).resolved_at is not None
 
 
 def test_a_confirmed_element_sent_again_unchanged_stays_as_the_user_confirmed_it(

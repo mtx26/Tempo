@@ -271,6 +271,9 @@ def test_replan_scheduling(sessions: sessionmaker[Session]) -> None:
     configure(sessions)
     later = NOW + timedelta(minutes=20)
     assert replan_job(sessions, FakeRouting(), later, TZ) == "first plan"
+    with sessions() as s:  # #59: said until a plan is published, not after
+        setup = next(n for n in s.scalars(select(NotificationRow)) if n.kind == "setup")
+        assert setup.resolved_at is not None
     assert replan_job(sessions, FakeRouting(), later + timedelta(minutes=1), TZ) is None
     with sessions() as s:
         request_replan(s, later + timedelta(minutes=2), "test")

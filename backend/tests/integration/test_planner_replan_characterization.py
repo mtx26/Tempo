@@ -294,8 +294,15 @@ def test_no_answer_from_the_solver_rejects_the_attempt_and_keeps_the_previous_pl
     assert audited.details["prepared_seconds"] >= 0 and audited.details["solver_seconds"] >= 0
     session.refresh(previous)
     assert previous.state == "active"
-    assert any(n.kind == "plan_rejected" for n in session.scalars(select(NotificationRow)))
+    (rejected,) = (n for n in session.scalars(select(NotificationRow)) if n.kind == "plan_rejected")
+    assert rejected.resolved_at is None
     assert class_trip(session)["status"] == "routed"
+    monkeypatch.undo()  # #59: the next published plan ends that notice
+    assert replan(session, FakeRouting(), NOW + timedelta(minutes=9), TZ, reason="ok").state == (
+        "active"
+    )
+    session.refresh(rejected)
+    assert rejected.resolved_at is not None
 
 
 # --- the worker observes a cancellation, then the plan is recalculated ----

@@ -36,6 +36,7 @@ from tempo.const import DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
+    NotificationRow,
     PlanItemRow,
     ScheduleVersion,
     series_ref,
@@ -771,7 +772,23 @@ def _publish_notices(session: Session, notices: list[dict[str, Any]], now: datet
             subject=notice.get("subject"),
         )
     raised = {notice["key"] for notice in notices}
-    resolve_absent(session, ("question", "plan_issue", "routing_outage"), raised, now)
+    # A published plan also ends what was said of the plans that could not be: rejected, or
+    # waiting for the residences (#59).
+    kinds = ("question", "plan_issue", "routing_outage", "plan_rejected", "setup")
+    resolve_absent(session, kinds, raised, now)
+    # ... and the question of an element that no longer waits for its duration.
+    waiting = {
+        str(i)
+        for i in session.scalars(select(ActivityRow.id).where(ActivityRow.status == "to_confirm"))
+    }
+    for row in session.scalars(
+        select(NotificationRow).where(
+            NotificationRow.kind == "coach_plan_confirm", NotificationRow.resolved_at.is_(None)
+        )
+    ):
+        if (row.subject or {}).get("activity") not in waiting:
+            row.resolved_at = now
+            row.acknowledged_at = row.acknowledged_at or now
 
 
 def mark_missed_blocks(session: Session, now: datetime) -> int:
