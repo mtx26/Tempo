@@ -622,11 +622,25 @@ def test_the_work_of_a_goal_stays_flexible_whatever_the_scope(session: Session) 
     assert rows and {row.scheduling for row in rows} == {"flexible"}
 
 
+def goal_weeks(session: Session, series: uuid.UUID) -> list[ActivityRow]:
+    """The active occurrences of a recurring goal, in order."""
+    session.expire_all()
+    return list(
+        session.scalars(
+            select(ActivityRow)
+            .where(ActivityRow.series_id == series, ActivityRow.status == "active")
+            .order_by(ActivityRow.earliest_start_at)
+        )
+    )
+
+
 def test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time(session: Session) -> None:
-    """Issue #41 (decision of the user, 23/12): the rule of one occurrence, for the series. A
+    """Issue #41 (decisions of the user, 23/12): the rule of one occurrence, for the series. A
     weekly goal of one block given a time keeps its weeks and its series; each week to come is
-    held at that time. A time that would end after its week, the deadline of each occurrence,
-    is refused, and so is a time for a goal split in sessions (its hours are a condition)."""
+    held at that day and time, those created later too; the week under way is left as it is.
+    A time that would end after its week, the deadline of each occurrence, is refused, when it
+    is given and when the goal is made longer later; so is a time for a goal split in
+    sessions (its hours are a condition)."""
     seed(session)
     goal = ok(
         session,
@@ -638,41 +652,35 @@ def test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time(session: Sess
         per="week",
     )
     series = uuid.UUID(goal["series_id"])
+    before = [(w.id, w.earliest_start_at, w.latest_end_at) for w in goal_weeks(session, series)]
+    under_way = goal_weeks(session, series)[0]
 
-    def weeks() -> list[ActivityRow]:
-        session.expire_all()
-        return list(
-            session.scalars(
-                select(ActivityRow)
-                .where(ActivityRow.series_id == series, ActivityRow.status == "active")
-                .order_by(ActivityRow.earliest_start_at)
-            )
-        )
+    def given(start: str, **more: Any) -> dict[str, Any]:
+        return {"activity_id": str(under_way.id), "scope": "series", "start": start, **more}
 
-    before = [(w.id, w.earliest_start_at, w.latest_end_at) for w in weeks()]
-    under_way, coming = weeks()[0], weeks()[1:3]
-    too_late = err(
-        session,
-        "update_event",
-        activity_id=str(under_way.id),
-        scope="series",
-        start="2026-12-20T23:30",  # a Sunday: the hour would end on the Monday after
+    # A Sunday at 23:30: the hour would end on the Monday after.
+    assert "période" in err(session, "update_event", **given("2026-12-20T23:30"))
+    assert "par une condition" in err(
+        session, "update_event", **given("2026-12-15T18:00", splittable=True)
     )
-    assert "période" in too_late
-    told = ok(
-        session,
-        "update_event",
-        activity_id=str(under_way.id),
-        scope="series",
-        start="2026-12-15T18:00",  # a Tuesday
-    )
+    ok(session, "update_event", **given("2026-12-20T23:00"))  # ends with its week: accepted
+    told = ok(session, "update_event", **given("2026-12-15T18:00"))  # a Tuesday
     assert told["series_id"] == str(series) and "start" in told["changed"]
-    assert [(w.id, w.earliest_start_at, w.latest_end_at) for w in weeks()] == before
-    assert time_of(session, str(under_way.id)) == []  # the week under way is not rebuilt
-    assert [time_of(session, str(w.id)) for w in coming] == [
+    weeks = goal_weeks(session, series)
+    assert [(w.id, w.earliest_start_at, w.latest_end_at) for w in weeks] == before
+    assert time_of(session, str(under_way.id)) == []  # the week under way is not held
+    assert [time_of(session, str(w.id)) for w in weeks[1:3]] == [
         [[{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]],
         [[{"from": "2026-12-22T18:00", "to": "2026-12-22T19:00"}]],
     ]
+    later = expand_series(
+        session, session.get_one(RecurrenceSeriesRow, series), NOW + timedelta(days=90)
+    )
+    assert later > 0
+    assert all(time_of(session, str(w.id)) for w in goal_weeks(session, series)[1:])
+    ok(session, "update_event", **given("2026-12-20T22:00"))  # a Sunday, for one hour
+    longer = {"activity_id": str(under_way.id), "scope": "series", "duration_minutes": 180}
+    assert "période" in err(session, "update_event", **longer)  # until Monday, 1:00
     split = ok(
         session,
         "create_event",
@@ -682,13 +690,94 @@ def test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time(session: Sess
         splittable=True,
         per="week",
     )
-    one = session.scalars(
-        select(ActivityRow).where(ActivityRow.series_id == uuid.UUID(split["series_id"]))
-    ).first()
-    assert one is not None
+    one = goal_weeks(session, uuid.UUID(split["series_id"]))[0]
     assert "par une condition" in err(
         session, "update_event", activity_id=str(one.id), scope="series", start="2026-12-15T18:00"
     )
+
+
+def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
+    """Issue #41: « this one and the following » on a recurring goal. From the week under way,
+    that week stays as it is (never cancelled: its work is logged on it) and the weeks to come
+    are held; from a week to come, that week and the following ones are held, the weeks before
+    it keep the time they had."""
+    seed(session)
+    goal = ok(
+        session,
+        "create_event",
+        title="Maths",
+        kind="study",
+        duration_minutes=60,
+        splittable=False,
+        per="week",
+    )
+    series = uuid.UUID(goal["series_id"])
+    under_way, *_ = goal_weeks(session, series)
+    told = ok(
+        session,
+        "update_event",
+        activity_id=str(under_way.id),
+        scope="following",
+        start="2026-12-15T18:00",
+    )
+    session.refresh(under_way)
+    assert under_way.status == "active" and time_of(session, str(under_way.id)) == []
+    weeks = goal_weeks(session, uuid.UUID(told["series_id"]))
+    assert [w.earliest_start_at for w in weeks[:2]] == [at(14, 0), at(21, 0)]
+    assert time_of(session, str(weeks[0].id)) == [
+        [{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]
+    ]
+    again = ok(
+        session,
+        "update_event",
+        activity_id=str(weeks[1].id),
+        scope="following",
+        start="2026-12-23T10:00",  # a Wednesday
+    )
+    assert time_of(session, str(weeks[0].id)) == [
+        [{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]
+    ]
+    moved = goal_weeks(session, uuid.UUID(again["series_id"]))
+    assert moved[0].earliest_start_at == at(21, 0)
+    assert time_of(session, str(moved[0].id)) == [
+        [{"from": "2026-12-23T10:00", "to": "2026-12-23T11:00"}]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("per", "refused", "accepted", "held"),
+    [
+        ("day", "2026-12-09T23:30", "2026-12-09T23:00", ("2026-12-08T23:00", "2026-12-09T00:00")),
+        ("month", "2027-01-29T18:00", "2027-01-28T18:00", ("2027-01-28T18:00", "2027-01-28T19:00")),
+    ],
+)
+def test_a_goal_by_day_or_month_is_held_within_every_period(
+    session: Session, per: str, refused: str, accepted: str, held: tuple[str, str]
+) -> None:
+    """Issue #41 (decision of the user, 23/12): the time of a goal ends within each of its
+    periods. A daily goal: not across midnight. A monthly goal: no day from the 29th on, which
+    a shorter month lacks; the 28th holds every month."""
+    seed(session)
+    goal = ok(
+        session,
+        "create_event",
+        title="Lecture",
+        kind="study",
+        duration_minutes=60,
+        splittable=False,
+        per=per,
+    )
+    series = uuid.UUID(goal["series_id"])
+    first = goal_weeks(session, series)[0]
+    request: dict[str, Any] = {"activity_id": str(first.id), "scope": "series"}
+    assert "période" in err(session, "update_event", **request, start=refused)
+    ok(session, "update_event", **request, start=accepted)
+    expand_series(session, session.get_one(RecurrenceSeriesRow, series), NOW + timedelta(days=90))
+    times = [t[0][0] for w in goal_weeks(session, series) if (t := time_of(session, str(w.id)))]
+    assert {"from": held[0], "to": held[1]} in times
+    assert all(t["from"][-5:] == accepted[-5:] for t in times)
+    if per == "month":
+        assert {t["from"][8:10] for t in times} == {"28"} and len(times) >= 2
 
 
 def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(

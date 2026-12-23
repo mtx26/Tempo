@@ -193,6 +193,9 @@ PERIODS = {
     "month": relativedelta(months=1),
 }
 """The window of an occurrence of a recurring goal (template ``per``): its whole period."""
+SHORTEST_PERIOD = {"day": 24 * 60, "week": 7 * 24 * 60, "month": 28 * 24 * 60}
+"""Minutes of the shortest period of a recurring goal: a time it is held at (``time_minutes``)
+ends within it, so within every period (a month: by the 28th at the latest)."""
 RULES = {"day": "FREQ=DAILY", "week": "FREQ=WEEKLY", "month": "FREQ=MONTHLY"}
 """The rule of a recurring goal, from the start of a period (Monday, the 1st of a month)."""
 

@@ -91,9 +91,9 @@ from tempo.db.store import (
 from tempo.domain.models import Range
 from tempo.domain.ops import (
     ACTIVE_STATES,
-    PERIODS,
     REPORTED,
     RULES,
+    SHORTEST_PERIOD,
     DomainError,
     ask_to_confirm,
     cancel_series,
@@ -1591,7 +1591,8 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
     "(duration_minutes), deadline, splitting, or completed when the user says the work is done "
     "(log_work for progress). A cancelled activity is restored (restore) rather than "
     "recreated, so its content is kept. A time (start) given to a flexible activity of one "
-    "block (each occurrence, for a series) holds it there by a strict condition (get_rules, "
+    "block (each occurrence, for a series; each period to come, at that day and time, for a "
+    "recurring goal) holds it there by a strict condition (get_rules, "
     "source time), which replaces the time given before; delete_condition frees it. A class or "
     "another event of an imported calendar: only its journeys "
     "(travel_to, travel_back, depart_from), for this occurrence or its series.",
@@ -1692,9 +1693,13 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     }
     if body.clear_time:
         changes["time_minutes"] = None  # the time of the series removed: free again
-    moved = body.start is not None and not told["per"]  # a goal keeps its periods
-    if body.start is not None and not moved:
-        changes["time_minutes"] = _goal_time(ctx, {**series.template, **changes}, body.start)
+    per: str | None = series.template.get("per")
+    goal = per is not None  # a recurring goal keeps its periods
+    if per is not None and body.start is not None:
+        changes["time_minutes"] = _goal_time(ctx, per, body.start)
+    template = {**series.template, **changes}
+    _goal_held(template)
+    moved = body.start is not None and not goal
     if body.scope == "series" and not moved:
         updated = update_series(ctx.session, series, changes, ctx.now)
         return {
@@ -1704,25 +1709,23 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
             **told,
         }
     # Time change of the series, or "this and following": split the series.
-    key = row.occurrence_key or ""
-    template = {**series.template, **changes}
     if moved and template.get("scheduling") == "flexible":
         template["time_minutes"] = 0  # a time given: each occurrence held there (#43)
-    first = _local(body.start, ctx.tz) if moved and body.start else row.earliest_start_at
-    if body.scope == "series":
-        key = min(
-            (
-                r.occurrence_key or ""
-                for r in ctx.session.scalars(
-                    select(ActivityRow).where(
-                        ActivityRow.series_id == series.id,
-                        ActivityRow.status == "active",
-                        ActivityRow.earliest_start_at >= ctx.now,
-                    )
-                )
-            ),
-            default=key,
-        )
+    begins = row
+    if body.scope == "series" or (goal and row.earliest_start_at < ctx.now):
+        # From the first occurrence to come: a period of a goal under way stays as it is.
+        coming = ctx.session.scalars(
+            select(ActivityRow)
+            .where(
+                ActivityRow.series_id == series.id,
+                ActivityRow.status == "active",
+                ActivityRow.earliest_start_at >= ctx.now,
+            )
+            .order_by(ActivityRow.occurrence_key)
+        ).first()
+        begins = coming or row
+    key = begins.occurrence_key or ""
+    first = _local(body.start, ctx.tz) if moved and body.start else begins.earliest_start_at
     rule = continuation_rule(series, key)
     end_series_before(ctx.session, series, key, ctx.now)
     new = create_series(
@@ -1742,20 +1745,33 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     }
 
 
-def _goal_time(ctx: OpContext, template: dict[str, Any], start: datetime) -> int:
-    """The time given to a whole recurring goal, in minutes after the start of its period
-    (``time_minutes``): each occurrence held there, by the rule of one occurrence (#41,
-    decision of the user, 23/12). A goal split in sessions gets no single time, and the time
-    never ends after its period, the deadline of each occurrence."""
+def _goal_time(ctx: OpContext, per: str, start: datetime) -> int:
+    """The time given to a whole recurring goal, in minutes after the start of its period on
+    the local clock (``time_minutes``): the same day and hour in each period."""
+    begin = _local(start, ctx.tz).astimezone(ctx.tz)
+    wall = begin.replace(tzinfo=None) - period_start(per, begin, ctx.tz).replace(tzinfo=None)
+    return int(wall.total_seconds() // 60)
+
+
+GOAL_TIME = (
+    "heure hors de la période de l'objectif : elle doit finir dans chaque période (pour un "
+    "objectif par mois, le 28 au plus tard)"
+)
+
+
+def _goal_held(template: dict[str, Any]) -> None:
+    """A recurring goal held at a time (``time_minutes``) follows the rule of one occurrence
+    (#41, decisions of the user, 23/12): split in sessions, it gets no single time; of one
+    block, its time ends within every period, each being the deadline of its occurrence
+    (``SHORTEST_PERIOD``: no day a shorter month lacks). Judged on the template, so whatever
+    the request changes: its time, its length or its splitting."""
+    offset = template.get("time_minutes")
+    if template.get("per") is None or offset is None:
+        return
     if template.get("session_min") is not None:
         raise OpError(SPLIT_TIMES)
-    begin = _local(start, ctx.tz).astimezone(ctx.tz)
-    period = period_start(template["per"], begin, ctx.tz)
-    end = begin + timedelta(minutes=int(template.get("duration_minutes") or 0))
-    if end > period + PERIODS[template["per"]]:
-        raise OpError("heure après la fin de la période de l'objectif")
-    wall = begin.replace(tzinfo=None) - period.replace(tzinfo=None)  # the same clock each period
-    return int(wall.total_seconds() // 60)
+    if offset + int(template.get("duration_minutes") or 0) > SHORTEST_PERIOD[template["per"]]:
+        raise OpError(GOAL_TIME)
 
 
 def _shared(template: dict[str, Any], first: datetime | None = None) -> dict[str, Any]:
