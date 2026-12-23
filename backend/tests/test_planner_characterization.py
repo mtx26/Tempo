@@ -329,6 +329,36 @@ def test_a_residence_training_is_placed_where_the_user_is_when_it_starts() -> No
     assert trips(after, 11) == [("home", "campus"), ("campus", "home"), ("home", "dad")]
 
 
+def test_an_impossible_journey_of_the_fixed_chain_forbids_nothing_before_it() -> None:
+    """Issue #63: no journey to the class of Friday (reported, whatever is planned): a training
+    at the residence the day before is placed all the same, and so is one after the class,
+    whose way back is impossible too."""
+    for window in ((at(10, 9), at(10, 12)), (at(11, 14), at(11, 17))):
+        request = ActivityRequest(
+            "t",
+            "Gainage",
+            timedelta(minutes=60),
+            window[0],
+            window[1],
+            training=True,
+            allowed=(Interval(*window),),
+        )
+        outcome = plan(
+            data(
+                now=at(9, 20),
+                horizon_end=at(11, 23, 59),
+                commitments=[lecture(11, 8, 10)],
+                activities=[request],
+            ),
+            Timetable([]),
+        )
+        assert [s.demand for s in placed(outcome)] == ["t"], window
+        assert outcome.unplaced_activities == []
+        to_class, from_class = outcome.issues  # said as they are, nothing more
+        assert to_class.text == "Correspondance impossible : Maman → Campus, le 11/12 à 07:50"
+        assert "Campus → Papa, le 11/12" in from_class.text
+
+
 def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> None:
     """Window 15:30-16:30 with the change at 16:00: no placement (neither at the old nor at the
     new residence); the change keeps its journey, the session is reported."""

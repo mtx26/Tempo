@@ -988,6 +988,15 @@ class _Network:
             return None
         return blocks + list(move), max(free, move[-1].end, key=utc)
 
+    def _impossible(self, gap: int, returning: bool) -> list[TravelBlock]:
+        """The journeys of the fixed chain along ``gap`` that are impossible whatever is
+        inserted (reported as they are): they forbid nothing placed around them (#63)."""
+        return [
+            b
+            for b in self.fixed(gap).blocks
+            if b.status is not TravelStatus.ROUTED and b.returning == returning
+        ]
+
     def arrive(self, gap: int, activity: int, start: datetime) -> Passage | None:
         event = self._event(activity, start)
         if event is None:
@@ -1008,10 +1017,14 @@ class _Network:
             stop = None  # directly from there, instead of its return
         else:  # its return (``engine._base_changes``), then from the base
             stop = (_base(self.data, node.stay.end), None, f"stay-out:{node.stay.ref}")
+        kept = self._impossible(gap, True)
         if stop is None:
             legs = self._into(event, node.event.end, node.place, node.event.ref)
+            legs = legs if legs is not None else kept or None
             return None if legs is None else Passage.of(legs)
         back = self._back(node.event, stop)
+        if back is None and kept:
+            back = kept, max((b.end for b in kept), key=utc)
         out = None if back is None else self._into(event, back[1])
         return None if back is None or out is None else Passage.of(back[0] + out)
 
@@ -1045,6 +1058,7 @@ class _Network:
             into = self._into(following.event, event.end, event.place, event.ref)
         else:
             into = self._into(following.event, free)
+        into = into if into is not None else self._impossible(gap, False) or None
         return None if into is None else Passage.of(before + into)
 
     def link(self, before: int, after: int, start: datetime) -> Passage | None:
