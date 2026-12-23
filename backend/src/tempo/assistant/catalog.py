@@ -23,7 +23,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import ColumnElement, delete, inspect, or_, select
+from sqlalchemy import ColumnElement, delete, func, inspect, or_, select
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, object_session
 
@@ -1913,23 +1913,12 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     if body.scope == "series":
         cancelled = cancel_series(ctx.session, series, ctx.now)
         return {"cancelled": cancelled, "title": row.title, "scope": "series", "changed": []}
-    before = sum(
-        1
-        for _ in ctx.session.scalars(
-            select(ActivityRow.id).where(
-                ActivityRow.series_id == series.id, ActivityRow.status == "cancelled"
-            )
-        )
+    count = select(func.count()).where(
+        ActivityRow.series_id == series.id, ActivityRow.status == "cancelled"
     )
+    before = ctx.session.scalar(count) or 0
     end_series_before(ctx.session, series, row.occurrence_key or "", ctx.now)
-    after = sum(
-        1
-        for _ in ctx.session.scalars(
-            select(ActivityRow.id).where(
-                ActivityRow.series_id == series.id, ActivityRow.status == "cancelled"
-            )
-        )
-    )
+    after = ctx.session.scalar(count) or 0
     return {
         "cancelled": after - before,
         "activity": activity_out(row),
