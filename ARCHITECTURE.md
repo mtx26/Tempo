@@ -8096,6 +8096,24 @@ Constat de la revue du 21/12 : la portée « série » contournait deux règles 
   `test_a_goal_by_day_or_month_is_held_within_every_period`,
   `test_a_goal_created_with_its_time_is_held_like_its_series`).
 
+### Audit des règles du 23/12 : premiers défauts du catalogue (issue #58)
+
+L'utilisateur a demandé le 23/12 de relire chaque règle du projet (utilité, simplifications,
+améliorations) : 360 règles relevées, les propositions importantes contredites puis vérifiées
+(inventaires hors dépôt, programme dans les issues #58 à #62). Premiers défauts corrigés :
+
+- `restore` sur une activité qui n'est pas annulée ne fait plus échouer la demande : il n'y a
+  rien à restaurer, le reste de la demande s'applique (avant : « activité active : non
+  modifiable »).
+- Déclarer plus de minutes que la séance n'en prévoyait enregistre ce que l'utilisateur dit
+  (« 2 h 30 sur la séance de 2 h ») : la séance est faite et le travail compte en entier
+  (avant : refusé).
+- Une seule fonction dit ce qu'est une occurrence changée seule (`catalog._changed_alone`),
+  pour une activité comme pour la période en cours d'un objectif changée avec les suivantes :
+  une échéance repoussée y est nommée de la même façon, pour l'accord de l'utilisateur.
+- Tests : `test_decisions.py` (restauration), `test_domain_rules.py`
+  (`test_more_work_than_the_session_planned_is_recorded_as_said`), `test_operations.py`.
+
 ### À trancher par l'utilisateur (0.23.0)
 
 Points ouverts à la 0.23.0, que le code ne tranche pas ; le comportement livré est celui décrit

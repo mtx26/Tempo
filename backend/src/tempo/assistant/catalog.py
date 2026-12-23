@@ -1630,34 +1630,42 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
     if body.restore and row.status == "cancelled":
         row.status = "active" if row.duration_minutes is not None else "to_confirm"
-    elif row.status not in ACTIVE_STATES or body.restore:
+    elif row.status not in ACTIVE_STATES:
         raise OpError(
             f"activité {_STATUS_WORDS[row.status]} : non modifiable "
             "(seule une activité annulée se restaure)"
         )
+    elif body.restore:  # not cancelled: nothing to restore, the rest of the request applies
+        body = body.model_copy(update={"restore": False})
     if body.scheduling == "fixed" and row.kind in WORK_CATEGORIES:
         raise OpError(FLEXIBLE_WORK)  # whatever the scope: one activity, or its series (#41)
     if row.series_id is None or body.scope == "occurrence" or body.completed:
-        # An occurrence changed alone keeps its changes (``user_modified``): never rebuilt.
-        deadline = row.latest_end_at if row.kind in WORK_CATEGORIES else None
-        changed = _apply_event_changes(ctx, row, body)
+        alone = _changed_alone(ctx, row, body)
         if not body.completed:
-            # A deadline pushed back or removed is exceeded, named in a preview (08/12).
-            exceeded = {}
-            if deadline and (row.latest_end_at is None or row.latest_end_at > deadline):
-                exceeded = {"deadline_exceeded": deadline.isoformat()}
-            return {
-                "activity": activity_out(row),
-                "changed": changed,
-                "restored": body.restore,
-                **exceeded,
-            }
+            return {**alone, "restored": body.restore}
         cancelled = close(ctx.session, row, "done")  # the changes given, then done
-        return {"activity": activity_out(row), "changed": changed, "cancelled_sessions": cancelled}
+        return {
+            "activity": activity_out(row),
+            "changed": alone["changed"],
+            "cancelled_sessions": cancelled,
+        }
     try:
         return _update_series(ctx, row, body)
     except DomainError as exc:
         raise OpError(str(exc)) from exc
+
+
+def _changed_alone(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
+    """An occurrence changed alone: it keeps its changes (``user_modified``) and is never
+    rebuilt by its series. A deadline of work pushed back or removed is exceeded, named in a
+    preview so that the user agrees to it (08/12): the one place that says so, for an activity
+    and for the period under way of a goal changed with those that follow."""
+    deadline = row.latest_end_at if row.kind in WORK_CATEGORIES else None
+    changed = _apply_event_changes(ctx, row, body)
+    exceeded = {}
+    if deadline and (row.latest_end_at is None or row.latest_end_at > deadline):
+        exceeded = {"deadline_exceeded": deadline.isoformat()}
+    return {"activity": activity_out(row), "changed": changed, **exceeded}
 
 
 def _update_imported(ctx: OpContext, lesson: ActivityRow, body: EventUpdateIn) -> dict[str, Any]:
@@ -1717,10 +1725,13 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
         template["time_minutes"] = 0  # a time given: each occurrence held there (#43)
     begins = row
     under_way = goal and row.earliest_start_at < ctx.now
+    exceeded: dict[str, Any] = {}
     if under_way:
         # « This one »: the period under way takes the changes as one occurrence does, its time
         # aside (the time of a goal holds the periods to come only, #41); it is never rebuilt.
-        _apply_event_changes(ctx, row, body.model_copy(update={"start": None, "clear_time": False}))
+        own = body.model_copy(update={"start": None, "clear_time": False})
+        alone = _changed_alone(ctx, row, own)
+        exceeded = {k: v for k, v in alone.items() if k == "deadline_exceeded"}
     if body.scope == "series" or under_way:
         coming = ctx.session.scalars(
             select(ActivityRow)
@@ -1732,7 +1743,7 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
             .order_by(ActivityRow.occurrence_key)
         ).first()
         if coming is None and under_way:  # nothing follows: this one alone
-            return {"activity": activity_out(row), **told}
+            return {"activity": activity_out(row), **told, **exceeded}
         begins = coming or row
     key = begins.occurrence_key or ""
     first = _local(body.start, ctx.tz) if moved and body.start else begins.earliest_start_at
@@ -1752,6 +1763,7 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
         "series_id": str(new.id),
         "series": _shared(template, first),
         **told,
+        **exceeded,
     }
 
 

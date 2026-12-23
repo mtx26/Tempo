@@ -17,7 +17,7 @@ from tempo.db.models import (
     PlanItemRow,
     RecurrenceSeriesRow,
 )
-from tempo.domain.ops import delete_activity
+from tempo.domain.ops import delete_activity, logged
 from tempo.planning.service import replan
 from tests.integration.conftest import class_ids
 from tests.integration.test_operations import ctx, err, ok
@@ -182,6 +182,22 @@ def test_block_report_with_impossible_minutes_is_refused(session: Session) -> No
     ).first()
     assert block is not None
     assert "durée invalide" in err(session, "log_work", block_id=str(block.id), minutes=-5)
+
+
+def test_more_work_than_the_session_planned_is_recorded_as_said(session: Session) -> None:
+    """Issue #58: « j'ai fait 2 h 30 sur la séance de 2 h » records what the user says (it was
+    refused): the session is done and the work counts in full."""
+    task = seed(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    block = session.scalars(
+        select(PlanItemRow).where(PlanItemRow.kind == "session", PlanItemRow.activity_id == task.id)
+    ).first()
+    assert block is not None
+    length = int((block.end_at - block.start_at).total_seconds() // 60)
+    told = ok(session, "log_work", block_id=str(block.id), minutes=length + 30)
+    session.refresh(block)
+    assert block.state == "done"
+    assert logged(session, [task.id])[task.id] == length + 30, told
 
 
 def test_mutations_are_audited_with_their_entity(session: Session) -> None:

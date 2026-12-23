@@ -362,10 +362,18 @@ def test_cancelled_training_is_restored_with_its_content(session: Session) -> No
         window_end=at(11, 20).isoformat(),
     )["activity"]
     assert (again["status"], again["notes"]) == ("active", "6 x 800 m")
-    active = run_operation(
-        ctx(session, later), "update_event", {"activity_id": str(training.id), "restore": True}
+    # Already active: nothing to restore, and the rest of the request applies (issue #58;
+    # before, the whole request was refused as « activité active : non modifiable »).
+    active = ok(
+        session,
+        "update_event",
+        now=later,
+        activity_id=str(training.id),
+        restore=True,
+        notes="5 x 1000 m",
     )
-    assert not active["ok"] and "seule une activité annulée" in active["error"]
+    assert (active["activity"]["status"], active["activity"]["notes"]) == ("active", "5 x 1000 m")
+    assert active["restored"] is False
     whole = run_operation(
         ctx(session, later),
         "update_event",

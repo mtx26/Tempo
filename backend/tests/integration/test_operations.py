@@ -745,6 +745,16 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     assert time_of(session, str(moved[0].id)) == [
         [{"from": "2026-12-23T10:00", "to": "2026-12-23T11:00"}]
     ]
+    # A deadline pushed back on the week under way is named, as for an occurrence changed alone:
+    # the user agrees to it in the preview (the one protection of a deadline, both paths).
+    pushed = ok(
+        session,
+        "update_event",
+        activity_id=str(under_way.id),
+        scope="following",
+        window_end="2026-12-16T12:00",
+    )
+    assert datetime.fromisoformat(pushed["deadline_exceeded"]) == at(14, 0)
     # Its first series now ends with the week under way: « this one and the following » is
     # then this one alone, changed and never lost.
     ok(session, "update_event", activity_id=str(under_way.id), scope="following", title="Analyse")

@@ -132,11 +132,11 @@ def close(session: Session, row: ActivityRow, status: str) -> int:
 
 
 def complete_block(session: Session, block: PlanItemRow, now: datetime, minutes: int | None) -> int:
-    """A session of a work activity reported done (fully, or ``minutes`` of it): logged once
-    per session."""
+    """A session of a work activity reported done (fully, or the ``minutes`` the user says,
+    more than its length included): logged once per session."""
     length = int((block.end_at - block.start_at).total_seconds() // 60)
-    if minutes is not None and not 0 < minutes <= length:
-        raise DomainError(f"durée invalide : entre 1 et {length} min pour cette séance")
+    if minutes is not None and minutes <= 0:
+        raise DomainError("durée invalide : au moins 1 min pour cette séance")
     worked = length if minutes is None else minutes
     row = session.get(ActivityRow, block.activity_id)
     if row is None:
