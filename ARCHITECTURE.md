@@ -860,7 +860,7 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   fin du jour de l'horizon, ou de la dernière échéance d'une activité flexible que le calcul
   lit, si elle est plus loin ; un cours déjà passé compte, il fixe le changement de résidence de
   son jour) ; un cours qui entre dans la fenêtre glissante, ou change bien plus tard, attend le
-  recalcul de nuit (issue #9). Un événement disparu de son agenda ⇒ `cancelled` (historique
+  recalcul périodique suivant (plan de plus de 6 h, `STALE_PLAN_AFTER` ; issue #9). Un événement disparu de son agenda ⇒ `cancelled` (historique
   gardé), réapparition ⇒ `active` ; une seule règle contre les suppressions massives : un agenda
   lu vide alors que des événements sont actifs ⇒ sync `suspect`, suppressions retenues (les
   vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; verrou
@@ -1682,7 +1682,8 @@ le plan. Un calcul rejeté, une simulation ou un arrêt laisse la demande dispon
 Chaque demande dit ce qui l'a faite (`replan_state.reasons` : `ics`, `transport`, `place`,
 `departure`, `series`, `proposal`, `operation`), cumulé sans doublon tant qu'elle attend, dans
 l'écriture même (une demande concurrente garde son motif). L'audit `replan` de chaque calcul
-porte `reason` (qui l'a lancé : `requested`, `nightly`, `stale`, `assistant`…), `causes` (les
+porte `reason` (qui l'a lancé : `requested`, `stale`, `assistant`… ; `nightly` dans les calculs d'avant la
+0.39.1), `causes` (les
 motifs de la demande lue, absents sans demande), `solver_status`, `objective`, `bound` (meilleure
 borne prouvée), `prepared_seconds` (du début du calcul au solveur, trajets compris) et
 `solver_seconds`, réponse du solveur absente comprise (issue #9). L'unité est le calcul : un plan
@@ -2468,9 +2469,8 @@ Diagramme de déploiement : [D16](docs/model/architecture.md#d16--deployment).
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
   règles en heure locale (sûr aux changements d'heure). Mise à jour des données de routage
   chaque nuit (02:30 UTC) sur le nœud qui porte MOTIS (volume local partagé, contrainte de
-  placement `node.role == manager`). Elle a lieu après la replanification de 03:00 locale :
-  les profils de trajet du nouveau graphe servent aux recalculs suivants (§12, « À trancher
-  par l'utilisateur »).
+  placement `node.role == manager`) ; les profils de trajet du nouveau graphe servent aux
+  recalculs suivants.
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
   proportionnelle), séries matérialisées sur 60 jours, calcul limité à 30 s (worker) ou 20 s
   (conversation). Le worker fait un tour toutes les 30 s (`TICK_SECONDS`), matérialise les
@@ -2779,12 +2779,10 @@ comportement livré est celui décrit.
 12. **Recherches.** L'origine est résolue avant la destination (une origine introuvable répond
     avant toute erreur de la destination), et un refus de MOTIS pendant `find_address` répond
     `refused` avec sa cause : décidés par l'agent, à écrire au §7 ?
-13. **Mise à jour nocturne du routage.** Elle tourne après la replanification de 03:00 : les
-    profils du nouveau graphe ne servent qu'aux recalculs suivants (§11). L'avancer ?
-14. **Reste plus court que la séance minimale demandée.** Ni placé ni signalé (décision du
+13. **Reste plus court que la séance minimale demandée.** Ni placé ni signalé (décision du
     03/12) ; la charte du 23/12 dit que rien n'est perdu en silence (règle 10) : le dire, ou
     garder ce silence comme exception écrite.
-15. **Webhooks sortants** pour les services connectés (suite évoquée le 01/12, jamais faite) :
+14. **Webhooks sortants** pour les services connectés (suite évoquée le 01/12, jamais faite) :
     à garder comme écart, ou à abandonner ?
 
 L'histoire des changements est dans Git, les notes de version et les issues : cette section est

@@ -229,7 +229,6 @@ SERIES_INTERVAL_MINUTES = 30
 """Pace at which the worker materialises the occurrences of the series."""
 DEPARTURE_INTERVAL_MINUTES = 2
 """Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
-NIGHTLY_REPLAN = time(3, 0)
 STALE_PLAN_AFTER = timedelta(hours=6)
 REPLAN_RETRY_AFTER = timedelta(minutes=15)
 """Minimum delay between automatic attempts (a MOTIS outage included: the published plan

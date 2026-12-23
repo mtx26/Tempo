@@ -1,12 +1,12 @@
 """B15 endurance: the REAL worker ``tick`` driven over 7 simulated days on a real PostgreSQL.
 
 Every 10 simulated minutes: phone position pushed, due jobs run (iCal every 30 min, series,
-re-plan when requested / nightly / stale, reminders, departure check, daily retention). Events
+re-plan when requested / stale, reminders, departure check, daily retention). Events
 during the week: the university feed moves a class, routing is down for 4 hours, the user
 reports work every evening through the operation catalogue. No LLM, no Home Assistant.
 
 Checks: every job ends healthy, reminders fire exactly once per due instant, one active plan
-re-planned at least nightly, the moved class is honoured, no plan overlaps a class, bounded
+re-planned at least every day, the moved class is honoured, no plan overlaps a class, bounded
 growth and bounded tick time.
 """
 
@@ -204,7 +204,7 @@ def test_worker_week_of_autonomous_operation(
         version = active_version(s)
         assert version is not None
         planned_at = datetime.fromisoformat(version.summary["planned_at"])
-        assert Clock.now - planned_at <= timedelta(hours=24)  # re-planned at least nightly
+        assert Clock.now - planned_at <= timedelta(hours=24)  # re-planned at least every day
         assert (
             s.scalar(
                 select(func.count())

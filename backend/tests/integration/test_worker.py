@@ -167,7 +167,7 @@ def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
     """Issue #9 (O1): the plan reads the classes up to the end of the day of its horizon, or of
     the latest deadline of flexible work beyond it. A change whose old and new times both start
     later (a class entering the rolling import window, one moved or removed far ahead) asks for
-    no new plan: the nightly plan reads it when it matters. One moved into what is read does,
+    no new plan: the next periodic plan reads it when it matters. One moved into what is read does,
     and so does a change of a class already over (the residence change of its day)."""
     configure(sessions)  # horizon: 4 days
     far = ("f@u", "20270115T100000", "20270115T120000", "Auditoire A.1")
@@ -277,7 +277,7 @@ def test_replan_scheduling(sessions: sessionmaker[Session]) -> None:
         s.commit()
     assert replan_job(sessions, FakeRouting(), later + timedelta(minutes=3), TZ) == "requested"
     night = datetime(2026, 12, 8, 3, 1, tzinfo=TZ)
-    assert replan_job(sessions, FakeRouting(), night, TZ) == "nightly"
+    assert replan_job(sessions, FakeRouting(), night, TZ) == "stale"
     with sessions() as s:
         assert len(list(s.scalars(select(ScheduleVersion)))) == 3
 

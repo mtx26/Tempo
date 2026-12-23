@@ -3,7 +3,7 @@ be tested against a real PostgreSQL without the scheduling loop.
 
 - ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
   round, ``planning.profiles``).
-- ``replan``: run the planning pipeline when requested, nightly, or when the plan is stale.
+- ``replan``: run the planning pipeline when requested, or when the plan is stale.
   MOTIS unavailable: the published plan stays, the outage is notified and the re-plan tried
   again after ``REPLAN_RETRY_AFTER``.
 - ``departure_check``: following the next outbound trip, in ``worker.trip_tracking``.
@@ -31,7 +31,6 @@ from tempo.const import (
     CONVERSATION_RETENTION,
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
-    NIGHTLY_REPLAN,
     NOTIFICATION_RETENTION,
     PROPOSAL_RETENTION,
     REMINDER_GRACE,
@@ -154,9 +153,6 @@ def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:
         return "requested"
     if last is None:
         return "first plan"
-    nightly = datetime.combine(now.astimezone(tz).date(), NIGHTLY_REPLAN, tzinfo=tz)
-    if last < nightly <= now:
-        return "nightly"
     if now - last >= STALE_PLAN_AFTER:
         return "stale"
     return None
