@@ -3043,6 +3043,35 @@ def test_still_at_home_after_the_departure_for_a_class_asks_whether_the_user_goe
         assert question.dedupe_key == f"attendance:{lesson.id}"
 
 
+def test_a_trip_says_nothing_more_once_left_then_over(sessions: sessionmaker[Session]) -> None:
+    """Issues #59 and #61: « Tu n'es pas parti » is closed once the phone has left the origin,
+    and the notification of a trip is closed once that trip is no longer followed."""
+    configure(sessions)
+    exact_class_times(sessions)
+    sync_classes(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    late = datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
+    _phone_at(sessions, late, 50.668, 4.612)
+    departure_job(sessions, FakeRouting(), late, TZ)
+
+    def live() -> NotificationRow:
+        with sessions() as s:
+            return s.scalars(
+                select(NotificationRow).where(NotificationRow.dedupe_key.startswith("departure:"))
+            ).one()
+
+    (question,) = _questions(sessions)
+    assert question.resolved_at is None and "Tu n'es pas parti" in live().message
+    on_the_way = late + timedelta(minutes=3)
+    _phone_at(sessions, on_the_way, 50.676, 4.612)  # about 900 m from the origin
+    departure_job(sessions, FakeRouting(), on_the_way, TZ)
+    (question,) = _questions(sessions)
+    assert question.resolved_at is not None
+    assert live().resolved_at is None and "Tu n'es pas parti" not in live().message
+    departure_job(sessions, FakeRouting(), datetime(2026, 12, 7, 10, 5, tzinfo=TZ), TZ)
+    assert live().resolved_at is not None
+
+
 def test_late_away_from_the_origin_asks_nothing(sessions: sessionmaker[Session]) -> None:
     """Late but already gone from the journey's origin: on the way, nothing is asked."""
     configure(sessions)

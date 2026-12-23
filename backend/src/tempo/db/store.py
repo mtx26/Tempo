@@ -397,6 +397,29 @@ def notify_trip(
     }
 
 
+def close_trips(session: Session, now: datetime, followed: str | None = None) -> None:
+    """Nothing more is said of the trips no longer followed (over, or gone from the plan): their
+    notification and the question it asked (``subject.trip``) are closed (#59)."""
+    rows = session.scalars(
+        select(NotificationRow)
+        .where(
+            NotificationRow.resolved_at.is_(None),
+            or_(
+                NotificationRow.dedupe_key.startswith("departure:"),
+                NotificationRow.subject.has_key("trip"),
+            ),
+        )
+        .with_for_update()
+    )
+    for row in rows:
+        mine = followed is not None and (
+            row.dedupe_key == _trip_key(followed) or (row.subject or {}).get("trip") == followed
+        )
+        if not mine:
+            row.resolved_at = now
+            row.acknowledged_at = row.acknowledged_at or now
+
+
 def _trip_key(trip: str) -> str:
     return f"departure:{trip}:live"[: column_length(NotificationRow.dedupe_key)]
 

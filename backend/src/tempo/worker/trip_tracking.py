@@ -35,6 +35,7 @@ from tempo.db.store import (
     TripNotice,
     access_routing,
     attended,
+    close_trips,
     digest,
     get_setting,
     notify,
@@ -387,9 +388,11 @@ def _ask_attendance(
         )
 
 
-def _carried(session: Session, trip: str) -> dict[str, Any] | None:
+def _carried(session: Session, trip: str, left: datetime | None = None) -> dict[str, Any] | None:
     """The question the notification of ``trip`` asks while it is open (``_ask_attendance``):
-    its thread, text and choices. Locked: a press closing it meanwhile is seen."""
+    its thread, text and choices. Locked: a press closing it meanwhile is seen. Closed once the
+    phone is seen away from the origin (``left``: when): « tu n'es pas parti » no longer holds
+    (#61)."""
     row = session.scalar(
         select(NotificationRow)
         .where(
@@ -400,6 +403,9 @@ def _carried(session: Session, trip: str) -> dict[str, Any] | None:
         .with_for_update()
     )
     if row is None:
+        return None
+    if left is not None:
+        row.resolved_at = left
         return None
     choices = [*QUESTION_CHOICES["attendance"]]
     return {"thread": f"{LIA_THREAD}{row.id}", "text": row.message, "choices": choices}
@@ -496,8 +502,10 @@ def departure_job(
         session.commit()  # never holds ``replan_state`` during the routing below
         trip = _next_outbound(session, now)
         if trip is None:
+            close_trips(session, now)
             return _close(session, None)
         round_ = _round(session, trip, position, fresh, now, tz)
+        close_trips(session, now, round_.identity)
         if _ended(session, round_.identity, trip.event_start):
             return _close(session, DepartureStatus.ON_BOARD.value)
         # On board, the phone is no longer asked for its position (user's request of 11/12):
@@ -760,7 +768,8 @@ def _notice(session: Session, round_: _Round, advice: DepartureAdvice) -> TripNo
         notice = _opening(session, advice.leave_at, live, trip, now, tz)
     else:
         notice = None
-    if notice is not None and (asked := _carried(session, round_.identity)) is not None:
+    left = now if round_.fresh is not None and round_.at_origin is False else None
+    if (asked := _carried(session, round_.identity, left)) is not None and notice is not None:
         message = f"{notice.message}\n{asked['text']}"
         notice = replace(notice, message=message, question=asked)
     return notice
