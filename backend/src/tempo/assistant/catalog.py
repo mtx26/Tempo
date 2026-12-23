@@ -1712,7 +1712,8 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     if moved and template.get("scheduling") == "flexible":
         template["time_minutes"] = 0  # a time given: each occurrence held there (#43)
     begins = row
-    if body.scope == "series" or (goal and row.earliest_start_at < ctx.now):
+    under_way = goal and row.earliest_start_at < ctx.now
+    if body.scope == "series" or under_way:
         # From the first occurrence to come: a period of a goal under way stays as it is.
         coming = ctx.session.scalars(
             select(ActivityRow)
@@ -1723,6 +1724,8 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
             )
             .order_by(ActivityRow.occurrence_key)
         ).first()
+        if coming is None and under_way:
+            raise OpError("objectif sans période à venir : rien à modifier après celle en cours")
         begins = coming or row
     key = begins.occurrence_key or ""
     first = _local(body.start, ctx.tz) if moved and body.start else begins.earliest_start_at

@@ -742,6 +742,17 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     assert time_of(session, str(moved[0].id)) == [
         [{"from": "2026-12-23T10:00", "to": "2026-12-23T11:00"}]
     ]
+    # Its first series now ends with the week under way: with no week to come, nothing is
+    # split from it and it is never lost.
+    assert "sans période à venir" in err(
+        session,
+        "update_event",
+        activity_id=str(under_way.id),
+        scope="following",
+        start="2026-12-15T18:00",
+    )
+    session.refresh(under_way)
+    assert under_way.status == "active"
 
 
 @pytest.mark.parametrize(

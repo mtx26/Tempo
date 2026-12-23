@@ -8071,7 +8071,9 @@ Constat de la revue du 21/12 : la portée « série » contournait deux règles 
   cette heure, sans rien tenir.
 - La période en cours n'est pas tenue : seules les suivantes le sont. Avec « celle-ci et les
   suivantes » depuis la période en cours, elle reste telle quelle (jamais annulée, son travail
-  enregistré lui reste attaché) et la nouvelle série commence à la période suivante.
+  enregistré lui reste attaché) et la nouvelle série commence à la période suivante ; sans
+  aucune période à venir, la demande est refusée. Limite : dans ce cas, les autres champs de
+  la demande (titre, durée) ne changent pas non plus la période en cours.
 - Une seule garantie, jugée sur le modèle de la série (`catalog._goal_held`) : l'heure tenue
   finit dans chaque période, la plus courte comprise (`ops.SHORTEST_PERIOD`). Elle est donc
   refusée après minuit pour un objectif par jour, après la fin de la semaine pour un objectif
