@@ -20,7 +20,7 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    the user is at then is a fixed node where the chain starts again (``_Node.stay``): an
    activity inserted before it leaves the user there by then (``engine._at_end``).
 3. One CP-SAT resolution (``scheduler.solver``, budget ``PlanningInput.solver_seconds`` from the
-   start of the calculation).
+   building of the model: the journeys sought before it take nothing from it).
 4. Publication from the model's choices: ``route_outings`` on the final events gives the
    anchors, issues and questions, each journey being the one the model reserved
    (``PlanResult.passages``), never routed again. One exception, the tolerance: on an arc to or
@@ -1287,7 +1287,6 @@ def _circuit(data: PlanningInput, legs: _Legs, items: list[Commitment]) -> _Circ
 def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     """Plan with the journeys inside the model (module docstring). MOTIS unavailable:
     ``RoutingUnavailableError``."""
-    began = clock.perf_counter()
     tz, now = data.timezone, utc(data.now)
     # The routing service's own probe, when it has one: ``RoutingUnavailableError``.
     check = getattr(routing.inner if isinstance(routing, AccessRouting) else routing, "check", None)
@@ -1316,7 +1315,10 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
         preferences=data.preferences,
         travel=network,
     )
-    result = solve(problem, time_limit_seconds=data.solver_seconds, started=began)
+    # Its time counts from here, the building of the model included: the journeys sought above
+    # are sought once (then cached) and take nothing from it, or the first plans after a new
+    # place would all stop without an answer (#60).
+    result = solve(problem, time_limit_seconds=data.solver_seconds, started=clock.perf_counter())
     if result.status is PlanStatus.NO_SOLUTION:
         answer = Issue(
             "no_answer",

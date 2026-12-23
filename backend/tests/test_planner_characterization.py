@@ -4,6 +4,7 @@ for the rules the single CP-SAT model keeps.
 No database, no MOTIS (the fake routings of ``test_engine``). Assertions are observable
 (journeys, places, statuses, ``Issue`` codes and subjects), never an internal function."""
 
+import time as clock
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -357,6 +358,22 @@ def test_an_impossible_journey_of_the_fixed_chain_forbids_nothing_before_it() ->
         to_class, from_class = outcome.issues  # said as they are, nothing more
         assert to_class.text == "Correspondance impossible : Maman → Campus, le 11/12 à 07:50"
         assert "Campus → Papa, le 11/12" in from_class.text
+
+
+def test_slow_journeys_take_nothing_from_the_time_of_the_solver() -> None:
+    """Issue #60 (essai du 23/12): the journeys between places just declared are sought once,
+    slowly; the solver keeps its own time, or the first plans after a new place all fail."""
+
+    class Slow(FakeRouting):
+        def plan(self, request: Any) -> Any:
+            clock.sleep(0.4)
+            return super().plan(request)
+
+    outcome = plan(
+        replace(data(commitments=[lecture(9, 10, 12)]), solver_seconds=0.3),
+        Slow(),
+    )
+    assert outcome.status is OutcomeStatus.COMPLETE, outcome.issues
 
 
 def test_an_impossible_journey_of_its_own_still_forbids_a_session() -> None:

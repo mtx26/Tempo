@@ -1961,8 +1961,9 @@ l'architecture E, §13) :
   multiplié par le plus petit facteur qui rend
   toute différence de placement (un multiple de 5 000) plus chère que la somme bornée de toutes
   les préférences et de la stabilité. Plus de plafond de séances par activité et par jour.
-- Budget : `solver_seconds` compte depuis le début du calcul (tables, chaîne, modèle) ; une
-  seule résolution.
+- Budget : `solver_seconds` compte depuis la construction du modèle ; la recherche des trajets,
+  faite une fois puis gardée en cache, ne lui prend rien (sinon les premiers calculs après un
+  nouveau lieu s'arrêtent tous sans réponse, issue #60) ; une seule résolution.
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
   porte ses `TravelBlock`), jamais recalculés ; `route_outings` ne fait que les ancrer et en
   tirer problèmes et questions. Le validateur indépendant décide en dernier : un plan qu'il
@@ -1981,7 +1982,7 @@ l'architecture E, §13) :
 
 **Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
 20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
-depuis son début, pour une seule résolution (démarrage glouton, arrêt sur borne prouvée).
+depuis la construction du modèle, pour une seule résolution (démarrage glouton, arrêt sur borne prouvée).
 Ces valeurs initiales seront ajustées sur mesure. CP-SAT tourne avec 8 fils (`solver.solve`,
 `workers=8`), quel que soit le nombre de cœurs de l'hôte ; à 8 fils, la recherche n'est pas
 déterministe (§12, issue #40).

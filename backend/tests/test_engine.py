@@ -148,7 +148,7 @@ def data(**overrides: Any) -> PlanningInput:
     default), the other activities, the sessions kept (``fixed_blocks``). The solver has the
     product's own budget (``PlanningInput.solver_seconds``), here and in ``test_planner`` and
     ``test_planner_characterization``, which use this helper: it counts real time from the
-    start of ``plan``, the building of the model included, so a short one can run out on a
+    building of the model, included, so a short one can run out on a
     loaded machine with no plan found (NO_SOLUTION, issue #40). A wide one costs nothing as
     long as the solver proves its optimum, which every test here does in under a second."""
     availability = tuple(

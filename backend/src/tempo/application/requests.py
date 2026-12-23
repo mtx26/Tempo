@@ -893,7 +893,10 @@ def _propose(
     if result is None:
         result = {}  # the plan stays as it is
     elif result.get("state") != "active":
-        raise OpError("le calcul n'a pas produit de planning valide à confirmer")
+        why = "; ".join(result.get("violations") or ()) or (
+            "calcul arrêté par le temps imparti, sans conclusion : redemandez-le"
+        )
+        raise OpError(f"le calcul n'a pas produit de planning valide à confirmer ({why})")
     if kept != kept_activities(ctx, keep):
         raise OpError("le lot déplacerait ou modifierait une activité à conserver")
     effects = _replanned(plan) + [
