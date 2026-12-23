@@ -32,21 +32,18 @@ flowchart LR
     uc6(["Write a service's own items"])
     uc9(["Replan"])
     uc10(["Check the next departure"])
-    uc8(["Synchronise the university feed"])
   end
   motis(["MOTIS"])
-  ical(["University iCal feed"])
   lia --> uc5 & uc1 & uc2 & uc3 & uc4
   claude --> uc1 & uc2 & uc3 & uc4
   ha --> uc3 & uc7
   coachbox --> uc6
-  clock --> uc9 & uc10 & uc8
+  clock --> uc9 & uc10
   uc9 -. "«extend» [the change touches the plan]" .-> uc1
   uc5 -. "«include»" .-> uc3
   uc4 --> motis
   uc9 --> motis
   uc10 --> motis
-  uc8 --> ical
 ```
 
 | ID | UC1 |
@@ -407,29 +404,14 @@ by a trip's notification, is acknowledged at once and never handed to Lia (`trip
 
 ### D06 — Synchronisation of the imported calendars
 
-The university iCal feed read by the worker and the calendars of Home Assistant pushed by the
-integration share one reconciliation (`sync/ics_repository.py` `sync_feed`, `take_over`;
-`api/calendars.py`; `worker/jobs.py` `ics_sync`). Swimlanes: who starts it.
+The calendars of Home Assistant pushed by the integration are reconciled one by one, each
+under its entity (`api/calendars.py`; `sync/ics.py` `from_events`; `sync/ics_repository.py`
+`sync_feed`).
 
 ```mermaid
 flowchart TD
-  subgraph worker["Worker: job ics_sync"]
-    w0((start)) --> w1[Download and parse the feed of the saved URL]
-    w1 --> w2{ }
-    w2 -->|"[failed, or URL no longer saved]"| w3[Nothing imported; a failure stays in job_run]
-    w3 --> w4(((end)))
-  end
-  subgraph api["API: PUT /v1/calendars"]
-    c0((start)) --> c1{ }
-    c1 -->|"[course calendars pushed]"| c2{ }
-    c1 -->|"[else]"| c5{ }
-    c2 -->|"[the iCal feed has no class over the read, or a calendar names one]"| c3[Take over: named classes become the calendar's, the feed's others cancelled, the iCal URL erased]
-    c2 -->|"[else]"| c4[Told 'horaire non reconnu': course calendars left out]
-    c3 --> c5
-    c4 --> c5
-  end
-  w2 -->|"[else]"| s1
-  c5 --> s1[sync_feed, per feed: pair moved events, add, change, restore]
+  c0((start)) --> c1["PUT /v1/calendars: the events of each ticked calendar, read by Home Assistant"]
+  c1 --> s1[sync_feed, per calendar: pair moved events, add, change, restore]
   s1 --> s2{ }
   s2 -->|"[empty read while events were active, calendar still ticked]"| s3[Run suspect: removals withheld, user told]
   s2 -->|"[else]"| s4[Events gone from the read cancelled]
@@ -507,14 +489,13 @@ flowchart TD
 One round every 30 s (`worker/__main__.py` `tick`), until SIGTERM or SIGINT. The jobs run in
 this order; each records its outcome in `job_run`, and a failing job never stops the next ones.
 
-1. `ics_sync`: the saved URL, every 30 min, and at once for a new URL.
-2. `series`: recurring series expanded, every 30 min.
-3. `refresh_travel`: native itineraries of nearby trips (with MOTIS only).
-4. `replan` ([D10](#d10--replanning)): when requested, for the first plan, nightly at 03:00 or
+1. `series`: recurring series expanded, every 30 min.
+2. `refresh_travel`: native itineraries of nearby trips (with MOTIS only).
+3. `replan` ([D10](#d10--replanning)): when requested, for the first plan, nightly at 03:00 or
    when older than 6 h; 15 min after a failed attempt.
-5. `reminders`: due reminders notified.
-6. `departure_check`, every 2 min ([D22](#d22--departure-check)).
-7. `retention` and `conversation_retention`: once a day from 04:00.
-8. `travel_profiles`: day profiles of the timetable served, last (with MOTIS only).
+4. `reminders`: due reminders notified.
+5. `departure_check`, every 2 min ([D22](#d22--departure-check)).
+6. `retention` and `conversation_retention`: once a day from 04:00.
+7. `travel_profiles`: day profiles of the timetable served, last (with MOTIS only).
 
 Then the worker touches its heartbeat file and waits for the next round.

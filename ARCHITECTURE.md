@@ -23,7 +23,7 @@ et indépendants du LLM.
 | B01 | Conversation : gérer toutes les fonctionnalités métier sans commande technique ; questions uniquement si information indispensable ou ambiguïté significative. |
 | B02 | Événements personnels : créer, consulter, modifier, déplacer, annuler ; horaires fixes ou flexibles, journée entière, plusieurs jours, récurrences et exceptions, lieux, heure donnée. |
 | B03 | Tâches : description, durée estimée si connue, échéance facultative, fractionnement, progression, lieu éventuel ; conserver les tâches non planifiables. |
-| B04 | Université : cours et examens fixes synchronisés depuis iCal, modifications et annulations sans doublon. |
+| B04 | Université : cours et examens fixes synchronisés depuis les agendas de cours de Home Assistant, modifications et annulations sans doublon. |
 | B05 | Études : volume par matière, échéance jamais dépassée sans accord, séances flexibles, minutes réellement travaillées. |
 | B06 | Sport : programme du coach autorisé, entraînements flexibles, compétitions fixes, prescription et ordre des séances respectés. |
 | B07 | Disponibilités, préférences, contraintes : règles permanentes, récurrentes, temporaires et exceptions, par conversation. |
@@ -98,10 +98,11 @@ Restent à faire, par les étapes du §13 :
 
 ### Règles détaillées
 
-- Les cours et examens universitaires (iCal) sont fixes ; iCal reste l'autorité sur ses
-  événements et ses changements (ajout, annulation, horaire) sont appliqués immédiatement, même
-  le jour même, sans accord. Un cours est une activité fixe comme les autres (source `ical`),
-  que seuls la synchronisation, la présence déclarée et la réponse « examen » modifient.
+- Les cours et examens universitaires (agendas de cours de Home Assistant, §6) sont fixes ;
+  leur agenda reste l'autorité sur ses événements et ses changements (ajout, annulation,
+  horaire) sont appliqués immédiatement, même le jour même, sans accord. Un cours est une
+  activité fixe comme les autres (source `ical`), que seuls la synchronisation, la présence
+  déclarée et la réponse « examen » modifient.
 - Une seule sorte de donnée, l'activité (étude, tâche, entraînement, compétition, événement
   personnel) : l'étude, les tâches, les entraînements et les sorties sont flexibles (en un bloc
   ou en séances) ; les compétitions et les rendez-vous fixes ne bougent jamais.
@@ -316,7 +317,7 @@ supplémentaire.
 |---|---|
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `tool` : outil des assistants, sinon réservée aux clients de l'API, `acknowledge_notification` pour Home Assistant) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`) et les relit (`list_activities` avec `source`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Ce que Tempo donne à la conversation de Lia ; Tempo n'appelle aucun modèle (issue #32). `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré avec le plan calculé (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants puis publie ce plan tel quel (issue #2) ; brouillons, reprise, `decide_proposal`. `conversation.py` : consigne du service (`SERVICE`, règles `RULES`) servie à Lia ; la boucle d'appels d'outils, son budget de temps et le modèle sont ceux de Lia (`lia.loop`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/zones` (`api/zones.py`, issue #34 : les zones choisies dans HA, poussées comme la position, jamais une opération ; §7), `/v1/calendars` (`api/calendars.py`, issue #25 : les agendas cochés dans HA, poussés comme les zones, jamais une opération ; §6), `/calendar/<jeton>/<flux>.webcal` (redirection vers le flux en `webcal:`, pour s'abonner d'un geste depuis les options de HA), `/v1/ics` (`api/ics.py`, réglage technique : URL iCal de l'université, saisie dans les options de HA jusqu'à la 0.23.2 et effacée par la bascule vers un agenda de cours (#25) ; la route est encore servie, son retrait est l'issue #62 ; `GET` rend l'URL enregistrée et la dernière synchronisation (`job_statuses`) ; `PUT` l'enregistre (https seulement) ou l'efface (`null`), un refus 422 ne cite pas la valeur ; stockée en clair dans `app_setting`, donc dans les sauvegardes ; jamais journalisée, auditée sans sa valeur, jamais lue par le catalogue ni exposée au LLM), et trois flux iCalendar **en lecture seule** (`api/calendar_feed.py`, issues #28 et #38) : `/calendar/<jeton>/planning.ics` (« Planning Tempo » : ce que Tempo crée, activités et séances, compétitions comprises, sans les trajets ni les entraînements ; un cours importé n'est jamais republié, filtré par sa provenance `source` `ical`, jamais par son titre ; Tempo s'en sert toujours pour planifier), `/calendar/<jeton>/entrainements.ics` (« Entraînements Tempo » : les entraînements, leurs consignes pour seule description) et `/calendar/<jeton>/trajets.ics` (« Trajets Tempo » : un événement par trajet, du départ à l'arrivée, titré par ses seules lignes, p. ex. « E110 → 18 », décrit par `transport.itinerary.describe_travel` comme dans Home Assistant (étapes, arrêts, quais, « À savoir : »), lié par `RELATED-TO` à l'activité qu'il sert (`schedule_items` `activity_ref`, l'ancre du trajet)) ; chaque élément est dans un seul flux (`feed_of`) ; de J−14 à J+60 ; heures en UTC (justes après minuit et au changement d'heure) ; identifiants stables d'un recalcul à l'autre (activité, séance et trajet gardent leur ligne) ; un jour sans trajet donne un flux valide vide ; pour l'abonnement d'un agenda de téléphone ; l'ancien `/calendar/<jeton>.ics` est retiré ; `/v1/status` donne `calendar_paths` à Home Assistant, qui affiche les URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton ou flux inconnu = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/zones` (`api/zones.py`, issue #34 : les zones choisies dans HA, poussées comme la position, jamais une opération ; §7), `/v1/calendars` (`api/calendars.py`, issue #25 : les agendas cochés dans HA, poussés comme les zones, jamais une opération ; §6), `/calendar/<jeton>/<flux>.webcal` (redirection vers le flux en `webcal:`, pour s'abonner d'un geste depuis les options de HA), et trois flux iCalendar **en lecture seule** (`api/calendar_feed.py`, issues #28 et #38) : `/calendar/<jeton>/planning.ics` (« Planning Tempo » : ce que Tempo crée, activités et séances, compétitions comprises, sans les trajets ni les entraînements ; un cours importé n'est jamais republié, filtré par sa provenance `source` `ical`, jamais par son titre ; Tempo s'en sert toujours pour planifier), `/calendar/<jeton>/entrainements.ics` (« Entraînements Tempo » : les entraînements, leurs consignes pour seule description) et `/calendar/<jeton>/trajets.ics` (« Trajets Tempo » : un événement par trajet, du départ à l'arrivée, titré par ses seules lignes, p. ex. « E110 → 18 », décrit par `transport.itinerary.describe_travel` comme dans Home Assistant (étapes, arrêts, quais, « À savoir : »), lié par `RELATED-TO` à l'activité qu'il sert (`schedule_items` `activity_ref`, l'ancre du trajet)) ; chaque élément est dans un seul flux (`feed_of`) ; de J−14 à J+60 ; heures en UTC (justes après minuit et au changement d'heure) ; identifiants stables d'un recalcul à l'autre (activité, séance et trajet gardent leur ligne) ; un jour sans trajet donne un flux valide vide ; pour l'abonnement d'un agenda de téléphone ; l'ancien `/calendar/<jeton>.ics` est retiré ; `/v1/status` donne `calendar_paths` à Home Assistant, qui affiche les URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton ou flux inconnu = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, lumière du jour), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -324,8 +325,8 @@ supplémentaire.
 | `planning/` | Chargement des entrées, moteur (`engine.py`, dont la détection unique des conflits `find_conflicts` et les ancres des trajets), publication du plan dans `plan_item` avec identifiants stables et journal des calculs `schedule_version` (`service.py`), décisions sur propositions (`proposals.py`), vues, profils de trajet (`profiles.py` : lieux utilisés par jour, contexte, versions, lecture, §7). |
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
 | `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, lieux de base avec changement après le dernier cours et contrôle du pavage, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
-| `sync/` | iCal (`ics.py`, enregistrement `ics_repository.py`). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
-| `worker/` | Boucle de jobs avec état dans `job_run` : iCal, séries, profils de trajet, replanification, rappels, contrôle de départ (`trip_tracking`), rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
+| `sync/` | Agendas importés de Home Assistant (`ics.py` : leurs événements en occurrences fixes ; `ics_repository.py` : rapprochement et enregistrement). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
+| `worker/` | Boucle de jobs avec état dans `job_run` : séries, profils de trajet, replanification, rappels, contrôle de départ (`trip_tracking`), rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
 | `custom_components/tempo` (racine du dépôt) | Intégration HACS, à la racine comme HACS l'exige ; son projet de développement (tests, `pyproject.toml`, `uv.lock`) est dans `homeassistant/`. Jusqu'à 0.10.0 : dépôt séparé `tempo-homeassistant`. |
 
 ## 4. Conversation et contrat d'opérations
@@ -345,8 +346,8 @@ Contrat (implémenté) :
   que la colonne ou la bibliothèque ne peut pas représenter (entier au-delà de 32 bits, date
   après l'an 9999) fait échouer l'opération sans rien écrire, avec l'erreur « valeur hors
   limites » (`catalog.run_operation`).
-  `CALENDAR_FUTURE` (60 jours) est la fenêtre de synchronisation (iCal, séries, flux
-  exporté), pas une borne de saisie ; la fenêtre d'une activité
+  `CALENDAR_FUTURE` (60 jours) est la fenêtre connue du calendrier (séries, flux
+  exporté ; l'intégration lit les agendas aussi loin, §6), pas une borne de saisie ; la fenêtre d'une activité
   flexible n'a pas de borne haute (le planificateur ne regarde que son horizon). Un texte
   enregistré est borné par la longueur de sa colonne, les notes (sans longueur en base) par
   `MAX_NOTES_CHARS` (refusées au-delà, dans la conversation comme pour un service).
@@ -443,7 +444,7 @@ Contrat (implémenté) :
 - Un champ de lieu (`place_id`, `depart_from`, lieu prévu, résidence, point d'accès, lieux de
   départ et d'arrivée d'une condition de trajet) reçoit
   l'identifiant, le nom ou un alias d'un lieu connu, traduit avant toute écriture
-  (`PlaceDirectory.resolve`, comme la synchronisation iCal) : la base ne contient que des
+  (`PlaceDirectory.resolve`, comme la synchronisation des agendas) : la base ne contient que des
   lieux. Inconnu, l'opération répond par une erreur écrite pour l'utilisateur (« lieu
   inconnu : « X ». Où est-ce ? … ») ; la consigne de Lia donne la suite : demander où c'est,
   chercher l'adresse (`find_address`) et faire confirmer le résultat, enregistrer le lieu
@@ -605,7 +606,7 @@ Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic jusqu'à `004
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
 `race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
 par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
-seule synchronisation iCal, de source `ical`),
+seule synchronisation des agendas de cours, de source `ical`),
 `work_log`, `recurrence_series`, `plan_item` (le plan publié : séances des activités
 flexibles et trajets, §8), `schedule_version` (journal des calculs : issue, diagnostics et
 différences de chaque calcul), `place`, `place_alias`, `base_location` (lieux de base, les
@@ -613,7 +614,7 @@ résidences), `planned_location` (lieux prévus), `travel_profile` (trajets d'un
 `place_access` (points d'accès aux transports, permanents ou temporaires), `class_attendance` (présence déclarée à une
 occurrence de cours), `phone_position`, `slot` (les conditions d'horaire et de trajet),
 `proposal`, `notification`, `reminder`, `audit_entry`, `job_run`,
-`sync_run` (une synchronisation d'un flux iCal, nommé), `replan_state` (ligne unique :
+`sync_run` (une synchronisation d'un agenda importé, nommé par son entité), `replan_state` (ligne unique :
 demande de recalcul, ses motifs et dernière tentative du worker), `app_setting` (réglages, heures
 données pour des jours de changement de lieu de base `residence_switches`, valeurs générales des
 séances `session_preferences`).
@@ -804,82 +805,69 @@ déclarer faite.
 
 Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-the-imported-calendars).
 
-- **Université** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence est une
-  activité fixe de catégorie `class`, de source `ical` (même identifiant d'une synchronisation à
-  l'autre) ; identité `source_ref` = flux, UID, RECURRENCE-ID UTC (`occurrence_ref`) ; titre =
-  SUMMARY (300 caractères au plus), durée comptée en minutes entières, arrondie au-dessus (ses
-  heures exactes restent dans sa fenêtre), lieu = LOCATION traduit par les alias avant l'écriture
-  (`place_id`, seul lu par le planificateur et le routage ; le texte écrit par l'agenda est
-  gardé à côté, `ActivityRow.room` dans `received`, uniquement pour annoncer et publier un
-  changement de salle : issue #38) ; chaque salle n'y compte que par son bâtiment, la
-  partie avant son premier point (« NiDeVinci.Vaughan, NiDeVinci.Russel » → « NiDeVinci »,
-  `ics_repository.buildings`), les alias des cours étant des codes de bâtiment. Les
-  26 bâtiments de l'UMONS sont des lieux dès le schéma `0037` (données dans la migration,
-  rien dans le code : un lieu par bâtiment, ses codes en alias, sans doublon avec un lieu qui
-  nommait déjà le bâtiment ; les alias de salle, avec un point, supprimés ; données relevées :
-  §12) : un cours dans l'un d'eux trouve son lieu sans question ;
-  « Cha.BioPark.* » est « Cha », le campus de Charleroi (le Biopark de Gosselies, à ~6,5 km,
-  n'a pas de code propre). Une LOCATION qu'aucun alias ne traduit laisse le cours
-  sans lieu (temps bloqué, pas de trajet) et la synchronisation demande où il a lieu, une fois
-  par texte (le premier cours qui le porte, échéance à son début, clé
-  `location:<flux>:<empreinte>`) ; dès que l'utilisateur a enregistré le lieu avec cet alias,
-  la synchronisation suivante (au plus `ICS_INTERVAL_MINUTES`, 30 min, plus tard) place les
-  cours et résout la question ; un alias changé met aussi à jour les cours à la
+- **Agendas de Home Assistant** (issue #25, `api.calendars`) : seule entrée des cours et des
+  autres engagements importés. L'utilisateur coche ses agendas une fois dans les options de
+  l'intégration, en « Agendas de cours » (des cours) ou « Autres agendas (occupés) » (des
+  engagements fixes, catégorie `personal`). L'intégration les lit dans HA (`async_get_events`
+  de l'entité : uid et recurrence_id, que `calendar.get_events` ne rend pas) de la veille à
+  67 jours, au plus toutes les 5 min (un agenda CalDAV interroge son serveur à chaque
+  lecture), et les pousse par `PUT /v1/calendars` quand leur contenu change, au moins une fois
+  par jour. Chaque agenda est rapproché sous son entité (`sync.ics_repository.sync_feed`,
+  « Rapprochement d'un agenda » ci-dessous) ; les sept derniers jours lus (`ICS_MARGIN`)
+  servent seulement à apparier un événement déplacé. Un événement journée entière est affiché,
+  jamais du temps occupé (catégorie `personal`, `all_day`) ; sans UID ou de durée nulle, il est
+  signalé, jamais gardé. Un agenda que HA n'a pas pu lire arrive « indisponible » et garde ses
+  événements ; un agenda vide alors qu'il en avait est `suspect` ; un agenda décoché perd ses
+  événements sur la période lue. La catégorie suit la liste de l'agenda. Le lieu d'un cours se
+  lit par ses bâtiments, celui d'un autre engagement tel qu'il est écrit ; un événement
+  journée entière n'a ni trajet ni question de lieu ; « Changements de cours » ne publie que
+  des cours. L'agenda fait autorité sur chacun de ses événements : en conversation, on ne les
+  modifie ni ne les annule, la lecture suivante déferait le changement
+  (`catalog.IMPORTED_CHANGES`) ; seuls leurs trajets changent, et un autre engagement se
+  déclare fait ou manqué comme toute activité. Tempo ne lit lui-même aucun agenda : sans agenda
+  coché, rien n'est importé. Une poussée ne touche que les événements des agendas de HA
+  (`HA_FEED`) : un événement importé sous un autre nom de flux reste tel quel.
+- **Rapprochement d'un agenda** (`sync/ics.py`, `sync/ics_repository.py`) : chaque occurrence
+  est une activité fixe de source `ical`, de la catégorie de son agenda (`class` pour un agenda
+  de cours ; même identifiant d'une synchronisation à l'autre) ; identité `source_ref` = flux
+  (l'entité de l'agenda), UID, identifiant de récurrence donné par HA (`occurrence_ref` ;
+  plusieurs événements de même identité sont tous gardés, chacun connu par son début) ; titre =
+  celui de l'événement (300 caractères au plus), durée comptée en minutes entières, arrondie
+  au-dessus (ses heures exactes restent dans sa fenêtre), lieu = celui de l'événement, traduit
+  par les alias avant l'écriture (`place_id`, seul lu par le planificateur et le routage ; le
+  texte écrit par l'agenda est gardé à côté, `ActivityRow.room` dans `received`, uniquement pour
+  annoncer et publier un changement de salle : issue #38) ; chaque salle d'un cours n'y compte
+  que par son bâtiment, la partie avant son premier point (« NiDeVinci.Vaughan,
+  NiDeVinci.Russel » → « NiDeVinci », `ics_repository.buildings`), les alias des cours étant
+  des codes de bâtiment. Les 26 bâtiments de l'UMONS sont des lieux dès le schéma `0037` (données dans la
+  migration, rien dans le code : un lieu par bâtiment, ses codes en alias, sans doublon avec un
+  lieu qui nommait déjà le bâtiment ; les alias de salle, avec un point, supprimés ; données
+  relevées : §12) : un cours dans l'un d'eux trouve son lieu sans question ; « Cha.BioPark.* »
+  est « Cha », le campus de Charleroi (le Biopark de Gosselies, à ~6,5 km, n'a pas de code
+  propre). Un lieu écrit qu'aucun alias ne traduit laisse le cours sans lieu (temps bloqué, pas
+  de trajet) et la synchronisation demande où il a lieu, une fois par texte (le premier cours
+  qui le porte, échéance à son début, clé `location:<flux>:<empreinte>`) ; dès que l'utilisateur
+  a enregistré le lieu avec cet alias, la synchronisation suivante (la poussée suivante de
+  l'agenda par Home Assistant : quand son contenu change, au plus tard le jour suivant) place
+  les cours et résout la question ; un alias changé met aussi à jour les cours à la
   synchronisation suivante. L'avis « … modifié » porte sur tout changement d'un événement des
   7 jours à venir (`NEAR_TERM_CHANGE`), cours ou engagement d'un autre agenda : ajouté ou
   supprimé, sinon tout ce qui diffère, ancienne valeur → nouvelle : titre, heures, lieu, salle
   (issue #38, décision de l'utilisateur du 20/12 confirmée le 22/12 : tout changement est
-  annoncé, sans règle particulière ; `ics_repository._told`) ; un changement du seul STATUS
-  (TENTATIVE ↔ CONFIRMED) n'est pas un changement annoncé. Une
-  synchronisation ne demande un recalcul que pour un changement annoncé, ou si l'ancienne ou la
-  nouvelle heure d'un cours changé commence avant la limite de ce que le calcul lit
-  (`planning.service.read_until` : la fin du jour de l'horizon, ou de la dernière échéance
-  d'une activité flexible que le calcul lit, si elle est plus loin ; un cours déjà passé
-  compte, il fixe le changement de résidence de son jour) ; un cours qui entre dans la fenêtre
-  glissante, ou change bien plus tard, attend le recalcul de nuit (issue #9). Un
-  événement TENTATIVE est un cours comme un autre ; disparition ou
-  annulation dans le flux ⇒ `cancelled` (historique gardé), réapparition ⇒ `active` ; une
-  seule règle contre les suppressions massives :
-  un flux vide alors que des cours sont actifs ⇒ sync `suspect`, suppressions retenues (les
-  vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; événements journée
-  entière et repères de durée nulle (congés, échéances) jamais traités comme des engagements,
-  signalés seulement s'ils tombent dans la fenêtre synchronisée ; verrou consultatif par
-  source ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës résolues sur la
-  première occurrence, avec avertissement ; une série déplacée est appariée par UID et mise à
-  jour en place. Une panne ou un import partiel n'est jamais une suppression générale. L'URL
-  du flux était saisie dans les options de l'intégration HA jusqu'à la 0.23.2 (`PUT /v1/ics`,
-  §3) ; un agenda de cours de HA la remplace (« Agendas de Home Assistant » ci-dessous) ; le
-  worker la lit
-  en base à chaque tour et synchronise une URL nouvelle dès ce tour, sans attendre
-  `ICS_INTERVAL_MINUTES`. Sans URL, rien n'est synchronisé ; effacer l'URL laisse les cours
-  déjà importés.
-- **Agendas de Home Assistant** (issue #25, `api.calendars`) : l'utilisateur coche ses agendas
-  une fois dans les options de l'intégration, en « Agendas de cours » (des cours) ou « Autres
-  agendas (occupés) » (des engagements fixes, catégorie `personal`). L'intégration les lit dans
-  HA (`async_get_events` de l'entité : uid et recurrence_id, que `calendar.get_events` ne rend
-  pas) de la veille à 67 jours, et les pousse par `PUT /v1/calendars` quand leur contenu change,
-  au moins une fois par jour. Chaque agenda est rapproché comme le flux iCal
-  (`sync.ics_repository.sync_feed`, flux = son entité, mêmes avis, même recalcul, mêmes
-  questions de lieu) ; les sept derniers jours lus servent seulement à apparier un événement
-  déplacé. Un événement journée entière est affiché, jamais du temps occupé (catégorie
-  `personal`, `all_day`) ; sans UID ou de durée nulle, il est signalé, jamais gardé. Un agenda
-  que HA n'a pas pu lire arrive « indisponible » et garde ses événements ; un agenda vide alors
-  qu'il en avait est `suspect` ; un agenda décoché perd ses événements sur la période lue. La
-  catégorie suit la liste de l'agenda. Le lieu d'un cours se lit par ses bâtiments, celui d'un
-  autre engagement tel qu'il est écrit ; un événement journée entière n'a ni trajet ni question
-  de lieu ; « Changements de cours » ne publie que des cours. L'agenda fait autorité sur chacun
-  de ses événements, comme l'iCal sur un cours : en conversation, on ne les modifie ni ne les
-  annule, la lecture suivante déferait le changement (`catalog.IMPORTED_CHANGES`) ; seuls leurs
-  trajets changent, et un autre engagement se déclare fait ou manqué comme toute activité. Bascule
-  (`sync.ics_repository.take_over`, jugée une fois pour tous les agendas de cours d'une
-  poussée) : tant que le flux iCal du worker a des cours sur la période lue, les agendas de
-  cours ne s'appliquent que si l'un d'eux en nomme un (même UID, même début) ; sinon c'est
-  signalé « horaire non reconnu » et rien ne change (lecture vide, agenda mal choisi). Quand
-  ils s'appliquent, chaque cours nommé devient celui de son agenda, avec la réponse de
-  l'utilisateur sur un examen et ses trajets ; les autres cours du flux sont retirés sur la
-  période lue et l'URL iCal est effacée, donc le worker s'arrête ; un téléchargement en cours
-  dont l'URL n'est plus celle enregistrée n'importe rien. L'intégration lit les agendas au
-  plus toutes les 5 min (un agenda CalDAV interroge son serveur à chaque lecture).
+  annoncé, sans règle particulière ; `ics_repository._told`). Une synchronisation ne demande un
+  recalcul que pour un changement annoncé, ou si l'ancienne ou la nouvelle heure d'un cours
+  changé commence avant la limite de ce que le calcul lit (`planning.service.read_until` : la
+  fin du jour de l'horizon, ou de la dernière échéance d'une activité flexible que le calcul
+  lit, si elle est plus loin ; un cours déjà passé compte, il fixe le changement de résidence de
+  son jour) ; un cours qui entre dans la fenêtre glissante, ou change bien plus tard, attend le
+  recalcul de nuit (issue #9). Un événement disparu de son agenda ⇒ `cancelled` (historique
+  gardé), réapparition ⇒ `active` ; une seule règle contre les suppressions massives : un agenda
+  lu vide alors que des événements sont actifs ⇒ sync `suspect`, suppressions retenues (les
+  vraies annulations, même nombreuses, s'appliquent) ; UID invalides jamais supprimés ; verrou
+  consultatif par agenda ; heures inexistantes (passage à l'heure d'été) normalisées, ambiguës
+  résolues sur la première occurrence, avec avertissement ; une série déplacée est appariée par
+  UID et mise à jour en place. Une panne (agenda indisponible) ou une lecture vide n'est jamais
+  une suppression générale.
 - **Sport** : entraînements et compétitions se disent dans la conversation ou arrivent d'un
   service connecté (§4). Décision de l'utilisateur du 21/12 (« par Tempo, dès le mail ») :
   coachbox envoie les séances à Tempo à chaque e-mail du coach, Tempo les place et HA les
@@ -1851,7 +1839,7 @@ trajets changés
 l'observation du worker). Une heure fixée par `update_event` est déjà dans le plan : le résultat
 de l'opération rapporte ce déplacement, le calcul suivant seulement ce qu'il induit.
 
-**Opérations automatiques** : synchronisation iCal (immédiate), réoptimisation (le jour même
+**Opérations automatiques** : synchronisation des agendas (à chaque poussée de Home Assistant), réoptimisation (le jour même
 compris : tout ce qui n'est ni fixe, ni commencé est replacé librement, une heure donnée
 tenue par sa condition),
 nouvel essai après une panne MOTIS, rappels, contrôle de départ.
@@ -2451,8 +2439,9 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
 Diagramme de déploiement : [D16](docs/model/architecture.md#d16--deployment).
 
 - Réseaux : `backend` et `routing` internes ; `egress` pour ce qui sort ou se joint entre
-  services : l'API, le worker (iCal), le relais, la mise à jour des données, coachbox (IMAP,
-  Claude), Lia et la porte MCP de la maison, qui y joignent l'API (`http://api:8000`). `api` publie un seul port sur le
+  services : l'API, le relais, la mise à jour des données, coachbox (IMAP, Claude), Lia et la
+  porte MCP de la maison, qui y joignent l'API (`http://api:8000`) ; le worker ne joint que
+  la base et MOTIS, rien au-dehors. `api` publie un seul port sur le
   nœud (`TEMPO_API_PORT`, défaut 18000, mode `host`) : Home Assistant, en réseau `host`,
   l'appelle à `http://<IP du serveur>:18000` ; ce port n'est pas ouvert sur Internet. Un tunnel
   Cloudflare facultatif publie uniquement `/calendar/` vers ce port ; toutes ses requêtes ont
@@ -2468,17 +2457,12 @@ Diagramme de déploiement : [D16](docs/model/architecture.md#d16--deployment).
   OpenAPI désactivé côté HTTP ; secrets Docker (`/run/secrets`) ; images non root, système de
   fichiers en lecture seule, dépendances épinglées ; image officielle `postgres:16.16-alpine3.24` (version exacte testée) pour
   la base et la sauvegarde, un seul rôle PostgreSQL propriétaire du schéma ; journalisation
-  standard (`logging.basicConfig`, `httpx2` limité aux avertissements car certaines URL sont
-  secrètes, pas de journal d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni
-  données personnelles. Un contenu importé peut figurer dans une question : le titre d'un cours
-  venu d'un agenda est dans « Tu vas au cours ? » et dans ce que Lia en lit ; c'est une donnée
+  standard (`logging.basicConfig`, `httpx2` limité aux avertissements : ses lignes de requête
+  porteraient l'URL entière, dont les coordonnées d'une recherche MOTIS ; pas de journal
+  d'accès : un chemin `/calendar/` porte son jeton), sans jeton ni données personnelles. Un
+  contenu importé peut figurer dans une question : le titre d'un cours venu d'un agenda est
+  dans « Tu vas au cours ? » et dans ce que Lia en lit ; c'est une donnée
   pour Lia (§2), risque accepté pour un flux personnel, sans protection en plus (11/12).
-  L'URL iCal de l'université, saisie dans HA, n'est pas un secret
-  Docker : elle est stockée en clair en base (choix de l'utilisateur), donc dans les
-  sauvegardes. Elle transite de HA au backend en HTTP clair sur le réseau local (`PUT /v1/ics`
-  sur le port publié de l'API, sans TLS : pile de production de mtx26/infrastructure).
-  Seul le jeton de Home Assistant y donne accès : un service connecté est limité aux opérations
-  de sa source (§2, « Services connectés »).
 - Fiabilité : migrations Alembic sérialisées par verrou consultatif ; transactions et points de
   sauvegarde ; versions de planning ; sauvegarde quotidienne + exercice de restauration ;
   health checks (API, relais, worker par battement, MOTIS) ; retries bornés ; calculs en UTC,
@@ -2489,10 +2473,9 @@ Diagramme de déploiement : [D16](docs/model/architecture.md#d16--deployment).
   par l'utilisateur »).
 - Performance : horizon glissant (14 jours par défaut, cibles lointaines conservées en part
   proportionnelle), séries matérialisées sur 60 jours, calcul limité à 30 s (worker) ou 20 s
-  (conversation). Le worker
-  synchronise l'iCal toutes les 30 min (`ICS_INTERVAL_MINUTES`), une URL nouvelle dès le tour
-  suivant (tick de 30 s), et contrôle le
-  départ toutes les 2 min (`DEPARTURE_INTERVAL_MINUTES`), réglables par l'environnement.
+  (conversation). Le worker fait un tour toutes les 30 s (`TICK_SECONDS`), matérialise les
+  séries toutes les 30 min (`SERIES_INTERVAL_MINUTES`, sans réglage) et contrôle le départ
+  toutes les 2 min (`DEPARTURE_INTERVAL_MINUTES`, réglable par l'environnement).
 - Observabilité : `/health` reste le contrôle de vie pour Docker et Uptime Kuma.
   `/v1/diagnostics` authentifié combine les statistiques PostgreSQL, l'historique `job_run`,
   le dernier succès des jobs, le dernier signal du worker et les états de MOTIS et du relais.
@@ -2526,7 +2509,7 @@ Diagramme de déploiement : [D16](docs/model/architecture.md#d16--deployment).
 
 ## 12. État réel et recette
 
-État actuel de Tempo (version 0.37.2) : ce qui fonctionne, ce qui n'est vérifié qu'en partie,
+État actuel de Tempo : ce qui fonctionne, ce qui n'est vérifié qu'en partie,
 les limites et écarts connus, les points laissés à l'utilisateur. Les règles sont aux §1 à §11,
 les décisions techniques au §13 ; cette section ne dit que leur état réel.
 
@@ -2539,7 +2522,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B01 Conversation | Partiel | Le corpus de conversation passe par la boucle de Lia (`tests/integration/lia_pilot.py`, modèle simulé par un transport `httpx2` scripté, PostgreSQL réel : `test_assistant.py`, `test_assistant_characterization.py`, `test_turn_protocol.py`) ; contrat Home Assistant par `test_ha_contract.py`. **Écart** : Lia y est épinglée sur `lia-v0.3.1` (`backend/pyproject.toml`, `[tool.uv.sources]`) alors que les boutons `lia.buttons` demandent Lia 0.7.0 (§10) et que la production sert une version plus récente encore (pile de mtx26/infrastructure) : le corpus ne teste pas la version en service. Le modèle réel de Lia n'est pas vérifié. |
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée ou informative, plusieurs jours, série, exception, « suivantes », série entière, heure donnée (condition stricte datée, #43) (`test_operations.py`, `test_conditions.py`). |
 | B03 Tâches | Vérifié | Activités `task` : sans durée puis estimée, planifiée, progression idempotente, minutes déclarées au-delà de la séance enregistrées telles quelles (#58) ; fractionnement indépendant du lieu ; tâche située en plusieurs séances avec trajets ; tâche terminée : séances restantes annulées, jamais manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
-| B04 Université | Partiel | Import, modifications, annulations, synchronisation `suspect` (flux vide alors que des cours sont actifs), changement d'heure, éléments ignorés notifiés (`test_ics.py`, `test_class_characterization.py`) ; flux réel validé localement le 25/11/2026 ; depuis la 0.24.0, un agenda de cours de Home Assistant le remplace (bascule `take_over`, à vérifier en réel). **Non vérifié en vrai** : un changement de salle ou d'heure d'un vrai cours (#38). Retrait du flux iCal hérité prévu (#62, §13). |
+| B04 Université | Partiel | Les cours viennent des agendas de cours de Home Assistant (§6) : import, modifications, annulations, synchronisation `suspect` (agenda lu vide alors que des cours sont actifs), changement d'heure, éléments ignorés notifiés (`test_calendar_events.py`, `test_calendars.py`, `test_class_characterization.py`, `test_worker.py`). **Non vérifié en vrai** : un changement de salle ou d'heure d'un vrai cours (#38). |
 | B05 Études | Vérifié | Séances jusqu'à 120 min par défaut, sans séance minimale (#47), sans plafond quotidien ni nombre par matière ; deux séances de la même activité à moins de 60 min évitées (préférence) ; pause de 15 min ; dépassement limité à l'arrondi de la grille ; reste plus court qu'une séance minimale demandée ni placé ni signalé ; répartition régulière jusqu'à l'échéance ; aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`, `test_engine.py`). **Non vérifié en vrai** : découpage d'un vrai travail sans minimum (#47 ; une activité sans minimum montre `session_minutes: [1, 120]`). |
 | B06 Sport | Partiel | Entraînements flexibles et compétitions fixes, en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe, élément protégé ⇒ proposition, ordre et jour conseillé, durée inconnue ⇒ à confirmer, relecture de ses seuls éléments ; #42 ; `test_services.py`, `test_review_gaps.py`, `test_coachbox_contract.py`). E-mails du coach lus par coachbox (dépôt séparé). coachbox réel contre Tempo vu en production en décembre (relevé du 21/12, mtx26/coachbox#4). |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou pondérée, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée : ses jours seulement ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
@@ -2550,9 +2533,9 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`const.REPLAN_RETRY_AFTER`, `test_worker.py`) ; conflits de toutes catégories notifiés, et fermés quand le calcul ne les relève plus (`planning/service.py:1292`, `test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées. Une décision se prend en premier (#44) : refusée après une lecture du tour ou après la première réponse du modèle (`lia/answer`) (`test_mcp_lia.py::test_a_decision_comes_before_anything_the_model_reads`) ; tout outil de Claude autre que `propose_changes` après son aperçu le périme (`test_mcp.py::test_a_read_after_claude_s_preview_makes_it_lapse`). **Écarts** (§4) : ce que le modèle lit avant de décider échappe à la garde (données de la demande en attente données avec le message ; chez Claude, lectures avant l'aperçu ou par un autre service de la passerelle MCP de la maison) ; tous les fils de Claude n'en font qu'un, donc une lecture dans une autre conversation Claude périme aussi l'aperçu. |
 | B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon ; une notification en direct par trajet, ouverte `departure_notice_minutes` (60) avant le départ (#6) ; « Tu vas au cours ? » avec des boutons qui répondent à Lia ; questions et problèmes par Lia (#36 ; `test_lia_inbox.py`, `homeassistant/tests/test_notify_bridge.py`) ; livraison aux téléphones choisis, demande de position au seul téléphone du tracker (#46). **Non vérifié en vrai** : avec la vraie boucle de Lia et son modèle, sur un vrai téléphone, et sur un vrai trajet (notification en direct, départ, à bord, fin, bus manqué : #46, #10, #4, #6). |
-| B15 Autonomie | Vérifié (hors ligne) | Jobs testés sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés par pas de 10 min, PostgreSQL réel, cours déplacé par l'iCal, panne de routage, travail déclaré chaque soir : jobs sains, rappels émis une fois par échéance, aucune séance sur un cours, croissance bornée, cycle le plus long sous `2 × WORKER_SOLVER_SECONDS` (`tests/integration/test_soak.py`). Durée réelle d'un cycle : à remesurer, jamais mesurée en temps réel sur le serveur (« Mesures de référence »). |
+| B15 Autonomie | Vérifié (hors ligne) | Jobs testés sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés par pas de 10 min, PostgreSQL réel, cours déplacé dans son agenda, panne de routage, travail déclaré chaque soir : jobs sains, rappels émis une fois par échéance, aucune séance sur un cours, croissance bornée, cycle le plus long sous `2 × WORKER_SOLVER_SECONDS` (`tests/integration/test_soak.py`). Durée réelle d'un cycle : à remesurer, jamais mesurée en temps réel sur le serveur (« Mesures de référence »). |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history` (catalogue ; `test_decisions.py`, `test_operations.py`, `test_catalog_characterization.py`). |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0045`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0046`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
 
 ### Limites et écarts connus
 
@@ -2580,11 +2563,11 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   et `external_id`) ne sont pas traités à part ; la contrainte unique
   `activity(source, source_ref)` en fait échouer un, la réponse exacte du second n'est pas
   vérifiée.
-- **Refonte par les règles générales (§13).** Faites : la mesure de l'issue #40 (étape 1) et
-  la séparation de la spécification et de son journal (étape 2) ; de l'étape 3, les défauts
-  et décisions de l'issue #58 (une seule règle de cohérence, état « à confirmer » déduit).
-  À faire : les séries reliées (fin de l'étape 3, issue #41) et les étapes 4 à 7 (issues #59
-  à #62).
+- **Refonte par les règles générales (§13).** Faites : la mesure de l'issue #40 (étape 1), la
+  séparation de la spécification et de son journal (étape 2) et le retrait de l'ancien flux
+  iCal du worker (étape 6, issue #62) ; de l'étape 3, les défauts et décisions de l'issue #58
+  (une seule règle de cohérence, état « à confirmer » déduit). À faire : les séries reliées
+  (fin de l'étape 3, issue #41) et les étapes 4, 5 et 7 (issues #59 à #61).
 - **Fait avant l'heure et « un entraînement par jour ».** Un entraînement flexible déclaré
   fait avant l'heure prévue perd sa séance (décision du 23/12) : sans heure connue, il n'est ni
   au calendrier ni compté dans l'entraînement du jour (`service._trained_today`) ; fixe, il
@@ -2597,9 +2580,6 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 
 **Calendriers et sources**
 
-- **Flux iCal hérité (issue #62).** Le worker lit encore `ics_url` (`worker/jobs.py:225`) et
-  la route `/v1/ics` est encore servie (`api/app.py:359`, `api/ics.py`) ;
-  `recurring-ical-events` part avec eux (étape 4 du plan des agendas, §13).
 - **Zones et lieux (plan des agendas, §13).** L'intégration ne pousse que les zones choisies
   (`custom_components/tempo/config_flow.py:127`, étape 5) ; les zones écrites par Tempo et
   l'export des lieux utiles (étapes 6 et 7) ne sont pas faits.
@@ -2717,7 +2697,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 
 - **Versions.** La version du code se lit dans `backend/pyproject.toml` et
   `custom_components/tempo/manifest.json`, celle en production dans mtx26/infrastructure
-  (`portainer/assistant/stack.yml`) ; dernière migration : `0045_no_lock`.
+  (`portainer/assistant/stack.yml`) ; dernière migration : `0046_no_ical_feed`.
 - **CI.** Chaque release pose `X.Y.Z` et `latest` sur les images de `main` déjà testées
   (`.github/workflows/ci.yml`) ; Claude Code à la demande est présent
   (`.github/workflows/claude.yml`) ; la validation HACS ignore encore `topics`
@@ -2825,9 +2805,9 @@ réécrite à chaque changement de l'état réel, jamais complétée par des ent
   depuis Lia 0.3.0), son choix, son cache et sa mesure sont ceux de Lia (issue #32). Tempo garde un
   préfixe stable pour ce cache : outils puis consigne, identiques d'un appel à l'autre, vérifié
   par test (`tests/integration/test_assistant.py`).
-- iCal : `icalendar` + `recurring-ical-events`, avec pré-analyse de la source car la
-  bibliothèque ajoute un RECURRENCE-ID aux événements non récurrents et inverse silencieusement
-  DTSTART/DTEND incohérents.
+- iCal : `icalendar` écrit les flux publiés (`api/calendar_feed.py`). Tempo ne lit aucun flux
+  iCal : les agendas importés arrivent de Home Assistant, qui développe leurs récurrences
+  (« Agendas et lieux connus dans Home Assistant », plus bas).
 - Tests d'intégration PostgreSQL locaux via `pgserver` (PostgreSQL 16) ; PostgreSQL ≥ 15 requis
   (`NULLS NOT DISTINCT`).
 - PostgreSQL de production : image officielle Alpine (`postgres:16.16-alpine3.24`), pas
@@ -3017,12 +2997,9 @@ puis commit PostgreSQL sans coordinateur).
   tout agenda la première version, limitée à celui de l'université). Un cours annulé est
   publié « disparu » ; le point 3 de #38 est abandonné. Un événement journée entière d'un
   agenda est affiché, jamais du temps occupé.
-- **Bascule** (`take_over`, 0.24.0), sans mode fantôme, commande ni essai à blanc : un agenda de
-  cours reprend les cours du flux iCal qu'il nomme (même UID, même début : les identifiants
-  d'occurrence de HA ne suivent pas ceux de l'import iCal), retire les autres sur la période
-  lue et efface `ics_url`. Un agenda qui ne nomme aucun cours de l'horaire ne remplace rien
-  (« horaire non reconnu ») ; s'y ajoutent l'avis des cours retirés de la semaine et la
-  sauvegarde de la base avant le déploiement.
+- **Bascule.** Les agendas de cours ont remplacé le flux iCal du worker sans mode fantôme,
+  commande ni essai à blanc ; ce flux, sa route `/v1/ics` et son réglage sont retirés (issue
+  #62).
 - **Relecture.** Tous les agendas distants de HA (iCloud et tous les flux Remote Calendar) sont
   relus toutes les 5 min par une automatisation côté infrastructure (décision de l'utilisateur
   du 21/12, infrastructure#39) : un cours déplacé arrive dans HA en 5 min au plus.
@@ -3044,20 +3021,18 @@ puis commit PostgreSQL sans coordinateur).
   moodle-mcp est arrêté depuis le 19/12 (fuite du jeton).
 
 **Conséquences.**
-- Code supprimé à l'étape 4 : `sync/ics.py`, `fetch_ics` et `is_public_host`, `/v1/ics`,
-  `ics_url`, `recurring-ical-events` ; le worker perd sa sortie Internet ; `icalendar` reste
-  pour les flux publiés (`api/calendar_feed.py`) ; le point « iCal » en tête de ce §13 est mis
-  à jour à cette étape. À l'étape 5 : le choix des zones de l'intégration et son `_in_zones`.
-- Les cours gardent leur identité à la bascule : chacun est repris par son UID et son début.
+- Le worker n'appelle plus rien au-dehors ; `icalendar` reste pour les flux publiés
+  (`api/calendar_feed.py`). Code à supprimer à l'étape 5 : le choix des zones de l'intégration
+  et son `_in_zones`.
 - Ordre de déploiement : la pile d'infrastructure d'abord, puis l'image et l'intégration de
   même version. Une route n'est retirée qu'une version après le dernier appelant.
 
 **Étapes.** Faites : les tests de l'intégration sur HA 2026.12 (Python 3.14) et le minimum de
-`hacs.json` relevé (étape 1, 0.23.0) ; la bascule des agendas (étape 3, 0.24.0, à vérifier en
-réel) ; les échéances Moodle hors de Tempo (étape 8). L'étape 2, le mode fantôme, a été retirée
-le 21/12. Restent, sous leur numéro :
+`hacs.json` relevé (étape 1, 0.23.0) ; la bascule des agendas (étape 3, 0.24.0) ; le retrait
+de l'import iCal, de `/v1/ics` et de l'appel sortant du worker (étape 4, issue #62) ; les
+échéances Moodle hors de Tempo (étape 8). L'étape 2, le mode fantôme, a été retirée le 21/12.
+Restent, sous leur numéro :
 
-4. Retrait de l'import iCal, de `/v1/ics` et de la sortie Internet du worker (issue #62).
 5. Zones lues : toutes les zones stockées et `in_zones` de HA. Une seule fonction lie une zone
    à son lieu. La règle de l'arrêt MOTIS d'un lieu déplacé est à trancher ici (§12).
 6. Zones écrites : boîte d'envoi, état « en cours », recréation d'une zone retirée encore

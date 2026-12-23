@@ -1,7 +1,8 @@
 """Logging setup shared by every Tempo entry point (API, worker, relay, routing-data update).
 
-HTTP client libraries log every request line with its full URL at INFO level; some URLs are
-secrets (the private iCal feed URL), so ``httpx2`` only reports warnings and errors.
+HTTP client libraries log every request line with its full URL at INFO level; a URL can carry
+private data (the coordinates of a MOTIS journey search), so ``httpx2`` only reports warnings
+and errors.
 """
 
 import logging

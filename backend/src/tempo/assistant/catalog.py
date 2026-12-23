@@ -815,8 +815,8 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 @operation(
     "get_sources_status",
-    "Health and freshness of automatic jobs (iCal sync, re-plan, departure checks), last iCal "
-    "sync result and latest errors.",
+    "Health and freshness of automatic jobs (re-plan, departure checks), result of the last "
+    "read of a calendar of Home Assistant and latest errors.",
     NoInput,
     mutates=False,
 )
@@ -824,7 +824,7 @@ def get_sources_status(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     sync = ctx.session.scalars(select(SyncRun).order_by(SyncRun.started_at.desc())).first()
     return {
         "jobs": job_statuses(ctx.session),
-        "last_ical_sync": None
+        "last_calendar_sync": None
         if sync is None
         else {
             "at": _iso(sync.started_at),
@@ -2409,7 +2409,7 @@ class SettingsChangeIn(Strict):
     tracker_entity_id: str | None = Field(
         default=None, pattern=r"^device_tracker\.[a-z0-9_]{1,200}$"
     )
-    # The calendar is known that far ahead (iCal, recurrences).
+    # The calendar is known that far ahead (imported calendars, recurrences).
     horizon_days: int | None = Field(default=None, ge=1, le=CALENDAR_FUTURE.days)
     # Sent as ``maxTravelTime``, which MOTIS v2.11.4 passes on as is: nigiri (pinned by it)
     # never searches beyond ``kMaxTravelTime``, 5 days (``routing/limits.h``).

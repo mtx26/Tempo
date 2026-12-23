@@ -23,7 +23,6 @@ from tempo.api.assistant import document_operations
 from tempo.api.assistant import router as assistant_router
 from tempo.api.calendar_feed import CALENDARS, calendar_router
 from tempo.api.calendars import router as calendars_router
-from tempo.api.ics import router as ics_router
 from tempo.api.lia import lia_manager
 from tempo.api.location import router as location_router
 from tempo.api.mcp import McpClients, mcp_manager, token_client
@@ -356,7 +355,6 @@ def create_app(settings: Settings) -> FastAPI:
 
     app.include_router(location_router, dependencies=[Depends(require_token)])
     app.include_router(assistant_router, dependencies=[Depends(require_token)])
-    app.include_router(ics_router, dependencies=[Depends(require_token)])
     app.include_router(zones_router, dependencies=[Depends(require_token)])
     app.include_router(calendars_router, dependencies=[Depends(require_token)])
     if settings.calendar_token is not None:

@@ -28,7 +28,7 @@ again: an item is never duplicated. The other fields are those of the conversati
 
 | Field | Meaning |
 |---|---|
-| `source` | The service name, for example `coach`. Never `ical`, which belongs to the university timetable. Required with `external_id`. |
+| `source` | The service name, for example `coach`. Never `ical`, which belongs to the calendars imported from Home Assistant. Required with `external_id`. |
 | `external_id` | The service's stable identifier for the item. Required with `source`. |
 | `suggested_day` | A date: the day the service advises. A preference: Tempo may move the item. |
 | `suggested_time` | `HH:MM`: the advised time on `suggested_day` (required with it). |

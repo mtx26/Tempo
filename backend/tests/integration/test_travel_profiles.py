@@ -520,8 +520,7 @@ def test_profiles_are_the_last_job_of_a_worker_round(
     client = MotisClient(
         "http://routing:8080", http_client=httpx2.Client(transport=httpx2.MockTransport(motis))
     )
-    with httpx2.Client() as http:
-        worker.tick(sessions, http, client, TZ, NOW, False, True, None)
+    worker.tick(sessions, client, TZ, NOW, False, True)
     with sessions() as s:
         runs = {j.name: j for j in s.scalars(select(JobRunRow))}
     assert runs[PROFILES_JOB].last_status == "ok"

@@ -39,7 +39,6 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 | `TEMPO_MOTIS_URL` | api, worker | The MOTIS base URL, for example `http://routing:8080`. Without it, journey searches are unavailable and every trip is a routing outage. |
 | `TEMPO_RT_RELAY_URL` | api | Optional internal URL of the relay, read only by the diagnostics: `http://tempo-rt-relay:8090` in the provided stacks. |
 | `TEMPO_TIMEZONE` | api, worker | IANA time zone of the planning rules. Default `Europe/Brussels`. |
-| `TEMPO_ICS_INTERVAL_MINUTES` | worker | Interval of the iCal synchronisation. Default 30. |
 | `TEMPO_DEPARTURE_INTERVAL_MINUTES` | worker | Interval of the departure check. Default 2. |
 
 ### Belgian Mobility key and real-time relay

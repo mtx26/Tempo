@@ -15,7 +15,6 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-import httpx2
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
@@ -23,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import tempo.worker.__main__ as worker
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import ICS_URL_SETTING, WORKER_SOLVER_SECONDS
+from tempo.const import WORKER_SOLVER_SECONDS
 from tempo.db.models import (
     ActivityRow,
     JobRunRow,
@@ -36,8 +35,15 @@ from tempo.db.models import (
 )
 from tempo.db.store import active_version, set_setting
 from tempo.transport.routing import PlanPage, PlanRequest, RoutingUnavailableError
-from tempo.worker.jobs import fetch_ics
-from tests.integration.conftest import class_rows, one_class, reset, residences, study_hours
+from tests.integration.conftest import (
+    class_event,
+    class_rows,
+    one_class,
+    reset,
+    residences,
+    study_hours,
+    sync_classes,
+)
 from tests.integration.test_planning_service import TZ
 from tests.test_engine import FakeRouting
 
@@ -45,25 +51,16 @@ pytestmark = pytest.mark.integration
 START = datetime(2026, 12, 7, 6, tzinfo=TZ)
 DAYS = 7
 STEP = timedelta(minutes=10)
-FEED_URL = "https://uni.example/feed.ics"
 
 
-def feed(moved: bool) -> bytes:
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//soak//EN"]
+def feed(moved: bool) -> list[dict[str, Any]]:
+    """The calendar of courses as Home Assistant reads it (Friday's class moved or not)."""
+    events = []
     for offset in range(DAYS + 2):
         day = (START + timedelta(days=offset)).strftime("%Y%m%d")
         start, end = ("140000", "160000") if moved and offset == 4 else ("100000", "120000")
-        lines += [
-            "BEGIN:VEVENT",
-            f"UID:class-{offset}@u",
-            f"DTSTART;TZID=Europe/Brussels:{day}T{start}",
-            f"DTEND;TZID=Europe/Brussels:{day}T{end}",
-            "SUMMARY:Analyse",
-            "LOCATION:Auditoire A.1",
-            "END:VEVENT",
-        ]
-    lines.append("END:VCALENDAR")
-    return "\r\n".join(lines).encode()
+        events.append(class_event(f"class-{offset}@u", f"{day}T{start}", f"{day}T{end}"))
+    return events
 
 
 class Clock:
@@ -112,7 +109,6 @@ def setup(sessions: sessionmaker[Session]) -> str:
         residences(s, "home")
         set_setting(s, "tracker_entity_id", "device_tracker.phone")
         set_setting(s, "horizon_days", 7)
-        set_setting(s, ICS_URL_SETTING, FEED_URL)  # saved from Home Assistant (PUT /v1/ics)
         task = op(
             s,
             "create_event",
@@ -167,50 +163,37 @@ def push_position(sessions: sessionmaker[Session]) -> None:
 
 
 def test_worker_week_of_autonomous_operation(
-    sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+    sessions: sessionmaker[Session],
 ) -> None:
     task_id = setup(sessions)
-    served = {"moved": False}
-
-    def serve(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, content=feed(served["moved"]))
-
-    # Test feed host is not resolvable: accept it, keep every other fetch_ics guard.
-    monkeypatch.setattr(
-        worker, "fetch_ics", lambda http, url: fetch_ics(http, url, host_check=lambda _: True)
-    )
     routing = FlakyRouting()
     durations: list[float] = []
-    last_ics = datetime.min.replace(tzinfo=UTC)
-    ics_url: str | None = None
-    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http:
-        while Clock.now < START + timedelta(days=DAYS):
-            local = Clock.now.astimezone(TZ)
-            if local.date() >= date(2026, 12, 9):
-                served["moved"] = True  # the university moves Friday's class
-            push_position(sessions)
-            due_ics = Clock.now - last_ics >= timedelta(minutes=30)
-            began = clock.perf_counter()
-            ics_url = worker.tick(sessions, http, routing, TZ, Clock.now, due_ics, True, ics_url)
-            durations.append(clock.perf_counter() - began)
-            last_ics = Clock.now if due_ics else last_ics
-            if local.hour == 20 and local.minute == 0:
-                with sessions() as s:
-                    op(
-                        s,
-                        "log_work",
-                        activity_id=task_id,
-                        minutes=60,
-                        idempotency_key=f"{local:%F}",
-                    )
-                    s.commit()
-            Clock.now += STEP
+    last_read = datetime.min.replace(tzinfo=UTC)
+    while Clock.now < START + timedelta(days=DAYS):
+        local = Clock.now.astimezone(TZ)
+        push_position(sessions)
+        due = Clock.now - last_read >= timedelta(minutes=30)
+        if due:  # Home Assistant reads its calendars; the university moves Friday's class
+            sync_classes(sessions, feed(local.date() >= date(2026, 12, 9)), Clock.now, TZ)
+        began = clock.perf_counter()
+        worker.tick(sessions, routing, TZ, Clock.now, due, True)
+        durations.append(clock.perf_counter() - began)
+        last_read = Clock.now if due else last_read
+        if local.hour == 20 and local.minute == 0:
+            with sessions() as s:
+                op(
+                    s,
+                    "log_work",
+                    activity_id=task_id,
+                    minutes=60,
+                    idempotency_key=f"{local:%F}",
+                )
+                s.commit()
+        Clock.now += STEP
 
     with sessions() as s:
         jobs = {j.name: j for j in s.scalars(select(JobRunRow))}
-        assert {"ics_sync", "series", "replan", "reminders", "departure_check", "retention"} <= set(
-            jobs
-        )
+        assert {"series", "replan", "reminders", "departure_check", "retention"} <= set(jobs)
         unhealthy = {n: j.last_error for n, j in jobs.items() if j.last_status != "ok"}
         assert unhealthy == {}
 

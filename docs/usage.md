@@ -82,8 +82,9 @@ confirm the address found and saves it under that name.
 
 The synchronisation translates a class location the same way, each room by its building: the
 part before the first dot (« B12.204 »: alias « B12 »). Tempo asks once for an unknown building.
-Once you add the alias, the class is placed at the next synchronisation of the timetable
-([worker](how-it-works.md#components)).
+Once you add the alias, the class is placed the next time Home Assistant sends its calendar:
+when the calendar changes, the next day at the latest
+([course calendars](home-assistant.md#options)).
 
 ## Choose how you travel
 

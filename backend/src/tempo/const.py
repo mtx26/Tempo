@@ -48,9 +48,6 @@ SWITCH_WITHOUT_CLASS = time(12)
 """Rule decided by the user on 19/12 (issue #8), not a setting: with no time stated for that
 day, a change day of the residence without class changes at noon, asked of no one
 (``transport.location.Alternation.switch_moment``); one with a class, after the last one."""
-ICS_URL_SETTING = "ics_url"
-"""University iCal URL saved from Home Assistant (``PUT /v1/ics``), stored in clear; never
-returned, logged, nor read by the operation catalogue."""
 CLASS_CHANGES_PAST = timedelta(days=2)
 """How long a change of class recorded by the synchronisation is published (issue #22)."""
 
@@ -219,19 +216,17 @@ LATE_REMINDER = timedelta(minutes=5)
 # --- synchronisation ----------------------------------------------------------------------------
 
 CALENDAR_FUTURE = timedelta(days=60)
-"""How far ahead the calendar is known: iCal reconciled, recurrences materialised and the
+"""How far ahead the calendar is known: calendars reconciled, recurrences materialised and the
 calendar feed exported. Not a bound of what the user states."""
-ICS_PAST = timedelta(days=1)
 ICS_MARGIN = timedelta(days=7)
-"""Parsed beyond the reconciled window so events moving out of it are seen as changed."""
-MAX_ICS_BYTES = 10 * 1024 * 1024
+"""Read beyond the reconciled window so events moving out of it are seen as changed."""
 
 # --- worker and retention -----------------------------------------------------------------------
 
 TICK_SECONDS = 30
 """Pace of the worker rounds; also the most one round spends completing travel profiles."""
-ICS_INTERVAL_MINUTES = 30
-"""Pace of the iCal synchronisation (``TEMPO_ICS_INTERVAL_MINUTES``)."""
+SERIES_INTERVAL_MINUTES = 30
+"""Pace at which the worker materialises the occurrences of the series."""
 DEPARTURE_INTERVAL_MINUTES = 2
 """Pace of the worker's departure check (``TEMPO_DEPARTURE_INTERVAL_MINUTES``)."""
 NIGHTLY_REPLAN = time(3, 0)

@@ -21,7 +21,6 @@ from sqlalchemy.orm import Session
 from tempo.const import (
     CALENDAR_FUTURE,
     ICS_MARGIN,
-    ICS_PAST,
     MIN_SESSION_MINUTES,
     PREFERRED_WEIGHT,
     SESSION_MINUTES,
@@ -234,7 +233,7 @@ def sync_classes(
 ) -> dict[str, int]:
     """Reconcile a calendar of courses as ``PUT /v1/calendars`` does for one of them (the
     window of the read, the plan's read-until, the commit) and return what changed."""
-    window = (now - ICS_PAST, now + CALENDAR_FUTURE)
+    window = (now - timedelta(days=1), now + CALENDAR_FUTURE)
     imported = from_events(_unfolded(events, (window[0], window[1] + ICS_MARGIN), tz), tz)
     with sessions() as session:
         lock_replan(session)

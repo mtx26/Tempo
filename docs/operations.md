@@ -58,6 +58,7 @@ The schema starts at revision 0037, a single step that creates the whole schema
 | 0042 | Drops the `residence_switch_at` setting, no longer read since 0.23.0 (a time is given for one change day, in `residence_switches`). | Nothing is restored. | 0.23.1 |
 | 0044 | Checks the values of `activity.status` and of a session's `plan_item.state`, and allows one `active` `schedule_version` at most (unique partial index). Lets an activity without its duration be partly done or missed too (a coach's race reported before its duration is known). No data is rewritten. | Drops the checks and the index; such partly done or missed activities go back to `to_confirm`. | 0.32.0 |
 | 0045 | Drops `plan_item.locked` and its check (#43: no more padlock). Each activity with locked planned sessions gets a strict wanted condition of source `time` (one range per locked session, local wall clock of `TEMPO_TIMEZONE`) and is marked edited by the user; the slot source check allows `time`. | Locks again the planned sessions of an activity held by a time, removes the `time` conditions and `time_minutes` from the series templates. | 0.33.0 |
+| 0046 | Deletes the `job_run` row of the `ics_sync` job and the `ics_url` setting: the worker no longer reads an iCal feed. The classes it imported stay. | Nothing is restored. | 0.39.0 |
 
 **Databases older than 0037.** Nothing runs for a database already at 0037, and an empty
 database gets the same schema and rows as the 37 former migrations in one step. A database
@@ -100,9 +101,8 @@ results are not reused between two data snapshots.
 
 - The production stack keeps a daily backup of the database for 14 days in its `backups`
   volume. Copy the backups off the node.
-- A backup contains the events of the calendars Home Assistant sends and, until a course
-  calendar replaces it, the university iCal URL, in clear like the rest of the database
-  ([privacy](home-assistant.md#privacy)): keep copies private.
+- A backup contains the events of the calendars Home Assistant sends, in clear like the rest
+  of the database ([privacy](home-assistant.md#privacy)): keep copies private.
 - Run a restore drill regularly.
 
 ## Data retention

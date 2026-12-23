@@ -216,10 +216,10 @@ either of its places.
 
 | Table | What it keeps | Written by | Read by |
 |---|---|---|---|
-| `app_setting` | Settings (`SETTING_DEFAULTS`), the iCal URL until a course calendar replaces it, `departure_check`, `vehicle_sighting`, `phone_place`, the times stated for change days, idempotency keys (`idem:*`, 2 days) | API, worker | API, worker |
+| `app_setting` | Settings (`SETTING_DEFAULTS`), `departure_check`, `vehicle_sighting`, `phone_place`, the times stated for change days, idempotency keys (`idem:*`, 2 days) | API, worker | API, worker |
 | `replan_state` | One row: the re-plan request, its causes and the worker's last attempt | API, worker | worker, previews |
 | `job_run` | State, last success and last error of each worker job | worker | `/v1/diagnostics` |
-| `sync_run` | Each reconciliation of an imported calendar, with its counts and status | API, worker | `get_sources_status` |
+| `sync_run` | Each reconciliation of an imported calendar, with its counts and status | API | `get_sources_status` |
 | `audit_entry` | Every change, by actor and entity, never purged | API, worker | `get_history` |
 
 The worker's retention purges notifications acknowledged 90 days ago, proposals decided

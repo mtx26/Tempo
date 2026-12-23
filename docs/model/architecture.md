@@ -28,7 +28,7 @@ flowchart TB
   subgraph plan["Planning"]
     planning["planning<br/>service, planner, proposals"]
     scheduler["scheduler<br/>CP-SAT model, validator"]
-    sync["sync<br/>iCal import"]
+    sync["sync<br/>imported calendars"]
   end
   subgraph core["Rules and storage"]
     ops["domain.ops<br/>business rules"]
@@ -40,7 +40,7 @@ flowchart TB
   end
 
   api --> application & assistant & planning & sync & db
-  worker --> planning & sync & ops & db
+  worker --> planning & ops & db
   application --> assistant & planning & ops & db
   assistant --> planning & scheduler & ops & db
   planning --> scheduler & ops & db
@@ -88,7 +88,6 @@ flowchart LR
   end
   subgraph internet["Internet"]
     claude["Claude<br/>MCP client"]
-    ical["University iCal feed"]
     portal["Belgian Mobility portal"]
     osm["Geofabrik OSM extract"]
   end
@@ -106,5 +105,4 @@ flowchart LR
   update -->|"shared folder, READY"| routing
   portal --> relay & update
   osm --> update
-  ical --> worker
 ```

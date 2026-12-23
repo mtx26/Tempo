@@ -118,7 +118,7 @@ def test_class_changes_carry_a_stable_identifier(sessions: sessionmaker[Session]
     assert old_times == [10, 12]  # issue #38: « the class of tomorrow morning is moved »
     assert by_id[ids["b@u"]]["change"] == "disappeared"  # to check: never « cancelled »
     assert local(by_id[ids["b@u"]]["previous_start"]) == local(by_id[ids["b@u"]]["start"])
-    # A failing download never removes anything: an empty feed is suspect, no new change.
+    # An empty read never removes anything: it is suspect, no new change.
     again = planned(sessions, class_events(), now + timedelta(hours=2))["class_changes"]
     assert {c["id"]: c["change"] for c in again} == {c["id"]: c["change"] for c in changes}
     back = planned(sessions, first, now + timedelta(hours=3))["class_changes"]

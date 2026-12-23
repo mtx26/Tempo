@@ -11,18 +11,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from tempo.api.app import create_app
 from tempo.api.calendars import CalendarIn
 from tempo.assistant.catalog import OpContext, run_operation
 from tempo.config import Settings
-from tempo.const import ICS_URL_SETTING
 from tempo.db.models import ICAL, ActivityRow, NotificationRow, PlaceRow, occurrence_ref
-from tempo.db.store import get_setting, replan_request, set_setting
+from tempo.db.store import replan_request
 from tempo.planning.views import class_changes
 from tempo.sync.ics import from_events
-from tempo.worker.jobs import ics_sync
 from tests.integration.conftest import reset, residences
 from tests.test_engine import FakeRouting
 
@@ -130,7 +128,7 @@ def test_an_unticked_calendar_leaves_tempo_the_ical_feed_does_not(
     api: TestClient, engine: Engine
 ) -> None:
     """A calendar no longer pushed loses its events; the feed the worker imports (its name is
-    not a calendar of HA) stays as long as no calendar of courses replaces it."""
+    not a calendar of HA) stays: nothing of Home Assistant writes it."""
     push(api, calendar(WORK, "busy", event("g", 22)))
     with Session(engine) as session:
         session.add(
@@ -156,100 +154,6 @@ def test_an_unticked_calendar_leaves_tempo_the_ical_feed_does_not(
     }
 
 
-def lesson(uid: str, hours: int, **more: Any) -> ActivityRow:
-    """A class the worker imported from the iCal URL."""
-    return ActivityRow(
-        kind="class",
-        scheduling="fixed",
-        source=ICAL,
-        source_ref=occurrence_ref("université", uid, None),
-        status="active",
-        title=f"Événement {uid}",
-        earliest_start_at=NOW + timedelta(hours=hours),
-        latest_end_at=NOW + timedelta(hours=hours, minutes=90),
-        duration_minutes=90,
-        created_at=NOW,
-        **more,
-    )
-
-
-def with_ical(engine: Engine, *lessons: ActivityRow) -> None:
-    with Session(engine) as session:
-        session.add_all(lessons)
-        set_setting(session, ICS_URL_SETTING, "https://example.test/feed.ics")
-        session.commit()
-
-
-def test_a_course_calendar_takes_over_the_ical_feed(api: TestClient, engine: Engine) -> None:
-    """The classes the worker imported from the iCal URL and the calendar names (same UID, same
-    start, over the whole read) become its own, the user's answers kept; the others leave; the
-    URL is erased, so the worker stops (issue #25, the switch)."""
-
-    with Session(engine) as session:
-        kept = lesson("math", 20, user_modified=True, late_allowed=False)  # an exam
-        session.add_all([kept, lesson("vieux", 40), lesson("bouge", 44), lesson("loin", 63 * 24)])
-        set_setting(session, ICS_URL_SETTING, "https://example.test/feed.ics")
-        session.commit()
-        kept_id = kept.id
-    named = (event("math", 20), event("bouge", 46), event("neuf", 50), event("loin", 63 * 24))
-    told = push(api, calendar(COURSES, "class", *named))
-    assert (told[COURSES]["added"], told[COURSES]["restored"]) == (2, 0)  # taken, not restored
-    states = {ref: state for ref, (_, _, state) in stored(engine).items()}
-    assert states == {
-        occurrence_ref(COURSES, "math", None): "active",
-        occurrence_ref(COURSES, "bouge", None): "active",
-        occurrence_ref(COURSES, "neuf", None): "active",
-        occurrence_ref(COURSES, "loin", None): "active",  # in the margin of the read
-        occurrence_ref("université", "vieux", None): "cancelled",
-        occurrence_ref("université", "bouge", None): "cancelled",  # moved meanwhile: a new one
-    }
-    with Session(engine) as session:
-        math = session.get(ActivityRow, kept_id)
-        assert math is not None and math.source_ref == occurrence_ref(COURSES, "math", None)
-        assert math.user_modified and math.late_allowed is False
-        assert get_setting(session, ICS_URL_SETTING) is None
-        titles = set(session.scalars(select(NotificationRow.title)))
-        assert "Horaire « université » modifié" in titles  # « vieux » and « bouge » removed
-        assert not any(COURSES in title for title in titles)  # a class taken is never removed
-
-
-@pytest.mark.parametrize("events", [(), (event("autre", 22),)])
-def test_a_course_calendar_that_names_no_class_changes_nothing(
-    api: TestClient, engine: Engine, events: tuple[dict[str, Any], ...]
-) -> None:
-    """An empty read or a wrong calendar while the iCal feed has classes: reported, nothing
-    replaced nor imported, the URL kept."""
-    with_ical(engine, lesson("math", 20))
-    assert push(api, calendar(COURSES, "class", *events)) == {COURSES: {"status": "unrecognised"}}
-    assert stored(engine) == {
-        occurrence_ref("université", "math", None): ("class", "fixed", "active")
-    }
-    with Session(engine) as session:
-        assert get_setting(session, ICS_URL_SETTING) is not None
-        titles = session.scalars(select(NotificationRow.title)).all()
-        assert titles == ["Agendas de cours : horaire non reconnu"]
-
-
-def test_the_course_calendars_of_a_push_take_over_together(api: TestClient, engine: Engine) -> None:
-    """The switch is judged once for all the course calendars: each keeps the classes it names,
-    whatever their order, and one that names none is imported all the same."""
-    with_ical(engine, lesson("math", 20), lesson("physique", 30))
-    told = push(
-        api,
-        calendar("calendar.a", "class", event("math", 20)),
-        calendar("calendar.b", "class", event("autre", 24)),
-        calendar("calendar.c", "class", event("physique", 30)),
-    )
-    assert {feed: result["status"] for feed, result in told.items()} == dict.fromkeys(
-        ("calendar.a", "calendar.b", "calendar.c"), "success"
-    )
-    assert stored(engine) == {
-        occurrence_ref("calendar.a", "math", None): ("class", "fixed", "active"),
-        occurrence_ref("calendar.b", "autre", None): ("class", "fixed", "active"),
-        occurrence_ref("calendar.c", "physique", None): ("class", "fixed", "active"),
-    }
-
-
 def test_an_imported_event_changes_in_its_calendar(api: TestClient, engine: Engine) -> None:
     """The calendar is the authority of each of its events, as of a class: in conversation,
     only its journeys change, so the next read never undoes what the user agreed to."""
@@ -268,31 +172,6 @@ def test_an_imported_event_changes_in_its_calendar(api: TestClient, engine: Engi
     with Session(engine) as session:
         row = session.scalars(select(ActivityRow).where(ActivityRow.source == ICAL)).one()
         assert (row.title, row.status, row.travel_to) == ("Événement garde", "active", False)
-
-
-def test_without_classes_over_the_read_a_course_calendar_takes_over_at_once(
-    api: TestClient, engine: Engine
-) -> None:
-    """Holidays: nothing to recognise, the URL is erased all the same (the worker stops)."""
-    with_ical(engine)
-    push(api, calendar(COURSES, "class", event("math", 20)))
-    assert stored(engine) == {occurrence_ref(COURSES, "math", None): ("class", "fixed", "active")}
-    with Session(engine) as session:
-        assert get_setting(session, ICS_URL_SETTING) is None
-
-
-def test_the_worker_drops_a_feed_whose_url_was_replaced(engine: Engine) -> None:
-    """A download under way when the switch erased its URL imports nothing."""
-    feed = (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//\r\nBEGIN:VEVENT\r\nUID:math\r\n"
-        f"DTSTART:{(NOW + timedelta(hours=20)):%Y%m%dT%H%M%SZ}\r\n"
-        f"DTEND:{(NOW + timedelta(hours=22)):%Y%m%dT%H%M%SZ}\r\nSUMMARY:Math\r\n"
-        "END:VEVENT\r\nEND:VCALENDAR\r\n"
-    ).encode()
-    sessions = sessionmaker(engine)
-    assert ics_sync(sessions, feed, NOW, TZ, url="https://example.test/feed.ics") == {}
-    assert stored(engine) == {}
-    assert ics_sync(sessions, feed, NOW, TZ)["added"] == 1  # without a URL to check: imported
 
 
 def test_a_wrong_event_is_reported_alone() -> None:

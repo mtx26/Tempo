@@ -1,10 +1,6 @@
 """Background jobs. Each job is a plain function over a session factory so it can
 be tested against a real PostgreSQL without the scheduling loop.
 
-- ``ics_sync``: download the university feed (the URL saved from Home Assistant before 0.24,
-  ``PUT /v1/ics``, until a calendar of courses replaces it; it often embeds a personal token:
-  never logged), parse window + margin, reconcile and tell the user (``sync_feed``).
-  Protected commitments are never moved here: the re-plan turns conflicts into proposals.
 - ``travel_profiles``: complete the day profiles of the timetable MOTIS serves (last job of a
   round, ``planning.profiles``).
 - ``replan``: run the planning pipeline when requested, nightly, or when the plan is stale.
@@ -12,22 +8,18 @@ be tested against a real PostgreSQL without the scheduling loop.
   again after ``REPLAN_RETRY_AFTER``.
 - ``departure_check``: following the next outbound trip, in ``worker.trip_tracking``.
 A failing job records its error in ``job_run`` in a separate transaction (security review item:
-a failed sync must leave a trace even though its own transaction was rolled back).
+a failed job must leave a trace even though its own transaction was rolled back).
 """
 
-import ipaddress
 import logging
-import socket
 import traceback
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
-from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
-import httpx2
 from psycopg.errors import ForeignKeyViolation
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -35,15 +27,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.const import (
-    CALENDAR_FUTURE,
     CONVERSATION_DRAFT_KIND,
     CONVERSATION_RETENTION,
-    ICS_MARGIN,
-    ICS_PAST,
-    ICS_URL_SETTING,
     IDEMPOTENCY_RETENTION,
     LATE_REMINDER,
-    MAX_ICS_BYTES,
     NIGHTLY_REPLAN,
     NOTIFICATION_RETENTION,
     PROPOSAL_RETENTION,
@@ -82,11 +69,8 @@ from tempo.planning.service import (
     REPLAN_LOCK,
     PlanningNotConfiguredError,
     lock_replan,
-    read_until,
     replan,
 )
-from tempo.sync.ics import IcsParseError, parse_ics
-from tempo.sync.ics_repository import sync_feed
 from tempo.transport.itinerary import (
     search,
 )
@@ -151,89 +135,6 @@ def run_job(
         logger.exception("could not record run for job %s", name)
         return False
     return error is None
-
-
-# --- iCal ---
-
-
-def is_public_host(host: str) -> bool:
-    """Every address the host resolves to is public (no redirect into the internal network)."""
-    try:
-        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-    except (OSError, UnicodeError):
-        return False
-    addresses = {info[4][0] for info in infos}
-    return bool(addresses) and all(ipaddress.ip_address(a).is_global for a in addresses)
-
-
-def fetch_ics(
-    client: httpx2.Client,
-    url: str,
-    *,
-    allow_http: bool = False,
-    host_check: Callable[[str], bool] = is_public_host,
-) -> bytes:
-    """Download the feed. Redirects are followed manually: each hop must stay https and point to
-    a public host. Errors never include the URL (it often embeds a personal token)."""
-    for _ in range(client.max_redirects + 1):
-        parts = urlsplit(url)
-        if parts.scheme != "https" and not (allow_http and parts.scheme == "http"):
-            raise JobError("iCal URL must use https")
-        if not parts.hostname or not host_check(parts.hostname):
-            raise JobError("iCal host is not a public address")
-        try:
-            with client.stream("GET", url, follow_redirects=False) as response:
-                if response.has_redirect_location:
-                    url = urljoin(url, response.headers["location"])
-                    continue
-                if response.status_code != 200:
-                    raise JobError(f"iCal download failed: HTTP {response.status_code}")
-                chunks: list[bytes] = []
-                size = 0
-                for chunk in response.iter_bytes():
-                    size += len(chunk)
-                    if size > MAX_ICS_BYTES:
-                        raise JobError("iCal feed larger than 10 MB: refused")
-                    chunks.append(chunk)
-                return b"".join(chunks)
-        except JobError:
-            raise
-        except Exception as exc:  # any client error: report its type only, never the URL
-            raise JobError(f"iCal download failed: {type(exc).__name__}") from None
-    raise JobError("iCal download failed: too many redirects")
-
-
-def ics_sync(
-    sessions: Sessions,
-    data: bytes,
-    now: datetime,
-    tz: ZoneInfo,
-    *,
-    source_name: str = "université",
-    url: str | None = None,
-) -> dict[str, int]:
-    """Import the iCal feed ``data`` (downloaded from ``url``, when given: dropped if that URL is
-    no longer the saved one, as when a calendar of courses of Home Assistant has replaced it
-    meanwhile, issue #25)."""
-    window = (now - ICS_PAST, now + CALENDAR_FUTURE)
-    try:
-        imported = parse_ics(data, window[0], window[1] + ICS_MARGIN, default_tz=tz)
-    except IcsParseError as exc:
-        raise JobError(str(exc)) from None
-    with sessions() as session:
-        lock_replan(session)
-        if url is not None and get_setting(session, ICS_URL_SETTING) != url:
-            return {}
-        until = read_until(session, now, tz)
-        label = "Horaire universitaire"
-        run = sync_feed(session, source_name, label, imported, window, now=now, tz=tz, until=until)
-        session.commit()
-        return {
-            "added": run.added,
-            "removed": run.removed,
-            "changed": run.changed,
-            "restored": run.restored,
-        }
 
 
 def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:

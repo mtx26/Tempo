@@ -218,6 +218,45 @@ def test_the_time_of_every_residence_change_is_dropped(database_url: str) -> Non
         assert "kept" in keys and "residence_switch_at" not in keys
 
 
+def test_the_job_and_the_url_of_the_former_ical_feed_are_removed(database_url: str) -> None:
+    """The worker no longer reads a feed (issue #62): its job row and its URL go, nothing else;
+    the classes it imported stay, as history."""
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    from tempo.db.migrations import alembic_config, upgrade_to_head
+
+    with scratch_database(database_url, "feed") as url:
+        command.upgrade(alembic_config(url), "0045")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("INSERT INTO job_run (name) VALUES ('ics_sync'), ('replan')"))
+                conn.execute(
+                    text(
+                        "INSERT INTO app_setting (key, value) VALUES "
+                        "('ics_url', '{\"value\": \"https://u.example/f.ics\"}'), ('kept', '1')"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO activity (id, kind, title, scheduling, status, source, "
+                        "source_ref, earliest_start_at, latest_end_at, duration_minutes) VALUES "
+                        "(gen_random_uuid(), 'class', 'Analyse', 'fixed', 'active', 'ical', "
+                        "'université|a@u|', now(), now() + interval '2 hours', 120)"
+                    )
+                )
+            upgrade_to_head(url)
+            with engine.connect() as conn:
+                jobs = conn.scalars(text("SELECT name FROM job_run")).all()
+                keys = conn.scalars(text("SELECT key FROM app_setting")).all()
+                classes = conn.scalar(text("SELECT count(*) FROM activity WHERE source = 'ical'"))
+        finally:
+            engine.dispose()
+        assert jobs == ["replan"] and "kept" in keys and "ics_url" not in keys
+        assert classes == 1
+
+
 def test_the_pending_proposals_of_a_source_are_marked_handed_over(database_url: str) -> None:
     """Home Assistant already pushed them to the phone: Lia does not get them again (#36);
     a conversation's preview is not a source's."""

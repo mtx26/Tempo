@@ -1,7 +1,7 @@
 """Core planning domain objects.
 
 Rules encoded here (see ARCHITECTURE.md):
-- University iCal events are FIXED source events.
+- Events of an imported calendar (classes included) are FIXED source events.
 - Personal study work is FLEXIBLE; never planned after its deadline without the user's approval.
 All datetimes must be timezone-aware to keep scheduling DST-safe.
 """

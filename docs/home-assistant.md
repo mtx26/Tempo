@@ -88,12 +88,7 @@ A calendar goes in one list only. Tempo's own calendars are not offered.
 - An all-day event is shown in Tempo, never busy time.
 - A calendar Home Assistant cannot read is sent as unavailable: Tempo keeps its events. Untick
   a calendar to remove its events from Tempo.
-- The course calendars replace the university iCal URL that older versions used, once they
-  contain one of the classes Tempo imported from it over the period read (same identity and
-  start). Tempo keeps the classes they name, so they keep your answers and journeys. The other
-  classes of the old timetable are removed, and the backend erases the URL. Course calendars
-  that contain none of them replace nothing: Tempo tells you « horaire non reconnu ». With no
-  class of the old timetable over the period read (holidays), they replace it at once.
+- Tempo reads no calendar itself: classes come only from the course calendars.
 - The place of a class is read from its buildings, the place of another commitment as
   written.
 - An imported event changes or is cancelled in its calendar. In conversation, only its
@@ -120,6 +115,3 @@ address is set, only a placeholder address is shown. Keep these addresses secret
   exposes them.
 - The integration sends Tempo the title, times, place and identity of the events of the course
   and busy calendars, never their description.
-- Until a course calendar replaces it, the backend keeps the university iCal URL of older
-  versions in clear in its `app_setting` table, hence in database backups; it never logs it
-  and audits its change without the value.

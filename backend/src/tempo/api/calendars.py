@@ -3,11 +3,10 @@ the user ticks them once in its options, a calendar of courses gives classes, an
 commitments that take time.
 
 A technical push of the integration, like the zones: never an operation of the catalogue nor of
-a model. Each calendar is reconciled as the worker's iCal feed is (``sync.ics_repository``),
-under its entity as feed, and told to the user the same way. A calendar Home Assistant could
-not read comes ``available: false`` and keeps its events; one no longer pushed (unticked)
-loses those it had over the read. The calendars of courses replace the worker's iCal feed once
-one of them names one of its classes (``sync.ics_repository.take_over``).
+a model. Each calendar is reconciled (``sync.ics_repository``) under its entity as feed, and
+its changes are told to the user. A calendar Home Assistant could not read comes
+``available: false`` and keeps its events; one no longer pushed (unticked) loses those it had
+over the read.
 """
 
 from datetime import date, datetime
@@ -27,7 +26,7 @@ from tempo.api.location import SessionDep
 from tempo.const import ICS_MARGIN
 from tempo.planning.service import lock_replan, read_until
 from tempo.sync.ics import IcsImport, from_events
-from tempo.sync.ics_repository import HA_FEED, active_feeds, sync_feed, take_over
+from tempo.sync.ics_repository import HA_FEED, active_feeds, sync_feed
 
 router = APIRouter(prefix="/v1")
 
@@ -92,25 +91,15 @@ def push_calendars(body: CalendarsIn, request: Request, session: SessionDep) -> 
     read = (body.read_from, body.read_to)
     window = (body.read_from, body.read_to - ICS_MARGIN)  # the margin pairs a moved event
     until = read_until(session, now, tz)
-    imported = {
-        c.entity_id: from_events([e.model_dump() for e in c.events], tz)
-        for c in body.calendars
-        if c.available
-    }
-    roles = {c.entity_id: c.role for c in body.calendars}
-    courses = {feed: events for feed, events in imported.items() if roles[feed] == "class"}
-    recognised = not courses or take_over(session, courses, read, now=now, tz=tz, until=until)
     told: dict[str, Any] = {}
     for calendar in body.calendars:
         feed = calendar.entity_id
-        if feed not in imported:
-            told[feed] = None
-        elif calendar.role == "class" and not recognised:
-            told[feed] = {"status": "unrecognised"}
-        else:
+        told[feed] = None
+        if calendar.available:
             label, kind = f"Agenda « {calendar.name} »", KINDS[calendar.role]
+            events = from_events([e.model_dump() for e in calendar.events], tz)
             run = sync_feed(
-                session, feed, label, imported[feed], window, now=now, tz=tz, until=until, kind=kind
+                session, feed, label, events, window, now=now, tz=tz, until=until, kind=kind
             )
             counts = ("added", "removed", "changed", "restored")
             told[feed] = {"status": run.status, **{k: getattr(run, k) for k in counts}}

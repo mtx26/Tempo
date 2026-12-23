@@ -55,12 +55,12 @@ def column_length(attribute: QueryableAttribute[Any]) -> int:
 
 
 class SyncRun(Base):
-    """One synchronisation of an iCal feed (``sync.ics_repository``) and its counts."""
+    """One synchronisation of an imported calendar (``sync.ics_repository``) and its counts."""
 
     __tablename__ = "sync_run"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     source: Mapped[str] = mapped_column(String(100))
-    """The name of the feed (``université``); its URL is a secret, never stored."""
+    """The name of the feed: the entity of the calendar in Home Assistant."""
     started_at: Mapped[datetime]
     window_start: Mapped[datetime]
     window_end: Mapped[datetime]
@@ -386,7 +386,8 @@ SHOWN = ("planned", "done", "partial", "missed")
 class ActivityRow(Base):
     """An activity, the one kind of data the planner places (ARCHITECTURE.md §5): study work,
     a task, a training, a race, a personal event or a university class, by category
-    (``kind``); a class is fixed, written by the iCal synchronisation only (source ``ical``).
+    (``kind``); a class is fixed, written by the synchronisation of its calendar only (source
+    ``ical``).
 
     Category and scheduling mode are independent. Fixed activities occupy
     ``earliest_start_at`` .. ``latest_end_at``; flexible ones are placed in that window, in

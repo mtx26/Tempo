@@ -1,8 +1,7 @@
 """Persist calendar imports idempotently and safely: each occurrence is a fixed activity of the
 source ``ical`` (ARCHITECTURE.md §5, §6), a class or a commitment of another calendar as its
-caller says (``kind``), an all-day event shown, never time taken. The calendars are the iCal
-feed of the worker and those Home Assistant pushes (issue #25, ``api.calendars``); both are
-told to the user the same way (``sync_feed``).
+caller says (``kind``), an all-day event shown, never time taken. The calendars are those
+Home Assistant pushes (issue #25, ``api.calendars``); each is told to the user (``sync_feed``).
 
 - Occurrences are matched by (feed, UID, RECURRENCE-ID), their ``source_ref``
   (``db.models.occurrence_ref``); changes update rows in place.
@@ -16,7 +15,7 @@ told to the user the same way (``sync_feed``).
 - Disappeared occurrences are cancelled to keep history; reappearing ones are restored.
   Occurrences whose UID is invalid in the current feed are never cancelled.
 - An empty feed while classes are active is recorded as ``suspect`` and nothing is removed
-  (protects the classes from truncated downloads); real cancellations, even many, apply.
+  (protects the classes from an empty read); real cancellations, even many, apply.
 - The lateness tolerated (« retard toléré ») comes from the title
   (``domain.models.class_late_allowed``) unless the user answered for the series
   (``set_exam``, ``user_modified``): an occurrence added later takes that answer, and the
@@ -27,39 +26,34 @@ told to the user the same way (``sync_feed``).
   field names and old times (no event titles or locations, to limit personal data in the
   audit log).
 
-The caller owns the transaction. Callers should parse the feed over the sync window plus a
+The caller owns the transaction. Callers should read the feed over the sync window plus a
 margin, so that an occurrence moved just beyond the window is seen as changed, not removed.
 """
 
-from collections.abc import Mapping
 from datetime import datetime, timedelta
 from math import ceil
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from tempo.const import ICS_URL_SETTING, NEAR_TERM_CHANGE
+from tempo.const import NEAR_TERM_CHANGE
 from tempo.db.models import (
     ICAL,
     ActivityRow,
     AuditEntry,
     SyncRun,
     column_length,
-    feed_of,
     occurrence_ref,
     series_ref,
 )
 from tempo.db.store import (
-    audit,
     digest,
-    get_setting,
     notify,
     place_directory,
     request_replan,
     resolve_absent,
-    set_setting,
 )
 from tempo.domain.models import FixedEvent, class_late_allowed
 from tempo.sync.ics import IcsImport, Window
@@ -341,7 +335,7 @@ def apply_ics_sync(
     session.add(
         AuditEntry(
             at=now,
-            actor="worker",
+            actor="home_assistant",
             action="ics_sync",
             entity="sync_run",
             entity_id=str(run.id),
@@ -492,83 +486,21 @@ def _told(change: dict[str, Any], now: datetime, tz: ZoneInfo) -> str | None:
 
 
 HA_FEED = "calendar."
-"""The beginning of a feed that is a calendar of Home Assistant (its entity, issue #25); the
-other one is the worker's iCal feed."""
-
-
-def _over(window: Window) -> ColumnElement[bool]:
-    """The active imported events over ``window``."""
-    return and_(
-        ActivityRow.source == ICAL,
-        ActivityRow.status == "active",
-        ActivityRow.earliest_start_at < window[1],
-        ActivityRow.latest_end_at > window[0],
-    )
+"""The beginning of a feed that is a calendar of Home Assistant (its entity, issue #25). A
+push never touches a feed of another name (the classes the worker's former iCal feed
+imported)."""
 
 
 def active_feeds(session: Session, window: Window) -> set[str]:
-    """The feeds with an active event over ``window``."""
+    """The feeds with an active imported event over ``window``."""
     feeds = func.distinct(func.split_part(ActivityRow.source_ref, "|", 1))
-    return set(session.scalars(select(feeds).where(_over(window))))
-
-
-def take_over(
-    session: Session,
-    courses: Mapping[str, IcsImport],
-    read: Window,
-    *,
-    now: datetime,
-    tz: ZoneInfo,
-    until: datetime,
-) -> bool:
-    """The calendars of courses of Home Assistant (feed: its events) replace the worker's iCal
-    feed (issue #25, the switch), judged once for all of them. While that feed has classes
-    over ``read``, they apply only if one of them names one of those classes (same UID, same
-    start): they replace the feed then, else it is reported and nothing changes (an empty read,
-    a wrong calendar). Each class named becomes the calendar's own, so keeps the user's answers
-    and its journeys; the rest of the feed over ``read`` is cancelled and the iCal URL erased,
-    so the worker stops. Returns whether the calendars apply."""
-    of_ha = ActivityRow.source_ref.startswith(HA_FEED, autoescape=True)
-    old = session.scalars(
-        select(ActivityRow).where(_over(read), ActivityRow.kind == "class", ~of_ha)
-    ).all()
-    named = {
-        (event.uid, utc(event.start)): occurrence_ref(feed, *event.key)
-        for feed, imported in courses.items()
-        for event in imported.events
-    }
-    matched = [
-        (row, named[found])
-        for row in old
-        if (found := (_key(row.source_ref)[0], utc(row.earliest_start_at))) in named
-    ]
-    if old and not matched:
-        notify(
-            session,
-            "ics_suspect",
-            "Agendas de cours : horaire non reconnu",
-            "Aucun agenda de cours choisi ne contient un cours de l'horaire actuel : rien n'a "
-            "été remplacé ni importé. Vérifiez les agendas choisis.",
-            f"ics_unrecognised:{now.date()}",
+    return set(
+        session.scalars(
+            select(feeds).where(
+                ActivityRow.source == ICAL,
+                ActivityRow.status == "active",
+                ActivityRow.earliest_start_at < window[1],
+                ActivityRow.latest_end_at > window[0],
+            )
         )
-        return False
-    left = sorted({feed_of(row.source_ref) for row in old})  # before a class taken is renamed
-    refs = [ref for _, ref in matched]
-    taken = set(
-        session.scalars(select(ActivityRow.source_ref).where(ActivityRow.source_ref.in_(refs)))
     )
-    for row, ref in matched:
-        if ref not in taken:
-            row.source_ref = ref
-            taken.add(ref)
-    session.flush()
-    for feed in left:
-        label, empty = f"Horaire « {feed} »", IcsImport([])
-        sync_feed(session, feed, label, empty, read, now=now, tz=tz, until=until, emptied=True)
-    if get_setting(session, ICS_URL_SETTING) is not None:
-        set_setting(session, ICS_URL_SETTING, None)
-        replaced_by = sorted(courses)
-        audit(
-            session, "home_assistant", "update", "setting", ICS_URL_SETTING, replaced_by=replaced_by
-        )
-    return True

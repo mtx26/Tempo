@@ -1,4 +1,5 @@
-"""Worker jobs on a REAL PostgreSQL (iCal sync, re-plan scheduling, departure check, job runs)."""
+"""Worker jobs on a REAL PostgreSQL (classes read from a calendar, re-plan scheduling, departure
+check, job runs)."""
 
 import multiprocessing
 import os
@@ -15,7 +16,6 @@ from time import monotonic
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import httpx2
 import pytest
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import Engine
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.const import BUFFER_MINUTES, MAX_ICS_BYTES, REPLAN_RETRY_AFTER
+from tempo.const import BUFFER_MINUTES, REPLAN_RETRY_AFTER
 from tempo.db.models import (
     ActivityRow,
     AuditEntry,
@@ -73,7 +73,7 @@ from tempo.transport.routing import (
 )
 from tempo.transport.travel import Issue, TravelBlock, TravelStatus
 from tempo.worker import jobs, trip_tracking
-from tempo.worker.jobs import JobError, fetch_ics, ics_sync, replan_job, run_job
+from tempo.worker.jobs import JobError, replan_job, run_job
 from tempo.worker.trip_tracking import departure_job
 from tests.integration.conftest import (
     add_class,
@@ -99,28 +99,6 @@ def requested_at(session: Session) -> datetime | None:
     return replan_state(session).requested_at
 
 
-def PUBLIC(host: str) -> bool:  # noqa: N802 - constant-like test helper
-    return host != "internal.example"
-
-
-def ics_bytes(*events: tuple[str, str, str, str]) -> bytes:
-    """An iCal body, for the tests of the download only (``fetch_ics``)."""
-    body = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Tempo tests//EN"]
-    for uid, start, end, location in events:
-        body += [
-            "BEGIN:VEVENT",
-            f"UID:{uid}",
-            "DTSTAMP:20261201T000000Z",
-            "SUMMARY:Analyse",
-            f"LOCATION:{location}",
-            f"DTSTART;TZID=Europe/Brussels:{start}",
-            f"DTEND;TZID=Europe/Brussels:{end}",
-            "END:VEVENT",
-        ]
-    body.append("END:VCALENDAR")
-    return "\r\n".join(body).encode()
-
-
 FEED_EVENTS = (
     ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
     ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
@@ -134,7 +112,6 @@ def class_events(*events: tuple[str, str, str, str]) -> list[dict[str, Any]]:
 
 
 FEED = class_events(*FEED_EVENTS)
-ICS_FEED = ics_bytes(*FEED_EVENTS)
 
 
 @pytest.fixture
@@ -282,46 +259,6 @@ def test_a_feed_that_still_has_classes_applies_its_removals(
     sync_classes(sessions, FEED, NOW, TZ)
     assert sync_classes(sessions, class_events(a, b), NOW + timedelta(hours=1), TZ)["removed"] == 1
     assert sync_classes(sessions, class_events(a), NOW + timedelta(hours=2), TZ)["removed"] == 1
-
-
-def test_garbage_feed_is_a_job_error(sessions: sessionmaker[Session]) -> None:
-    with pytest.raises(JobError):
-        ics_sync(sessions, b"<html>maintenance</html>", NOW, TZ)
-
-
-def test_fetch_ics_guards() -> None:
-    secret_url = "https://univ.example/ical?token=SECRET123"
-
-    def ok(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, content=ICS_FEED)
-
-    client = httpx2.Client(transport=httpx2.MockTransport(ok))
-    assert fetch_ics(client, secret_url, host_check=PUBLIC) == ICS_FEED
-    with pytest.raises(JobError, match="https"):
-        fetch_ics(client, "http://univ.example/ical", host_check=PUBLIC)
-
-    def big(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, content=b"x" * (MAX_ICS_BYTES + 1))
-
-    with pytest.raises(JobError, match="10 MB"):
-        fetch_ics(httpx2.Client(transport=httpx2.MockTransport(big)), secret_url, host_check=PUBLIC)
-
-    def boom(request: httpx2.Request) -> httpx2.Response:
-        raise httpx2.ConnectError("refused", request=request)
-
-    with pytest.raises(JobError) as caught:
-        fetch_ics(
-            httpx2.Client(transport=httpx2.MockTransport(boom)), secret_url, host_check=PUBLIC
-        )
-    assert "SECRET123" not in str(caught.value)
-
-    def forbidden(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(403)
-
-    with pytest.raises(JobError, match="403"):
-        fetch_ics(
-            httpx2.Client(transport=httpx2.MockTransport(forbidden)), secret_url, host_check=PUBLIC
-        )
 
 
 def test_replan_scheduling(sessions: sessionmaker[Session]) -> None:
@@ -2748,42 +2685,6 @@ def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> N
         runs = {r.name: r for r in s.scalars(select(JobRunRow))}
     assert runs["series"].last_status == "error" and "boom" in (runs["series"].last_error or "")
     assert runs["replan"].last_status == "ok"
-
-
-def test_fetch_ics_redirects_stay_https_and_public() -> None:
-    secret = "https://univ.example/ical?token=SECRET123"
-
-    def redirect_to(location: str) -> httpx2.MockTransport:
-        def handler(request: httpx2.Request) -> httpx2.Response:
-            if request.url.host == "univ.example":
-                return httpx2.Response(302, headers={"location": location})
-            return httpx2.Response(200, content=ICS_FEED)
-
-        return httpx2.MockTransport(handler)
-
-    ok = httpx2.Client(transport=redirect_to("https://cdn.example/feed.ics"))
-    assert fetch_ics(ok, secret, host_check=PUBLIC) == ICS_FEED
-    downgrade = httpx2.Client(transport=redirect_to("http://cdn.example/feed.ics"))
-    with pytest.raises(JobError, match="https"):
-        fetch_ics(downgrade, secret, host_check=PUBLIC)
-    internal = httpx2.Client(transport=redirect_to("https://internal.example/x"))
-    with pytest.raises(JobError, match="public"):
-        fetch_ics(internal, secret, host_check=PUBLIC)
-
-    def invalid(request: httpx2.Request) -> httpx2.Response:
-        raise httpx2.InvalidURL("Invalid port: 'SECRET123'")
-
-    with pytest.raises(JobError) as caught:
-        fetch_ics(httpx2.Client(transport=httpx2.MockTransport(invalid)), secret, host_check=PUBLIC)
-    assert "SECRET123" not in str(caught.value)
-
-
-def test_private_addresses_are_not_public() -> None:
-    from tempo.worker.jobs import is_public_host
-
-    assert not is_public_host("127.0.0.1")
-    assert not is_public_host("10.0.0.5")
-    assert not is_public_host("no-such-host.invalid")
 
 
 def test_retention_purges_only_old_data(sessions: sessionmaker[Session]) -> None:

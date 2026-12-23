@@ -21,7 +21,8 @@ One implementation per business rule (no duplicate logic between HTTP routes and
 - an element of a service of the API (``source`` + ``source_ref``, e.g. the coach's sessions
   sent by coachbox) is written by ``upsert_from_source`` only: created, updated in place,
   never overwritten once the user protected it (a proposal when its source changed it); the
-  classes of the iCal synchronisation are written by it alone (``sync.ics_repository``).
+  classes of an imported calendar are written by its synchronisation alone
+  (``sync.ics_repository``).
 """
 
 import uuid

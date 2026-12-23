@@ -1,5 +1,5 @@
 """Characterisation of the published plan through its habitual entry points (catalogue
-``get_schedule`` / ``get_summary``, the iCal feed, ``replan``, the worker's iCal sync).
+``get_schedule`` / ``get_summary``, a calendar of classes, ``replan``).
 
 Safety net of the refonte towards architecture E (ARCHITECTURE.md §13): the assertions are
 observable invariants (no overlap, journeys between two different places, nothing after a
