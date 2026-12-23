@@ -77,11 +77,13 @@ from tempo.worker.jobs import JobError, fetch_ics, ics_sync, replan_job, run_job
 from tempo.worker.trip_tracking import departure_job
 from tests.integration.conftest import (
     add_class,
+    class_event,
     class_rows,
     one_class,
     reset,
     residences,
     study_task,
+    sync_classes,
 )
 from tests.integration.test_planning_service import published_trips
 from tests.test_engine import FakeRouting
@@ -101,7 +103,8 @@ def PUBLIC(host: str) -> bool:  # noqa: N802 - constant-like test helper
     return host != "internal.example"
 
 
-def ics(*events: tuple[str, str, str, str]) -> bytes:
+def ics_bytes(*events: tuple[str, str, str, str]) -> bytes:
+    """An iCal body, for the tests of the download only (``fetch_ics``)."""
     body = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Tempo tests//EN"]
     for uid, start, end, location in events:
         body += [
@@ -123,7 +126,15 @@ FEED_EVENTS = (
     ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
     ("c@u", "20261209T140000", "20261209T160000", "Auditoire A.1"),
 )
-FEED = ics(*FEED_EVENTS)
+
+
+def class_events(*events: tuple[str, str, str, str]) -> list[dict[str, Any]]:
+    """The events of a calendar of courses (Home Assistant): ``(uid, start, end, location)``."""
+    return [class_event(uid, start, end, location=place) for uid, start, end, place in events]
+
+
+FEED = class_events(*FEED_EVENTS)
+ICS_FEED = ics_bytes(*FEED_EVENTS)
 
 
 @pytest.fixture
@@ -148,24 +159,24 @@ def configure(sessions: sessionmaker[Session]) -> None:
         s.commit()
 
 
-def test_ics_sync_reconciles_notifies_and_requests_a_replan(
+def test_class_sync_reconciles_notifies_and_requests_a_replan(
     sessions: sessionmaker[Session],
 ) -> None:
     configure(sessions)  # « Auditoire A » (building of A.1) is an alias of the campus
-    counts = ics_sync(sessions, FEED, NOW, TZ)
+    counts = sync_classes(sessions, FEED, NOW, TZ)
     assert counts["added"] == 3
     with sessions() as s:
         assert len(class_rows(s)) == 3
         assert requested_at(s) == NOW
         kinds = [n.kind for n in s.scalars(select(NotificationRow))]
         assert kinds == ["ics_changed"]
-    assert sum(ics_sync(sessions, FEED, NOW, TZ).values()) == 0
-    moved = ics(
+    assert sum(sync_classes(sessions, FEED, NOW, TZ).values()) == 0
+    moved = class_events(
         ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
         ("b@u", "20261208T130000", "20261208T150000", "Auditoire A.1"),
         ("c@u", "20261209T140000", "20261209T160000", "Auditoire A.1"),
     )
-    assert ics_sync(sessions, moved, NOW + timedelta(hours=1), TZ)["changed"] == 1
+    assert sync_classes(sessions, moved, NOW + timedelta(hours=1), TZ)["changed"] == 1
     with sessions() as s:  # the class that moved, its old and new times (no bare counts)
         changes = [n.message for n in s.scalars(select(NotificationRow))]
         moved_class = "« Analyse » du 08/12 13:00 : 08/12 10:00-12:00 → 08/12 13:00-15:00."
@@ -183,23 +194,25 @@ def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
     and so does a change of a class already over (the residence change of its day)."""
     configure(sessions)  # horizon: 4 days
     far = ("f@u", "20270115T100000", "20270115T120000", "Auditoire A.1")
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
 
-    def requested(feed: bytes, hours: int) -> bool:
+    def requested(feed: list[dict[str, Any]], hours: int) -> bool:
         with sessions.begin() as s:
             if (waiting := replan_request(s)) is not None:
                 acknowledge_replan(s, waiting)
-        assert sum(ics_sync(sessions, feed, NOW + timedelta(hours=hours), TZ).values()) == 1
+        assert sum(sync_classes(sessions, feed, NOW + timedelta(hours=hours), TZ).values()) == 1
         with sessions() as s:
             return replan_request(s) is not None
 
-    assert not requested(ics(*FEED_EVENTS, far), 1)  # entering the window, far ahead
+    assert not requested(class_events(*FEED_EVENTS, far), 1)  # entering the window, far ahead
     later = ("f@u", "20270116T100000", "20270116T120000", "Auditoire A.1")
-    assert not requested(ics(*FEED_EVENTS, later), 2)  # moved, still far
-    assert requested(ics(*FEED_EVENTS, ("f@u", "20261209T080000", "20261209T090000", "x")), 3)
-    assert requested(ics(*FEED_EVENTS, later), 4)  # moved back out: its old time was read
-    assert not requested(ics(*FEED_EVENTS), 5)  # removed far ahead
-    assert not requested(ics(*FEED_EVENTS, later), 6)  # back in the feed (restored), far
+    assert not requested(class_events(*FEED_EVENTS, later), 2)  # moved, still far
+    assert requested(
+        class_events(*FEED_EVENTS, ("f@u", "20261209T080000", "20261209T090000", "x")), 3
+    )
+    assert requested(class_events(*FEED_EVENTS, later), 4)  # moved back out: its old time was read
+    assert not requested(class_events(*FEED_EVENTS), 5)  # removed far ahead
+    assert not requested(class_events(*FEED_EVENTS, later), 6)  # back in the feed (restored), far
     with sessions.begin() as s:  # work not read yet (it starts after the horizon)
         s.add(
             ActivityRow(
@@ -211,10 +224,10 @@ def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
             )
         )
     elsewhere = (*later[:3], "Auditoire B.2")
-    assert not requested(ics(*FEED_EVENTS, elsewhere), 6)  # its place only, far
-    assert not requested(ics(*FEED_EVENTS), 6)
+    assert not requested(class_events(*FEED_EVENTS, elsewhere), 6)  # its place only, far
+    assert not requested(class_events(*FEED_EVENTS), 6)
     # A class over (today's residence change is the end of its last class) still counts.
-    assert requested(ics(*FEED_EVENTS[1:]), 7)
+    assert requested(class_events(*FEED_EVENTS[1:]), 7)
     with sessions.begin() as s:  # work due that day: the plan reads up to the end of it
         s.add(
             ActivityRow(
@@ -226,9 +239,9 @@ def test_an_ics_change_outside_what_the_plan_reads_requests_no_replan(
             )
         )
     evening = ("g@u", "20270115T160000", "20270115T180000", "Auditoire A.1")
-    assert requested(ics(*FEED_EVENTS[1:], evening), 8)
+    assert requested(class_events(*FEED_EVENTS[1:], evening), 8)
     next_day = ("h@u", "20270116T080000", "20270116T100000", "Auditoire A.1")
-    assert not requested(ics(*FEED_EVENTS[1:], evening, next_day), 9)
+    assert not requested(class_events(*FEED_EVENTS[1:], evening, next_day), 9)
 
 
 def test_an_ics_change_told_to_the_user_is_always_replanned(
@@ -237,21 +250,21 @@ def test_an_ics_change_told_to_the_user_is_always_replanned(
     """Issue #9 (O1): « Horaire universitaire modifié » covers the coming 7 days and says the
     plan is recalculated, even past a shorter horizon (here 4 days)."""
     configure(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     with sessions.begin() as s:
         waiting = replan_request(s)
         assert waiting is not None
         acknowledge_replan(s, waiting)
     sixth = ("n@u", "20261212T100000", "20261212T120000", "Auditoire A.1")
-    ics_sync(sessions, ics(*FEED_EVENTS, sixth), NOW + timedelta(hours=1), TZ)
+    sync_classes(sessions, class_events(*FEED_EVENTS, sixth), NOW + timedelta(hours=1), TZ)
     with sessions() as s:
         assert any(n.kind == "ics_changed" for n in s.scalars(select(NotificationRow)))
         assert replan_request(s) is not None
 
 
 def test_empty_feed_is_suspect_and_deletes_nothing(sessions: sessionmaker[Session]) -> None:
-    ics_sync(sessions, FEED, NOW, TZ)
-    ics_sync(sessions, ics(), NOW + timedelta(hours=1), TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, class_events(), NOW + timedelta(hours=1), TZ)
     with sessions() as s:
         assert all(e.status == "active" for e in class_rows(s))
         assert any(n.kind == "ics_suspect" for n in s.scalars(select(NotificationRow)))
@@ -266,9 +279,9 @@ def test_a_feed_that_still_has_classes_applies_its_removals(
         ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
         ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
     )
-    ics_sync(sessions, FEED, NOW, TZ)
-    assert ics_sync(sessions, ics(a, b), NOW + timedelta(hours=1), TZ)["removed"] == 1
-    assert ics_sync(sessions, ics(a), NOW + timedelta(hours=2), TZ)["removed"] == 1
+    sync_classes(sessions, FEED, NOW, TZ)
+    assert sync_classes(sessions, class_events(a, b), NOW + timedelta(hours=1), TZ)["removed"] == 1
+    assert sync_classes(sessions, class_events(a), NOW + timedelta(hours=2), TZ)["removed"] == 1
 
 
 def test_garbage_feed_is_a_job_error(sessions: sessionmaker[Session]) -> None:
@@ -280,10 +293,10 @@ def test_fetch_ics_guards() -> None:
     secret_url = "https://univ.example/ical?token=SECRET123"
 
     def ok(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, content=FEED)
+        return httpx2.Response(200, content=ICS_FEED)
 
     client = httpx2.Client(transport=httpx2.MockTransport(ok))
-    assert fetch_ics(client, secret_url, host_check=PUBLIC) == FEED
+    assert fetch_ics(client, secret_url, host_check=PUBLIC) == ICS_FEED
     with pytest.raises(JobError, match="https"):
         fetch_ics(client, "http://univ.example/ical", host_check=PUBLIC)
 
@@ -552,7 +565,7 @@ def test_a_motis_outage_keeps_the_published_plan_and_tries_again(
     is silent; still down at the retry, it is notified in plain words (11/12); MOTIS back, the
     plan is published and the notice resolved."""
     configure(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     assert replan_job(sessions, FakeRouting(), NOW, TZ) is not None
 
     def published(s: Session) -> list[tuple[object, ...]]:
@@ -729,7 +742,7 @@ def exact_class_times(sessions: sessionmaker[Session]) -> None:
 def test_departure_check_from_fresh_phone_position(sessions: sessionmaker[Session]) -> None:
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)  # outbound planned 09:20 -> 09:50
     assert departure_job(sessions, FakeRouting(), now, TZ) == "unknown_position"
@@ -773,7 +786,7 @@ def test_the_departure_check_applies_the_trip_conditions(sessions: sessionmaker[
     the check finds no acceptable journey any more."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
     with sessions() as s:
@@ -859,7 +872,7 @@ def test_phone_away_from_the_planned_origin_requests_a_replan(
         monkeypatch.setattr(trip_tracking, "_origin", lambda session, trip: None)
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
     with sessions() as s:
@@ -892,7 +905,7 @@ def test_reaching_another_known_place_replans_from_there(
         s.add(PlaceRow(id="papa", name="Chez papa", latitude=50.70, longitude=4.40))
         s.add(PlaceRow(id="campus_b2", name="Bâtiment 2", latitude=50.8510, longitude=4.3510))
         s.commit()
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
 
     def check(hour: int, minute: int, latitude: float, longitude: float) -> uuid.UUID | None:
@@ -963,7 +976,7 @@ def test_a_journey_under_way_is_planned_from_the_phone_and_the_bus(
         s.add(PlaceRow(id="papa", name="Chez papa", latitude=50.70, longitude=4.40))
         set_setting(s, "phone_place", {"id": "papa", "at": NOW.isoformat()})
         s.commit()
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     now = NOW + timedelta(minutes=30)
     on_the_way = PhonePositionRow(
         entity_id="device_tracker.phone",
@@ -1069,7 +1082,7 @@ def test_the_phone_at_another_known_place_ends_the_class_under_way(
     class stays, the user there by the plan, its way back home at its end."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     now = datetime(2026, 12, 7, 10, 45, tzinfo=TZ)
 
     def back_from_class(reached: datetime) -> list[dict[str, Any]]:
@@ -1100,7 +1113,7 @@ def test_the_away_replan_waits_until_the_planner_uses_the_position(
     once."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     late = DepartureAdvice(DepartureStatus.LATE, minutes_late=30)
     monkeypatch.setattr(trip_tracking, "check_departure", lambda *args, **kwargs: late)
@@ -1142,7 +1155,7 @@ def test_the_planned_ride_is_judged_like_the_check_from_the_phone(
     door with the routing of the check from the phone, saved access points included."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     given: dict[str, object] = {}
 
@@ -1201,7 +1214,7 @@ def test_a_journey_on_foot_is_checked_from_the_place_at_the_origin(
     does; never « Pars plus tôt » of a minute."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = OnFoot()
     replan_job(sessions, routing, NOW, TZ)
     now = datetime(2026, 12, 7, 9, 10, tzinfo=TZ)  # on foot, planned 09:20 -> 09:50
@@ -1238,7 +1251,7 @@ def test_a_deleted_origin_place_leaves_the_check_from_the_phone(
     with sessions() as s:
         s.add(PlaceRow(id="friend", name="Ami", latitude=50.50, longitude=4.50))
         s.commit()
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     with sessions() as s:
         stay = {
             "place_id": "friend",
@@ -1293,7 +1306,7 @@ def test_departure_reminder_follows_the_plan_without_gps(
 ) -> None:
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)  # planned departure 09:20, no phone position
     assert departure_job(sessions, FakeRouting(), now, TZ) == "unknown_position"
@@ -1317,7 +1330,7 @@ def test_one_live_notification_per_trip(sessions: sessionmaker[Session]) -> None
     it opens anew. Any other notification is tagged by its id (``test_ha_contract``)."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     trip = "departure:2026-12-07T10:00:00+01:00"  # the outbound block, to the 10:00 class
 
@@ -1484,7 +1497,7 @@ def test_on_board_follows_the_ride_and_ends_the_live_notification(
     check of the trip."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = TwoRides()
     replan_job(sessions, routing, NOW, TZ)
     at = on_board_check(sessions, routing)
@@ -1594,7 +1607,7 @@ def test_on_board_without_a_journey_on_says_nothing_new(
     of the check before stays (issue #4)."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = TwoRides()
     replan_job(sessions, routing, NOW, TZ)
     monkeypatch.setattr(trip_tracking, "_journey_on", lambda *args: None)
@@ -1612,7 +1625,7 @@ def test_on_board_another_vehicle_than_planned(sessions: sessionmaker[Session]) 
     on; one far from the phone is not that one."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = TwoRides()
     replan_job(sessions, routing, NOW, TZ)
     at = on_board_check(sessions, routing)
@@ -1634,7 +1647,7 @@ def test_waiting_at_the_stop_a_bus_runs_to_is_not_in_it(sessions: sessionmaker[S
     (09:27), then once more (09:30): on board only then."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = TwoRides()
     replan_job(sessions, routing, NOW, TZ)
     at = on_board_check(sessions, routing)
@@ -1660,7 +1673,7 @@ def test_on_board_a_position_near_the_next_stop_keeps_it(
     are left out (``_inside``)."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = TwoRides()
     replan_job(sessions, routing, NOW, TZ)
     at = on_board_check(sessions, routing)
@@ -1689,7 +1702,7 @@ def test_the_ride_of_the_vehicle_at_the_time_of_the_position_is_taken(
     the second place in it."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     routing = TwoRides()
     replan_job(sessions, routing, NOW, TZ)
     at = on_board_check(sessions, routing)
@@ -1750,7 +1763,7 @@ def test_a_session_the_planner_may_move_has_no_lateness_alert(
     gone (another time) no longer holds it."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)  # at_risk from the planned origin
     start = datetime(2026, 12, 7, 10, 0, tzinfo=TZ)
@@ -2121,7 +2134,7 @@ def test_a_refused_departure_check_keeps_the_reminder_and_plans_nothing_again(
     phone being away from the planned origin)."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     now = datetime(2026, 12, 7, 9, 0, tzinfo=TZ)  # planned departure 09:20
     with sessions() as s:
@@ -2423,7 +2436,7 @@ def test_a_compromised_journey_is_told_once_while_it_stays_published(
     now = datetime(2026, 12, 9, 11, tzinfo=TZ)  # the train of 13h10 is not followed yet
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, now, TZ)  # asks for a plan
+    sync_classes(sessions, FEED, now, TZ)  # asks for a plan
     timetable = Native()
     served = ServedTimetable("v1", date(2027, 1, 31))
     built = jobs.travel_profile_job(sessions, timetable, lambda: served, now, TZ, budget=600)
@@ -2622,7 +2635,7 @@ def test_every_replan_records_its_causes_and_what_it_cost(
     objective and bound), so the re-plans can be counted by cause and their quality compared."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     with sessions.begin() as s:
         request_replan(s, NOW, "operation")  # replaces the waiting request: both causes kept
         request_replan(s, NOW, "ics")  # a cause already waiting is not repeated
@@ -2729,11 +2742,11 @@ def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> N
     def broken() -> None:
         raise JobError("boom")
 
-    assert run_job(sessions, "ics_sync", broken) is False
+    assert run_job(sessions, "series", broken) is False
     assert run_job(sessions, "replan", lambda: None) is True
     with sessions() as s:
         runs = {r.name: r for r in s.scalars(select(JobRunRow))}
-    assert runs["ics_sync"].last_status == "error" and "boom" in (runs["ics_sync"].last_error or "")
+    assert runs["series"].last_status == "error" and "boom" in (runs["series"].last_error or "")
     assert runs["replan"].last_status == "ok"
 
 
@@ -2744,12 +2757,12 @@ def test_fetch_ics_redirects_stay_https_and_public() -> None:
         def handler(request: httpx2.Request) -> httpx2.Response:
             if request.url.host == "univ.example":
                 return httpx2.Response(302, headers={"location": location})
-            return httpx2.Response(200, content=FEED)
+            return httpx2.Response(200, content=ICS_FEED)
 
         return httpx2.MockTransport(handler)
 
     ok = httpx2.Client(transport=redirect_to("https://cdn.example/feed.ics"))
-    assert fetch_ics(ok, secret, host_check=PUBLIC) == FEED
+    assert fetch_ics(ok, secret, host_check=PUBLIC) == ICS_FEED
     downgrade = httpx2.Client(transport=redirect_to("http://cdn.example/feed.ics"))
     with pytest.raises(JobError, match="https"):
         fetch_ics(downgrade, secret, host_check=PUBLIC)
@@ -2892,32 +2905,21 @@ def test_retention_purges_study_sessions_ended_long_ago(sessions: sessionmaker[S
         assert log.block_id is None and log.minutes == 60
 
 
-def series(start: str, end: str, count: int = 3, uid: str = "serie@u") -> bytes:
-    body = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//Tempo tests//EN",
-        "BEGIN:VEVENT",
-        f"UID:{uid}",
-        "DTSTAMP:20261201T000000Z",
-        "SUMMARY:Physique",
-        "LOCATION:Auditoire A.1",
-        f"DTSTART;TZID=Europe/Brussels:{start}",
-        f"DTEND;TZID=Europe/Brussels:{end}",
-        f"RRULE:FREQ=WEEKLY;COUNT={count}",
-        "END:VEVENT",
-        "END:VCALENDAR",
+def series(start: str, end: str, count: int = 3, uid: str = "serie@u") -> list[dict[str, Any]]:
+    return [
+        class_event(
+            uid, start, end, "Physique", "Auditoire A.1", every=timedelta(weeks=1), count=count
+        )
     ]
-    return "\r\n".join(body).encode()
 
 
 def test_moved_series_is_reported_as_changed_not_removed_and_added(
     sessions: sessionmaker[Session],
 ) -> None:
-    ics_sync(sessions, series("20261207T100000", "20261207T120000"), NOW, TZ)
+    sync_classes(sessions, series("20261207T100000", "20261207T120000"), NOW, TZ)
     with sessions() as s:
         ids = sorted(str(e.id) for e in class_rows(s))
-    moved = ics_sync(
+    moved = sync_classes(
         sessions, series("20261207T110000", "20261207T130000"), NOW + timedelta(hours=1), TZ
     )
     assert moved == {"added": 0, "removed": 0, "changed": 3, "restored": 0}
@@ -2929,27 +2931,27 @@ def test_moved_series_is_reported_as_changed_not_removed_and_added(
 
 
 def test_single_event_turned_into_a_series_keeps_its_row(sessions: sessionmaker[Session]) -> None:
-    single = ics(("serie@u", "20261207T100000", "20261207T120000", "Auditoire A.1"))
-    ics_sync(sessions, single, NOW, TZ)
-    counts = ics_sync(
+    single = class_events(("serie@u", "20261207T100000", "20261207T120000", "Auditoire A.1"))
+    sync_classes(sessions, single, NOW, TZ)
+    counts = sync_classes(
         sessions, series("20261207T100000", "20261207T120000"), NOW + timedelta(hours=1), TZ
     )
     assert counts == {"added": 2, "removed": 0, "changed": 1, "restored": 0}
 
 
 def test_cancelled_single_occurrence_is_still_a_removal(sessions: sessionmaker[Session]) -> None:
-    ics_sync(sessions, FEED, NOW, TZ)
-    fewer = ics(
+    sync_classes(sessions, FEED, NOW, TZ)
+    fewer = class_events(
         ("a@u", "20261207T100000", "20261207T120000", "Auditoire A.1"),
         ("b@u", "20261208T100000", "20261208T120000", "Auditoire A.1"),
     )
-    counts = ics_sync(sessions, fewer, NOW + timedelta(hours=1), TZ)
+    counts = sync_classes(sessions, fewer, NOW + timedelta(hours=1), TZ)
     assert counts["removed"] == 1 and counts["changed"] == 0
 
 
 def test_dst_ambiguous_time_is_stored_as_the_first_instant(sessions: sessionmaker[Session]) -> None:
-    feed = ics(("fall@u", "20261025T023000", "20261025T033000", "Auditoire A.1"))
-    ics_sync(sessions, feed, datetime(2026, 10, 20, tzinfo=TZ), TZ)
+    feed = class_events(("fall@u", "20261025T023000", "20261025T033000", "Auditoire A.1"))
+    sync_classes(sessions, feed, datetime(2026, 10, 20, tzinfo=TZ), TZ)
     with sessions() as s:
         event = one_class(s, "fall@u")
         warnings = [n.message for n in s.scalars(select(NotificationRow))]
@@ -3044,12 +3046,11 @@ def test_run_job_survives_failure_to_record_status(monkeypatch: pytest.MonkeyPat
 
 
 def test_skipped_ics_items_are_notified(sessions: sessionmaker[Session]) -> None:
-    feed = (
-        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n"
-        b"BEGIN:VEVENT\r\nUID:allday@u\r\nDTSTART;VALUE=DATE:20261209\r\n"
-        b"SUMMARY:Session d'examens\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
-    ics_sync(sessions, feed, NOW, TZ)
+    # An all-day event is kept by the calendars of Home Assistant (shown, never skipped): the
+    # skipped item is a marker of no duration, which they report the same way.
+    marker = class_event("allday@u", "20261209T000000", "20261209T000000", "Session d'examens")
+    feed = [marker]
+    sync_classes(sessions, feed, NOW, TZ)
     with sessions() as s:
         warnings = [
             n.message for n in s.scalars(select(NotificationRow)) if n.kind == "ics_warning"
@@ -3119,7 +3120,7 @@ def test_still_at_home_after_the_departure_for_a_class_asks_whether_the_user_goe
     the journey leaves from: Tempo asks once whether the user goes (answered on the phone)."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     on_time = datetime(2026, 12, 7, 9, 21, tzinfo=TZ)
     _phone_at(sessions, on_time, 50.668, 4.612)
@@ -3142,7 +3143,7 @@ def test_late_away_from_the_origin_asks_nothing(sessions: sessionmaker[Session])
     """Late but already gone from the journey's origin: on the way, nothing is asked."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     late = datetime(2026, 12, 7, 9, 45, tzinfo=TZ)
     _phone_at(sessions, late, 50.70, 4.50)
@@ -3167,7 +3168,7 @@ def test_leaving_the_place_of_a_class_still_to_come_asks_whether_the_user_goes(
     """User's request of 11/12: the phone was at the campus and goes away from it while a class
     of the day is still to come: Tempo asks once whether the user still goes."""
     configure(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     if attendance:
         with sessions() as s:
@@ -3203,7 +3204,7 @@ def test_the_attendance_question_names_its_class(sessions: sessionmaker[Session]
     """#36: « tu vas au cours ? » names the class it is about and is due at its start (the
     order in which Lia reviews the questions, user's decision); its key and text unchanged."""
     configure(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     with sessions() as s:
         set_setting(s, "phone_place", {"id": "campus", "at": NOW.isoformat()})
@@ -3228,7 +3229,7 @@ def test_leaving_after_the_last_class_of_the_day_asks_nothing(
     sessions: sessionmaker[Session],
 ) -> None:
     configure(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     with sessions() as s:
         set_setting(s, "phone_place", {"id": "campus", "at": NOW.isoformat()})
@@ -3243,7 +3244,7 @@ def test_still_at_home_for_a_class_joined_later_asks_too(sessions: sessionmaker[
     """A class the user said they join at 11:00: the question follows that start."""
     configure(sessions)
     exact_class_times(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     with sessions() as s:
         lesson = s.scalar(
             select(ActivityRow)
@@ -3274,7 +3275,7 @@ def test_a_place_reached_another_day_asks_nothing(sessions: sessionmaker[Session
     """The campus reached the day before (the phone never reached a known place since): the
     user has not left it today."""
     configure(sessions)
-    ics_sync(sessions, FEED, NOW, TZ)
+    sync_classes(sessions, FEED, NOW, TZ)
     replan_job(sessions, FakeRouting(), NOW, TZ)
     with sessions() as s:
         set_setting(s, "phone_place", {"id": "campus", "at": (NOW - timedelta(days=1)).isoformat()})

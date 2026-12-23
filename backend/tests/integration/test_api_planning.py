@@ -19,8 +19,7 @@ from tempo.const import WORK_CATEGORIES
 from tempo.db.models import ActivityRow, PlanItemRow
 from tempo.domain.ops import logged
 from tempo.planning.service import replan
-from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import add_class, reset
+from tests.integration.conftest import add_class, reset, sync_classes
 from tests.integration.test_class_characterization import feed, vevent
 from tests.test_engine import FakeRouting
 
@@ -246,7 +245,7 @@ def test_a_session_done_is_logged_once(api: TestClient, engine: Engine) -> None:
 def test_notifications_and_replan_request(api: TestClient, engine: Engine) -> None:
     configure(api)
     tp = vevent("x", "20261209T140000", "20261209T160000", summary="TP", location="Salle inconnue")
-    ics_sync(sessionmaker(engine), feed(tp), NOW, TZ)  # where it is: asked by the sync
+    sync_classes(sessionmaker(engine), feed(tp), NOW, TZ)  # where it is: asked by the sync
     notes = done(api, "list_notifications")["notifications"]
     target = next(n for n in notes if "Salle inconnue" in n["message"])
     done(api, "acknowledge_notification", id=target["id"])

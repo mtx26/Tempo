@@ -8,7 +8,7 @@ import os
 import uuid
 from collections import Counter
 from collections.abc import Iterator
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,15 +18,24 @@ from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from tempo.const import MIN_SESSION_MINUTES, PREFERRED_WEIGHT, SESSION_MINUTES
+from tempo.const import (
+    CALENDAR_FUTURE,
+    ICS_MARGIN,
+    ICS_PAST,
+    MIN_SESSION_MINUTES,
+    PREFERRED_WEIGHT,
+    SESSION_MINUTES,
+)
 from tempo.db.migrations import alembic_config, upgrade_to_head
 from tempo.db.models import ICAL, ActivityRow, Base, ConditionRow
 from tempo.db.store import place_directory, set_base_locations
 from tempo.domain.models import FixedEvent
-from tempo.planning.service import calculate
-from tempo.sync.ics_repository import occurrence_row
+from tempo.planning.service import calculate, lock_replan, read_until
+from tempo.sync.ics import from_events
+from tempo.sync.ics_repository import occurrence_row, sync_feed
 from tempo.timeutil import end_of_day
 from tempo.transport.location import rotation
+from tempo.worker.jobs import Sessions
 
 NIGHT = [{"end": "06:00"}, {"start": "22:00"}]
 """The night the schema (revision 0037) writes in an empty database (former activity hours)."""
@@ -156,6 +165,89 @@ def add_class(
     row = occurrence_row(feed, event, start, place_directory(session))
     session.add(row)
     return row
+
+
+def class_event(
+    uid: str,
+    start: str,
+    end: str,
+    summary: str = "Analyse",
+    location: str | None = "Auditoire A.1",
+    *,
+    every: timedelta | None = None,
+    count: int | None = None,
+) -> dict[str, Any]:
+    """An event of a Home Assistant calendar (``PUT /v1/calendars``): ``start`` and ``end`` as
+    ``YYYYMMDDTHHMMSS``, local wall-clock time. ``every`` makes it a series (``count``
+    occurrences, none: unbounded) that ``sync_classes`` unfolds as Home Assistant does."""
+    moment = datetime.strptime
+    return {
+        "uid": uid,
+        "recurrence_id": None,
+        "start": moment(start, "%Y%m%dT%H%M%S"),
+        "end": moment(end, "%Y%m%dT%H%M%S"),
+        "summary": summary,
+        "location": location,
+        "every": every,
+        "count": count,
+    }
+
+
+def _unfolded(
+    events: list[dict[str, Any]], read: tuple[datetime, datetime], tz: ZoneInfo
+) -> list[dict[str, Any]]:
+    """The events of the read window, a series by its occurrences, each known by its original
+    start (its ``recurrence_id``), as Home Assistant gives them."""
+    found: list[dict[str, Any]] = []
+    for event in events:
+        every, count = event.get("every"), event.get("count")
+        base = {k: v for k, v in event.items() if k not in ("every", "count")}
+        for step in range(1 if every is None else (count or 10_000)):
+            shift = timedelta() if every is None else every * step  # wall-clock arithmetic
+            start, end = base["start"] + shift, base["end"] + shift
+            local = [  # wall-clock time of the calendar; a date is its midnight
+                m.replace(tzinfo=tz) if isinstance(m, datetime) else datetime.combine(m, time(), tz)
+                for m in (start, end)
+            ]
+            if local[0] >= read[1]:
+                break
+            if local[1] > read[0]:
+                known = None if every is None else start.replace(tzinfo=tz).astimezone(UTC)
+                found.append(
+                    {
+                        **base,
+                        "start": start,
+                        "end": end,
+                        "recurrence_id": known and known.isoformat(),
+                    }
+                )
+    return found
+
+
+def sync_classes(
+    sessions: Sessions,
+    events: list[dict[str, Any]],
+    now: datetime,
+    tz: ZoneInfo,
+    *,
+    source_name: str = "université",
+) -> dict[str, int]:
+    """Reconcile a calendar of courses as ``PUT /v1/calendars`` does for one of them (the
+    window of the read, the plan's read-until, the commit) and return what changed."""
+    window = (now - ICS_PAST, now + CALENDAR_FUTURE)
+    imported = from_events(_unfolded(events, (window[0], window[1] + ICS_MARGIN), tz), tz)
+    with sessions() as session:
+        lock_replan(session)
+        until = read_until(session, now, tz)
+        label = "Horaire universitaire"
+        run = sync_feed(session, source_name, label, imported, window, now=now, tz=tz, until=until)
+        session.commit()
+        return {
+            "added": run.added,
+            "removed": run.removed,
+            "changed": run.changed,
+            "restored": run.restored,
+        }
 
 
 def class_rows(

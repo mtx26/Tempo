@@ -24,7 +24,7 @@ from tempo.db.models import AuditEntry
 from tempo.db.store import get_setting
 from tempo.worker.jobs import fetch_ics
 from tests.integration.conftest import class_rows, reset
-from tests.integration.test_worker import FEED, NOW, TZ, configure
+from tests.integration.test_worker import ICS_FEED, NOW, TZ, configure
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -128,7 +128,7 @@ def test_a_new_url_is_synchronised_at_the_next_worker_round(
 
     def serve(request: httpx2.Request) -> httpx2.Response:
         downloads.append(str(request.url))
-        return httpx2.Response(answer["status"], content=FEED)
+        return httpx2.Response(answer["status"], content=ICS_FEED)
 
     # The test host is not resolvable: accept it, keep every other fetch_ics guard.
     monkeypatch.setattr(

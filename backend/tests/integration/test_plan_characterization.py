@@ -37,11 +37,17 @@ from tempo.db.models import (
 )
 from tempo.db.store import set_setting
 from tempo.planning.service import replan
-from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import add_class, reset, residences, study_hours, study_task
+from tests.integration.conftest import (
+    add_class,
+    reset,
+    residences,
+    study_hours,
+    study_task,
+    sync_classes,
+)
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed, study_rows
-from tests.integration.test_worker import configure, ics
+from tests.integration.test_worker import class_events, configure
 from tests.test_engine import FakeRouting, Timetable
 
 pytestmark = pytest.mark.integration
@@ -334,7 +340,7 @@ def test_class_and_sessions_keep_their_local_time_on_a_clock_change_day(
     before = datetime(day.year, day.month, day.day, tzinfo=TZ) - timedelta(days=1)
     now = before + timedelta(hours=6)
     stamp = f"{day:%Y%m%d}"
-    feed_ics = ics(("dst@u", f"{stamp}T100000", f"{stamp}T120000", "Auditoire A.1"))
+    feed_ics = class_events(("dst@u", f"{stamp}T100000", f"{stamp}T120000", "Auditoire A.1"))
     with sessions() as s:
         wished = ActivityRow(
             id=uuid.uuid4(),
@@ -356,7 +362,7 @@ def test_class_and_sessions_keep_their_local_time_on_a_clock_change_day(
         s.add(study_task("maths", 300, day + timedelta(days=3)))
         study_hours(s)
         s.commit()
-    assert ics_sync(sessions, feed_ics, now, TZ)["added"] == 1
+    assert sync_classes(sessions, feed_ics, now, TZ)["added"] == 1
     with sessions() as s:
         replan(s, FakeRouting(), now, TZ, reason=label)
         s.commit()

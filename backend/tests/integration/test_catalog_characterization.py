@@ -26,11 +26,10 @@ from tempo.db.models import (
     ReminderRow,
 )
 from tempo.planning.service import replan
-from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import class_ids, class_rows, reset, study_task
+from tests.integration.conftest import class_ids, class_rows, reset, study_task, sync_classes
 from tests.integration.test_operations import err, ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
-from tests.integration.test_worker import configure, ics
+from tests.integration.test_worker import class_events, configure
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -323,14 +322,12 @@ INJECTION = (
 
 def test_instructions_inside_an_ical_feed_are_only_data(sessions: sessionmaker[Session]) -> None:
     configure(sessions)
-    body = ics(("inj@u", "20261208T100000", "20261208T120000", "Auditoire A.1")).decode()
-    body = body.replace("SUMMARY:Analyse", f"SUMMARY:{INJECTION}").replace(
-        "END:VEVENT", f"DESCRIPTION:{INJECTION}\r\nEND:VEVENT"
-    )
+    (event,) = class_events(("inj@u", "20261208T100000", "20261208T120000", "Auditoire A.1"))
+    events = [{**event, "summary": INJECTION, "description": INJECTION}]
     with sessions() as s:
         s.add(study_task("maths", 300, date(2026, 12, 11)))
         s.commit()
-    assert ics_sync(sessions, body.encode(), NOW, TZ)["added"] == 1
+    assert sync_classes(sessions, events, NOW, TZ)["added"] == 1
     with sessions() as s:
         replan(s, FakeRouting(), NOW, TZ, reason="test")
         s.commit()

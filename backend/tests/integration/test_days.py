@@ -39,10 +39,10 @@ from tempo.transport.routing import (
     RoutingRefusedError,
     RoutingUnavailableError,
 )
-from tempo.worker.jobs import ics_sync, reminders_job, replan_job
+from tempo.worker.jobs import reminders_job, replan_job
 from tempo.worker.trip_tracking import Vehicles, departure_job, refresh_travel
-from tests.integration.conftest import reset
-from tests.integration.test_worker import configure, ics
+from tests.integration.conftest import reset, sync_classes
+from tests.integration.test_worker import class_events, configure
 
 pytestmark = pytest.mark.integration
 TZ = ZoneInfo("Europe/Brussels")
@@ -424,7 +424,7 @@ def planned(sessions: sessionmaker[Session], bus: BusLine, buffer: int = 0) -> B
     with sessions() as s:
         set_setting(s, "buffer_minutes", buffer)
         s.commit()
-    ics_sync(sessions, ics(CLASS), at(6, 0), TZ)
+    sync_classes(sessions, class_events(CLASS), at(6, 0), TZ)
     replan_job(sessions, bus, at(6, 0), TZ)
     with sessions() as s:
         outbound = s.scalars(
@@ -448,7 +448,7 @@ def network(sessions: sessionmaker[Session]) -> Network:
     with sessions() as s:
         set_setting(s, "buffer_minutes", 0)
         s.commit()
-    ics_sync(sessions, ics(CLASS), at(6, 0), TZ)
+    sync_classes(sessions, class_events(CLASS), at(6, 0), TZ)
     first = BusLine((STOP, CHANGE), LINE_TIMES, timedelta(minutes=15))
     second_times = [time(8, 7), time(9, 37), time(11, 7)]
     second = BusLine((CHANGE, CAMPUS_STOP), second_times, timedelta(minutes=17), name="8")

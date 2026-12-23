@@ -14,9 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from tempo.db.models import JobRunRow
 from tempo.planning.service import replan
 from tempo.planning.views import summary
-from tempo.worker.jobs import ics_sync
-from tests.integration.conftest import class_rows, reset
-from tests.integration.test_worker import configure, ics
+from tests.integration.conftest import class_rows, reset, sync_classes
+from tests.integration.test_worker import class_events, configure
 from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
@@ -29,9 +28,11 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
     reset(engine)
 
 
-def planned(sessions: sessionmaker[Session], feed: bytes, now: datetime) -> dict[str, Any]:
+def planned(
+    sessions: sessionmaker[Session], feed: list[dict[str, Any]], now: datetime
+) -> dict[str, Any]:
     """``feed`` synchronised and planned at ``now``: the summary Home Assistant reads."""
-    ics_sync(sessions, feed, now, TZ)
+    sync_classes(sessions, feed, now, TZ)
     with sessions() as s:
         replan(s, FakeRouting(), now, TZ, reason="test")
         s.commit()
@@ -47,7 +48,7 @@ def test_an_evening_journey_then_tomorrow_s_first_departure(
 ) -> None:
     configure(sessions)
     now = datetime(2026, 12, 8, 17, tzinfo=TZ)
-    feed = ics(
+    feed = class_events(
         ("eve@u", "20261208T190000", "20261208T210000", "Auditoire A.1"),
         ("mor@u", "20261209T100000", "20261209T120000", "Auditoire A.1"),
     )
@@ -71,7 +72,7 @@ def test_no_journey_is_told_apart_from_a_failing_computation(
     now = datetime(2026, 12, 8, 17, tzinfo=TZ)
     with sessions() as s:  # never planned: failing, never « no journey »
         assert {d["status"] for d in summary(s, now, TZ)["departures"].values()} == {"unavailable"}
-    days = planned(sessions, ics(), now)["departures"]
+    days = planned(sessions, class_events(), now)["departures"]
     assert days["today"]["status"] == days["tomorrow"]["status"] == "none"
     assert days["tomorrow"]["home"] == {"id": "home", "name": "Kot"}  # the base of the day
     with sessions() as s:  # the last computation failed: the plan kept is not « no journey »
@@ -87,7 +88,7 @@ def test_tomorrow_s_departure_on_a_change_of_time(
     configure(sessions)
     the_day = datetime.strptime(day, "%Y%m%d").replace(tzinfo=TZ)
     now = the_day - timedelta(hours=4)  # 20:00 the evening before
-    feed = ics(("dst@u", f"{day}T100000", f"{day}T120000", "Auditoire A.1"))
+    feed = class_events(("dst@u", f"{day}T100000", f"{day}T120000", "Auditoire A.1"))
     days = planned(sessions, feed, now)["departures"]
     tomorrow = days["tomorrow"]
     assert tomorrow["status"] == "planned" and tomorrow["date"] == the_day.date().isoformat()
@@ -99,14 +100,16 @@ def test_tomorrow_s_departure_on_a_change_of_time(
 def test_class_changes_carry_a_stable_identifier(sessions: sessionmaker[Session]) -> None:
     configure(sessions)
     now = datetime(2026, 12, 7, 8, tzinfo=TZ)
-    first = ics(
+    first = class_events(
         ("a@u", "20261209T100000", "20261209T120000", "Auditoire A.1"),
         ("b@u", "20261210T100000", "20261210T120000", "Auditoire A.1"),
     )
     assert planned(sessions, first, now)["class_changes"] == []
     with sessions() as s:
         ids = {(r.source_ref or "").split("|")[1]: f"activity:{r.id}" for r in class_rows(s)}
-    moved = ics(("a@u", "20261209T140000", "20261209T160000", "Auditoire A.1"))  # b@u is gone
+    moved = class_events(
+        ("a@u", "20261209T140000", "20261209T160000", "Auditoire A.1")
+    )  # b@u is gone
     changes = planned(sessions, moved, now + timedelta(hours=1))["class_changes"]
     by_id = {c["id"]: c for c in changes}
     assert by_id[ids["a@u"]]["change"] == "moved"
@@ -116,7 +119,7 @@ def test_class_changes_carry_a_stable_identifier(sessions: sessionmaker[Session]
     assert by_id[ids["b@u"]]["change"] == "disappeared"  # to check: never « cancelled »
     assert local(by_id[ids["b@u"]]["previous_start"]) == local(by_id[ids["b@u"]]["start"])
     # A failing download never removes anything: an empty feed is suspect, no new change.
-    again = planned(sessions, ics(), now + timedelta(hours=2))["class_changes"]
+    again = planned(sessions, class_events(), now + timedelta(hours=2))["class_changes"]
     assert {c["id"]: c["change"] for c in again} == {c["id"]: c["change"] for c in changes}
     back = planned(sessions, first, now + timedelta(hours=3))["class_changes"]
     kinds = {
@@ -131,8 +134,10 @@ def test_a_change_of_room_is_published_with_the_room(sessions: sessionmaker[Sess
     published with the room as its calendar writes it."""
     configure(sessions)
     now = datetime(2026, 12, 7, 8, tzinfo=TZ)
-    planned(sessions, ics(("a@u", "20261209T100000", "20261209T120000", "Auditoire A.1")), now)
-    other = ics(("a@u", "20261209T100000", "20261209T120000", "Auditoire A.2"))
+    planned(
+        sessions, class_events(("a@u", "20261209T100000", "20261209T120000", "Auditoire A.1")), now
+    )
+    other = class_events(("a@u", "20261209T100000", "20261209T120000", "Auditoire A.2"))
     (change,) = planned(sessions, other, now + timedelta(hours=1))["class_changes"]
     assert (change["change"], change["fields"]) == ("changed", ["room"])
     assert change["room"] == "Auditoire A.2"

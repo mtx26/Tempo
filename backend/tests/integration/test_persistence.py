@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -13,22 +13,54 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tempo.db.models import ICAL, ActivityRow, AuditEntry, Base, ScheduleVersion, SyncRun
-from tempo.sync.ics import Window, parse_ics
+from tempo.sync.ics import Window, from_events
 from tempo.sync.ics_repository import apply_ics_sync
-from tests.integration.conftest import class_rows, study_task
+from tests.integration.conftest import class_event, class_rows, study_task
 
 pytestmark = pytest.mark.integration
 
 BRUSSELS = ZoneInfo("Europe/Brussels")
-FIXTURE = (Path(__file__).parent.parent / "fixtures" / "university.ics").read_bytes()
 WINDOW = (datetime(2026, 10, 1, tzinfo=UTC), datetime(2026, 12, 31, tzinfo=UTC))
 
 
-PARSE_MARGIN = timedelta(days=60)
+def occurrence(
+    start: str, end: str, rule_start: str | None = None, *, summary: str, location: str
+) -> dict[str, Any]:
+    """An event of a series as Home Assistant gives it: known by its original start."""
+    event = class_event("analyse-weekly@univ.test", start, end, summary, location)
+    original = datetime.strptime(rule_start or start, "%Y%m%dT%H%M%S")  # noqa: DTZ007
+    event["recurrence_id"] = original.replace(tzinfo=BRUSSELS).astimezone(UTC).isoformat()
+    return event
 
 
-def sync(session: Session, data: bytes = FIXTURE, window: Window = WINDOW) -> SyncRun:
-    imported = parse_ics(data, window[0], window[1] + PARSE_MARGIN, default_tz=BRUSSELS)
+FIXTURE = [  # a weekly class (one date excluded, one occurrence moved), a Labo, a holiday
+    occurrence(
+        "20261019T080000", "20261019T100000", summary="Analyse - Cours", location="Auditoire A1"
+    ),
+    occurrence(
+        "20261026T100000",
+        "20261026T120000",
+        "20261026T080000",
+        summary="Analyse - Cours (local change)",
+        location="Auditoire B2",
+    ),
+    occurrence(
+        "20261109T080000", "20261109T100000", summary="Analyse - Cours", location="Auditoire A1"
+    ),
+    class_event("floating@univ.test", "20261022T130000", "20261022T170000", "Labo", None),
+    {
+        **class_event("holiday@univ.test", "20261101T000000", "20261101T000000", "Conge", None),
+        "start": date(2026, 11, 1),
+        "end": date(2026, 11, 2),
+    },
+]
+"""The events of the calendar of courses read by Home Assistant."""
+
+
+def sync(
+    session: Session, events: list[dict[str, Any]] = FIXTURE, window: Window = WINDOW
+) -> SyncRun:
+    imported = from_events(events, BRUSSELS)
     run, _ = apply_ics_sync(
         session, "university", imported, window, now=datetime(2026, 11, 1, tzinfo=UTC)
     )
@@ -69,7 +101,7 @@ def test_an_unknown_status_or_a_second_plan_in_force_is_refused(
 
 def test_first_sync_inserts_every_occurrence(session: Session) -> None:
     run = sync(session)
-    expected = len(parse_ics(FIXTURE, *WINDOW, default_tz=BRUSSELS).events)
+    expected = len(from_events(FIXTURE, BRUSSELS).events)
     assert run.added == expected
     assert len(class_rows(session)) == expected
 
@@ -83,7 +115,7 @@ def test_identical_resync_changes_nothing(session: Session) -> None:
 
 def test_removed_occurrence_is_soft_deleted_and_restored(session: Session) -> None:
     sync(session)
-    without_labo = FIXTURE.replace(b"SUMMARY:Labo", b"SUMMARY:Labo\r\nSTATUS:CANCELLED")
+    without_labo = [e for e in FIXTURE if e["summary"] != "Labo"]  # cancelled: no longer given
     run = sync(session, without_labo)
     assert run.removed == 1
     assert all("Labo" not in e.title for e in active_events(session, "university"))
@@ -96,7 +128,9 @@ def test_removed_occurrence_is_soft_deleted_and_restored(session: Session) -> No
 
 def test_moved_occurrence_is_updated_in_place(session: Session) -> None:
     sync(session)
-    moved = FIXTURE.replace(b"DTSTART:20261022T130000", b"DTSTART:20261022T140000")
+    moved = [
+        {**e, "start": datetime(2026, 10, 22, 14)} if e["summary"] == "Labo" else e for e in FIXTURE
+    ]
     run = sync(session, moved)
     assert run.changed == 1
     assert labo(session).earliest_start_at.astimezone(BRUSSELS).hour == 14
@@ -278,16 +312,21 @@ def test_a_locked_session_becomes_the_time_of_its_activity(database_url: str) ->
 
 def test_event_moved_beyond_window_is_changed_not_removed(session: Session) -> None:
     sync(session)
-    moved = FIXTURE.replace(b"DTSTART:20261022T130000", b"DTSTART:20270105T130000").replace(
-        b"DTEND:20261022T170000", b"DTEND:20270105T170000"
-    )
+    moved = [
+        {**e, "start": datetime(2027, 1, 5, 13), "end": datetime(2027, 1, 5, 17)}
+        if e["summary"] == "Labo"
+        else e
+        for e in FIXTURE
+    ]
     run = sync(session, moved)
     assert (run.removed, run.changed) == (0, 1)
 
 
 def test_invalid_source_event_does_not_delete_stored_occurrence(session: Session) -> None:
     sync(session)
-    broken = FIXTURE.replace(b"DTEND:20261022T170000", b"DTEND:20261022T120000")
+    broken = [
+        {**e, "end": datetime(2026, 10, 22, 12)} if e["summary"] == "Labo" else e for e in FIXTURE
+    ]
     run = sync(session, broken)
     assert run.removed == 0
     assert labo(session).status == "active"
@@ -295,8 +334,7 @@ def test_invalid_source_event_does_not_delete_stored_occurrence(session: Session
 
 def test_empty_feed_is_suspect_and_deletes_nothing(session: Session) -> None:
     sync(session)
-    empty = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nEND:VCALENDAR\r\n"
-    run = sync(session, empty)
+    run = sync(session, [])
     assert run.status == "suspect"
     assert run.removed == 0
     assert len(active_events(session, "university")) > 0
@@ -304,7 +342,9 @@ def test_empty_feed_is_suspect_and_deletes_nothing(session: Session) -> None:
 
 def test_audit_lists_changed_occurrences_without_event_text(session: Session) -> None:
     sync(session)
-    moved = FIXTURE.replace(b"DTSTART:20261022T130000", b"DTSTART:20261022T140000")
+    moved = [
+        {**e, "start": datetime(2026, 10, 22, 14)} if e["summary"] == "Labo" else e for e in FIXTURE
+    ]
     run = sync(session, moved)
     entry = session.scalars(select(AuditEntry).where(AuditEntry.entity_id == str(run.id))).one()
     (change,) = entry.details["changes"]
@@ -312,7 +352,13 @@ def test_audit_lists_changed_occurrences_without_event_text(session: Session) ->
     assert change["fields"] == ["start_at"]
     assert set(change["previous"]) == {"start_at", "end_at"}  # its old times, published (#38)
     assert "Labo" not in str(entry.details)
-    run = sync(session, moved.replace(b"LOCATION:Auditoire A1", b"LOCATION:Auditoire A9"))
+    run = sync(
+        session,
+        [
+            {**e, "location": "Auditoire A9"} if e["location"] == "Auditoire A1" else e
+            for e in moved
+        ],
+    )
     entry = session.scalars(select(AuditEntry).where(AuditEntry.entity_id == str(run.id))).one()
     assert {tuple(change["fields"]) for change in entry.details["changes"]} == {("room",)}
     assert "Auditoire" not in str(entry.details)  # a change of room: its name, never its text
@@ -331,7 +377,7 @@ def test_concurrent_syncs_of_same_source_do_not_fail(engine: Engine) -> None:
         try:
             with Session(engine) as s:
                 barrier.wait()
-                imported = parse_ics(FIXTURE, *WINDOW, default_tz=BRUSSELS)
+                imported = from_events(FIXTURE, BRUSSELS)
                 apply_ics_sync(s, name, imported, WINDOW, now=datetime(2026, 11, 1, tzinfo=UTC))
                 s.commit()
         except BaseException as exc:
@@ -345,9 +391,7 @@ def test_concurrent_syncs_of_same_source_do_not_fail(engine: Engine) -> None:
     try:
         assert errors == []
         with Session(engine) as s:
-            assert len(active_events(s, name)) == len(
-                parse_ics(FIXTURE, *WINDOW, default_tz=BRUSSELS).events
-            )
+            assert len(active_events(s, name)) == len(from_events(FIXTURE, BRUSSELS).events)
     finally:
         with Session(engine) as s:
             s.execute(delete(AuditEntry).where(AuditEntry.details["source"].astext == name))

@@ -530,7 +530,7 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
 
     from tempo.db.models import ActivityRow, NotificationRow
     from tempo.db.store import active_version
-    from tempo.worker.jobs import ics_sync
+    from tests.integration.conftest import sync_classes
     from tests.integration.test_class_characterization import feed, vevent
 
     seed(session)
@@ -544,7 +544,7 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
         location="NiInconnu.42",
     )
     sessions = lambda: nullcontext(session)  # noqa: E731
-    ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
+    sync_classes(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
     second = replan(session, FakeRouting(), NOW, TZ, reason="test")
     assert second.state == "active" and "kept_previous_plan" not in second.summary
     current = active_version(session)
@@ -561,7 +561,7 @@ def test_question_blocks_only_the_affected_item(session: Session) -> None:
         "upsert_place",
         {"place_id": "campus", "add_aliases": ["NiInconnu"]},
     )
-    ics_sync(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
+    sync_classes(sessions, feed(mystery), NOW, TZ, source_name="autre")  # type: ignore[arg-type]
     lesson = session.scalars(select(ActivityRow).where(ActivityRow.title == "Cours mystère")).one()
     assert lesson.place_id == "campus"
     session.refresh(questions[0])
