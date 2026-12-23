@@ -30,7 +30,7 @@ from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -227,8 +227,9 @@ class Turn:
     decided: list[Decided] = field(default_factory=list)
     deferred: bool = False
     """A call simulated for a client that keeps the turn (``turn_call``): a re-plan to publish is
-    left for the end of the turn and a decision is applied without its re-plan, both computed
-    once, by the call that ends the turn (user's decision of 08/12: one computation)."""
+    left for the end of the turn, computed once by the call that ends it (user's decision of
+    08/12: one computation); a decision publishes the plan of its preview, nothing being
+    computed (#70)."""
     quiet: bool = False
     """The calls of the turn run again (``_rebuild``): not logged twice."""
     revision: str | None = None
@@ -1446,8 +1447,11 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
 
 _DAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 _EVERY = {"DAILY": "chaque jour", "WEEKLY": "chaque semaine", "MONTHLY": "chaque mois"}
-_SCOPE = {"study": "l'étude", "training": "les entraînements", "task": "les tâches"} | {
-    "personal": "les activités personnelles"
+_SCOPE = {
+    "study": "l'étude",
+    "training": "les entraînements",
+    "task": "les tâches",
+    "personal": "les activités personnelles",
 }
 
 
@@ -1495,14 +1499,26 @@ def _dated(value: str) -> str:
 
 
 def _recurrence(rule: str, tz: ZoneInfo) -> str:
-    """The rule of a series in the words of a preview: how often and until when (#67)."""
+    """The rule of a series in the words of a preview: how often, which days and until when
+    (#67); a rule these words would not tell exactly is only said to be a series."""
     parts = dict(item.split("=", 1) for item in rule.split(";") if "=" in item)
-    words = _EVERY.get(parts.get("FREQ", ""), "en série")
+    days = [_BYDAY[day] for day in parts.get("BYDAY", "").split(",") if day in _BYDAY]
+    words = "chaque " + ", ".join(days) if days else _EVERY.get(parts.get("FREQ", ""), "")
+    if not words or parts.get("INTERVAL", "1") != "1" or set(parts) - _TOLD:
+        words = "en série"
     if until := parts.get("UNTIL"):
-        words += f" jusqu'au {until[6:8]}/{until[4:6]}"
+        stamp = until[:15] if "T" in until else f"{until[:8]}T000000"
+        last = datetime.strptime(stamp, "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+        day = last.astimezone(tz) if until.endswith("Z") else last  # UTC, or a local day
+        words += f" jusqu'au {day:%d/%m}"
     elif count := parts.get("COUNT"):
         words += f", {count} fois"
     return words
+
+
+_BYDAY = dict(zip(("MO", "TU", "WE", "TH", "FR", "SA", "SU"), _DAYS, strict=True))
+_TOLD = {"FREQ", "BYDAY", "UNTIL", "COUNT", "INTERVAL", "WKST"}
+"""The parts of a rule ``_recurrence`` tells (or that change nothing to its words)."""
 
 
 def _attendance(stated: str | dict[str, Any], tz: ZoneInfo) -> str:
@@ -1522,7 +1538,8 @@ def _occurrences(result: dict[str, Any]) -> str:
     (``changed``), in words; nothing for a single item."""
     if (scope := result.get("scope")) is None:
         return ""
-    changed = dict.fromkeys(_CHANGED[field] for field in result["changed"] if field in _CHANGED)
+    fields = result.get("changed", ())
+    changed = dict.fromkeys(_CHANGED[field] for field in fields if field in _CHANGED)
     return f", {_SCOPES[scope]}" + (f" : {', '.join(changed)}" if changed else "")
 
 

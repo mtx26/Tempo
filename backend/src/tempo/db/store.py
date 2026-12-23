@@ -399,25 +399,30 @@ def notify_trip(
 
 def close_trips(session: Session, now: datetime, followed: str | None = None) -> None:
     """Nothing more is said of the trips no longer followed (over, or gone from the plan): their
-    notification and the question it asked (``subject.trip``) are closed (#59)."""
-    rows = session.scalars(
-        select(NotificationRow)
-        .where(
-            NotificationRow.resolved_at.is_(None),
+    notification and the question it asked (``subject.trip``) are closed (#59). Those of the
+    trip ``followed`` are neither read nor locked: a press answers them meanwhile."""
+    others = [
+        NotificationRow.resolved_at.is_(None),
+        or_(
+            NotificationRow.dedupe_key.startswith("departure:"),
+            NotificationRow.subject.has_key("trip"),
+        ),
+    ]
+    if followed is not None:
+        others += [
+            NotificationRow.dedupe_key != _trip_key(followed),
             or_(
-                NotificationRow.dedupe_key.startswith("departure:"),
-                NotificationRow.subject.has_key("trip"),
+                NotificationRow.subject.is_(None),
+                ~NotificationRow.subject.contains({"trip": followed}),
             ),
+        ]
+    session.execute(
+        update(NotificationRow)
+        .where(*others)
+        .values(
+            resolved_at=now, acknowledged_at=func.coalesce(NotificationRow.acknowledged_at, now)
         )
-        .with_for_update()
     )
-    for row in rows:
-        mine = followed is not None and (
-            row.dedupe_key == _trip_key(followed) or (row.subject or {}).get("trip") == followed
-        )
-        if not mine:
-            row.resolved_at = now
-            row.acknowledged_at = row.acknowledged_at or now
 
 
 def _trip_key(trip: str) -> str:

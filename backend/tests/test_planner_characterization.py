@@ -359,6 +359,26 @@ def test_an_impossible_journey_of_the_fixed_chain_forbids_nothing_before_it() ->
         assert "Campus → Papa, le 11/12" in from_class.text
 
 
+def test_an_impossible_journey_of_its_own_still_forbids_a_session() -> None:
+    """Review of #63: a session at a place of its own, after a class it cannot be reached from
+    (no train at all), is not placed there: only the very journey of the fixed chain, impossible
+    with or without it, forbids nothing."""
+    window = (at(11, 10, 30), at(11, 12))
+    request = ActivityRequest(
+        "t", "Escalade", timedelta(minutes=60), *window, place=CLUB, allowed=(Interval(*window),)
+    )
+    outcome = plan(
+        data(
+            now=at(9, 20),
+            horizon_end=at(11, 23, 59),
+            commitments=[lecture(11, 8, 10)],
+            activities=[request],
+        ),
+        Timetable([]),
+    )
+    assert placed(outcome) == [] and outcome.unplaced_activities == ["t"]
+
+
 def test_a_residence_training_across_the_change_of_residence_is_not_placed() -> None:
     """Window 15:30-16:30 with the change at 16:00: no placement (neither at the old nor at the
     new residence); the change keeps its journey, the session is reported."""

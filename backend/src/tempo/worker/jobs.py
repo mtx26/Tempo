@@ -136,7 +136,7 @@ def run_job(
     return error is None
 
 
-def replan_due(session: Session, now: datetime, tz: ZoneInfo) -> str | None:
+def replan_due(session: Session, now: datetime) -> str | None:
     """Why a re-plan is due now, or None."""
     version = active_version(session)
     planned_at = None if version is None else version.summary.get("planned_at")
@@ -166,7 +166,7 @@ def replan_job(
         # Another API or worker invocation already holding it can finish on its own.
         if not session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": REPLAN_LOCK}):
             return None
-        reason = replan_due(session, now, tz)
+        reason = replan_due(session, now)
         if reason is None:
             return None
         started = datetime.now(UTC)

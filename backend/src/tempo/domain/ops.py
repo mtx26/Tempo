@@ -568,7 +568,6 @@ def upsert_from_source(
     ref: str,
     values: dict[str, Any],
     *,
-    tz: ZoneInfo,
     origin: str,
     who: str,
     day: date | None = None,

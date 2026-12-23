@@ -1020,7 +1020,8 @@ class _Network:
         kept = self._impossible(gap, True)
         if stop is None:
             legs = self._into(event, node.event.end, node.place, node.event.ref)
-            legs = legs if legs is not None else kept or None
+            if legs is None and all(b.destination == event.place for b in kept):
+                legs = kept or None  # that very journey: the way back, to where it is held
             return None if legs is None else Passage.of(legs)
         back = self._back(node.event, stop)
         if back is None and kept:

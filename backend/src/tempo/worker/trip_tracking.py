@@ -506,6 +506,7 @@ def departure_job(
             return _close(session, None)
         round_ = _round(session, trip, position, fresh, now, tz)
         close_trips(session, now, round_.identity)
+        session.commit()  # before the routing below: no notification stays locked meanwhile
         if _ended(session, round_.identity, trip.event_start):
             return _close(session, DepartureStatus.ON_BOARD.value)
         # On board, the phone is no longer asked for its position (user's request of 11/12):

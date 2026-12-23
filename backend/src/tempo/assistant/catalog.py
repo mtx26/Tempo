@@ -352,8 +352,9 @@ def _range(ctx: OpContext, body: RangeIn) -> tuple[datetime, datetime]:
 
 
 PENDING = (
-    "replan_pending: a change made since this plan (by a service or in this turn) waits for "
-    "its re-plan, published within a minute; say the plan does not count it yet."
+    "replan_pending: a change made since this plan waits for its re-plan (a service's: "
+    "computed shortly; one of this turn: once the user agrees to its preview); say the plan "
+    "does not count it yet."
 )
 
 
@@ -1111,7 +1112,7 @@ def _coherent(
         raise OpError("fenêtre plus courte que la durée")
 
 
-def _settle(ctx: OpContext, row: ActivityRow, *, waits: bool = False) -> None:
+def _settle(row: ActivityRow, *, waits: bool = False) -> None:
     """An activity that still counts is planned once it has what planning needs, and waits
     for it until then (``to_confirm``): its duration, and for a fixed one its time (``waits``:
     a race a service sent without its start, still without it). The one rule after a change
@@ -1285,7 +1286,6 @@ def _put(
         body.source,
         body.external_id,
         values,
-        tz=ctx.tz,
         origin=origin,
         who=f"« {body.source} »",
         day=body.suggested_day,
@@ -1586,7 +1586,7 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
         changed += _apply_time_changes(ctx, row, body, waiting)
     _time_kept(ctx, row, body)
     _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, row.duration_minutes)
-    _settle(ctx, row, waits=waiting and "start" not in changed)
+    _settle(row, waits=waiting and "start" not in changed)
     return changed
 
 
@@ -1905,14 +1905,15 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     if row.status not in ACTIVE_STATES:
         raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     if row.series_id is None or body.scope == "occurrence":
+        shown = activity_out(row)  # as it was planned: which one is cancelled
         close(ctx.session, row, "cancelled")
-        return {"cancelled": 1, "title": row.title, "activity": activity_out(row)}
+        return {"cancelled": 1, "title": row.title, "activity": shown}
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
         raise OpError("série introuvable")
     if body.scope == "series":
         cancelled = cancel_series(ctx.session, series, ctx.now)
-        return {"cancelled": cancelled, "title": row.title, "scope": "series", "changed": []}
+        return {"cancelled": cancelled, "title": row.title, "scope": "series"}
     count = select(func.count()).where(
         ActivityRow.series_id == series.id, ActivityRow.status == "cancelled"
     )
@@ -1923,7 +1924,6 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
         "cancelled": after - before,
         "activity": activity_out(row),
         "scope": "following",
-        "changed": [],
     }
 
 

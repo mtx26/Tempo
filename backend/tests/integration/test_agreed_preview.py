@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from tempo.application import requests
 from tempo.application.requests import Change, DecideIn, ProposeIn, confirm, prepare
 from tempo.assistant.catalog import OpContext, kept_activities, run_operation
 from tempo.db.models import (
@@ -862,6 +863,25 @@ def test_a_preview_says_what_changes_in_the_words_of_the_request(session: Sessio
     assert "Annulation de « Guitare » (60 min) le 22/12 de 18:00 à 19:00." in one
     rest = told("cancel_event", activity_id=str(third.id), scope="following")
     assert "le 22/12 de 18:00 à 19:00, celle-ci et les suivantes." in rest
+    words = requests._recurrence
+    assert words("FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20270131T225959Z", TZ) == (
+        "chaque mardi, jeudi jusqu'au 31/01"
+    )
+    assert words("FREQ=WEEKLY;INTERVAL=2", TZ) == "en série"  # not told exactly: not said
+    assert words("FREQ=MONTHLY;BYMONTHDAY=1;UNTIL=20270131", TZ) == "en série jusqu'au 31/01"
+    footing = ok_op(
+        session,
+        "create_event",
+        kind="training",
+        title="Footing",
+        scheduling="flexible",
+        duration_minutes=45,
+        window_start="2026-12-09T06:00",
+        window_end="2026-12-09T22:00",
+        start="2026-12-09T17:00",
+    )["activity"]["id"]
+    flexible = told("cancel_event", activity_id=footing)
+    assert "Annulation de « Footing » (45 min) le 09/12 à 17:00." in flexible
     goal = told("create_event", kind="study", title="Anglais", duration_minutes=120, per="week")
     assert goal.count("« Anglais » :") == 1, goal
 

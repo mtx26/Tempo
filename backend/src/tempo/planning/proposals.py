@@ -59,7 +59,6 @@ def _apply_coach_change(session: Session, row: ProposalRow, tz: ZoneInfo) -> Non
         activity.source,
         str(activity.source_ref),
         values,
-        tz=tz,
         origin=str(row.id),
         who="",
         day=None if day is None else date.fromisoformat(day),
