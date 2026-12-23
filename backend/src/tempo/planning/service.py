@@ -234,7 +234,7 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
         timed = [r for r in ranges if r.after is None]
         spans = [span for day in days for r in timed if (span := r.on(day, tz)) is not None]
         dated = bool(timed) and all(r.dated() for r in timed)
-        if dated and all((last := r.period(tz)[1]) is not None and last <= start for r in timed):
+        if timed and all(r.over(start, tz) for r in timed):
             continue  # its dates are over: a time given and gone no longer holds its activity
         conditions.append(
             Condition(

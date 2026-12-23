@@ -145,6 +145,12 @@ class Range(BaseModel):
 
         return bound(self.from_, False), bound(self.to, True)
 
+    def over(self, instant: datetime, tz: ZoneInfo) -> bool:
+        """Whether its dated period has ended by ``instant``: the one criterion of a condition
+        that no longer counts, for the calculation and for what is listed."""
+        last = self.period(tz)[1]
+        return last is not None and utc(last) <= utc(instant)
+
     def concerns(self, day: date, tz: ZoneInfo) -> bool:
         """Whether local ``day`` is one of its days: its weekday, inside its period."""
         if self.after is not None or (self.days is not None and day.weekday() not in self.days):

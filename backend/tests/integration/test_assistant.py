@@ -1463,7 +1463,6 @@ TRANSACTIONAL = {
     "cancel_event",
     "delete_event",
     "report_activity",
-    "confirm_activity",
     "log_work",
     "upsert_place",
     "delete_place",

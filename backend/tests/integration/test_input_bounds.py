@@ -117,7 +117,7 @@ def test_reported_and_confirmed_minutes_have_no_daily_bound(session: Session) ->
     )
     session.add(week)
     session.flush()
-    confirmed = ok(session, "confirm_activity", activity_id=str(week.id), duration_minutes=26 * 60)
+    confirmed = ok(session, "update_event", activity_id=str(week.id), duration_minutes=26 * 60)
     assert confirmed["activity"]["duration_minutes"] == 26 * 60
 
 

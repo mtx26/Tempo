@@ -149,7 +149,7 @@ def test_compound_preview_uses_real_plan_and_rolls_back_all_steps(session: Sessi
         "travel_to": False,
         "travel_back": False,
     }
-    assert not stage(turn, "create_event", {**event, "start": "2026-11-01T21:00"})["ok"]  # past
+    assert not stage(turn, "create_event", event)["ok"]  # a fixed event without its start
     assert stage(turn, "create_event", {**event, "start": "2026-12-10T21:00"})["ok"]
     preview = finish(turn, "Prêt.")
     assert preview.status == "pending_confirmation" and preview.proposal_id is not None

@@ -385,8 +385,9 @@ def test_cancelled_training_is_restored_with_its_content(session: Session) -> No
 def test_an_activity_starting_now_is_recorded_and_the_past_is_never_planned(
     session: Session,
 ) -> None:
-    """« Je pars courir » : an activity starting now is recorded as it happens; one already over
-    is refused, whether created or moved there (also when a prepared change is confirmed)."""
+    """« Je pars courir » : an activity starting now is recorded as it happens; one added once
+    over is what happened, kept as done and never planned (user's decision of 23/12); one to
+    come is not moved into the past."""
     seed(session)
     run: dict[str, Any] = {
         "title": "Course",
@@ -401,7 +402,7 @@ def test_an_activity_starting_now_is_recorded_and_the_past_is_never_planned(
     past = run_operation(
         ctx(session), "create_event", {**run, "start": earlier, "duration_minutes": 45}
     )
-    assert not past["ok"] and "passé" in past["error"]
+    assert past["ok"] and past["result"]["activity"]["status"] == "done"
     moved = run_operation(
         ctx(session), "update_event", {"activity_id": now["activity"]["id"], "start": earlier}
     )
@@ -725,14 +726,6 @@ def test_located_splittable_task_gets_several_sessions(session: Session) -> None
     anchors = set(session.scalars(select(PlanItemRow.anchor).where(PlanItemRow.kind == "travel")))
     ref = f"to:activity:{task['id']}"
     assert {a for a in anchors if a and a.startswith(ref)} <= {ref, f"{ref}/1", f"{ref}/2"}
-    # Splitting is always a decision (nature, intent), never a duration threshold.
-    for minutes in (45, 180):
-        refused = run_operation(
-            ctx(session),
-            "create_event",
-            {"kind": "study", "title": "Rapport", "duration_minutes": minutes},
-        )
-        assert refused["error"] == "découpage en séances non précisé"
 
 
 def test_uncertain_exam_is_asked_and_planned_on_the_safe_side(session: Session) -> None:

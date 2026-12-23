@@ -237,7 +237,7 @@ stateDiagram-v2
 | Event | Code |
 |---|---|
 | create | `create_event`, or a class first read from its calendar |
-| confirm | `confirm_activity`, or `update_event` with a duration |
+| confirm | `update_event` that gives what it lacked: its duration, and for a race its start |
 | complete | study or task: `log_work` that brings the rest to 0, or `update_event completed` (from partial or missed: `log_work` only); another category: `report_activity done` once started |
 | report partial, report missed | `report_activity`, for a category other than study and task, once started; from another report, that category only: the last report counts (owner's decision of 22/12) |
 | period over | `service.close_periods`: the period of an occurrence of a recurring goal has ended |

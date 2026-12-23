@@ -591,7 +591,7 @@ def suggested(
 
 def ask_to_confirm(session: Session, activity: uuid.UUID, label: str, origin: str) -> None:
     """Tell the user that an element of a source (``activity``, shown as ``label``) waits for
-    its duration (and a race for its start) before being planned (``confirm_activity``): one
+    its duration (and a race for its start) before being planned (``update_event``): one
     notification per ``origin``, naming its activity (#36)."""
     notify(
         session,

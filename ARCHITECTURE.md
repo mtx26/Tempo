@@ -91,7 +91,8 @@ Restent à faire, par les étapes du §13 :
   plans mesurés (§12) ;
 - règle 8 : une même demande peut encore donner plusieurs plans de même coût (issue #40), et un
   plan arrêté par le temps n'est pas dit (issue #60) ;
-- règle 9 : des demandes sont acceptées sans effet ou refusées à tort (issue #58) ;
+- règle 9 : « celle-ci et les suivantes » ne change pas encore la période en cours d'un
+  objectif (issue #41) ;
 - règles 10 et 11 : des avis restent ouverts après la disparition de leur sujet (issue #59), et
   un trajet suivi peut être dit plus d'une fois (issue #61).
 
@@ -696,9 +697,11 @@ Règles du modèle :
   modification, pour une occurrence, « celle-ci et les suivantes » ou toute la série (une heure
   donnée les tient à cette heure ; décision de l'utilisateur du 23/12, issue #41).
   Fractionnable ou non selon sa nature et la demande, jamais selon son
-  lieu ; le découpage est demandé à la création (« découpage en séances non précisé » ; un
-  découpage par défaut, étude en séances et tâche d'un bloc, est décidé le 23/12 et à faire :
-  issue #58) ; avec un lieu, chaque séance a ses trajets. Déclarée terminée (`update_event
+  lieu ; sans indication, l'étude se fait en plusieurs séances et une tâche en un bloc
+  (décision de l'utilisateur du 23/12, issue #58 ; jamais demandé) : une longueur de séance
+  demandée la découpe, une heure donnée en fait un bloc tenu à cette heure, et des séances
+  demandées pour un travail dit d'un seul bloc sont refusées ; son échéance (`deadline`)
+  l'emporte sur la fin de sa fenêtre, à la modification comme à la création ; avec un lieu, chaque séance a ses trajets. Déclarée terminée (`update_event
   completed`) ou abandonnée (`cancel_event`) : toutes ses séances restantes sont annulées (`cancelled`), jamais signalées manquées ; l'historique est
   conservé. Déclarer plus de minutes que la séance n'en prévoyait est enregistré tel quel : la
   séance est faite et le travail compte en entier (#58, `ops.complete_block`). Une séance passée
@@ -773,7 +776,22 @@ Diagrammes d'états : [D05](docs/model/behaviour.md#d05--activity) (activité) e
 Statuts stockés : `active` (non placée sans séance), `to_confirm` (durée du coach ou estimation
 d'une tâche inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance porte les mêmes
 états (`planned` au lieu d'`active`), `cancelled` quand son activité est close. Une contrainte
-CHECK de chaque table n'admet que ces valeurs (migration 0044). Un travail
+CHECK de chaque table n'admet que ces valeurs (migration 0044). `active` ou `to_confirm` se
+déduit de ce que l'activité a, après chaque écriture (`catalog._status`) : elle attend tant
+qu'il lui manque sa durée ou, fixe, son heure (la compétition d'un service sans départ garde
+la fenêtre de son jour), et elle est planifiée dès qu'`update_event` les donne (le départ
+d'une compétition : dans son jour). Une seule règle de cohérence vaut pour la création, la
+modification et cette confirmation (`catalog._coherent`) : la fenêtre finit après son début
+et, pour un événement, contient sa durée. Le mode se demande au seul événement personnel :
+une compétition et une journée entière sont fixes, un entraînement est flexible. Un événement
+terminé garde son horaire (un horaire passé est refusé) ; son titre, ses notes et le reste se
+corrigent encore. Ce qui a été fait se déclare après coup (décision de l'utilisateur du
+23/12) : un événement ajouté alors qu'il est déjà fini est gardé `done`, à l'heure dite
+(celui d'un service reste refusé : son plan n'est pas la parole de l'utilisateur) ; un
+entraînement ou un événement fait avant l'heure prévue se déclare fait ou fait en partie, et
+la séance prévue pour lui est retirée (pas commencé, il ne peut pas être manqué). Une fenêtre
+ou une échéance est celle d'une occurrence : demandée à toute
+une série ou à « celle-ci et les suivantes », c'est dit et rien ne change. Un travail
 réalisé n'est jamais déduit du passage de l'heure : une séance passée non déclarée de l'étude
 ou d'une tâche devient `missed`, son temps est replanifié, et l'utilisateur peut encore la
 déclarer faite.

@@ -316,7 +316,6 @@ LABELS = {
     "cancel_event": "Annulation de",
     "delete_event": "Suppression de",
     "report_activity": "Compte rendu de",
-    "confirm_activity": "Confirmation de",
     "log_work": "Travail enregistré sur",
     "upsert_place": "Enregistrement du lieu",
     "delete_place": "Suppression du lieu",

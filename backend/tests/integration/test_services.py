@@ -171,7 +171,7 @@ def test_a_confirmed_element_sent_again_unchanged_stays_as_the_user_confirmed_it
         told = s.scalars(select(NotificationRow)).one()
         assert (told.kind, told.title) == ("coach_plan_confirm", "Séances à confirmer")
         assert told.message.endswith(": Footing (10/12)")
-    assert call(api, "confirm_activity", activity_id=footing["id"], duration_minutes=45)
+    assert call(api, "update_event", activity_id=footing["id"], duration_minutes=45)["activity"]
     again = send(api, "m1#2", suggested_day="2026-12-10")
     assert again["outcome"] == "unchanged" and again["activity"]["status"] == "active"
     changed = send(api, "m1#2", suggested_day="2026-12-11", after=["m1#1"])
@@ -330,7 +330,7 @@ def test_fixed_events_and_races_of_a_service(
     assert call(api, "create_event", **body)["outcome"] == "unchanged"
     confirmed = call(
         api,
-        "confirm_activity",
+        "update_event",
         activity_id=waiting["activity"]["id"],
         duration_minutes=50,
         start="2026-12-13T10:30",

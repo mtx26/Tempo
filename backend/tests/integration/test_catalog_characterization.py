@@ -269,53 +269,6 @@ def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
     assert err(session, "delete_condition", id="bientôt") == "condition introuvable : bientôt"
 
 
-def test_confirm_activity_gives_the_missing_duration_and_refuses_the_rest(
-    session: Session,
-) -> None:
-    seed(session)
-    pending = ActivityRow(
-        kind="training",
-        title="Test VMA",
-        status="to_confirm",
-        earliest_start_at=at(10, 0),
-        latest_end_at=at(10, 23, 59),
-    )
-    race = ActivityRow(
-        kind="race",
-        title="Cross",
-        status="to_confirm",
-        earliest_start_at=at(13, 0),
-        latest_end_at=at(13, 23, 59),
-    )
-    session.add_all([pending, race])
-    session.flush()
-    assert "une course a besoin de son heure de départ" in err(
-        session, "confirm_activity", activity_id=str(race.id), duration_minutes=60
-    )
-    assert "le départ doit être le jour de la course" in err(
-        session,
-        "confirm_activity",
-        activity_id=str(race.id),
-        duration_minutes=60,
-        start="2026-12-14T10:00",
-    )
-    done = ok(session, "confirm_activity", activity_id=str(pending.id), duration_minutes=50)
-    assert done["activity"]["duration_minutes"] == 50 and pending.status == "active"
-    assert (
-        err(session, "confirm_activity", activity_id=str(pending.id), duration_minutes=50)
-        == "activité déjà active"
-    )
-    started = ok(
-        session,
-        "confirm_activity",
-        activity_id=str(race.id),
-        duration_minutes=75,
-        start="2026-12-13T09:30",
-    )
-    assert started["activity"]["duration_minutes"] == 75
-    assert race.earliest_start_at == at(13, 9, 30)
-
-
 def test_history_names_the_entity_each_applied_change_touched(session: Session) -> None:
     """``get_history``: one entry per applied change, its entity read from the result (reads
     and simulations leave none)."""
