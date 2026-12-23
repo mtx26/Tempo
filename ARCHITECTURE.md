@@ -544,6 +544,8 @@ Contrat (implémenté) :
   entre-temps), et publie ce plan tel quel, à l'heure de l'accord, sans le recalculer
   (`catalog.publish_plan`, par la publication unique `planning.service.publish` ; décision de
   l'utilisateur du 19/12, issue #2) ; en cas d'échec, la décision et le lot sont annulés ensemble.
+  Dans un tour gardé par son client (Lia), l'appel simulé de la décision publie ce plan aussi,
+  sans calcul : une lecture du même tour le montre (issue #70).
   L'aperçu garde pour cela le plan calculé (`details.publication`, jamais montré par
   `proposal_out`). L'aperçu est périmé, et l'accord refusé comme obsolète (« Cette demande n'est
   plus valable ; aucune modification. Demandez un nouvel aperçu. », `requests._out_of_date`), quand
@@ -590,7 +592,7 @@ Contrat (implémenté) :
 
 | Domaine | Opérations |
 |---|---|
-| Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`, les heures d'avant le changement (`previous_start`, `previous_end`) et la salle telle que l'agenda l'écrit (`room`), issue #38), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules` (ses conditions : celles des activités encore à faire, et les autres sauf celles dont toutes les plages sont datées et passées), `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
+| Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`, les heures d'avant le changement (`previous_start`, `previous_end`) et la salle telle que l'agenda l'écrit (`room`), issue #38), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules` (ses conditions : celles des activités encore à faire, et les autres sauf celles dont toutes les plages sont datées et passées), `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history`. `get_schedule`, `free_time` et `explain_plan` ajoutent `replan_pending` tant qu'un changement (d'un service, ou du tour en cours) attend son recalcul : le plan lu ne le compte pas encore (issue #68) |
 | Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed` ; `restore` restaure une activité annulée, et sur une activité qui ne l'est pas il n'y a rien à restaurer : le reste de la demande s'applique, #58), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité ; fait avant l'heure prévue : accepté), `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id : un remplacement réécrit toute la condition, un champ non redonné reprend sa valeur par défaut, la source est gardée), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch` (heure d'un seul jour de changement), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (Home Assistant seulement, à la remise : pas un outil des assistants, décision du 19/12 ; la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
@@ -1725,7 +1727,10 @@ audite de nouveau.
   fin est inconnu. La position est aussi inconnue quand la base l'est, à un engagement rejoint
   depuis un lieu inconnu et à partir d'un trajet impossible, même sans durée (aucun temps
   entre deux engagements : il est signalé, le plan est partiel) ; un départ depuis le lieu
-  même de l'engagement n'a pas de trajet. Un plan n'est jamais refusé pour ces cas ;
+  même de l'engagement n'a pas de trajet. Un plan n'est jamais refusé pour ces cas. Un trajet
+  impossible de la chaîne fixe (vers un cours, ou son retour) est signalé tel quel et
+  n'interdit aucune séance placée autour de lui : il est impossible avec ou sans elle
+  (`planner._Network._impossible`, issue #63) ;
 - longueur des séances : une activité d'un bloc toute sa durée ; découpée, entre les bornes de
   son activité (par défaut jusqu'à 120 min pour l'étude et les tâches, sans séance minimale :
   seule la grille borne la plus courte ; issue #47), sur la grille
@@ -1885,7 +1890,9 @@ précédent, lui aussi en échec (`job_run`, `replan_state.attempt_at` ; un essa
 nouvelle demande, ne compte pas), est notifiée (`routing_outage`, « Trajets indisponibles : Tempo ne peut pas calculer
 les trajets pour le moment. Ton planning actuel est gardé et sera mis à jour dès que
 possible. », une par jour, résolue au prochain plan publié ; demande de l'utilisateur du
-11/12) et le worker réessaie après
+11/12 ; un plan publié ferme de même « Planification impossible à valider », « Tempo n'est
+pas encore configuré » et « Séances à confirmer » d'un élément qui n'attend plus sa durée,
+issue #59) et le worker réessaie après
 `REPLAN_RETRY_AFTER` (15 min) ; en conversation, `plan_now` répond que le routage est
 indisponible et que l'ancien planning est gardé ; solveur sans réponse ou violation ⇒ l'ancien
 plan reste actif. Une panne technique ne détruit jamais le dernier plan valide.
@@ -2311,7 +2318,10 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   la corriger ; non appliquée, elle reste ouverte avec ses deux boutons. Notification du trajet
   déjà close : la réponse est la notification de Lia, comme pour toute question. Une question
   restée sans réponse quand la notification du trajet se ferme (à bord, cours commencé) n'est
-  ni confiée à Lia ni reposée. Sans Lia, ou si `lia.buttons` échoue, la notification du trajet
+  ni confiée à Lia ni reposée. La question se ferme dès que le téléphone est vu loin du départ
+  (« tu n'es pas parti » ne tient plus), et la notification d'un trajet se ferme, avec sa
+  question, dès que ce trajet n'est plus suivi : arrivé, terminé ou sorti du plan
+  (`store.close_trips`, issues #59 et #61). Sans Lia, ou si `lia.buttons` échoue, la notification du trajet
   part sans boutons. « Tu as quitté <lieu> » reste une question confiée à Lia.
 - Notification en direct (demande du 10/12) : sur le téléphone, Home Assistant envoie les
   notifications d'un trajet comme une seule notification en direct (`live_update` de
