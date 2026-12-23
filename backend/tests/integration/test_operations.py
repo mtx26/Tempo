@@ -622,6 +622,75 @@ def test_the_work_of_a_goal_stays_flexible_whatever_the_scope(session: Session) 
     assert rows and {row.scheduling for row in rows} == {"flexible"}
 
 
+def test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time(session: Session) -> None:
+    """Issue #41 (decision of the user, 23/12): the rule of one occurrence, for the series. A
+    weekly goal of one block given a time keeps its weeks and its series; each week to come is
+    held at that time. A time that would end after its week, the deadline of each occurrence,
+    is refused, and so is a time for a goal split in sessions (its hours are a condition)."""
+    seed(session)
+    goal = ok(
+        session,
+        "create_event",
+        title="Maths",
+        kind="study",
+        duration_minutes=60,
+        splittable=False,
+        per="week",
+    )
+    series = uuid.UUID(goal["series_id"])
+
+    def weeks() -> list[ActivityRow]:
+        session.expire_all()
+        return list(
+            session.scalars(
+                select(ActivityRow)
+                .where(ActivityRow.series_id == series, ActivityRow.status == "active")
+                .order_by(ActivityRow.earliest_start_at)
+            )
+        )
+
+    before = [(w.id, w.earliest_start_at, w.latest_end_at) for w in weeks()]
+    under_way, coming = weeks()[0], weeks()[1:3]
+    too_late = err(
+        session,
+        "update_event",
+        activity_id=str(under_way.id),
+        scope="series",
+        start="2026-12-20T23:30",  # a Sunday: the hour would end on the Monday after
+    )
+    assert "période" in too_late
+    told = ok(
+        session,
+        "update_event",
+        activity_id=str(under_way.id),
+        scope="series",
+        start="2026-12-15T18:00",  # a Tuesday
+    )
+    assert told["series_id"] == str(series) and "start" in told["changed"]
+    assert [(w.id, w.earliest_start_at, w.latest_end_at) for w in weeks()] == before
+    assert time_of(session, str(under_way.id)) == []  # the week under way is not rebuilt
+    assert [time_of(session, str(w.id)) for w in coming] == [
+        [[{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]],
+        [[{"from": "2026-12-22T18:00", "to": "2026-12-22T19:00"}]],
+    ]
+    split = ok(
+        session,
+        "create_event",
+        title="Physique",
+        kind="study",
+        duration_minutes=240,
+        splittable=True,
+        per="week",
+    )
+    one = session.scalars(
+        select(ActivityRow).where(ActivityRow.series_id == uuid.UUID(split["series_id"]))
+    ).first()
+    assert one is not None
+    assert "par une condition" in err(
+        session, "update_event", activity_id=str(one.id), scope="series", start="2026-12-15T18:00"
+    )
+
+
 def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(
     session: Session,
 ) -> None:

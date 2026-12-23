@@ -550,14 +550,16 @@ def given_at(session: Session, activity_id: uuid.UUID, tz: ZoneInfo) -> datetime
 
 def _series_time(session: Session, row: ActivityRow, series: RecurrenceSeriesRow) -> None:
     """An occurrence of a flexible series given a time (template ``time_minutes``: after the
-    start of its window) gets it, as one activity given that time (``given_time``); the time
-    of the series removed, the occurrence is free again."""
+    start of its window, on the local clock: the same day and hour in each period of a goal)
+    gets it, as one activity given that time (``given_time``); the time of the series removed,
+    the occurrence is free again."""
     offset = series.template.get("time_minutes")
     if offset is None:
         set_conditions(session, row.id, "time", True, [])
     elif row.scheduling == "flexible" and row.duration_minutes is not None:
-        begin = row.earliest_start_at + timedelta(minutes=int(offset))
-        given_time(session, row, begin, row.duration_minutes, ZoneInfo(series.timezone))
+        tz = ZoneInfo(series.timezone)
+        begin = row.earliest_start_at.astimezone(tz) + timedelta(minutes=int(offset))
+        given_time(session, row, begin, row.duration_minutes, tz)
 
 
 # --- elements of a source ------------------------------------------------------------------------

@@ -607,8 +607,11 @@ Règles du modèle :
   bloc du reste dû ; découpées, ou à la création d'un objectif récurrent, l'heure est refusée :
   leurs heures se donnent par une condition ; une occurrence d'objectif d'un seul bloc prend
   une heure comme une autre activité ; une série flexible garde l'heure donnée, décalage depuis
-  le début de la fenêtre de chaque occurrence, `time_minutes` du modèle ; décisions de
-  l'utilisateur du 21/12 et du 22/12) et les comptes rendus.
+  le début de la fenêtre de chaque occurrence, `time_minutes` du modèle ; une heure donnée à
+  toute la série d'un objectif d'un seul bloc tient chaque période à venir à ce jour et à cette
+  heure, sans déplacer les périodes, et elle est refusée si elle finit après la période ou si
+  l'objectif est découpé (issue #41) ; décisions de l'utilisateur du 21/12, du 22/12 et du
+  23/12) et les comptes rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
@@ -7915,8 +7918,8 @@ Revue de `eaef313`.
   de source `time` (`ops.given_time`, une seule implémentation pour `create_event`,
   `update_event` et les séries) et place l'activité ; `Rules.allowed` tient toute activité dans
   ses plages strictes voulues datées propres (sur une catégorie ou sur tout, une condition
-  datée ne concerne toujours que les séances de ses jours). Une série flexible (hors objectif
-  récurrent) garde l'heure par `time_minutes` de son modèle. Seules les séances en cours
+  datée ne concerne toujours que les séances de ses jours). Une série flexible garde l'heure par
+  `time_minutes` de son modèle (un objectif récurrent d'un seul bloc aussi depuis l'issue #41). Seules les séances en cours
   restent gardées telles quelles (`Session.held`). La migration 0045 convertit chaque verrou
   en condition `time` de son activité, marquée modifiée par l'utilisateur (montée et descente
   vérifiées).
@@ -7946,7 +7949,8 @@ Revue de `eaef313`.
     l'horizon atteint, comme toute activité flexible ;
   - l'étude ou une tâche découpée, et un objectif récurrent, refusent toujours une heure
     (« ses heures se donnent par une condition ») ; une heure donnée à la série d'un objectif
-    décale sa période, comme avant ; un verrou existant sur une séance d'une activité découpée
+    décalait sa période, jusqu'à l'issue #41 (voir « Travail flexible quelle que soit la
+    portée ») ; un verrou existant sur une séance d'une activité découpée
     devient une condition de toute l'activité (aucun verrou en production le 22/12).
 - **Vérifié** : `test_conditions.py`, `test_operations.py` (événement, étude, tâche, série,
   libération, durée), `test_scheduler.py` (hors grille), `test_worker.py` (alerte),
@@ -8049,6 +8053,27 @@ interdite.
   `test_work_that_only_fits_small_gaps…`), `test_review_d2.py`,
   `test_persistence.py`, `test_planning_service.py` (reste plus court qu'une séance minimale
   demandée).
+
+### Travail flexible quelle que soit la portée (issue #41, 23/12/2026)
+
+Constat de la revue du 21/12 : la portée « série » contournait deux règles d'une activité seule.
+
+- `scheduling: fixed` est refusé pour l'étude et les tâches avant l'aiguillage entre une
+  activité et sa série (`catalog.update_event`) : une seule règle pour les deux chemins. Avant,
+  la portée « série » ou « celle-ci et les suivantes » rendait fixes les occurrences d'un
+  objectif récurrent.
+- Une heure donnée à toute la série d'un objectif récurrent suit la règle d'une occurrence
+  (décision de l'utilisateur du 23/12). Un objectif d'un seul bloc garde ses périodes et sa
+  série ; chaque période à venir est tenue à ce jour et à cette heure (`time_minutes`, compté
+  depuis le début de la période sur l'horloge locale, `ops._series_time`). L'heure est refusée
+  si elle finit après la période, échéance de chaque occurrence, ou si l'objectif est découpé
+  en séances (« ses heures se donnent par une condition »). Avant, la série était recréée avec
+  des périodes décalées à cette heure, sans rien tenir.
+- Inchangé : `create_event` refuse toujours une heure à la création d'un objectif récurrent
+  (« l'heure se donne à une de ses occurrences », décision du 21/12). L'heure se donne donc à
+  une occurrence, ou à la série une fois l'objectif créé.
+- Tests : `test_operations.py` (`test_the_work_of_a_goal_stays_flexible_whatever_the_scope`,
+  `test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time`).
 
 ### À trancher par l'utilisateur (0.23.0)
 
