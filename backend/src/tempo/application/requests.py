@@ -1399,6 +1399,12 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f" « {label} »"
     if "condition" in result:
         action += f" : {_condition(result['condition'], session)}"
+    if entity.get("message"):  # a reminder: what it says, and when (#67)
+        action += f" « {entity['message']} »"
+        if at := entity.get("at"):
+            action += f" le {datetime.fromisoformat(at).astimezone(tz):%d/%m à %H:%M}"
+    if name == "report_activity" or "cancelled_sessions" in result:  # reported, or work done
+        action += f" : {_REPORTED.get(entity.get('status'), 'séance déclarée')}"
     per = f" {_PER[result['per']]}" if result.get("per") else ""
     # The work logged, not the whole of the activity (#67).
     logged = result.get("logged_minutes")
@@ -1545,6 +1551,8 @@ def _occurrences(result: dict[str, Any]) -> str:
     return f", {_SCOPES[scope]}" + (f" : {', '.join(changed)}" if changed else "")
 
 
+_REPORTED = {"done": "terminée", "partial": "faite en partie", "missed": "manquée"}
+"""What a report says of an activity (``report_activity``, work said done), in a preview."""
 _PER = {"day": "par jour", "week": "par semaine", "month": "par mois"}
 """The period of a recurring goal (``per``), in the words of a preview."""
 _SCOPES = {"series": "toutes les occurrences à venir", "following": "celle-ci et les suivantes"}
